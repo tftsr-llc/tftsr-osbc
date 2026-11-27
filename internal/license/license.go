@@ -84,8 +84,9 @@ func (e Entitlements) Has(f Feature) bool {
 	return false
 }
 
-// ErrInvalid is returned for any license that fails verification. Details are
-// for local logs only and must not be shown to SIP peers.
+// ErrInvalid is returned for any license that fails validation, at issuance
+// (Sign) or verification (Verify). The wrapped detail is for local logs only
+// and must not be shown to SIP peers.
 var ErrInvalid = errors.New("license: invalid")
 
 func invalid(why string) error { return fmt.Errorf("%w: %s", ErrInvalid, why) }
@@ -95,6 +96,15 @@ func NormalizeHostID(s string) string { return strings.ToLower(strings.TrimSpace
 
 // Sign serialises e canonically and signs it.
 func Sign(priv ed25519.PrivateKey, e Entitlements) (string, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return "", invalid("bad private key length")
+	}
+	if e.HostID != AnyHost && (e.HostID == "" || e.HostID != NormalizeHostID(e.HostID)) {
+		return "", invalid("host id must be normalised and non-empty, or AnyHost")
+	}
+	if err := checkContent(e); err != nil {
+		return "", err
+	}
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return "", fmt.Errorf("license: marshal: %w", err)
@@ -109,7 +119,8 @@ func Sign(priv ed25519.PrivateKey, e Entitlements) (string, error) {
 func Verify(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Entitlements, error) {
 	var zero Entitlements
 	blob = strings.TrimSpace(blob)
-	if len(blob) > maxBlobBytes || len(pub) != ed25519.PublicKeySize || hostID == "" {
+	if len(blob) > maxBlobBytes || len(pub) != ed25519.PublicKeySize || hostID == "" ||
+		hostID != NormalizeHostID(hostID) {
 		return zero, invalid("input")
 	}
 	p, s, ok := strings.Cut(blob, ".")
@@ -154,7 +165,10 @@ func decodeStrict(raw []byte) (Entitlements, error) {
 	return e, nil
 }
 
-func check(e Entitlements, hostID string, now time.Time) error {
+// checkContent validates everything that does not depend on the verifying
+// host or clock. Sign applies it too, so the issuer cannot produce a license
+// that Verify would always reject.
+func checkContent(e Entitlements) error {
 	switch {
 	case e.Version != currentVersion:
 		return invalid("version")
@@ -162,19 +176,37 @@ func check(e Entitlements, hostID string, now time.Time) error {
 		return invalid("identity")
 	case e.MaxSessions < FreeSessions:
 		return invalid("session cap below free tier")
-	case e.HostID != AnyHost && e.HostID != hostID:
-		return invalid("host mismatch")
-	case e.IssuedAt.IsZero() || now.Before(e.IssuedAt):
-		return invalid("not yet valid")
+	case e.IssuedAt.IsZero():
+		return invalid("missing issue time")
 	case e.Perpetual != e.Expires.IsZero():
 		return invalid("exactly one of perpetual or expires is required")
-	case !e.Perpetual && !now.Before(e.Expires):
-		return invalid("expired")
+	case !e.Perpetual && !e.Expires.After(e.IssuedAt):
+		return invalid("expires must be after issued_at")
 	}
+	seen := map[Feature]bool{}
 	for _, f := range e.Features {
 		if !known[f] {
 			return invalid("unknown feature")
 		}
+		if seen[f] {
+			return invalid("duplicate feature")
+		}
+		seen[f] = true
+	}
+	return nil
+}
+
+func check(e Entitlements, hostID string, now time.Time) error {
+	if err := checkContent(e); err != nil {
+		return err
+	}
+	switch {
+	case e.HostID != AnyHost && e.HostID != hostID:
+		return invalid("host mismatch")
+	case now.Before(e.IssuedAt):
+		return invalid("not yet valid")
+	case !e.Perpetual && !now.Before(e.Expires):
+		return invalid("expired")
 	}
 	return nil
 }

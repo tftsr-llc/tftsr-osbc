@@ -1,13 +1,55 @@
 name: ci
-on: [push, pull_request]
+
+# The runner's default job image has no `node`, so JavaScript actions
+# (actions/checkout, actions/setup-go) cannot run. Same approach as
+# tftsr-callgen: a Go container and a token-authenticated manual git fetch.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+
 jobs:
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      # Digest-pinned: this image runs our code and holds the job token.
+      # Bump the tag and digest together (docker pull golang:1.27-bookworm).
+      image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: make test
-      - run: go vet ./...
-      - run: test -z "$(gofmt -l .)"
+      - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          # No xtrace. The credential is handed to git through the environment,
+          # never argv, the remote URL or .git/config.
+          set -eu
+          [ -n "${GITHUB_SHA:-}" ] || { echo "GITHUB_SHA is not set"; exit 1; }
+          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH"
+          git init -q
+          git remote add origin "$REPO_URL"
+          # Fetch exactly the commit under test; never fall back to another ref.
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "checked out the wrong commit"; exit 1; }
+      - name: Install golangci-lint
+        run: go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+      - name: Test, vet, gofmt, lint
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -eu
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          make test
+          make lint

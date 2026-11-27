@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -38,6 +39,17 @@ func mustSign(t *testing.T, priv ed25519.PrivateKey, e Entitlements) string {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// forceSign signs without Sign's issuance checks, to craft invalid licenses.
+func forceSign(t *testing.T, priv ed25519.PrivateKey, e Entitlements) string {
+	t.Helper()
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString(raw) + "." + enc.EncodeToString(ed25519.Sign(priv, append([]byte(domain), raw...)))
 }
 
 func TestFreeTier(t *testing.T) {
@@ -81,7 +93,7 @@ func TestVerifyRejects(t *testing.T) {
 	mut := func(f func(*Entitlements)) string {
 		e := valid()
 		f(&e)
-		return mustSign(t, priv, e)
+		return forceSign(t, priv, e)
 	}
 	raw, _ := enc.DecodeString(payload)
 	raw[len(raw)-3] ^= 1
@@ -122,6 +134,7 @@ func TestVerifyRejects(t *testing.T) {
 		"unknown feature":          {pub, mut(func(e *Entitlements) { e.Features = []Feature{"siprek"} }), "host-1"},
 		"no edition":               {pub, mut(func(e *Entitlements) { e.Edition = "" }), "host-1"},
 		"no id":                    {pub, mut(func(e *Entitlements) { e.ID = "" }), "host-1"},
+		"duplicate feature":        {pub, mut(func(e *Entitlements) { e.Features = []Feature{FeatureHA, FeatureHA} }), "host-1"},
 		"wrong version":            {pub, mut(func(e *Entitlements) { e.Version = 2 }), "host-1"},
 	}
 	for name, c := range cases {
@@ -135,14 +148,14 @@ func TestVerifyRejects(t *testing.T) {
 func TestVerifyAccepts(t *testing.T) {
 	pub, priv := keys(t)
 	good := mustSign(t, priv, valid())
-	any := valid()
-	any.HostID = AnyHost
+	anyHost := valid()
+	anyHost.HostID = AnyHost
 	perp := valid()
 	perp.Expires = time.Time{}
 	perp.Perpetual = true
 	cases := map[string]struct{ blob, host string }{
 		"trailing newline": {good + "\n", "host-1"},
-		"any host":         {mustSign(t, priv, any), "whatever"},
+		"any host":         {mustSign(t, priv, anyHost), "whatever"},
 		"perpetual":        {mustSign(t, priv, perp), "host-1"},
 		"just before exp":  {good, "host-1"},
 	}
@@ -232,4 +245,70 @@ func FuzzVerify(f *testing.F) {
 			t.Fatalf("accepted a blob that Sign never produced: %q", blob)
 		}
 	})
+}
+
+func TestSignRejectsUnverifiableHostIDs(t *testing.T) {
+	_, priv := keys(t)
+	for _, h := range []string{"", "HOST-1", " host-1", "host-1\n"} {
+		e := valid()
+		e.HostID = h
+		if _, err := Sign(priv, e); err == nil {
+			t.Errorf("Sign accepted host id %q", h)
+		}
+	}
+	e := valid()
+	e.HostID = AnyHost
+	if _, err := Sign(priv, e); err != nil {
+		t.Errorf("AnyHost must be signable: %v", err)
+	}
+}
+
+func TestSignRejectsLicensesVerifyWouldAlwaysReject(t *testing.T) {
+	_, priv := keys(t)
+	for name, f := range map[string]func(*Entitlements){
+		"wrong version":     func(e *Entitlements) { e.Version = 2 },
+		"no id":             func(e *Entitlements) { e.ID = "" },
+		"no edition":        func(e *Entitlements) { e.Edition = "" },
+		"below free cap":    func(e *Entitlements) { e.MaxSessions = 1 },
+		"unknown feature":   func(e *Entitlements) { e.Features = []Feature{"nope"} },
+		"duplicate feature": func(e *Entitlements) { e.Features = []Feature{FeatureHA, FeatureHA} },
+		"no issued_at":      func(e *Entitlements) { e.IssuedAt = time.Time{} },
+		"perpetual+expiry":  func(e *Entitlements) { e.Perpetual = true },
+		"neither":           func(e *Entitlements) { e.Expires = time.Time{} },
+		"expires<=issued":   func(e *Entitlements) { e.Expires = e.IssuedAt },
+		"expires<issued":    func(e *Entitlements) { e.Expires = e.IssuedAt.Add(-time.Hour) },
+	} {
+		e := valid()
+		f(&e)
+		if _, err := Sign(priv, e); err == nil {
+			t.Errorf("%s: Sign issued a license Verify would reject", name)
+		}
+	}
+	if _, err := Sign(priv, valid()); err != nil {
+		t.Fatalf("valid license must sign: %v", err)
+	}
+}
+
+func TestSignErrorsAreErrInvalid(t *testing.T) {
+	_, priv := keys(t)
+	e := valid()
+	e.HostID = "HOST-1"
+	if _, err := Sign(priv, e); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("host id error should wrap ErrInvalid, got %v", err)
+	}
+	for _, k := range []ed25519.PrivateKey{nil, priv[:10], append(append(ed25519.PrivateKey{}, priv...), 0)} {
+		if _, err := Sign(k, valid()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("private key of length %d: want ErrInvalid, got %v", len(k), err)
+		}
+	}
+}
+
+func TestVerifyRejectsNonNormalisedCallerHostID(t *testing.T) {
+	pub, priv := keys(t)
+	blob := mustSign(t, priv, valid())
+	for _, h := range []string{"HOST-1", " host-1", "host-1\n"} {
+		if _, err := Verify(pub, blob, h, now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Verify accepted caller host id %q", h)
+		}
+	}
 }

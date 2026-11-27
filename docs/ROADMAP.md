@@ -9,7 +9,8 @@ Status key: [ ] not started, [~] in progress, [x] done. Update this file in ever
 - [~] Docs skeleton (this directory)
 - [~] CI (lint + test) in Gitea Actions on the self-hosted runner
 - [ ] Extract TFTSR theme/logo from `tftsr-infra/TFTSR-Branding` into a shared package
-- [ ] Study callgen API (`tftsr-callgen`) and write the smoke-test harness
+- [x] Callgen client (`internal/callgen`) and smoke tests (`test/smoke`), see [TESTING.md](TESTING.md)
+- [ ] Prove two-way RTP smoke test end to end once the SBC baseline exists (needs two callgen instances in k3s)
 - [ ] Kamailio + RTPEngine baseline (Rocky 9 packages/containers)
 - [ ] Config engine and API v1 (trunks, routes, manipulation); OpenAPI spec
 - [ ] CLI core (`osbc-cli`)
