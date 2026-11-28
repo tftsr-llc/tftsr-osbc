@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Derived from the upstream Sipwise el/rtpengine.spec (GPL-3.0); it keeps that license.
 # RPM spec for the RTPEngine userspace daemon on Enterprise Linux 9.
 #
 # Derived from the upstream el/rtpengine.spec, reduced to what this build

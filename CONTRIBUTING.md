@@ -1,0 +1,28 @@
+# Contributing to OSBC
+
+OSBC is free software under the GNU AGPL-3.0-only (see LICENSE and NOTICE).
+
+## Before your first pull request
+
+**Outside contributions are not being accepted yet.** The CLA and the trademark policy are drafts until an attorney has reviewed them (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.
+
+1. Read the **Contributor License Agreement** (CLA.md for individuals, CLA-CORPORATE.md if you contribute on behalf of an
+   organisation) and accept it by commenting "I have read the CLA (individual, version 1.0) and I agree" on your first
+   pull request. The CLA keeps your copyright with you and lets the project also offer a commercial license.
+2. A maintainer adds your name to [CONTRIBUTORS.md](CONTRIBUTORS.md) when your first pull request is merged, if you want to be listed.
+3. Sign off every commit (`git commit -s`): it adds a `Signed-off-by:` line stating you wrote the change or have the
+   right to submit it (the Developer Certificate of Origin, https://developercertificate.org).
+
+## How we work
+
+- Test first: write the failing test, make it pass, run `make test lint`. Integration tests (`make integration`) run
+  the real Kamailio and RTPEngine in the image and take about 25 minutes.
+- Security-sensitive code (anything that handles packets, licenses or configuration) gets a security review before it
+  is merged.
+- Keep `README.md` and `docs/` accurate in the same pull request.
+- Every Go source file starts with `// SPDX-License-Identifier: AGPL-3.0-only` (a test checks this); scripts and build files
+  we add carry the same identifier in a comment.
+- New dependencies must be under Apache-2.0, MIT, BSD-2/3-Clause or ISC (copyleft code cannot be accepted: it would
+  prevent the commercial license in CLA section 3) unless the Project Owner agreed otherwise in writing first, and must
+  be added to THIRD_PARTY_LICENSES.md.
+- Never commit secrets, keys, license files or customer data. The license server is a separate private repository.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package deploy installs the files the renderer produced where the services read them.
 //
 // The renderer returns file names; this package owns the one table that says where each belongs, so the

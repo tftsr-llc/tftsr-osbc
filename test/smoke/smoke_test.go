@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package smoke holds end-to-end tests that drive a deployed SBC with callgen.
 //
 // They skip when unconfigured so `make test` stays hermetic. In CI set

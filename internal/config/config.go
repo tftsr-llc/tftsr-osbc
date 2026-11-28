@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package config is the SBC's configuration model. It is the single source of
 // truth that the API, CLI and GUI edit and the renderers turn into Kamailio,
 // RTPEngine and firewall files. Every value that is later written into a

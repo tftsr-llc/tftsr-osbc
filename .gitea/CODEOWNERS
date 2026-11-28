@@ -1,0 +1,6 @@
+# Code owners (Gitea reads this file; GitHub does not read the .gitea directory).
+# Gitea matches the pattern as a regular expression, so ".*" means every file. Gitea only REQUESTS a review from the code
+# owner: blocking a merge without it is a branch-protection setting ("require approval", restricted to the owner).
+# The owner is the only account whose approval counts for merging into main (see docs/PUBLIC-MIRROR.md section 2a).
+# The GitHub copy is .github/CODEOWNERS (glob syntax, "* @armconsol").
+.* @sarman

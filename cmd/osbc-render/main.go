@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command osbc-render turns an OSBC configuration document into the Kamailio files and installs them.
 //
 //	osbc-render -config /etc/osbc/osbc.json -root /

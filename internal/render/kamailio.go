@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package render turns a validated config.Config into the files the SBC's
 // components read. Output is deterministic. Values are never escaped here:
 // config.Validate allow-lists every string that reaches a template, and the

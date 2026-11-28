@@ -1,0 +1,27 @@
+OSBC (Opensource Session Border Controller)
+Copyright (C) 2026 The Foundation for Technology Software and Reliability (DBA: TFTSR)
+
+This product is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+Public License, version 3 only (SPDX: AGPL-3.0-only), as published by the Free Software Foundation. The full text is
+in the file LICENSE. It is distributed WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
+
+Source code. The corresponding source of every version of OSBC that is distributed or run as a network service is
+available from the project repository. If you modify OSBC and let others interact with your modified version over a
+network, section 13 of the AGPL requires you to offer them the source of your modified version.
+
+Commercial licensing. Contributions are accepted under the Contributor License Agreement (CLA.md for individuals, CLA-CORPORATE.md for organisations), which lets the
+project owner also license OSBC under other terms, for example to OEMs that cannot accept the AGPL. Entitlements for
+the paid features (licenses issued by the OSBC license service) are a separate matter from the source license: see
+docs/LICENSING.md.
+
+Trademarks. "OSBC", "TFTSR" and the logos are trademarks of their owner and are not licensed by the AGPL. See
+TRADEMARKS.md.
+
+Contributors. See CONTRIBUTORS.md.
+
+Third-party software. OSBC runs Kamailio and RTPEngine as separate programs and is meant to be distributed in images that contain
+them and other open-source components, each under its own license. See THIRD_PARTY_LICENSES.md and docs/bom/. Before an image is
+published, its license texts will be installed with the components, the corresponding source of the GPL components will be
+distributed with it (with a written offer valid three years), and this notice will say where to ask: [contact address to be added
+by the owner]. Until then no image is distributed outside the project.

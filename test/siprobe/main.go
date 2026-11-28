@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command siprobe plays SIP peers against an SBC so integration tests can
 // observe where traffic really goes. It runs inside the Kamailio test
 // container, next to the SBC, and prints one RESULT line per scenario.

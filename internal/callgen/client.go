@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package callgen is a small client for the tftsr-callgen REST API, used by
 // the SBC smoke and conformance tests to place calls through the SBC.
 package callgen

@@ -35,6 +35,7 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 - [Roadmap and milestone status](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
+- [Prices and terms](docs/PRICING.md), [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
 - [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 
@@ -44,3 +45,13 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 - `make lint`: go vet, gofmt, golangci-lint
 
 Go 1.27. Base OS for images: Rocky Linux 9 (RHEL build is an opt-in workflow).
+
+## License
+
+OSBC is free software under the **GNU Affero General Public License, version 3 only** ([LICENSE](LICENSE), [NOTICE](NOTICE)),
+including the 911 features. Contributions are accepted under a [Contributor License Agreement](CLA.md) (see
+[CONTRIBUTING.md](CONTRIBUTING.md)), which also lets the project offer a commercial license. The names and logos are covered
+by the [trademark policy](TRADEMARKS.md). OSBC runs Kamailio and RTPEngine as separate programs and ships them in its images:
+see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for every component and its license. Paid features, support and
+signed builds are described in [docs/LICENSING.md](docs/LICENSING.md); that is a service and entitlement matter, separate from
+the source license.

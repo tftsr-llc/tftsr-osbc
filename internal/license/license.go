@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package license implements TFTSR OSBC entitlements: the built-in free tier,
 // and Ed25519-signed offline license files.
 //

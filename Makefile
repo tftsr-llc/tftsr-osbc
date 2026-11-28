@@ -7,7 +7,7 @@ lint:
 	golangci-lint run ./...
 	golangci-lint run --build-tags integration ./...
 
-.PHONY: kamailio-image rtpengine-rpm sbc-image integration
+.PHONY: kamailio-image rtpengine-rpm sbc-image integration bom release-check
 
 kamailio-image:
 	docker build -q -t osbc-kamailio:dev -f packaging/kamailio/Containerfile packaging/kamailio
@@ -27,3 +27,11 @@ sbc-image: kamailio-image rtpengine-rpm
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
 	go test -race -count=1 -timeout 40m -tags integration ./internal/render/...
+
+# Regenerates the image bill of materials (docs/bom) from the image: run after `make sbc-image`, review the diff.
+bom:
+	sh packaging/bom/generate.sh osbc-sbc:dev
+
+# Fails while any draft, placeholder or internal address is left in the legal documents: run before publishing.
+release-check:
+	OSBC_RELEASE=1 go test -count=1 ./internal/hygiene
