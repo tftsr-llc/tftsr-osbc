@@ -1,0 +1,18 @@
+#!/bin/sh
+# Build the RTPEngine RPM in a container and copy it to ./out/.
+# Usage: ./build.sh [extra docker build args, e.g. --platform linux/amd64]
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+out="${here}/out"
+
+mkdir -p "${out}"
+docker build \
+    --file "${here}/Containerfile" \
+    --target export \
+    --output "type=local,dest=${out}" \
+    "$@" \
+    "${here}"
+
+echo "RPMs written to ${out}:"
+ls -1 "${out}"

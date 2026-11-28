@@ -1,0 +1,4 @@
+.git
+**/kamailio-check-*
+**/kamailio-run-*
+packaging/rtpengine/out/*debug*

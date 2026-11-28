@@ -1,0 +1,2013 @@
+// Command siprobe plays SIP peers against an SBC so integration tests can
+// observe where traffic really goes. It runs inside the Kamailio test
+// container, next to the SBC, and prints one RESULT line per scenario.
+//
+//	siprobe SBC_IP SCENARIO
+//
+// Peers (all on SBC_IP): the SBC listens on 5060, the caller is this tool on
+// 5070, the trunk (configured as the SBC's only route) is this tool on 5080,
+// and a "victim" third party is this tool on 5099.
+//
+// Scenarios:
+//
+//	options          OPTIONS to the SBC; prints the first response line (readiness)
+//	foreign-ruri     initial INVITE for another host; prints the first response line
+//	no-route         initial INVITE for a number no route matches; prints the first response line
+//	fresh-abuse      in-dialog INVITE with an unknown Call-ID and a Route set naming the victim
+//	normal-call      INVITE, 200, ACK, BYE, 200 through the SBC
+//	confirmed-abuse  after a confirmed call, in-dialog requests aimed at the victim
+//	early-abuse      before the call is answered, in-dialog requests with an invented To-tag
+//	spoof-source     a third party at another source address sends BYE and callee-side requests
+//	                 for a live call; the call must survive
+//	reuse-callid     a new INVITE reusing a live call's Call-ID and From-tag must be refused
+//	multipart        INVITE with a multipart body (SDP plus a PIDF part) must be anchored and kept intact
+//	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
+//	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
+//	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
+//	hold-call        establish a call, signal /work/established, wait for /work/continue, then hang up
+//	answer-media-failure  relay an INVITE, signal /work/invite-seen, wait for /work/go (the test stops the
+//	                 media relay meanwhile), then answer; prints whether the trunk's media address leaked
+//	reject-initial   the trunk refuses the call's first INVITE with 486
+//	no-from-tag      routable INVITE with no From-tag; prints the first response line
+//	empty-callid     routable INVITE with an empty Call-ID; prints the first response line
+//	retransmit       the same INVITE (same Via branch) sent twice 300 ms apart; prints every status seen
+//	cancel-early     INVITE, trunk sees it, caller cancels, trunk answers 487; prints the caller's final status
+//	forged-reply     a third party sends a 200 OK that matches no transaction, naming a victim in its Via
+//	no-branch        routable INVITE whose Via has no branch; prints the first response line
+//	bad-cookie       routable INVITE whose Via branch lacks the RFC 3261 magic cookie
+//	dup-tag          routable INVITE whose From has two tag parameters
+//	retransmit-200   the trunk retransmits its 200 OK; every copy must reach the caller anchored, and a late ACK must reach the trunk
+//	forged-late-200  after a call is up, a third party replays a 200 for it from another address
+//	from-<variant>   routable INVITE with an edited From or Via; variants: dup-space, dup-tab, dup-fold, legal-display,
+//	                 legal-upper, legal-uriparam, cookie-upper, no-contact, ctl-callid, nul-callid
+//	unresolvable     INVITE for a number routed to a trunk host that does not resolve
+//	ng-count         how many calls RTPEngine currently holds
+//	options-sdp      in-dialog OPTIONS carrying an SDP; prints the SBC's first response
+//	options-reply    the trunk answers an in-dialog OPTIONS with an SDP; prints whether it leaked
+//	ring-wait        trunk sends 180, waits for /work/go, then answers; prints what the caller saw
+//	reinvite-reject-sdp   a re-INVITE refused with 488 that carries an SDP; the call's media must survive
+//	reinvite-reject-text  a re-INVITE refused with 491 that carries a text body; same
+//	lateoffer-retransmit  INVITE without SDP; the trunk's 200 (the offer) is retransmitted; every copy must carry the same anchored port
+//	lateoffer-183-486     INVITE without SDP, a 183 with the offer, then 486; no media session may remain
+//	info-trickle, bye-trickle  a non-SDP body naming a media address, in an INFO or BYE: refused, never relayed
+//	info-multipart, bye-sdp  in-dialog INFO with SDP in multipart/related, and a BYE carrying SDP: both refused (415)
+//	stale-200, invented-200  the trunk replays the initial 200 after a re-INVITE, and a 200 with a CSeq that never existed
+//	pidf-only        INVITE whose only body is a PIDF-LO (no SDP)
+//	from-<variant> also: legal-escquote, contact-star, contact-empty, contact-garbage, contact-list, contact-two, ctl-from, nul-contact-lead
+//	routable-invite  initial INVITE for a routable number; prints the first response line
+//
+// The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	sbcPort    = 5060
+	callerPort = 5070
+	trunkPort  = 5080
+	victimPort = 5099
+	attackPort = 5090
+
+	rtpengineNG = "127.0.0.1:22222"
+
+	workDir = "/work" // shared with the test; used for signal files
+)
+
+type peer struct {
+	conn net.PacketConn
+	ip   string // where send() delivers: the SBC's address
+}
+
+// listen binds local:port; send() delivers to dest.
+func listen(local, dest string, port int) (*peer, error) {
+	var lc net.ListenConfig
+	c, err := lc.ListenPacket(context.Background(), "udp", net.JoinHostPort(local, fmt.Sprint(port)))
+	if err != nil {
+		return nil, err
+	}
+	return &peer{conn: c, ip: dest}, nil
+}
+
+func (p *peer) send(port int, msg string) {
+	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(p.ip, fmt.Sprint(port)))
+	if err != nil {
+		return
+	}
+	_, _ = p.conn.WriteTo([]byte(msg), addr)
+}
+
+// recv returns the next datagram within d, or "".
+func (p *peer) recv(d time.Duration) string {
+	_ = p.conn.SetReadDeadline(time.Now().Add(d))
+	buf := make([]byte, 65535) // a body over 8 KB must be seen whole, or a leak past that point is invisible
+	n, _, err := p.conn.ReadFrom(buf)
+	if err != nil {
+		return ""
+	}
+	return string(buf[:n])
+}
+
+// recvMatching skips datagrams until one satisfies ok, or d expires.
+func (p *peer) recvMatching(d time.Duration, ok func(string) bool) string {
+	end := time.Now().Add(d)
+	for time.Now().Before(end) {
+		m := p.recv(time.Until(end))
+		if m == "" {
+			return ""
+		}
+		if ok(m) {
+			return m
+		}
+	}
+	return ""
+}
+
+func firstLine(m string) string { l, _, _ := strings.Cut(m, "\r\n"); return l }
+
+func headers(m, name string) []string {
+	var out []string
+	for _, l := range strings.Split(m, "\r\n") {
+		if len(l) > len(name) && strings.EqualFold(l[:len(name)+1], name+":") {
+			out = append(out, strings.TrimSpace(l[len(name)+1:]))
+		}
+	}
+	return out
+}
+
+// forCall matches a message that belongs to the given Call-ID: Kamailio retransmits an unanswered INVITE, and a
+// probe that matched only the method would read the previous scenario's retransmission and report on the wrong call.
+func forCall(id string, match func(string) bool) func(string) bool {
+	return func(m string) bool { return match(m) && strings.Contains(m, "Call-ID: "+id+"@probe") }
+}
+
+func isRequest(method string) func(string) bool {
+	return func(m string) bool { return strings.HasPrefix(m, method+" ") }
+}
+
+func isStatus(code string) func(string) bool {
+	return func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 "+code) }
+}
+
+type call struct {
+	id, fromTag string
+	ip          string
+	branch      int
+	multipart   bool   // INVITE carries SDP plus a PIDF part
+	noSDP       bool   // INVITE carries no SDP (late offer)
+	pidfOnly    bool   // INVITE carries only a PIDF-LO body
+	pidfWord    string // ... whose civic text is this (it contains the word "candidate" without being a candidate)
+}
+
+// sdp is a minimal audio offer or answer.
+func sdp(ip string, port int) string {
+	return fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n", ip, ip, port)
+}
+
+func (c *call) via() string {
+	c.branch++
+	return fmt.Sprintf("SIP/2.0/UDP %s:%d;rport;branch=z9hG4bK%s%d", c.ip, callerPort, c.id, c.branch)
+}
+
+// request builds a caller request. extra headers go after Route lines.
+func (c *call) request(method, ruri, toTag string, cseq int, routes []string, extra string) string {
+	body := ""
+	if method == "INVITE" && c.multipart {
+		const b = "bnd1"
+		body = "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) +
+			"\r\n--" + b + "\r\nContent-Type: application/pidf+xml\r\n\r\n<presence entity=\"pres:caller@" + c.ip + "\"/>\r\n--" + b + "--\r\n"
+		extra += "Content-Type: multipart/mixed;boundary=" + b + "\r\n"
+	} else if method == "INVITE" && c.pidfOnly {
+		body = "<presence entity=\"pres:caller@" + c.ip + "\"/>\r\n"
+		if c.pidfWord != "" {
+			body = "<presence entity=\"pres:caller@" + c.ip + "\"><ca:NAM>" + c.pidfWord + "</ca:NAM></presence>\r\n"
+		}
+		extra += "Content-Type: application/pidf+xml\r\n"
+	} else if method == "INVITE" && !c.noSDP {
+		body = sdp(c.ip, 40000)
+		extra += "Content-Type: application/sdp\r\n"
+	}
+	to := fmt.Sprintf("<sip:callee@%s>", c.ip)
+	if toTag != "" {
+		to += ";tag=" + toTag
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s SIP/2.0\r\nVia: %s\r\nMax-Forwards: 70\r\n", method, ruri, c.via())
+	for _, r := range routes {
+		fmt.Fprintf(&b, "Route: %s\r\n", r)
+	}
+	fmt.Fprintf(&b, "From: <sip:caller@%s>;tag=%s\r\nTo: %s\r\nCall-ID: %s@probe\r\nCSeq: %d %s\r\n", c.ip, c.fromTag, to, c.id, cseq, method)
+	fmt.Fprintf(&b, "Contact: <sip:caller@%s:%d>\r\n%sContent-Length: %d\r\n\r\n%s", c.ip, callerPort, extra, len(body), body)
+	return b.String()
+}
+
+// reply builds a trunk response to a request the trunk received from the SBC.
+func reply(req, status, toTag string, record bool) string {
+	var b strings.Builder
+	b.WriteString("SIP/2.0 " + status + "\r\n")
+	for _, v := range headers(req, "Via") {
+		b.WriteString("Via: " + v + "\r\n")
+	}
+	if record {
+		for _, r := range headers(req, "Record-Route") {
+			b.WriteString("Record-Route: " + r + "\r\n")
+		}
+	}
+	b.WriteString("From: " + headers(req, "From")[0] + "\r\n")
+	to := headers(req, "To")[0]
+	if toTag != "" && !strings.Contains(to, "tag=") {
+		to += ";tag=" + toTag
+	}
+	b.WriteString("To: " + to + "\r\n")
+	b.WriteString("Call-ID: " + headers(req, "Call-ID")[0] + "\r\n")
+	b.WriteString("CSeq: " + headers(req, "CSeq")[0] + "\r\n")
+	b.WriteString("Contact: <sip:trunk@" + "TRUNKIP" + fmt.Sprintf(":%d>\r\n", trunkPort))
+	body := ""
+	if strings.HasPrefix(status, "200") && strings.Contains(headers(req, "CSeq")[0], "INVITE") {
+		body = sdp("TRUNKIP", 41000)
+		b.WriteString("Content-Type: application/sdp\r\n")
+	}
+	fmt.Fprintf(&b, "Content-Length: %d\r\n\r\n%s", len(body), body)
+	return b.String()
+}
+
+type env struct {
+	ip                            string
+	caller, trunk, victim, attack *peer
+	lastOK200Anchored             bool
+	lastTrunkMsg                  string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
+}
+
+func newEnv(ip string) (*env, error) {
+	e := &env{ip: ip}
+	var err error
+	if e.caller, err = listen(ip, ip, callerPort); err != nil {
+		return nil, err
+	}
+	if e.trunk, err = listen(ip, ip, trunkPort); err != nil {
+		return nil, err
+	}
+	if e.victim, err = listen(ip, ip, victimPort); err != nil {
+		return nil, err
+	}
+	if e.attack, err = listen("127.0.0.1", ip, attackPort); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (e *env) trunkReply(req, status, tag string, record bool) {
+	e.lastTrunkMsg = fixLength(strings.ReplaceAll(reply(req, status, tag, record), "TRUNKIP", e.ip))
+	e.trunk.send(sbcPort, e.lastTrunkMsg)
+}
+
+// establish runs INVITE -> 200 -> ACK and returns the call, the Record-Route
+// value the SBC added, and the INVITE the trunk saw.
+func (e *env) establish(id string) (c *call, rr string, ok bool) {
+	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return c, "", false
+	}
+	e.trunkReply(inv, "200 OK", "tt"+id, true)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return c, "", false
+	}
+	rr = rrs[0]
+	e.lastOK200Anchored = e.anchored(ok200)
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 1, []string{rr}, ""))
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		return c, rr, false
+	}
+	return c, rr, true
+}
+
+// anchored reports whether the SDP the caller received hides the trunk's
+// real media address (the SBC's media relay rewrote it).
+func (e *env) anchored(ok200 string) bool {
+	_, body, _ := strings.Cut(ok200, "\r\n\r\n")
+	return strings.Contains(body, "c=IN IP4 ") && !strings.Contains(body, "c=IN IP4 "+e.ip)
+}
+
+func (e *env) normalCall() string {
+	c, rr, ok := e.establish("n1")
+	if !ok {
+		return "FAIL establish"
+	}
+	if !e.lastOK200Anchored {
+		return "FAIL media-not-anchored"
+	}
+	e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttn1", 2, []string{rr}, ""))
+	bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE"))
+	if bye == "" {
+		return "FAIL bye-not-relayed"
+	}
+	e.trunkReply(bye, "200 OK", "", false)
+	if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+		return "FAIL bye-200-not-returned"
+	}
+	return "OK"
+}
+
+// abuse sends in-dialog requests whose Request-URI and Route set name the victim.
+func (e *env) abuse(c *call, rr, toTag string) string {
+	victimURI := fmt.Sprintf("sip:target@%s:%d", e.ip, victimPort)
+	routes := []string{rr, fmt.Sprintf("<sip:%s:%d;lr>", e.ip, victimPort)}
+	e.caller.send(sbcPort, c.request("MESSAGE", victimURI, toTag, 7, routes, "Content-Type: text/plain\r\n"))
+	msg := "none"
+	if m := e.caller.recvMatching(2*time.Second, func(m string) bool { return strings.Contains(strings.Join(headers(m, "CSeq"), ""), "MESSAGE") }); m != "" {
+		msg = firstLine(m)
+	}
+	e.caller.send(sbcPort, c.request("INVITE", victimURI, toTag, 8, routes, ""))
+	victim := "none"
+	if m := e.victim.recv(2 * time.Second); m != "" {
+		victim = firstLine(m)
+	}
+	trunk := "none"
+	if m := e.trunk.recvMatching(1*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") }); m != "" {
+		trunk = strings.Fields(m)[0]
+	}
+	return fmt.Sprintf("victim=%s trunk=%s message=%q", victim, trunk, msg)
+}
+
+func (e *env) confirmedAbuse() string {
+	c, rr, ok := e.establish("c1")
+	if !ok {
+		return "FAIL establish"
+	}
+	return e.abuse(c, rr, "ttc1")
+}
+
+func (e *env) earlyAbuse() string {
+	c := &call{id: "e1", fromTag: "fe1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	// The call stays unanswered: the dialog is early, the callee tag is unknown.
+	rrs := headers(inv, "Record-Route")
+	if len(rrs) == 0 {
+		return "FAIL no-record-route"
+	}
+	return e.abuse(c, rrs[0], "invented")
+}
+
+// ngKnows asks RTPEngine for its list of live calls and reports whether callID is in it.
+// (A per-call "query" is not enough: deleting only one half of a dialog leaves it answering.)
+func ngKnows(callID, _ string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
+	if err != nil {
+		return "error"
+	}
+	defer func() { _ = conn.Close() }()
+	// bencoded NG "list" command with a cookie prefix
+	// A fresh cookie per query: RTPEngine caches replies by cookie and would repeat the first answer.
+	_, _ = fmt.Fprintf(conn, "q%d d7:command4:list5:limiti1000ee", time.Now().UnixNano())
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 65536)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return "error"
+	}
+	resp := string(buf[:n])
+	if !strings.Contains(resp, "6:result2:ok") {
+		return "error"
+	}
+	if strings.Contains(resp, callID) {
+		return "alive"
+	}
+	return "gone"
+}
+
+// byeWorks ends the call the legitimate way and reports whether it still works end to end.
+func (e *env) byeWorks(c *call, rr string) string {
+	e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+c.id, 20, []string{rr}, ""))
+	bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE"))
+	if bye == "" {
+		return "FAIL"
+	}
+	e.trunkReply(bye, "200 OK", "", false)
+	if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+		return "FAIL"
+	}
+	return "OK"
+}
+
+func trunkSaw(e *env) string {
+	if m := e.trunk.recvMatching(1*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") }); m != "" {
+		return strings.Fields(m)[0]
+	}
+	return "none"
+}
+
+// firstAudioPort returns the port in the first "m=audio" line of a message body, or "".
+func firstAudioPort(m string) string {
+	_, body, _ := strings.Cut(m, "\r\n\r\n")
+	for _, l := range strings.Split(body, "\n") {
+		if f := strings.Fields(strings.TrimSpace(l)); len(f) >= 2 && f[0] == "m=audio" {
+			return f[1]
+		}
+	}
+	return ""
+}
+
+// reinviteRejectBody: the trunk refuses a re-INVITE with a body; RTPEngine must keep the established call.
+func (e *env) reinviteRejectBody(status, contentType, body string) string {
+	c, rr, ok := e.establish("rb1")
+	if !ok {
+		return "FAIL establish"
+	}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttrb1", 2, []string{rr}, ""))
+	inv := e.trunk.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "INVITE ") && strings.Contains(m, "CSeq: 2 INVITE") })
+	if inv == "" {
+		return "FAIL reinvite-not-relayed"
+	}
+	r := fixLength(strings.ReplaceAll(reply(inv, status, "", false), "TRUNKIP", e.ip))
+	r = strings.Replace(r, "Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Type: %s\r\nContent-Length: %d\r\n\r\n%s", contentType, len(body), body), 1)
+	e.trunk.send(sbcPort, r)
+	got := e.caller.recvMatching(3*time.Second, func(m string) bool {
+		return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") && !strings.HasPrefix(m, "SIP/2.0 2")
+	})
+	leak := strings.Contains(got, "c=IN IP4 "+e.ip) || strings.Contains(got, "candidate") || strings.Contains(got, e.ip+" 40000")
+	return fmt.Sprintf("reinvite=%q leaked=%t media=%s", firstLine(got), leak, ngKnows(c.id+"@probe", c.fromTag))
+}
+
+// lateOfferRetransmit: INVITE without SDP; the 200 carries the offer and is retransmitted.
+func (e *env) lateOfferRetransmit() string {
+	c := &call{id: "lo1", fromTag: "flo1", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	ok200 := fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttlo1", true), "TRUNKIP", e.ip))
+	ok200 = strings.Replace(ok200, "Content-Length: 0\r\n\r\n", "Content-Length: 0\r\n\r\n", 1)
+	// the trunk's offer must be an SDP: reply() adds one for a 200 to an INVITE
+	for i := 0; i < 4; i++ {
+		e.trunk.send(sbcPort, ok200)
+		time.Sleep(400 * time.Millisecond)
+	}
+	ports := map[string]bool{}
+	leaked := false
+	var rr string
+	got := 0
+	for {
+		m := e.caller.recvMatching(1500*time.Millisecond, isStatus("200"))
+		if m == "" {
+			break
+		}
+		got++
+		ports[firstAudioPort(m)] = true
+		if _, body, _ := strings.Cut(m, "\r\n\r\n"); sdpLeak(e, body) {
+			leaked = true
+		}
+		if rrs := headers(m, "Record-Route"); rr == "" && len(rrs) > 0 {
+			rr = rrs[0]
+		}
+	}
+	var port string
+	for p := range ports {
+		port = p
+	}
+	return fmt.Sprintf("caller200=%d ports=%d port=%s leaked=%t", got, len(ports), port, leaked)
+}
+
+// lateOfferCall: INVITE without SDP, the trunk's 200 is the offer, the caller's ACK carries the answer; then
+// a BYE from the chosen side. Reports what RTPEngine still holds.
+func (e *env) lateOfferCall(byer string) string {
+	c := &call{id: "lc" + byer, fromTag: "flc" + byer, ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunkReply(inv, "200 OK", "ttlc"+byer, true)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL no-200"
+	}
+	rr := rrs[0]
+	ack := strings.Replace(c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttlc"+byer, 1, []string{rr}, "Content-Type: application/sdp\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp(e.ip, 40000)), sdp(e.ip, 40000)), 1)
+	e.caller.send(sbcPort, ack)
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		return "FAIL ack-not-relayed"
+	}
+	if byer == "caller" {
+		e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttlc"+byer, 2, []string{rr}, ""))
+		if bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE")); bye != "" {
+			e.trunkReply(bye, "200 OK", "", false)
+		}
+	} else {
+		bye := fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKlcb\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+			"From: <sip:callee@%s>;tag=ttlc%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 BYE\r\nContent-Length: 0\r\n\r\n",
+			e.ip, callerPort, e.ip, trunkPort, rr, e.ip, byer, e.ip, c.fromTag, c.id)
+		e.trunk.send(sbcPort, bye)
+		if got := e.caller.recvMatching(3*time.Second, isRequest("BYE")); got != "" {
+			e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(got, "200 OK", "", false), "TRUNKIP", e.ip)))
+		}
+	}
+	time.Sleep(time.Second)
+	return ngCount()
+}
+
+// lateOffer183Then: a late-offer call whose media is created by a 183, then either a final 480 that
+// carries a DIFFERENT To-tag (a forking proxy), or silence until the SBC's ring timer ends the call.
+func (e *env) lateOffer183Then(mode string) string {
+	c := &call{id: "lt" + mode, fromTag: "flt" + mode, ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := fixLength(strings.ReplaceAll(reply(inv, "183 Session Progress", "ttlt"+mode, true), "TRUNKIP", e.ip))
+	body := sdp(e.ip, 41000)
+	r = strings.Replace(r, "Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.trunk.send(sbcPort, r)
+	e.caller.recvMatching(2*time.Second, isStatus("183"))
+	want := "480"
+	if mode == "other-tag" {
+		e.trunkReply(inv, "480 Temporarily Unavailable", "proxytag", false)
+	} else {
+		want = "408"
+	}
+	got := e.caller.recvMatching(60*time.Second, isStatus(want))
+	time.Sleep(time.Second)
+	return fmt.Sprintf("caller=%s calls=%s", statusCode(got), strings.TrimPrefix(ngCount(), "calls="))
+}
+
+// lateOffer183486: a late-offer call whose media is created by a 183, then refused.
+func (e *env) lateOffer183486() string {
+	c := &call{id: "lf1", fromTag: "flf1", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := fixLength(strings.ReplaceAll(reply(inv, "183 Session Progress", "ttlf1", true), "TRUNKIP", e.ip))
+	body := sdp(e.ip, 41000)
+	r = strings.Replace(r, "Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.trunk.send(sbcPort, r)
+	e.caller.recvMatching(2*time.Second, isStatus("183"))
+	e.trunkReply(inv, "486 Busy Here", "ttlf1", false)
+	return "caller=" + statusCode(e.caller.recvMatching(3*time.Second, isStatus("486")))
+}
+
+func (e *env) inDialogRawBody(c *call, rr, method, ctype, body string, cseq int) string {
+	msg := strings.Replace(c.request(method, fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+c.id, cseq, []string{rr}, "Content-Type: "+ctype+"\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.caller.send(sbcPort, msg)
+	return firstLine(e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.Contains(strings.Join(headers(m, "CSeq"), ""), method) }))
+}
+
+func (e *env) infoMultipart() string {
+	c, rr, ok := e.establish("im1")
+	if !ok {
+		return "FAIL establish"
+	}
+	body := "--b2\r\nContent-Type: application/sdp\r\n\r\n" + sdp(e.ip, 40002) + "\r\n--b2--\r\n"
+	resp := e.inDialogRawBody(c, rr, "INFO", "multipart/related;boundary=b2", body, 6)
+	return fmt.Sprintf("resp=%q trunk=%s", resp, trunkSaw(e))
+}
+
+// trickleBody: a non-SDP body naming a media address in a form the SDP address checks do not read.
+func (e *env) trickleBody(variant string) (ctype, body, marker string) {
+	const fqdn = "media-gw.corp.internal"
+	ctype = "application/trickle-ice-sdpfrag"
+	cand := func(host string) string {
+		return "a=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdef012345\r\nm=audio 9 RTP/AVP 0\r\na=mid:0\r\na=candidate:1 1 UDP 2130706431 " + host + " 40000 typ host\r\n"
+	}
+	switch variant {
+	case "fqdn":
+		return ctype, cand(fqdn), fqdn
+	case "numeric":
+		return ctype, cand("169090600"), "169090600"
+	case "mdns":
+		return ctype, cand("4b1f-77a2.local"), "4b1f-77a2.local"
+	case "remote":
+		return ctype, "a=remote-candidates:1 " + fqdn + " 40000\r\n", fqdn
+	case "raddr":
+		return ctype, "a=candidate:1 1 UDP 1694498815 192.0.2.1 40000 typ srflx raddr " + fqdn + " rport 40000\r\n", fqdn
+	case "json":
+		return "application/json", `{"candidate":"candidate:1 1 udp 2130706431 ` + fqdn + ` 40000 typ host","sdpMid":"0"}`, fqdn
+	case "sep-cr", "sep-vt", "sep-nbsp", "sep-nel":
+		sep := map[string]string{"sep-cr": "\r", "sep-vt": "\v", "sep-nbsp": "\xc2\xa0", "sep-nel": "\xc2\x85"}[variant]
+		return ctype, "a=candidate" + sep + ":1 1 UDP 2130706431 " + fqdn + " 40000 typ host\r\n", fqdn
+	case "json-escaped":
+		return "application/json", `{"sdpFrag":"a=ice-ufrag:abcd\r\na=candidate:1 1 UDP 2130706431 ` + fqdn + ` 40000 typ host\r\n"}`, fqdn
+	case "json-nested":
+		return "application/json", `{"msg":"{\"candidate\":\"candidate:1 1 udp 2130706431 ` + fqdn + ` 40000 typ host\"}"}`, fqdn
+	case "plain-cand":
+		return "text/plain", "candidate:1 1 UDP 2130706431 " + fqdn + " 40000 typ host\r\n", fqdn
+	case "json-key":
+		return "application/json", `{"sdpMid":"0","ice":"candidate:1 1 udp 2130706431 ` + fqdn + ` 40000 typ host"}`, fqdn
+	case "json-twice":
+		return "application/json", `{"a":"{\"b\":\"{\\\"candidate\\\":\\\"1 1 udp 1 ` + fqdn + ` 40000 typ host\\\"}\"}"}`, fqdn
+	case "cdata":
+		return "application/xml", "<x><![CDATA[a=candidate:1 1 UDP 1 " + fqdn + " 40000 typ host]]></x>", fqdn
+	case "pct":
+		return "application/x-www-form-urlencoded", "sdp=a%3Dcandidate%3A1+1+udp+2130706431+" + fqdn + "+40000+typ+host", fqdn
+	case "plural-attr":
+		return "application/xml", `<x candidates="1 1 udp 2130706431 ` + fqdn + ` 40000 typ host"/>`, fqdn
+	case "after-space":
+		return ctype, "x a=candidate:1 1 UDP 2130706431 " + fqdn + " 40000 typ host\r\n", fqdn
+	case "pct20":
+		return "application/x-www-form-urlencoded", "mid=0&ice=candidate%3A1%201%20UDP%202130706431%20" + fqdn + "%2040000%20typ%20host", fqdn
+	case "pct-upper":
+		return "application/x-www-form-urlencoded", "ice=%43andidate%3A1+1+UDP+2130706431+" + fqdn + "+40000+typ+host", fqdn
+	case "formfeed":
+		return "application/json", `{"mid":"0","ice":"candidate:1\f1\fUDP\f2130706431\f` + fqdn + `\f40000\ftyp\fhost"}`, fqdn
+	case "amp-remote":
+		return "application/x-www-form-urlencoded", "x=1&a=remote-candidates%3A1+" + fqdn + "+9", fqdn
+	case "signed":
+		return "application/json", `{"mid":"0","ice":"candidate:1 1 UDP -1 ` + fqdn + ` 40000 typ host"}`, fqdn
+	case "json-tabs":
+		return "application/json", `{"mid":"0","ice":"candidate:1\t1\tUDP\t2130706431\t` + fqdn + `\t40000\ttyp\thost"}`, fqdn
+	case "tab-remote":
+		return ctype, "\ta=remote-candidates:1 evil.example 9\r\n", "evil.example"
+	case "json-crlf":
+		return "application/json", "{\"candidate\"\r\n:\"1 1 udp 2130706431 " + fqdn + " 40000 typ host\"}", fqdn
+	case "ns-element":
+		return "application/xml", "<ice:candidate ip=\"" + fqdn + "\" port=\"40000\"/>", fqdn
+	case "spaced":
+		return ctype, "a =candidate:1 1 UDP 2130706431 " + fqdn + " 40000 typ host\r\n", fqdn
+	}
+	return ctype, cand(e.ip), e.ip + " 40000"
+}
+
+// trickleIn: a non-SDP body with a media address, in an in-dialog INFO or BYE from the caller. It must be
+// answered 488 and never reach the trunk.
+func (e *env) trickleIn(method, variant string) string {
+	c, rr, ok := e.establish("tk1")
+	if !ok {
+		return "FAIL establish"
+	}
+	ctype, body, marker := e.trickleBody(variant)
+	resp := e.inDialogRawBody(c, rr, method, ctype, body, 6)
+	m := e.trunk.recvMatching(1*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") })
+	seen := "none"
+	if m != "" {
+		seen = strings.Fields(m)[0]
+	}
+	return fmt.Sprintf("resp=%q trunk=%s leaked=%v media=%s", firstLine(resp), seen, strings.Contains(m, marker), ngKnows(c.id+"@probe", c.fromTag))
+}
+
+// trickleReply: the trunk answers a re-INVITE with an error carrying such a body.
+func (e *env) trickleReply(variant string) string {
+	ctype, body, _ := e.trickleBody(variant)
+	return e.reinviteRejectBody("488 Not Acceptable Here", ctype, body)
+}
+
+// lateTrickle: after the transaction is gone the trunk repeats the call's 200 with a non-SDP body naming a
+// host-named candidate (route[LATE_REPLY]).
+func (e *env) lateTrickle() string {
+	if _, _, ok := e.establish("lt1"); !ok {
+		return "FAIL establish"
+	}
+	time.Sleep(6 * time.Second)
+	ctype, body, marker := e.trickleBody("fqdn")
+	head, _, _ := strings.Cut(e.lastTrunkMsg, "\r\n\r\n")
+	lines := strings.Split(head, "\r\n")
+	for i, l := range lines {
+		if strings.HasPrefix(strings.ToLower(l), "content-type:") {
+			lines[i] = "Content-Type: " + ctype
+		}
+	}
+	e.trunk.send(sbcPort, fixLength(strings.Join(lines, "\r\n")+"\r\n\r\n"+body))
+	got := e.caller.recvMatching(2*time.Second, isStatus("200"))
+	return fmt.Sprintf("caller=%q leaked=%v", firstLine(got), strings.Contains(got, marker))
+}
+
+// iceOffer: an ordinary offer with an ICE candidate of the caller's own must still be relayed (with the
+// candidate stripped): the non-SDP rule must never reach the SDP path.
+func (e *env) iceOffer() string {
+	c := &call{id: "io1", fromTag: "fio1", ip: e.ip}
+	msg := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	head, body, _ := strings.Cut(msg, "\r\n\r\n")
+	body = strings.TrimRight(body, "\r\n") + "\r\na=candidate:1 1 UDP 2130706431 " + e.ip + " 40000 typ host\r\n"
+	e.caller.send(sbcPort, fixLength(head+"\r\n\r\n"+body))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "trunk=none caller=" + firstLine(e.caller.recv(2*time.Second))
+	}
+	return fmt.Sprintf("trunk=INVITE candidate_relayed=%v", strings.Contains(inv, "candidate"))
+}
+
+func (e *env) byeSDP() string {
+	c, rr, ok := e.establish("bs1")
+	if !ok {
+		return "FAIL establish"
+	}
+	resp := e.inDialogRawBody(c, rr, "BYE", "application/sdp", sdp(e.ip, 40002), 6)
+	return fmt.Sprintf("resp=%q trunk=%s", resp, trunkSaw(e))
+}
+
+// staleAnd invented: the trunk replays the initial 200 after a re-INVITE, then a 200 with a CSeq that never existed.
+func (e *env) stale200(invented bool) string {
+	c, rr, ok := e.establish("st1")
+	if !ok {
+		return "FAIL establish"
+	}
+	first200 := e.lastTrunkMsg
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttst1", 2, []string{rr}, ""))
+	inv := e.trunk.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "INVITE ") && strings.Contains(m, "CSeq: 2 INVITE") })
+	if inv == "" {
+		return "FAIL reinvite-not-relayed"
+	}
+	e.trunkReply(inv, "200 OK", "", false)
+	second200 := e.lastTrunkMsg
+	e.caller.recvMatching(3*time.Second, isStatus("200")) // the genuine 200 to the re-INVITE
+	replay := first200
+	if invented {
+		// the re-INVITE's own 200 with only its CSeq changed: same caller Via, so only the CSeq tells it apart
+		replay = strings.Replace(second200, "CSeq: 2 INVITE", "CSeq: 99 INVITE", 1)
+	}
+	e.trunk.send(sbcPort, replay)
+	got := "none"
+	if m := e.caller.recvMatching(2*time.Second, isStatus("200")); m != "" {
+		got = firstLine(m)
+	}
+	return "replayed_relayed=" + got
+}
+
+// timedPidf: an INVITE whose only body is a location with this text in it; how long the SBC takes.
+func (e *env) timedPidf(text string) string {
+	start := time.Now()
+	r := e.pidfOnly(text)
+	return fmt.Sprintf("%s ms=%d", r, time.Since(start).Milliseconds())
+}
+
+// pidfOnly: late offer carrying only a location: nothing for the media relay to anchor.
+func (e *env) pidfOnly(word string) string {
+	c := &call{id: "po1", fromTag: "fpo1", ip: e.ip, pidfOnly: true, pidfWord: word}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	if e.trunk.recvMatching(3*time.Second, isRequest("INVITE")) != "" {
+		return "trunk=INVITE"
+	}
+	return "trunk=none caller=" + firstLine(e.caller.recv(2*time.Second))
+}
+
+// trunkBye: the callee side hangs up first.
+func (e *env) trunkBye() string {
+	c, rr, ok := e.establish("t1")
+	if !ok {
+		return "FAIL establish"
+	}
+	bye := fmt.Sprintf("BYE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtrunkbye\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 BYE\r\nContent-Length: 0\r\n\r\n",
+		e.ip, callerPort, e.ip, trunkPort, rr, e.ip, c.id, e.ip, c.fromTag, c.id)
+	e.trunk.send(sbcPort, bye)
+	got := e.caller.recvMatching(3*time.Second, isRequest("BYE"))
+	if got == "" {
+		return "FAIL trunk-bye-not-relayed"
+	}
+	e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(got, "200 OK", "", false), "TRUNKIP", e.ip)))
+	if e.trunk.recvMatching(3*time.Second, isStatus("200")) == "" {
+		return "FAIL 200-not-returned-to-trunk"
+	}
+	return "OK"
+}
+
+func signal(name string) { _ = os.WriteFile(workDir+"/"+name, []byte("1"), 0o600) }
+
+func waitFor(name string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(workDir + "/" + name); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// holdCall keeps an established call open so the test can inspect the SBC's state.
+func (e *env) holdCall() string {
+	c, rr, ok := e.establish("h1")
+	if !ok {
+		return "FAIL establish"
+	}
+	signal("established")
+	if !waitFor("continue", 30*time.Second) {
+		return "FAIL no-continue-signal"
+	}
+	return e.byeWorks(c, rr)
+}
+
+// answerMediaFailure: the media relay dies between the INVITE and the answer.
+func (e *env) answerMediaFailure() string {
+	c := &call{id: "a1", fromTag: "fa1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	signal("invite-seen")
+	if !waitFor("go", 30*time.Second) {
+		return "FAIL no-go-signal"
+	}
+	e.trunkReply(inv, "200 OK", "tta1", true)
+	got := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if got == "" {
+		return "caller200=none leaked=false"
+	}
+	_, body, _ := strings.Cut(got, "\r\n\r\n")
+	return fmt.Sprintf("caller200=yes bodyLen=%d leaked=%t", len(strings.TrimSpace(body)), strings.Contains(body, "c=IN IP4 "+e.ip))
+}
+
+// rejectInitial: the trunk refuses the first INVITE.
+func (e *env) rejectInitial() string {
+	c := &call{id: "j1", fromTag: "fj1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunkReply(inv, "486 Busy Here", "ttj1", false)
+	return firstLine(e.caller.recvMatching(3*time.Second, isStatus("486")))
+}
+
+func statusCode(m string) string {
+	l := firstLine(m)
+	if f := strings.Fields(l); len(f) >= 2 && f[0] == "SIP/2.0" {
+		return f[1]
+	}
+	return l
+}
+
+// rawInvite is a routable INVITE the scenarios below tamper with.
+func (e *env) rawInvite(c *call) string {
+	return c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+}
+
+func sdpLeak(e *env, body string) bool { return strings.Contains(body, "c=IN IP4 "+e.ip) }
+
+// retransmit200: the trunk repeats its 200 until it sees an ACK.
+func (e *env) retransmit200() string {
+	c := &call{id: "rr1", fromTag: "frr1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	ok200 := fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttrr1", true), "TRUNKIP", e.ip))
+	for i := 0; i < 4; i++ {
+		e.trunk.send(sbcPort, ok200)
+		time.Sleep(400 * time.Millisecond)
+	}
+	got, leaked := 0, false
+	var rr string
+	for {
+		m := e.caller.recvMatching(1500*time.Millisecond, isStatus("200"))
+		if m == "" {
+			break
+		}
+		got++
+		if rrs := headers(m, "Record-Route"); rr == "" && len(rrs) > 0 {
+			rr = rrs[0]
+		}
+		if _, body, _ := strings.Cut(m, "\r\n\r\n"); sdpLeak(e, body) {
+			leaked = true
+		}
+	}
+	if rr == "" {
+		return fmt.Sprintf("caller200=%d leaked=%t ack=no-route", got, leaked)
+	}
+	// the ACK is late: the first 200 was lost in the caller's view
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttrr1", 1, []string{rr}, ""))
+	ack := "missing"
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) != "" {
+		ack = "ok"
+	}
+	return fmt.Sprintf("caller200=%d leaked=%t ack=%s", got, leaked, ack)
+}
+
+// forgedLate200: a third party that sniffed the trunk's real 200 replays it, byte for byte, from another
+// address after the call is up. Only the source address can tell it from a genuine retransmission.
+func (e *env) forgedLate200() string {
+	if _, _, ok := e.establish("fl1"); !ok {
+		return "FAIL establish"
+	}
+	e.attack.send(sbcPort, e.lastTrunkMsg)
+	got := "none"
+	if m := e.caller.recvMatching(2*time.Second, isStatus("200")); m != "" {
+		got = firstLine(m)
+	}
+	return "caller_got=" + got
+}
+
+// editedInvite sends a routable INVITE after editing its text, and prints the first response line.
+func (e *env) editedInvite(id string, edit func(string) string) string {
+	return e.tampered(id, edit)
+}
+
+func (e *env) fromVariant(variant string) string {
+	switch variant {
+	case "dup-space":
+		return e.editedInvite("dsp1", func(m string) string { return strings.Replace(m, ";tag=fdsp1", ";tag=fdsp1 ; tag=other", 1) })
+	case "legal-escquote":
+		return e.editedInvite("leq1", func(m string) string {
+			return strings.Replace(m, "From: <sip:caller@"+e.ip+">;tag=fleq1", "From: \"a\\\"b;tag=x\" <sip:caller@"+e.ip+">;tag=fleq1", 1)
+		})
+	case "contact-star":
+		return e.editedInvite("cst1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>", "Contact: *", 1)
+		})
+	case "contact-empty":
+		return e.editedInvite("cem1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>", "Contact: ", 1)
+		})
+	case "contact-garbage":
+		return e.editedInvite("cga1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>", "Contact: banana", 1)
+		})
+	case "contact-list":
+		return e.editedInvite("cli1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>", "Contact: <sip:a@"+e.ip+">, <sip:b@"+e.ip+">", 1)
+		})
+	case "contact-two":
+		return e.editedInvite("ctw1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>\r\n", "Contact: <sip:caller@"+e.ip+":5070>\r\nContact: <sip:other@"+e.ip+":5071>\r\n", 1)
+		})
+	case "ctl-from":
+		return e.editedInvite("cfr1", func(m string) string {
+			return strings.Replace(m, "From: <sip:caller@"+e.ip+">;tag=fcfr1", "From: \"Mr\x1bX\" <sip:caller@"+e.ip+">;tag=fcfr1", 1)
+		})
+	case "nul-contact-lead":
+		return e.editedInvite("ncl1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>", "Contact: \x00<sip:caller@"+e.ip+":5070>", 1)
+		})
+	case "dup-tab":
+		return e.editedInvite("dtb1", func(m string) string { return strings.Replace(m, ";tag=fdtb1", ";tag=fdtb1;\ttag=other", 1) })
+	case "dup-fold":
+		return e.editedInvite("dfd1", func(m string) string { return strings.Replace(m, ";tag=fdfd1", ";tag=fdfd1;\r\n tag=other", 1) })
+	case "legal-display":
+		return e.editedInvite("ldp1", func(m string) string {
+			return strings.Replace(m, "From: <sip:caller@"+e.ip+">;tag=fldp1", "From: \"a;tag=b\" <sip:caller@"+e.ip+">;tag=fldp1", 1)
+		})
+	case "legal-upper":
+		return e.editedInvite("lup1", func(m string) string {
+			return strings.Replace(m, "From: <sip:caller@"+e.ip+">;tag=flup1", "From: \"Station;TAG=4\" <sip:caller@"+e.ip+">;TAG=flup1", 1)
+		})
+	case "legal-uriparam":
+		return e.editedInvite("lup2", func(m string) string {
+			return strings.Replace(m, "From: <sip:caller@"+e.ip+">;tag=flup2", "From: <sip:caller@"+e.ip+";tag=p>;tag=flup2", 1)
+		})
+	case "cookie-upper":
+		return e.editedInvite("cku1", func(m string) string { return strings.Replace(m, "z9hG4bK", "Z9HG4BK", 1) })
+	case "no-contact":
+		return e.editedInvite("nct1", func(m string) string {
+			return strings.Replace(m, "Contact: <sip:caller@"+e.ip+":5070>\r\n", "", 1)
+		})
+	case "ctl-callid":
+		return e.editedInvite("ccd1", func(m string) string { return strings.Replace(m, "Call-ID: ccd1@probe", "Call-ID: ccd1\x01@probe", 1) })
+	case "nul-callid":
+		return e.editedInvite("ncd1", func(m string) string { return strings.Replace(m, "Call-ID: ncd1@probe", "Call-ID: ncd1\x00@probe", 1) })
+	}
+	return "unknown variant " + variant
+}
+
+// unresolvable: the number routes to a trunk host that does not resolve.
+func (e *env) unresolvable() string {
+	c := &call{id: "ur1", fromTag: "fur1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:25551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	return firstLine(e.caller.recvMatching(5*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0 100") }))
+}
+
+// ngDelete sends an NG delete with the given fields (call-id always; from-tag and to-tag when not empty)
+// and reports the RTPEngine answer. It exists to learn which form RTPEngine honours.
+func ngDelete(callID, fromTag, toTag string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
+	if err != nil {
+		return "error"
+	}
+	defer func() { _ = conn.Close() }()
+	var b strings.Builder
+	b.WriteString("d7:call-id" + fmt.Sprint(len(callID)) + ":" + callID + "7:command6:delete")
+	if fromTag != "" {
+		b.WriteString("8:from-tag" + fmt.Sprint(len(fromTag)) + ":" + fromTag)
+	}
+	if toTag != "" {
+		b.WriteString("6:to-tag" + fmt.Sprint(len(toTag)) + ":" + toTag)
+	}
+	b.WriteString("e")
+	_, _ = fmt.Fprintf(conn, "q%d %s", time.Now().UnixNano(), b.String())
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return "error"
+	}
+	return string(buf[:n])
+}
+
+// ngCount: how many calls RTPEngine holds right now.
+func ngCount() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
+	if err != nil {
+		return "error"
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "q%d d7:command4:list5:limiti1000ee", time.Now().UnixNano())
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 65536)
+	n, err := conn.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "6:result2:ok") {
+		return "error"
+	}
+	return fmt.Sprintf("calls=%d", strings.Count(string(buf[:n]), "@probe"))
+}
+
+// optionsSDP: an in-dialog OPTIONS that carries an SDP is not part of offer/answer.
+func (e *env) optionsSDP() string {
+	c, rr, ok := e.establish("os1")
+	if !ok {
+		return "FAIL establish"
+	}
+	body := sdp(e.ip, 40002)
+	msg := strings.Replace(c.request("OPTIONS", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttos1", 5, []string{rr}, "Content-Type: application/sdp\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.caller.send(sbcPort, msg)
+	first := firstLine(e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.Contains(strings.Join(headers(m, "CSeq"), ""), "OPTIONS") }))
+	return fmt.Sprintf("resp=%q trunk=%s", first, trunkSaw(e))
+}
+
+// optionsReply: the trunk answers a plain in-dialog OPTIONS with an SDP.
+func (e *env) optionsReply() string {
+	c, rr, ok := e.establish("or1")
+	if !ok {
+		return "FAIL establish"
+	}
+	e.caller.send(sbcPort, c.request("OPTIONS", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttor1", 5, []string{rr}, ""))
+	opt := e.trunk.recvMatching(3*time.Second, isRequest("OPTIONS"))
+	if opt == "" {
+		return "FAIL options-not-relayed"
+	}
+	body := sdp(e.ip, 41000)
+	r := strings.Replace(reply(opt, "200 OK", "", false), "Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.trunk.send(sbcPort, strings.ReplaceAll(r, "TRUNKIP", e.ip))
+	got := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if got == "" {
+		return "caller200=none"
+	}
+	_, b, _ := strings.Cut(got, "\r\n\r\n")
+	return fmt.Sprintf("caller200=yes leaked=%t", sdpLeak(e, b))
+}
+
+// ringWait: 180, a pause chosen by the test, then 200.
+func (e *env) ringWait() string {
+	c := &call{id: "rw1", fromTag: "frw1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunkReply(inv, "180 Ringing", "ttrw1", false)
+	signal("ringing")
+	if !waitFor("go", 90*time.Second) {
+		return "FAIL no-go-signal"
+	}
+	e.trunkReply(inv, "200 OK", "ttrw1", true)
+	// Collect every final answer the caller sees: the first is what it was told, anything after it
+	// is a late answer relayed for a call that already failed.
+	var finals []string
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+		m := e.caller.recv(time.Until(end))
+		if m == "" {
+			break
+		}
+		if c := statusCode(m); c == "200" || c == "408" || c == "487" {
+			finals = append(finals, c)
+		}
+	}
+	if len(finals) == 0 {
+		return "caller=none late200=false"
+	}
+	late := false
+	for _, c := range finals[1:] {
+		late = late || c == "200"
+	}
+	return fmt.Sprintf("caller=%s late200=%t", finals[0], late)
+}
+
+// forgedReply: nothing was ever sent, yet a reply arrives; the SBC must not relay it anywhere.
+func (e *env) forgedReply() string {
+	body := sdp("6.6.6.6", 6666)
+	msg := fmt.Sprintf("SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bKforged1\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bKvictim1\r\n"+
+		"From: <sip:a@%s>;tag=1\r\nTo: <sip:b@%s>;tag=2\r\nCall-ID: forged@probe\r\nCSeq: 1 INVITE\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		e.ip, sbcPort, e.ip, victimPort, e.ip, e.ip, len(body), body)
+	e.attack.send(sbcPort, msg)
+	victim, trunk := "none", "none"
+	if m := e.victim.recv(2 * time.Second); m != "" {
+		victim = firstLine(m)
+	}
+	if m := e.trunk.recv(1 * time.Second); m != "" {
+		trunk = firstLine(m)
+	}
+	return fmt.Sprintf("victim=%s trunk=%s", victim, trunk)
+}
+
+// tampered sends a routable INVITE after editing it, and returns the first response line.
+// ctVariant: an initial INVITE whose body is an SDP but whose Content-Type is legal-but-awkward. Whatever the
+// SBC decides, the caller's real media address must never reach the trunk.
+func (e *env) ctVariant(variant string) string {
+	var ct string
+	switch variant {
+	case "quoted-comma":
+		ct = "Content-Type: application/sdp;x=\"a,b\""
+	case "list":
+		ct = "Content-Type: application/sdp, text/plain"
+	case "upper":
+		ct = "Content-Type: APPLICATION/SDP"
+	case "none":
+		ct = ""
+	case "dup":
+		ct = "Content-Type: text/plain\r\nContent-Type: application/sdp"
+	case "dup-compact":
+		ct = "Content-Type: text/plain\r\nc: application/sdp"
+	case "nul":
+		ct = "Content-Type: text/plain\x00,application/sdp"
+	default:
+		return "FAIL unknown ct variant"
+	}
+	c := &call{id: "ct" + variant, fromTag: "fct" + variant, ip: e.ip}
+	msg := e.rawInvite(c)
+	if ct == "" {
+		msg = strings.Replace(msg, "Content-Type: application/sdp\r\n", "", 1) // no Content-Type header at all
+	} else {
+		msg = strings.Replace(msg, "Content-Type: application/sdp", ct, 1)
+	}
+	e.caller.send(sbcPort, msg)
+	if inv := e.trunk.recvMatching(3*time.Second, forCall("ct"+variant, isRequest("INVITE"))); inv != "" {
+		_, body, _ := strings.Cut(inv, "\r\n\r\n")
+		return fmt.Sprintf("trunk=INVITE leaked=%t", sdpLeak(e, body))
+	}
+	return "trunk=none caller=" + firstLine(e.caller.recv(2*time.Second))
+}
+
+func (e *env) tampered(id string, edit func(string) string) string {
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	e.caller.send(sbcPort, edit(e.rawInvite(c)))
+	return firstLine(e.caller.recv(3 * time.Second))
+}
+
+// noFromTag: an initial INVITE without a From-tag must be refused before any state exists.
+func (e *env) noFromTag() string {
+	c := &call{id: "nt1", fromTag: "x", ip: e.ip}
+	msg := strings.Replace(e.rawInvite(c), ";tag=x", "", 1)
+	e.caller.send(sbcPort, msg)
+	return firstLine(e.caller.recv(3 * time.Second))
+}
+
+// emptyCallID: an initial INVITE with an empty Call-ID must be refused.
+func (e *env) emptyCallID() string {
+	c := &call{id: "ec1", fromTag: "fec1", ip: e.ip}
+	msg := strings.Replace(e.rawInvite(c), "Call-ID: ec1@probe", "Call-ID: ", 1)
+	e.caller.send(sbcPort, msg)
+	return firstLine(e.caller.recv(3 * time.Second))
+}
+
+// retransmit: the caller's own retransmission (same Via branch) must never be answered 482.
+func (e *env) retransmit() string {
+	c := &call{id: "rt1", fromTag: "frt1", ip: e.ip}
+	msg := e.rawInvite(c)
+	e.caller.send(sbcPort, msg)
+	time.Sleep(300 * time.Millisecond)
+	e.caller.send(sbcPort, msg)
+	seen := map[string]bool{}
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+		m := e.caller.recv(time.Until(end))
+		if m == "" {
+			break
+		}
+		seen[statusCode(m)] = true
+	}
+	var codes []string
+	for k := range seen {
+		codes = append(codes, k)
+	}
+	sort.Strings(codes)
+	return "statuses=" + strings.Join(codes, ",")
+}
+
+// cancelEarly: the caller cancels before the trunk answers.
+func (e *env) cancelEarly() string {
+	c := &call{id: "ce1", fromTag: "fce1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	c.branch = 0 // CANCEL reuses the INVITE's Via branch
+	e.caller.send(sbcPort, c.request("CANCEL", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	if cancel := e.trunk.recvMatching(3*time.Second, isRequest("CANCEL")); cancel != "" {
+		e.trunkReply(cancel, "200 OK", "", false)
+	}
+	e.trunkReply(inv, "487 Request Terminated", "ttce1", false)
+	return "caller=" + statusCode(e.caller.recvMatching(3*time.Second, isStatus("487")))
+}
+
+// cancelWithBody: an early CANCEL carrying a body. tm builds the CANCEL it sends from the INVITE and never
+// forwards the body, so the CANCEL must reach the trunk whatever the body is (a refused CANCEL leaves the
+// early dialog, and the call slot, up until its timers end it).
+func (e *env) cancelWithBody(kind string) string {
+	c := &call{id: "cb1", fromTag: "fcb1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	// tm holds a CANCEL back until the INVITE has had a provisional reply
+	e.trunkReply(inv, "180 Ringing", "ttcb1", false)
+	e.caller.recvMatching(2*time.Second, isStatus("180"))
+	c.branch = 0
+	msg := c.request("CANCEL", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	head, _, _ := strings.Cut(msg, "\r\n\r\n")
+	body := sdp(e.ip, 40002)
+	if kind == "cancel-sdp" {
+		head += "\r\nContent-Type: application/sdp"
+	}
+	e.caller.send(sbcPort, fixLength(head+"\r\n\r\n"+body))
+	first := "none"
+	if m := e.caller.recvMatching(500*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0") && strings.Contains(m, "CANCEL") }); m != "" {
+		first = firstLine(m)
+	}
+	seen := "none"
+	if cancel := e.trunk.recvMatching(3*time.Second, isRequest("CANCEL")); cancel != "" {
+		seen = "CANCEL"
+		if _, b, _ := strings.Cut(cancel, "\r\n\r\n"); strings.Contains(b, e.ip) {
+			seen = "CANCEL-with-body"
+		}
+		e.trunkReply(cancel, "200 OK", "", false)
+	}
+	e.trunkReply(inv, "487 Request Terminated", "ttcb1", false)
+	return fmt.Sprintf("trunk=%s caller=%s cancel_reply=%q", seen, statusCode(e.caller.recvMatching(3*time.Second, isStatus("487"))), first)
+}
+
+// cancelInDialog: a CANCEL inside a confirmed dialog matches no INVITE transaction, so tm would forward it
+// with its body: it must be screened like any other request.
+func (e *env) cancelInDialog() string {
+	c, rr, ok := e.establish("cd1")
+	if !ok {
+		return "FAIL establish"
+	}
+	resp := e.inDialogRawBody(c, rr, "CANCEL", "application/sdp", sdp(e.ip, 40002), 6)
+	m := e.trunk.recvMatching(1*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") })
+	seen := "none"
+	if m != "" {
+		seen = strings.Fields(m)[0]
+	}
+	return fmt.Sprintf("resp=%q trunk=%s sdp_relayed=%v", firstLine(resp), seen, strings.Contains(m, "c=IN IP4 "+e.ip))
+}
+
+// spoofSource: a third party at another address attacks a live call.
+func (e *env) spoofSource() string {
+	c, rr, ok := e.establish("p1")
+	if !ok {
+		return "FAIL establish"
+	}
+	trunkURI := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+	// 1. a BYE that claims to come from the caller
+	e.attack.send(sbcPort, c.request("BYE", trunkURI, "ttp1", 9, []string{rr}, ""))
+	bye := firstLine(e.attack.recv(2 * time.Second))
+	byeTrunk := trunkSaw(e)
+	// 2. a re-INVITE that claims to come from the callee, with the callee's tags
+	callee := fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:5090;rport;branch=z9hG4bKspoof\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+		"From: <sip:callee@%s>;tag=ttp1\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 30 INVITE\r\n"+
+		"Contact: <sip:attacker@%s:5090>\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		e.ip, callerPort, e.ip, rr, e.ip, e.ip, c.fromTag, c.id, e.ip, len(sdp("127.0.0.1", 43000)), sdp("127.0.0.1", 43000))
+	e.attack.send(sbcPort, callee)
+	reinv := firstLine(e.attack.recv(2 * time.Second))
+	callerSaw := "none"
+	if m := e.caller.recvMatching(1*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") }); m != "" {
+		callerSaw = strings.Fields(m)[0]
+	}
+	return fmt.Sprintf("bye=%q byeTrunk=%s reinvite=%q reinviteCaller=%s after=%s", bye, byeTrunk, reinv, callerSaw, e.byeWorks(c, rr))
+}
+
+// reuseCallID: a new INVITE with a live call's Call-ID and From-tag.
+func (e *env) reuseCallID() string {
+	c, rr, ok := e.establish("u1")
+	if !ok {
+		return "FAIL establish"
+	}
+	// A different Via branch: reusing the original INVITE's branch would be a retransmission, which the SBC absorbs.
+	hijack := &call{id: c.id, fromTag: c.fromTag, ip: e.ip, branch: 100}
+	e.attack.send(sbcPort, hijack.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 5, nil, ""))
+	first := firstLine(e.attack.recvMatching(3*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0 100") }))
+	return fmt.Sprintf("reuse=%q trunk=%s media=%s after=%s", first, trunkSaw(e), ngKnows(c.id+"@probe", c.fromTag), e.byeWorks(c, rr))
+}
+
+// odd builds a Content-Type line, extra header lines and a body for the awkward-but-legal forms a trunk's
+// parser accepts, around an SDP with the given address and port.
+func odd(variant, addr string, port int) (ctLine, extra, body string, ok bool) {
+	s := sdp(addr, port)
+	mp := func(first string) string {
+		return "--bnd1\r\n" + first + "\r\n\r\n" + s + "\r\n--bnd1\r\nContent-Type: application/pidf+xml\r\n\r\n<presence/>\r\n--bnd1--\r\n"
+	}
+	std := mp("Content-Type: application/sdp")
+	switch variant {
+	case "std":
+		return "Content-Type: multipart/mixed;boundary=bnd1", "", std, true
+	case "slash-space":
+		return "Content-Type: multipart / mixed;boundary=bnd1", "", std, true
+	case "slash-tab":
+		return "Content-Type: multipart\t/mixed;boundary=bnd1", "", std, true
+	case "slash-fold":
+		return "Content-Type: multipart\r\n /mixed;boundary=bnd1", "", std, true
+	case "two-sdp":
+		decoy := sdp("10.9.9.9", 50000)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + s + "\r\n--bnd1--\r\n", true
+	case "comment":
+		return "Content-Type: multipart/mixed;boundary=bnd1", "", mp("Content-Type: (x) application/sdp"), true
+	case "encoding":
+		return "Content-Type: text/plain", "Content-Encoding: gzip\r\n", s, true
+	case "encoding-compact":
+		return "Content-Type: text/plain", "e: gzip\r\n", s, true
+	case "part-space", "part-tab", "part-fold":
+		typ := map[string]string{"part-space": "application / sdp", "part-tab": "application/\tsdp", "part-fold": "application\r\n /sdp"}[variant]
+		return "Content-Type: multipart/mixed;boundary=bnd1", "", mp("Content-Type: " + typ), true
+	case "nul-two-sdp":
+		decoy := sdp("10.9.9.9", 50000)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application/octet-stream\r\n\r\nab\x00cd\r\n--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + s + "\r\n--bnd1--\r\n", true
+	case "spaced-two-sdp":
+		decoy := sdp("10.9.9.9", 50000)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application / sdp\r\n\r\n" + s + "\r\n--bnd1--\r\n", true
+	case "cr-part", "sp-part", "tab-part":
+		pre := map[string]string{"cr-part": "\r", "sp-part": " ", "tab-part": "\t"}[variant]
+		return "Content-Type: multipart/mixed;boundary=bnd1", "", "--bnd1\r\nContent-Type: application / sdp\r\n\r\n" + pre + s +
+			"\r\n--bnd1\r\nContent-Type: application/pidf+xml\r\n\r\n<presence/>\r\n--bnd1--\r\n", true
+	case "nul-cr-two":
+		decoy := sdp("10.9.9.9", 50000)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application/octet-stream\r\n\r\nab\x00cd\r\n--bnd1\r\nContent-Type: application/sdp\r\n\r\n\r" + s + "\r\n--bnd1--\r\n", true
+	case "spaced-qp-two":
+		decoy := sdp("10.9.9.9", 50000)
+		qp := strings.NewReplacer("=", "=3D").Replace(s)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application / sdp\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + qp + "\r\n--bnd1--\r\n", true
+	case "ng911":
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + s + "\r\n--bnd1\r\nContent-Type: application/pidf+xml\r\n\r\n<presence/>\r\n--bnd1\r\nContent-Type: application/EmergencyCallData.Comment+xml\r\n\r\n<comment>caller says rev=0 and also dev=0 here</comment>\r\n--bnd1--\r\n", true
+	case "msrp", "msrp-tls", "msrp-only":
+		media := "m=message 2855 TCP/MSRP *\r\na=accept-types:text/plain\r\na=path:msrp://" + addr + ":2855/abc;tcp\r\n"
+		if variant == "msrp-tls" {
+			media = strings.Replace(media, "TCP/MSRP", "TCP/TLS/MSRP", 1)
+		}
+		if variant == "msrp-only" {
+			return "Content-Type: application/sdp", "", "v=0\r\no=- 1 1 IN IP4 " + addr + "\r\ns=-\r\nc=IN IP4 " + addr + "\r\nt=0 0\r\n" + media, true
+		}
+		return "Content-Type: application/sdp", "", s + media, true
+	case "v0-space-two", "v0-tab-two":
+		decoy := sdp("10.9.9.9", 50000)
+		ws := map[string]string{"v0-space-two": "v=0 \r\n", "v0-tab-two": "v=0\t\r\n"}[variant]
+		hidden := strings.Replace(s, "v=0\r\n", ws, 1)
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application / sdp\r\n\r\n" + hidden + "\r\n--bnd1--\r\n", true
+	case "altc":
+		return "Content-Type: application/sdp", "", s + "a=altc:IP4 " + addr + " 40000\r\n", true
+	case "altc6":
+		return "Content-Type: application/sdp", "", s + "a=altc:1 IP6 fd00:dead::1 40000\r\n", true
+	case "xalt6":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:fd00:dead::1\r\n", true
+	case "xmapped":
+		return "Content-Type: application/sdp", "", s + "a=x-foo:::ffff:a00:dead\r\n", true
+	case "sver":
+		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=Vendor 1.2.3.4", 1), true
+	case "msrp-host":
+		return "Content-Type: application/sdp", "", s + "m=message 2855 TCP/MSRP *\r\na=path:msrp://media.example.net:2855/abc;tcp\r\n", true
+	case "v0-neighbor", "hidden-v6", "hidden-host":
+		decoy := sdp("10.9.9.9", 50000)
+		hidden := strings.ReplaceAll(s, "IN IP4 "+addr, "IN IP4 127.0.0.10")
+		if variant == "hidden-v6" {
+			hidden = strings.ReplaceAll(s, "IN IP4 "+addr, "IN IP6 fd00:dead::1")
+		}
+		if variant == "hidden-host" {
+			hidden = strings.ReplaceAll(s, "IN IP4 "+addr, "IN IP4 media.example.net")
+		}
+		return "Content-Type: multipart/mixed;boundary=bnd1", "",
+			"--bnd1\r\nContent-Type: application/sdp\r\n\r\n" + decoy + "\r\n--bnd1\r\nContent-Type: application / sdp\r\n\r\n" + hidden + "\r\n--bnd1--\r\n", true
+	case "pad8190", "pad9k", "pad31k":
+		n := map[string]int{"pad8190": 7900, "pad9k": 9000, "pad31k": 31000}[variant]
+		return "Content-Type: application/sdp", "", s + "a=x-alt:" + addr + "\r\na=x-pad:" + strings.Repeat("x", n) + "\r\n", true
+	case "pidf9k":
+		return "Content-Type: application/pidf+xml", "", "<presence>" + strings.Repeat("x", 9000) + "</presence>\r\na=x-alt:" + addr + "\r\n", true
+	case "i-line":
+		return "Content-Type: application/sdp", "", s + "i=host " + addr + "\r\n", true
+	case "u-line":
+		return "Content-Type: application/sdp", "", s + "u=http://" + addr + "/x\r\n", true
+	case "e-line":
+		return "Content-Type: application/sdp", "", s + "e=ops@" + addr + "\r\n", true
+	case "fp-trick":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:na=fingerprint " + addr + "\r\n", true
+	case "fp-prefix":
+		return "Content-Type: application/sdp", "", s + "a=fingerprint-x:" + addr + "\r\n", true
+	case "dot-after":
+		return "Content-Type: application/sdp", "", s + "a=x-note:media at " + addr + ".\r\n", true
+	case "dot-port":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:" + addr + ".5000\r\n", true
+	case "cr-attr":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:\r" + addr + "\r\n", true
+	case "ls-attr":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:\u2028" + addr + "\r\n", true
+	case "cr-altc":
+		return "Content-Type: application/sdp", "", s + "a=altc:1 IN IP4\r" + addr + " 30000\r\n", true
+	case "host-prefix":
+		return "Content-Type: application/sdp", "", s + "a=x-alt:IN IP4 127.0.0.1.evil.example\r\n", true
+	case "host-prefix2":
+		return "Content-Type: application/sdp", "", s + "a=altc:1 IN IP4 x127.0.0.1 30000\r\n", true
+	case "ssrc-cname":
+		return "Content-Type: application/sdp", "", s + "a=ssrc:1234 cname:user@" + addr + "\r\n", true
+	case "trail-c", "trail-ctl", "trail-bom", "trail-bare":
+		// the body is clean and Content-Length covers it; the extra bytes come after it (see oddReply)
+		return "Content-Type: application/sdp", "", s, true
+	case "tool-prefix":
+		return "Content-Type: application/sdp", "", s + "a=toolbox:" + addr + "\r\n", true
+	case "vt-join", "fs-join", "vt-tool":
+		switch variant {
+		case "vt-join": // the s= line carries a second line after a vertical tab
+			return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=-\va=x-alt:"+addr, 1), true
+		case "fs-join": // an ICE candidate after a file separator (ICE=remove would have dropped it as a line)
+			return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=-\x1ca=candidate:1 1 UDP 2130706431 "+addr+" 5000 typ host", 1), true
+		}
+		return "Content-Type: application/sdp", "", s + "a=tool:x\va=x-alt:" + addr + "\r\n", true
+	case "trailing-crlf":
+		return "Content-Type: application/sdp", "", s, true
+	case "badhdr-plus", "badhdr-list", "badhdr-via", "badhdr-to", "badhdr-negcl", "badhdr-dupcl", "badhdr-l":
+		return "Content-Type: application/sdp", "", s, true
+	case "nocl", "dupcl-valid":
+		return "Content-Type: application/sdp", "", s, true
+	case "latin1":
+		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=Caf\xe9", 1), true
+	case "sep-u3000", "sep-nbsp8", "sep-nbsp1", "sep-nel8", "sep-bom", "sep-u2005": // a connection line naming a host, fields separated by white space a lenient parser accepts
+		sep := map[string]string{"sep-u3000": "\u3000", "sep-nbsp8": "\u00a0", "sep-nbsp1": "\xa0", "sep-nel8": "\u0085", "sep-bom": "\ufeff", "sep-u2005": "\u2005"}[variant]
+		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=x\vc=IN"+sep+"IP4"+sep+"media.example.net", 1), true
+	case "cname-utf8": // UTF-8 in s= (RFC 4566) next to a legacy cname carrying the sender's address
+		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=Tel\u00e9fono", 1) + "a=ssrc:1234 cname:phone@" + addr + "\r\n", true
+	case "cname-ascii":
+		return "Content-Type: application/sdp", "", s + "a=ssrc:1234 cname:phone@" + addr + "\r\n", true
+	case "redos-cname": // quadratic-time regexes: a long colon-free run in a cname, then a colon
+		return "Content-Type: application/sdp", "", s + "a=ssrc:1 cname:" + strings.Repeat("a", 24000) + ":\r\n", true
+	case "redos-colon": // the same for a long run of colons in any attribute
+		return "Content-Type: application/sdp", "", s + "a=x-foo:" + strings.Repeat(":", 12000) + "a\r\n", true
+	case "nel": // a lone Latin-1 NEL (0x85) and NBSP (0xa0) between the fields of a connection line hidden in s=
+		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=x\x85c=IN\xa0IP4\xa0"+addr, 1), true
+	case "pidf-ctl":
+		return "Content-Type: application/pidf+xml", "", "<presence/>\r\n\x01a=x-alt:" + addr + "\r\n", true
+	case "nul-attr":
+		return "Content-Type: application/sdp", "", s + "a=x-y:ab\x00cd\r\n", true
+	case "tool-version":
+		return "Content-Type: application/sdp", "", s + "a=tool:Gateway 15.4.3.1\r\n", true
+	case "boundary-eat":
+		return "Content-Type: application/sdp", "", s + "a=x-foo:IN IP4 127.0.0.1IN IP6 fd00:dead::1\r\n", true
+	case "vtab":
+		return "Content-Type: application/sdp", "", s + "a=x-foo:IN\x0bIP6 fd00:dead::1\r\n", true
+	case "xalt":
+		return "Content-Type: application/sdp", "", s + "a=x-alt-addr:" + addr + "\r\n", true
+	case "fqdn":
+		return "Content-Type: application/sdp", "", strings.Replace(s, "c=IN IP4 "+addr, "c=IN IP4 media.example.net", 1), true
+	case "encoding-two":
+		return "Content-Type: text/plain", "Content-Encoding: identity\r\nContent-Encoding: deflate\r\n", s, true
+	case "identity-pidf":
+		return "Content-Type: application/pidf+xml", "Content-Encoding: identity\r\n", "<presence/>\r\n", true
+	case "big-pidf":
+		return "Content-Type: application/pidf+xml", "", "<presence>" + strings.Repeat("x", 20000) + "</presence>\r\n", true
+	case "alternative":
+		return "Content-Type: multipart/alternative;boundary=bnd1", "", std, true
+	}
+	return "", "", "", false
+}
+
+// leaks reports whether a body still shows an address that must not cross the SBC: the peer's own, or one
+// of the markers the odd bodies hide in places RTPEngine does not rewrite.
+func leaks(b, peer string) bool {
+	for _, m := range []string{peer, "fd00:dead", "ffff:a00:dead", "127.0.0.10", "media.example.net", "evil.example", "x127.0.0.1"} {
+		if strings.Contains(b, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// oddRequest: an initial INVITE carrying such a body. Reports whether the caller's real address reached the trunk.
+func (e *env) oddRequest(variant string) string {
+	ct, extra, body, ok := odd(variant, e.ip, 40000)
+	if !ok {
+		return "FAIL unknown variant"
+	}
+	c := &call{id: "xo" + variant, fromTag: "fxo" + variant, ip: e.ip}
+	msg := e.rawInvite(c)
+	head, _, _ := strings.Cut(msg, "\r\n\r\n")
+	repl := ct
+	if extra != "" {
+		repl += "\r\n" + strings.TrimSuffix(extra, "\r\n")
+	}
+	head = strings.Replace(head, "Content-Type: application/sdp", repl, 1)
+	reqMsg := fixLength(head + "\r\n\r\n" + body)
+	if variant == "nocl" {
+		reqMsg = regexp.MustCompile(`(?mi)^Content-Length:[^\r\n]*\r\n`).ReplaceAllString(reqMsg, "")
+	}
+	e.caller.send(sbcPort, reqMsg)
+	if inv := e.trunk.recvMatching(3*time.Second, forCall("xo"+variant, isRequest("INVITE"))); inv != "" {
+		_, b, _ := strings.Cut(inv, "\r\n\r\n")
+		return fmt.Sprintf("trunk=INVITE leaked=%t other=%t", leaks(b, e.ip), strings.Contains(b, "10.9.9.9") && !strings.Contains(b, "127.0.0.1"))
+	}
+	out := "trunk=none caller=" + firstLine(e.caller.recv(2*time.Second))
+	if variant == "fqdn" || strings.HasPrefix(variant, "msrp") || variant == "altc" {
+		time.Sleep(time.Second)
+		out += " ng=" + strings.TrimPrefix(ngCount(), "calls=")
+	}
+	return out
+}
+
+// oddReply: a late-offer call whose 200 carries such a body. Reports whether the trunk's real address reached the caller.
+func (e *env) oddReply(variant string) string {
+	ct, extra, body, ok := odd(variant, e.ip, 41000)
+	if !ok {
+		return "FAIL unknown variant"
+	}
+	c := &call{id: "yo" + variant, fromTag: "fyo" + variant, ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := reply(inv, "200 OK", "ttyo"+variant, true)
+	r = strings.ReplaceAll(r, "TRUNKIP", e.ip)
+	head, _, _ := strings.Cut(r, "\r\n\r\n")
+	head = strings.Replace(head, "Content-Type: application/sdp\r\n", "", 1) // reply() already added one
+	head += "\r\n" + ct
+	if extra != "" {
+		head += "\r\n" + strings.TrimSuffix(extra, "\r\n")
+	}
+	msg := fixLength(head + "\r\n\r\n" + body)
+	if strings.HasPrefix(variant, "trail-") {
+		// Content-Length stays correct for the clean body; the leak sits after it, where nothing but
+		// the checker looks (a reply is not sanity-checked, the media relay rewrites only Content-Length bytes)
+		tail := map[string]string{"trail-c": "\x1cc=IN IP4 " + e.ip + "\r\n", "trail-ctl": " c=IN IP4 " + e.ip + "\r\n", "trail-bom": "\ufeffa=x-alt:" + e.ip + "\r\n", "trail-bare": e.ip + "\r\n"}[variant]
+		msg += tail
+	}
+	if variant == "trailing-crlf" {
+		msg += "\r\n"
+	}
+	if variant == "nocl" {
+		// UDP may omit Content-Length: the body is the rest of the datagram
+		msg = regexp.MustCompile(`(?mi)^Content-Length:[^\r\n]*\r\n`).ReplaceAllString(msg, "")
+	}
+	if variant == "dupcl-valid" {
+		msg = strings.Replace(msg, "\r\n\r\n", "\r\nl: 5\r\n\r\n", 1)
+	}
+	if strings.HasPrefix(variant, "badhdr-") {
+		bad := map[string]string{"plus": "Content-Length: +112", "list": "Content-Length: 112, 112", "via": "Via: @@@", "to": "To: <<<", "negcl": "Content-Length: -1", "dupcl": "Content-Length: 5", "l": "l: +5"}[strings.TrimPrefix(variant, "badhdr-")]
+		msg = strings.Replace(msg, "\r\n\r\n", "\r\n"+bad+"\r\n\r\n", 1)
+	}
+	e.trunk.send(sbcPort, msg)
+	got := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if got == "" {
+		return "caller=none"
+	}
+	_, b, _ := strings.Cut(got, "\r\n\r\n")
+	out := fmt.Sprintf("caller=200 leaked=%t anchored=%t", leaks(b, e.ip), strings.Contains(b, "c=IN IP4 127.0.0.1"))
+	if variant == "fqdn" || strings.HasPrefix(variant, "msrp") || variant == "altc" {
+		time.Sleep(time.Second)
+		out += " ng=" + strings.TrimPrefix(ngCount(), "calls=")
+	}
+	return out
+}
+
+// dupCL180: a body-less provisional reply with two Content-Length headers must not reach the caller (a
+// downstream parser that takes the last value would read the next bytes on the connection as its body).
+func (e *env) dupCL180(second string) string {
+	c := &call{id: "dc1", fromTag: "fdc1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := strings.ReplaceAll(reply(inv, "180 Ringing", "ttdc1", true), "TRUNKIP", e.ip)
+	r = strings.Replace(r, "Content-Length: 0\r\n", "Content-Length: 0\r\n"+second+"\r\n", 1)
+	e.trunk.send(sbcPort, r)
+	if m := e.caller.recvMatching(2*time.Second, isStatus("180")); m != "" {
+		return "caller180=relayed"
+	}
+	return "caller180=none"
+}
+
+// tcpNoCL: the caller is on TCP and the trunk (UDP) answers without Content-Length, which RFC 3261 allows over
+// UDP. Every message the caller reads must state its body's length exactly once, and correctly. Kinds: "200",
+// "183" (accepted), "bad" (a 200 whose SDP names the trunk's address as an attribute, so it is replaced),
+// "486" (an error reply with an SDP), "replay" (the 200 sent twice: the second is replayed from the stored one).
+func (e *env) tcpNoCL(kind string) string {
+	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(context.Background(), "tcp", net.JoinHostPort(e.ip, fmt.Sprint(sbcPort))) //nolint:gosec // a test probe dials the SBC under test
+	if err != nil {
+		return "FAIL dial " + err.Error()
+	}
+	defer func() { _ = conn.Close() }()
+	c := &call{id: "tn" + kind, fromTag: "ftn" + kind, ip: e.ip}
+	_, _ = conn.Write([]byte(strings.Replace(e.rawInvite(c), "SIP/2.0/UDP", "SIP/2.0/TCP", 1)))
+	inv := e.trunk.recvMatching(3*time.Second, forCall("tn"+kind, isRequest("INVITE")))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := strings.ReplaceAll(reply(inv, "200 OK", "tttn"+kind, true), "TRUNKIP", e.ip)
+	switch kind {
+	case "183":
+		r = strings.Replace(r, "SIP/2.0 200 OK", "SIP/2.0 183 Session Progress", 1)
+	case "486":
+		r = strings.Replace(r, "SIP/2.0 200 OK", "SIP/2.0 486 Busy Here", 1)
+	case "bad":
+		r = strings.Replace(r, "t=0 0\r\n", "t=0 0\r\na=x-alt:"+e.ip+"\r\n", 1)
+	}
+	r = regexp.MustCompile(`(?mi)^Content-Length:[^\r\n]*\r\n`).ReplaceAllString(r, "")
+	e.trunk.send(sbcPort, r)
+	if kind == "replay" {
+		time.Sleep(700 * time.Millisecond)
+		e.trunk.send(sbcPort, r)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
+	var all []byte
+	buf := make([]byte, 65535)
+	for {
+		n, err := conn.Read(buf)
+		all = append(all, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	var parts []string
+	for _, ix := range regexp.MustCompile(`(?m)^SIP/2\.0 `).FindAllStringIndex(string(all), -1) {
+		parts = append(parts, string(all)[ix[1]:])
+	}
+	for i := 0; i+1 < len(parts); i++ { // a message ends where the next begins
+		parts[i] = strings.TrimSuffix(parts[i], parts[i+1])
+		parts[i] = parts[i][:len(parts[i])-len("SIP/2.0 ")]
+	}
+	codes, exact, leaked := []string{}, true, false
+	for _, m := range parts {
+		code, _, _ := strings.Cut(m, " ")
+		if code == "100" {
+			continue
+		}
+		head, body, _ := strings.Cut(m, "\r\n\r\n")
+		cls := headers("X\r\n"+head, "Content-Length")
+		good := len(cls) == 1
+		if good {
+			v, _ := strconv.Atoi(cls[0])
+			good = v == len(body)
+		}
+		if !good {
+			exact = false
+			codes = append(codes, code+"!cl="+strings.Join(cls, "+")+"/"+fmt.Sprint(len(body)))
+			continue
+		}
+		codes = append(codes, code)
+		leaked = leaked || leaks(body, e.ip)
+	}
+	return fmt.Sprintf("caller=%s exact=%t leaked=%t", strings.Join(codes, ","), exact, leaked)
+}
+
+// fixLength rewrites Content-Length to the real body length after a test edited the body.
+func fixLength(msg string) string {
+	head, body, _ := strings.Cut(msg, "\r\n\r\n")
+	lines := strings.Split(head, "\r\n")
+	for i, l := range lines {
+		if strings.HasPrefix(strings.ToLower(l), "content-length:") {
+			lines[i] = fmt.Sprintf("Content-Length: %d", len(body))
+		}
+	}
+	return strings.Join(lines, "\r\n") + "\r\n\r\n" + body
+}
+
+// mpVariant: SDP plus PIDF where the SDP part's own header is spelled in a way the MIME rules allow
+// (compact form, space before the colon, folded value) or the body carries a NUL. A standard parser at
+// the trunk treats each of them as SDP, so the SBC must anchor each of them.
+func (e *env) mpVariant(variant string) string {
+	c := &call{id: "mp" + variant, fromTag: "fmp" + variant, ip: e.ip, multipart: true}
+	msg := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	part := "\r\nContent-Type: application/sdp\r\n"
+	var repl string
+	switch variant {
+	case "compact":
+		repl = "\r\nc: application/sdp\r\n"
+	case "space":
+		repl = "\r\nContent-Type : application/sdp\r\n"
+	case "fold":
+		repl = "\r\nContent-Type:\r\n application/sdp\r\n"
+	case "nul":
+		repl = "\r\nContent-Type: application/sdp\r\n"
+		msg = strings.Replace(msg, "--bnd1\r\n", "\x00--bnd1\r\n", 1)
+	default:
+		return "FAIL unknown mp variant"
+	}
+	msg = fixLength(strings.Replace(msg, part, repl, 1))
+	e.caller.send(sbcPort, msg)
+	inv := e.trunk.recvMatching(3*time.Second, forCall("mp"+variant, isRequest("INVITE")))
+	if inv == "" {
+		return fmt.Sprintf("trunk=none caller=%q", firstLine(e.caller.recv(2*time.Second)))
+	}
+	_, body, _ := strings.Cut(inv, "\r\n\r\n")
+	return fmt.Sprintf("trunk=INVITE leaked=%t pidf=%t", sdpLeak(e, body), strings.Contains(body, "<presence"))
+}
+
+// burst200: the trunk sends several identical 200s back to back (a late-offer call), faster than tm can put
+// the transaction on wait: every copy must carry the same anchored port.
+func (e *env) burst200() string {
+	c := &call{id: "bu1", fromTag: "fbu1", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	ok200 := fixLength(strings.ReplaceAll(reply(inv, "200 OK", "ttbu1", true), "TRUNKIP", e.ip))
+	for i := 0; i < 3; i++ {
+		e.trunk.send(sbcPort, ok200)
+	}
+	ports := map[string]bool{}
+	n := 0
+	for {
+		m := e.caller.recvMatching(1500*time.Millisecond, isStatus("200"))
+		if m == "" {
+			break
+		}
+		n++
+		ports[firstAudioPort(m)] = true
+	}
+	return fmt.Sprintf("caller200=%d ports=%d", n, len(ports))
+}
+
+// lateOfferNoACK: the caller never ACKs the late-offer 200; the dialog ends by the no-ACK timer and the
+// media session must go with it.
+func (e *env) lateOfferNoACK() string {
+	c := &call{id: "na1", fromTag: "fna1", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunkReply(inv, "200 OK", "ttna1", true)
+	if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+		return "FAIL no-200"
+	}
+	signal("answered")
+	if !waitFor("go", 240*time.Second) {
+		return "FAIL no-go-signal"
+	}
+	return ngCount()
+}
+
+// multipart: SDP plus a PIDF part must come out anchored with the PIDF part intact.
+func (e *env) multipart() string {
+	c := &call{id: "m1", fromTag: "fm1", ip: e.ip, multipart: true}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return fmt.Sprintf("trunk=none caller=%q", firstLine(e.caller.recv(2*time.Second)))
+	}
+	_, body, _ := strings.Cut(inv, "\r\n\r\n")
+	return fmt.Sprintf("trunk=INVITE anchored=%t pidf=%t", e.anchored("\r\n\r\n"+body), strings.Contains(body, "<presence"))
+}
+
+// reinviteReject: the trunk refuses a re-INVITE; the established call's media must survive.
+func (e *env) reinviteReject() string {
+	c, rr, ok := e.establish("r1")
+	if !ok {
+		return "FAIL establish"
+	}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttr1", 2, []string{rr}, ""))
+	inv := e.trunk.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "INVITE ") && strings.Contains(m, "CSeq: 2 INVITE") })
+	if inv == "" {
+		return "FAIL reinvite-not-relayed"
+	}
+	e.trunkReply(inv, "488 Not Acceptable Here", "", false)
+	got := firstLine(e.caller.recvMatching(3*time.Second, isStatus("488")))
+	return fmt.Sprintf("reinvite=%q media=%s", got, ngKnows(c.id+"@probe", c.fromTag))
+}
+
+func (e *env) freshAbuse() string {
+	c := &call{id: "z9", fromTag: "fz9", ip: e.ip}
+	victimURI := fmt.Sprintf("sip:target@%s:%d", e.ip, victimPort)
+	routes := []string{fmt.Sprintf("<sip:%s:%d;lr>", e.ip, sbcPort), fmt.Sprintf("<sip:%s:%d;lr>", e.ip, victimPort)}
+	e.caller.send(sbcPort, c.request("INVITE", victimURI, "t1", 1, routes, ""))
+	first := firstLine(e.caller.recv(3 * time.Second))
+	victim := "none"
+	if m := e.victim.recv(1 * time.Second); m != "" {
+		victim = firstLine(m)
+	}
+	return fmt.Sprintf("first=%q victim=%s", first, victim)
+}
+
+func (e *env) single(scenario string) string {
+	c := &call{id: scenario, fromTag: "f" + scenario, ip: e.ip}
+	var msg string
+	switch scenario {
+	case "options":
+		msg = fmt.Sprintf("OPTIONS sip:%s:%d SIP/2.0\r\nVia: %s\r\nMax-Forwards: 70\r\nFrom: <sip:p@%s>;tag=o1\r\nTo: <sip:%s>\r\nCall-ID: opt@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			e.ip, sbcPort, c.via(), e.ip, e.ip)
+	case "foreign-ruri":
+		msg = c.request("INVITE", "sip:15551234567@evil.example", "", 1, nil, "")
+	case "no-route":
+		msg = c.request("INVITE", fmt.Sprintf("sip:99999@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	case "routable-invite":
+		msg = c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	}
+	e.caller.send(sbcPort, msg)
+	if l := firstLine(e.caller.recv(3 * time.Second)); l != "" {
+		return l
+	}
+	return "NO RESPONSE"
+}
+
+func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: siprobe SBC_IP SCENARIO")
+		os.Exit(2)
+	}
+	e, err := newEnv(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var res string
+	switch os.Args[2] {
+	case "normal-call":
+		res = e.normalCall()
+	case "confirmed-abuse":
+		res = e.confirmedAbuse()
+	case "early-abuse":
+		res = e.earlyAbuse()
+	case "fresh-abuse":
+		res = e.freshAbuse()
+	case "hold-call":
+		res = e.holdCall()
+	case "answer-media-failure":
+		res = e.answerMediaFailure()
+	case "reject-initial":
+		res = e.rejectInitial()
+	case "reinvite-reject-sdp":
+		res = e.reinviteRejectBody("488 Not Acceptable Here", "application/sdp", sdp(e.ip, 41500))
+	case "reinvite-reject-text":
+		res = e.reinviteRejectBody("491 Request Pending", "text/plain", "try again later")
+	case "lateoffer-retransmit":
+		res = e.lateOfferRetransmit()
+	case "lateoffer-call-bye-caller":
+		res = e.lateOfferCall("caller")
+	case "lateoffer-call-bye-trunk":
+		res = e.lateOfferCall("trunk")
+	case "lateoffer-183-other-tag":
+		res = e.lateOffer183Then("other-tag")
+	case "lateoffer-183-timeout":
+		res = e.lateOffer183Then("timeout")
+	case "lateoffer-183-486":
+		res = e.lateOffer183486()
+	case "info-multipart":
+		res = e.infoMultipart()
+	case "bye-sdp":
+		res = e.byeSDP()
+	case "info-trickle", "info-trickle-fqdn", "info-trickle-numeric", "info-trickle-mdns", "info-trickle-remote", "info-trickle-raddr", "info-trickle-json", "info-trickle-spaced", "info-trickle-sep-cr", "info-trickle-sep-vt", "info-trickle-sep-nbsp", "info-trickle-sep-nel", "info-trickle-json-crlf", "info-trickle-plain-cand", "info-trickle-json-key", "info-trickle-json-twice", "info-trickle-cdata", "info-trickle-pct", "info-trickle-plural-attr", "info-trickle-after-space", "info-trickle-pct20", "info-trickle-formfeed", "info-trickle-amp-remote", "info-trickle-pct-upper", "info-trickle-signed", "info-trickle-json-tabs", "info-trickle-tab-remote", "info-trickle-json-escaped", "info-trickle-json-nested", "info-trickle-ns-element", "bye-trickle", "bye-trickle-fqdn":
+		meth, variant, _ := strings.Cut(os.Args[2], "-trickle")
+		res = e.trickleIn(strings.ToUpper(meth), strings.TrimPrefix(variant, "-"))
+	case "reply-trickle-799":
+		ctype, body, _ := e.trickleBody("plain-cand")
+		res = e.reinviteRejectBody("799 Odd", ctype, body)
+	case "reply-sdp-799":
+		res = e.reinviteRejectBody("799 Odd", "application/sdp", sdp(e.ip, 41500))
+	case "pidf-gap-1c":
+		res = e.timedPidf(strings.Repeat("candidate:"+strings.Repeat("\x1c", 390)+"\n", 75))
+	case "pidf-gap-nbsp":
+		res = e.timedPidf(strings.Repeat("candidate:"+strings.Repeat("\xc2\xa0", 190)+"\n", 75))
+	case "pidf-gap-shape":
+		res = e.timedPidf(strings.Repeat("candidate:"+strings.Repeat("\x1c", 60)+"1 a 1 "+strings.Repeat("\x1c", 60)+"\n", 200))
+	case "pidf-gap-spaces":
+		res = e.timedPidf(strings.Repeat("a"+strings.Repeat(" ", 2900)+"=", 9))
+	case "reply-trickle-ip", "reply-trickle-fqdn", "reply-trickle-json", "reply-trickle-remote":
+		res = e.trickleReply(strings.TrimPrefix(os.Args[2], "reply-trickle-"))
+	case "stale-200":
+		res = e.stale200(false)
+	case "invented-200":
+		res = e.stale200(true)
+	case "pidf-only":
+		res = e.pidfOnly("")
+	case "pidf-word":
+		res = e.pidfOnly("Candidate Training Centre")
+	case "pidf-word-colon":
+		res = e.pidfOnly("Candidate: Training Hall")
+	case "pidf-word-assign":
+		res = e.pidfOnly("Option A = Candidate: Smith")
+	case "pidf-word-attr":
+		res = e.pidfOnly("<div data-candidate=\"yes\"><x:candidate-info/></div>")
+	case "cancel-indialog":
+		res = e.cancelInDialog()
+	case "pidf-word-aeq":
+		res = e.pidfOnly("x\r\na = Candidates: none")
+	case "pidf-nl-runs":
+		start := time.Now()
+		res = e.pidfOnly(strings.Repeat(strings.Repeat("\n", 3000)+"x", 9)) + fmt.Sprintf(" ms=%d", time.Since(start).Milliseconds())
+	case "pidf-word-plural":
+		res = e.pidfOnly("Candidates=Hall; the candidate: home office")
+	case "cancel-sdp", "cancel-body-noct":
+		res = e.cancelWithBody(os.Args[2])
+	case "late-trickle":
+		res = e.lateTrickle()
+	case "ice-offer":
+		res = e.iceOffer()
+	case "retransmit-200":
+		res = e.retransmit200()
+	case "forged-late-200":
+		res = e.forgedLate200()
+	case "unresolvable":
+		res = e.unresolvable()
+	case "ng-count":
+		res = ngCount()
+	case "options-sdp":
+		res = e.optionsSDP()
+	case "options-reply":
+		res = e.optionsReply()
+	case "ring-wait":
+		res = e.ringWait()
+	case "forged-reply":
+		res = e.forgedReply()
+	case "no-branch":
+		res = e.tampered("nb1", func(m string) string { return strings.Replace(m, ";branch=z9hG4bKnb11", "", 1) })
+	case "bad-cookie":
+		res = e.tampered("bc1", func(m string) string { return strings.Replace(m, "z9hG4bK", "abc", 1) })
+	case "dup-tag":
+		res = e.tampered("dt1", func(m string) string { return strings.Replace(m, ";tag=fdt1", ";tag=fdt1;tag=other", 1) })
+	case "no-from-tag":
+		res = e.noFromTag()
+	case "empty-callid":
+		res = e.emptyCallID()
+	case "retransmit":
+		res = e.retransmit()
+	case "cancel-early":
+		res = e.cancelEarly()
+	case "xo-part-space", "xo-part-tab", "xo-part-fold", "xo-nul-two-sdp", "xo-spaced-two-sdp", "xo-encoding-two", "xo-altc6", "xo-xalt6", "xo-xmapped", "xo-sver", "xo-msrp-host", "xo-v0-neighbor", "xo-hidden-v6", "xo-hidden-host", "xo-boundary-eat", "xo-nul-attr", "xo-nocl", "xo-latin1", "xo-cname-utf8", "xo-sep-u3000", "xo-sep-nbsp8", "xo-sep-nbsp1", "xo-sep-nel8", "xo-sep-bom", "xo-sep-u2005", "xo-cname-ascii", "xo-redos-cname", "xo-redos-colon", "xo-nel", "xo-pidf-ctl", "xo-tool-version", "xo-tool-prefix", "xo-vt-join", "xo-fs-join", "xo-vt-tool", "xo-cr-attr", "xo-ls-attr", "xo-cr-altc", "xo-host-prefix", "xo-host-prefix2", "xo-ssrc-cname", "xo-pad8190", "xo-pad9k", "xo-pad31k", "xo-pidf9k", "xo-i-line", "xo-u-line", "xo-e-line", "xo-fp-trick", "xo-fp-prefix", "xo-dot-after", "xo-dot-port", "xo-vtab", "xo-msrp", "xo-msrp-tls", "xo-msrp-only", "xo-v0-space-two", "xo-v0-tab-two", "xo-altc", "xo-xalt", "xo-fqdn", "xo-big-pidf", "xo-identity-pidf", "xo-cr-part", "xo-sp-part", "xo-tab-part", "xo-nul-cr-two", "xo-spaced-qp-two", "xo-ng911", "xo-std", "xo-slash-space", "xo-slash-tab", "xo-slash-fold", "xo-two-sdp", "xo-comment", "xo-encoding", "xo-encoding-compact", "xo-alternative":
+		res = e.oddRequest(strings.TrimPrefix(os.Args[2], "xo-"))
+	case "yo-altc6", "yo-xalt6", "yo-xmapped", "yo-sver", "yo-msrp-host", "yo-v0-neighbor", "yo-hidden-v6", "yo-hidden-host", "yo-boundary-eat", "yo-trail-c", "yo-trail-ctl", "yo-trail-bom", "yo-trail-bare", "yo-nul-attr", "yo-nocl", "yo-latin1", "yo-cname-utf8", "yo-sep-u3000", "yo-sep-nbsp8", "yo-sep-nbsp1", "yo-sep-nel8", "yo-sep-bom", "yo-sep-u2005", "yo-cname-ascii", "yo-redos-cname", "yo-redos-colon", "yo-nel", "yo-dupcl-valid", "yo-pidf-ctl", "yo-tool-version", "yo-tool-prefix", "yo-vt-join", "yo-fs-join", "yo-vt-tool", "yo-trailing-crlf", "yo-badhdr-plus", "yo-badhdr-list", "yo-badhdr-via", "yo-badhdr-to", "yo-badhdr-negcl", "yo-badhdr-dupcl", "yo-badhdr-l", "yo-cr-attr", "yo-ls-attr", "yo-cr-altc", "yo-host-prefix", "yo-host-prefix2", "yo-ssrc-cname", "yo-pad8190", "yo-pad9k", "yo-pad31k", "yo-pidf9k", "yo-i-line", "yo-u-line", "yo-e-line", "yo-fp-trick", "yo-fp-prefix", "yo-dot-after", "yo-dot-port", "yo-vtab", "yo-msrp", "yo-msrp-tls", "yo-msrp-only", "yo-v0-space-two", "yo-v0-tab-two", "yo-altc", "yo-xalt", "yo-fqdn", "yo-cr-part", "yo-sp-part", "yo-tab-part", "yo-nul-cr-two", "yo-spaced-qp-two", "yo-part-space", "yo-part-tab", "yo-part-fold", "yo-nul-two-sdp", "yo-spaced-two-sdp", "yo-slash-space", "yo-slash-tab", "yo-slash-fold", "yo-two-sdp", "yo-comment", "yo-encoding":
+		res = e.oddReply(strings.TrimPrefix(os.Args[2], "yo-"))
+	case "mp-compact", "mp-space", "mp-fold", "mp-nul":
+		res = e.mpVariant(strings.TrimPrefix(os.Args[2], "mp-"))
+	case "burst-200":
+		res = e.burst200()
+	case "lateoffer-noack":
+		res = e.lateOfferNoACK()
+	case "ct-quoted-comma", "ct-list", "ct-upper", "ct-none", "ct-dup", "ct-dup-compact", "ct-nul":
+		res = e.ctVariant(strings.TrimPrefix(os.Args[2], "ct-"))
+	case "dupcl-180":
+		res = e.dupCL180("Content-Length: 300")
+	case "dupcl-180-l":
+		res = e.dupCL180("l: 0")
+	case "tcp-nocl-200", "tcp-nocl-183", "tcp-nocl-bad", "tcp-nocl-486", "tcp-nocl-replay":
+		res = e.tcpNoCL(strings.TrimPrefix(os.Args[2], "tcp-nocl-"))
+	case "ng-delete":
+		// usage: siprobe IP ng-delete with OSBC_NG_DELETE="call-id|from-tag|to-tag"
+		f := strings.Split(os.Getenv("OSBC_NG_DELETE"), "|")
+		for len(f) < 3 {
+			f = append(f, "")
+		}
+		res = ngDelete(f[0], f[1], f[2])
+	case "ng-unknown":
+		res = ngKnows("never-existed@probe", "nofrom")
+	case "trunk-bye":
+		res = e.trunkBye()
+	case "spoof-source":
+		res = e.spoofSource()
+	case "reuse-callid":
+		res = e.reuseCallID()
+	case "multipart":
+		res = e.multipart()
+	case "reinvite-reject":
+		res = e.reinviteReject()
+	case "from-dup-space", "from-dup-tab", "from-dup-fold", "from-legal-display", "from-legal-upper", "from-legal-uriparam", "from-cookie-upper", "from-no-contact", "from-ctl-callid", "from-nul-callid", "from-legal-escquote", "from-contact-star", "from-contact-empty", "from-contact-garbage", "from-contact-list", "from-contact-two", "from-ctl-from", "from-nul-contact-lead":
+		res = e.fromVariant(strings.TrimPrefix(os.Args[2], "from-"))
+	case "options", "foreign-ruri", "no-route", "routable-invite":
+		res = e.single(os.Args[2])
+	default:
+		fmt.Fprintf(os.Stderr, "unknown scenario %q\n", os.Args[2])
+		os.Exit(2)
+	}
+	fmt.Println("RESULT", res)
+}

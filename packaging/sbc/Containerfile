@@ -1,0 +1,30 @@
+# Baseline SBC image: pinned Kamailio (packaging/kamailio) plus the RTPEngine RPM
+# built by packaging/rtpengine/build.sh. Build with `make sbc-image` from the
+# repository root, which builds both prerequisites first.
+ARG KAMAILIO_IMAGE=osbc-kamailio:dev
+FROM ${KAMAILIO_IMAGE}
+
+# Must match RTPENGINE_TAG in packaging/rtpengine/Containerfile (without "mr").
+ARG RTPENGINE_VERSION=26.3.1.5
+
+# Runtime libraries for RTPEngine come from EPEL (hiredis, libwebsockets,
+# libjwt, mosquitto). Only the daemon package is installed, not utils or debug.
+# The build fails unless exactly one RPM of the pinned version and this image's
+# architecture is present, so a stale or foreign RPM in out/ cannot slip in.
+COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm /tmp/rtpengine/
+RUN set -eux; \
+    dnf -y install epel-release; \
+    arch="$(rpm --eval '%{_arch}')"; \
+    set -- /tmp/rtpengine/ngcp-rtpengine-"${RTPENGINE_VERSION}"-*."${arch}".rpm; \
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then \
+        echo "expected exactly one ngcp-rtpengine ${RTPENGINE_VERSION} ${arch} RPM, found: $*" >&2; \
+        ls -l /tmp/rtpengine >&2; \
+        exit 1; \
+    fi; \
+    got="$(rpm -qp --qf '%{VERSION}' "$1")"; \
+    [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
+    dnf -y install "$1"; \
+    dnf clean all; \
+    rm -rf /tmp/rtpengine /var/cache/dnf; \
+    rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
+    rtpengine --version

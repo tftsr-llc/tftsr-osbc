@@ -1,3 +1,5 @@
 bin/
 *.test
 web/node_modules/
+kamailio-check-*/
+kamailio-run-*/

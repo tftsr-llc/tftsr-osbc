@@ -1,0 +1,36 @@
+# Kamailio on Rocky Linux 9 from the official Kamailio RPM repository.
+# Used to syntax-check generated configs (`kamailio -c`) and as the runtime
+# base for the SBC image. Everything is pinned; see docs/KAMAILIO-BUILD.md.
+FROM rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+
+# Fingerprint of the Kamailio RPM signing key (primary key) that
+# RPM-GPG-KEY-kamailio must contain. Build fails on mismatch.
+ARG KAMAILIO_SIGNER_FPR=13B55F7C63EA5879DE929C5CBC1DED8A17A12EE1
+
+COPY RPM-GPG-KEY-kamailio /etc/pki/rpm-gpg/RPM-GPG-KEY-kamailio
+COPY kamailio.repo /etc/yum.repos.d/kamailio.repo
+
+# Every module the generated config loads (kex corex tm tmx sl rr pv maxfwd
+# textops siputils xlog sanity ctl rtpengine dialog) ships in the base kamailio
+# package, so no subpackages are needed. The full installed package list is
+# recorded in /etc/osbc-kamailio-packages.txt so two builds can be compared.
+# M2 (not installed yet): kamailio-tls, kamailio-lost, kamailio-secfilter,
+# kamailio-http_client.
+RUN set -eux; \
+    keys="$(gpg --show-keys --with-colons /etc/pki/rpm-gpg/RPM-GPG-KEY-kamailio | grep -c '^pub:')"; \
+    if [ "${keys}" != "1" ]; then \
+        echo "RPM-GPG-KEY-kamailio must contain exactly one public key, found ${keys}" >&2; \
+        exit 1; \
+    fi; \
+    actual="$(gpg --show-keys --with-colons /etc/pki/rpm-gpg/RPM-GPG-KEY-kamailio | awk -F: '/^pub/{p=1;next} p&&/^fpr/{print $10; exit}')"; \
+    if [ "${actual}" != "${KAMAILIO_SIGNER_FPR}" ]; then \
+        echo "kamailio key fingerprint mismatch: expected ${KAMAILIO_SIGNER_FPR}, got ${actual}" >&2; \
+        exit 1; \
+    fi; \
+    rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-kamailio; \
+    dnf -y install ca-certificates; \
+    dnf -y install kamailio-6.1.5-0.el9.rocky; \
+    rpm -qa | sort > /etc/osbc-kamailio-packages.txt; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf; \
+    kamailio -v | head -1

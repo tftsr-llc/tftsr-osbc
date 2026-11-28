@@ -1,0 +1,229 @@
+package config
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func valid() Config {
+	return Config{
+		Listen: Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
+		RTPEngine: RTPEngine{
+			Socket:         "udp:127.0.0.1:22222",
+			MediaAddresses: []string{"192.0.2.11", "2001:db8::11"},
+		},
+		Trunks: []Trunk{
+			{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"},
+			{Name: "pbx", Host: "pbx.example.com", Port: 5061, Transport: "tls"},
+		},
+		Routes: []Route{
+			{Name: "us", Prefix: "1", Trunk: "carrier-a"},
+			{Name: "us-tollfree", Prefix: "1800", Trunk: "pbx"},
+		},
+	}
+}
+
+func TestValidConfigPasses(t *testing.T) {
+	if err := valid().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateRejects(t *testing.T) {
+	cases := map[string]func(*Config){
+		"empty trunk name":           func(c *Config) { c.Trunks[0].Name = "" },
+		"uppercase trunk name":       func(c *Config) { c.Trunks[0].Name = "Carrier" },
+		"trunk name injection":       func(c *Config) { c.Trunks[0].Name = `a"; exit; "` },
+		"duplicate trunk name":       func(c *Config) { c.Trunks[1].Name = c.Trunks[0].Name },
+		"host with space":            func(c *Config) { c.Trunks[0].Host = "a b" },
+		"host with quote":            func(c *Config) { c.Trunks[0].Host = `h"x` },
+		"host with semicolon":        func(c *Config) { c.Trunks[0].Host = "h;transport=tcp" },
+		"host with newline":          func(c *Config) { c.Trunks[0].Host = "h\nexit;" },
+		"empty host":                 func(c *Config) { c.Trunks[0].Host = "" },
+		"port zero":                  func(c *Config) { c.Trunks[0].Port = 0 },
+		"port too big":               func(c *Config) { c.Trunks[0].Port = 70000 },
+		"bad transport":              func(c *Config) { c.Trunks[0].Transport = "sctp" },
+		"prefix empty":               func(c *Config) { c.Routes[0].Prefix = "" },
+		"prefix regex meta":          func(c *Config) { c.Routes[0].Prefix = "1.*" },
+		"prefix quote":               func(c *Config) { c.Routes[0].Prefix = `1"` },
+		"prefix too long":            func(c *Config) { c.Routes[0].Prefix = strings.Repeat("1", 40) },
+		"route unknown trunk":        func(c *Config) { c.Routes[0].Trunk = "nope" },
+		"duplicate route name":       func(c *Config) { c.Routes[1].Name = c.Routes[0].Name },
+		"duplicate route prefix":     func(c *Config) { c.Routes[1].Prefix = c.Routes[0].Prefix },
+		"listen address junk":        func(c *Config) { c.Listen.Address = "1.2.3.4; drop" },
+		"listen no port":             func(c *Config) { c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort = 0, 0, 0 },
+		"rtpengine socket injection": func(c *Config) { c.RTPEngine.Socket = `udp:127.0.0.1:22222"; exit; "` },
+		"rtpengine socket scheme":    func(c *Config) { c.RTPEngine.Socket = "http:127.0.0.1:22222" },
+		"too many trunks":            func(c *Config) { c.Trunks = make([]Trunk, MaxTrunks+1) },
+		"too many routes":            func(c *Config) { c.Routes = make([]Route, MaxRoutes+1) },
+		"numeric last label":         func(c *Config) { c.Trunks[0].Host = "999.1.1.1" },
+		"short dotted numeric":       func(c *Config) { c.Trunks[0].Host = "1.2.3" },
+		"octal-looking":              func(c *Config) { c.Trunks[0].Host = "01.2.3.4" },
+		"trunk unspecified":          func(c *Config) { c.Trunks[0].Host = "0.0.0.0" },
+		"trunk unspecified v6":       func(c *Config) { c.Trunks[0].Host = "::" },
+		"trunk multicast":            func(c *Config) { c.Trunks[0].Host = "224.0.0.1" },
+		"trunk loopback":             func(c *Config) { c.Trunks[0].Host = "127.0.0.1" },
+		"trunk localhost":            func(c *Config) { c.Trunks[0].Host = "localhost" },
+		"trunk v4-mapped":            func(c *Config) { c.Trunks[0].Host = "::ffff:192.0.2.1" },
+		"listen unspecified":         func(c *Config) { c.Listen.Address = "0.0.0.0" },
+		"listen unspecified v6":      func(c *Config) { c.Listen.Address = "::" },
+		"listen multicast":           func(c *Config) { c.Listen.Address = "224.0.0.1" },
+		"listen v4-mapped":           func(c *Config) { c.Listen.Address = "::ffff:192.0.2.1" },
+		"listen port out of range":   func(c *Config) { c.Listen.UDPPort = 70000 },
+		"rtpengine tcp":              func(c *Config) { c.RTPEngine.Socket = "tcp:127.0.0.1:22222" },
+		"rtpengine v6 bracket":       func(c *Config) { c.RTPEngine.Socket = "udp:[::1]:22222" },
+		"rtpengine plus port":        func(c *Config) { c.RTPEngine.Socket = "udp:127.0.0.1:+22222" },
+		"rtpengine leading zero":     func(c *Config) { c.RTPEngine.Socket = "udp:127.0.0.1:022222" },
+		"rtpengine newline":          func(c *Config) { c.RTPEngine.Socket = "udp:127.0.0.1:22222\nexit;" },
+		"rtpengine numeric host":     func(c *Config) { c.RTPEngine.Socket = "udp:1.2.3:22222" },
+		"prefix unicode digits":      func(c *Config) { c.Routes[0].Prefix = "١٢٣" },
+		"prefix newline":             func(c *Config) { c.Routes[0].Prefix = "1\n" },
+		"route name newline":         func(c *Config) { c.Routes[0].Name = "a\nexit;" },
+		"trunk name unicode":         func(c *Config) { c.Trunks[0].Name = "carrié" },
+		"trunk name too long":        func(c *Config) { c.Trunks[0].Name = "a" + strings.Repeat("b", 32) },
+		"host too long":              func(c *Config) { c.Trunks[0].Host = strings.Repeat("a", 250) + ".com" },
+		"host label too long":        func(c *Config) { c.Trunks[0].Host = strings.Repeat("a", 64) + ".com" },
+		"host trailing newline":      func(c *Config) { c.Trunks[0].Host = "pbx.example.com\n" },
+		"host unicode":               func(c *Config) { c.Trunks[0].Host = "pbx.exämple.com" },
+		"source not an ip":           func(c *Config) { c.Trunks[0].Sources = []string{"carrier.example.com"} },
+		"source unspecified":         func(c *Config) { c.Trunks[0].Sources = []string{"0.0.0.0"} },
+		"source loopback":            func(c *Config) { c.Trunks[0].Sources = []string{"127.0.0.1"} },
+		"source v6 on v4 listener":   func(c *Config) { c.Trunks[0].Sources = []string{"2001:db8::1"} },
+		"source duplicate":           func(c *Config) { c.Trunks[0].Sources = []string{"203.0.113.6", "203.0.113.6"} },
+		"too many sources": func(c *Config) {
+			c.Trunks[0].Sources = []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.113.5", "203.0.113.6", "203.0.113.7", "203.0.113.8", "203.0.113.9"}
+		},
+		"source with newline": func(c *Config) { c.Trunks[0].Sources = []string{"203.0.113.6\n"} },
+		"ring too short":      func(c *Config) { c.Timers.RingSeconds = 29 },
+		"ring too long":       func(c *Config) { c.Timers.RingSeconds = 3601 },
+		"ring negative":       func(c *Config) { c.Timers.RingSeconds = -1 },
+		"max call too short":  func(c *Config) { c.Timers.MaxCallSeconds = 3599 },
+		"max call too long":   func(c *Config) { c.Timers.MaxCallSeconds = 172801 },
+		"v6 listen, v4 trunk": func(c *Config) { c.Listen.Address = "2001:db8::10" },
+		"v4 listen, v6 trunk": func(c *Config) { c.Trunks[0].Host = "2001:db8::1" },
+	}
+	for name, mutate := range cases {
+		c := valid()
+		mutate(&c)
+		err := c.Validate()
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func TestIPv6AndHostnames(t *testing.T) {
+	for _, h := range []string{"203.0.113.5", "2001:db8::1", "sbc-1.example.com", "a.b", "carrier2.example.com", "x1.y2z"} {
+		c := valid()
+		c.Trunks[0].Host = h
+		if strings.Contains(h, ":") {
+			c.Listen.Address = "2001:db8::10" // IP literals must match the listener's family
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("host %q should be valid: %v", h, err)
+		}
+	}
+}
+
+func TestBoundaryValuesAccepted(t *testing.T) {
+	c := valid()
+	c.Trunks[0].Name = "a" + strings.Repeat("b", 31)
+	c.Routes[0].Trunk = c.Trunks[0].Name
+	c.Trunks[0].Host = strings.Repeat("a", 63) + ".example.com"
+	c.Routes[0].Prefix = strings.Repeat("1", 32)
+	c.Routes[1].Prefix = "2"
+	c.Listen.Address = "2001:db8::10"
+	c.RTPEngine.Socket = "udp:rtpengine.internal:65535"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMaxRoutesIsBounded(t *testing.T) {
+	if MaxRoutes > 1000 {
+		t.Fatalf("MaxRoutes=%d: linear regex dispatch does not scale past 1000; use mtree/dialplan first", MaxRoutes)
+	}
+}
+
+func TestFamilyMismatchOnlyAppliesToIPLiterals(t *testing.T) {
+	c := valid()
+	c.Listen.Address = "2001:db8::10"
+	c.Trunks[0].Host = "2001:db8::5" // v6 literal on a v6 listener
+	if err := c.Validate(); err != nil {
+		t.Fatalf("v6 literal on v6 listener must pass: %v", err)
+	}
+	// hostnames can resolve to either family, so they are never rejected here
+	if c.Trunks[1].Host != "pbx.example.com" {
+		t.Fatal("fixture changed")
+	}
+}
+
+func TestTimerDefaultsAndBounds(t *testing.T) {
+	var z Timers
+	if z.Ring() != 300 || z.MaxCall() != 43200 {
+		t.Fatalf("defaults must be 300 s ring and 12 h call cap, got %d and %d", z.Ring(), z.MaxCall())
+	}
+	c := valid()
+	c.Timers = Timers{RingSeconds: 30, MaxCallSeconds: 3600}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("lower bounds must be accepted: %v", err)
+	}
+	c.Timers = Timers{RingSeconds: 3600, MaxCallSeconds: 172800}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("upper bounds must be accepted: %v", err)
+	}
+	if (Timers{RingSeconds: 600, MaxCallSeconds: 86400}).Ring() != 600 {
+		t.Fatal("explicit values must be kept")
+	}
+}
+
+func TestSourcesAreAcceptedForIPAndHostnameTrunks(t *testing.T) {
+	c := valid()
+	c.Trunks[0].Sources = []string{"203.0.113.6", "203.0.113.7"}
+	c.Trunks[1].Sources = []string{"198.51.100.9"} // hostname trunk answering from a known address
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIPLiteralsAreCanonicalised(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.5":          "203.0.113.5",
+		"FD00:77::30":          "fd00:77::30",
+		"fd00:77:0:0:0:0:0:31": "fd00:77::31",
+		"2001:DB8:0:0:0:0:0:1": "2001:db8::1",
+		"sbc-1.example.com":    "sbc-1.example.com",
+	} {
+		if got := CanonicalHost(in); got != want {
+			t.Errorf("CanonicalHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMediaAddressesAreRequiredAndValidated(t *testing.T) {
+	cases := map[string][]string{
+		"none":         nil,
+		"empty string": {""},
+		"hostname":     {"media.example.com"},
+		"unspecified":  {"0.0.0.0"},
+		"unspecified6": {"::"},
+		"multicast":    {"224.0.0.1"},
+		"with space":   {"192.0.2.1 "},
+		"duplicate":    {"192.0.2.1", "192.0.2.1"},
+		"too many":     {"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6", "192.0.2.7", "192.0.2.8", "192.0.2.9"},
+		"v4-mapped":    {"::ffff:192.0.2.1"},
+	}
+	for name, addrs := range cases {
+		c := valid()
+		c.RTPEngine.MediaAddresses = addrs
+		if err := c.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: want ErrInvalid, got %v", name, err)
+		}
+	}
+	c := valid()
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a loopback media address is allowed (single-host and test deployments): %v", err)
+	}
+}

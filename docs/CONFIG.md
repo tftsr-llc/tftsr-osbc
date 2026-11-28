@@ -1,0 +1,79 @@
+# Configuration reference (trunks, routes, timers)
+
+The config engine renders `kamailio.cfg` from one JSON document. The renderer rejects anything it cannot prove safe.
+
+## `trunks[]`
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique name. |
+| `host` | IP literal (rendered in RFC 5952 form) or hostname. Loopback, unspecified, multicast, v4-mapped, `localhost` and numeric last labels are refused. |
+| `port` | Destination port. |
+| `sources` | Up to 8 specific IPs (same family as the listener) the trunk's traffic may arrive from. In-dialog requests and late 2xx replies from other addresses are refused. **A hostname trunk without `sources` is pinned to the first address that answers, which is weaker; give every production trunk `sources`.** |
+
+## `routes[]` (max 1000)
+
+Each route maps a destination pattern to a trunk. Patterns are validated and escaped by the renderer.
+
+## `timers`
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `ring_seconds` | 300 | 30..3600 | Longest an INVITE may ring before the SBC answers 408 and frees the call slot. |
+| `max_call_seconds` | 43200 | 3600..172800 | Hard cap on an answered call. TCP connections outlive it. |
+
+The dialog timer starts at the 200 OK, not the ACK; a call whose ACK never arrives is ended after about 70 to 160 s (Kamailio sweeps every 90 s).
+
+## RTP
+
+RTPEngine tears a call leg down after `timeout`/`silent-timeout` = 3600 s without media (`packaging/rtpengine/rtpengine.conf`). A lost BYE therefore holds its ports for up to an hour.
+
+## Known limitations
+
+- A body whose Content-Type is missing, unparseable (for example a comma inside a quoted parameter) or lists several types is treated as SDP and sent through the media relay; if RTPEngine cannot process it the message is refused rather than relayed.
+- Any body that might carry an SDP goes through the media relay, whatever the spelling of its Content-Type or part headers. A body with several SDP parts is refused (488; in a reply the SDP is replaced by a media-less one), as is a Content-Encoding other than identity or a type RTPEngine cannot parse (503). Nested multiparts are not specially supported.
+- Bodies are screened on their hex form for the signs of an SDP (`IN IP4`/`IN IP6`, a `v=0` line even after a CR, space or tab, a NUL byte). A body with two `v=0` lines, a base64 or quoted-printable part, or a non-identity Content-Encoding is refused (488). Free text in an emergency-data part that contains a standalone `v=0` line twice would be refused too. Whatever those screens decide, every SDP is verified after RTPEngine rewrote it: it may name only the addresses in `rtpengine.media_addresses` (which must match the `interface=` lines of `rtpengine.conf`) and `0.0.0.0`/`::`. Any other `IN IP4/IP6` (including a host name), an address-shaped value (a dotted quad of 1 to 3 digit octets, or an IPv6 literal) on an `a=`, `c=`, `o=` or `k=` line (`a=path`, `a=altc`, `a=x-...`; `a=fingerprint`, `a=rtcp` and ICE candidates are exempt), a NUL, and any MSRP stream are refused (488, or a media-less SDP in a reply). The rules that do not depend on the rewrite (MSRP, address-bearing attributes) run on the incoming body before the media relay is touched, so a refused re-INVITE does not move the relay's endpoint; only what the rewrite itself reveals (a leftover `IN IP4/IP6`, such as a hidden second part) is refused afterwards, and a re-INVITE refused that late leaves the relay holding that offer. The same checks also run on every body the screens judged not to be SDP (PIDF-LO, EmergencyCallData, INFO, BYE and OPTIONS bodies, and the bodies of replies of any class, 1xx to 9xx). No media relay rewrites such a body and nothing strips its ICE candidates, so one that contains an ICE candidate in a structural form (an `a=candidate:` or `a=remote-candidates:` line, anything shaped like the candidate grammar (`candidate:<foundation> <component> <transport> <priority> <address> <port> typ ...`) wherever it stands, a `"candidate":` key, a `<candidate>` element, a `candidate="..."` attribute, with any of the white space the script already recognises around the punctuation; the bare word in a civic address is fine) is refused (488 for a request; a reply's body is replaced). A BYE whose non-SDP body is refused goes on with the body replaced by a blank line, so the hang-up still reaches the other leg (a BYE that carries SDP, a body without a Content-Type, or a gzip body is still refused outright, 415 or 488, and the call then ends by its timers); an ACK is dropped and the trunk retransmits its 200 until it times out. A CANCEL that matches an INVITE transaction is relayed whatever body it carries, because tm never forwards that body (one sent inside a confirmed dialog matches none and is screened like any other request). **Accepted limits:** a candidate hidden by an encoding the script does not decode (JSON `\u` escapes, XML character references such as `&#97;`, quoted-printable soft breaks without a Content-Transfer-Encoding header; every `%xx`, `+` and the JSON escapes `\n`, `\r`, `\f`, `\t` are decoded, but only once: a double-encoded candidate (`%2563andidate`) is not recognised) is not recognised; a non-SDP body that mentions the word `candidate` more than 200 times is refused; a candidate whose fields are spread over more than about 500 bytes is not recognised outside an `a=candidate:` line. Ordinary text that looks like one of the structural forms is refused too (a JSON `"candidates":` key, a `<candidates/>` element, `"candidate": ...` in quoted prose, `Candidate = "..."`). The script reduces every run of white space to one character before it matches, so no pattern can backtrack on a padded body. The address checks read SDP-shaped lines (`x=...`), so an address in free text, JSON or XML of a non-SDP body (without a candidate) is relayed; only the sender owns that address, and application data is not media anchoring. **Text-to-911 over MSRP is therefore refused until an MSRP relay is added**: RTPEngine passes MSRP through with the sender's address, so there is no safe way to relay it today. An offer RTPEngine cannot parse (for example an FQDN in `c=`) leaves a port-less call object in RTPEngine until its timeout, because it can only be deleted by Call-ID, which would also delete a live call that reuses the Call-ID.
+- A NUL byte anywhere in a body, a body with a line starting `v=0`, a base64 or quoted-printable part, or a repeated Content-Encoding header all mark the body as SDP; an INVITE with a binary attachment is therefore refused (503) and an INFO with one gets 415.
+- A legitimate emergency call whose Content-Type is unparseable (for example a comma inside a quoted boundary) is refused with 503 rather than risk relaying raw media addresses. Look for `treated as SDP` warnings in the Kamailio log.
+- TCP: at most 4096 connections and 64 per source address (the per-address limit also applies to configured trunks, so an upstream that opens one idle connection per call can be refused after 64); idle connections live as long as the call cap, so a flood from many addresses can still exhaust the table (source ACLs are a separate work package).
+
+- A late 2xx from a forked branch is dropped; only the answer the SBC already relayed is replayed.
+- Malformed messages the Kamailio parser rejects are dropped silently and logged as raw bytes.
+- Hostname trunks without `sources` are weaker (see above).
+- The SBC runs as root in the baseline image; unprivileged operation, topology hiding, TLS/mTLS, dialog persistence and HA state sync are separate work packages.
+
+## The egress checker (`osbc-egress.js`)
+
+The address checks on SDP bodies run in a small JavaScript file the renderer generates next to `kamailio.cfg`
+(`osbc-egress.js`, installed at `/etc/kamailio/osbc-egress.js`, loaded through `app_jsdt`, which ships in the base
+Kamailio package). Deploy it together with the config. It is generated, not edited: it embeds
+`rtpengine.media_addresses`.
+
+Why a script: the same rules written as Kamailio transformations (`re.subst`, `s.encode.hexa`) silently stop
+working on bodies of 8 KB and more, because a failed transformation assigns `0` and every later regex then runs
+on `"0"`. Real NG911 INVITEs reach that size. The script reads the body whole and examines it line by line.
+
+It examines the body as bytes (read from its hex form), so a Latin-1 session name or any other non-UTF-8 byte
+neither fails the call nor shifts an offset. It fails closed: `$var(egress)` is set to 1 before the script runs and
+cleared only when every check passed, so a script error, a function that is missing, a NUL byte and any body of
+32000 bytes or more are refused. Framing is checked too: bytes beyond Content-Length are refused unless they are
+only CR/LF (a datagram ending in a blank line), a reply with two Content-Length headers, or one Kamailio cannot
+parse, is dropped, and a UDP message that omits Content-Length (legal, RFC 3261 20.14) gets one stated before the
+relay sees it (and loses it again after the check, so a TCP leg carries exactly one, correct, Content-Length, whether the message was relayed, refused or had its body replaced). The body is read twice, because parsers disagree about what ends a
+line: once split at LF only (a lone CR, VT, FF, NEL or U+2028/2029 inside a line counts as white space there, so it
+cannot hide what follows it) and once split at every one of those; either reading may refuse. After `IN IP4/IP6`
+the whole token must be one relay address (a host name that merely contains one is refused).
+
+An address in an `a=ssrc ... cname:` value (RFC 3550 recommends `user@host`, legacy phones put an address there)
+is replaced by `x` before the relay sees the body, so such a call is accepted and does not leak.
+Every pattern in the script is linear in the length of a line (a regex that backtracks over a long run of address
+characters held a worker for seconds per INVITE); keep it so when editing. A lone Latin-1 NEL (0x85) or NBSP (0xa0)
+counts as a line break and as a field separator (as do the UTF-8 forms of NBSP, NEL, U+2000-200B, U+3000, the BOM and the like between `IN`, `IP4` and the address).
+
+Operational notes. A script with a syntax error stops Kamailio from starting (a full outage, not a refused call):
+always run `kamailio -c` and a test call after deploying it. The path is absolute (`/etc/kamailio/osbc-egress.js`)
+while `routes.cfg` is included relative to the config, so a config deployed to another directory would load
+whatever script sits at that path: deploy the config and the script together and keep them in step. Known gaps:
+host names in `o=` user names and other free-text identifiers pass through, as do non-dotted IPv4 spellings
+(`3325256711`, `0xc6.0x33.0x64.7`) inside free text; `s=` lines may contain a dotted quad (a version number is
+legal there).

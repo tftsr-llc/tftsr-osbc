@@ -1,0 +1,57 @@
+# RTPEngine RPM for Rocky Linux 9, built from a pinned upstream tag.
+# Build with packaging/rtpengine/build.sh (or see docs/RTPENGINE-BUILD.md).
+
+# Pinned by digest (rockylinux:9 as of this commit). Bump deliberately; see
+# docs/RTPENGINE-BUILD.md.
+ARG ROCKY_IMAGE=rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+
+# ---- Stage 1: fetch and verify upstream source ------------------------------
+FROM ${ROCKY_IMAGE} AS source
+# Upstream tag and the commit it must resolve to. Both must match or the
+# build fails. Bump both together.
+ARG RTPENGINE_TAG=mr26.3.1.5
+ARG RTPENGINE_COMMIT=1bbbe15c5d7646a02a38fbbb75cd83c3306956ae
+RUN dnf -y install git-core tar gzip && dnf clean all
+RUN set -eux; \
+    version="${RTPENGINE_TAG#mr}"; \
+    git clone --quiet --branch "${RTPENGINE_TAG}" https://github.com/sipwise/rtpengine.git /src; \
+    actual="$(git -C /src rev-parse HEAD)"; \
+    if [ "${actual}" != "${RTPENGINE_COMMIT}" ]; then \
+        echo "commit mismatch for ${RTPENGINE_TAG}: expected ${RTPENGINE_COMMIT}, got ${actual}" >&2; \
+        exit 1; \
+    fi; \
+    mkdir -p /out; \
+    git -C /src archive --format=tar.gz --prefix="ngcp-rtpengine-${version}/" \
+        -o "/out/ngcp-rtpengine-${version}.tar.gz" HEAD; \
+    cp /src/el/rtpengine.sysusers /out/rtpengine.sysusers; \
+    echo "${version}" > /out/version
+
+# ---- Stage 2: build the RPM --------------------------------------------------
+FROM ${ROCKY_IMAGE} AS build
+# CRB carries the -devel packages not in AppStream; EPEL carries hiredis,
+# libjwt, libwebsockets, mosquitto and pandoc. Both are the standard
+# Rocky/EPEL repos, no third-party repositories.
+RUN dnf -y install dnf-plugins-core epel-release && \
+    dnf config-manager --set-enabled crb && \
+    dnf -y install rpm-build rpmdevtools redhat-rpm-config \
+        gcc make pkgconf-pkg-config gperf perl-IPC-Cmd perl-podlators libatomic \
+        glib2-devel libcurl-devel openssl-devel pcre2-devel zlib-devel \
+        hiredis-devel libpcap-devel libevent-devel json-glib-devel \
+        libnftnl-devel iptables-devel mosquitto-devel libjwt-devel \
+        libwebsockets-devel opus-devel mariadb-connector-c-devel systemd-devel systemd-rpm-macros ncurses-devel pandoc && \
+    dnf clean all
+RUN rpmdev-setuptree
+COPY --from=source /out/ /tmp/src/
+COPY rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
+COPY rtpengine.conf rtpengine-hardening.conf /root/rpmbuild/SOURCES/
+RUN set -eux; \
+    version="$(cat /tmp/src/version)"; \
+    cp "/tmp/src/ngcp-rtpengine-${version}.tar.gz" /tmp/src/rtpengine.sysusers /root/rpmbuild/SOURCES/; \
+    rpmbuild -bb --define "upstream_version ${version}" /root/rpmbuild/SPECS/rtpengine.spec; \
+    mkdir -p /rpms; \
+    cp /root/rpmbuild/RPMS/*/*.rpm /rpms/; \
+    rpm -qa | sort > /rpms/build-deps.txt
+
+# ---- Stage 3: export (RPMs plus build-deps.txt, the resolved NEVRA list) ----
+FROM scratch AS export
+COPY --from=build /rpms/ /
