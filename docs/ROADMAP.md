@@ -111,6 +111,14 @@ Rocky 9 ISO (Kickstart) and qcow2 (Packer) for SBC and license server; RHEL opt-
   - Tests: the rendered configuration binds only service addresses; a scan of each NIC from outside finds only its role's ports (integration test with a multi-NIC container network); an interface layout that breaks a rule is refused with a clear error.
   - Fits into: the config model and renderer (M1), nftables and keepalived rendering (M4), and the ISO's first-boot wizard (M5), which asks which NIC is management, which carry service traffic and which is the HA link.
 
+## Documentation (after the build is 100% feature complete)
+
+- [ ] **ACTION ITEM: the OSBC User's Manual** (TFTSR-branded), in the style of the AudioCodes Mediant Software SBC User's Manual v7.6 (the reference the user pointed to). Written only once the build is feature complete (standing rule: no branded documentation before that); until then every feature PR keeps the README and `docs/` accurate so nothing has to be reconstructed.
+  - Structure (modeled on the reference): Introduction and product overview; Getting started (installation from the ISO, first-boot wizard, default addresses, licensing); Management tools (web GUI, CLI, REST API, configuration export/import); General system settings; Network (NIC roles, VLANs and bonds, VRRP); Security (source ACL, flood protection, TLS, users and RBAC); Media; Core entities (trunks/proxy sets, routing, manipulations, CAC); the SBC application and NENA i3 services (LoST, HELD, PIDF-LO, SIPREC, MSRP text-to-911); High availability; Maintenance (upgrade from a mounted ISO, backup/restore, factory reset); Status, monitoring and reporting (alarms, CDRs, logs); Diagnostics (SIP trace, test calls, support bundle); Appendices (number and URI patterns, parameter reference, error and alarm reference, troubleshooting).
+  - Generated, not hand-copied, wherever possible: the REST reference from the OpenAPI document, the CLI reference from the command tree, the parameter reference and defaults from the config schema, and the alarm list from the code, so the manual cannot drift from the product; a test fails when a documented parameter no longer exists or an existing one is undocumented.
+  - Output: HTML and PDF built in CI for each release, versioned with the product, with the TFTSR theme and logo (shared with the GUI); an offline copy ships inside the ISO and the GUI's help links to it.
+  - Also: a quick-start guide, a PSAP deployment guide (two-NIC and four-NIC examples, HA pair), and a release-notes template. The AudioCodes manual feeds the parity checklist only; nothing is copied from it.
+
 ## Open decisions
 
 - HA database: PostgreSQL streaming replication vs SQLite + Litestream.
