@@ -86,7 +86,7 @@ except that the Project Owner may seek relief anywhere to protect its rights.
 
 ## 9. How to accept
 
-Comment on your first pull request: **"I have read the CLA (individual, version 1.0) and I agree."** A maintainer records
+Comment on your first pull request, on a line of its own: **I have read the CLA (individual, version 1.0) and I agree.** A maintainer records
 your name (the name in your Signed-off-by lines, which must be your real name), the account you used, the date and time,
 the CLA version and the repository commit of the text you accepted, in the project's private signature records. The
 project does not publish those records; the e-mail address in your sign-offs is whatever you choose to commit with (a

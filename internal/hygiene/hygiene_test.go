@@ -13,9 +13,14 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gogs.tftsr.com/sarman/tftsr-osbc/internal/clacheck"
 )
 
 const root = "../.."
+
+// A `pull_request` word that is neither part of a longer name (pull_request_target) nor a field of an expression (github.event.pull_request.number).
+var triggersPlainPullRequest = regexp.MustCompile(`(?m)(^|[^.\w-])pull_request([^_\w]|$)`)
 
 func read(t *testing.T, rel string) string {
 	t.Helper()
@@ -224,5 +229,72 @@ func TestReleaseBlockers(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".github", "CODEOWNERS")); err != nil {
 		t.Error(".github/CODEOWNERS (the owner's GitHub handle) must exist before the mirror is created")
+	}
+}
+
+// The CLA check must judge a pull request by rules the pull request cannot change. On a plain `pull_request` event the
+// workflow file itself comes from the pull request, so a fork could replace the check with `run: true`: the job must use
+// `pull_request_target` (the workflow definition comes from the default branch), which is safe here precisely because
+// it checks out nothing from the pull request. It fetches the default branch, never the pull request's own commit, merge ref or head.
+func TestTheContributorCheckRunsTheTrustedBranch(t *testing.T) {
+	for wf, lists := range map[string]string{".gitea/workflows/cla.yml": "-dir cla/gitea", ".github/workflows/cla.yml": "-dir cla/github"} {
+		w := read(t, wf)
+		// The one thing taken from the pull request: its head commit id, through env, so the run is tied to the commit it was triggered for.
+		if !strings.Contains(w, "HEAD_SHA: ${{ github.event.pull_request.head.sha }}") || !strings.Contains(w, `-head-sha "$HEAD_SHA"`) {
+			t.Errorf("%s does not tie the run to the head commit", wf)
+		}
+		// Exactly one use of the head sha expression (the env line) and exactly two mentions of HEAD_SHA (that line and the -head-sha argument):
+		// any other use could fetch or check out the pull request's code.
+		if strings.Count(w, "github.event.pull_request.head.sha") != 1 || strings.Count(w, "HEAD_SHA") != 2 {
+			t.Errorf("%s uses the pull request's head sha (or $HEAD_SHA) more than the check needs", wf)
+		}
+		// The only trigger is pull_request_target: a bare `pull_request` anywhere (any layout of the on: block) would read the workflow from the PR.
+		if triggersPlainPullRequest.MatchString(w) {
+			t.Errorf("%s mentions the plain pull_request event: the check could be replaced by the pull request's own workflow", wf)
+		}
+		w = strings.ReplaceAll(w, "github.event.pull_request.head.sha", "")
+		for _, must := range []string{"pull_request_target", "default_branch", lists, "cmd/cla-check"} {
+			if !strings.Contains(w, must) {
+				t.Errorf("%s lacks %q", wf, must)
+			}
+		}
+		for _, never := range []string{"GITHUB_SHA", "github.sha", "head_ref", "pull_request.head", "refs/pull/", "github.event.pull_request.head", "actions/checkout", "issue_comment"} {
+			if strings.Contains(w, never) {
+				t.Errorf("%s uses %q: the check could run, or be replaced by, the pull request's own copy", wf, never)
+			}
+		}
+	}
+	if !strings.Contains(read(t, ".github/workflows/cla.yml"), "github.com") {
+		t.Error("the GitHub workflow must only run on GitHub (Gitea reads that directory too)")
+	}
+}
+
+// The words a contributor must write, the version and the lists agree with each other.
+func TestTheCLAVersionAndTheAcceptanceSentenceAgree(t *testing.T) {
+	ver := strings.TrimSpace(read(t, "cla/VERSION"))
+	if ver == "" {
+		t.Fatal("cla/VERSION is empty")
+	}
+	sentence := "I have read the CLA (individual, version " + ver + ") and I agree."
+	for _, f := range []string{"CONTRIBUTING.md", "CLA.md"} {
+		if !strings.Contains(strings.Join(strings.Fields(read(t, f)), " "), sentence) {
+			t.Errorf("%s does not give the acceptance sentence for version %s: %q", f, ver, sentence)
+		}
+	}
+	for _, f := range []string{"CLA.md", "CLA-CORPORATE.md"} {
+		if !strings.Contains(read(t, f), "version "+ver) {
+			t.Errorf("%s does not say it is version %s", f, ver)
+		}
+	}
+	for _, f := range []string{"cla/gitea/signatories.txt", "cla/gitea/corporate.txt", "cla/gitea/exempt.txt", "cla/github/signatories.txt", "cla/github/corporate.txt", "cla/github/exempt.txt"} {
+		fh, err := os.Open(filepath.Join(root, f)) //nolint:gosec // fixed repository paths
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, perr := clacheck.ParseList(fh)
+		_ = fh.Close()
+		if perr != nil {
+			t.Errorf("%s: %v", f, perr)
+		}
 	}
 }

@@ -1,0 +1,4 @@
+# Accounts designated by an organisation that signed the corporate agreement (CLA-CORPORATE.md) on this platform: login and CLA version per line.
+# Maintained by a maintainer from the signed schedules; contributors do not edit it.
+#
+# login   version   date

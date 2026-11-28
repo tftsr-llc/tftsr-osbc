@@ -7,11 +7,17 @@ OSBC is free software under the GNU AGPL-3.0-only (see LICENSE and NOTICE).
 **Outside contributions are not being accepted yet.** The CLA and the trademark policy are drafts until an attorney has reviewed them (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.
 
 1. Read the **Contributor License Agreement** (CLA.md for individuals, CLA-CORPORATE.md if you contribute on behalf of an
-   organisation) and accept it by commenting "I have read the CLA (individual, version 1.0) and I agree" on your first
-   pull request. The CLA keeps your copyright with you and lets the project also offer a commercial license.
+   organisation) and accept it by writing this sentence on a line of its own in a comment on your first pull request (or in its
+   description): `I have read the CLA (individual, version 1.0) and I agree.` The CI check "cla" looks for exactly
+   that, written by the pull request's author. Organisations: see CLA-CORPORATE.md. The CLA keeps your copyright with you and lets the project also offer a commercial license.
 2. A maintainer adds your name to [CONTRIBUTORS.md](CONTRIBUTORS.md) when your first pull request is merged, if you want to be listed.
-3. Sign off every commit (`git commit -s`): it adds a `Signed-off-by:` line stating you wrote the change or have the
-   right to submit it (the Developer Certificate of Origin, https://developercertificate.org).
+3. Sign off every commit (`git commit -s`): it adds a `Signed-off-by:` line, with the e-mail address of the commit's
+   author, stating you wrote the change or have the right to submit it (the Developer Certificate of Origin,
+   https://developercertificate.org). The CI check fails a commit without it; fix with `git commit --amend -s` or
+   `git rebase --signoff main`.
+4. The CI check "cla" runs on `pull_request_target`: its workflow comes from the pull request's base branch and its code and lists from the default branch, never
+   from your pull request, so the change it judges cannot alter it. (The accounts listed as exempt skip both the CLA and the sign-off check.) After you write the CLA sentence in a comment, edit the pull request
+   description (any edit) or push again to re-run it: a comment alone does not re-run the check.
 
 ## How we work
 

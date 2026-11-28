@@ -1,0 +1,53 @@
+name: cla
+
+# Contributor check: the author of a pull request has accepted the CLA and every commit is signed off.
+#
+# IMPORTANT: this job runs the tool and reads the lists (cla/) from the DEFAULT BRANCH, never from the pull request.
+# Otherwise a pull request could edit the rules that judge it. Do not change the fetch below to the event's own
+# commit, the pull request's head or its merge ref (internal/hygiene has a test that fails if you do).
+#
+# Like ci.yml: the runner's job image has no node, so a Go container and a token-authenticated manual git fetch.
+
+on:
+  # pull_request_target, not the plain pull-request event: the workflow definition is then read from the BASE BRANCH, so a pull request cannot replace this
+  # check by editing the file. It is safe because the job checks out nothing from the pull request (it only reads it through the API) and
+  # has a read-only token. To re-run after commenting the CLA sentence, edit the pull request description or push.
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    container:
+      # Digest-pinned like ci.yml: this image runs our code and holds the job token.
+      image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+    steps:
+      - name: Fetch the default branch (trusted code and lists)
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          TRUSTED_REF: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          [ -n "${TRUSTED_REF:-}" ] || { echo "no default branch in the event"; exit 1; }
+          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH"
+          git init -q
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth=1 origin "refs/heads/${TRUSTED_REF}"
+          git checkout -q FETCH_HEAD
+      - name: Check the contributor paperwork
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_URL: ${{ github.server_url }}/api/v1
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          go run ./cmd/cla-check -api "$API_URL" -repo "$REPO" -pr "$PR_NUMBER" -head-sha "$HEAD_SHA" -dir cla/gitea

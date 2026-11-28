@@ -1,0 +1,5 @@
+# Contributors who accepted the Contributor License Agreement (CLA.md) on this platform: one account name and the CLA version per line, optionally the date.
+# A maintainer adds a line when a contributor's first pull request is merged. Account names only (no e-mail addresses). Account names are per platform:
+# the same name on Gitea and on GitHub can be two different people, so each platform has its own lists.
+#
+# login   version   date

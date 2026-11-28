@@ -1,0 +1,5 @@
+# Accounts on github that need no CLA comment and no sign-off check: the project owner and listed maintainers or bots (a bot is exempt only when listed here:
+# its name ending in [bot] means nothing). Account names are per platform.
+#
+# login   version
+armconsol 1.0

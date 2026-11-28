@@ -63,6 +63,7 @@ behind Kamailio's `app_jsdt` module and built into the Kamailio package, has its
 | tea (Gitea CLI) | 0.14.2 | MIT | pull requests and merges |
 | Gitea | server version of the hosting site | MIT | hosting |
 | rpmbuild, gcc, make, pkgconf and the RTPEngine build dependencies (glib2, libcurl, openssl, pcre2, zlib, hiredis, libpcap, libevent, json-glib, libnftnl, iptables, mosquitto, libjwt, libwebsockets, opus, mariadb-connector-c, systemd, gperf, pandoc and others) | Rocky 9 / EPEL | various | build RTPEngine in a build container (not shipped, except as linked into the RTPEngine RPM, covered by section 2) |
+| `golang:1.27-bookworm` container image (digest-pinned in `.gitea/workflows/*.yml`) | Debian and Go licenses (BSD-3-Clause for Go) | CI jobs, including the contributor check |
 | Callgen (`tftsr-callgen`) | internal | as published by its owner | call generator for end-to-end tests |
 
 ## 4. Documents and data
