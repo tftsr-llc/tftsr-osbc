@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2738,5 +2739,201 @@ func TestARetransmissionBeforeTheTransactionExistsIsNotCounted(t *testing.T) {
 	defer s.signalRTPEngine("CONT")
 	if got := s.probeAsyncFor(90*time.Second, "retransmit-slow")(); got != "x_got_503=false" {
 		t.Fatalf("a retransmission of an INVITE still being processed must not be refused, got %q", got)
+	}
+}
+
+// ---- the emergency class ----------------------------------------------------------------
+
+func emergencyCfg(limit, cap int, mode string, allowed ...string) func(*config.Config) {
+	return func(c *config.Config) {
+		c.Security.Limits = config.Limits{UnknownInvitePerSec: 1, TrustedInvitePerSec: limit, GlobalInvitePerSec: 1000}
+		c.Security.AllowedSources = allowed
+		// The per-source limit equals the cap here, so the tests that exercise the cap see the cap and nothing else.
+		c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: cap, MaxPerSourcePerSec: cap, TrustedFrom: mode}
+	}
+}
+
+func busyOf(got string) string {
+	for _, f := range strings.Fields(got) {
+		if v, ok := strings.CutPrefix(f, "busy="); ok {
+			return v
+		}
+	}
+	return "?"
+}
+
+func TestEmergencyConfigurationPassesKamailioCheck(t *testing.T) {
+	c := emergencyConfig()
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkWithKamailio(t, f)
+	c.Emergency.TrustedFrom = config.EmergencyFromTrunksAndAllowed
+	c.Security.AllowedSources = []string{"192.0.2.0/24", "192.0.2.9"}
+	if f, err = KamailioFor(c, nenaLicense()); err != nil {
+		t.Fatal(err)
+	}
+	checkWithKamailio(t, f)
+}
+
+// Each marker form makes an INVITE from a trunk exempt from the per-source limit (8 a second here); each look-alike
+// is limited like any other INVITE.
+func TestEmergencyMarkersFromATrunkAreExemptFromTheLimit(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, ""), nil)
+	for _, v := range []string{"urn", "urn-sub", "urn-upper", "urn-param", "rph", "rph-upper", "rph-list", "rph-emergency", "rph-second-header", "priority", "priority-upper", "priority-second", "number", "number-context"} {
+		if got := s.probe("emerg-" + v); busyOf(got) != "0" {
+			t.Errorf("marker %q: the INVITEs were limited (%s)", v, got)
+		}
+	}
+	for _, v := range []string{"none", "urn-x", "urn-prefixed", "urn-in-user", "subject", "display-name", "rph-other", "rph-param", "rph-quoted", "priority-urgent", "priority-param", "number-near", "number-plus", "number-host", "bad-ruri"} {
+		if got := s.probe("emerg-" + v); busyOf(got) == "0" || busyOf(got) == "?" {
+			t.Errorf("look-alike %q was treated as an emergency marker (%s)", v, got)
+		}
+	}
+}
+
+func TestEmergencyCallsAndRegularCallsDoNotStarveEachOther(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, ""), nil)
+	got := s.probe("emerg-starve")
+	if got != "emergency_busy=0 regular_busy=0" {
+		t.Fatalf("20 emergency INVITEs must not use up the regular limit of 8 (6 regular sent): %s", got)
+	}
+}
+
+func TestEmergencyCallsHaveACapOfTheirOwn(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 10, ""), nil)
+	got := s.probe("emerg-cap")
+	b, _ := strconv.Atoi(busyOf(got))
+	if b < 10 || !strings.Contains(got, "retryafter=true") {
+		t.Fatalf("25 emergency INVITEs against a cap of 10 must be refused with Retry-After beyond it: %s", got)
+	}
+	if got := s.probe("normal-call"); got != "OK" {
+		t.Fatalf("regular calls must still work after the emergency cap was hit: %s", got)
+	}
+}
+
+func TestEmergencyMarkersFromANonTrunkAreIgnoredByDefault(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, "", "127.0.0.1"), nil)
+	if got := s.probe("emerg-allowed-urn"); busyOf(got) == "0" || busyOf(got) == "?" {
+		t.Fatalf("an allowed source is not a trunk: its marker must not exempt it (%s)", got)
+	}
+	w := startSBCConfig(t, emergencyCfg(8, 200, config.EmergencyFromTrunksAndAllowed, "127.0.0.1"), nil)
+	if got := w.probe("emerg-allowed-urn"); busyOf(got) != "0" {
+		t.Fatalf("with trusted_from=trunks_and_allowed an allowed source's marker must exempt it (%s)", got)
+	}
+}
+
+func TestEmergencyMarkerFromAnUnknownSourceChangesNothing(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, ""), nil) // 127.0.0.1 is neither a trunk nor allowed
+	got := s.probe("acl-invite")
+	if !strings.Contains(got, "403") {
+		t.Fatalf("an unknown source is refused as before: %s", got)
+	}
+}
+
+func TestEmergencyDetectionIsTestedByMutation(t *testing.T) {
+	cfg := emergencyCfg(8, 10, "")
+	// the trunk check removed: an allowed source's marker would exempt it
+	acfg := emergencyCfg(8, 200, "", "127.0.0.1")
+	w := startSBCConfig(t, acfg, func(f Files) { weaken(t, f, "if ($var(esrc) == 0) {", "if (false) {") })
+	if got := w.probe("emerg-allowed-urn"); busyOf(got) != "0" {
+		t.Errorf("the eligibility test did not notice the source check being removed: %s", got)
+	}
+	// the exemption removed: markers no longer help
+	x := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "if ($var(emerg) == 1) {", "if (false) {") })
+	if got := x.probe("emerg-urn"); busyOf(got) == "0" {
+		t.Errorf("the marker test did not notice the exemption being removed: %s", got)
+	}
+}
+
+// The control for the marker test above: the same marker from an allowed source that is not a trunk must be limited,
+// otherwise "not limited" could also mean "dropped before it was counted".
+func TestEveryMarkerFromANonTrunkIsIgnored(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, "", "127.0.0.1"), nil)
+	for _, v := range []string{"urn", "urn-sub", "rph", "rph-list", "rph-second-header", "priority", "priority-second", "number", "number-context"} {
+		if got := s.probe("emerg-allowed-" + v); busyOf(got) == "0" || busyOf(got) == "?" {
+			t.Errorf("marker %q from a non-trunk was honoured (%s)", v, got)
+		}
+	}
+}
+
+func TestOneEligibleSourceCannotUseUpTheCapOfTheOthers(t *testing.T) {
+	cfg := func(c *config.Config) {
+		emergencyCfg(8, 200, config.EmergencyFromTrunksAndAllowed, "127.0.0.1")(c)
+		c.Emergency.MaxPerSourcePerSec = 10
+	}
+	s := startSBCConfig(t, cfg, nil)
+	got := s.probe("emerg-persource")
+	if !strings.Contains(got, "other_busy=0") || strings.Contains(got, "flooder_busy=0") {
+		t.Fatalf("the flooding source must be limited to its own 10 a second and must not starve the other source: %s", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "if ($var(cnt) > 10) {", "if (false) {") })
+	if got := w.probe("emerg-persource"); !strings.Contains(got, "flooder_busy=0") {
+		t.Errorf("the per-source test did not notice the sub-limit being removed: %s", got)
+	}
+}
+
+func TestAnAllowedCIDRCanMarkEmergencyCallsWhenConfigured(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, config.EmergencyFromTrunksAndAllowed, "127.0.0.0/24"), nil)
+	if got := s.probe("emerg-allowed-urn"); busyOf(got) != "0" {
+		t.Fatalf("an allowed /24 that contains the sender must be eligible in trunks_and_allowed mode: %s", got)
+	}
+}
+
+func TestEmergencyCountersAreVisible(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 10, ""), nil)
+	_ = s.probe("emerg-cap")
+	admitted, err := s.exec("kamcmd", "htable.get", "stats", "emergency_admitted")
+	if err != nil || !strings.Contains(admitted, "value: 10") {
+		t.Errorf("emergency_admitted = %q (%v), want 10 (the cap)", admitted, err)
+	}
+	refused, err := s.exec("kamcmd", "htable.get", "stats", "emergency_refused_source")
+	if err != nil || !strings.Contains(refused, "value: 15") {
+		t.Errorf("emergency_refused_source = %q (%v), want 15 (the per-source limit equals the cap here)", refused, err)
+	}
+}
+
+// The cap is shared by all sources: two eligible sources, each under its own sub-limit, are together over it.
+func TestTheEmergencyCapIsSharedByAllSources(t *testing.T) {
+	cfg := func(c *config.Config) {
+		emergencyCfg(8, 6, config.EmergencyFromTrunksAndAllowed, "127.0.0.1")(c)
+		c.Emergency.MaxPerSourcePerSec = 5
+	}
+	s := startSBCConfig(t, cfg, nil)
+	if got := s.probe("emerg-pair"); busyOf(got) != "4" {
+		t.Fatalf("10 emergency INVITEs against a cap of 6 must leave exactly 4 refused: %s", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "if ($var(cnt) > 6) {", "if (false) {") })
+	if got := w.probe("emerg-pair"); busyOf(got) != "0" {
+		t.Errorf("the cap test did not notice the cap being removed: %s", got)
+	}
+}
+
+// Kamailio logs an ERROR for a transformation applied to a header that is not there, and for the parsed
+// Request-URI of a message it cannot parse, on every packet, before any rate limit. The marker route must be silent
+// for plain INVITEs, markers and look-alikes alike.
+func TestTheMarkerRouteLogsNoScriptErrors(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(100, 200, ""), nil)
+	if got := s.probe("emerg-quiet"); got != "sent" {
+		t.Fatal(got)
+	}
+	_, _ = s.exec("sh", "-c", `for d in /proc/[0-9]*; do read -r c < $d/comm; [ "$c" = kamailio ] && kill -TERM ${d#/proc/}; done; true`)
+	time.Sleep(2 * time.Second)
+	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bad []string
+	for _, l := range strings.Split(string(log), "\n") {
+		if strings.Contains(l, "ERROR") || strings.Contains(l, "lval_") || strings.Contains(l, "rval_") || strings.Contains(l, "non existing") || strings.Contains(l, "failed to parse the R-URI") {
+			bad = append(bad, l)
+		}
+	}
+	if len(bad) > 0 {
+		t.Fatalf("%d script error lines, first: %s", len(bad), bad[0])
+	}
+	if !strings.Contains(string(log), "emergency INVITE") {
+		t.Errorf("the markers were never seen: the test proves nothing without them")
 	}
 }

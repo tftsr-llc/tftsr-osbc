@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
+	"gogs.tftsr.com/sarman/tftsr-osbc/internal/license"
 )
 
 func base() config.Config {
@@ -41,7 +42,7 @@ func baseV6() config.Config {
 
 func mustRender(t *testing.T, c config.Config) Files {
 	t.Helper()
-	f, err := Kamailio(c)
+	f, err := KamailioFor(c, nenaLicense())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1542,5 +1543,163 @@ func TestTheImageBuildChecksEveryResolverTool(t *testing.T) {
 	}
 	if !strings.Contains(block, "exit 1") {
 		t.Error("the check does not fail the build")
+	}
+}
+
+func nenaLicense() license.Entitlements {
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureNENA)
+	return e
+}
+
+func emergencyConfig() config.Config {
+	c := base()
+	c.Trunks = []config.Trunk{
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"},
+		{Name: "psap", Host: "psap.example.com", Port: 5070, Transport: "tcp", Sources: []string{"198.51.100.20"}},
+	}
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "e911", Prefix: "911", Trunk: "psap"}}
+	c.Emergency = &config.Emergency{Numbers: []string{"911", "933"}}
+	return c
+}
+
+func TestEmergencyClassIsRefusedWithoutTheLicense(t *testing.T) {
+	c := emergencyConfig()
+	if _, err := Kamailio(c); !errors.Is(err, ErrNotLicensed) {
+		t.Fatalf("Kamailio (no license) = %v, want ErrNotLicensed: an emergency section must never be dropped silently", err)
+	}
+	if _, err := KamailioFor(c, license.Free()); !errors.Is(err, ErrNotLicensed) {
+		t.Fatalf("free tier = %v, want ErrNotLicensed", err)
+	}
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureHA, license.FeatureLoST, license.FeatureSIPREC)
+	if _, err := KamailioFor(c, e); !errors.Is(err, ErrNotLicensed) {
+		t.Fatalf("other paid features do not license the emergency class: %v", err)
+	}
+	if _, err := KamailioFor(c, nenaLicense()); err != nil {
+		t.Fatalf("licensed: %v", err)
+	}
+}
+
+func TestWithoutAnEmergencySectionTheRenderIsUnchanged(t *testing.T) {
+	c := base()
+	plain, err := Kamailio(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	licensed, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range plain {
+		if licensed[name] != content {
+			t.Errorf("%s differs when the license has nena but the configuration has no emergency section", name)
+		}
+		for _, word := range []string{"route[EMERGENCY]", "route[EMERG_SRC]", "emergsrc", "emergency_admitted", "LOG_OK_E", "setflag(2)"} {
+			if strings.Contains(content, word) {
+				t.Errorf("%s contains %q although the emergency class is off", name, word)
+			}
+		}
+	}
+}
+
+func TestEmergencyRenderStructure(t *testing.T) {
+	c := emergencyConfig()
+	c.Emergency.MaxInvitePerSec = 123
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := f["kamailio.cfg"]
+	for _, want := range []string{
+		"route[EMERGENCY]", "route[EMERG_SRC]", "emergsrc=>size=", "$var(cnt) > 123",
+		`^sips?:911([;][^@]*)?@`, `^tel:933([;]|$)`, "$var(cnt) > 61", `"emergency_refused_source"`, "route[LOG_OK_EI]", "route[LOG_OK_EC]", "setflag(2)", `"emergency_admitted"`, `"emergency_refused_cap"`, `$dlg_var(emergency) = "1"`,
+	} {
+		if !strings.Contains(cfg+f["routes.cfg"], want) {
+			t.Errorf("rendered configuration lacks %q", want)
+		}
+	}
+	// The exemption sits before the per-source counter and after the retransmission checks.
+	i, j, k := strings.Index(cfg, "route(EMERGENCY);"), strings.Index(cfg, `$var(k) = "t:" + $Ts;`), strings.Index(cfg, "t_lookup_request()")
+	if i < 0 || j < 0 || k < 0 || (k >= i || i >= j) {
+		t.Errorf("order wrong: retransmission check %d, emergency %d, per-source counter %d", k, i, j)
+	}
+}
+
+func TestThePerSourceLimitIsKeyedByTheConfiguredEntryNotThePacketAddress(t *testing.T) {
+	c := emergencyConfig()
+	c.Emergency.TrustedFrom = config.EmergencyFromTrunksAndAllowed
+	c.Security.AllowedSources = []string{"192.0.2.0/24"}
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := f["kamailio.cfg"] + f["routes.cfg"]
+	if !strings.Contains(cfg, `$var(k) = "es:" + $var(eid) + ":" + $Ts;`) || strings.Contains(cfg, `"es:" + $si`) {
+		t.Error("the per-source counter must be keyed by the matched entry")
+	}
+	if !strings.Contains(cfg, `$var(eid) = "net0";`) {
+		t.Error("a range must have an entry id of its own")
+	}
+}
+
+func TestEmergencyEligibleSourcesAreOnlyTheStaticOnes(t *testing.T) {
+	c := emergencyConfig() // psap.example.com has sources; carrier-a has a literal address
+	c.Security.AllowedSources = []string{"192.0.2.0/24", "192.0.2.77", "allowed.example.org"}
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := f["kamailio.cfg"] + f["routes.cfg"]
+	for _, want := range []string{"$sht(emergsrc=>203.0.113.5) = 1;", "$sht(emergsrc=>198.51.100.20) = 1;"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("a trunk address is not eligible: %q missing", want)
+		}
+	}
+	for _, not := range []string{"emergsrc=>192.0.2.77", `is_in_subnet($si, "192.0.2.0/24")) {` + "\n\t\t$var(esrc)", "allowed.example.org"} {
+		if strings.Contains(all[strings.Index(all, "route[EMERG_SRC]"):], not) {
+			t.Errorf("trusted_from=trunks must not make %q eligible", not)
+		}
+	}
+	c.Emergency.TrustedFrom = config.EmergencyFromTrunksAndAllowed
+	f, err = KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all = f["kamailio.cfg"] + f["routes.cfg"]
+	if !strings.Contains(all, "$sht(emergsrc=>192.0.2.77) = 1;") {
+		t.Error("an allowed IP is not eligible with trunks_and_allowed")
+	}
+	i := strings.Index(all, "route[EMERG_SRC]")
+	if i < 0 || !strings.Contains(all[i:], `is_in_subnet($si, "192.0.2.0/24")`) {
+		t.Error("an allowed CIDR is not tested with trunks_and_allowed")
+	}
+	if strings.Contains(all[i:], "allowed.example.org") {
+		t.Error("a host name must never be eligible")
+	}
+}
+
+// $rU makes Kamailio log an error for a Request-URI it cannot parse, one line per use and before any rate limit:
+// the marker route must never read it (or $rd, $rp...).
+func TestTheMarkerRouteNeverReadsTheParsedRequestURI(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := f["kamailio.cfg"]
+	i := strings.Index(cfg, "route[EMERGENCY] {")
+	j := strings.Index(cfg[i:], "\nrequest_route {")
+	if i < 0 || j < 0 {
+		t.Fatal("route[EMERGENCY] not found")
+	}
+	body := cfg[i : i+j]
+	// A transformation on a header line that does not exist logs two or three errors per packet: count the lines first.
+	if !strings.Contains(body, "$hdrc(Resource-Priority)") || !strings.Contains(body, "$hdrc(Priority)") {
+		t.Error("the header loops must be bounded by the header count")
+	}
+	for _, pv := range []string{"$rU", "$rd", "$rp", "$ru.", "$(ru{uri"} {
+		if strings.Contains(body, pv) {
+			t.Errorf("route[EMERGENCY] reads %q", pv)
+		}
 	}
 }

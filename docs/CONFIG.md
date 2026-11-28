@@ -59,6 +59,10 @@ kamailio -c -f /etc/kamailio/kamailio.cfg && systemctl reload kamailio
 - **Paths.** A destination that is a symlink is replaced, never written through. Every directory below `-root` must be a real directory (not a symlink) owned by the user running the installer that group and others cannot write (the stock kamailio package makes `/etc/kamailio` owned by the service user; the OSBC image makes it root-owned, so the service user cannot rewrite its own configuration, and `osbc-render` refuses a layout where it can); missing ones are created as 0755. `-root` itself must not be writable by anyone untrusted (a staging directory another user can write to is not safe). `osbc-dns.sh` is removed when the configuration no longer has a host name (after the new `kamailio.cfg` is in place), and a directory where it should be is an error.
 - It prints `installed <file>` for each file that changed, or `no change`. It does not test or reload Kamailio: run `kamailio -c` and reload afterwards. On a host with SELinux enforcing, check the labels of the installed files (`restorecon -Rv /etc/kamailio /etc/sysconfig/kamailio`). Exit status: 0 done, 1 invalid configuration or install failure, 2 bad usage.
 
+## `emergency` (the emergency class, a paid feature)
+
+Present only with the `nena` license. An INVITE with an emergency marker from an address written in the configuration is exempt from the per-source and global INVITE limits and has caps of its own (`max_invite_per_sec`, default 500, and `max_invite_per_source_per_sec`, default half of it). See [EMERGENCY.md](EMERGENCY.md) for the markers, who may mark, and the tests.
+
 ## RTP
 
 RTPEngine tears a call leg down after `timeout`/`silent-timeout` = 3600 s without media (`packaging/rtpengine/rtpengine.conf`). A lost BYE therefore holds its ports for up to an hour.

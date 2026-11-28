@@ -402,3 +402,213 @@ func TestParseRefusesAbsurdNesting(t *testing.T) {
 		t.Fatalf("deeply nested document: %v", err)
 	}
 }
+
+func withEmergency(e *Emergency) Config {
+	c := valid()
+	c.Emergency = e
+	return c
+}
+
+func TestEmergencySectionDefaults(t *testing.T) {
+	e := &Emergency{}
+	if e.Max() != 500 {
+		t.Errorf("default cap = %d, want 500", e.Max())
+	}
+	if e.Mode() != EmergencyFromTrunks {
+		t.Errorf("default mode = %q, want trunks only", e.Mode())
+	}
+	if err := withEmergency(e).Validate(); err != nil {
+		t.Fatalf("an empty emergency section must be valid (the section being present turns the class on): %v", err)
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmergencySectionValidation(t *testing.T) {
+	many := make([]string, 17)
+	for i := range many {
+		many[i] = strings.Repeat("9", i+1)
+	}
+	for name, e := range map[string]*Emergency{
+		"plus sign":            {Numbers: []string{"+911"}},
+		"letters":              {Numbers: []string{"sos"}},
+		"empty number":         {Numbers: []string{""}},
+		"17 digits":            {Numbers: []string{strings.Repeat("1", 17)}},
+		"duplicate":            {Numbers: []string{"911", "911"}},
+		"17 numbers":           {Numbers: many},
+		"space":                {Numbers: []string{"9 11"}},
+		"cap negative":         {MaxInvitePerSec: -1},
+		"cap too high":         {MaxInvitePerSec: 10001},
+		"unknown trusted_from": {TrustedFrom: "everyone"},
+	} {
+		err := withEmergency(e).Validate()
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v does not wrap ErrInvalid", name, err)
+		}
+	}
+	for name, e := range map[string]*Emergency{
+		"numbers":       {Numbers: []string{"911", "933", "112"}},
+		"cap bounds":    {MaxInvitePerSec: 1},
+		"cap max":       {MaxInvitePerSec: 10000},
+		"explicit mode": {TrustedFrom: EmergencyFromTrunks},
+	} {
+		if err := withEmergency(e).Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Only addresses written in the configuration may mark a call as an emergency, never an address a DNS name
+// resolved to (a poisoned answer must not buy the exemption).
+func TestEmergencyNeedsAnAddressThatIsWrittenInTheConfiguration(t *testing.T) {
+	c := valid()
+	c.Trunks = []Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5061, Transport: "tcp"}}
+	c.Routes = []Route{{Name: "all", Prefix: "1", Trunk: "pbx"}}
+	c.Emergency = &Emergency{}
+	if err := c.Validate(); err == nil {
+		t.Fatal("a host-name trunk with no sources cannot mark emergency calls: the section must be refused")
+	}
+	c.Trunks[0].Sources = []string{"203.0.113.9"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a trunk with sources is eligible: %v", err)
+	}
+	c.Trunks[0].Sources = nil
+	c.Security.AllowedSources = []string{"198.51.100.0/24"}
+	if err := c.Validate(); err == nil {
+		t.Fatal("allowed sources are not eligible unless trusted_from says so")
+	}
+	c.Emergency.TrustedFrom = EmergencyFromTrunksAndAllowed
+	if err := c.Validate(); err != nil {
+		t.Fatalf("an allowed CIDR is eligible with trunks_and_allowed: %v", err)
+	}
+	c.Security.AllowedSources = []string{"psap.example.org"}
+	if err := c.Validate(); err == nil {
+		t.Fatal("an allowed host name is never eligible")
+	}
+}
+
+func TestEmergencySourcesAreTheStaticAddresses(t *testing.T) {
+	c := valid() // carrier-a has a literal address; pbx is a host name
+	c.Emergency = &Emergency{}
+	c.Security.AllowedSources = []string{"198.51.100.0/24", "198.51.100.7", "psap.example.org"}
+	got := c.EmergencySources()
+	if len(got) != 1 || got[0] != "203.0.113.5" {
+		t.Fatalf("trunks only: %v", got)
+	}
+	c.Emergency.TrustedFrom = EmergencyFromTrunksAndAllowed
+	got = c.EmergencySources()
+	want := map[string]bool{"203.0.113.5": true, "198.51.100.0/24": true, "198.51.100.7/32": true}
+	if len(got) != len(want) {
+		t.Fatalf("with allowed: %v", got)
+	}
+	for _, g := range got {
+		if !want[g] {
+			t.Errorf("unexpected eligible source %q", g)
+		}
+	}
+	c.Emergency = nil
+	if len(c.EmergencySources()) != 0 {
+		t.Error("no section, no eligible sources")
+	}
+}
+
+func TestParseReadsTheEmergencySectionAndRefusesATypo(t *testing.T) {
+	doc := `{"emergency":{"numbers":["911"],"max_invite_per_sec":100,"trusted_from":"trunks"}}`
+	c, err := Parse(strings.NewReader(doc))
+	if err != nil || c.Emergency == nil || c.Emergency.MaxInvitePerSec != 100 || len(c.Emergency.Numbers) != 1 {
+		t.Fatalf("%+v %v", c.Emergency, err)
+	}
+	if _, err := Parse(strings.NewReader(`{"emergancy":{}}`)); err == nil {
+		t.Error("a misspelled section was ignored")
+	}
+	if _, err := Parse(strings.NewReader(`{"emergency":{"max_invite_per_sec_":5}}`)); err == nil {
+		t.Error("a misspelled field was ignored")
+	}
+}
+
+// One eligible source must not be able to use up the emergency cap of every other trunk.
+func TestEmergencyPerSourceLimit(t *testing.T) {
+	e := &Emergency{}
+	if e.PerSource() != 250 {
+		t.Errorf("default per-source limit = %d, want half of the default cap (250)", e.PerSource())
+	}
+	e = &Emergency{MaxInvitePerSec: 100}
+	if e.PerSource() != 50 {
+		t.Errorf("per-source limit = %d, want half of the cap (50)", e.PerSource())
+	}
+	e = &Emergency{MaxInvitePerSec: 1}
+	if e.PerSource() != 1 {
+		t.Errorf("per-source limit with a cap of 1 = %d, want 1", e.PerSource())
+	}
+	e = &Emergency{MaxInvitePerSec: 100, MaxPerSourcePerSec: 30}
+	if e.PerSource() != 30 {
+		t.Errorf("explicit per-source limit = %d", e.PerSource())
+	}
+	for name, bad := range map[string]*Emergency{
+		"negative":              {MaxPerSourcePerSec: -1},
+		"above the cap":         {MaxInvitePerSec: 100, MaxPerSourcePerSec: 101},
+		"above the default cap": {MaxPerSourcePerSec: 501},
+		"above the maximum":     {MaxPerSourcePerSec: 10001},
+	} {
+		if err := withEmergency(bad).Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := withEmergency(&Emergency{MaxInvitePerSec: 100, MaxPerSourcePerSec: 100}).Validate(); err != nil {
+		t.Errorf("a per-source limit equal to the cap is valid: %v", err)
+	}
+}
+
+// With trusted_from=trunks_and_allowed every allowed range may mark calls, so a wide range would hand the
+// exemption to anyone in it: refused.
+func TestWideAllowedRangesCannotMarkEmergencyCalls(t *testing.T) {
+	for _, wide := range []string{"0.0.0.0/0", "10.0.0.0/8", "198.51.100.0/23", "::/0", "2001:db8::/32", "2001:db8::/47"} {
+		c := valid()
+		c.Emergency = &Emergency{TrustedFrom: EmergencyFromTrunksAndAllowed}
+		c.Security.AllowedSources = []string{wide}
+		if strings.Contains(wide, ":") {
+			c.Listen.Address = "2001:db8::10"
+			c.RTPEngine.MediaAddresses = []string{"2001:db8::11"}
+			c.Trunks = []Trunk{{Name: "carrier-a", Host: "2001:db8::5", Port: 5060, Transport: "udp"}}
+			c.Routes = []Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
+		}
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: a range this wide was accepted in trunks_and_allowed mode", wide)
+		}
+	}
+	for _, ok := range []string{"198.51.100.0/24", "198.51.100.7", "198.51.100.8/29", "198.51.100.0/25"} {
+		c := valid()
+		c.Emergency = &Emergency{TrustedFrom: EmergencyFromTrunksAndAllowed}
+		c.Security.AllowedSources = []string{ok}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	// The wide range stays fine for ordinary ACL use, and in trunks-only mode it never marks anything.
+	c := valid()
+	c.Emergency = &Emergency{}
+	c.Security.AllowedSources = []string{"10.0.0.0/8"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a wide allowed range is valid when it cannot mark emergency calls: %v", err)
+	}
+}
+
+func TestAnIPv6RangeOfExactlyTheMinimumPrefixIsEligible(t *testing.T) {
+	c := valid()
+	c.Listen.Address = "2001:db8::10"
+	c.RTPEngine.MediaAddresses = []string{"2001:db8::11"}
+	c.Trunks = []Trunk{{Name: "carrier-a", Host: "2001:db8::5", Port: 5060, Transport: "udp"}}
+	c.Routes = []Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
+	c.Emergency = &Emergency{TrustedFrom: EmergencyFromTrunksAndAllowed}
+	c.Security.AllowedSources = []string{"2001:db8:1::/48"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a /48 is the narrowest allowed minimum: %v", err)
+	}
+	c.Security.AllowedSources = []string{"2001:db8:1::/47"}
+	if err := c.Validate(); err == nil {
+		t.Fatal("a /47 is too wide")
+	}
+}

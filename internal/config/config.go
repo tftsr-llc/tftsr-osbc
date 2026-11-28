@@ -46,6 +46,8 @@ type Config struct {
 	Routes    []Route   `json:"routes"`
 	Timers    Timers    `json:"timers"`
 	Security  Security  `json:"security"`
+	// Emergency turns the emergency class on (a paid, licensed feature): see Emergency. Nil means off.
+	Emergency *Emergency `json:"emergency,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -236,6 +238,9 @@ func (c Config) Validate() error {
 			return bad("duplicate trunk name %q", t.Name)
 		}
 		trunks[t.Name] = true
+	}
+	if err := c.validateEmergency(); err != nil {
+		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}
 	for _, r := range c.Routes {
@@ -650,4 +655,142 @@ func foldKey(k string) string {
 		b.WriteRune(m)
 	}
 	return b.String()
+}
+
+// Emergency settings (the emergency class, a paid feature). An initial INVITE from an eligible address that
+// carries an emergency marker (a urn:service:sos Request-URI, a Resource-Priority namespace of esnet or
+// emergency, "Priority: emergency", or one of Numbers as the Request-URI user) is exempt from the per-source and
+// global INVITE limits and has a cap of its own. The section being present turns the class on.
+type Emergency struct {
+	// Numbers are Request-URI users that count as emergency calls (for example "911"): up to 16, digits only.
+	Numbers []string `json:"numbers,omitempty"`
+	// MaxInvitePerSec caps all emergency INVITEs together (default 500, 1 to 10000): the physical bound that keeps
+	// the exemption from being abused with a stolen trunk address.
+	MaxInvitePerSec int `json:"max_invite_per_sec,omitempty"`
+	// MaxPerSourcePerSec caps the emergency INVITEs of one source address (default half of MaxInvitePerSec, at
+	// least 1), so a single eligible source cannot use up the cap of every other trunk.
+	MaxPerSourcePerSec int `json:"max_invite_per_source_per_sec,omitempty"`
+	// TrustedFrom says whose markers are honoured: "trunks" (default) or "trunks_and_allowed", which also honours
+	// the allowed IP addresses and CIDRs (a wide range then lets anyone in it bypass the limits). Only addresses
+	// written in the configuration are ever eligible, never an address a DNS name resolved to.
+	TrustedFrom string `json:"trusted_from,omitempty"`
+}
+
+// Emergency defaults and bounds.
+const (
+	DefaultEmergencyMax = 500
+	MaxEmergencyMax     = 10000
+	MaxEmergencyNumbers = 16
+	// In trunks_and_allowed mode every allowed range may mark calls, so a range wider than this is refused.
+	MinEmergencyPrefix4           = 24
+	MinEmergencyPrefix6           = 48
+	EmergencyFromTrunks           = "trunks"
+	EmergencyFromTrunksAndAllowed = "trunks_and_allowed"
+)
+
+// Max returns the cap on emergency INVITEs per second.
+func (e Emergency) Max() int { return orDefault(e.MaxInvitePerSec, DefaultEmergencyMax) }
+
+// PerSource returns the cap on emergency INVITEs per second from one source address.
+func (e Emergency) PerSource() int {
+	if e.MaxPerSourcePerSec > 0 {
+		return e.MaxPerSourcePerSec
+	}
+	return max(1, e.Max()/2)
+}
+
+// Mode returns whose markers are honoured.
+func (e Emergency) Mode() string {
+	if e.TrustedFrom == "" {
+		return EmergencyFromTrunks
+	}
+	return e.TrustedFrom
+}
+
+var emergencyNumberRe = regexp.MustCompile(`^[0-9]{1,16}$`)
+
+func (c Config) validateEmergency() error {
+	e := c.Emergency
+	if e == nil {
+		return nil
+	}
+	if len(e.Numbers) > MaxEmergencyNumbers {
+		return bad("more than %d emergency numbers", MaxEmergencyNumbers)
+	}
+	seen := map[string]bool{}
+	for _, n := range e.Numbers {
+		if !emergencyNumberRe.MatchString(n) {
+			return bad("emergency number %q must be 1 to 16 digits", n)
+		}
+		if seen[n] {
+			return bad("duplicate emergency number %q", n)
+		}
+		seen[n] = true
+	}
+	if e.MaxInvitePerSec < 0 || e.MaxInvitePerSec > MaxEmergencyMax {
+		return bad("emergency max_invite_per_sec must be between 1 and %d", MaxEmergencyMax)
+	}
+	if e.MaxPerSourcePerSec < 0 || e.MaxPerSourcePerSec > e.Max() {
+		return bad("emergency max_invite_per_source_per_sec must be between 1 and the cap (%d)", e.Max())
+	}
+	if e.Mode() != EmergencyFromTrunks && e.Mode() != EmergencyFromTrunksAndAllowed {
+		return bad("emergency trusted_from must be %q or %q", EmergencyFromTrunks, EmergencyFromTrunksAndAllowed)
+	}
+	if e.Mode() == EmergencyFromTrunksAndAllowed {
+		for _, a := range c.Security.Canonical() {
+			if _, n, err := net.ParseCIDR(a); err == nil {
+				ones, bits := n.Mask.Size()
+				if (bits == 32 && ones < MinEmergencyPrefix4) || (bits == 128 && ones < MinEmergencyPrefix6) {
+					return bad("allowed range %s is too wide to take emergency markers from: use a prefix of at least /%d (IPv4) or /%d (IPv6), or list the trunk",
+						a, MinEmergencyPrefix4, MinEmergencyPrefix6)
+				}
+			}
+		}
+	}
+	if len(c.EmergencySources()) == 0 {
+		return bad("the emergency class needs an address written in the configuration to take markers from: a trunk with an IP address or sources"+
+			" (or, with trusted_from %q, an allowed IP address or CIDR); an address a host name resolves to is never eligible", EmergencyFromTrunksAndAllowed)
+	}
+	return nil
+}
+
+// EmergencySources lists the addresses whose emergency markers are honoured: the static addresses of the trunks
+// (their sources, or the IP address of the trunk itself) and, with trusted_from "trunks_and_allowed", the allowed
+// IP addresses and CIDRs in canonical form. Host names are never eligible. It is empty when the class is off.
+func (c Config) EmergencySources() []string {
+	if c.Emergency == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(a string) {
+		if !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	for _, t := range c.Trunks {
+		for _, a := range t.StaticAddresses() {
+			add(a)
+		}
+	}
+	if c.Emergency.Mode() == EmergencyFromTrunksAndAllowed {
+		for _, a := range c.Security.Canonical() {
+			add(a)
+		}
+	}
+	return out
+}
+
+// StaticAddresses are the addresses of the trunk written in the configuration, in canonical form: its sources,
+// or its own address when that is an IP literal. A host name trunk without sources has none.
+func (t Trunk) StaticAddresses() []string {
+	var out []string
+	for _, s := range t.Sources {
+		out = append(out, CanonicalHost(s))
+	}
+	if len(out) == 0 && net.ParseIP(t.Host) != nil {
+		out = append(out, CanonicalHost(t.Host))
+	}
+	return out
 }

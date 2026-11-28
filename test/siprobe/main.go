@@ -2310,8 +2310,177 @@ func main() {
 	case "options", "foreign-ruri", "no-route", "routable-invite":
 		res = e.single(os.Args[2])
 	default:
+		if v, ok := strings.CutPrefix(os.Args[2], "emerg-"); ok {
+			res = e.emergency(v)
+			break
+		}
 		fmt.Fprintf(os.Stderr, "unknown scenario %q\n", os.Args[2])
 		os.Exit(2)
 	}
 	fmt.Println("RESULT", res)
+}
+
+// emergencyInvite builds an initial INVITE carrying the marker variant v (see emergencyVariants).
+func (e *env) emergencyInvite(id, v string) string {
+	_, msg := e.invite(id)
+	target := fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
+	switch v {
+	case "urn":
+		msg = strings.Replace(msg, target, "urn:service:sos", 1)
+	case "urn-sub":
+		msg = strings.Replace(msg, target, "urn:service:sos.police", 1)
+	case "urn-upper":
+		msg = strings.Replace(msg, target, "URN:SERVICE:SOS", 1)
+	case "urn-param":
+		msg = strings.Replace(msg, target, "urn:service:sos;x=y", 1)
+	case "rph":
+		msg = addHeader(msg, "Resource-Priority: esnet.1")
+	case "rph-upper":
+		msg = addHeader(msg, "Resource-Priority: ESNET.0")
+	case "rph-list":
+		msg = addHeader(msg, "Resource-Priority: wps.1, esnet.2")
+	case "rph-emergency":
+		msg = addHeader(msg, "Resource-Priority: emergency.0")
+	case "priority":
+		msg = addHeader(msg, "Priority: emergency")
+	case "priority-upper":
+		msg = addHeader(msg, "Priority:  EMERGENCY ")
+	case "number":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort), 1)
+	case "number-context":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:911;phone-context=+1@%s:%d", e.ip, sbcPort), 1)
+	case "rph-second-header":
+		msg = addHeader(addHeader(msg, "Resource-Priority: wps.1"), "Resource-Priority: esnet.2")
+	case "priority-second":
+		msg = addHeader(addHeader(msg, "Priority: normal"), "Priority: emergency")
+	// look-alikes: none of these is a marker
+	case "none":
+	case "urn-x":
+		msg = strings.Replace(msg, target, "urn:service:sosx", 1)
+	case "urn-prefixed":
+		msg = strings.Replace(msg, target, "xurn:service:sos", 1)
+	case "urn-in-user":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:urn:service:sos@%s:%d", e.ip, sbcPort), 1)
+	case "subject":
+		msg = addHeader(msg, "Subject: urn:service:sos")
+	case "display-name":
+		msg = strings.Replace(msg, "From: <", "From: \"urn:service:sos esnet.1 emergency\" <", 1)
+	case "rph-other":
+		msg = addHeader(msg, "Resource-Priority: wps.1")
+	case "rph-param":
+		msg = addHeader(msg, "Resource-Priority: wps.1;x=esnet.1")
+	case "priority-urgent":
+		msg = addHeader(msg, "Priority: urgent")
+	case "priority-param":
+		msg = addHeader(msg, "Priority: urgent;x=emergency")
+	case "rph-quoted":
+		msg = addHeader(msg, `Resource-Priority: wps.0;x=",esnet.1"`)
+	case "number-host":
+		msg = strings.Replace(msg, target, "sip:911;transport=udp", 1)
+	case "bad-ruri":
+		msg = strings.Replace(msg, target, "mailto:911@example.com", 1)
+	case "number-near":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:9111@%s:%d", e.ip, sbcPort), 1)
+	case "number-plus":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:+911@%s:%d", e.ip, sbcPort), 1)
+	default:
+		return ""
+	}
+	return fixLength(msg)
+}
+
+// addHeader inserts a header line before the blank line that ends the headers.
+func addHeader(msg, line string) string {
+	head, body, _ := strings.Cut(msg, "\r\n\r\n")
+	return head + "\r\n" + line + "\r\n\r\n" + body
+}
+
+// countBusy counts the 503 "Service Unavailable" replies that arrive on p within the wait, by Call-ID prefix.
+func countBusy(p *peer, prefix string) (busy int, retry bool) {
+	for {
+		m := p.recvMatching(1500*time.Millisecond, func(m string) bool {
+			return strings.HasPrefix(m, "SIP/2.0 503 Service Unavailable") && strings.HasPrefix(strings.TrimSpace(strings.Join(headers(m, "Call-ID"), "")), prefix)
+		})
+		if m == "" {
+			return busy, retry
+		}
+		busy++
+		if len(headers(m, "Retry-After")) > 0 {
+			retry = true
+		}
+	}
+}
+
+// emergency: scenarios of the emergency class. emerg-<variant> sends 25 INVITEs with that marker from the trunk
+// address in one second and reports how many were answered 503 (busy=). emerg-allowed-<variant> does the same from
+// the attacker address 127.0.0.1, which the test configures as an allowed source. emerg-starve sends 20 emergency
+// INVITEs and then 6 regular ones in the same second and reports how many of the regular ones got 503.
+// emerg-cap sends 25 emergency INVITEs against a small cap.
+func (e *env) emergency(v string) string {
+	name := strings.ReplaceAll(v, "-", "") // Call-IDs differ per scenario: a repeated Call-ID would look like a retransmission
+	from := e.caller
+	if w, ok := strings.CutPrefix(v, "allowed-"); ok {
+		v, from = w, e.attack
+	}
+	switch v {
+	case "starve":
+		alignSecond()
+		for i := 0; i < 20; i++ {
+			from.send(sbcPort, e.emergencyInvite(fmt.Sprintf("em%s%d", name, i), "urn"))
+		}
+		for i := 0; i < 6; i++ {
+			_, msg := e.invite(fmt.Sprintf("rg%s%d", name, i))
+			from.send(sbcPort, msg)
+		}
+		emBusy, _ := countBusy(from, "em")
+		rgBusy, _ := countBusy(from, "rg")
+		return fmt.Sprintf("emergency_busy=%d regular_busy=%d", emBusy, rgBusy)
+	case "cap":
+		v = "urn"
+	case "quiet":
+		// One INVITE of each marker and look-alike form from the trunk address, spread over two seconds so the
+		// regular limit is not what is tested: the point is what Kamailio logs for them.
+		n := 0
+		for _, w := range []string{"none", "urn", "rph", "rph-second-header", "rph-quoted", "priority", "priority-second", "priority-urgent", "number", "number-context", "number-host", "bad-ruri", "urn-x", "rph-other"} {
+			if n%5 == 0 {
+				alignSecond()
+			}
+			n++
+			e.caller.send(sbcPort, e.emergencyInvite("emq"+strings.ReplaceAll(w, "-", ""), w))
+		}
+		time.Sleep(500 * time.Millisecond)
+		return "sent"
+	case "pair":
+		// Two eligible sources, five INVITEs each: each is under its own sub-limit, together they are over the cap.
+		alignSecond()
+		for i := 0; i < 5; i++ {
+			e.caller.send(sbcPort, e.emergencyInvite(fmt.Sprintf("emP%d", i), "urn"))
+			e.attack.send(sbcPort, e.emergencyInvite(fmt.Sprintf("emQ%d", i), "urn"))
+		}
+		a, _ := countBusy(e.caller, "emP")
+		b, _ := countBusy(e.attack, "emQ")
+		return fmt.Sprintf("busy=%d", a+b)
+	case "persource":
+		// One eligible source (the trunk address) floods; another eligible source (the attacker address, allowed with
+		// trunks_and_allowed) sends a few: the second must not be refused because of the first.
+		alignSecond()
+		for i := 0; i < 25; i++ {
+			e.caller.send(sbcPort, e.emergencyInvite(fmt.Sprintf("emA%d", i), "urn"))
+		}
+		for i := 0; i < 3; i++ {
+			e.attack.send(sbcPort, e.emergencyInvite(fmt.Sprintf("emB%d", i), "urn"))
+		}
+		a, _ := countBusy(e.caller, "emA")
+		b, _ := countBusy(e.attack, "emB")
+		return fmt.Sprintf("flooder_busy=%d other_busy=%d", a, b)
+	}
+	if e.emergencyInvite("probe", v) == "" {
+		return "unknown variant " + v
+	}
+	alignSecond()
+	for i := 0; i < 25; i++ {
+		from.send(sbcPort, e.emergencyInvite(fmt.Sprintf("em%s%d", name, i), v))
+	}
+	busy, retry := countBusy(from, "em")
+	return fmt.Sprintf("busy=%d retryafter=%v", busy, retry)
 }
