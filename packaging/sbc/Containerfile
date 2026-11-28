@@ -28,3 +28,15 @@ RUN set -eux; \
     rm -rf /tmp/rtpengine /var/cache/dnf; \
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
     rtpengine --version
+
+# The generated resolver script (osbc-dns.sh) runs these programs on a timer. Fail the build here rather than
+# find out on a live SBC; keep the list equal to render.DNSScriptTools (a test checks it).
+RUN set -eu; \
+    for tool in sh xargs timeout getent grep cut head cat sort awk logger kamcmd; do \
+        command -v "$tool" >/dev/null || { echo "osbc-dns.sh needs $tool, which this image does not have" >&2; exit 1; }; \
+    done; \
+    timeout -k 1 5 true; \
+    printf 'a\n' | xargs -n 1 -P 2 true; \
+    getent ahosts localhost | grep -q STREAM; \
+    printf 'a\n' | cat -n >/dev/null; \
+    printf '1 a\n' | sort -k1,1n >/dev/null

@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1369,5 +1370,177 @@ func TestAnAddressThatBecomesTrustedIsNoLongerBanned(t *testing.T) {
 	st = st[:strings.Index(st, "\n}\n")]
 	if strings.Index(st, "route(SRC_TRUSTED);") > strings.Index(st, "$sht(ban=>$si) != $null") {
 		t.Error("route[STRANGER] must test trust before the ban")
+	}
+}
+
+// shellWords are shell syntax and builtins, not programs the image must provide.
+var shellWords = map[string]bool{
+	"if": true, "then": true, "else": true, "elif": true, "fi": true, "for": true, "do": true, "done": true,
+	"while": true, "until": true, "case": true, "esac": true, "in": true, "break": true, "continue": true,
+	"exit": true, "printf": true, "echo": true,
+}
+
+var (
+	arithmetic  = regexp.MustCompile(`\$\(\([^)]*\)\)`)
+	cmdSep      = regexp.MustCompile(`\$\(|&&|\|\||;;|[;|&)]`)
+	assignment  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	wordStart   = regexp.MustCompile(`^[A-Za-z]`)
+	xargsInner  = regexp.MustCompile(`\bxargs((?:\s+-[A-Za-z]+(?:\s+[0-9]+)?)*)\s+([A-Za-z][A-Za-z0-9_.-]*)`)
+	timeoutArgs = regexp.MustCompile(`\btimeout((?:\s+-[A-Za-z]+(?:\s+[0-9]+)?)*)\s+[0-9]+\s+([A-Za-z][A-Za-z0-9_.-]*)`)
+	// Wrappers that run another program. xargs and timeout are followed; the rest are refused, so adding one
+	// to the script means extending the scanner on purpose.
+	otherWrappers = map[string]bool{"env": true, "exec": true, "nice": true, "nohup": true, "command": true, "sudo": true, "time": true, "stdbuf": true, "setsid": true}
+)
+
+// scriptCommands lists the programs a generated shell script runs: the first word of every command (after
+// `;`, `;;`, `|`, `&`, `&&`, `||`, `)` and `$(`, past leading keywords, `!` and NAME=value words), and the
+// program xargs or timeout runs. It is a heuristic for the fixed shape of our own script, not a shell parser,
+// so it FAILS CLOSED: a construct it cannot analyse (backticks, another wrapper such as env or exec, an
+// xargs or timeout whose inner program it cannot read) is an error rather than a silent miss.
+func scriptCommands(script string) (map[string]bool, error) {
+	found := map[string]bool{}
+	for _, line := range strings.Split(script, "\n") {
+		line = arithmetic.ReplaceAllString(strings.TrimSpace(line), "")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.Contains(line, "`") {
+			return nil, fmt.Errorf("backticks are not understood by the scanner: %q", line)
+		}
+		for _, seg := range cmdSep.Split(line, -1) {
+			f := strings.Fields(strings.TrimLeft(seg, " \t!{("))
+			for len(f) > 0 {
+				switch {
+				case f[0] == "!" || f[0] == "{" || f[0] == "(" || assignment.MatchString(f[0]):
+				case f[0] == "if" || f[0] == "elif" || f[0] == "while" || f[0] == "until" || f[0] == "then" || f[0] == "else" || f[0] == "do":
+				default:
+					goto stripped
+				}
+				f = f[1:]
+			}
+		stripped:
+			if len(f) == 0 || f[0] == "for" || f[0] == "case" || !wordStart.MatchString(f[0]) {
+				continue // for and case lines hold a variable and a word list, not a command
+			}
+			if otherWrappers[f[0]] {
+				return nil, fmt.Errorf("the scanner does not follow %q: %q", f[0], line)
+			}
+			if !shellWords[f[0]] {
+				found[f[0]] = true
+			}
+			if f[0] == "xargs" || f[0] == "timeout" {
+				re := xargsInner
+				if f[0] == "timeout" {
+					re = timeoutArgs
+				}
+				m := re.FindStringSubmatch(strings.Join(f, " "))
+				if m == nil {
+					return nil, fmt.Errorf("cannot find the program %q runs: %q", f[0], line)
+				}
+				found[m[2]] = true
+			}
+		}
+	}
+	return found, nil
+}
+
+// The resolver script may run exactly the programs DNSScriptTools names, and the image build must check
+// exactly those: a new tool in the script that the image lacks would otherwise fail only on a live SBC.
+func TestTheResolverScriptUsesExactlyTheToolsTheImageIsCheckedFor(t *testing.T) {
+	found, err := scriptCommands(dnsScript([]string{"pbx.example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, tool := range DNSScriptTools {
+		want[tool] = true
+		if !found[tool] {
+			t.Errorf("DNSScriptTools lists %q but the script does not run it", tool)
+		}
+	}
+	for tool := range found {
+		if !want[tool] {
+			t.Errorf("the script runs %q, which is not in DNSScriptTools (and so not checked by the image build)", tool)
+		}
+	}
+}
+
+func TestTheToolScannerSeesProgramsBehindWrappersAndKeywords(t *testing.T) {
+	for name, c := range map[string]struct{ script, tool string }{
+		"timeout wrapper":      {"x=$(timeout -k 1 5 dig +short \"$1\")", "dig"},
+		"pipe":                 {"echo a | sed p", "sed"},
+		"xargs wrapper":        {"printf a | xargs -n 1 -P 16 nslookup", "nslookup"},
+		"while":                {"while true; do wc -l; done", "wc"},
+		"if":                   {"if grep -q a b; then tr a b; fi", "tr"},
+		"assignment prefix":    {"LC_ALL=C sort -k1,1n", "sort"},
+		"bang after if":        {"if ! nc -z a 1; then echo; fi", "nc"},
+		"bang after while":     {"while ! dig a; do :; done", "dig"},
+		"case arm":             {"case \"$r\" in *rror*) mailx x ;; esac", "mailx"},
+		"later case arm":       {"case \"$r\" in a) ;; *) mailx x ;; esac", "mailx"},
+		"background":           {"foo1 & bar2", "bar2"},
+		"brace group":          {"{ dig a; }", "dig"},
+		"and-list":             {"a && ! dig b", "dig"},
+		"assignment then call": {"x=1 y=2 dig a", "dig"},
+	} {
+		got, err := scriptCommands(c.script)
+		if err != nil || !got[c.tool] {
+			t.Errorf("%s: missed %q in %q: %v %v", name, c.tool, c.script, got, err)
+		}
+	}
+	for name, script := range map[string]string{
+		"backticks":             "x=`dig a`",
+		"env":                   "env dig a",
+		"exec":                  "exec dig a",
+		"xargs long option":     "printf a | xargs --max-args=1 dig",
+		"xargs -I replacement":  "printf a | xargs -I{} dig {}",
+		"timeout with a suffix": "timeout 5s dig a",
+		"timeout long option":   "timeout --kill-after=1 5 dig a",
+		"timeout signal option": "timeout -s KILL 5 dig a",
+	} {
+		if _, err := scriptCommands(script); err == nil {
+			t.Errorf("%s: the scanner accepted a construct it cannot follow: %q", name, script)
+		}
+	}
+}
+
+func TestTheImageBuildChecksEveryResolverTool(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	i := strings.Index(text, "for tool in ")
+	if i < 0 {
+		t.Fatal("the Containerfile has no check for the tools osbc-dns.sh needs")
+	}
+	block := text[i:]
+	if j := strings.Index(block, "\n\n"); j > 0 {
+		block = block[:j]
+	}
+	end := strings.Index(block, "; do")
+	if end < len("for tool in ") {
+		t.Fatal("the Containerfile loop is not `for tool in ...; do`")
+	}
+	list := strings.Fields(block[len("for tool in "):end])
+	have := map[string]bool{}
+	for _, tool := range list {
+		have[tool] = true
+	}
+	for _, tool := range DNSScriptTools {
+		if !have[tool] {
+			t.Errorf("the image build does not check for %q", tool)
+		}
+		delete(have, tool)
+	}
+	for tool := range have {
+		t.Errorf("the image build checks for %q, which the script does not use", tool)
+	}
+	for _, smoke := range []string{"timeout -k 1 5 true", "xargs -n 1 -P 2 true", "getent ahosts localhost | grep -q STREAM", "cat -n", "sort -k1,1n"} {
+		if !strings.Contains(block, smoke) {
+			t.Errorf("the image build no longer smoke-tests %q", smoke)
+		}
+	}
+	if !strings.Contains(block, "exit 1") {
+		t.Error("the check does not fail the build")
 	}
 }
