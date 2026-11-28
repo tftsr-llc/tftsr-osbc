@@ -1,13 +1,13 @@
-# Contributor License Agreement for organisations (version 1.0 DRAFT)
+# Contributor License Agreement for organisations (version 1.0)
 
-This agreement is between the organisation named below ("the Contributor") and The Foundation for Technology Software and Reliability (DBA: TFTSR) [exact legal name, entity type and jurisdiction to be confirmed by counsel]. It covers every
+This agreement is between the organisation named below ("the Contributor") and The Foundation for Technology Software and Reliability, LLC, an Iowa limited liability company doing business as TFTSR. It covers every
 Contribution submitted to OSBC by the Contributor's designated employees and contractors.
 
 ## 1. Definitions
 
 - **"Project"** means OSBC (Opensource Session Border Controller): its source code, documentation, tests, build files and
   related materials, and the repositories in which the Project Owner publishes them.
-- **"Project Owner"** means **The Foundation for Technology Software and Reliability (DBA: TFTSR)** [exact legal name, entity type and jurisdiction to be confirmed by counsel] ("TFTSR") and its successors.
+- **"Project Owner"** means **The Foundation for Technology Software and Reliability, LLC**, an Iowa limited liability company doing business as TFTSR ("TFTSR") and its successors.
 - **"Contribution"** means any original work of authorship, including any modification of or addition to the Project, that
   the Contributor intentionally submits to the Project Owner for inclusion in the Project, by pull request, patch, e-mail,
   issue or any other way. Communications conspicuously marked "Not a Contribution" are not Contributions.
@@ -82,8 +82,8 @@ transferee of the Project Owner's rights must accept it in writing.
 The licenses granted for a Contribution that has been submitted cannot be revoked, except as section 4 provides. The
 Project Owner may publish a new version of this Agreement; it applies to Contributions submitted after the Contributor
 accepts the new version, and until then the version the Contributor accepted continues to govern the Contributor's
-earlier Contributions. This Agreement is governed by the laws of [State, USA: to be filled in by counsel], excluding
-its conflict-of-law rules, and the courts of [county, State: to be filled in by counsel] have exclusive jurisdiction,
+earlier Contributions. This Agreement is governed by the laws of Iowa, excluding
+its conflict-of-law rules, and the state and federal courts located in or serving Buchanan County, Iowa have exclusive jurisdiction,
 except that the Project Owner may seek relief anywhere to protect its rights.
 
 ## 9. How to accept
@@ -106,8 +106,6 @@ Authorised signatory (name, title): ______________________  The signatory confir
 
 Signature: ______________________  Date: ____________
 
-For The Foundation for Technology Software and Reliability (DBA: TFTSR): ______________________  Date: ____________
+For The Foundation for Technology Software and Reliability, LLC: ______________________  Date: ____________
 
-*This is a draft in plain language, modelled on the widely used individual and corporate contributor agreements. It is
-not legal advice. An attorney must review and finalise it (including the governing-law blanks) before the first outside
-contribution is accepted.*
+*This agreement is written in plain language, modelled on the widely used individual and corporate contributor agreements. It was prepared by the project owner without legal counsel and is not legal advice: if you are unsure what it means for you or your employer, ask your own lawyer before you sign. Questions and notices to the Project Owner: support@tftsr.com.*

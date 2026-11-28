@@ -4,7 +4,7 @@ OSBC is free software under the GNU AGPL-3.0-only (see LICENSE and NOTICE).
 
 ## Before your first pull request
 
-**Outside contributions are not being accepted yet.** The CLA and the trademark policy are drafts until an attorney has reviewed them (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.
+**Outside contributions are not being accepted yet.** The CLA and the trademark policy are final (version 1.0), but the public repository is not open yet (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.
 
 1. Read the **Contributor License Agreement** (CLA.md for individuals, CLA-CORPORATE.md if you contribute on behalf of an
    organisation) and accept it by writing this sentence on a line of its own in a comment on your first pull request (or in its

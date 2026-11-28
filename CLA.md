@@ -1,6 +1,6 @@
-# Contributor License Agreement for individuals (version 1.0 DRAFT)
+# Contributor License Agreement for individuals (version 1.0)
 
-This agreement is between you ("the Contributor") and The Foundation for Technology Software and Reliability (DBA: TFTSR) [exact legal name, entity type and jurisdiction to be confirmed by counsel]. It covers every Contribution you submit to OSBC.
+This agreement is between you ("the Contributor") and The Foundation for Technology Software and Reliability, LLC, an Iowa limited liability company doing business as TFTSR. It covers every Contribution you submit to OSBC.
 If your employer or anyone else has rights in your work (many employment contracts give the employer rights in anything
 related to its business), do not submit it unless that party signs the [corporate agreement](CLA-CORPORATE.md) or gives
 you written permission that expressly covers submitting the Contribution **and licensing it under any license terms**
@@ -10,7 +10,7 @@ you written permission that expressly covers submitting the Contribution **and l
 
 - **"Project"** means OSBC (Opensource Session Border Controller): its source code, documentation, tests, build files and
   related materials, and the repositories in which the Project Owner publishes them.
-- **"Project Owner"** means **The Foundation for Technology Software and Reliability (DBA: TFTSR)** [exact legal name, entity type and jurisdiction to be confirmed by counsel] ("TFTSR") and its successors.
+- **"Project Owner"** means **The Foundation for Technology Software and Reliability, LLC**, an Iowa limited liability company doing business as TFTSR ("TFTSR") and its successors.
 - **"Contribution"** means any original work of authorship, including any modification of or addition to the Project, that
   the Contributor intentionally submits to the Project Owner for inclusion in the Project, by pull request, patch, e-mail,
   issue or any other way. Communications conspicuously marked "Not a Contribution" are not Contributions.
@@ -80,8 +80,8 @@ transferee of the Project Owner's rights must accept it in writing.
 The licenses granted for a Contribution that has been submitted cannot be revoked, except as section 4 provides. The
 Project Owner may publish a new version of this Agreement; it applies to Contributions submitted after the Contributor
 accepts the new version, and until then the version the Contributor accepted continues to govern the Contributor's
-earlier Contributions. This Agreement is governed by the laws of [State, USA: to be filled in by counsel], excluding
-its conflict-of-law rules, and the courts of [county, State: to be filled in by counsel] have exclusive jurisdiction,
+earlier Contributions. This Agreement is governed by the laws of Iowa, excluding
+its conflict-of-law rules, and the state and federal courts located in or serving Buchanan County, Iowa have exclusive jurisdiction,
 except that the Project Owner may seek relief anywhere to protect its rights.
 
 ## 9. How to accept
@@ -93,6 +93,4 @@ project does not publish those records; the e-mail address in your sign-offs is 
 platform no-reply address is fine). The same acceptance covers your later Contributions until a new version is published. On the public
 mirror an automated CLA service may do the same. You are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md) only if you want to be.
 
-*This is a draft in plain language, modelled on the widely used individual and corporate contributor agreements. It is
-not legal advice. An attorney must review and finalise it (including the governing-law blanks) before the first outside
-contribution is accepted.*
+*This agreement is written in plain language, modelled on the widely used individual and corporate contributor agreements. It was prepared by the project owner without legal counsel and is not legal advice: if you are unsure what it means for you or your employer, ask your own lawyer before you sign. Questions and notices to the Project Owner: support@tftsr.com.*

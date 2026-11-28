@@ -1,6 +1,6 @@
-# Trademark policy (DRAFT: to be reviewed by an attorney)
+# Trademark policy
 
-The source code of OSBC is free software under the AGPL. The trademark owner is The Foundation for Technology Software and Reliability (DBA: TFTSR). The names and logos are not part of that license
+The source code of OSBC is free software under the AGPL. The trademark owner is The Foundation for Technology Software and Reliability, LLC, an Iowa limited liability company doing business as TFTSR. The names and logos are not part of that license
 (AGPL section 7(e) allows this).
 
 **"OSBC", "TFTSR" and the logos are trademarks of their owner.** You may:
@@ -17,4 +17,4 @@ You may not, without written permission:
   certified build;
 - register or use a confusingly similar name, domain or social-media account.
 
-Support, official updates and license keys apply to the official signed releases only. Questions: [contact address to be added by the owner].
+Support, official updates and license keys apply to the official signed releases only. Questions: support@tftsr.com.

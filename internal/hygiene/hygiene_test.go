@@ -31,6 +31,9 @@ func read(t *testing.T, rel string) string {
 	return string(b)
 }
 
+// The legal name of the project owner (an Iowa limited liability company, doing business as TFTSR).
+const owner = "The Foundation for Technology Software and Reliability, LLC"
+
 func TestTheLicenseFilesExist(t *testing.T) {
 	// The canonical text published at https://www.gnu.org/licenses/agpl-3.0.txt (checked byte for byte).
 	sum := sha256.Sum256([]byte(read(t, "LICENSE")))
@@ -64,15 +67,32 @@ func TestTheLicenseFilesExist(t *testing.T) {
 		if !strings.Contains(c, "gives recipients of the Licensed Software no direct license beyond") {
 			t.Errorf("%s does not say recipients receive contributions only through the Project Owner's license", f)
 		}
-		if !strings.Contains(c, "The Foundation for Technology Software and Reliability (DBA: TFTSR)") {
-			t.Errorf("%s does not name the project owner", f)
+		flat := strings.Join(strings.Fields(c), " ")
+		if !strings.Contains(flat, owner) {
+			t.Errorf("%s does not name the project owner (%q)", f, owner)
+		}
+		// The agreement must name the owner's entity type and the governing law and venue: no blank is left for anyone to fill in.
+		for _, must := range []string{"an Iowa limited liability company", "laws of Iowa", "Buchanan County, Iowa"} {
+			if !strings.Contains(flat, must) {
+				t.Errorf("%s does not state %q", f, must)
+			}
 		}
 		if !strings.Contains(c, "patent") || !strings.Contains(c, "counterclaim") {
 			t.Errorf("%s has no complete patent license", f)
 		}
 	}
-	if n := strings.Join(strings.Fields(read(t, "NOTICE")), " "); !strings.Contains(n, "The Foundation for Technology Software and Reliability (DBA: TFTSR)") {
-		t.Error("NOTICE does not name the copyright holder")
+	for _, f := range []string{"NOTICE", "TRADEMARKS.md"} {
+		if n := strings.Join(strings.Fields(read(t, f)), " "); !strings.Contains(n, owner) {
+			t.Errorf("%s does not name the owner (%q)", f, owner)
+		}
+	}
+	for _, f := range []string{"NOTICE", "TRADEMARKS.md", "CLA.md", "CLA-CORPORATE.md"} {
+		if c := read(t, f); strings.Contains(c, "contact address to be added") || strings.Contains(c, "to be filled in") || strings.Contains(c, "exact legal name") {
+			t.Errorf("%s still has a blank to fill in", f)
+		}
+		if !strings.Contains(read(t, f), "support@tftsr.com") && f != "CLA.md" && f != "CLA-CORPORATE.md" {
+			t.Errorf("%s does not give the contact address", f)
+		}
 	}
 }
 

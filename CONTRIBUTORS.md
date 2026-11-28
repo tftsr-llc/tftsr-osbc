@@ -6,7 +6,8 @@ This file lists the people and organisations that have signed the [Contributor L
 
 ## Project owner and maintainers
 
-- **The Foundation for Technology Software and Reliability (DBA: TFTSR)**: project owner. Maintainer names to be added by the owner.
+- **The Foundation for Technology Software and Reliability, LLC** (doing business as TFTSR): project owner.
+- **Shaun Arman** ([@armconsol](https://github.com/armconsol) on GitHub, `sarman` on the project's own Gitea): founder and maintainer.
 
 ## Contributors
 
