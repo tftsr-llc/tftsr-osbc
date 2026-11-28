@@ -121,3 +121,54 @@ func TestRenderRefusesExtraArgumentsAndUnknownFlags(t *testing.T) {
 		t.Errorf("something was written: %v", entries)
 	}
 }
+
+// The packaged kamailio.service grants CAP_CHOWN (AmbientCapabilities), which would let the service user chown
+// its own configuration back to itself. The image ships a drop-in that removes every capability and makes
+// the file system read-only for the service except its run directory.
+func TestTheServiceUnitIsHardened(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio", "PrivateTmp=yes"} {
+		if !have[want] {
+			t.Errorf("the drop-in lacks %q", want)
+		}
+	}
+	cf, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cf), "osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf") {
+		t.Error("the Containerfile does not install the drop-in next to the kamailio unit")
+	}
+}
+
+// The template unit kamailio@.service (one instance per config) has the same capability and the same user; its
+// drop-in differs only in the run directory, which that unit names per instance.
+func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/osbc-hardening-instance.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	for _, want := range []string{"[Service]", "AmbientCapabilities=", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/kamailio-%i", "PrivateTmp=yes"} {
+		if !have[want] {
+			t.Errorf("the instance drop-in lacks %q", want)
+		}
+	}
+	cf, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cf), "osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf") {
+		t.Error("the Containerfile does not install the instance drop-in next to kamailio@.service")
+	}
+}

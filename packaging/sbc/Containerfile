@@ -40,3 +40,22 @@ RUN set -eu; \
     getent ahosts localhost | grep -q STREAM; \
     printf 'a\n' | cat -n >/dev/null; \
     printf '1 a\n' | sort -k1,1n >/dev/null
+
+# Drops the unit's CAP_CHOWN and makes the file system read-only for the service (see the file).
+COPY packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
+COPY packaging/sbc/osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf
+
+# The kamailio package makes /etc/kamailio owned by the service user, who could then rewrite its own
+# configuration (and the egress checker that polices what it sends). The configuration belongs to root and
+# is only readable by the service user; osbc-render (run as root) refuses a directory its user could own.
+RUN set -eu; \
+    chown -R root:root /etc/kamailio; \
+    chmod 0755 /etc/kamailio; \
+    chmod -R go-w /etc/kamailio; \
+    chown root:root /etc/sysconfig; \
+    chmod 0755 /etc/sysconfig; \
+    for d in kamailio.service.d kamailio@.service.d; do \
+        chown -R root:root "/usr/lib/systemd/system/$d"; \
+        chmod 0755 "/usr/lib/systemd/system/$d"; \
+        chmod 0644 "/usr/lib/systemd/system/$d/osbc-hardening.conf"; \
+    done

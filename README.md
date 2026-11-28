@@ -27,7 +27,7 @@ Status: **M1 Foundation in progress.** See [docs/ROADMAP.md](docs/ROADMAP.md).
   the real `kamailio -c`; the whole flow is exercised by a real-stack integration suite (`make integration`).
 
 Not built yet (see the roadmap): TLS, NENA i3 services (LoST, HELD, SIPREC), the API, CLI and GUI, licensing, HA,
-the images, and the MSRP relay.
+configuration export/import, in-place upgrades from a mounted ISO (never from the internet), NIC roles (management, service, HA), the images, and the MSRP relay.
 
 ## Docs
 

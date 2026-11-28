@@ -15,3 +15,8 @@
 - **Security**: nftables, Fail2Ban, SELinux enforcing, TLS everywhere, no secrets in the repo.
 - **Images**: Rocky Linux 9 (RHEL optional). Separate license-server image.
 - **Testing**: callgen (`tftsr-callgen`, deployed in k3s) drives SIP/RTP, NG911 data services and SIPREC.
+
+## Network interfaces and upgrades
+
+- **NIC roles**: one management NIC (internal network only; GUI, API, CLI, SSH), one or more service NICs (typically 1 to 4: SIP, media and the other SBC tasks, together or apart), and, when HA is enabled, one HA NIC on an isolated network for heartbeats and configuration/registration/dialog sync. Each link may be an interface, a VLAN or a bond. The management NIC and every service NIC have their own VRRP address; the HA NIC has none. No service listens on the wrong role's NIC; nftables enforces it per NIC. Planned: see the NIC roles item in [ROADMAP.md](ROADMAP.md).
+- **Upgrades**: only from a mounted OSBC ISO (no internet access, no software repository on the network). The ISO is signed, the tool verifies it against a key already on the host, and a failed upgrade rolls back. Planned: see the in-place upgrade item in [ROADMAP.md](ROADMAP.md).
