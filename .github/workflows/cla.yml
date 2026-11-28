@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     container:
-      # Digest-pinned like ci.yml: this image runs our code and holds the job token.
+      # Digest-pinned: this image runs our code and holds the job token.
       image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
     steps:
       - name: Fetch the default branch (trusted code and lists)

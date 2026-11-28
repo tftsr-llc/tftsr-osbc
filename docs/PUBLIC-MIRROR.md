@@ -60,11 +60,26 @@ the required status checks included:
     pinned to `.github/workflows/cla.yml` on `refs/heads/main`. Do not add `branches:` or `paths:` filters to the `cla` workflows (Gitea reports a filtered-out required workflow as a passing "skipped" check).
   The CLA-check workflow itself is added by the CLA-check change.
 
-## 3. CI on self-hosted runners, safely
+## 3. CI: GitHub-hosted runners now, an isolated self-hosted runner only when it is ready
 
-**Decision (owner, 2026-11-28): GitHub CI runs on the self-hosted runner on the build VM, and that CI is a required status check.** GitHub's guidance is not to use self-hosted runners for public
-repositories unless they are ephemeral and isolated, and the build VM sits on the internal network next to a runner that serves other projects. So this section is a set of **conditions that must hold
-before the first fork pull request is allowed to reach that runner**; until they do, the mirror's CI stays on GitHub-hosted runners.
+**Decision (owner, 2026-11-28): all GitHub CI runs on GitHub-hosted runners until the isolated runner below is fully built and tested,** so no contributor code touches the project's own machines. The workflows
+(`.github/workflows/ci.yml` and `cla.yml`) say `runs-on: ubuntu-24.04` or `ubuntu-latest`, and a hygiene test fails if any workflow mentions a self-hosted runner, uses an action that is not pinned to a full commit id,
+or loses its read-only token. `ci` has two jobs, `go` (tests and lint) and `integration` (builds the SBC image and runs the real-stack suite); the import gate requires **the whole `ci` workflow run to succeed** on the pull
+request's exact head commit. Moving to a self-hosted runner later is a separate, deliberate change.
+
+**What actually keeps fork code off the project's machines** is not the guard test (a fork pull request runs its own copy of the workflow files and of the test): it is that **no self-hosted runner is registered to the
+`tftsr-llc` organisation or to the repository**. With none, a job that asks for one only waits in the queue and never runs. Also set Actions, "Require approval for all external contributors" (the name of the setting changes: verify), and,
+if a runner group is ever created, exclude public repositories from it.
+
+**What the import tool must verify on GitHub** (a green `ci` is not enough by itself, because a fork can edit `ci.yml` or the `Makefile` to `true` and still get a green run):
+- Find the run with `GET /repos/<org>/<repo>/actions/workflows/ci.yml/runs?event=pull_request&head_sha=<head>`. Match on the workflow's **path** (`.github/workflows/ci.yml`) and workflow id, never on the name `ci` (a fork can add another workflow with that name).
+- The run is `completed` and `success`, its `head_sha` equals the commit the tool will import, its head repository equals the pull request's, and a newer attempt wins. `action_required` (awaiting approval) is a failure. Do not rely on `pull_requests[]`: it is empty for forks.
+- Read the **jobs** (`GET /actions/runs/<id>/jobs`): exactly the expected jobs, `go` and `integration`, each `success` and not skipped (a run whose jobs are all skipped reports success).
+- **Refuse, or send for manual review, any pull request that touches what makes the checks meaningful:** `.github/**`, `.gitea/**`, `Makefile`, `.golangci.yml`, `internal/hygiene/**`, `go.mod`, `packaging/**`. Compute this on the owner's side from a git diff against the merge base (the files API stops at 3000 files). Test code can still be weakened (a skipped test); only the owner's review of the diff catches that.
+- GitHub tested the pull request merged onto `main` at that moment (`refs/pull/N/merge`), so require that `main` has not moved since (or re-run), and import exactly the verified commit, never the moving pull request reference.
+
+GitHub's guidance is not to use self-hosted runners for public repositories unless they are ephemeral and isolated, and the build VM sits on the internal network next to a runner that serves other projects. The rest of
+this section is therefore a set of **conditions that must hold before any fork pull request may reach a self-hosted runner**.
 
 1. **A discarded VM per job, with no route to the internal network.** Fork code must run in a per-job VM or microVM that is destroyed afterwards (a rootless container on the shared build VM is not enough:
    an escape would land next to the internal Gitea runner). Network rules live **upstream of the VM** (a separate VLAN with edge-firewall rules, not rules on the VM itself, which anyone with root there can

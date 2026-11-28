@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,5 +333,143 @@ func TestTheGiteaCheckTakesItsAPIAddressFromAVariable(t *testing.T) {
 	}
 	if strings.Contains(w, "server_url }}/api/v1") {
 		t.Error(".gitea/workflows/cla.yml builds the API address from github.server_url, which is plain http on a self-hosted runner")
+	}
+}
+
+// Until the isolated runner described in docs/PUBLIC-MIRROR.md section 3 is built and tested, everything GitHub runs
+// uses GitHub-hosted runners, so no contributor code touches the project's own machines. The rules are deliberately
+// strict and line-based (no YAML library: this repository has no third-party Go dependency), so anything unusual fails:
+// every job names one plain allow-listed runner, uses no job-level `uses:` (a reusable workflow elsewhere would hide its
+// own runners), every action is pinned to a full commit id, every checkout drops its credentials, the token is read-only
+// (`permissions:` only at the top level, never `write`), and no secret but the job token is mentioned.
+// (A fork pull request runs its OWN copy of these files and of this test, so this guard is for the owner's edits; what
+// keeps fork code off the project's machines is that no self-hosted runner is registered to the organisation or the
+// repository, and what rejects a fork that rewrites the checks is the import tool: see docs/PUBLIC-MIRROR.md.)
+var (
+	allowedRunner = regexp.MustCompile(`^    runs-on: (ubuntu-24\.04|ubuntu-latest)$`)
+	jobKey        = regexp.MustCompile(`^  [A-Za-z0-9_-]+:\s*(#.*)?$`)
+	pinnedAction  = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}( +#.*)?$`)
+)
+
+func checkGitHubWorkflow(text string) []string {
+	var bad []string
+	lines := strings.Split(text, "\n")
+	inJobs, jobs, runners, checkouts, noPersist := false, 0, 0, 0, 0
+	for _, l := range lines {
+		trim := strings.TrimSpace(l)
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if len(l) > 0 && l[0] != ' ' {
+			inJobs = strings.HasPrefix(l, "jobs:")
+		}
+		if inJobs && jobKey.MatchString(l) {
+			jobs++
+		}
+		switch {
+		case strings.Contains(l, "runs-on"):
+			if allowedRunner.MatchString(l) {
+				runners++
+			} else {
+				bad = append(bad, "runs-on is not exactly one allow-listed GitHub-hosted runner: "+trim)
+			}
+		case strings.HasPrefix(l, "    uses:"):
+			bad = append(bad, "a job-level uses: (a reusable workflow) is not allowed: "+trim)
+		}
+		if strings.Contains(l, "self-hosted") {
+			bad = append(bad, "mentions a self-hosted runner: "+trim)
+		}
+		if i := strings.Index(l, "uses:"); i >= 0 && !strings.HasPrefix(l, "    uses:") {
+			ref := strings.TrimSpace(l[i+5:])
+			if !pinnedAction.MatchString(ref) {
+				bad = append(bad, "action not pinned to a full commit id: "+ref)
+			}
+			if strings.HasPrefix(ref, "actions/checkout@") {
+				checkouts++
+			}
+		}
+		if strings.Contains(l, "persist-credentials: false") {
+			noPersist++
+		}
+		if strings.Contains(l, "permissions:") && l[0] == ' ' {
+			bad = append(bad, "permissions: below the top level (a job could widen the token): "+trim)
+		}
+		if strings.Contains(l, "write") && (strings.Contains(l, "permissions") || strings.HasPrefix(trim, "contents:") || strings.HasPrefix(trim, "pull-requests:") || strings.HasPrefix(trim, "actions:") || strings.HasPrefix(trim, "id-token:")) {
+			bad = append(bad, "write permission: "+trim)
+		}
+		if strings.Contains(strings.ReplaceAll(l, "secrets.GITHUB_TOKEN", ""), "secrets") {
+			bad = append(bad, "mentions a secret other than the job token: "+trim)
+		}
+	}
+	if jobs == 0 || runners != jobs {
+		bad = append(bad, fmt.Sprintf("%d job(s) but %d allow-listed runs-on line(s): every job needs exactly one", jobs, runners))
+	}
+	if noPersist != checkouts {
+		bad = append(bad, "every actions/checkout must set persist-credentials: false")
+	}
+	if !strings.Contains(text, "\npermissions:\n  contents: read\n") {
+		bad = append(bad, "no top-level read-only permissions block")
+	}
+	return bad
+}
+
+func TestTheWorkflowGuardRejectsWhatItMust(t *testing.T) {
+	base := "name: x\non:\n  pull_request: {}\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n"
+	if bad := checkGitHubWorkflow(base); len(bad) != 0 {
+		t.Fatalf("the reference workflow must pass, got %v", bad)
+	}
+	mutations := map[string]string{
+		"a runner list":           strings.Replace(base, "runs-on: ubuntu-24.04", "runs-on: [linux, x64]", 1),
+		"a runner group":          strings.Replace(base, "    runs-on: ubuntu-24.04\n", "    runs-on:\n      group: internal\n", 1),
+		"an expression":           strings.Replace(base, "runs-on: ubuntu-24.04", "runs-on: ${{ matrix.os }}", 1),
+		"a custom ubuntu label":   strings.Replace(base, "ubuntu-24.04", "ubuntu-mine", 1),
+		"a trailing comment":      strings.Replace(base, "runs-on: ubuntu-24.04", "runs-on: ubuntu-24.04 # ok", 1),
+		"a self-hosted word":      base + "      - run: echo self-hosted\n",
+		"a second unrunnered job": base + "  b:\n    steps: []\n",
+		"a reusable workflow":     base + "  b:\n    uses: other/repo/.github/workflows/x.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+		"an unpinned action":      strings.Replace(base, "@3d3c42e5aac5ba805825da76410c181273ba90b1", "@v7", 1),
+		"kept credentials":        strings.Replace(base, "persist-credentials: false", "fetch-depth: 1", 1),
+		"a job-level permissions": strings.Replace(base, "    timeout-minutes: 5\n", "    permissions: write-all\n    timeout-minutes: 5\n", 1),
+		"a write scope":           strings.Replace(base, "contents: read", "contents: write", 1),
+		"a secret":                base + "      - run: echo ${{ secrets.DEPLOY_KEY }}\n",
+		"a secrets map":           base + "      - run: echo ${{ toJSON(secrets) }}\n",
+		"no permissions block":    strings.Replace(base, "permissions:\n  contents: read\n", "", 1),
+	}
+	for name, w := range mutations {
+		if bad := checkGitHubWorkflow(w); len(bad) == 0 {
+			t.Errorf("the guard accepts a workflow with %s", name)
+		}
+	}
+}
+
+func TestGitHubWorkflowsUseGitHubHostedRunnersOnly(t *testing.T) {
+	var files []string
+	for _, ext := range []string{"yml", "yaml"} { // GitHub runs both
+		m, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*."+ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	if len(files) == 0 {
+		t.Fatal("no GitHub workflows found")
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f) //nolint:gosec // our own workflow files
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, msg := range checkGitHubWorkflow(string(b)) {
+			t.Errorf("%s: %s", filepath.Base(f), msg)
+		}
+	}
+	ci := read(t, ".github/workflows/ci.yml")
+	for _, must := range []string{"  pull_request: {}", "timeout-minutes:", "concurrency:", "cancel-in-progress: true"} {
+		if !strings.Contains(ci, must) {
+			t.Errorf(".github/workflows/ci.yml does not contain %q", must)
+		}
+	}
+	if strings.Contains(ci, "pull_request_target") {
+		t.Error(".github/workflows/ci.yml runs contributor code: it must not use pull_request_target")
 	}
 }
