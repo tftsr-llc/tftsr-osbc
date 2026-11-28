@@ -44,7 +44,7 @@ jobs:
       - name: Check the contributor paperwork
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          API_URL: ${{ github.server_url }}/api/v1
+          API_URL: ${{ vars.CLA_API_URL }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}

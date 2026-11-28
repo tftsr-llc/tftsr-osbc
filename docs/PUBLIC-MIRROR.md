@@ -50,6 +50,8 @@ the required status checks included:
   Nobody else may bypass. When a second maintainer exists, add them as a co-owner and remove the bypass.
 - **The code owner is the GitHub account `armconsol`** (`.github/CODEOWNERS`: `* @armconsol`); the account needs write access or GitHub ignores the entry. `.gitea/CODEOWNERS` does the same on Gitea
   (a regular expression there, `.* @sarman`; Gitea only requests the review, and blocking needs the branch-protection setting).
+- **Gitea repository variable `CLA_API_URL`** (Gitea settings, Actions, Variables; not in this repository): the public **https** API address of the Gitea instance (its address followed by `/api/v1`). A self-hosted runner reports its own in-cluster
+  address (plain http) as `github.server_url`, and the check refuses a non-https API address because it sends a token, so without this variable the Gitea `cla` check fails closed on every run.
 - **The exact required-check settings for `cla`** (a required check is matched by name, never tied to a workflow file, so a fork can add a *different* workflow that emits the same name):
   - *Gitea:* require exactly `cla / cla (pull_request_target)`, with **no wildcard** (`cla*` or `cla / *` would also match a fork's `cla / cla (pull_request)`). The event name in a status is set by the
     server and a `pull_request_target` workflow is only ever read from the base branch. Note that Gitea asks for approval of fork runs only until a contributor has one merged pull request.

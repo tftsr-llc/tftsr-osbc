@@ -320,3 +320,17 @@ func TestTheCLAVersionAndTheAcceptanceSentenceAgree(t *testing.T) {
 		}
 	}
 }
+
+// On a self-hosted Gitea the runner reports its own in-cluster address (plain http) as github.server_url, and the check
+// refuses a non-https API address because it sends a token. The Gitea workflow therefore takes the public https API
+// address from a repository variable set in Gitea's settings (so no host name sits in this public repository), and the
+// tool fails closed when the variable is empty.
+func TestTheGiteaCheckTakesItsAPIAddressFromAVariable(t *testing.T) {
+	w := read(t, ".gitea/workflows/cla.yml")
+	if !strings.Contains(w, "API_URL: ${{ vars.CLA_API_URL }}") {
+		t.Error(".gitea/workflows/cla.yml must take API_URL from the repository variable CLA_API_URL")
+	}
+	if strings.Contains(w, "server_url }}/api/v1") {
+		t.Error(".gitea/workflows/cla.yml builds the API address from github.server_url, which is plain http on a self-hosted runner")
+	}
+}
