@@ -28,9 +28,10 @@ func bad(format string, a ...any) error {
 }
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	prefixRe   = regexp.MustCompile(`^[0-9]{1,32}$`)
-	hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	prefixRe    = regexp.MustCompile(`^[0-9]{1,32}$`)
+	hexNumberRe = regexp.MustCompile(`^0[xX][0-9a-fA-F]*$`)
+	hostnameRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
 // Config is the whole SBC configuration.
@@ -40,6 +41,7 @@ type Config struct {
 	Trunks    []Trunk   `json:"trunks"`
 	Routes    []Route   `json:"routes"`
 	Timers    Timers    `json:"timers"`
+	Security  Security  `json:"security"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -169,7 +171,9 @@ func validHost(h string, allowLoopback bool) bool {
 		return false
 	}
 	labels := strings.Split(h, ".")
-	if allDigits(labels[len(labels)-1]) {
+	// inet_aton reads a last label of digits ("1.2.3.4", "2130706433") or of the 0x form ("0x7f000001") as an
+	// address, so such a name means something else to the resolver than to the person who typed it.
+	if last := labels[len(labels)-1]; allDigits(last) || hexNumberRe.MatchString(last) {
 		return false
 	}
 	if !allowLoopback && (strings.EqualFold(h, "localhost") || strings.HasSuffix(strings.ToLower(h), ".localhost")) {
@@ -200,6 +204,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Timers.validate(); err != nil {
+		return err
+	}
+	if err := c.Security.validate(c.Listen.Address); err != nil {
 		return err
 	}
 	if len(c.Trunks) > MaxTrunks {
@@ -333,4 +340,200 @@ func (r Route) validate() error {
 		return bad("route %q prefix must be 1-32 digits", r.Name)
 	}
 	return nil
+}
+
+// ---- source ACL and flood limits ---------------------------------------------------
+
+// MaxAllowedSources bounds Security.AllowedSources (each is a test on every initial request, and the generated
+// config must still fit the parser's private memory).
+const MaxAllowedSources = 64
+
+// Security is the source ACL and the flood limits. The zero value is safe: only trunk addresses may
+// send initial INVITEs, and the default limits apply.
+type Security struct {
+	// AllowedSources lists who may send initial INVITEs besides the trunks (a trunk is trusted by its own
+	// address or, for a host name, by what the name resolves to): the PSAPs, gateways and CPE that call this
+	// SBC, as an IP address, a CIDR of any width (0.0.0.0/0 and ::/0 mean "anyone", the operator's choice) or a
+	// host name. With no trunk and no entry here every initial INVITE is refused (403); a refused INVITE counts
+	// against its source's flood limit.
+	AllowedSources []string `json:"allowed_sources,omitempty"`
+	Limits         Limits   `json:"limits"`
+}
+
+// Limits are per-second request limits and capacity settings. A zero value means the default.
+type Limits struct {
+	// UnknownInvitePerSec is how many initial requests a source that is neither a trunk nor allowed may
+	// send per second before it is banned (silently dropped) for BanSeconds.
+	UnknownInvitePerSec int `json:"unknown_invite_per_sec"`
+	// TrustedInvitePerSec is how many initial INVITEs one trusted source may send per second before the
+	// excess is answered 503 with Retry-After. A trusted source is never banned.
+	TrustedInvitePerSec int `json:"trusted_invite_per_sec"`
+	// GlobalInvitePerSec caps initial INVITEs from all sources together; the excess gets 503.
+	GlobalInvitePerSec int `json:"global_invite_per_sec"`
+	// BanSeconds is how long an unknown source that exceeded its limit is ignored.
+	BanSeconds int `json:"ban_seconds"`
+	// TCPPerSource is Kamailio's tcp_accept_iplimit: connections from one address. It applies to every
+	// address, trunks included, because the core has no exemption list.
+	TCPPerSource int `json:"tcp_per_source"`
+	// SharedMemoryMB is Kamailio's shared memory (-m): call slots, transactions, dialogs, counters.
+	SharedMemoryMB int `json:"shared_memory_mb"`
+}
+
+// Limit defaults and bounds.
+const (
+	DefaultUnknownInvite = 5
+	DefaultTrustedInvite = 50
+	DefaultGlobalInvite  = 200
+	DefaultBanSeconds    = 60
+	DefaultTCPPerSource  = 64
+	DefaultSharedMemory  = 256
+)
+
+func orDefault(v, d int) int {
+	if v == 0 {
+		return d
+	}
+	return v
+}
+
+// UnknownInvite returns the per-second limit for an unknown source, applying the default.
+func (l Limits) UnknownInvite() int { return orDefault(l.UnknownInvitePerSec, DefaultUnknownInvite) }
+
+// TrustedInvite returns the per-second limit for a trusted source, applying the default.
+func (l Limits) TrustedInvite() int { return orDefault(l.TrustedInvitePerSec, DefaultTrustedInvite) }
+
+// GlobalInvite returns the per-second limit for all sources together, applying the default.
+func (l Limits) GlobalInvite() int { return orDefault(l.GlobalInvitePerSec, DefaultGlobalInvite) }
+
+// Ban returns the ban length in seconds, applying the default.
+func (l Limits) Ban() int { return orDefault(l.BanSeconds, DefaultBanSeconds) }
+
+// TCPLimit returns the TCP connection limit per address, applying the default.
+func (l Limits) TCPLimit() int { return orDefault(l.TCPPerSource, DefaultTCPPerSource) }
+
+// SharedMemory returns the shared memory size in megabytes, applying the default.
+func (l Limits) SharedMemory() int { return orDefault(l.SharedMemoryMB, DefaultSharedMemory) }
+
+func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
+
+func (l Limits) validate() error {
+	switch {
+	case l.UnknownInvitePerSec < 0 || !inRange(l.UnknownInvite(), 1, 1000):
+		return bad("unknown_invite_per_sec must be 1-1000")
+	case l.TrustedInvitePerSec < 0 || !inRange(l.TrustedInvite(), 1, 10000):
+		return bad("trusted_invite_per_sec must be 1-10000")
+	case l.GlobalInvitePerSec < 0 || !inRange(l.GlobalInvite(), 1, 100000):
+		return bad("global_invite_per_sec must be 1-100000")
+	case l.BanSeconds < 0 || !inRange(l.Ban(), 10, 600):
+		return bad("ban_seconds must be 10-600")
+	case l.TCPPerSource < 0 || !inRange(l.TCPLimit(), 4, 4096):
+		return bad("tcp_per_source must be 4-4096")
+	case l.SharedMemoryMB < 0 || !inRange(l.SharedMemory(), 64, 8192):
+		return bad("shared_memory_mb must be 64-8192")
+	case l.TrustedInvite() < l.UnknownInvite():
+		return bad("trusted_invite_per_sec must not be below unknown_invite_per_sec")
+	case l.GlobalInvite() < l.TrustedInvite():
+		return bad("global_invite_per_sec must not be below trusted_invite_per_sec")
+	}
+	return nil
+}
+
+// parseSource classifies an allowed-source entry: an IP address or CIDR (returned as a canonical network, a
+// single address as /32 or /128) or a host name (returned lower-cased). The operator decides how wide the
+// list is: a /8, even 0.0.0.0/0 is accepted, but a CIDR must be written with its host bits clear (10.1.2.3/8
+// is a typo, not a choice) and an address must be one Kamailio can report (no multicast, no IPv4-mapped IPv6
+// form, no zone id).
+func parseSource(s string) (*net.IPNet, string, error) {
+	if s != strings.TrimSpace(s) || s == "" {
+		return nil, "", bad("allowed source %q is empty or has white space", s)
+	}
+	addr, mask, found := strings.Cut(s, "/")
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		if found || !validHost(s, true) {
+			return nil, "", bad("allowed source %q must be an IP address, a CIDR or a host name", s)
+		}
+		return nil, strings.ToLower(s), nil
+	}
+	v6 := isV6(addr)
+	bits := 32
+	if v6 {
+		bits = 128
+	}
+	ones := bits
+	if found {
+		n, err := strconv.Atoi(mask)
+		if err != nil || strconv.Itoa(n) != mask || n < 0 || n > bits {
+			return nil, "", bad("allowed source %q has a bad prefix length", s)
+		}
+		ones = n
+	}
+	// 0.0.0.0/0 and ::/0 ("accept from anywhere") are a choice an operator may make; any other use of the
+	// unspecified address, and multicast and v4-mapped forms, are not an address a packet can come from.
+	if ip.IsUnspecified() {
+		if ones != 0 {
+			return nil, "", bad("allowed source %q: the unspecified address is valid only as /0", s)
+		}
+	} else if !usableIP(addr, true) {
+		return nil, "", bad("allowed source %q must be a unicast IP address or CIDR", s)
+	}
+	if v6 {
+		ip = ip.To16()
+	} else {
+		ip = ip.To4()
+	}
+	n := &net.IPNet{IP: ip, Mask: net.CIDRMask(ones, bits)}
+	if !n.IP.Equal(ip.Mask(n.Mask)) {
+		return nil, "", bad("allowed source %q has host bits set", s)
+	}
+	return n, "", nil
+}
+
+// Canonical returns the allowed networks as CIDRs in the form Kamailio reports addresses in (a single address
+// becomes /32 or /128). Host names are not included: see Hosts. Call it on a validated configuration.
+func (s Security) Canonical() []string {
+	out := make([]string, 0, len(s.AllowedSources))
+	for _, a := range s.AllowedSources {
+		if n, _, err := parseSource(a); err == nil && n != nil {
+			out = append(out, n.String())
+		}
+	}
+	return out
+}
+
+// Hosts returns the allowed host names, lower-cased. A packet is accepted when its source address is one the
+// name resolves to. Call it on a validated configuration.
+func (s Security) Hosts() []string {
+	var out []string
+	for _, a := range s.AllowedSources {
+		if _, h, err := parseSource(a); err == nil && h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (s Security) validate(listen string) error {
+	if len(s.AllowedSources) > MaxAllowedSources {
+		return bad("more than %d allowed sources", MaxAllowedSources)
+	}
+	seen := map[string]bool{}
+	for _, a := range s.AllowedSources {
+		n, host, err := parseSource(a)
+		if err != nil {
+			return err
+		}
+		key := host
+		if n != nil {
+			if isV6(n.IP.String()) != isV6(listen) {
+				return bad("allowed source %q address family differs from the listener", a)
+			}
+			key = n.String()
+		}
+		if seen[key] {
+			return bad("allowed source %q is listed twice", a)
+		}
+		seen[key] = true
+	}
+	return s.Limits.validate()
 }

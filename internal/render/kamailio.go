@@ -34,7 +34,7 @@ fork=yes
 children=16
 tcp_connection_lifetime={{.SlotAfter}}
 tcp_max_connections=4096
-tcp_accept_iplimit=64
+tcp_accept_iplimit={{.TCPLimit}}
 auto_aliases=no
 server_signature=no
 {{- if .IPv6}}
@@ -64,6 +64,11 @@ loadmodule "sanity.so"
 loadmodule "ctl.so"
 loadmodule "dialog.so"
 loadmodule "htable.so"
+loadmodule "ipops.so"
+{{- if .Hosts}}
+loadmodule "exec.so"
+loadmodule "rtimer.so"
+{{- end}}
 loadmodule "rtpengine.so"
 
 modparam("rr", "enable_full_lr", 1)
@@ -95,6 +100,27 @@ modparam("dialog", "timeout_noreset", 1)
 # after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
 # after the dialog it protects. It is also removed when the call ends or fails.
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};")
+# Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
+# exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
+modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
+modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
+modparam("htable", "htable", "trusted=>size=10;")
+# Addresses host names (a trunk's or an allowed one) resolved to. Filled by a timer process, never by a packet;
+# an entry is renewed on every refresh and lapses an hour after the last one, so a name that stops resolving
+# keeps its last known addresses for an hour.
+modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
+modparam("htable", "htable", "dnsctl=>size=4;")
+{{- if .Hosts}}
+# Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns
+# every address of every family; each lookup bounded by timeout) in a timer process: the first time shortly
+# after start (and every 2 s until something resolved), then every 30 s.
+modparam("rtimer", "timer", "name=dnsfirst;interval=2;mode=1;")
+modparam("rtimer", "exec", "timer=dnsfirst;route=DNS_FIRST;")
+modparam("rtimer", "timer", "name=dnsrefresh;interval=30;mode=1;")
+modparam("rtimer", "exec", "timer=dnsrefresh;route=DNS_REFRESH;")
+{{- end}}
+# The module sweeps expired items every 20 s by default: with 3 s counters that left up to 23 s of entries.
+modparam("htable", "timer_interval", 1)
 
 modparam("rtpengine", "rtpengine_sock", "{{.RTPEngine}}")
 modparam("app_jsdt", "load", "{{.EgressJS}}")
@@ -105,13 +131,216 @@ modparam("app_jsdt", "load", "{{.EgressJS}}")
 modparam("rtpengine", "ping_interval", 3)
 modparam("rtpengine", "rtpengine_retr", 2)
 
+# route[FLOOD]: runs before anything else is done for a request.
+#  - A banned address is ignored, except that the peer of a live dialog is never cut off (a hostname trunk's
+#    answering address need not be one its name resolves to, yet its BYE must get through).
+#  - A request with a To tag that matches no dialog is counted here, before anything can answer it (an OPTIONS
+#    to the SBC, Max-Forwards 0, a sanity failure); the ones that match a dialog but fail the peer checks are
+#    counted where they are refused (route[STRANGER]).
+#  - An initial request from an address that is neither a trunk nor in the allowed list is counted; past
+#    {{.Unknown}} a second the address is banned for {{.Ban}} s, and an INVITE from it is refused (403).
+#  - A trusted address is never banned. Only its INVITEs are counted (an OPTIONS or CANCEL from it costs it
+#    nothing, so spoofed keepalives cannot starve its calls). An INVITE that is a retransmission of one already
+#    admitted (its transaction exists, or its call slot holds this branch) is not counted again. The global
+#    counter is spent only by INVITEs the per-source limit let through, so one source over its limit cannot use
+#    up the budget of the others. A refused INVITE gets 503; the wait is one second because the windows are one
+#    second (a longer Retry-After tells the carrier the whole SBC is down).
+# Counters are per second (fixed windows), keyed by address and second so they expire on their own. The
+# aggregate caps keep a flood of spoofed one-shot addresses from growing the tables; past the trusted one only
+# NEW per-source entries stop being created, so a source already counted keeps its limit. Host names are
+# resolved by a timer process; no packet ever waits for a lookup.
+route[FLOOD] {
+	$var(counted) = 0;
+	if ($sht(ban=>$si) != $null) {
+		# An address can become trusted after it was banned (its name resolved a moment too late): release it.
+		route(SRC_TRUSTED);
+		if ($var(trusted) == 1) {
+			$sht(ban=>$si) = $null;
+		} else {
+			if (has_totag() && is_known_dlg()) {
+				return;
+			}
+			exit;
+		}
+	}
+	if (has_totag()) {
+		if (!is_known_dlg()) {
+			route(STRANGER);
+		}
+		return;
+	}
+	route(SRC_TRUSTED);
+	if ($var(trusted) == 0) {
+		$var(k) = "u:" + $Ts;
+		route(COUNT);
+		if ($var(cnt) > {{.UnknownAll}}) {
+			exit;
+		}
+		$var(k) = $si + ":" + $Ts;
+		route(COUNT);
+		if ($var(cnt) > {{.Unknown}}) {
+			route(BAN);
+			exit;
+		}
+		if (is_method("INVITE")) {
+			route(LOG_OK);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "INVITE from $si refused: not a trunk or an allowed source\n");
+			}
+			sl_send_reply("403", "Forbidden");
+			exit;
+		}
+		return;
+	}
+	if (!is_method("INVITE")) {
+		return;
+	}
+	if (t_lookup_request() > 0) {
+		return;
+	}
+	# No transaction yet while the media relay is still working on it: the call slot already holds this branch.
+	$var(fk) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+	if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {
+		return;
+	}
+	$var(k) = "t:" + $Ts;
+	route(COUNT);
+	$var(over) = 0;
+	if ($var(cnt) > {{.TrustedAll}}) {
+		$var(over) = 1;
+	}
+	$var(k) = $si + ":" + $Ts;
+	if ($var(over) == 1 && $sht(rate=>$var(k)) == $null) {
+		$var(n) = 1;
+	} else {
+		route(COUNT);
+		$var(n) = $var(cnt);
+	}
+	if ($var(n) > {{.Trusted}}) {
+		route(LOG_OK_T);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "INVITE from $si refused: over its limit of {{.Trusted}} a second\n");
+		}
+		append_to_reply("Retry-After: 1\r\n");
+		sl_send_reply("503", "Service Unavailable");
+		exit;
+	}
+	$var(k) = "g:" + $Ts;
+	route(COUNT);
+	if ($var(cnt) > {{.Global}}) {
+		route(LOG_OK_T);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "INVITE from $si refused: over the global limit of {{.Global}} a second\n");
+		}
+		append_to_reply("Retry-After: 1\r\n");
+		sl_send_reply("503", "Service Unavailable");
+		exit;
+	}
+}
+
+# route[STRANGER]: an in-dialog request from an unknown address that is about to be refused (no such dialog,
+# wrong sender, method not relayed). Counted; past the limit the address is banned like any other unknown one.
+# An address that is already banned is dropped without counting, so it cannot use up the shared counters by
+# guessing the Call-ID and From-tag of a ringing call.
+route[STRANGER] {
+	if ($var(counted) == 1) {
+		return;
+	}
+	route(SRC_TRUSTED);
+	if ($var(trusted) == 1) {
+		return;
+	}
+	if ($sht(ban=>$si) != $null) {
+		exit;
+	}
+	$var(counted) = 1;
+	$var(k) = "u:" + $Ts;
+	route(COUNT);
+	if ($var(cnt) > {{.UnknownAll}}) {
+		exit;
+	}
+	$var(k) = "s:" + $si + ":" + $Ts;
+	route(COUNT);
+	if ($var(cnt) > {{.Unknown}}) {
+		route(BAN);
+	}
+}
+
+# route[BAN]: ban $si for {{.Ban}} s. New bans are limited to 100 a second in all, so spoofed sources cannot fill
+# the ban table; the request that would have caused one is still dropped by the caller.
+route[BAN] {
+	if ($sht(ban=>$si) != $null) {
+		return;
+	}
+	$var(k) = "b:" + $Ts;
+	route(COUNT);
+	if ($var(cnt) <= 100) {
+		$sht(ban=>$si) = 1;
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "source $si banned for {{.Ban}} s: more than {{.Unknown}} refused or unknown requests in a second\n");
+		}
+	}
+}
+
+# route[COUNT] adds one to the counter named by $var(k) and leaves the new value in $var(cnt). $shtinc does
+# nothing for an item that does not exist yet, so the item is created first; the slot is locked so that two
+# workers counting the same source at once neither lose an increment nor reset each other.
+route[COUNT] {
+	sht_lock("rate=>$var(k)");
+	if ($sht(rate=>$var(k)) == $null) {
+		$sht(rate=>$var(k)) = 0;
+	}
+	$var(cnt) = $shtinc(rate=>$var(k));
+	sht_unlock("rate=>$var(k)");
+}
+
+# route[LOG_OK] sets $var(logok) = 1 for at most 20 warnings a second, so traffic from outside cannot fill the log.
+# route[LOG_OK_T] is the same with a budget of its own, for the refusals of trusted sources (an emergency call that
+# was turned away must be logged even while strangers use up the first budget). When a second ends with lines
+# left out, the first line of the next second says how many.
+route[LOG_OK] {
+	$var(lp) = "l";
+	route(LOG_BUDGET);
+}
+
+route[LOG_OK_T] {
+	$var(lp) = "lt";
+	route(LOG_BUDGET);
+}
+
+route[LOG_BUDGET] {
+	$var(k) = $var(lp) + ":" + $Ts;
+	route(COUNT);
+	$var(lc) = $var(cnt);
+	$var(logok) = 0;
+	if ($var(lc) <= 20) {
+		$var(logok) = 1;
+		if ($var(lc) == 1) {
+			$var(pt) = $Ts - 1;
+			$var(k) = "s" + $var(lp) + ":" + $var(pt);
+			$var(sv) = $sht(rate=>$var(k));
+			if ($var(sv) != $null && $var(sv) > 0) {
+				xlog("L_WARN", "$var(sv) log lines suppressed in the second before\n");
+			}
+		}
+	} else {
+		$var(k) = "s" + $var(lp) + ":" + $Ts;
+		route(COUNT);
+	}
+}
+
 request_route {
+	route(FLOOD);
 	if (!mf_process_maxfwd_header("10")) {
 		sl_send_reply("483", "Too Many Hops");
 		exit;
 	}
 	if (!sanity_check("17895", "7")) {
-		xlog("L_WARN", "malformed request from $si\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "malformed request from $si\n");
+		}
 		exit;
 	}
 	if (is_method("OPTIONS") && uri == myself && $rU == $null) {
@@ -125,6 +354,7 @@ request_route {
 			# Only the methods a call needs are relayed. REFER, NOTIFY, MESSAGE,
 			# SUBSCRIBE and the like are refused until they are handled on purpose.
 			if (!is_method("INVITE|ACK|BYE|CANCEL|UPDATE|PRACK|INFO|OPTIONS")) {
+				route(STRANGER);
 				sl_send_reply("405", "Method Not Allowed");
 				exit;
 			}
@@ -165,6 +395,7 @@ request_route {
 			}
 			exit;
 		}
+		route(STRANGER);
 		sl_send_reply("404", "Not Here");
 		exit;
 	}
@@ -286,6 +517,7 @@ request_route {
 route[INDIALOG_PEER] {
 	if ($ft == $dlg(from_tag)) {
 		if ($si != $dlg_var(caller_ip) || $dlg_var(to_trunk) == $null) {
+			route(STRANGER);
 			sl_send_reply("403", "Forbidden");
 			exit;
 		}
@@ -293,6 +525,7 @@ route[INDIALOG_PEER] {
 	} else {
 		route(TRUNK_SOURCE);
 		if ($var(trunksrc) != 1 || $dlg_var(to_caller) == $null) {
+			route(STRANGER);
 			sl_send_reply("403", "Forbidden");
 			exit;
 		}
@@ -331,7 +564,10 @@ route[HAS_SDP] {
 		$var(sdp) = 1;
 	} else if ($(rb{s.len}) > 0 && ($cT == $null || $cT =~ "application/sdp" || $cT =~ "," || $(hdr(Content-Type)[1]) != $null || $(cT{s.encode.hexa}) =~ "^(..)*00" || $rb =~ "application/sdp" || $var(bodyhex) =~ "^(..)*00" || $var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)" || $var(bodyhex) =~ "^(..)*(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)" || $rb =~ "content-transfer-encoding[ \t]*:[ \t]*(base64|quoted-printable)" || $(hdr(Content-Encoding)[1]) != $null || $(hdr(e)[1]) != $null || ($hdr(Content-Encoding) != $null && !($hdr(Content-Encoding) =~ "^[ \t]*identity[ \t]*$")) || ($hdr(e) != $null && !($hdr(e) =~ "^[ \t]*identity[ \t]*$")))) {
 		# Logged apart from the generic 503 so an operator can see an emergency call refused for this.
-		xlog("L_WARN", "body from $si treated as SDP (missing, unparseable, repeated or encoded Content-Type)\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "body from $si treated as SDP (missing, unparseable, repeated or encoded Content-Type)\n");
+		}
 		$var(sdp) = 1;
 	}
 	# RTPEngine rewrites only the first SDP part of a multipart body, and cannot read an encoded one; a
@@ -495,7 +731,10 @@ route[RELAY] {
 				$sht(calls=>$var(ckey)) = $null;
 			}
 			if ($var(egress) == 1) {
-				xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+				route(LOG_OK);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "SDP from $si refused: it still names a media address other than the relay's\n");
+				}
 				sl_send_reply("488", "Not Acceptable Here");
 			} else {
 				sl_send_reply("503", "Media Unavailable");
@@ -802,6 +1041,9 @@ type mainData struct {
 	// NulChecked lists the identity values checked for embedded NUL bytes.
 	NulChecked []string
 	EgressJS   string // path of the generated egress checker
+	// Flood limits (config.Limits with the defaults applied). UnknownAll caps all unknown sources together.
+	Unknown, Trusted, Global, UnknownAll, TrustedAll, Ban, TCPLimit int
+	Hosts                                                           []string // host names to resolve (trunks and allowed sources)
 }
 
 // Kamailio renders kamailio.cfg and routes.cfg. The configuration is validated
@@ -827,6 +1069,12 @@ func Kamailio(c config.Config) (Files, error) {
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
 	d.EgressJS = EgressJSPath
+	lim := c.Security.Limits
+	d.Unknown, d.Trusted, d.Global, d.Ban, d.TCPLimit = lim.UnknownInvite(), lim.TrustedInvite(), lim.GlobalInvite(), lim.Ban(), lim.TCPLimit()
+	// Fixed, not derived from the global limit: these bound the memory spoofed addresses can take (about 200 bytes
+	// an entry, entries gone after a few seconds).
+	d.UnknownAll, d.TrustedAll = 2000, 20000
+	d.Hosts = trustedHosts(c)
 	if c.Listen.UDPPort != 0 {
 		d.UDP = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.UDPPort))
 	}
@@ -837,7 +1085,12 @@ func Kamailio(c config.Config) (Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Files{"kamailio.cfg": main.String(), "routes.cfg": routes(c), "osbc-egress.js": egressJS(c)}, nil
+	sysconfig := fmt.Sprintf("# Generated by tftsr-osbc. Do not edit: changes are overwritten.\n# Installed as /etc/sysconfig/kamailio; the service passes it to kamailio as -m.\nSHM_MEMORY=%d\n", lim.SharedMemory())
+	files := Files{"kamailio.cfg": main.String(), "routes.cfg": routes(c), "osbc-egress.js": egressJS(c), "kamailio.sysconfig": sysconfig}
+	if len(d.Hosts) > 0 {
+		files["osbc-dns.sh"] = dnsScript(d.Hosts)
+	}
+	return files, nil
 }
 
 func routes(c config.Config) string {
@@ -874,6 +1127,58 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("\tsl_send_reply(\"404\", \"No route\");\n\texit;\n}\n")
 
+	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
+	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks
+	// exhausts the parser's private memory); networks are tested one by one (at most 256).
+	trusted := map[string]bool{}
+	var singles, nets []string
+	for _, t := range c.Trunks {
+		for _, ip := range sourcesOf(t) {
+			if !trusted[ip] {
+				trusted[ip] = true
+				singles = append(singles, ip)
+			}
+		}
+	}
+	for _, cidr := range c.Security.Canonical() {
+		if ip, ok := strings.CutSuffix(cidr, "/32"); ok {
+			cidr = ip
+		} else if ip, ok := strings.CutSuffix(cidr, "/128"); ok {
+			cidr = ip
+		}
+		if !strings.Contains(cidr, "/") {
+			if !trusted[cidr] {
+				trusted[cidr] = true
+				singles = append(singles, cidr)
+			}
+			continue
+		}
+		nets = append(nets, cidr)
+	}
+	sort.Strings(singles)
+	sort.Strings(nets)
+	if len(singles) > 0 { // Kamailio refuses an empty event route
+		b.WriteString("\nevent_route[htable:mod-init] {\n")
+		for _, ip := range singles {
+			fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", ip)
+		}
+		b.WriteString("}\n")
+	}
+	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
+	b.WriteString("\tif ($sht(trusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
+	hosts := trustedHosts(c)
+	if len(hosts) > 0 {
+		b.WriteString("\tif ($sht(dnstrusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
+	}
+	for _, n := range nets {
+		fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n", n)
+	}
+	b.WriteString("}\n")
+	if len(hosts) > 0 {
+		b.WriteString("\n# Once: ticks every 2 s from a few seconds after start until a resolution stored an address (30 tries, then the 30 s refresh carries on alone).\nroute[DNS_FIRST] {\n\tif ($sht(dnsctl=>done) != $null) {\n\t\treturn;\n\t}\n\tif ($sht(dnsctl=>tries) == $null) {\n\t\t$sht(dnsctl=>tries) = 0;\n\t}\n\tif ($sht(dnsctl=>tries) >= 30) {\n\t\treturn;\n\t}\n\t$var(tries) = $sht(dnsctl=>tries) + 1;\n\t$sht(dnsctl=>tries) = $var(tries);\n\troute(DNS_REFRESH);\n\tif ($var(dnsok) == 1) {\n\t\t$sht(dnsctl=>done) = 1;\n\t}\n}\n")
+		b.WriteString("\n# Runs the generated resolver script (it prints how many addresses it stored).\nroute[DNS_REFRESH] {\n\t$var(dnsok) = 0;\n\texec_avp(\"sh " + DNSScriptPath + "\", \"$avp(dnsn)\");\n\tif ($avp(dnsn) != $null && $avp(dnsn) != \"0\") {\n\t\t$var(dnsok) = 1;\n\t} else {\n\t\txlog(\"L_WARN\", \"no trusted host name resolved to an address\\n\");\n\t}\n\t$avp(dnsn) = $null;\n}\n")
+	}
+
 	// Who may send requests and replies as the trunk of a dialog. Addresses are canonical IP text, the
 	// form Kamailio reports in $si.
 	b.WriteString("\n# $var(trunksrc) = 1 when the packet's source is an address of the dialog's trunk.\nroute[TRUNK_SOURCE] {\n\t$var(trunksrc) = 0;\n")
@@ -896,6 +1201,61 @@ func routes(c config.Config) string {
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
 	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n}\n")
 	return b.String()
+}
+
+// dnsScript is the resolver Kamailio runs in a timer process. For each name it asks getent (/etc/hosts and DNS,
+// every address of every family; at most 64 addresses, five seconds per name) and stores the addresses in the
+// dnstrusted table through Kamailio's control socket; the table renews them. It prints how many it stored, so the
+// first-run logic can tell a start with DNS not ready from a good one. The names are validated configuration
+// (letters, digits, dots and hyphens, never starting with a hyphen).
+func dnsScript(hosts []string) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n# Generated by tftsr-osbc. Do not edit: changes are overwritten.\n")
+	b.WriteString("# Resolves the trusted host names and renews their addresses in Kamailio's dnstrusted table.\n")
+	b.WriteString("# The names are looked up 16 at a time (a dead name costs its 5 s once, not once per name in a row).\n")
+	b.WriteString("# Each name's addresses are numbered 1..64 and the run is cut at cap addresses by that number, so a cut takes\n")
+	b.WriteString("# every name's LAST addresses and never a whole name; an address two names share is stored once.\n")
+	b.WriteString("cap=4096\n")
+	b.WriteString("names=\"" + strings.Join(hosts, " ") + "\"\n")
+	b.WriteString("ips=$(printf '%s\\n' $names | xargs -n 1 -P 16 sh -c '\n")
+	b.WriteString("\tout=$(timeout -k 1 5 getent ahosts \"$1\" 2>/dev/null | grep STREAM | cut -d\" \" -f1 | head -n 64)\n")
+	b.WriteString("\tif [ -z \"$out\" ]; then\n")
+	b.WriteString("\t\techo \"osbc-dns: $1 did not resolve\" >&2\n")
+	b.WriteString("\t\tlogger -t osbc-dns \"$1 did not resolve\" 2>/dev/null\n")
+	b.WriteString("\telse\n\t\tprintf \"%s\\n\" \"$out\" | cat -n\n\tfi\n")
+	b.WriteString("\texit 0' _ | sort -k1,1n | awk '!seen[$2]++ { print $2 }')\n")
+	b.WriteString("n=0\ni=0\nfor ip in $ips; do\n")
+	b.WriteString("\tcase \"$ip\" in 0.0.0.0|::) continue ;; esac\n")
+	b.WriteString("\ti=$((i + 1))\n")
+	b.WriteString("\tif [ \"$i\" -gt \"$cap\" ]; then\n")
+	b.WriteString("\t\techo \"osbc-dns: more than $cap addresses, the rest are not trusted\" >&2\n")
+	b.WriteString("\t\tlogger -t osbc-dns \"more than $cap addresses, the rest are not trusted\" 2>/dev/null\n")
+	b.WriteString("\t\tbreak\n\tfi\n")
+	b.WriteString("\t# kamcmd exits 0 when the server refused the command and says so on its output\n")
+	b.WriteString("\tr=$(kamcmd htable.sets dnstrusted \"$ip\" 1 2>&1) || continue\n")
+	b.WriteString("\tcase \"$r\" in *rror*) ;; *) n=$((n + 1)) ;; esac\n")
+	b.WriteString("done\necho \"$n\"\n")
+	return b.String()
+}
+
+// trustedHosts returns the host names whose addresses are trusted: hostname trunks and the allowed host names,
+// lower-cased and without duplicates.
+func trustedHosts(c config.Config) []string {
+	set := map[string]bool{}
+	for _, t := range c.Trunks {
+		if net.ParseIP(t.Host) == nil {
+			set[strings.ToLower(t.Host)] = true
+		}
+	}
+	for _, h := range c.Security.Hosts() {
+		set[h] = true
+	}
+	out := make([]string, 0, len(set))
+	for h := range set {
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // sourcesOf returns the canonical addresses a trunk may send from: its configured sources, or its

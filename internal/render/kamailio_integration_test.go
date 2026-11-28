@@ -295,6 +295,7 @@ func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *s
 	}
 	// the checker is installed under /etc/kamailio on a real SBC; here it sits next to the config
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], EgressJSPath, "/work/osbc-egress.js")
+	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
 	for fname, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, fname), []byte(content), 0o644); err != nil { //nolint:gosec // fixture read by a container
 			t.Fatal(err)
@@ -360,7 +361,8 @@ func TestThirdPartyAtAnotherAddressCannotTouchALiveCall(t *testing.T) {
 }
 
 func TestCallIDReuseCannotHijackALiveCall(t *testing.T) {
-	s := startSBC(t, nil)
+	// the attacker here is a source that may call (an unknown one is refused earlier, by the ACL)
+	s := startSBCConfig(t, func(c *config.Config) { c.Security.AllowedSources = []string{"127.0.0.1"} }, nil)
 	got := s.probe("reuse-callid")
 	for _, want := range []string{`reuse="SIP/2.0 482`, "trunk=none", "media=alive", "after=OK"} {
 		if !strings.Contains(got, want) {
@@ -471,7 +473,8 @@ func weakenAll(t *testing.T, f Files, from, to string) {
 
 func TestProbeDetectsOpenRelayForUnknownDialogs(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weaken(t, f, "if (!is_known_dlg()) {", "if (false) {")
+		// the dialog check in request_route (not the one route[FLOOD] uses to count strangers)
+		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\t\tsl_send_reply(\"404\", \"Not Here\");", "if (false) {\n\t\t\t\tsl_send_reply(\"404\", \"Not Here\");")
 		weaken(t, f, "route(INDIALOG_PEER);", "")
 		weaken(t, f, "$du = $var(peer);", "")
 	})
@@ -504,7 +507,7 @@ func TestProbeDetectsMissingSourceBinding(t *testing.T) {
 }
 
 func TestProbeDetectsCallIDReuse(t *testing.T) {
-	s := startSBC(t, func(f Files) {
+	s := startSBCConfig(t, func(c *config.Config) { c.Security.AllowedSources = []string{"127.0.0.1"} }, func(f Files) {
 		weaken(t, f, "if ($sht(calls=>$var(ckey)) != $null) {", "if (false) {")
 	})
 	if got := s.probe("reuse-callid"); strings.Contains(got, `reuse="SIP/2.0 482`) {
@@ -2441,5 +2444,299 @@ func TestASecondContentLengthInCompactFormDropsTheReply(t *testing.T) {
 	})
 	if got := s2.probe("dupcl-180-l"); got != "caller180=relayed" {
 		t.Errorf("probe failed to detect the removed guard, got %q", got)
+	}
+}
+
+// ---- source ACL and flood limits ----------------------------------------------------
+
+func TestAnInitialInviteFromAnUnknownSourceIsRefused(t *testing.T) {
+	got := startSBC(t, nil).probe("acl-invite")
+	if !strings.Contains(got, `resp="SIP/2.0 403`) || !strings.Contains(got, "trunk=none") {
+		t.Fatalf("an INVITE from an address that is neither a trunk nor allowed must get 403 and go nowhere, got %q", got)
+	}
+	// the same INVITE from an allowed address is routed
+	s := startSBCConfig(t, func(c *config.Config) { c.Security.AllowedSources = []string{"127.0.0.1"} }, nil)
+	if got := s.probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("an allowed source must be routed, got %q", got)
+	}
+	// and removing the check is seen
+	w := startSBC(t, func(f Files) {
+		weaken(t, f, "if (is_method(\"INVITE\")) {\n\t\t\troute(LOG_OK);", "if (false) {\n\t\t\troute(LOG_OK);")
+	})
+	if got := w.probe("acl-invite"); strings.Contains(got, `resp="SIP/2.0 403`) {
+		t.Fatalf("probe failed to detect the ACL being removed, got %q", got)
+	}
+}
+
+func TestAnUnknownSourceThatFloodsIsBannedAndTrustedCallsStillWork(t *testing.T) {
+	got := startSBC(t, nil).probe("flood-unknown")
+	if !strings.Contains(got, "banned=true") || !strings.Contains(got, "normal=OK") || strings.Contains(got, "refused=0") || strings.Contains(got, "refused=12") {
+		t.Fatalf("want some 403s, then silence, and a working trusted call, got %q", got)
+	}
+	w := startSBC(t, func(f Files) { weaken(t, f, "$sht(ban=>$si) = 1;", "$var(unused) = 1;") })
+	if got := w.probe("flood-unknown"); strings.Contains(got, "banned=true") {
+		t.Fatalf("probe failed to detect the ban being removed, got %q", got)
+	}
+}
+
+func TestATrustedSourceOverItsLimitGetsBusyNotBanned(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 8} }
+	got := startSBCConfig(t, cfg, nil).probe("flood-trusted")
+	if strings.Contains(got, "busy=0") || !strings.Contains(got, "retryafter=true") || !strings.Contains(got, "normal=OK") {
+		t.Fatalf("want 503 with Retry-After for the excess and a working call afterwards, got %q", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "if ($var(n) > 8) {", "if (false) {") })
+	if got := w.probe("flood-trusted"); !strings.Contains(got, "busy=0") {
+		t.Fatalf("probe failed to detect the per-source limit being removed, got %q", got)
+	}
+}
+
+func TestTheGlobalInviteLimitCoversEverySource(t *testing.T) {
+	// two allowed sources, each under its own limit of 5, together over the global limit of 5
+	cfg := func(c *config.Config) {
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+		c.Security.Limits = config.Limits{UnknownInvitePerSec: 1, TrustedInvitePerSec: 5, GlobalInvitePerSec: 5}
+	}
+	got := startSBCConfig(t, cfg, nil).probe("flood-global")
+	if strings.Contains(got, "busy=0") {
+		t.Fatalf("six INVITEs from two sources must go over a global limit of 5, got %q", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) {
+		weaken(t, f, "if ($var(cnt) > 5) {\n\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_WARN\", \"INVITE from $si refused: over the global", "if (false) {\n\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_WARN\", \"INVITE from $si refused: over the global")
+	})
+	if got := w.probe("flood-global"); !strings.Contains(got, "busy=0") {
+		t.Fatalf("probe failed to detect the global limit being removed, got %q", got)
+	}
+}
+
+func TestOneSourceOverItsLimitCannotUseUpTheOthersBudget(t *testing.T) {
+	cfg := func(c *config.Config) {
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+		c.Security.Limits = config.Limits{UnknownInvitePerSec: 1, TrustedInvitePerSec: 5, GlobalInvitePerSec: 10}
+	}
+	if got := startSBCConfig(t, cfg, nil).probe("flood-starve"); got != "other_source_refused=false" {
+		t.Fatalf("a second source must not be refused because the first one flooded, got %q", got)
+	}
+}
+
+func TestARetransmittedInviteIsNotCountedAgain(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 5} }
+	if got := startSBCConfig(t, cfg, nil).probe("retransmit-after-burst"); got != "x_got_503=false" {
+		t.Fatalf("an admitted INVITE's retransmission must reach the transaction, not a 503, got %q", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) {
+		weaken(t, f, "if (t_lookup_request() > 0) {", "if (false) {")
+		weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
+	})
+	if got := w.probe("retransmit-after-burst"); got != "x_got_503=true" {
+		t.Fatalf("probe failed to detect retransmissions being counted, got %q", got)
+	}
+}
+
+func TestStrangersInsideDialogsAreBannedToo(t *testing.T) {
+	got := startSBC(t, nil).probe("stranger-flood")
+	if !strings.Contains(got, "banned=true") || strings.Contains(got, "answered=20") {
+		t.Fatalf("20 requests for dialogs that do not exist must end in a ban, got %q", got)
+	}
+	w := startSBC(t, func(f Files) {
+		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\troute(STRANGER);", "if (!is_known_dlg()) {\n\t\t\t$var(unused) = 1;")
+		weaken(t, f, "route(STRANGER);\n\t\tsl_send_reply(\"404\", \"Not Here\");", "sl_send_reply(\"404\", \"Not Here\");")
+	})
+	if got := w.probe("stranger-flood"); !strings.Contains(got, "banned=false") {
+		t.Fatalf("probe failed to detect strangers not being counted, got %q", got)
+	}
+}
+
+func TestOnlyInvitesCountAgainstATrustedSource(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 8} }
+	if got := startSBCConfig(t, cfg, nil).probe("options-then-invite"); got != "trunk=INVITE" {
+		t.Fatalf("OPTIONS from a trusted source must not use up its INVITE budget, got %q", got)
+	}
+}
+
+func TestWarningsFromOutsideTrafficAreRateLimitedInTheLog(t *testing.T) {
+	count := func(s *sbc) int {
+		_ = s.probe("leak-burst")
+		// Kamailio's stderr goes to a file and is buffered: stop it so the lines are written out
+		_, _ = s.exec("sh", "-c", `for d in /proc/[0-9]*; do read -r c < $d/comm; [ "$c" = kamailio ] && kill -TERM ${d#/proc/}; done; true`)
+		time.Sleep(2 * time.Second)
+		log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(log), "it still names a media address")
+	}
+	if n := count(startSBC(t, nil)); n == 0 || n > 40 {
+		t.Fatalf("45 requests that each warn must log at most 20 warnings a second (at most 40 across two seconds), got %d", n)
+	}
+	w := startSBC(t, func(f Files) { weaken(t, f, "if ($var(lc) <= 20) {", "if (true) {") })
+	if n := count(w); n < 44 {
+		t.Fatalf("probe failed to detect the log limit being removed, got %d lines", n)
+	}
+}
+
+// A configuration that validates must also load: the largest allow list (256 networks) with 20 trunks of 8
+// sources each must pass the real parser with its default private memory.
+func TestTheLargestAllowListStillLoads(t *testing.T) {
+	c := base()
+	c.Trunks = nil
+	c.Routes = nil
+	for i := 0; i < 20; i++ {
+		var src []string
+		for j := 0; j < 8; j++ {
+			src = append(src, fmt.Sprintf("203.0.%d.%d", i, j+1))
+		}
+		name := fmt.Sprintf("t%d", i)
+		c.Trunks = append(c.Trunks, config.Trunk{Name: name, Host: fmt.Sprintf("203.0.%d.200", i), Port: 5060, Transport: "udp", Sources: src})
+		c.Routes = append(c.Routes, config.Route{Name: name, Prefix: fmt.Sprint(100 + i), Trunk: name})
+	}
+	for i := 0; i < config.MaxAllowedSources; i++ {
+		c.Security.AllowedSources = append(c.Security.AllowedSources, fmt.Sprintf("10.%d.0.0/16", i))
+	}
+	out := checkWithKamailio(t, mustRender(t, c))
+	if !strings.Contains(out, "config file ok") {
+		t.Fatalf("unexpected kamailio output:\n%s", out)
+	}
+}
+
+func TestAHostNameInTheAllowListIsTrustedByItsAddress(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.AllowedSources = []string{"localhost"} } // the probe's attacker is 127.0.0.1
+	s := startSBCConfig(t, cfg, nil)
+	time.Sleep(5 * time.Second) // the first resolution runs a couple of seconds after start
+	if got := s.probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("an address the allowed host name resolves to must be routed, got %q", got)
+	}
+	w := startSBCConfig(t, cfg, func(f Files) {
+		f["osbc-dns.sh"] = strings.ReplaceAll(f["osbc-dns.sh"], "localhost", "nonexistent.invalid")
+	})
+	time.Sleep(5 * time.Second)
+	if got := w.probe("acl-invite"); !strings.Contains(got, `resp="SIP/2.0 403`) {
+		t.Fatalf("probe failed to detect the resolution being removed, got %q", got)
+	}
+}
+
+// A name with several addresses trusts all of them, whichever comes first, and a name that does not resolve yet
+// is retried every 2 s until it does.
+func TestEveryAddressOfAHostNameIsTrustedAndAnUnresolvedNameIsRetried(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.AllowedSources = []string{"multi.test"} }
+	s := startSBCConfig(t, cfg, nil)
+	time.Sleep(5 * time.Second) // the name does not resolve yet: the SBC has to keep trying
+	if out, err := s.exec("sh", "-c", `printf '10.9.9.1 multi.test\n127.0.0.1 multi.test\n' >> /etc/hosts`); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	time.Sleep(5 * time.Second)
+	// both addresses of the name must be in the table (getent lists 127.0.0.1 first, so the probe alone proves
+	// nothing about the second)
+	dump := s.kamcmd("htable.dump", "dnstrusted")
+	if !strings.Contains(dump, "10.9.9.1") || !strings.Contains(dump, "127.0.0.1") {
+		t.Fatalf("every address of the name must be stored, the table holds:\n%s", dump)
+	}
+	if got := s.probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("every address of the name must be trusted, and the name retried until it resolved, got %q", got)
+	}
+}
+
+// An address that is banned before its name resolves is released once it is trusted.
+func TestAnAddressThatBecomesTrustedAfterBeingBannedIsReleased(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.AllowedSources = []string{"late.test"} }
+	s := startSBCConfig(t, cfg, nil)
+	_ = s.probe("flood-unknown") // the attacker (127.0.0.1) is unknown and banned
+	if out, err := s.exec("sh", "-c", `printf '127.0.0.1 late.test\n' >> /etc/hosts`); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	time.Sleep(5 * time.Second)
+	if got := s.probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("an address that became trusted must not stay banned, got %q", got)
+	}
+}
+
+// A source trusted through a host name is as trusted as one listed by address: the unknown-source cap (here scaled
+// down to nothing) must not touch it.
+func TestAHostNameSourceIsNotSubjectToTheUnknownSourceCap(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.AllowedSources = []string{"localhost"} }
+	s := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "> 2000)", "> 0)") })
+	time.Sleep(5 * time.Second)
+	if got := s.probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("an address trusted by host name must be routed even when unknown sources are capped, got %q", got)
+	}
+}
+
+// A configuration must load whatever it lists: no single address, only host names, nothing at all.
+func TestConfigurationsWithoutSingleAddressesStillLoad(t *testing.T) {
+	cases := map[string]func(*config.Config){
+		"nothing configured": func(c *config.Config) { c.Trunks, c.Routes = nil, nil },
+		"hostname trunk only": func(c *config.Config) {
+			c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
+			c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "pbx"}}
+		},
+		"anyone plus a hostname trunk": func(c *config.Config) {
+			c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
+			c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "pbx"}}
+			c.Security.AllowedSources = []string{"0.0.0.0/0"}
+		},
+		"allowed host names and networks only": func(c *config.Config) {
+			c.Trunks, c.Routes = nil, nil
+			c.Security.AllowedSources = []string{"psap.example.com", "10.0.0.0/8"}
+		},
+	}
+	for name, mutate := range cases {
+		c := base()
+		mutate(&c)
+		if out := checkWithKamailio(t, mustRender(t, c)); !strings.Contains(out, "config file ok") {
+			t.Errorf("%s: kamailio refused it:\n%s", name, out)
+		}
+	}
+}
+
+func TestAnyoneCanBeAllowedWhenTheOperatorSaysSo(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.AllowedSources = []string{"0.0.0.0/0"} }
+	if got := startSBCConfig(t, cfg, nil).probe("acl-invite"); !strings.Contains(got, "trunk=INVITE") {
+		t.Fatalf("0.0.0.0/0 must accept any source, got %q", got)
+	}
+}
+
+func TestOverTheTrustedAggregateCapEverySourceKeepsItsOwnLimit(t *testing.T) {
+	cfg := func(c *config.Config) {
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+		c.Security.Limits = config.Limits{UnknownInvitePerSec: 1, TrustedInvitePerSec: 5, GlobalInvitePerSec: 12}
+	}
+	scale := func(f Files) { weaken(t, f, "> 20000)", "> 3)") } // the cap, scaled down so a probe can reach it
+	got := startSBCConfig(t, cfg, scale).probe("flood-cap")
+	if got != "admitted=5 other_refused=false" {
+		t.Fatalf("a flooding source must stay at its own limit of 5 and leave the others their share, got %q", got)
+	}
+}
+
+func TestToTaggedRequestsFromUnknownSourcesAreCountedAndBanned(t *testing.T) {
+	for _, sc := range []string{"to-tagged-options", "to-tagged-maxfwd"} {
+		got := startSBC(t, nil).probe(sc)
+		var n int
+		if _, err := fmt.Sscanf(got, "answered=%d", &n); err != nil || n > 30 {
+			t.Errorf("%s: 60 requests must end in a ban after a few answers (workers race, so not exactly 5), got %q", sc, got)
+		}
+	}
+	w := startSBC(t, func(f Files) {
+		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\troute(STRANGER);", "if (!is_known_dlg()) {\n\t\t\t$var(unused) = 1;")
+	})
+	var n int
+	if got := w.probe("to-tagged-options"); func() bool { _, err := fmt.Sscanf(got, "answered=%d", &n); return err != nil || n < 55 }() {
+		t.Fatalf("probe failed to detect To-tagged requests not being counted, got answered=%d", n)
+	}
+}
+
+func TestABannedAddressCannotDrainTheCountersThroughARingingCall(t *testing.T) {
+	got := startSBC(t, nil).probe("banned-bye")
+	if got != "answered=0" {
+		t.Fatalf("a banned address that guesses a ringing call's Call-ID and From-tag must get silence, got %q", got)
+	}
+}
+
+func TestARetransmissionBeforeTheTransactionExistsIsNotCounted(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 5} }
+	s := startSBCConfig(t, cfg, nil)
+	s.signalRTPEngine("STOP")
+	defer s.signalRTPEngine("CONT")
+	if got := s.probeAsyncFor(90*time.Second, "retransmit-slow")(); got != "x_got_503=false" {
+		t.Fatalf("a retransmission of an INVITE still being processed must not be refused, got %q", got)
 	}
 }

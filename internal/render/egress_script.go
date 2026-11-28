@@ -11,6 +11,9 @@ import (
 // EgressJSPath is where the generated egress checker is installed on the SBC.
 const EgressJSPath = "/etc/kamailio/osbc-egress.js"
 
+// DNSScriptPath is where the generated host-name resolver is installed on the SBC.
+const DNSScriptPath = "/etc/kamailio/osbc-dns.sh"
+
 // egressJS builds the SDP checker Kamailio calls through app_jsdt (the KEMI JavaScript engine that ships in
 // the base kamailio package).
 //

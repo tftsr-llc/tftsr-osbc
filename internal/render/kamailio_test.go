@@ -1,7 +1,11 @@
 package render
 
 import (
+	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -45,12 +49,12 @@ func mustRender(t *testing.T, c config.Config) Files {
 
 func TestProducesAllFiles(t *testing.T) {
 	f := mustRender(t, base())
-	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js"} {
+	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh"} {
 		if strings.TrimSpace(f[name]) == "" {
 			t.Errorf("%s is empty", name)
 		}
 	}
-	if len(f) != 3 {
+	if len(f) != 5 { // base() has a host name trunk, so there is a resolver script
 		t.Errorf("unexpected files: %v", keys(f))
 	}
 }
@@ -145,7 +149,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\?[0-9]+\[0-9\]\*\$|sip:|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\?[0-9]+\[0-9\]\*\$|sip:|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])
@@ -948,5 +952,422 @@ func TestMediaAddressesComeFromConfiguration(t *testing.T) {
 	c.RTPEngine.MediaAddresses = nil
 	if _, err := Kamailio(c); err == nil {
 		t.Error("a config without media addresses must not render")
+	}
+}
+
+// ---- source ACL and flood protection ------------------------------------------------
+
+func TestTrustedSourcesComeFromTrunksAndTheAllowList(t *testing.T) {
+	c := base()
+	c.Trunks[0].Sources = []string{"203.0.113.6"}
+	c.Security.AllowedSources = []string{"198.51.100.0/24", "198.51.100.77", "10.1.0.0/16"}
+	f := mustRender(t, c)
+	routes := f["routes.cfg"]
+	i := strings.Index(routes, "route[SRC_TRUSTED] {")
+	if i < 0 {
+		t.Fatal("no route[SRC_TRUSTED]")
+	}
+	blk := routes[i:]
+	blk = blk[:strings.Index(blk, "\n}\n")]
+	for _, want := range []string{
+		`$sht(trusted=>203.0.113.6) = 1;`, // a trunk's configured source
+		`is_in_subnet($si, "198.51.100.0/24")`,
+		`$sht(trusted=>198.51.100.77) = 1;`, // a single address goes to the table, not a /32 subnet test
+		`is_in_subnet($si, "10.1.0.0/16")`,
+	} {
+		if !strings.Contains(routes, want) {
+			t.Errorf("route[SRC_TRUSTED] lacks %s:\n%s", want, blk)
+		}
+	}
+	// the hostname trunk (pbx) is trusted by the addresses its name resolves to (resolved by a timer)
+	if !strings.Contains(f["osbc-dns.sh"], "pbx.example.com") || !strings.Contains(blk, "$sht(dnstrusted=>$si)") {
+		t.Error("a hostname trunk must be trusted by what its name resolves to")
+	}
+}
+
+func TestIPv6SourcesAreCanonical(t *testing.T) {
+	c := baseV6()
+	c.Security.AllowedSources = []string{"2001:DB8:0:0:0:0:0:7", "2001:db8:5::/48"}
+	routes := mustRender(t, c)["routes.cfg"]
+	for _, want := range []string{`$sht(trusted=>2001:db8::7) = 1;`, `is_in_subnet($si, "2001:db8:5::/48")`} {
+		if !strings.Contains(routes, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
+func TestFloodChecksRunFirstAndRefuseUnknownSources(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	for _, mod := range []string{`loadmodule "ipops.so"`, `modparam("htable", "htable", "rate=>`, `modparam("htable", "htable", "ban=>size=`} {
+		if !strings.Contains(m, mod) {
+			t.Errorf("missing %s", mod)
+		}
+	}
+	rr := m[strings.Index(m, "request_route {"):]
+	flood, sanity := strings.Index(rr, "route(FLOOD);"), strings.Index(rr, "sanity_check(")
+	reply, indlg := strings.Index(rr, `sl_send_reply("200", "OK")`), strings.Index(rr, "if (has_totag()) {")
+	if flood < 0 || sanity < 0 || flood > sanity {
+		t.Error("route(FLOOD) must run before sanity_check: a banned source costs nothing")
+	}
+	if reply < 0 || flood > reply || flood > indlg {
+		t.Error("route(FLOOD) must run before any reply and before in-dialog handling")
+	}
+	fl := m[strings.Index(m, "route[FLOOD] {"):]
+	fl = fl[:strings.Index(fl, "\n}\n")]
+	for _, want := range []string{
+		`$sht(ban=>$si)`,      // the ban check
+		`route(SRC_TRUSTED);`, // who is trusted
+		`route(COUNT);`,       // the counters
+		`> 5)`,                // default unknown-source limit
+		`> 50)`,               // default trusted-source limit
+		`> 200)`,              // default global limit
+		`Retry-After`,         // refused INVITEs say when to come back
+		`sl_send_reply("403"`, // the ACL
+		`route(BAN);`,         // an unknown source over its limit is banned
+		`$var(trusted) == 0`,  // and only an unknown source
+	} {
+		if !strings.Contains(fl, want) {
+			t.Errorf("route[FLOOD] lacks %s:\n%s", want, fl)
+		}
+	}
+	// the ban is set before the trusted-source part (the one with the global counter) begins: a trusted
+	// source never reaches it
+	if ban, g := strings.Index(fl, "route(BAN);"), strings.Index(fl, `"t:"`); ban < 0 || g < 0 || ban > g {
+		t.Error("a trusted source must never be banned: the ban belongs to the unknown-source branch only")
+	}
+}
+
+func TestLimitsAreRenderedFromTheConfig(t *testing.T) {
+	c := base()
+	c.Security.Limits = config.Limits{UnknownInvitePerSec: 7, TrustedInvitePerSec: 70, GlobalInvitePerSec: 700, BanSeconds: 90, TCPPerSource: 30, SharedMemoryMB: 512}
+	f := mustRender(t, c)
+	m := f["kamailio.cfg"]
+	for _, want := range []string{"> 7)", "> 70)", "> 700)", "autoexpire=90;", "tcp_accept_iplimit=30"} {
+		if !strings.Contains(m, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if !strings.Contains(f["kamailio.sysconfig"], "SHM_MEMORY=512") {
+		t.Errorf("shared memory not in sysconfig: %q", f["kamailio.sysconfig"])
+	}
+	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "SHM_MEMORY=256") || !strings.Contains(d["kamailio.cfg"], "tcp_accept_iplimit=64") {
+		t.Error("defaults are 256 MB and 64 connections per address")
+	}
+}
+
+func TestWarningsAboutOutsiderTrafficAreRateLimited(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	if !strings.Contains(m, "route[LOG_OK] {") {
+		t.Fatal("no route[LOG_OK]")
+	}
+	i := strings.Index(m, `SDP from $si refused: it still names`)
+	if i < 0 || !strings.Contains(m[i-200:i], "$var(logok) == 1") {
+		t.Error("the warning an outsider can trigger on every INVITE must be rate limited")
+	}
+}
+
+func TestFloodRoutesProtectTrustedSourcesAndLiveDialogs(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	fl := m[strings.Index(m, "route[FLOOD] {"):]
+	fl = fl[:strings.Index(fl, "\n}\n")]
+	// a banned address that is the peer of a live dialog is never cut off
+	ban := fl[strings.Index(fl, "$sht(ban=>$si) != $null"):]
+	if !strings.Contains(ban[:400], "has_totag() && is_known_dlg()") {
+		t.Errorf("a banned address must still reach its live dialogs:\n%s", ban[:400])
+	}
+	// a retransmission of an INVITE that was admitted is not counted again
+	if !strings.Contains(fl, "t_lookup_request()") {
+		t.Error("retransmissions must not be counted as new INVITEs")
+	}
+	// the global budget is spent only by INVITEs the per-source limit let through
+	perSource, global := strings.Index(fl, "> 50) {"), strings.Index(fl, `"g:"`)
+	if perSource < 0 || global < 0 || perSource > global {
+		t.Error("a trusted source over its own limit must be refused before it touches the global counter")
+	}
+	// only INVITEs of a trusted source are counted: OPTIONS and CANCEL from its address cost it nothing
+	if !strings.Contains(fl[strings.Index(fl, "$var(trusted) == 0"):], `!is_method("INVITE")`) {
+		t.Error("only INVITEs may count against a trusted source")
+	}
+	if strings.Contains(fl, "Retry-After: 5") || !strings.Contains(fl, "Retry-After: 1") {
+		t.Error("Retry-After must be one second: the limit is per second, and a longer wait tells the carrier the whole SBC is down")
+	}
+	if !strings.Contains(m, `modparam("htable", "timer_interval", 1)`) {
+		t.Error("counters must expire within seconds: the htable timer defaults to 20 s")
+	}
+	if !strings.Contains(m, "route[STRANGER] {") || !strings.Contains(m, "route[BAN] {") {
+		t.Error("requests with a To tag from an unknown source that fail the dialog check must count toward a ban")
+	}
+	rr := m[strings.Index(m, "request_route {"):]
+	if strings.Count(rr, "route(STRANGER);") < 4 {
+		t.Error("every in-dialog refusal must count the stranger")
+	}
+	// requests with a To tag are counted in route[FLOOD] itself, before anything can answer them
+	if i := strings.Index(fl, "if (has_totag()) {"); i < 0 || !strings.Contains(fl[i:i+120], "!is_known_dlg()") || !strings.Contains(fl[i:i+160], "route(STRANGER);") {
+		t.Error("a To-tagged request that matches no dialog must be counted in route[FLOOD]")
+	}
+	st := m[strings.Index(m, "route[STRANGER] {"):]
+	st = st[:strings.Index(st, "\n}\n")]
+	if !strings.Contains(st, "$sht(ban=>$si) != $null") {
+		t.Error("an address that is already banned must not be counted again (it would drain the shared counters)")
+	}
+	bn := m[strings.Index(m, "route[BAN] {"):]
+	if !strings.Contains(bn[:120], "$sht(ban=>$si) != $null") {
+		t.Error("route[BAN] must do nothing for an address that is already banned")
+	}
+	// a trusted source over the aggregate cap keeps its own counter: existing entries are still counted
+	if !strings.Contains(fl, "$sht(rate=>$var(k)) == $null") {
+		t.Error("past the aggregate cap only NEW per-source entries may be skipped")
+	}
+	// a retransmission whose transaction does not exist yet is recognised by its call slot
+	if !strings.Contains(fl, "$sht(calls=>") {
+		t.Error("an INVITE that is still being processed (no transaction yet) must not be counted again")
+	}
+	// the trusted refusals have their own log budget, and what was left out is counted
+	if !strings.Contains(m, "route[LOG_OK_T] {") || !strings.Contains(m, "log lines suppressed") {
+		t.Error("trusted refusals need their own log budget and a count of suppressed lines")
+	}
+
+	// trusted refusals are logged (an emergency call was turned away)
+	if !strings.Contains(fl, "refused: over its limit") {
+		t.Error("a 503 to a trusted source must be logged")
+	}
+}
+
+func TestSingleTrustedAddressesAreLookedUpInATable(t *testing.T) {
+	c := base()
+	c.Security.AllowedSources = []string{"198.51.100.77", "10.1.0.0/16"}
+	f := mustRender(t, c)
+	m, routes := f["kamailio.cfg"], f["routes.cfg"]
+	if !strings.Contains(m, `modparam("htable", "htable", "trusted=>`) {
+		t.Error("no trusted table")
+	}
+	if !strings.Contains(routes, "event_route[htable:mod-init]") || !strings.Contains(routes, `$sht(trusted=>203.0.113.5) = 1;`) || !strings.Contains(routes, `$sht(trusted=>198.51.100.77) = 1;`) {
+		t.Errorf("single addresses must be loaded into the table at start:\n%s", routes)
+	}
+	blk := routes[strings.Index(routes, "route[SRC_TRUSTED] {"):]
+	blk = blk[:strings.Index(blk, "\n}\n")]
+	if strings.Contains(blk, `$si == "`) || !strings.Contains(blk, "$sht(trusted=>$si)") || !strings.Contains(blk, `is_in_subnet($si, "10.1.0.0/16")`) {
+		t.Errorf("route[SRC_TRUSTED] must use the table for single addresses and a subnet test for CIDRs:\n%s", blk)
+	}
+}
+
+func TestHostNamesAreResolvedByATimerNotByThePacketPath(t *testing.T) {
+	c := base() // the pbx trunk has a host name and no sources
+	c.Security.AllowedSources = []string{"PSAP-1.example.com", "10.0.0.0/8", "0.0.0.0/0"}
+	f := mustRender(t, c)
+	m, routes, script := f["kamailio.cfg"], f["routes.cfg"], f["osbc-dns.sh"]
+	for name, text := range f {
+		if strings.Contains(text, "dns_int_match_ip") || strings.Contains(text, "dns_sys_match_ip") {
+			t.Errorf("%s: a resolver call on the packet path blocks every worker while DNS is slow", name)
+		}
+	}
+	for _, want := range []string{`loadmodule "exec.so"`, `loadmodule "rtimer.so"`, `route=DNS_REFRESH`, `route=DNS_FIRST`, `modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")`} {
+		if !strings.Contains(m, want) {
+			t.Errorf("kamailio.cfg lacks %s", want)
+		}
+	}
+	if strings.Contains(m, "time_to_kill") {
+		t.Error("the exec module's time_to_kill is not enforced for commands run this way; the script bounds each lookup itself")
+	}
+	// one fixed command, however many names: a block per name made large configurations unloadable
+	if !strings.Contains(routes, `exec_avp("sh `+DNSScriptPath+`", "$avp(dnsn)");`) || strings.Count(routes, "exec_avp") != 1 {
+		t.Errorf("route[DNS_REFRESH] must run the one generated script:\n%s", routes)
+	}
+	for _, want := range []string{"pbx.example.com", "psap-1.example.com", "timeout -k 1 5 getent ahosts", "kamcmd htable.sets dnstrusted", "xargs -n 1 -P 16", "did not resolve"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("osbc-dns.sh lacks %s:\n%s", want, script)
+		}
+	}
+	if strings.Count(script, "pbx.example.com") != 1 {
+		t.Error("a host name is resolved once, however many places list it")
+	}
+	fast := routes[strings.Index(routes, "route[SRC_TRUSTED] {"):]
+	fast = fast[:strings.Index(fast, "\n}\n")]
+	for _, want := range []string{`is_in_subnet($si, "10.0.0.0/8")`, `is_in_subnet($si, "0.0.0.0/0")`, `$sht(dnstrusted=>$si) != $null`} {
+		if !strings.Contains(fast, want) {
+			t.Errorf("route[SRC_TRUSTED] lacks %s:\n%s", want, fast)
+		}
+	}
+	// the first-run marker is set only once something resolved, so an unresolved start is retried every 2 s
+	first := routes[strings.Index(routes, "route[DNS_FIRST] {"):]
+	first = first[:strings.Index(first, "\n}\n")]
+	if !strings.Contains(first, "$sht(dnsctl=>tries) >= 30") || !strings.Contains(first, "$sht(dnsctl=>tries) = $var(tries);") {
+		t.Error("route[DNS_FIRST] must stop retrying every 2 s after a while (the 30 s refresh carries on)")
+	}
+	if strings.Index(first, "$sht(dnsctl=>done) = 1;") < strings.Index(first, "route(DNS_REFRESH);") || !strings.Contains(first, "$var(dnsok) == 1") {
+		t.Errorf("route[DNS_FIRST] must mark itself done only after a successful resolution:\n%s", first)
+	}
+}
+
+// The resolver script is run by Kamailio in its timer process; here it runs offline against stub getent,
+// timeout and kamcmd, so that every address of every name must reach the table.
+func TestTheResolverScriptTrustsEveryAddressOfEveryName(t *testing.T) {
+	c := base()
+	c.Security.AllowedSources = []string{"carrier.example.com", "big.example.com", "dead.example.com", "twin-a.example.com", "twin-b.example.com"}
+	script := mustRender(t, c)["osbc-dns.sh"]
+	dir := t.TempDir()
+	run := func(script string) (stored, stderr, limits string) {
+		calls := filepath.Join(dir, "calls")
+		_ = os.Remove(calls)
+		write := func(name, body string) {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // test stubs must be executable
+				t.Fatal(err)
+			}
+		}
+		// timeout records the limit it was given; getent answers per name; kamcmd records each store (and fails
+		// one the way the real one does: a message on stdout, exit status 0); logger swallows its line
+		write("timeout", "#!/bin/sh\n# -k 1 5 command...\necho \"$3\" >> "+filepath.Join(dir, "limits")+"\nshift 3\nexec \"$@\"\n")
+		write("getent", `#!/bin/sh
+case "$2" in
+carrier.example.com) printf '10.9.9.1 STREAM carrier.example.com\n10.9.9.1 DGRAM\n10.9.9.2 STREAM\n2001:db8::7 STREAM\n0.0.0.0 STREAM\n::  STREAM\n';;
+pbx.example.com) printf '198.51.100.9 STREAM pbx.example.com\n';;
+big.example.com) i=1; while [ $i -le 100 ]; do echo "172.16.1.$i STREAM big.example.com"; i=$((i+1)); done;;
+twin-a.example.com|twin-b.example.com) printf '192.0.2.50 STREAM twin\n';;
+esac
+`)
+		write("kamcmd", "#!/bin/sh\necho \"$@\" >> "+calls+"\ncase \"$3\" in 198.51.100.9) echo \"error: 500 - No such htable\";; esac\n")
+		write("logger", "#!/bin/sh\nexit 0\n")
+		write("osbc-dns.sh", script)
+		cmd := exec.CommandContext(context.Background(), "sh", filepath.Join(dir, "osbc-dns.sh")) //nolint:gosec // runs the generated script on stubs
+		cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
+		var se strings.Builder
+		cmd.Stderr = &se
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v\n%s\n%s", err, out, se.String())
+		}
+		cs, _ := os.ReadFile(calls)                        //nolint:gosec // a file the test just wrote
+		ls, _ := os.ReadFile(filepath.Join(dir, "limits")) //nolint:gosec // a file the test just wrote
+		_ = os.Remove(filepath.Join(dir, "limits"))
+		return string(cs) + "\x00" + strings.TrimSpace(string(out)), se.String(), string(ls)
+	}
+
+	got, stderr, limits := run(script)
+	calls, count, _ := strings.Cut(got, "\x00")
+	for _, want := range []string{"htable.sets dnstrusted 10.9.9.1 1", "htable.sets dnstrusted 10.9.9.2 1", "htable.sets dnstrusted 2001:db8::7 1"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "0.0.0.0") || strings.Contains(calls, " :: ") {
+		t.Errorf("an unspecified address must never be trusted:\n%s", calls)
+	}
+	if n := strings.Count(calls, "172.16.1."); n != 64 { // 100 answers for one name: 64 are taken
+		t.Errorf("at most 64 addresses per name, got %d", n)
+	}
+	if n := strings.Count(calls, "192.0.2.50"); n != 1 { // two names, one address
+		t.Errorf("an address two names share is stored once, got %d", n)
+	}
+	if l := strings.Fields(limits); len(l) < 5 || strings.Count(limits, "5\n") != len(l) { // every lookup is bounded
+		t.Errorf("each lookup must run under timeout -k 1 5, saw %q", limits)
+	}
+	if !strings.Contains(stderr, "dead.example.com did not resolve") {
+		t.Errorf("a name without an address must be reported on stderr, got %q", stderr)
+	}
+	// 3 (carrier) + 64 (big) + 1 (twins); pbx's one store was refused ("error: 500") and must not count
+	if count != "68" {
+		t.Errorf("the script must report the addresses really stored (68), got %q", count)
+	}
+
+	// The run cap is fair: when there are more addresses than the cap, every name keeps its first addresses
+	// and the ones cut are each name's last (not whatever sorts last as text), and the cut is reported.
+	small := strings.Replace(script, "cap=4096", "cap=6", 1)
+	if small == script {
+		t.Fatal("the script has no cap variable")
+	}
+	got, stderr, _ = run(small)
+	calls, count, _ = strings.Cut(got, "\x00")
+	if count != "5" { // 6 attempts, one of them (pbx) refused by the stub
+		t.Errorf("a cap of 6 must attempt 6 stores and report the 5 that worked, got %q", count)
+	}
+	for _, want := range []string{"10.9.9.1", "172.16.1.1 ", "192.0.2.50"} { // the first address of every name that has one
+		if !strings.Contains(calls, want) {
+			t.Errorf("the cap must keep each name's first address; %q is missing from\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "172.16.1.60") || !strings.Contains(stderr, "not trusted") {
+		t.Errorf("the cut must fall on each name's last addresses and be reported:\n%s\n%s", calls, stderr)
+	}
+}
+
+func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
+	c := base()
+	c.Trunks = []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}}
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
+	f := mustRender(t, c)
+	if _, ok := f["osbc-dns.sh"]; ok {
+		t.Error("no host names, so no resolver script")
+	}
+	for _, bad := range []string{`exec.so`, `rtimer.so`, `getent`, `DNS_REFRESH`} {
+		if strings.Contains(f["kamailio.cfg"], bad) || strings.Contains(f["routes.cfg"], bad) {
+			t.Errorf("a configuration without host names must not load the command runner or a timer: %s", bad)
+		}
+	}
+}
+
+func TestNoEmptyEventRoute(t *testing.T) {
+	// Kamailio refuses an empty event_route block: with no single trusted address there must be none
+	c := base()
+	c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "pbx"}}
+	c.Security.AllowedSources = []string{"0.0.0.0/0"}
+	if routes := mustRender(t, c)["routes.cfg"]; strings.Contains(routes, "event_route[htable:mod-init]") {
+		t.Errorf("no single addresses, so no event route:\n%s", routes)
+	}
+	c.Trunks, c.Routes, c.Security.AllowedSources = nil, nil, nil
+	if routes := mustRender(t, c)["routes.cfg"]; strings.Contains(routes, "event_route[htable:mod-init]") {
+		t.Error("nothing configured, so no event route")
+	}
+}
+
+func TestEachRequestIsCountedAsAStrangerOnce(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	fl := m[strings.Index(m, "route[FLOOD] {"):]
+	fl = fl[:strings.Index(fl, "\n}\n")]
+	if !strings.HasPrefix(strings.TrimPrefix(fl, "route[FLOOD] {\n"), "\t$var(counted) = 0;") {
+		t.Error("route[FLOOD] must reset the once-per-request flag first (script variables outlive the message)")
+	}
+	st := m[strings.Index(m, "route[STRANGER] {"):]
+	st = st[:strings.Index(st, "\n}\n")]
+	if !strings.Contains(st, "$var(counted) == 1") || !strings.Contains(st, "$var(counted) = 1;") {
+		t.Errorf("route[STRANGER] must not count a request twice:\n%s", st)
+	}
+}
+
+func TestACallWithoutABranchIsStillCounted(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	fl := m[strings.Index(m, "route[FLOOD] {"):]
+	fl = fl[:strings.Index(fl, "\n}\n")]
+	if !strings.Contains(fl, "$via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)") {
+		t.Error("the retransmission shortcut needs a real branch and a real slot: null equals null")
+	}
+}
+
+func TestWithNothingConfiguredNobodyIsTrusted(t *testing.T) {
+	c := base()
+	c.Trunks, c.Routes = nil, nil
+	routes := mustRender(t, c)["routes.cfg"]
+	blk := routes[strings.Index(routes, "route[SRC_TRUSTED] {"):]
+	blk = blk[:strings.Index(blk, "\n}\n")]
+	for _, bad := range []string{"is_in_subnet", "dns_int_match_ip", "trusted) = 1;\n\t\treturn;\n\t}\n\tif (is_"} {
+		if strings.Contains(blk, bad) {
+			t.Errorf("an empty ACL must not trust anything, found %q", bad)
+		}
+	}
+}
+
+func TestAnAddressThatBecomesTrustedIsNoLongerBanned(t *testing.T) {
+	m := mustRender(t, base())["kamailio.cfg"]
+	fl := m[strings.Index(m, "route[FLOOD] {"):]
+	fl = fl[:strings.Index(fl, "\n}\n")]
+	ban := fl[strings.Index(fl, "$sht(ban=>$si) != $null"):]
+	ban = ban[:strings.Index(ban, "\n\tif (has_totag()) {\n\t\tif (!is_known_dlg())")]
+	if !strings.Contains(ban, "route(SRC_TRUSTED);") || !strings.Contains(ban, "$sht(ban=>$si) = $null;") {
+		t.Errorf("a banned address that has become trusted (its name resolved after the ban) must be released:\n%s", ban)
+	}
+	st := m[strings.Index(m, "route[STRANGER] {"):]
+	st = st[:strings.Index(st, "\n}\n")]
+	if strings.Index(st, "route(SRC_TRUSTED);") > strings.Index(st, "$sht(ban=>$si) != $null") {
+		t.Error("route[STRANGER] must test trust before the ban")
 	}
 }

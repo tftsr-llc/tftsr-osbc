@@ -1281,6 +1281,282 @@ func (e *env) cancelInDialog() string {
 	return fmt.Sprintf("resp=%q trunk=%s sdp_relayed=%v", firstLine(resp), seen, strings.Contains(m, "c=IN IP4 "+e.ip))
 }
 
+// ---- source ACL and flood limits ----
+
+// alignSecond waits for the start of the next second: the SBC counts in fixed one-second windows, so a burst that
+// straddles a boundary would be split in two.
+func alignSecond() {
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 30*time.Millisecond)))
+}
+
+func (e *env) invite(id string) (*call, string) {
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	return c, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+}
+
+// aclInvite: an initial INVITE from the attacker's address (127.0.0.1), which is not a trunk address.
+func (e *env) aclInvite() string {
+	_, msg := e.invite("ac1")
+	e.attack.send(sbcPort, msg)
+	resp := firstLine(e.attack.recvMatching(2*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
+	return fmt.Sprintf("resp=%q trunk=%s", resp, trunkSaw(e))
+}
+
+// floodUnknown: the attacker sends a burst of initial INVITEs, then one more, then a trusted call is made.
+func (e *env) floodUnknown() string {
+	alignSecond()
+	for i := 0; i < 12; i++ {
+		_, msg := e.invite(fmt.Sprintf("fu%d", i))
+		e.attack.send(sbcPort, msg)
+	}
+	refused := 0
+	for {
+		m := e.attack.recvMatching(1500*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 403") })
+		if m == "" {
+			break
+		}
+		refused++
+	}
+	time.Sleep(200 * time.Millisecond)
+	_, msg := e.invite("fu99")
+	e.attack.send(sbcPort, msg)
+	banned := e.attack.recv(1500*time.Millisecond) == ""
+	return fmt.Sprintf("refused=%d banned=%v normal=%s", refused, banned, e.normalCall())
+}
+
+// floodTrusted: the trusted caller sends a burst of initial INVITEs; the excess is answered 503 with
+// Retry-After and the caller is not banned.
+func (e *env) floodTrusted() string {
+	alignSecond()
+	for i := 0; i < 25; i++ {
+		_, msg := e.invite(fmt.Sprintf("ft%d", i))
+		e.caller.send(sbcPort, msg)
+	}
+	busy, retry := 0, false
+	for {
+		m := e.caller.recvMatching(1500*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") })
+		if m == "" {
+			break
+		}
+		busy++
+		if len(headers(m, "Retry-After")) > 0 {
+			retry = true
+		}
+	}
+	time.Sleep(1500 * time.Millisecond)
+	return fmt.Sprintf("busy=%d retryafter=%v normal=%s", busy, retry, e.normalCall())
+}
+
+// floodStarve: one trusted source far over its own limit, then a different allowed source sends one INVITE.
+func (e *env) floodStarve() string {
+	alignSecond()
+	for i := 0; i < 20; i++ {
+		_, msg := e.invite(fmt.Sprintf("sv%d", i))
+		e.caller.send(sbcPort, msg)
+	}
+	time.Sleep(100 * time.Millisecond)
+	_, msg := e.invite("svb")
+	e.attack.send(sbcPort, msg)
+	busy := e.attack.recvMatching(1500*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") }) != ""
+	return fmt.Sprintf("other_source_refused=%v", busy)
+}
+
+// floodGlobal: two allowed sources, each well under its own limit, together over the global one.
+func (e *env) floodGlobal() string {
+	alignSecond()
+	for i := 0; i < 3; i++ {
+		_, a := e.invite(fmt.Sprintf("ga%d", i))
+		e.caller.send(sbcPort, a)
+		_, b := e.invite(fmt.Sprintf("gb%d", i))
+		e.attack.send(sbcPort, b)
+	}
+	busy := 0
+	for _, p := range []*peer{e.caller, e.attack} {
+		for p.recvMatching(800*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") }) != "" {
+			busy++
+		}
+	}
+	return fmt.Sprintf("busy=%d", busy)
+}
+
+// retransmitAfterBurst: an INVITE is admitted, a burst follows that goes over the limit, then the first INVITE
+// is retransmitted byte for byte. The retransmission must not be answered 503 (the trunk leg is live).
+func (e *env) retransmitAfterBurst() string {
+	alignSecond()
+	_, x := e.invite("rt0")
+	e.caller.send(sbcPort, x)
+	if e.trunk.recvMatching(2*time.Second, isRequest("INVITE")) == "" {
+		return "FAIL trunk-never-saw-x"
+	}
+	for i := 1; i <= 8; i++ {
+		_, msg := e.invite(fmt.Sprintf("rt%d", i))
+		e.caller.send(sbcPort, msg)
+	}
+	e.caller.send(sbcPort, x)
+	x503 := false
+	for {
+		m := e.caller.recvMatching(1200*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") })
+		if m == "" {
+			break
+		}
+		if strings.Contains(m, "Call-ID: rt0@probe") {
+			x503 = true
+		}
+	}
+	return fmt.Sprintf("x_got_503=%v", x503)
+}
+
+// strangerFlood: an unknown address sends in-dialog requests (To tag) for dialogs that do not exist.
+func (e *env) strangerFlood() string {
+	alignSecond()
+	req := func(i int) string {
+		return fmt.Sprintf("OPTIONS sip:b@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKstr%d\r\nMax-Forwards: 70\r\nFrom: <sip:a@%s>;tag=a%d\r\nTo: <sip:b@%s>;tag=b%d\r\nCall-ID: str%d@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			e.ip, sbcPort, e.ip, attackPort, i, e.ip, i, e.ip, i, i)
+	}
+	for i := 0; i < 20; i++ {
+		e.attack.send(sbcPort, req(i))
+	}
+	answered := 0
+	for e.attack.recv(600*time.Millisecond) != "" {
+		answered++
+	}
+	time.Sleep(200 * time.Millisecond)
+	e.attack.send(sbcPort, req(99))
+	banned := e.attack.recv(1200*time.Millisecond) == ""
+	return fmt.Sprintf("answered=%d banned=%v", answered, banned)
+}
+
+// optionsThenInvite: a trusted source sends many OPTIONS (they must cost it nothing), then an INVITE.
+func (e *env) optionsThenInvite() string {
+	for i := 0; i < 40; i++ {
+		e.caller.send(sbcPort, fmt.Sprintf("OPTIONS sip:%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKop%d\r\nMax-Forwards: 70\r\nFrom: <sip:a@%s>;tag=o%d\r\nTo: <sip:b@%s>\r\nCall-ID: op%d@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			e.ip, sbcPort, e.ip, callerPort, i, e.ip, i, e.ip, i))
+	}
+	time.Sleep(300 * time.Millisecond)
+	_, msg := e.invite("oi1")
+	e.caller.send(sbcPort, msg)
+	return "trunk=" + trunkSawInvite(e)
+}
+
+func trunkSawInvite(e *env) string {
+	if e.trunk.recvMatching(1500*time.Millisecond, isRequest("INVITE")) != "" {
+		return "INVITE"
+	}
+	return "none"
+}
+
+// floodCap: a trusted source far over its own limit while the trusted aggregate cap is exceeded (the test
+// scales the cap down): its limit must still apply. Reports how many of its INVITEs reached the trunk, and
+// whether a second allowed source was refused.
+func (e *env) floodCap() string {
+	alignSecond()
+	for i := 0; i < 20; i++ {
+		_, msg := e.invite(fmt.Sprintf("fc%d", i))
+		e.caller.send(sbcPort, msg)
+	}
+	// distinct calls: the SBC retransmits each INVITE to a trunk that never answers
+	seen := map[string]bool{}
+	for {
+		m := e.trunk.recvMatching(1200*time.Millisecond, isRequest("INVITE"))
+		if m == "" {
+			break
+		}
+		seen[headers(m, "Call-ID")[0]] = true
+	}
+	admitted := len(seen)
+	_, msg := e.invite("fcb")
+	e.attack.send(sbcPort, msg)
+	other := e.attack.recvMatching(1200*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") }) != ""
+	return fmt.Sprintf("admitted=%d other_refused=%v", admitted, other)
+}
+
+// toTagged: an unknown address sends requests that carry a To tag and are answered or dropped before the
+// dialog checks (OPTIONS to the SBC itself, Max-Forwards 0).
+func (e *env) toTagged(kind string) string {
+	alignSecond()
+	req := func(i int) string {
+		mf := "70"
+		if kind == "maxfwd" {
+			mf = "0"
+		}
+		return fmt.Sprintf("OPTIONS sip:%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtt%d\r\nMax-Forwards: %s\r\nFrom: <sip:a@%s>;tag=a%d\r\nTo: <sip:b@%s>;tag=b%d\r\nCall-ID: tt%d@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			e.ip, sbcPort, e.ip, attackPort, i, mf, e.ip, i, e.ip, i, i)
+	}
+	for i := 0; i < 60; i++ {
+		e.attack.send(sbcPort, req(i))
+	}
+	answered := 0
+	for e.attack.recv(500*time.Millisecond) != "" {
+		answered++
+	}
+	return fmt.Sprintf("answered=%d", answered)
+}
+
+// bannedBye: an unknown address that is banned sends BYEs that name a ringing call's Call-ID and From-tag with
+// guessed To tags. The dialog module matches such a request to the early dialog, but the address is not its
+// peer: it must get silence, and must not use up the shared counters.
+func (e *env) bannedBye() string {
+	alignSecond()
+	c := &call{id: "bb1", fromTag: "fbb1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	if e.trunk.recvMatching(2*time.Second, isRequest("INVITE")) == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	for i := 0; i < 12; i++ { // get the attacker banned
+		_, msg := e.invite(fmt.Sprintf("bbf%d", i))
+		e.attack.send(sbcPort, msg)
+	}
+	for e.attack.recv(400*time.Millisecond) != "" {
+	}
+	answered := 0
+	for i := 0; i < 20; i++ {
+		bye := fmt.Sprintf("BYE sip:trunk@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKbb%d\r\nMax-Forwards: 70\r\nRoute: <sip:%s:%d;lr>\r\nFrom: <sip:caller@%s>;tag=%s\r\nTo: <sip:callee@%s>;tag=guess%d\r\nCall-ID: bb1@probe\r\nCSeq: %d BYE\r\nContent-Length: 0\r\n\r\n",
+			e.ip, trunkPort, e.ip, attackPort, i, e.ip, sbcPort, e.ip, c.fromTag, e.ip, i, 10+i)
+		e.attack.send(sbcPort, bye)
+	}
+	for e.attack.recv(500*time.Millisecond) != "" {
+		answered++
+	}
+	return fmt.Sprintf("answered=%d", answered)
+}
+
+// retransmitSlow: the media relay is stopped, so an INVITE is still in progress when its retransmission arrives
+// (the transaction does not exist yet).
+func (e *env) retransmitSlow() string {
+	alignSecond()
+	_, x := e.invite("rs0")
+	e.caller.send(sbcPort, x)
+	for i := 1; i <= 5; i++ {
+		_, msg := e.invite(fmt.Sprintf("rs%d", i))
+		e.caller.send(sbcPort, msg)
+	}
+	time.Sleep(500 * time.Millisecond)
+	e.caller.send(sbcPort, x)
+	x503 := false
+	for {
+		// the flood limit's refusal, not the 503 Media Unavailable a stopped relay produces
+		m := e.caller.recvMatching(2500*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503 Service Unavailable") })
+		if m == "" {
+			break
+		}
+		if strings.Contains(m, "Call-ID: rs0@probe") {
+			x503 = true
+		}
+	}
+	return fmt.Sprintf("x_got_503=%v", x503)
+}
+
+// leakBurst: a trusted source sends many INVITEs whose SDP names an address in an attribute; each one is
+// refused and makes the SBC log a warning, unless the warnings are rate limited.
+func (e *env) leakBurst() string {
+	for i := 0; i < 45; i++ {
+		_, msg := e.invite(fmt.Sprintf("lb%d", i))
+		e.caller.send(sbcPort, fixLength(strings.TrimRight(msg, "\r\n")+"\r\na=x-leak:10.1.2.3\r\n"))
+	}
+	time.Sleep(700 * time.Millisecond)
+	return "sent=45"
+}
+
 // spoofSource: a third party at another address attacks a live call.
 func (e *env) spoofSource() string {
 	c, rr, ok := e.establish("p1")
@@ -1890,6 +2166,34 @@ func main() {
 	case "info-trickle", "info-trickle-fqdn", "info-trickle-numeric", "info-trickle-mdns", "info-trickle-remote", "info-trickle-raddr", "info-trickle-json", "info-trickle-spaced", "info-trickle-sep-cr", "info-trickle-sep-vt", "info-trickle-sep-nbsp", "info-trickle-sep-nel", "info-trickle-json-crlf", "info-trickle-plain-cand", "info-trickle-json-key", "info-trickle-json-twice", "info-trickle-cdata", "info-trickle-pct", "info-trickle-plural-attr", "info-trickle-after-space", "info-trickle-pct20", "info-trickle-formfeed", "info-trickle-amp-remote", "info-trickle-pct-upper", "info-trickle-signed", "info-trickle-json-tabs", "info-trickle-tab-remote", "info-trickle-json-escaped", "info-trickle-json-nested", "info-trickle-ns-element", "bye-trickle", "bye-trickle-fqdn":
 		meth, variant, _ := strings.Cut(os.Args[2], "-trickle")
 		res = e.trickleIn(strings.ToUpper(meth), strings.TrimPrefix(variant, "-"))
+	case "acl-invite":
+		res = e.aclInvite()
+	case "flood-unknown":
+		res = e.floodUnknown()
+	case "flood-trusted":
+		res = e.floodTrusted()
+	case "flood-global":
+		res = e.floodGlobal()
+	case "flood-starve":
+		res = e.floodStarve()
+	case "retransmit-after-burst":
+		res = e.retransmitAfterBurst()
+	case "flood-cap":
+		res = e.floodCap()
+	case "to-tagged-options":
+		res = e.toTagged("options")
+	case "to-tagged-maxfwd":
+		res = e.toTagged("maxfwd")
+	case "banned-bye":
+		res = e.bannedBye()
+	case "retransmit-slow":
+		res = e.retransmitSlow()
+	case "stranger-flood":
+		res = e.strangerFlood()
+	case "options-then-invite":
+		res = e.optionsThenInvite()
+	case "leak-burst":
+		res = e.leakBurst()
 	case "reply-trickle-799":
 		ctype, body, _ := e.trickleBody("plain-cand")
 		res = e.reinviteRejectBody("799 Odd", ctype, body)

@@ -37,6 +37,7 @@ func TestValidateRejects(t *testing.T) {
 		"trunk name injection":       func(c *Config) { c.Trunks[0].Name = `a"; exit; "` },
 		"duplicate trunk name":       func(c *Config) { c.Trunks[1].Name = c.Trunks[0].Name },
 		"host with space":            func(c *Config) { c.Trunks[0].Host = "a b" },
+		"trunk host hex number":      func(c *Config) { c.Trunks[0].Host = "0x0a000001" },
 		"host with quote":            func(c *Config) { c.Trunks[0].Host = `h"x` },
 		"host with semicolon":        func(c *Config) { c.Trunks[0].Host = "h;transport=tcp" },
 		"host with newline":          func(c *Config) { c.Trunks[0].Host = "h\nexit;" },
@@ -205,8 +206,6 @@ func TestMediaAddressesAreRequiredAndValidated(t *testing.T) {
 	cases := map[string][]string{
 		"none":         nil,
 		"empty string": {""},
-		"hostname":     {"media.example.com"},
-		"unspecified":  {"0.0.0.0"},
 		"unspecified6": {"::"},
 		"multicast":    {"224.0.0.1"},
 		"with space":   {"192.0.2.1 "},
@@ -225,5 +224,128 @@ func TestMediaAddressesAreRequiredAndValidated(t *testing.T) {
 	c.RTPEngine.MediaAddresses = []string{"127.0.0.1"}
 	if err := c.Validate(); err != nil {
 		t.Errorf("a loopback media address is allowed (single-host and test deployments): %v", err)
+	}
+}
+
+// ---- source ACL and flood limits ---------------------------------------------------
+
+func TestSecurityDefaults(t *testing.T) {
+	var s Security
+	l := s.Limits
+	got := [...]int{l.UnknownInvite(), l.TrustedInvite(), l.GlobalInvite(), l.Ban(), l.TCPLimit(), l.SharedMemory()}
+	want := [...]int{5, 50, 200, 60, 64, 256}
+	if got != want {
+		t.Fatalf("defaults %v, want %v", got, want)
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatalf("a config with no security block must stay valid (ACL denies by default): %v", err)
+	}
+}
+
+func TestSecurityAcceptsSources(t *testing.T) {
+	for _, src := range []string{"198.51.100.7", "198.51.100.0/24", "10.0.0.0/8", "10.0.0.0/16", "0.0.0.0/0", "127.0.0.1", "psap.example.com", "localhost", "2001:db8:1::/48", "2001:db8::/32", "::/0", "fd00::/8", "2001:db8::7"} {
+		c := valid()
+		c.Listen.Address = "192.0.2.10"
+		if strings.Contains(src, ":") {
+			c.Listen.Address = "2001:db8::10"
+			c.RTPEngine.MediaAddresses = []string{"2001:db8::11"}
+			c.Trunks = []Trunk{{Name: "carrier-a", Host: "2001:db8::5", Port: 5060, Transport: "udp"}}
+			c.Routes = []Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
+		}
+		c.Security.AllowedSources = []string{src}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%q should be accepted: %v", src, err)
+		}
+	}
+}
+
+func TestSecurityRejects(t *testing.T) {
+	cases := map[string]func(*Config){
+		"ban over ten minutes":  func(c *Config) { c.Security.Limits.BanSeconds = 601 },
+		"host bits set":         func(c *Config) { c.Security.AllowedSources = []string{"10.1.2.3/8"} },
+		"hex number as a name":  func(c *Config) { c.Security.AllowedSources = []string{"0x7f000001"} },
+		"hex last label":        func(c *Config) { c.Security.AllowedSources = []string{"psap.0x7f000001"} },
+		"fqdn with underscore":  func(c *Config) { c.Security.AllowedSources = []string{"psap_1.example.com"} },
+		"fqdn with space":       func(c *Config) { c.Security.AllowedSources = []string{"psap .example.com"} },
+		"fqdn numeric label":    func(c *Config) { c.Security.AllowedSources = []string{"999.1.1.1"} },
+		"unspecified address":   func(c *Config) { c.Security.AllowedSources = []string{"0.0.0.0"} },
+		"unspecified with bits": func(c *Config) { c.Security.AllowedSources = []string{"0.0.0.0/8"} },
+		"v6 family on v4 /0":    func(c *Config) { c.Security.AllowedSources = []string{"::/0"} },
+		"fqdn listed twice":     func(c *Config) { c.Security.AllowedSources = []string{"psap.example.com", "PSAP.example.com"} },
+		"bad prefix length":     func(c *Config) { c.Security.AllowedSources = []string{"10.0.0.0/33"} },
+		"junk":                  func(c *Config) { c.Security.AllowedSources = []string{"10.0.0.0/8; exit"} },
+		"empty entry":           func(c *Config) { c.Security.AllowedSources = []string{""} },
+		"multicast":             func(c *Config) { c.Security.AllowedSources = []string{"224.0.0.1"} },
+		"v4-mapped v6":          func(c *Config) { c.Security.AllowedSources = []string{"::ffff:10.0.0.1"} },
+		"zone id":               func(c *Config) { c.Security.AllowedSources = []string{"fe80::1%eth0"} },
+		"family differs":        func(c *Config) { c.Security.AllowedSources = []string{"2001:db8::/48"} },
+		"duplicate":             func(c *Config) { c.Security.AllowedSources = []string{"10.0.0.0/8", "10.0.0.0/8"} },
+		"too many":              func(c *Config) { c.Security.AllowedSources = make([]string, MaxAllowedSources+1) },
+		"unknown rate negative": func(c *Config) { c.Security.Limits.UnknownInvitePerSec = -1 },
+		"unknown rate too high": func(c *Config) { c.Security.Limits.UnknownInvitePerSec = 1001 },
+		"trusted rate too high": func(c *Config) { c.Security.Limits.TrustedInvitePerSec = 10001 },
+		"global rate too high":  func(c *Config) { c.Security.Limits.GlobalInvitePerSec = 100001 },
+		"ban too short":         func(c *Config) { c.Security.Limits.BanSeconds = 5 },
+		"tcp per source low":    func(c *Config) { c.Security.Limits.TCPPerSource = 1 },
+		"tcp per source high":   func(c *Config) { c.Security.Limits.TCPPerSource = 5000 },
+		"shared memory low":     func(c *Config) { c.Security.Limits.SharedMemoryMB = 16 },
+		"shared memory high":    func(c *Config) { c.Security.Limits.SharedMemoryMB = 9000 },
+		"trusted below unknown": func(c *Config) { c.Security.Limits.TrustedInvitePerSec, c.Security.Limits.UnknownInvitePerSec = 3, 10 },
+		"global below trusted":  func(c *Config) { c.Security.Limits.GlobalInvitePerSec, c.Security.Limits.TrustedInvitePerSec = 20, 50 },
+	}
+	for name, mutate := range cases {
+		c := valid()
+		mutate(&c)
+		if err := c.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: want ErrInvalid, got %v", name, err)
+		}
+	}
+}
+
+func TestSecurityBanBounds(t *testing.T) {
+	for _, n := range []int{10, 60, 600} {
+		c := valid()
+		c.Security.Limits.BanSeconds = n
+		if err := c.Validate(); err != nil {
+			t.Errorf("ban %d s: %v", n, err)
+		}
+	}
+}
+
+func TestSecurityCanonicalSources(t *testing.T) {
+	s := Security{AllowedSources: []string{"2001:DB8:0:0:0:0:0:7", "198.51.100.0/24", "198.51.100.9"}}
+	got := s.Canonical()
+	want := []string{"2001:db8::7/128", "198.51.100.0/24", "198.51.100.9/32"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestSecurityLeavesTheWidthOfTheACLToTheOperator(t *testing.T) {
+	for _, src := range []string{"2001:db8::/47", "2001:db8::/32", "2001::/48", "64:ff9b::/96", "::/0", "fc00::/7"} {
+		c := valid()
+		c.Listen.Address = "2001:db8::10"
+		c.RTPEngine.MediaAddresses = []string{"2001:db8::11"}
+		c.Trunks = []Trunk{{Name: "carrier-a", Host: "2001:db8::5", Port: 5060, Transport: "udp"}}
+		c.Routes = []Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}}
+		c.Security.AllowedSources = []string{src}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%q is the operator's call and must be accepted: %v", src, err)
+		}
+	}
+}
+
+func TestSecurityHostsAreSeparatedAndLowerCased(t *testing.T) {
+	s := Security{AllowedSources: []string{"PSAP.Example.com", "10.0.0.0/8", "198.51.100.9"}}
+	if got := s.Hosts(); len(got) != 1 || got[0] != "psap.example.com" {
+		t.Fatalf("hosts: %v", got)
+	}
+	if got := s.Canonical(); len(got) != 2 {
+		t.Fatalf("networks: %v", got)
 	}
 }
