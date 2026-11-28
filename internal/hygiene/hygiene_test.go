@@ -473,3 +473,51 @@ func TestGitHubWorkflowsUseGitHubHostedRunnersOnly(t *testing.T) {
 		t.Error(".github/workflows/ci.yml runs contributor code: it must not use pull_request_target")
 	}
 }
+
+// The image carries the license texts of what it ships: Kamailio's COPYING (the Kamailio package installs no license file),
+// the MIT notice of the Duktape engine compiled into its JavaScript module, RTPEngine's GPL-3.0, and our own license files.
+// The Containerfile must install each of them in /usr/share/licenses/osbc/.
+func TestTheImageInstallsItsLicenseTexts(t *testing.T) {
+	texts := map[string][]string{
+		"packaging/licenses/kamailio-COPYING":    {"GNU GENERAL PUBLIC LICENSE", "Version 2, June 1991", "The GPL applies to this copy of Kamailio software"},
+		"packaging/licenses/duktape-LICENSE.txt": {"Permission is hereby granted, free of charge", "Copyright (c) 2013-present by Duktape authors", "THE SOFTWARE IS PROVIDED \"AS IS\""},
+		"packaging/licenses/rtpengine-LICENSE":   {"GNU GENERAL PUBLIC LICENSE", "Version 3, 29 June 2007"},
+		"packaging/licenses/README.md":           {"Kamailio", "Duktape", "RTPEngine", "support@tftsr.com"},
+	}
+	for f, must := range texts {
+		c := read(t, f)
+		for _, m := range must {
+			if !strings.Contains(c, m) {
+				t.Errorf("%s does not contain %q", f, m)
+			}
+		}
+	}
+	cf := read(t, "packaging/sbc/Containerfile")
+	for _, must := range []string{"COPY packaging/licenses/ /usr/share/licenses/osbc/", "COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /usr/share/licenses/osbc/"} {
+		if !strings.Contains(cf, must) {
+			t.Errorf("the Containerfile does not contain %q", must)
+		}
+	}
+}
+
+// The three upstream texts are pinned by hash, so a truncated or edited copy fails (the Duktape file's first three lines say
+// where the text came from and are not part of it).
+func TestTheUpstreamLicenseTextsAreUnaltered(t *testing.T) {
+	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+	body := func(f string) []byte { return []byte(read(t, f)) }
+	duk := strings.SplitN(read(t, "packaging/licenses/duktape-LICENSE.txt"), "\n", 4)
+	pins := map[string]string{
+		"packaging/licenses/kamailio-COPYING":    "baabeacd717907c24379807d4813f1e71a976d1cd5e46c8a71ea8a509fc38a4f",
+		"packaging/licenses/rtpengine-LICENSE":   "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+		"packaging/licenses/duktape-LICENSE.txt": "a8ee32cb3d241dc71d5ec53c2a30641745435c2b6c4daaa24222210149a907e5",
+	}
+	for f, want := range pins {
+		b := body(f)
+		if strings.HasSuffix(f, "duktape-LICENSE.txt") {
+			b = []byte(duk[3])
+		}
+		if got := sum(b); got != want {
+			t.Errorf("%s has sha256 %s, want %s (it must stay an unaltered copy of upstream's text)", f, got, want)
+		}
+	}
+}

@@ -34,7 +34,7 @@ one image (an "aggregate"), each under its own license.
 
 - *License texts.* Many packages in the image ship no license file (the base image sets `tsflags=nodocs`, and 91 of the 241 packages
   install no file under `/usr/share/licenses`; Kamailio and our RTPEngine RPM are among them). **Before the first image is published:** change the
-  RTPEngine spec to `%license LICENSE`, add the Kamailio and other missing GPL texts to the image, and add a build check that fails when a GPL
+  RTPEngine spec to `%license LICENSE`, add any other missing GPL texts to the image (Kamailio's, Duktape's and RTPEngine's are installed in `/usr/share/licenses/osbc/`), and add a build check that fails when a GPL
   package has an empty `rpm -qL`.
 - *Corresponding source.* For GPL-2.0 and GPL-3.0 parts we distribute commercially, the license requires the source to accompany the image
   or a written offer (GPLv2 section 3(b); a link to a download site is not enough, and Rocky removes superseded versions). **Before
@@ -50,13 +50,13 @@ one image (an "aggregate"), each under its own license.
 - *Per architecture.* The package list in `docs/bom/` is for one architecture (aarch64 plus noarch today); generate one per release
   architecture (x86_64 too).
 
-Two notice duties remain before an image is distributed (checked in the `osbc-sbc:dev` image on 2026-11-28):
+Two notice duties, checked in the `osbc-sbc:dev` image on 2026-11-28:
 
-- *Duktape (MIT).* The JavaScript engine behind Kamailio's `app_jsdt` module is compiled into `app_jsdt.so` (the binary contains Duktape's source names). The MIT license requires its copyright and
-  permission notice to accompany copies of the software, and the Kamailio package installs **no license files at all** (`rpm -qL kamailio` is empty). So the image must carry Duktape's MIT notice, and
-  Kamailio's `COPYING`, in a licenses directory. Not done yet.
-- *libwebsockets.* Its RPM already installs its license file (`/usr/share/licenses/libwebsockets/LICENSE`), which covers its mix of LGPL-2.1, BSD, MIT and zlib parts. RTPEngine uses it as a shared
-  library, which the LGPL allows next to GPL-3.0 code. Nothing further is needed beyond keeping that file in the image and listing the source in the written offer.
+- *Duktape (MIT), done.* The JavaScript engine behind Kamailio's `app_jsdt` module (Duktape 2.7.0) is compiled into `app_jsdt.so`. The MIT license requires its copyright and permission notice to accompany
+  copies, and the Kamailio package installs no license files (`rpm -qL kamailio` is empty). The image therefore installs Duktape's notice, Kamailio's `COPYING`, RTPEngine's GPL-3.0 text and OSBC's own license files in
+  `/usr/share/licenses/osbc/` (sources in `packaging/licenses/`, install step in `packaging/sbc/Containerfile`; a hygiene test checks the texts and an image test checks the installed files).
+- *libwebsockets.* Its RPM already installs its license file (`/usr/share/licenses/libwebsockets/LICENSE`), which upstream describes as the MIT license with some BSD, zlib, Apache-2.0 (only when built against mbedtls) and public-domain (CC0) parts (Fedora's `License` field still
+  says LGPLv2, a legacy tag). All of these are permissive and compatible with GPL-3.0 code. Nothing further is needed beyond keeping that file in the image and listing the source in the written offer.
 
 ## 3. Development, build and test tools (not shipped to customers)
 

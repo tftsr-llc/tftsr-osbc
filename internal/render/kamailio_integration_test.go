@@ -2939,3 +2939,27 @@ func TestTheMarkerRouteLogsNoScriptErrors(t *testing.T) {
 		t.Errorf("the markers were never seen: the test proves nothing without them")
 	}
 }
+
+// The image installs the license texts of what it ships (the Kamailio package installs none, and the Duktape engine
+// compiled into its JavaScript module requires its MIT notice to accompany copies).
+func TestTheImageCarriesItsLicenseTexts(t *testing.T) {
+	want := map[string]string{
+		"kamailio-COPYING":        "The GPL applies to this copy of Kamailio software",
+		"duktape-LICENSE.txt":     "Permission is hereby granted, free of charge",
+		"rtpengine-LICENSE":       "Version 3, 29 June 2007",
+		"LICENSE":                 "GNU AFFERO GENERAL PUBLIC LICENSE",
+		"NOTICE":                  "support@tftsr.com",
+		"THIRD_PARTY_LICENSES.md": "Duktape",
+		"README.md":               "Kamailio",
+	}
+	for file, marker := range want {
+		out, err := run(60*time.Second, ".", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only", "--entrypoint", "cat", image, "/usr/share/licenses/osbc/"+file)
+		if err != nil {
+			t.Errorf("%s is not in the image: %v: %s", file, err, out)
+			continue
+		}
+		if !strings.Contains(out, marker) {
+			t.Errorf("%s in the image does not contain %q", file, marker)
+		}
+	}
+}

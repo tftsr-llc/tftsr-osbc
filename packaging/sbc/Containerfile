@@ -41,6 +41,12 @@ RUN set -eu; \
     printf 'a\n' | cat -n >/dev/null; \
     printf '1 a\n' | sort -k1,1n >/dev/null
 
+# License texts of what this image ships (Kamailio's package installs none, and the Duktape engine inside its JavaScript
+# module needs its MIT notice to accompany copies), plus OSBC's own license, notice and third-party list.
+COPY packaging/licenses/ /usr/share/licenses/osbc/
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /usr/share/licenses/osbc/
+RUN chown -R root:root /usr/share/licenses/osbc && chmod 0755 /usr/share/licenses/osbc && find /usr/share/licenses/osbc -type f -exec chmod 0644 {} +
+
 # Drops the unit's CAP_CHOWN and makes the file system read-only for the service (see the file).
 COPY packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
 COPY packaging/sbc/osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf
