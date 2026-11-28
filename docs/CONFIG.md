@@ -6,7 +6,7 @@ The config engine renders `kamailio.cfg` from one JSON document. The renderer re
 
 | Field | Meaning |
 |---|---|
-| `id` | Unique name. |
+| `name` | Unique name (lower case, starts with a letter, up to 32 characters). |
 | `host` | IP literal (rendered in RFC 5952 form) or hostname. Loopback, unspecified, multicast, v4-mapped, `localhost` and numeric last labels are refused. |
 | `port` | Destination port. |
 | `sources` | Up to 8 specific IPs (same family as the listener) the trunk's traffic may arrive from. In-dialog requests and late 2xx replies from other addresses are refused. **A hostname trunk without `sources` is pinned to the first address that answers, which is weaker; give every production trunk `sources`.** |

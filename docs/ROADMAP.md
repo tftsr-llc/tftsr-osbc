@@ -111,6 +111,45 @@ Rocky 9 ISO (Kickstart) and qcow2 (Packer) for SBC and license server; RHEL opt-
   - Tests: the rendered configuration binds only service addresses; a scan of each NIC from outside finds only its role's ports (integration test with a multi-NIC container network); an interface layout that breaks a rule is refused with a clear error.
   - Fits into: the config model and renderer (M1), nftables and keepalived rendering (M4), and the ISO's first-boot wizard (M5), which asks which NIC is management, which carry service traffic and which is the HA link.
 
+## Work queue from the AudioCodes gap analysis
+
+Source and reasoning: [AUDIOCODES-GAP-ANALYSIS.md](AUDIOCODES-GAP-ANALYSIS.md). Each item is its own PR with tests first and a security review. Priority is for a 911 deployment: MUST, SHOULD, COULD. Suggested order of the first seven: 1 emergency class, 2 config v2 skeleton and `interfaces[]`, 3 multi-address trunks with keep-alive, 4 TLS contexts and mutual TLS, 5 CAC with reserved capacity and preemption, 6 roles/API/audit core, 7 an early HA state-replication spike (the biggest technical risk).
+
+**Call handling**
+- [ ] MUST Emergency class: identification (`urn:service:sos`, Resource-Priority `esnet.*`, `Priority: emergency`, configured numbers), exempt from per-source, global and license/CAC caps (logged and counted), never banned, own log budget, honoured only from trusted trunks. Test: 300 emergency INVITEs/s from a trusted trunk all admitted while regular INVITEs above the limit get 503.
+- [ ] MUST Config v2 skeleton and an internal model that compiles today's `trunks`, `routes` and `allowed_sources` into it. Test: every current fixture renders byte-identical; unknown field refused; migration golden files.
+- [ ] MUST Multi-address trunks: priority and weight, OPTIONS keep-alive (every 5 to 10 s, 2 misses down), failover on 503/408/timeout, parking or homing, SRV/NAPTR (Kamailio `dispatcher`). Test: kill the primary stub, new calls reach the secondary within 2 s of detection, established calls unaffected.
+- [ ] MUST Classification pipeline (address, rule table, unclassified reject) with TLS-subject match; a validator rejecting shadowed rules.
+- [ ] MUST Ordered routing with source group, number patterns, ordered destinations, failover reasons, serial or parallel (`mtree` to lift the 1000-route cap). Test: 503 goes to the alternate, 486 does not, no reroute after a 200.
+- [ ] MUST CAC: max calls, rate and burst, reserved capacity, alternative route on reject, kept separate from the flood limits. Test: group A flooded to its limit, group B's reserved calls still succeed.
+- [ ] MUST Preemption: 488/CANCEL early, BYE with `Reason: preemption` when established, never an established emergency call, 503 "Emergency Call Failed" when nothing can be preempted.
+- [ ] MUST Number manipulation with the pattern engine, tested against a Go reference evaluator on random input.
+- [ ] MUST NENA preservation guarantee (Call-Info, Geolocation, PIDF-LO, multipart byte-exact; includes the nested-multipart item) and a topology-hiding decision (see the gap analysis section 5).
+- [ ] MUST Media realms per service NIC; allowed-coder lists and SRTP/RTP interworking through RTPEngine flags (verify names first); per-trunk `media_security` off/optional/required, SDES only over TLS.
+- [ ] MUST SIPREC client with fail-open for emergency, RFC 7865 metadata with UTC timestamps, ordered recording servers; triggers from the admin API only.
+- [ ] MUST MSRP back-to-back relay (spike Kamailio `msrp` first); RTT/T.140 pass-through and a G.711-only no-transcode policy for 911 profiles.
+- [ ] MUST REFER/3xx policy (block, pass, handle) with a signed token and routable targets only.
+- [ ] MUST Media-loss policy that tolerates silent open-line callers (lower RTPEngine timeouts, alarm, keep emergency calls).
+- [ ] SHOULD Declarative SIP message manipulation; message policy and malicious-UA signatures (`secfilter`) that exempt trusted peers and allow the i3 body types; i3 event packages with a SUBSCRIBE/NOTIFY allow-list; early media and 182 with several early dialogs; session timers on behalf of peers (non-emergency); group sets across PSAP sites; emergency DSCP.
+- [ ] COULD Registrar, NAT and digest for remote call-takers; WebRTC gateway; transcoding; registration accounts; ELIN callback table for enterprise MLTS customers.
+- [ ] SKIP Direct media, ENUM/LDAP/routing server, Teams, SIP-I, MoH, fax gateway, remote reboot or call kill by SIP message, SIPREC control by SIP INFO.
+
+**Network and HA**
+- [ ] MUST `interfaces[]` (NIC, bond or VLAN; addresses; gateway; MTU; role) with validation, per-NIC source routing and sysctls, nftables per role, node real addresses beside the VIP, stable NIC names by MAC.
+- [ ] MUST keepalived render: one instance per management and service NIC in one sync group, per-link `critical` flag, no preempt, gratuitous ARP/NDP burst, a unit-tested HA-link arbiter, encrypted HA link. Test: kill one data link, the HA link only, both (no split brain).
+- [ ] MUST State replication so calls survive failover (dialogs, call slots, registrations over DMQ on the HA NIC; RTPEngine sessions) and configuration replication with hash acknowledgement. Test: callgen call with two-way RTP, power off the active, media gap 2 to 3 s or less. Do a spike first.
+- [ ] MUST Maintenance: lock and drain with a pre-drain OPTIONS 503, no forced hang-up by default, cancel; rolling HA upgrade from each node's mounted ISO without switch-back and with a configuration freeze; commit-confirm with automatic revert and a last-known-good boot fallback.
+- [ ] SHOULD Upstream reachability monitors with anti-flap; DNS per purpose with static overrides; QoS (DSCP, VLAN priority) and per-link MTU with `udp_mtu_try_proto`; pre-upgrade snapshots with a boot-failure counter; explicit media latching policy.
+
+**Security, management, monitoring**
+- [ ] MUST Roles and permissions enforced in the API; tamper-evident persistent audit log forwarded over TLS; local users (forced first-login change, policy, lockout); HTTPS-only management plane with default-deny access list.
+- [ ] MUST `tls_contexts[]`, mutual TLS bound to the trunk's certificate identity, CRL/OCSP caching with alarms, certificate lifecycle with reload that keeps established calls.
+- [ ] MUST Persistent alarm engine with the must-alert catalogue and delivery (webhook, SNMPv3, syslog, OTLP); CDR/SDR engine with persistent sequence; RFC 5424 TLS syslog with spool and credential masking; chrony time with alarms; scheduled synthetic test calls to `urn:service:test.sos`.
+- [ ] MUST Transactional configuration (candidate, diff, commit-confirm, rollback) shared by API, CLI and GUI; REST resource set with OpenAPI conformance tests.
+- [ ] MUST License v2: capacity limits map, two-host file for HA, apply without restart (diff first, previous key kept), expiry and cap never cut off emergency calls.
+- [ ] SHOULD GUI pages, CLI tree, IDS reason counters and tiered alarms, firewall rules with commit-confirm, license-server leases, built-in SIP ladder and timed capture, per-call quality stats in the CDR, OIDC/LDAPS login with MFA, read-time PII masking with dual-control purge, NG911 LogEvents emitter.
+- [ ] COULD FIPS hardening profile, RADIUS login, signed-JSON configuration pull, static ARP/NDP.
+
 ## Documentation (after the build is 100% feature complete)
 
 - [ ] **ACTION ITEM: the OSBC User's Manual** (TFTSR-branded), in the style of the AudioCodes Mediant Software SBC User's Manual v7.6 (the reference the user pointed to). Written only once the build is feature complete (standing rule: no branded documentation before that); until then every feature PR keeps the README and `docs/` accurate so nothing has to be reconstructed.
@@ -122,5 +161,6 @@ Rocky 9 ISO (Kickstart) and qcow2 (Packer) for SBC and license server; RHEL opt-
 ## Open decisions
 
 - HA database: PostgreSQL streaming replication vs SQLite + Litestream.
+- Owner decisions raised by the gap analysis (section 8): LoST/HELD scope (pure BCF or ESRP-lite), whether HA and one recording server belong in the free tier and whether to allow emergency overflow above 5 calls, whether `allowed_sources` may mark emergency calls, the drain default, and the topology-hiding model.
 - NIC roles: settled by the user on 2026-11-28: a service NIC may carry signaling and media together or separately; management and service links may each be an interface, a VLAN or a bond; the HA NIC carries heartbeats and the configuration, registration and dialog sync (configure one SBC and it replicates); the management NIC and every service NIC each have their own VRRP address, the HA NIC has none; 1 to 4 service NICs is typical, more are possible (limited by the hardware).
 - VRRP across several links: settled by the user on 2026-11-28 (recommendation accepted). (1) keepalived runs one `vrrp_instance` per link (management and every service NIC) with its own VIP and VRID, all in one `vrrp_sync_group`, so the node fails over as a whole; a failed data link therefore fails the whole node over, unless the operator marks that link as non-critical. (2) Each link's advertisements travel on that link, so a broken link is noticed on that link; the HA link's heartbeat is the split-brain tie-breaker: a node that cannot reach its peer on the HA link or see it on any data link stays standby unless it has other evidence (for example it can reach the default gateway). (3) After a failover the new active node announces every VIP with gratuitous ARP/NDP, and the dialog and registration state is already synced so new calls work at once. (4) A single-node deployment has no VIPs and uses its real addresses on each NIC.

@@ -33,7 +33,7 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 
 - [Roadmap and milestone status](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
-- [AudioCodes parity matrix](docs/PARITY-MATRIX.md)
+- [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
 - [Licensing and free tier](docs/LICENSING.md)
 - [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 
