@@ -38,6 +38,27 @@ func run(timeout time.Duration, dir string, env []string, name string, args ...s
 // image is built by `make sbc-image`: pinned Kamailio plus our RTPEngine RPM.
 const image = "osbc-sbc:dev"
 
+// mkFixtureDir makes a scratch directory under the package directory (a VM-backed Docker, Colima or Docker Desktop, shares only the home
+// directory, so t.TempDir() is no use) and returns its absolute path. It is removed with the test. The containers run with every capability
+// dropped, so even their root user needs real permission to read what is mounted: the directory is 0755 and not MkdirTemp's 0700, which a
+// Mac's file sharing forgives and a Linux CI runner does not.
+func mkFixtureDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(".", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a fixture directory read by a container, holding no secrets
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
 // checkWithKamailio runs the real `kamailio -c` against rendered files and
 // fails the test if Kamailio rejects them.
 func checkWithKamailio(t *testing.T, f Files) string {
@@ -51,16 +72,7 @@ func checkWithKamailio(t *testing.T, f Files) string {
 
 func runKamailioCheck(t *testing.T, f Files) (string, error) {
 	t.Helper()
-	// Not t.TempDir(): a VM-backed Docker (Colima, Docker Desktop) shares only the
-	// home directory, so the fixture directory lives under the package directory.
-	dir, err := os.MkdirTemp(".", "kamailio-check-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if dir, err = filepath.Abs(dir); err != nil {
-		t.Fatal(err)
-	}
+	dir := mkFixtureDir(t, "kamailio-check-")
 	for name, content := range f {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil { //nolint:gosec // test fixture read by a container
 			t.Fatal(err)
@@ -248,14 +260,7 @@ func startSBC(t *testing.T, post func(Files)) *sbc {
 // startSBCConfig is startSBC with a hook to change the configuration before it is rendered.
 func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *sbc {
 	t.Helper()
-	dir, err := os.MkdirTemp(".", "kamailio-run-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if dir, err = filepath.Abs(dir); err != nil {
-		t.Fatal(err)
-	}
+	dir := mkFixtureDir(t, "kamailio-run-")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
