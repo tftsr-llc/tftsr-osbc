@@ -6,15 +6,17 @@ package hygiene
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/clacheck"
+	"github.com/tftsr-llc/tftsr-osbc/internal/clacheck"
 )
 
 const root = "../.."
@@ -175,6 +177,14 @@ func TestTheCodeOwnerIsSet(t *testing.T) {
 	}
 }
 
+// The module path is the public one, so no internal host name is compiled into binaries or shown in documentation.
+func TestTheModulePathIsThePublicOne(t *testing.T) {
+	first := strings.SplitN(read(t, "go.mod"), "\n", 2)[0]
+	if first != "module github.com/tftsr-llc/tftsr-osbc" {
+		t.Errorf("go.mod starts %q, want the public module path", first)
+	}
+}
+
 // Every third-party Go module we depend on appears in THIRD_PARTY_LICENSES.md. Today there are none.
 func TestEveryGoModuleIsListed(t *testing.T) {
 	mod := read(t, "go.mod")
@@ -228,24 +238,16 @@ func TestReleaseBlockers(t *testing.T) {
 		t.Error("CONTRIBUTING.md still says outside contributions are not accepted")
 	}
 	internal := "gogs." + "tftsr.com" // built from parts so this file does not match its own scan
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != root && (strings.HasPrefix(d.Name(), ".") && d.Name() != ".github" && d.Name() != ".gitea" || d.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		b, rerr := os.ReadFile(p) //nolint:gosec // walking our own repository
-		if rerr == nil && strings.Contains(string(b), internal) {
-			t.Errorf("%s still names the internal Gitea host", p)
-		}
-		return nil
-	})
+	// Only files git tracks are public: leftovers of an interrupted test run (ignored files, compiled helper binaries) are not.
+	out, err := exec.CommandContext(context.Background(), "git", "-C", root, "ls-files", "-z").Output() //nolint:gosec // fixed arguments
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
+		b, rerr := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // our own tracked files
+		if rerr == nil && strings.Contains(string(b), internal) {
+			t.Errorf("%s still names the internal Gitea host", name)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, ".github", "CODEOWNERS")); err != nil {
 		t.Error(".github/CODEOWNERS (the owner's GitHub handle) must exist before the mirror is created")

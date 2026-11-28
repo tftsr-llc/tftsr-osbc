@@ -28,7 +28,7 @@ import (
 	"strings"
 	"time"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/clacheck"
+	"github.com/tftsr-llc/tftsr-osbc/internal/clacheck"
 )
 
 const (

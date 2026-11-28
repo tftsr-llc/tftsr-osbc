@@ -17,8 +17,8 @@ import (
 	"strings"
 	"text/template"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // Files maps a file name to its content.

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // run executes name with args under a deadline and returns its combined output.

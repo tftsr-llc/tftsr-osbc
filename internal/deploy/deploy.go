@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // target is where one generated file is installed, relative to the root.

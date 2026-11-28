@@ -2,7 +2,7 @@
 
 OSBC itself is AGPL-3.0-only ([LICENSE](LICENSE), [NOTICE](NOTICE)). This file lists everything else that OSBC builds
 on, runs, ships in its images, or uses to build and test it, with the license each one is under. The license field is
-the one the packager declares; it must be re-checked before every release (an attorney reviews the final list). The
+the one the packager declares; it must be re-checked before every release (the owner re-reads the final list against each project's own license statement). The
 machine-readable list for the image is [docs/bom/osbc-sbc-image-rpms.tsv](docs/bom/osbc-sbc-image-rpms.tsv), generated
 by `make bom` from the image itself (re-run it when the image changes).
 
@@ -24,7 +24,7 @@ one image (an "aggregate"), each under its own license.
 
 | Component | Version in the image | License (as declared) | Source |
 |---|---|---|---|
-| Kamailio (SIP server) | 6.1.5 | GPL-2.0 (RPM field; upstream states GPL-2.0-or-later for most of it: **to be confirmed by counsel**) | kamailio.org source RPMs; https://github.com/kamailio/kamailio |
+| Kamailio (SIP server) | 6.1.5 | GPL-2.0-or-later per the upstream file headers checked (see the notes below; the RPM field declares the narrower `GPL-2.0`, which we also meet); the project's own statement is in [COPYING](https://github.com/kamailio/kamailio/blob/6.1/COPYING) | Project: https://www.kamailio.org, source: https://github.com/kamailio/kamailio (tag 6.1), and the source RPMs |
 | RTPEngine (media relay, userspace only) | mr26.3.1.5 | GPL-3.0-only | https://github.com/sipwise/rtpengine (we build an RPM from the pinned, hash-verified tag, unmodified) |
 | Rocky Linux 9 base system | 9.9 | many (see the TSV: mostly GPL, LGPL, MIT, BSD) | https://rockylinux.org, https://download.rockylinux.org/pub/sources/9/ |
 | EPEL libraries for RTPEngine | hiredis (BSD), libwebsockets (as declared in the TSV: LGPLv2 and Public-Domain and BSD and MIT and Zlib), mosquitto (EPL-2.0) | as declared | Fedora EPEL source RPMs |
@@ -43,14 +43,20 @@ one image (an "aggregate"), each under its own license.
 - *No modification, no linking.* We do not modify Kamailio or RTPEngine (a modified GPL component would carry its own source),
   we ship no custom Kamailio module, and our programs do not link with them. Our generated `osbc-egress.js` runs inside Kamailio's
   JavaScript module and calls Kamailio through its KEMI bindings (`KSR.*`); the FSF treats such bindings as a possible form of linking.
-  This is harmless if the Kamailio modules involved are GPL-2.0-or-later and a real conflict only if one is GPL-2.0-only, **which counsel
-  must confirm** (the RPM declares `GPL-2.0`; upstream files carry "or later" notices for most of it).
+  This is harmless when the Kamailio modules involved are GPL-2.0-or-later. Checked against upstream's 6.1 tree on 2026-11-28: `COPYING` says "The GPL applies to this copy of Kamailio software",
+  and the core (`src/main.c`, `src/core/kemi.c`, the KEMI binding layer our script uses), the `pv` module (the `KSR.pv.*` calls our script makes), the `dialog` module and the `app_jsdt` module carry "either version 2 of the License, or (at your option) any later version" notices (SPDX `GPL-2.0-or-later` where
+  present). That is a spot check of the files that matter here, not of every file: the authoritative text is upstream's, linked above, and the RPM's narrower `GPL-2.0` field is the conservative reading.
 - *Go.* The Go standard library is BSD-3-Clause: when Go binaries go into an image, ship Go's `LICENSE` and `PATENTS` files with them.
 - *Per architecture.* The package list in `docs/bom/` is for one architecture (aarch64 plus noarch today); generate one per release
   architecture (x86_64 too).
 
-Other points for counsel (see `docs/CODE-LICENSING.md`): the `libwebsockets` license mix, and whether Duktape (MIT), the JavaScript engine
-behind Kamailio's `app_jsdt` module and built into the Kamailio package, has its notice shipped.
+Two notice duties remain before an image is distributed (checked in the `osbc-sbc:dev` image on 2026-11-28):
+
+- *Duktape (MIT).* The JavaScript engine behind Kamailio's `app_jsdt` module is compiled into `app_jsdt.so` (the binary contains Duktape's source names). The MIT license requires its copyright and
+  permission notice to accompany copies of the software, and the Kamailio package installs **no license files at all** (`rpm -qL kamailio` is empty). So the image must carry Duktape's MIT notice, and
+  Kamailio's `COPYING`, in a licenses directory. Not done yet.
+- *libwebsockets.* Its RPM already installs its license file (`/usr/share/licenses/libwebsockets/LICENSE`), which covers its mix of LGPL-2.1, BSD, MIT and zlib parts. RTPEngine uses it as a shared
+  library, which the LGPL allows next to GPL-3.0 code. Nothing further is needed beyond keeping that file in the image and listing the source in the written offer.
 
 ## 3. Development, build and test tools (not shipped to customers)
 
@@ -80,4 +86,4 @@ reproduced.
   byte-for-byte the AGPL text, that every Go file carries its SPDX header and that the bill of materials lists Kamailio and RTPEngine; it does
   not detect drift of the package list, which changes only when `make bom` is run and the diff reviewed.
 - Before the first public release: run `go-licenses` (when a module is added), generate an SBOM for the image
-  (`syft`; CycloneDX or SPDX) and attach it to the release, have an attorney review sections 1 to 3.
+  (`syft`; CycloneDX or SPDX) and attach it to the release, re-read sections 1 to 3 against upstream (the owner decided not to use outside counsel for this).

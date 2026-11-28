@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 func base() config.Config {

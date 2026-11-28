@@ -3,7 +3,7 @@
 ## Layers
 
 1. **Unit tests**: `make test` (hermetic, run in CI).
-2. **Smoke tests** (`test/smoke`): drive a deployed SBC with [callgen](https://gogs.tftsr.com/sarman/tftsr-callgen).
+2. **Smoke tests** (`test/smoke`): drive a deployed SBC with callgen (the project's internal call generator).
    They skip unless pointed at real endpoints, so `make test` stays hermetic.
 
 ## Integration tests (`make integration`)

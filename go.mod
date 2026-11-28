@@ -1,3 +1,3 @@
-module gogs.tftsr.com/sarman/tftsr-osbc
+module github.com/tftsr-llc/tftsr-osbc
 
 go 1.27

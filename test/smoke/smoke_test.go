@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/callgen"
+	"github.com/tftsr-llc/tftsr-osbc/internal/callgen"
 )
 
 // requireConfigured is OSBC_SMOKE_REQUIRED, parsed exactly once in TestMain so

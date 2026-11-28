@@ -7,7 +7,7 @@ creates the repo, the documentation skeleton and the licensing core (free tier p
 
 ## Acceptance Criteria
 
-- Repo exists on gogs.tftsr.com with README, roadmap, architecture, parity matrix, licensing and branding docs.
+- Repo exists on the project's private Gitea with README, roadmap, architecture, parity matrix, licensing and branding docs.
 - Without a license: 5 concurrent sessions, no time limit; HA, transcoding, SIPREC, clustering, WebRTC are gated.
 - Licenses are Ed25519-signed, verified offline, with host binding, expiry and a canonical encoding.
 - Session cap is enforced atomically.

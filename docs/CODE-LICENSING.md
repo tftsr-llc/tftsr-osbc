@@ -1,6 +1,6 @@
 # Source-code licensing options (research, 2026-11-28)
 
-A practical survey, **not legal advice**: an attorney makes the final choice. Written from well-known public facts without consulting primary sources; details the researcher was unsure of are marked "verify". Context: OSBC will be published on GitHub and **stays open source, including the 911 features** (owner decision, 2026-11-28), while the owner's IP is protected as far as an open-source model allows. The license server is a separate private repository and is never published. The Enterprise features (HA, SIPREC, LoST routing, the 911 set, transcoding, WebRTC) are paid ([LICENSING.md](LICENSING.md)), but paid means a subscription for signed builds, updates, support and a license key, not closed code.
+A practical survey, **not legal advice**: the owner made the final choice without outside counsel (a lawyer's read would still be worth having). Written from well-known public facts without consulting primary sources; details the researcher was unsure of are marked "verify". Context: OSBC will be published on GitHub and **stays open source, including the 911 features** (owner decision, 2026-11-28), while the owner's IP is protected as far as an open-source model allows. The license server is a separate private repository and is never published. The Enterprise features (HA, SIPREC, LoST routing, the 911 set, transcoding, WebRTC) are paid ([LICENSING.md](LICENSING.md)), but paid means a subscription for signed builds, updates, support and a license key, not closed code.
 
 ## 1. The central fact
 
@@ -68,7 +68,7 @@ Source-available licenses (ELv2, BSL, FSL, PolyForm, a source-available `enterpr
 | 3. MPL-2.0 (file-level copyleft) | Yes | Changes to your files stay open; can combine with proprietary add-ons | Competitors can add closed modules around it | Mozilla projects |
 | 4. Apache-2.0 or MIT + trademark + subscriptions | Yes | Only the name, the signed builds and the services | A competitor can fork, close it and sell it; maximum adoption | Many projects |
 
-**Decided by the owner on 2026-11-28 (the attorney still reviews the texts): Model 1.** Everything in the public repo, 911 features included, under AGPLv3, with a CLA (Apache ICLA style, via CLA Assistant) so you can offer the commercial license; a `TRADEMARKS.md`; signed builds; DCO-style sign-off in addition if you like. AGPLv3 is compatible with the Apache, MIT and BSD Go dependencies we use, and with Kamailio (the RPM declares GPL-2.0; upstream's "or later" status is to be confirmed by counsel) and RTPEngine (GPLv3) as separate processes (see section 4); keep GPL-incompatible dependencies out.
+**Decided by the owner on 2026-11-28 (decided without outside counsel): Model 1.** Everything in the public repo, 911 features included, under AGPLv3, with a CLA (Apache ICLA style, via CLA Assistant) so you can offer the commercial license; a `TRADEMARKS.md`; signed builds; DCO-style sign-off in addition if you like. AGPLv3 is compatible with the Apache, MIT and BSD Go dependencies we use, and with Kamailio (the RPM declares GPL-2.0; upstream's "or later" status is to be confirmed by counsel) and RTPEngine (GPLv3) as separate processes (see section 4); keep GPL-incompatible dependencies out.
 
 **Repository layout.**
 
@@ -90,8 +90,8 @@ Source-available licenses (ELv2, BSL, FSL, PolyForm, a source-available `enterpr
 4. SBOM (`syft`, `cyclonedx-gomod`), `govulncheck`, `NOTICE`, `THIRD_PARTY_LICENSES`, SPDX headers (`reuse lint`), the GPL source and written-offer pack for the image.
 5. GitHub settings: branch protection, CODEOWNERS, secret scanning and push protection, Dependabot, signed tags, the CLA or DCO bot, `SECURITY.md`.
 6. Confirm code ownership (employment or invention-assignment, contractors, copied code).
-7. Clear and register the trademarks; have counsel finalise the customer terms for official binaries and subscriptions.
+7. Clear and register the trademarks; finalise the customer terms (a lawyer's read is recommended here, because these are paid contracts) for official binaries and subscriptions.
 
-## 7. Questions for an attorney
+## 7. Open legal questions (for a lawyer if the owner decides to ask one)
 
 The AGPL-3.0-only decision and the CLA texts (relicensing grant to the Project Owner only; patent termination; the commitment in section 7); the aggregation analysis for the exact image (generated config, the JavaScript policy script, the RTPEngine kernel module); the image EULA carve-out and the GPL source offer; emergency-calling liability and "compliance" claims (Kari's Law, RAY BAUM'S Act), avoiding kill switches; codec and patent licensing; export control for encryption; availability of the "OSBC" and "TFTSR" marks and nominative use of "Kamailio", "RTPEngine" and "Rocky Linux"; CLA versus DCO; privacy and telemetry in the license server; key-management governance; and enforcement against forks that swap the public key.

@@ -16,9 +16,9 @@ import (
 	"os"
 	"sort"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/deploy"
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 func main() {

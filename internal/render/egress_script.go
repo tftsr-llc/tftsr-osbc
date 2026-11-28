@@ -7,7 +7,7 @@ import (
 	"net"
 	"strings"
 
-	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // EgressJSPath is where the generated egress checker is installed on the SBC.
