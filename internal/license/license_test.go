@@ -57,12 +57,12 @@ func TestFreeTier(t *testing.T) {
 	if e.MaxSessions != 5 || e.Perpetual != true {
 		t.Fatalf("free tier = %+v", e)
 	}
-	for _, f := range []Feature{FeatureCore, FeatureNENA, FeatureTLS} {
+	for _, f := range []Feature{FeatureCore, FeatureTLS} {
 		if !e.Has(f) {
 			t.Errorf("free tier missing %s", f)
 		}
 	}
-	for _, f := range []Feature{FeatureHA, FeatureTranscoding, FeatureSIPREC, FeatureClustering, FeatureWebRTC} {
+	for _, f := range []Feature{FeatureNENA, FeatureHA, FeatureTranscoding, FeatureSIPREC, FeatureClustering, FeatureWebRTC} {
 		if e.Has(f) {
 			t.Errorf("free tier must not include %s", f)
 		}
@@ -78,8 +78,11 @@ func TestRoundTripAndFreeFeaturesMerged(t *testing.T) {
 	if out.MaxSessions != 500 || !out.Has(FeatureHA) {
 		t.Fatalf("unexpected %+v", out)
 	}
-	if !out.Has(FeatureNENA) || !out.Has(FeatureTLS) {
+	if !out.Has(FeatureCore) || !out.Has(FeatureTLS) {
 		t.Fatal("license must never remove free-tier features")
+	}
+	if out.Has(FeatureNENA) {
+		t.Fatal("a license must list the 911 (nena) feature itself: it is never merged in for free")
 	}
 }
 
@@ -311,4 +314,336 @@ func TestVerifyRejectsNonNormalisedCallerHostID(t *testing.T) {
 			t.Errorf("Verify accepted caller host id %q", h)
 		}
 	}
+}
+
+// The free tier is for small businesses that do not run 911 service. High availability, call recording and
+// LoST routing are Enterprise features: none of them may be in the built-in entitlements.
+func TestEnterpriseFeaturesAreNotInTheFreeTier(t *testing.T) {
+	free := Free()
+	for _, f := range []Feature{FeatureNENA, FeatureHA, FeatureSIPREC, FeatureLoST, FeatureTranscoding, FeatureClustering, FeatureWebRTC} {
+		if free.Has(f) {
+			t.Errorf("the free tier includes %q", f)
+		}
+	}
+}
+
+func TestLoSTRoutingCanBeLicensed(t *testing.T) {
+	pub, priv := keys(t)
+	e := valid()
+	e.Features = []Feature{FeatureCore, FeatureLoST}
+	got, err := Verify(pub, mustSign(t, priv, e), "host-1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Has(FeatureLoST) {
+		t.Error("a license with the lost-routing feature does not carry it")
+	}
+	if got.Has(FeatureHA) || got.Has(FeatureSIPREC) {
+		t.Error("a license grants a feature it does not list")
+	}
+}
+
+func TestTheFreeTierHasExactlyTheBasicFeatures(t *testing.T) {
+	want := map[Feature]bool{FeatureCore: true, FeatureTLS: true}
+	got := Free().Features
+	if len(got) != len(want) {
+		t.Fatalf("free features = %v, want exactly core and tls: no 911 feature is free", got)
+	}
+	for _, f := range got {
+		if !want[f] {
+			t.Errorf("unexpected free feature %q", f)
+		}
+	}
+}
+
+func TestALicenseCarriesExactlyItsFeaturesPlusTheFreeOnes(t *testing.T) {
+	pub, priv := keys(t)
+	e := valid()
+	e.Features = []Feature{FeatureLoST}
+	got, err := Verify(pub, mustSign(t, priv, e), "host-1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[Feature]bool{FeatureLoST: true, FeatureCore: true, FeatureTLS: true}
+	if len(got.Features) != len(want) {
+		t.Fatalf("features = %v", got.Features)
+	}
+	for _, f := range got.Features {
+		if !want[f] {
+			t.Errorf("unexpected feature %q", f)
+		}
+	}
+}
+
+func TestFeatureNamesAreMatchedExactly(t *testing.T) {
+	_, priv := keys(t)
+	for _, name := range []string{"LoST", "LOST", " lost", "lost ", "lost\x00"} {
+		e := valid()
+		e.Features = []Feature{Feature(name)}
+		if _, err := Sign(priv, e); err == nil {
+			t.Errorf("feature %q was accepted", name)
+		}
+	}
+}
+
+// An expired Enterprise license keeps working for GracePeriod (owner decision: 90 days), so a lapsed renewal can
+// never end 911 service by itself; after that the host falls back to the free tier, which has no 911 features.
+func TestGracePeriodIsNinetyDays(t *testing.T) {
+	if GracePeriod != 90*24*time.Hour {
+		t.Fatalf("grace period = %v, want 90 days", GracePeriod)
+	}
+}
+
+func evaluate(t *testing.T, e Entitlements, at time.Time) Status {
+	t.Helper()
+	pub, priv := keys(t)
+	st, err := Evaluate(pub, mustSign(t, priv, e), "host-1", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestEvaluateActiveBeforeExpiry(t *testing.T) {
+	e := valid()
+	st := evaluate(t, e, now)
+	if st.State != StateActive || !st.Entitlements.Has(FeatureHA) || st.Entitlements.MaxSessions != 500 {
+		t.Fatalf("status = %+v", st)
+	}
+	if !st.GraceEnds.IsZero() {
+		t.Error("an active license has no grace end")
+	}
+}
+
+func TestEvaluatePerpetualIsAlwaysActive(t *testing.T) {
+	e := valid()
+	e.Perpetual, e.Expires = true, time.Time{}
+	if st := evaluate(t, e, now.Add(100*365*24*time.Hour)); st.State != StateActive {
+		t.Fatalf("state = %v", st.State)
+	}
+}
+
+func TestEvaluateExpiredKeepsWorkingDuringTheGracePeriod(t *testing.T) {
+	e := valid()
+	for _, after := range []time.Duration{0, time.Hour, 30 * 24 * time.Hour, GracePeriod - time.Second} {
+		st := evaluate(t, e, e.Expires.Add(after))
+		if st.State != StateGrace {
+			t.Fatalf("%v after expiry: state = %v, want grace", after, st.State)
+		}
+		if !st.Entitlements.Has(FeatureHA) || st.Entitlements.MaxSessions != 500 {
+			t.Errorf("%v after expiry: the grace period must keep the licensed features and capacity: %+v", after, st.Entitlements)
+		}
+		if !st.GraceEnds.Equal(e.Expires.Add(GracePeriod)) {
+			t.Errorf("grace ends %v, want %v", st.GraceEnds, e.Expires.Add(GracePeriod))
+		}
+	}
+}
+
+func TestEvaluateFallsBackToTheFreeTierAfterTheGracePeriod(t *testing.T) {
+	e := valid()
+	e.Features = []Feature{FeatureCore, FeatureNENA, FeatureHA, FeatureLoST, FeatureSIPREC}
+	for _, after := range []time.Duration{GracePeriod, GracePeriod + time.Hour, 365 * 24 * time.Hour} {
+		st := evaluate(t, e, e.Expires.Add(after))
+		if st.State != StateExpired {
+			t.Fatalf("%v after expiry: state = %v, want expired", after, st.State)
+		}
+		if st.Entitlements.MaxSessions != FreeSessions {
+			t.Errorf("sessions = %d, want the free cap", st.Entitlements.MaxSessions)
+		}
+		for _, f := range []Feature{FeatureNENA, FeatureHA, FeatureLoST, FeatureSIPREC} {
+			if st.Entitlements.Has(f) {
+				t.Errorf("an expired license still grants %q", f)
+			}
+		}
+	}
+}
+
+func TestEvaluateStillRejectsEverythingElse(t *testing.T) {
+	pub, priv := keys(t)
+	e := valid()
+	if _, err := Evaluate(pub, mustSign(t, priv, e), "other-host", now); err == nil {
+		t.Error("a license for another host was accepted")
+	}
+	if _, err := Evaluate(pub, mustSign(t, priv, e), "host-1", e.IssuedAt.Add(-time.Hour)); err == nil {
+		t.Error("a license that is not yet valid was accepted")
+	}
+	otherPub, _ := keys(t)
+	if _, err := Evaluate(otherPub, mustSign(t, priv, e), "host-1", now); err == nil {
+		t.Error("a license signed by another key was accepted")
+	}
+	if _, err := Evaluate(pub, "garbage", "host-1", now); err == nil {
+		t.Error("garbage was accepted")
+	}
+	// Verify stays strict: the grace period is a policy of the caller, never of signature checking.
+	if _, err := Verify(pub, mustSign(t, priv, e), "host-1", e.Expires.Add(time.Hour)); err == nil {
+		t.Error("Verify must keep rejecting an expired license")
+	}
+}
+
+func TestEvaluateRejectsANonNormalisedHostLikeVerifyDoes(t *testing.T) {
+	pub, priv := keys(t)
+	blob := mustSign(t, priv, valid())
+	for _, h := range []string{"", " host-1", "HOST-1"} {
+		if _, err := Evaluate(pub, blob, h, now); err == nil {
+			t.Errorf("host %q was accepted", h)
+		}
+	}
+}
+
+// Evaluation licenses are 30 days, once per host, with no grace period: the grace period is for paying customers.
+func TestAnEvaluationLicenseGetsNoGracePeriod(t *testing.T) {
+	{
+		e := valid()
+		e.Edition = EditionEvaluation
+		e.Features = []Feature{FeatureCore, FeatureNENA, FeatureHA}
+		e.Expires = e.IssuedAt.Add(30 * 24 * time.Hour)
+		if st := evaluate(t, e, e.Expires.Add(-time.Hour)); st.State != StateActive || !st.Entitlements.Has(FeatureHA) {
+			t.Fatalf("before expiry = %+v", st)
+		}
+		st := evaluate(t, e, e.Expires)
+		if st.State != StateExpired || st.Entitlements.Has(FeatureHA) || st.Entitlements.Has(FeatureNENA) {
+			t.Errorf("at expiry the evaluation must end at once, got %+v", st)
+		}
+	}
+	e := valid()
+	e.Edition = "enterprise"
+	if st := evaluate(t, e, e.Expires.Add(time.Hour)); st.State != StateGrace {
+		t.Errorf("an enterprise license must get the grace period, got %v", st.State)
+	}
+}
+
+func TestEvaluationLicensesAreShortAndNeverPerpetual(t *testing.T) {
+	_, priv := keys(t)
+	e := valid()
+	e.Edition = "evaluation"
+	e.Perpetual, e.Expires = true, time.Time{}
+	if _, err := Sign(priv, e); err == nil {
+		t.Error("a perpetual evaluation license was signed")
+	}
+	e = valid()
+	e.Edition = EditionEvaluation
+	e.Expires = e.IssuedAt.Add(30*24*time.Hour + time.Second)
+	if _, err := Sign(priv, e); err == nil {
+		t.Error("an evaluation license longer than 30 days was signed")
+	}
+	e.Expires = e.IssuedAt.Add(30 * 24 * time.Hour)
+	if _, err := Sign(priv, e); err != nil {
+		t.Errorf("a 30-day evaluation license was refused: %v", err)
+	}
+}
+
+func TestEvaluateRefusesBadContentEvenDuringGrace(t *testing.T) {
+	pub, priv := keys(t)
+	e := valid()
+	e.Expires = e.IssuedAt.Add(time.Hour)
+	blob := mustSign(t, priv, e)
+	// A license that is bad in a way Sign would have refused cannot be built here; the content rules run for
+	// Evaluate through the same function as for Verify, which the fuzz target below also exercises.
+	if _, err := Evaluate(pub, blob, "host-1", e.Expires.Add(time.Hour)); err != nil {
+		t.Fatalf("a good license in its grace period was refused: %v", err)
+	}
+}
+
+func TestGraceKeepsOnlyTheFeaturesTheLicenseListed(t *testing.T) {
+	e := valid() // core and ha, no nena
+	st := evaluate(t, e, e.Expires.Add(24*time.Hour))
+	if st.State != StateGrace || st.Entitlements.Has(FeatureNENA) {
+		t.Fatalf("grace must not add 911 features: %+v", st)
+	}
+}
+
+func FuzzEvaluate(f *testing.F) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	good, _ := Sign(priv, valid())
+	f.Add(good)
+	f.Add(good + "x")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, blob string) {
+		st, err := Evaluate(pub, blob, "host-1", now)
+		if err == nil && blob != good {
+			t.Fatalf("accepted a blob that is not the signed one: %+v", st)
+		}
+	})
+}
+
+// The edition is a closed set. A label the code does not know (a typo, a renamed trial) must fail at issuance,
+// not quietly become an Enterprise-class license with a grace period.
+func TestEditionIsAClosedSet(t *testing.T) {
+	_, priv := keys(t)
+	for _, name := range []string{"Evaluation", "EVALUATION", "evaluation ", " evaluation", "eval", "trial", "Enterprise", "evaluatıon", "evaluation\x00", "evalu\u200bation", "community", "x"} {
+		e := valid()
+		e.Edition = name
+		if _, err := Sign(priv, e); err == nil {
+			t.Errorf("edition %q was accepted", name)
+		}
+	}
+	for _, name := range []string{"enterprise", "evaluation"} {
+		e := valid()
+		e.Edition = name
+		if name == "evaluation" {
+			e.Expires = e.IssuedAt.Add(MaxEvaluation)
+			e.HostID = "host-1"
+		}
+		if _, err := Sign(priv, e); err != nil {
+			t.Errorf("edition %q refused: %v", name, err)
+		}
+	}
+}
+
+func TestAnEvaluationLicenseIsBoundToOneHost(t *testing.T) {
+	_, priv := keys(t)
+	e := valid()
+	e.Edition = EditionEvaluation
+	e.Expires = e.IssuedAt.Add(MaxEvaluation)
+	e.HostID = AnyHost
+	if _, err := Sign(priv, e); err == nil {
+		t.Error("a trial that runs on any host was signed")
+	}
+}
+
+// time.Now() carries a monotonic clock reading that JSON drops: Sign must judge the same duration Verify will.
+func TestTheThirtyDayRuleIgnoresTheMonotonicClock(t *testing.T) {
+	_, priv := keys(t)
+	issued := time.Now()
+	e := valid()
+	e.Edition = EditionEvaluation
+	e.IssuedAt = issued
+	e.Expires = issued.Add(MaxEvaluation) // computed from the same reading: exactly 30 days
+	if _, err := Sign(priv, e); err != nil {
+		t.Errorf("a 30-day trial built from one time.Now() was refused: %v", err)
+	}
+	// Two readings a few nanoseconds apart that wall-clock-compare as more than 30 days must still be refused.
+	e.Expires = time.Now().Add(MaxEvaluation + time.Millisecond)
+	if _, err := Sign(priv, e); err == nil {
+		t.Error("a trial longer than 30 days was signed")
+	}
+}
+
+func FuzzSignedEvaluate(f *testing.F) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	f.Add("evaluation", int64(0), int64(30*24*3600), false, int64(100))
+	f.Add("enterprise", int64(0), int64(3600), true, int64(7200))
+	f.Fuzz(func(t *testing.T, edition string, issuedOff, lifeSecs int64, perpetual bool, nowOff int64) {
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		e := Entitlements{Version: 1, ID: "x", Edition: edition, HostID: "host-1", MaxSessions: 10,
+			Features: []Feature{FeatureCore, FeatureHA}, IssuedAt: base.Add(time.Duration(issuedOff%1e6) * time.Second), Perpetual: perpetual}
+		if !perpetual {
+			e.Expires = e.IssuedAt.Add(time.Duration(lifeSecs%1e8) * time.Second)
+		}
+		blob, err := Sign(priv, e)
+		if err != nil {
+			return
+		}
+		at := base.Add(time.Duration(nowOff%1e9) * time.Second)
+		st, err := Evaluate(pub, blob, "host-1", at)
+		if err != nil {
+			return
+		}
+		if e.Edition == EditionEvaluation && (e.Perpetual || st.State == StateGrace) {
+			t.Fatalf("evaluation license perpetual or in grace: %+v", st)
+		}
+		if st.State == StateExpired && st.Entitlements.Has(FeatureHA) {
+			t.Fatalf("an expired license still grants features: %+v", st)
+		}
+	})
 }

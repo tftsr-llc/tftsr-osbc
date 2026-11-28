@@ -76,7 +76,7 @@ AudioCodes hides topology by terminating both legs (a back-to-back user agent). 
 - **CDR.** Per leg plus one record per session, about 90 fields in AudioCodes; ours covers identifiers (session, leg, Call-ID, tags, a global session id, a persistent per-node sequence with boot id for gap detection), signaling and routing (addresses, transport, TLS facts, URIs before and after manipulation, trunk, interface, route, attempt, timestamps, post-dial delay, termination reasons), media (coder, SRTP, latched endpoints, packet counts, loss, jitter, round-trip time, MOS), a recorded flag with the SIPREC session id, and NENA fields (emergency flag, service URN, i3 call and incident ids, a PIDF-LO-present flag only). Sinks: rotated gzip files with SFTP push, syslog, HTTPS JSON, and the LogEvent stream. Masking happens at read time by permission (911 records have retention and forensic value); purge needs dual control and respects legal hold.
 - **Syslog and diagnostics.** RFC 5424 over TLS with a disk spool, application names `osbc-sip|cdr|audit|sys`, structured data with node, boot, sequence and session ids, credentials always masked. A built-in SIP ladder (AudioCodes needs a paid network manager for it), timed packet capture that stops itself and is audited, log filters, ping and nslookup, and **scheduled synthetic test calls to `urn:service:test.sos`** with an alarm on failure: the highest-value addition beyond AudioCodes.
 - **Time.** chrony with at least three sources and NTS or SHA-based keys (MD5 is weak), UTC everywhere, alarms on unsynchronized, large offset and any clock step; no SIP Date-header sync (an attacker-influenced clock). A hostname field feeds the prompt, SNMP name, certificate subject names and file names.
-- **Licensing.** Adopt capacity dimensions (sessions, transcoding, SIPREC streams, WebRTC, registered users) and a two-host file for an HA pair, with sessions counted once for the active node. Reject restart on install (apply without a restart, with a diff first and the previous key kept), and reject AudioCodes' behaviour of stopping new calls when the license server is lost past a grace period and discarding pool licenses after a long loss. **Expiry and the session cap must never cut off emergency calls**: an expired or unreachable license degrades to the Community tier with alarms, never to zero, and an over-cap emergency call is admitted and flagged. License-server pools become signed, time-boxed leases per node. The clock-rollback defence becomes critical-path for lease expiry.
+- **Licensing.** Adopt capacity dimensions (sessions, transcoding, SIPREC streams, WebRTC, registered users) and a two-host file for an HA pair, with sessions counted once for the active node. Reject restart on install (apply without a restart, with a diff first and the previous key kept), and reject AudioCodes' behaviour of stopping new calls when the license server is lost past a grace period and discarding pool licenses after a long loss. **An expired license keeps working for 90 days (the grace period) with loud notices, then falls back to the free tier, which has no 911 features** (owner decision); an over-cap emergency call on a licensed host is admitted and flagged. License-server pools become signed, time-boxed leases per node. The clock-rollback defence becomes critical-path for lease expiry.
 
 ## 7. Schema v2 (additive, byte-identical for existing configurations)
 
@@ -84,11 +84,15 @@ New optional top-level entities, all named: `interfaces[]` (NIC roles), `sip_int
 
 ## 8. Decisions that are the owner's
 
-1. **LoST and HELD scope.** Pure border control function that carries location, or also route by LoST (ESRP-lite)? In i3 these belong to the ECRF and LIS. If routing by LoST, a call must still route when the ECRF is down (default route or PSAP list).
-2. **Free tier and HA.** The plan makes HA, SIPREC, transcoding and sessions above 5 licensed. For a life-safety product: should a single recording server and HA be available without a paid license, and should the sixth simultaneous call on the free tier be refused (emergency overflow allowance)?
-3. **Emergency class opt-in.** Whether `allowed_sources` (not only trunks) may mark emergency calls.
-4. **Drain policy default.** Reject new calls and wait for answered calls with no forced hang-up (recommended), or a forced end at a timeout.
-5. **Topology hiding model.** Proxy with header passthrough (current) versus back-to-back, and `topos` versus `topoh`.
+Decided on 2026-11-28:
+- **LoST routing is in scope** as a paid Enterprise feature (ESRP-lite: the SBC asks an ECRF and routes by the answer, falling back to configured routes when the ECRF is down). HELD stays outside the SBC.
+- **SIPREC is a paid tier and HA is a paid tier. Every 911 feature is paid; there are none in the free tier.** The free tier is marketed to small businesses that do not run 911 service; Enterprise features are for 911 and enterprise customers that need more than basic call delivery. See [LICENSING.md](LICENSING.md).
+- **An expired license has a 90-day grace period**, fully working, with a critical alarm, banners and a status field that say the license is expired and the system is not operating under a valid license; then the host falls back to the free tier. This replaces the earlier "never refuse an emergency call in any tier" proposal and the section 6 wording that an over-cap emergency call is admitted: those apply to licensed (Enterprise) hosts only.
+
+Still open:
+1. **Emergency marking.** May `allowed_sources` (not only trunks) mark emergency calls? Recommended: trunks only.
+2. **Drain default.** Reject new calls and wait for answered calls, with no forced hang-up (recommended), or force an end at a timeout.
+3. **Topology hiding model.** Proxy with header passthrough (current) or back-to-back; `topos` or `topoh`.
 
 ## 9. Details to verify before building
 

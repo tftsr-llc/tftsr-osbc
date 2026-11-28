@@ -22,7 +22,16 @@ import (
 // Feature is a licensable capability.
 type Feature string
 
-// Known features. Core, NENA and TLS are free; the rest need a license.
+// Known features. Only core and TLS are free: the free tier is for small businesses that do not run 911 service,
+// and every 911 feature is paid (owner decision, 2026-11-28). High availability, call recording (SIPREC), LoST
+// routing and the NENA/911 features are Enterprise features, each with its own flag.
+//
+// FeatureNENA is the umbrella flag for the NENA i3 / 911 feature set (the emergency class and its protections,
+// i3 event packages, i3 mutual-TLS PKI, MSRP text relay). It is not free and a license never gets it for free: it
+// must list it. Give a separately sold 911 feature its own flag rather than reusing this one. Plain proxy
+// behaviour (the SBC does not rewrite headers and bodies it does not own) is not a feature and is not gated.
+// A license issued with "lost" is refused by a build that predates it, so the license server must not issue it
+// to older hosts.
 const (
 	FeatureCore        Feature = "core"
 	FeatureNENA        Feature = "nena"
@@ -30,6 +39,7 @@ const (
 	FeatureHA          Feature = "ha"
 	FeatureTranscoding Feature = "transcoding"
 	FeatureSIPREC      Feature = "siprec"
+	FeatureLoST        Feature = "lost"
 	FeatureClustering  Feature = "clustering"
 	FeatureWebRTC      Feature = "webrtc"
 )
@@ -45,11 +55,11 @@ const (
 	currentVersion = 1
 )
 
-var freeFeatures = []Feature{FeatureCore, FeatureNENA, FeatureTLS}
+var freeFeatures = []Feature{FeatureCore, FeatureTLS}
 
 var known = map[Feature]bool{
 	FeatureCore: true, FeatureNENA: true, FeatureTLS: true, FeatureHA: true,
-	FeatureTranscoding: true, FeatureSIPREC: true, FeatureClustering: true, FeatureWebRTC: true,
+	FeatureTranscoding: true, FeatureSIPREC: true, FeatureLoST: true, FeatureClustering: true, FeatureWebRTC: true,
 }
 
 // Entitlements describe what an installation may do. Field order is the
@@ -118,6 +128,20 @@ func Sign(priv ed25519.PrivateKey, e Entitlements) (string, error) {
 // validity window. hostID must be the caller's normalised host ID (non-empty).
 func Verify(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Entitlements, error) {
 	var zero Entitlements
+	e, err := open(pub, blob, hostID)
+	if err != nil {
+		return zero, err
+	}
+	if err := check(e, hostID, now); err != nil {
+		return zero, err
+	}
+	return withFree(e), nil
+}
+
+// open checks the shape and the signature of a license and decodes it. It checks nothing about time, the host
+// or the content: those are the callers' policy.
+func open(pub ed25519.PublicKey, blob, hostID string) (Entitlements, error) {
+	var zero Entitlements
 	blob = strings.TrimSpace(blob)
 	if len(blob) > maxBlobBytes || len(pub) != ed25519.PublicKeySize || hostID == "" ||
 		hostID != NormalizeHostID(hostID) {
@@ -136,19 +160,79 @@ func Verify(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Entitlem
 		!ed25519.Verify(pub, append([]byte(domain), raw...), sig) {
 		return zero, invalid("bad signature")
 	}
-	e, err := decodeStrict(raw)
-	if err != nil {
-		return zero, err
-	}
-	if err := check(e, hostID, now); err != nil {
-		return zero, err
-	}
-	for _, f := range freeFeatures { // a license never removes free-tier features
+	return decodeStrict(raw)
+}
+
+// withFree adds the free-tier features: a license never removes them.
+func withFree(e Entitlements) Entitlements {
+	for _, f := range freeFeatures {
 		if !e.Has(f) {
 			e.Features = append(e.Features, f)
 		}
 	}
-	return e, nil
+	return e
+}
+
+// GracePeriod is how long an expired Enterprise license keeps working (owner decision, 2026-11-28: 90 days). It
+// exists so that a lapsed renewal cannot end 911 service by itself. The caller must tell the operator loudly the
+// whole time: the license is expired and the system is not operating under a valid license. After the grace
+// period the host falls back to the free tier, which has no 911 features.
+const GracePeriod = 90 * 24 * time.Hour
+
+// Editions. The set is closed and matched exactly (the license is canonical JSON, so no case folding is needed):
+// a label the code does not know, a typo or a renamed trial, is refused at issuance instead of quietly becoming an
+// Enterprise-class license with a grace period. A new edition needs a new build.
+const (
+	EditionEnterprise = "enterprise"
+	// EditionEvaluation is a trial: at most MaxEvaluation, never perpetual, bound to one host, and with no grace
+	// period (the grace period is for paying customers).
+	EditionEvaluation = "evaluation"
+	MaxEvaluation     = 30 * 24 * time.Hour
+)
+
+func isEvaluation(e Entitlements) bool { return e.Edition == EditionEvaluation }
+
+// State is where a license stands at a given time.
+type State string
+
+// License states.
+const (
+	StateActive  State = "active"  // valid
+	StateGrace   State = "grace"   // expired, still fully working until GraceEnds; notify
+	StateExpired State = "expired" // grace period over: the free tier applies
+)
+
+// Status is the result of Evaluate.
+type Status struct {
+	State        State
+	Entitlements Entitlements // what the host may do now (Free() once expired)
+	Expires      time.Time    // when the license expired or will expire (zero if perpetual)
+	GraceEnds    time.Time    // end of the grace period (zero while active)
+}
+
+// Evaluate is Verify with the grace period: a license that has expired less than GracePeriod ago still carries
+// all its features and capacity (StateGrace), and one that expired longer ago yields the free tier
+// (StateExpired). A bad signature, another host's license or a license that is not yet valid is still an error.
+func Evaluate(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Status, error) {
+	e, err := open(pub, blob, hostID)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := checkBinding(e, hostID, now); err != nil {
+		return Status{}, err
+	}
+	e = withFree(e)
+	if e.Perpetual || now.Before(e.Expires) {
+		return Status{State: StateActive, Entitlements: e, Expires: e.Expires}, nil
+	}
+	if isEvaluation(e) {
+		return Status{State: StateExpired, Entitlements: Free(), Expires: e.Expires, GraceEnds: e.Expires}, nil
+	}
+	end := e.Expires.Add(GracePeriod)
+	if now.Before(end) {
+		return Status{State: StateGrace, Entitlements: e, Expires: e.Expires, GraceEnds: end}, nil
+	}
+	return Status{State: StateExpired, Entitlements: Free(), Expires: e.Expires, GraceEnds: end}, nil
 }
 
 func decodeStrict(raw []byte) (Entitlements, error) {
@@ -174,6 +258,8 @@ func checkContent(e Entitlements) error {
 		return invalid("version")
 	case e.ID == "" || e.Edition == "":
 		return invalid("identity")
+	case e.Edition != EditionEnterprise && e.Edition != EditionEvaluation:
+		return invalid("unknown edition")
 	case e.MaxSessions < FreeSessions:
 		return invalid("session cap below free tier")
 	case e.IssuedAt.IsZero():
@@ -182,6 +268,12 @@ func checkContent(e Entitlements) error {
 		return invalid("exactly one of perpetual or expires is required")
 	case !e.Perpetual && !e.Expires.After(e.IssuedAt):
 		return invalid("expires must be after issued_at")
+	case isEvaluation(e) && (e.Perpetual || e.HostID == AnyHost):
+		return invalid("an evaluation license is never perpetual and is bound to one host")
+	// Round(0) drops the monotonic clock reading time.Now() carries (JSON drops it too), so Sign and Verify
+	// compare the same wall-clock duration.
+	case isEvaluation(e) && e.Expires.Round(0).Sub(e.IssuedAt.Round(0)) > MaxEvaluation:
+		return invalid("an evaluation license is at most 30 days")
 	}
 	seen := map[Feature]bool{}
 	for _, f := range e.Features {
@@ -196,7 +288,8 @@ func checkContent(e Entitlements) error {
 	return nil
 }
 
-func check(e Entitlements, hostID string, now time.Time) error {
+// checkBinding checks everything but expiry: content, the host and the start of validity.
+func checkBinding(e Entitlements, hostID string, now time.Time) error {
 	if err := checkContent(e); err != nil {
 		return err
 	}
@@ -205,7 +298,15 @@ func check(e Entitlements, hostID string, now time.Time) error {
 		return invalid("host mismatch")
 	case now.Before(e.IssuedAt):
 		return invalid("not yet valid")
-	case !e.Perpetual && !now.Before(e.Expires):
+	}
+	return nil
+}
+
+func check(e Entitlements, hostID string, now time.Time) error {
+	if err := checkBinding(e, hostID, now); err != nil {
+		return err
+	}
+	if !e.Perpetual && !now.Before(e.Expires) {
 		return invalid("expired")
 	}
 	return nil
