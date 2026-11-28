@@ -23,6 +23,7 @@ Status key: [ ] not started, [~] in progress, [x] done. Update this file in ever
 - [ ] **ACTION ITEM (M2, own PR + security review): MSRP relay for text-to-911 and RCS.** RTPEngine cannot relay MSRP, so the SBC currently refuses any SDP with an MSRP stream (488) rather than leak the sender's address. Build an MSRP relay (RFC 4976 back-to-back: terminate the caller's TCP/TLS MSRP session, open one to the callee, forward SEND/REPORT frames, enforce size and rate limits) and rewrite `a=path` and `c=` to the relay's address in the SDP, so the egress check passes. Test with callgen, which already has an MSRP engine (`server/internal/msrp`, RCS sessions, listener 2855): callgen A -> SBC -> callgen B with MSRP, plus audio+MSRP calls. Until then text-to-911 over MSRP is refused.
 - [ ] RTPEngine transcoding (needs ffmpeg-devel and spandsp-devel, not in Rocky/EPEL) and the kernel forwarding module (per-kernel build)
 - [ ] Sign our RPMs. (The Kamailio repo is already pinned with gpgcheck and repo_gpgcheck, and its key fingerprint is verified at build time.)
+- [x] `osbc-render` (`cmd/osbc-render`, `internal/deploy`): strict config parse, render, atomic install of the generated files. Open: a VM role / package that runs it at boot and on change, with `kamailio -c` and a reload.
 - [ ] Config engine and API v1 (trunks, routes, manipulation); OpenAPI spec
 - [ ] CLI core (`osbc-cli`)
 - [ ] Callgen smoke test: register, call, media

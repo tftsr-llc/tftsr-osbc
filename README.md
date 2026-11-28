@@ -20,6 +20,9 @@ Status: **M1 Foundation in progress.** See [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Source ACL and flood protection:** deny-by-default allow list (trunks, by address or FQDN, plus `allowed_sources`: IPs, CIDRs of any width, FQDNs), per-source and
   global INVITE limits with bans for unknown sources, 503 with Retry-After for trusted ones, rate-limited
   warnings and an explicit shared-memory size; host names are resolved by a timer, never on a call ([CONFIG.md](docs/CONFIG.md#security-source-acl-and-flood-limits)).
+- **Deploying a configuration:** `osbc-render -config osbc.json -root /` validates the document (unknown fields are
+  refused), renders the Kamailio files and installs them atomically under `/etc/kamailio` and `/etc/sysconfig`
+  ([CONFIG.md](docs/CONFIG.md#installing-the-generated-files-osbc-render)).
 - **Config model and renderer:** a validated JSON configuration is rendered into Kamailio files and checked with
   the real `kamailio -c`; the whole flow is exercised by a real-stack integration suite (`make integration`).
 

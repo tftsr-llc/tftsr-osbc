@@ -1,0 +1,597 @@
+package deploy
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"gogs.tftsr.com/sarman/tftsr-osbc/internal/config"
+	"gogs.tftsr.com/sarman/tftsr-osbc/internal/render"
+)
+
+func files() render.Files {
+	return render.Files{
+		"kamailio.cfg":       "cfg\n",
+		"routes.cfg":         "routes\n",
+		"osbc-egress.js":     "js\n",
+		"kamailio.sysconfig": "SHM_MEMORY=256\n",
+		"osbc-dns.sh":        "dns\n",
+	}
+}
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p) //nolint:gosec // test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestInstallWritesEveryFileWhereTheServiceReadsIt(t *testing.T) {
+	root := t.TempDir()
+	changed, err := Install(root, files())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 5 {
+		t.Errorf("changed = %v, want all five", changed)
+	}
+	want := map[string]string{
+		"etc/kamailio/kamailio.cfg":   "cfg\n",
+		"etc/kamailio/routes.cfg":     "routes\n",
+		"etc/kamailio/osbc-egress.js": "js\n",
+		"etc/kamailio/osbc-dns.sh":    "dns\n",
+		"etc/sysconfig/kamailio":      "SHM_MEMORY=256\n",
+	}
+	for p, c := range want {
+		if got := read(t, filepath.Join(root, p)); got != c {
+			t.Errorf("%s = %q, want %q", p, got, c)
+		}
+		fi, err := os.Stat(filepath.Join(root, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o644 {
+			t.Errorf("%s mode = %v, want 0644 whatever the umask", p, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestInstallIsIdempotentAndReportsOnlyWhatChanged(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := Install(root, files())
+	if err != nil || len(changed) != 0 {
+		t.Fatalf("second install changed %v, err %v", changed, err)
+	}
+	f := files()
+	f["routes.cfg"] = "routes v2\n"
+	changed, err = Install(root, f)
+	if err != nil || len(changed) != 1 || changed[0] != "routes.cfg" {
+		t.Fatalf("changed = %v, err %v, want only routes.cfg", changed, err)
+	}
+}
+
+func TestInstallRemovesAStaleResolverScript(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	f := files()
+	delete(f, "osbc-dns.sh") // the configuration no longer has a host name
+	changed, err := Install(root, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/kamailio/osbc-dns.sh")); !os.IsNotExist(err) {
+		t.Errorf("stale osbc-dns.sh still present: %v", err)
+	}
+	found := false
+	for _, c := range changed {
+		found = found || c == "osbc-dns.sh"
+	}
+	if !found {
+		t.Errorf("removal not reported: %v", changed)
+	}
+}
+
+func TestInstallRefusesAnUnknownFileAndWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	f := files()
+	f["../../etc/passwd"] = "x"
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("an unknown file name was accepted")
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("something was written: %v", entries)
+	}
+}
+
+func TestInstallRefusesAMissingCoreFile(t *testing.T) {
+	root := t.TempDir()
+	f := files()
+	delete(f, "routes.cfg")
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("an incomplete set was installed")
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("something was written: %v", entries)
+	}
+}
+
+func TestAFailureChangesNoFile(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	// Make the sysconfig directory impossible to use: a file where the directory belongs.
+	if err := os.RemoveAll(filepath.Join(root, "etc/sysconfig")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc/sysconfig"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := files()
+	f["kamailio.cfg"] = "cfg v2\n"
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/kamailio.cfg")); got != "cfg\n" {
+		t.Errorf("kamailio.cfg changed to %q although the install failed", got)
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, "etc/kamailio"))
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "tmp") {
+			t.Errorf("temporary file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestInstallReplacesASymlinkInsteadOfFollowingIt(t *testing.T) {
+	root := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc/kamailio"), 0o755); err != nil { //nolint:gosec // test dir
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(root, "etc/kamailio/kamailio.cfg")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, victim); got != "keep" {
+		t.Errorf("the symlink target was overwritten: %q", got)
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/kamailio.cfg")); got != "cfg\n" {
+		t.Errorf("kamailio.cfg = %q", got)
+	}
+}
+
+func TestInstallRefusesARootThatIsNotADirectory(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(f, files()); err == nil {
+		t.Fatal("a file was accepted as the root")
+	}
+	if _, err := Install("", files()); err == nil {
+		t.Fatal("an empty root was accepted")
+	}
+}
+
+func TestInstallPathsMatchThePathsTheConfigurationNames(t *testing.T) {
+	if "/"+targets["osbc-egress.js"].path != render.EgressJSPath {
+		t.Errorf("egress checker installs at %s but kamailio.cfg loads %s", targets["osbc-egress.js"].path, render.EgressJSPath)
+	}
+	if "/"+targets["osbc-dns.sh"].path != render.DNSScriptPath {
+		t.Errorf("resolver installs at %s but kamailio.cfg runs %s", targets["osbc-dns.sh"].path, render.DNSScriptPath)
+	}
+}
+
+func TestEverythingTheRendererProducesCanBeInstalled(t *testing.T) {
+	c := config.Config{
+		Listen:    config.Listen{Address: "192.0.2.10", UDPPort: 5060},
+		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
+		Trunks:    []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5060, Transport: "udp"}},
+		Routes:    []config.Route{{Name: "r", Prefix: "1", Trunk: "pbx"}},
+	}
+	f, err := render.Kamailio(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(t.TempDir(), f); err != nil {
+		t.Fatalf("renderer output is not installable: %v", err)
+	}
+}
+
+func installV1(t *testing.T, root string) {
+	t.Helper()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func v2() render.Files {
+	f := files()
+	for k := range f {
+		f[k] = "v2 " + f[k]
+	}
+	return f
+}
+
+func leftovers(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), ".osbc-") {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+func TestEveryTargetIsInstalled(t *testing.T) {
+	// The order is derived from the table, so a target added to it can never be checked but not written.
+	got := order()
+	if len(got) != len(targets) || got[len(got)-1] != "kamailio.cfg" {
+		t.Fatalf("order = %v", got)
+	}
+	seen := map[string]bool{}
+	for _, n := range got {
+		if _, ok := targets[n]; !ok || seen[n] {
+			t.Errorf("order has %q: unknown or twice", n)
+		}
+		seen[n] = true
+	}
+}
+
+func TestAFailedRenameRestoresEveryFileAlreadyReplaced(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	calls := 0
+	real := rename
+	rename = func(a, b string) error {
+		calls++
+		if calls == 4 { // the fourth file: three are already replaced
+			return errors.New("injected rename failure")
+		}
+		return real(a, b)
+	}
+	t.Cleanup(func() { rename = real })
+	if _, err := Install(root, v2()); err == nil {
+		t.Fatal("expected an error")
+	}
+	for name, tg := range targets {
+		if got := read(t, filepath.Join(root, tg.path)); got != files()[name] {
+			t.Errorf("%s = %q after the failed install, want the old content", name, got)
+		}
+	}
+	if l := leftovers(t, root); len(l) != 0 {
+		t.Errorf("left behind: %v", l)
+	}
+}
+
+func TestAFailedRenameOfANewInstallRemovesTheFilesAlreadyWritten(t *testing.T) {
+	root := t.TempDir()
+	calls := 0
+	real := rename
+	rename = func(a, b string) error {
+		calls++
+		if calls == 3 {
+			return errors.New("injected rename failure")
+		}
+		return real(a, b)
+	}
+	t.Cleanup(func() { rename = real })
+	if _, err := Install(root, files()); err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, tg := range targets {
+		if _, err := os.Lstat(filepath.Join(root, tg.path)); !os.IsNotExist(err) {
+			t.Errorf("%s exists after a failed first install", tg.path)
+		}
+	}
+	if l := leftovers(t, root); len(l) != 0 {
+		t.Errorf("left behind: %v", l)
+	}
+}
+
+func TestInstallReplacesAFileThatIsNotOwnedByTheInstaller(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	real := fileUID
+	fileUID = func() int { return os.Geteuid() + 1 } // as if the service user owned the files
+	t.Cleanup(func() { fileUID = real })
+	changed, err := Install(root, files())
+	if err != nil || len(changed) != 5 {
+		t.Fatalf("changed %v, err %v: files owned by someone else must be replaced", changed, err)
+	}
+}
+
+func TestInstallRefusesASymlinkedOrWritableDirectory(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0o755); err != nil { //nolint:gosec // test dir
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(root, "etc/kamailio")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, files()); err == nil {
+		t.Fatal("a symlinked etc/kamailio was followed")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("wrote through the symlink: %v", entries)
+	}
+
+	root2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root2, "etc/kamailio"), 0o755); err != nil { //nolint:gosec // test dir
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root2, "etc/kamailio"), 0o777); err != nil { //nolint:gosec // the case under test
+		t.Fatal(err)
+	}
+	if _, err := Install(root2, files()); err == nil {
+		t.Fatal("a world-writable etc/kamailio was accepted")
+	}
+}
+
+func TestCreatedDirectoriesAreReadableWhateverTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	root := t.TempDir()
+	installV1(t, root)
+	for _, d := range []string{"etc", "etc/kamailio", "etc/sysconfig"} {
+		fi, err := os.Stat(filepath.Join(root, d))
+		if err != nil || fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v %v, want 0755", d, fi, err)
+		}
+	}
+}
+
+func TestAFailureRemovesTheDirectoriesItCreated(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0o755); err != nil { //nolint:gosec // test dir
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc/sysconfig"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, files()); err == nil {
+		t.Fatal("expected an error")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "etc/kamailio")); !os.IsNotExist(err) {
+		t.Errorf("etc/kamailio was created and left behind: %v", err)
+	}
+}
+
+func TestOldTemporaryFilesAreSweptButFreshOnesKept(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	dir := filepath.Join(root, "etc/kamailio")
+	old, fresh := filepath.Join(dir, ".osbc-tmp-old"), filepath.Join(dir, ".osbc-tmp-fresh")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, v2()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(old); !os.IsNotExist(err) {
+		t.Errorf("an interrupted run's temporary file was not swept: %v", err)
+	}
+	if _, err := os.Lstat(fresh); err != nil {
+		t.Errorf("a recent temporary file (maybe a concurrent run's) was removed: %v", err)
+	}
+}
+
+func TestAStaleResolverThatCannotBeRemovedFailsBeforeAnythingChanges(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	p := filepath.Join(root, "etc/kamailio/osbc-dns.sh")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p, "sub"), 0o755); err != nil { //nolint:gosec // test dir
+		t.Fatal(err)
+	}
+	f := v2()
+	delete(f, "osbc-dns.sh")
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/kamailio.cfg")); got != "cfg\n" {
+		t.Errorf("kamailio.cfg changed to %q although the install failed", got)
+	}
+}
+
+func failNthRename(t *testing.T, n int) {
+	t.Helper()
+	calls := 0
+	real := rename
+	rename = func(a, b string) error {
+		calls++
+		if calls == n {
+			return errors.New("injected rename failure")
+		}
+		return real(a, b)
+	}
+	t.Cleanup(func() { rename = real })
+}
+
+func TestRollbackRestoresASymlinkThatWasMovedAside(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	target := filepath.Join(t.TempDir(), "real-routes")
+	if err := os.WriteFile(target, []byte("linked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/kamailio/routes.cfg")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	failNthRename(t, 5) // kamailio.cfg, the last
+	if _, err := Install(root, v2()); err == nil {
+		t.Fatal("expected an error")
+	}
+	if dest, err := os.Readlink(p); err != nil || dest != target {
+		t.Errorf("the symlink was not restored: %q %v", dest, err)
+	}
+	if l := leftovers(t, root); len(l) != 0 {
+		t.Errorf("left behind: %v", l)
+	}
+}
+
+func TestTheResolverIsUntouchedWhenTheRunFailsBeforeTheRemoval(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	f := v2()
+	delete(f, "osbc-dns.sh")
+	failNthRename(t, 4) // kamailio.cfg, the last of the four replaced files
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/osbc-dns.sh")); got != "dns\n" {
+		t.Errorf("osbc-dns.sh = %q after the rollback, want the old script", got)
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/kamailio.cfg")); got != "cfg\n" {
+		t.Errorf("kamailio.cfg = %q", got)
+	}
+	if l := leftovers(t, root); len(l) != 0 {
+		t.Errorf("left behind: %v", l)
+	}
+}
+
+func TestAnOldFileIsNeverDeletedWhenItCannotBePutBack(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	failNthRename(t, 5)
+	realRestore := restore
+	restore = func(a, b string) error { return errors.New("injected restore failure") }
+	t.Cleanup(func() { restore = realRestore })
+	_, err := Install(root, v2())
+	if err == nil || !strings.Contains(err.Error(), ".osbc-prev-") {
+		t.Fatalf("the error must say where the old files are kept: %v", err)
+	}
+	// Every old file is still on disk under its backup name.
+	kept := leftovers(t, root)
+	var prev int
+	for _, p := range kept {
+		if strings.Contains(p, ".osbc-prev-") {
+			prev++
+		}
+	}
+	if prev != 5 {
+		t.Errorf("kept %d backups, want 5 (one per installed file): %v", prev, kept)
+	}
+}
+
+func TestInstallRefusesADirectoryOwnedBySomeoneElse(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	real := dirUID
+	dirUID = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { dirUID = real })
+	if _, err := Install(root, v2()); err == nil {
+		t.Fatal("a directory the service user could own was accepted")
+	}
+}
+
+func TestSweepLeavesBackupsAloneWhateverTheirAge(t *testing.T) {
+	// A hard-link backup carries the old file's modification time, so age says nothing about it.
+	root := t.TempDir()
+	installV1(t, root)
+	prev := filepath.Join(root, "etc/kamailio/.osbc-prev-routes.cfg")
+	if err := os.WriteFile(prev, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(prev, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(prev); err != nil {
+		t.Errorf("a backup was swept: %v", err)
+	}
+}
+
+func TestAKeptBackupIsNeverOverwrittenByTheNextRun(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	prev := filepath.Join(root, "etc/kamailio/.osbc-prev-routes.cfg")
+	if err := os.WriteFile(prev, []byte("the only copy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Install(root, v2())
+	if err == nil || !strings.Contains(err.Error(), ".osbc-prev-routes.cfg") {
+		t.Fatalf("expected an error naming the kept backup: %v", err)
+	}
+	if got := read(t, prev); got != "the only copy\n" {
+		t.Errorf("the backup was changed: %q", got)
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/kamailio.cfg")); got != "cfg\n" {
+		t.Errorf("kamailio.cfg = %q: nothing may change when the run is refused", got)
+	}
+}
+
+func TestABackupThatIsStillTheInstalledFileDoesNotBlockTheNextRun(t *testing.T) {
+	// A run killed after it set the old file aside but before it replaced it leaves a second name for it.
+	root := t.TempDir()
+	installV1(t, root)
+	dest := filepath.Join(root, "etc/kamailio/routes.cfg")
+	if err := os.Link(dest, filepath.Join(root, "etc/kamailio/.osbc-prev-routes.cfg")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(root, v2()); err != nil {
+		t.Fatal(err)
+	}
+	if l := leftovers(t, root); len(l) != 0 {
+		t.Errorf("left behind: %v", l)
+	}
+}
+
+func TestAResolverIsRemovedOnlyAfterTheNewMainConfigIsInPlace(t *testing.T) {
+	root := t.TempDir()
+	installV1(t, root)
+	f := v2()
+	delete(f, "osbc-dns.sh")
+	dns := filepath.Join(root, "etc/kamailio/osbc-dns.sh")
+	real := rename
+	rename = func(a, b string) error {
+		if strings.HasSuffix(b, "/kamailio.cfg") {
+			if _, err := os.Lstat(dns); err != nil {
+				t.Errorf("the old kamailio.cfg lost its resolver script before the new one was installed: %v", err)
+			}
+		}
+		return real(a, b)
+	}
+	t.Cleanup(func() { rename = real })
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dns); !os.IsNotExist(err) {
+		t.Errorf("the resolver script was not removed: %v", err)
+	}
+}

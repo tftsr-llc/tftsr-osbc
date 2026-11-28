@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const goodConfig = `{
+  "listen": {"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["127.0.0.1"]},
+  "trunks": [{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}],
+  "routes": [{"name": "us", "prefix": "1", "trunk": "carrier-a"}]
+}`
+
+func run1(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func cfgFile(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "osbc.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRenderInstallsTheFiles(t *testing.T) {
+	root := t.TempDir()
+	code, out, errs := run1(t, "", "-config", cfgFile(t, goodConfig), "-root", root)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	for _, p := range []string{"etc/kamailio/kamailio.cfg", "etc/kamailio/routes.cfg", "etc/kamailio/osbc-egress.js", "etc/sysconfig/kamailio"} {
+		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if !strings.Contains(out, "kamailio.cfg") {
+		t.Errorf("output does not list the changed files: %q", out)
+	}
+}
+
+func TestRenderReadsTheConfigurationFromStandardInput(t *testing.T) {
+	root := t.TempDir()
+	if code, _, errs := run1(t, goodConfig, "-config", "-", "-root", root); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+}
+
+func TestRenderRefusesAnInvalidConfigurationAndWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	bad := strings.Replace(goodConfig, `"prefix": "1"`, `"prefix": "1\"; drop"`, 1)
+	code, _, errs := run1(t, "", "-config", cfgFile(t, bad), "-root", root)
+	if code != 1 || errs == "" {
+		t.Fatalf("exit %d, stderr %q, want 1 and a message", code, errs)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("something was written: %v", entries)
+	}
+}
+
+func TestRenderRefusesAMisspelledFieldRatherThanIgnoringIt(t *testing.T) {
+	root := t.TempDir()
+	typo := strings.Replace(goodConfig, `"routes"`, `"security": {"allowd_sources": ["10.0.0.0/8"]}, "routes"`, 1)
+	if code, _, errs := run1(t, "", "-config", cfgFile(t, typo), "-root", root); code != 1 || !strings.Contains(errs, "allowd_sources") {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+}
+
+func TestRenderRefusesTrailingDataAndHugeInput(t *testing.T) {
+	root := t.TempDir()
+	if code, _, _ := run1(t, "", "-config", cfgFile(t, goodConfig+goodConfig), "-root", root); code != 1 {
+		t.Errorf("trailing document accepted: exit %d", code)
+	}
+	huge := goodConfig[:len(goodConfig)-1] + `, "pad": "` + strings.Repeat("a", 2<<20) + `"}`
+	if code, _, _ := run1(t, "", "-config", cfgFile(t, huge), "-root", root); code != 1 {
+		t.Errorf("a 2 MiB document was accepted: exit %d", code)
+	}
+}
+
+func TestRenderNeedsAnExplicitRootAndConfig(t *testing.T) {
+	if code, _, _ := run1(t, "", "-config", cfgFile(t, goodConfig)); code != 2 {
+		t.Errorf("missing -root: exit %d, want 2", code)
+	}
+	if code, _, _ := run1(t, "", "-root", t.TempDir()); code != 2 {
+		t.Errorf("missing -config: exit %d, want 2", code)
+	}
+}
+
+func TestDryRunWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	code, out, errs := run1(t, "", "-config", cfgFile(t, goodConfig), "-root", root, "-dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("dry run wrote %v", entries)
+	}
+	if !strings.Contains(out, "kamailio.cfg") {
+		t.Errorf("dry run does not list the files: %q", out)
+	}
+}
+
+func TestRenderRefusesExtraArgumentsAndUnknownFlags(t *testing.T) {
+	root := t.TempDir()
+	cfg := cfgFile(t, goodConfig)
+	if code, _, _ := run1(t, "", "-config", cfg, "-root", root, "extra"); code != 2 {
+		t.Errorf("extra argument: exit %d, want 2", code)
+	}
+	if code, _, _ := run1(t, "", "-config", cfg, "-root", root, "-nope"); code != 2 {
+		t.Errorf("unknown flag: exit %d, want 2", code)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("something was written: %v", entries)
+	}
+}

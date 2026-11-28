@@ -349,3 +349,56 @@ func TestSecurityHostsAreSeparatedAndLowerCased(t *testing.T) {
 		t.Fatalf("networks: %v", got)
 	}
 }
+
+func TestParseIsStrict(t *testing.T) {
+	good := `{"listen":{"address":"192.0.2.10","udp_port":5060}}`
+	if _, err := Parse(strings.NewReader(good)); err != nil {
+		t.Fatalf("good document: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"unknown field":        `{"listen":{"address":"192.0.2.10"},"securty":{}}`,
+		"unknown nested field": `{"security":{"allowd_sources":["10.0.0.0/8"]}}`,
+		"trailing document":    good + good,
+		"trailing garbage":     good + ` x`,
+		"not an object":        `[1]`,
+		"empty":                ``,
+		"too large":            `{"listen":{"address":"` + strings.Repeat("a", MaxConfigBytes) + `"}}`,
+	} {
+		_, err := Parse(strings.NewReader(doc))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: error does not wrap ErrInvalid: %v", name, err)
+		}
+	}
+}
+
+func TestParseRefusesDuplicateAndNullDocuments(t *testing.T) {
+	for name, doc := range map[string]string{
+		"duplicate key":                 `{"listen":{"address":"192.0.2.10"},"listen":{"address":"192.0.2.11"}}`,
+		"duplicate nested key":          `{"security":{"allowed_sources":["10.0.0.0/8"],"allowed_sources":[]}}`,
+		"duplicate key in another case": `{"security":{"allowed_sources":["10.0.0.0/8"],"Allowed_Sources":[]}}`,
+		"duplicate in an array element": `{"trunks":[{"name":"a","name":"b"}]}`,
+		"long s folds to s":             `{"security":{"allowed_sources":["10.0.0.0/8"],"allowed_ſources":[]}}`,
+		"long s as an escape":           `{"security":{"allowed_sources":["10.0.0.0/8"],"allowed_\u017fources":[]}}`,
+		"kelvin sign folds to k":        `{"trunks":[],"trun\u212as":[{"name":"a"}]}`,
+		"null document":                 `null`,
+		"null after whitespace":         "  null\n",
+	} {
+		if _, err := Parse(strings.NewReader(doc)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v does not wrap ErrInvalid", name, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(`{"trunks":[{"name":"a"},{"name":"b"}],"routes":[{"name":"a"},{"name":"a"}]}`)); err != nil {
+		t.Errorf("the same key in different objects must be accepted: %v", err)
+	}
+}
+
+func TestParseRefusesAbsurdNesting(t *testing.T) {
+	deep := `{"trunks":` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + `}`
+	if _, err := Parse(strings.NewReader(deep)); err == nil || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("deeply nested document: %v", err)
+	}
+}

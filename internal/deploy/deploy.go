@@ -1,0 +1,373 @@
+// Package deploy installs the files the renderer produced where the services read them.
+//
+// The renderer returns file names; this package owns the one table that says where each belongs, so the
+// paths written into kamailio.cfg (render.EgressJSPath, render.DNSScriptPath) and the paths files are
+// installed at cannot drift apart without a test failing.
+package deploy
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"gogs.tftsr.com/sarman/tftsr-osbc/internal/render"
+)
+
+// target is where one generated file is installed, relative to the root.
+type target struct {
+	path     string
+	optional bool // absent from the file set when the configuration does not need it
+}
+
+// targets maps a generated file name to its installed location. Every file is world readable and owned by
+// the user that ran the installer (root on the SBC): none holds a secret, and Kamailio must be able to read
+// them once it runs unprivileged, but it must never be able to change them.
+var targets = map[string]target{
+	"kamailio.cfg":       {path: "etc/kamailio/kamailio.cfg"},
+	"routes.cfg":         {path: "etc/kamailio/routes.cfg"},
+	"osbc-egress.js":     {path: "etc/kamailio/osbc-egress.js"},
+	"osbc-dns.sh":        {path: "etc/kamailio/osbc-dns.sh", optional: true},
+	"kamailio.sysconfig": {path: "etc/sysconfig/kamailio"},
+}
+
+// order lists every target, kamailio.cfg last: it is the file a reload reads first, and everything it
+// includes is already in place by then. It is derived from targets, so a target cannot be required and
+// checked yet never written.
+func order() []string {
+	names := make([]string, 0, len(targets))
+	for n := range targets {
+		if n != "kamailio.cfg" {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	return append(names, "kamailio.cfg")
+}
+
+const (
+	fileMode = 0o644
+	dirMode  = 0o755
+	// Our working files (new content, copies of the old) are named .osbc-*. One older than this was left by
+	// a run that was killed, and is removed; a newer one may belong to a run in progress.
+	staleAfter = time.Hour
+)
+
+// Seams for the tests.
+var (
+	rename  = os.Rename  // installing a new file
+	restore = os.Rename  // putting an old file back
+	fileUID = os.Geteuid // the owner an installed file must have
+	dirUID  = os.Geteuid // the owner every directory on the way must have
+)
+
+// step is one file being replaced (or, with tmp empty, removed).
+type step struct {
+	name, dest, tmp string
+	backup          string // the old file, kept until every step succeeded; empty when there was none
+	done            bool   // the new file is in place (or the old one is gone, for a removal)
+}
+
+// Install writes files under root and returns the names that changed (a file removed because the
+// configuration no longer needs it counts). It is all or nothing: the file set and the directories are
+// checked, and every new file written under a temporary name, before the first installed file is touched;
+// if a later step fails, the files already replaced are put back. A destination that is a symlink is
+// replaced, never written through, and a directory on the way that is a symlink, owned by someone else, or
+// writable by group or others, is refused. root itself must not be writable by anyone untrusted. Run one installer at a time.
+func Install(root string, files render.Files) ([]string, error) {
+	if root == "" {
+		return nil, errors.New("deploy: no root directory")
+	}
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("deploy: root %q is not a directory", root)
+	}
+	for name := range files {
+		if _, ok := targets[name]; !ok {
+			return nil, fmt.Errorf("deploy: unknown generated file %q", name)
+		}
+	}
+	for name, t := range targets {
+		if _, ok := files[name]; !ok && !t.optional {
+			return nil, fmt.Errorf("deploy: generated file %q is missing", name)
+		}
+	}
+
+	var created []string // directories this run made, removed again if it fails
+	var steps []step
+	fail := func(err error) ([]string, error) {
+		for _, s := range steps {
+			if s.tmp != "" {
+				_ = os.Remove(s.tmp)
+			}
+		}
+		for i := len(created) - 1; i >= 0; i-- {
+			_ = os.Remove(created[i]) // only succeeds while empty
+		}
+		return nil, err
+	}
+
+	swept := map[string]bool{}
+	for _, name := range order() {
+		dir := filepath.Dir(targets[name].path)
+		if swept[dir] {
+			continue
+		}
+		swept[dir] = true
+		made, err := ensureDirs(root, dir)
+		created = append(created, made...)
+		if err != nil {
+			return fail(err)
+		}
+		sweep(filepath.Join(root, dir))
+	}
+
+	var removals []step // done after every new file is in place: the old kamailio.cfg may still use them
+	for _, name := range order() {
+		dest := filepath.Join(root, targets[name].path)
+		content, ok := files[name]
+		if !ok { // an optional file the configuration no longer needs
+			fi, err := os.Lstat(dest)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+			case err != nil:
+				return fail(fmt.Errorf("deploy: %w", err))
+			case fi.IsDir():
+				return fail(fmt.Errorf("deploy: %s is a directory, not a file to remove", dest))
+			default:
+				if err := keptBackup(dest, name); err != nil {
+					return fail(err)
+				}
+				removals = append(removals, step{name: name, dest: dest})
+			}
+			continue
+		}
+		if fi, err := os.Lstat(dest); err == nil && fi.IsDir() {
+			return fail(fmt.Errorf("deploy: %s is a directory", dest))
+		}
+		if same(dest, content) {
+			continue
+		}
+		if err := keptBackup(dest, name); err != nil {
+			return fail(err)
+		}
+		tmp, err := writeTemp(filepath.Dir(dest), content)
+		if err != nil {
+			return fail(err)
+		}
+		steps = append(steps, step{name: name, dest: dest, tmp: tmp})
+	}
+	steps = append(steps, removals...)
+
+	for i := range steps {
+		s := &steps[i]
+		if err := s.keepOld(); err != nil {
+			return nil, rollback(steps, created, fmt.Errorf("deploy: %w", err))
+		}
+		if s.tmp == "" {
+			s.done = true // a removal: keepOld moved the old file aside
+			continue
+		}
+		if err := rename(s.tmp, s.dest); err != nil {
+			return nil, rollback(steps, created, fmt.Errorf("deploy: %w", err))
+		}
+		s.tmp, s.done = "", true
+	}
+
+	changed := make([]string, 0, len(steps))
+	dirs := map[string]bool{}
+	for _, s := range steps {
+		if s.backup != "" {
+			_ = os.Remove(s.backup)
+		}
+		changed = append(changed, s.name)
+		dirs[filepath.Dir(s.dest)] = true
+	}
+	for d := range dirs {
+		syncDir(d)
+	}
+	sort.Strings(changed)
+	return changed, nil
+}
+
+// keptBackup refuses to go on when a backup of dest from an earlier run is still there and is not simply a
+// second name for the installed file: an earlier rollback that could not restore it left it as the only copy
+// of the older file, and this run would delete it.
+func keptBackup(dest, name string) error {
+	prev := filepath.Join(filepath.Dir(dest), ".osbc-prev-"+name)
+	pfi, err := os.Lstat(prev)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	if dfi, err := os.Lstat(dest); err == nil && os.SameFile(pfi, dfi) {
+		return nil
+	}
+	return fmt.Errorf("deploy: %s is a backup an earlier run kept: move it back over %s if you want that file, or delete it, then run again", prev, dest)
+}
+
+// keepOld sets the installed file aside so a failure later can bring it back: a regular file by a hard
+// link (it stays in place until the new one replaces it), a symlink by a rename (the one case with a
+// moment where the name is missing). For a removal the move is the removal itself.
+func (s *step) keepOld() error {
+	fi, err := os.Lstat(s.dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	prev := filepath.Join(filepath.Dir(s.dest), ".osbc-prev-"+s.name)
+	_ = os.Remove(prev)
+	if fi.Mode().IsRegular() && s.tmp != "" {
+		err = os.Link(s.dest, prev)
+	} else {
+		err = os.Rename(s.dest, prev)
+	}
+	if err == nil {
+		s.backup = prev
+	}
+	return err
+}
+
+// rollback puts every file back as it was, removes the files a failed first install wrote and the
+// directories it made, and returns cause (with a note when something could not be put back).
+func rollback(steps []step, created []string, cause error) error {
+	var stuck []string
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if s.tmp != "" {
+			_ = os.Remove(s.tmp)
+		}
+		switch {
+		case s.backup != "":
+			// When the installed file was never replaced the backup is a second name for it and rename does
+			// nothing, so it is removed afterwards; when the restore fails the backup is the only copy of the
+			// old file and is kept.
+			if err := restore(s.backup, s.dest); err != nil {
+				stuck = append(stuck, s.backup)
+				continue
+			}
+			_ = os.Remove(s.backup)
+		case s.done:
+			_ = os.Remove(s.dest) // a file this run created
+		}
+	}
+	for i := len(created) - 1; i >= 0; i-- {
+		_ = os.Remove(created[i])
+	}
+	if len(stuck) > 0 {
+		return fmt.Errorf("%w (rolled back, except that the old files are kept as %v: move each back over its destination)", cause, stuck)
+	}
+	return fmt.Errorf("%w (nothing was changed)", cause)
+}
+
+// ensureDirs makes sure each directory on rel below root exists as a real directory (not a symlink) that
+// only its owner may write, creating missing ones with a fixed mode whatever the umask. It returns the
+// directories it created.
+func ensureDirs(root, rel string) ([]string, error) {
+	var created []string
+	cur := root
+	for _, part := range strings.Split(rel, "/") {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		switch {
+		case err == nil:
+			if !fi.IsDir() { // Lstat: a symlink is not a directory here
+				return created, fmt.Errorf("deploy: %s is not a plain directory", cur)
+			}
+			if fi.Mode().Perm()&0o022 != 0 {
+				return created, fmt.Errorf("deploy: %s is writable by group or others", cur)
+			}
+			if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != dirUID() {
+				return created, fmt.Errorf("deploy: %s is not owned by the installer", cur)
+			}
+		case errors.Is(err, os.ErrNotExist):
+			if err := os.Mkdir(cur, dirMode); err != nil { //nolint:gosec // system config directory, world readable by design
+				return created, fmt.Errorf("deploy: %w", err)
+			}
+			created = append(created, cur)
+			if err := os.Chmod(cur, dirMode); err != nil { //nolint:gosec // see above
+				return created, fmt.Errorf("deploy: %w", err)
+			}
+		default:
+			return created, fmt.Errorf("deploy: %w", err)
+		}
+	}
+	return created, nil
+}
+
+// sweep removes temporary files an interrupted run left in dir.
+func sweep(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		// Only new-content files: a backup is a hard link that keeps the old file's (old) modification time, so its
+		// age says nothing, and the next run replaces it anyway.
+		if !strings.HasPrefix(e.Name(), ".osbc-tmp-") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > staleAfter {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// same reports whether dest is a regular file (not a symlink) owned by the installer, with exactly this
+// content and mode. A file the service user owns is replaced even when the content matches, so the service
+// cannot keep write access to its own configuration.
+func same(dest, content string) bool {
+	fi, err := os.Lstat(dest)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != fileMode {
+		return false
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != fileUID() {
+		return false
+	}
+	have, err := os.ReadFile(dest) //nolint:gosec // fixed install path
+	return err == nil && bytes.Equal(have, []byte(content))
+}
+
+// syncDir makes the renames in dir durable; best effort, the files are already in place.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // fixed install path
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}
+
+// writeTemp writes content to a new file in dir with the final mode, whatever the umask.
+func writeTemp(dir, content string) (string, error) {
+	f, err := os.CreateTemp(dir, ".osbc-tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("deploy: %w", err)
+	}
+	name := f.Name()
+	fail := func(err error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", fmt.Errorf("deploy: %w", err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		return fail(err)
+	}
+	if err := f.Chmod(fileMode); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("deploy: %w", err)
+	}
+	return name, nil
+}

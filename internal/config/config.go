@@ -6,12 +6,16 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Limits.
@@ -536,4 +540,114 @@ func (s Security) validate(listen string) error {
 		seen[key] = true
 	}
 	return s.Limits.validate()
+}
+
+// MaxConfigBytes bounds a configuration document read by Parse.
+const MaxConfigBytes = 1 << 20
+
+// Parse decodes one configuration document. It is strict on purpose: a field it does not know (a typo in
+// `allowed_sources` would otherwise silently leave the ACL empty), a key given twice (encoding/json keeps the
+// last, and matches names without regard to case, so `Allowed_Sources` after `allowed_sources` would
+// silently replace it), a null or non-object document, a second document, trailing data and anything over
+// MaxConfigBytes are refused. It does not call Validate; the renderer does.
+func Parse(r io.Reader) (Config, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, MaxConfigBytes+1))
+	if err != nil {
+		return Config{}, bad("reading the configuration: %v", err)
+	}
+	if len(raw) > MaxConfigBytes {
+		return Config{}, bad("the configuration is larger than %d bytes", MaxConfigBytes)
+	}
+	if err := checkKeys(raw); err != nil {
+		return Config{}, bad("%v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, bad("%v", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Config{}, bad("data after the configuration document")
+	}
+	return c, nil
+}
+
+// checkKeys refuses a document whose top level is not an object, and any object with a key that appears
+// twice (compared the way encoding/json matches field names: bytes.EqualFold, i.e. Unicode simple folding, under which
+// the long s and the Kelvin sign equal s and k).
+func checkKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return errors.New("the configuration must be a JSON object")
+	}
+	return scanObject(dec, 1)
+}
+
+// maxDepth bounds how deeply a document may nest, so a hostile one cannot exhaust the stack.
+const maxDepth = 16
+
+// scanObject reads the members of an object whose opening brace was consumed.
+func scanObject(dec *json.Decoder, depth int) error {
+	if depth > maxDepth {
+		return errors.New("the configuration nests too deeply")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := tok.(string)
+		lower := foldKey(key)
+		if seen[lower] {
+			return fmt.Errorf("duplicate key %q", key)
+		}
+		seen[lower] = true
+		if err := scanValue(dec, depth); err != nil {
+			return err
+		}
+	}
+	_, err := dec.Token() // the closing brace
+	return err
+}
+
+// scanValue consumes one value, checking the objects inside it.
+func scanValue(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		return scanObject(dec, depth+1)
+	case json.Delim('['):
+		if depth+1 > maxDepth {
+			return errors.New("the configuration nests too deeply")
+		}
+		for dec.More() {
+			if err := scanValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	return nil
+}
+
+// foldKey maps every rune to the smallest rune of its simple-folding orbit, so two keys have the same result
+// exactly when bytes.EqualFold says they are equal (strings.ToLower does not: it keeps the long s apart from s).
+func foldKey(k string) string {
+	var b strings.Builder
+	for _, r := range k {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
 }
