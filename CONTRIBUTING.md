@@ -13,7 +13,7 @@ which takes a little longer, and the GitHub pull request is then closed with a c
 
 ## Before your first pull request
 
-**Outside contributions are not being accepted yet.** The CLA and the trademark policy are final (version 1.0), but the public repository is not open yet (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.
+**Outside contributions are welcome.** The CLA and the trademark policy are final (version 1.0). Before your first pull request is merged, the following applies.
 
 1. Read the **Contributor License Agreement** (CLA.md for individuals, CLA-CORPORATE.md if you contribute on behalf of an
    organisation) and accept it by writing this sentence on a line of its own in a comment on your first pull request (or in its
