@@ -4,7 +4,7 @@
 # Mirrors the primary repository's main branch and its release tags (v*) to the public GitHub repository. This is the ONLY thing that
 # updates GitHub: the GitHub rulesets allow nobody else to create, update or delete a branch or a v* tag.
 #
-#   scripts/mirror-to-github.sh [--dry-run]
+#   scripts/mirror-to-github.sh [--dry-run | --check-key]
 #
 # Run it from a clone of the primary repository after merging, with the deploy key registered on the GitHub repository.
 # It pushes fixed refs only, as plain fast-forwards: no force, no mirror, no all-tags, no deletions, so work branches, other tags and
@@ -13,11 +13,15 @@
 # Refuses (and pushes nothing) unless:
 #   - the local main is exactly the primary's main (after fetching it),
 #   - every v* tag is on main (and is signed, unless MIRROR_REQUIRE_SIGNED_TAGS=0),
-#   - gitleaks finds nothing in the history of main (unless MIRROR_SKIP_GITLEAKS=1, for tests only).
+#   - gitleaks finds nothing in the history of main (unless MIRROR_SKIP_GITLEAKS=1, for tests only),
+#   - GitHub says the key is THIS repository's deploy key. ssh is run with no configuration file and no agent, so it can offer that key and
+#     nothing else: an ssh configuration or agent that supplied the owner's own key would push as the owner (the rulesets would refuse it,
+#     but the script must not even try). --check-key does only this check.
 #
 # Environment (all optional):
 #   MIRROR_REMOTE               the GitHub clone URL            (default git@github.com:tftsr-llc/tftsr-osbc.git)
 #   MIRROR_SSH_KEY              the deploy key's private half   (default ~/.ssh/osbc-mirror)
+#   MIRROR_SSH                  the ssh program                 (default ssh; tests replace it)
 #   MIRROR_PRIMARY              the primary's remote name       (default origin)
 #   MIRROR_REQUIRE_SIGNED_TAGS  1 (default) or 0
 #   MIRROR_SKIP_GITLEAKS        0 (default) or 1
@@ -29,15 +33,45 @@ KEY=${MIRROR_SSH_KEY:-${HOME:-/nonexistent}/.ssh/osbc-mirror}
 PRIMARY=${MIRROR_PRIMARY:-origin}
 SIGNED=${MIRROR_REQUIRE_SIGNED_TAGS:-1}
 SKIP_LEAKS=${MIRROR_SKIP_GITLEAKS:-0}
+SSH_BIN=${MIRROR_SSH:-ssh}
 
 dry=""
+check_only=0
 case "${1:-}" in
   "") ;;
   --dry-run) dry="--dry-run" ;;
-  *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
+  --check-key) check_only=1 ;;
+  *) echo "usage: $0 [--dry-run | --check-key]" >&2; exit 2 ;;
 esac
 
 fail() { echo "mirror-to-github: $*" >&2; exit 1; }
+
+# ssh, without the owner's configuration (-F /dev/null) and without the agent, offering only the deploy key.
+ssh_opts="-F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -i $KEY"
+
+# GitHub greets a deploy key with the repository's name ("Hi owner/repo!") and a user's key with the user's name.
+check_key() {
+  case "$REMOTE" in
+    /* | file://*) return 0 ;; # a local path: no ssh (tests)
+  esac
+  [ -r "$KEY" ] || fail "the deploy key $KEY is not readable"
+  userhost=${REMOTE%%:*}
+  slug=${REMOTE#*:}
+  slug=${slug%.git}
+  # shellcheck disable=SC2086 # $ssh_opts is a list of options, one word each, built above
+  greeting=$("$SSH_BIN" $ssh_opts -T "$userhost" 2>&1 || true)
+  case "$greeting" in
+    "Hi $slug! "*) ;;
+    *) fail "the key $KEY is not the deploy key of $slug (GitHub says: $(printf '%s' "$greeting" | head -c 120)): refusing to push as anyone else" ;;
+  esac
+}
+
+if [ "$check_only" = "1" ]; then
+  check_key
+  slug=${REMOTE#*:}
+  echo "the key is the deploy key of ${slug%.git}"
+  exit 0
+fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || fail "run it from a clone of the primary repository"
 
@@ -66,8 +100,8 @@ fi
 # 4. the push: fixed refs, plain fast-forwards, the deploy key only
 case "$REMOTE" in
   /* | file://*) ssh_cmd="" ;;
-  *) [ -r "$KEY" ] || fail "the deploy key $KEY is not readable"
-     ssh_cmd="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" ;;
+  *) check_key
+     ssh_cmd="$SSH_BIN $ssh_opts" ;;
 esac
 
 echo "mirroring main ($local_main) and the tags:${tags:- (none)} to $REMOTE ${dry:+(dry run)}"
