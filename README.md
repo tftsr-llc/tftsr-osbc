@@ -39,6 +39,12 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 - [Licensing and free tier](docs/LICENSING.md)
 - [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 
+## Contributing
+
+Pull requests are welcome, and **the preferred place for them is the project's Gitea server: https://gogs.tftsr.com/sarman/tftsr-osbc**. The GitHub repository
+(https://github.com/tftsr-llc/tftsr-osbc) is a mirror that also accepts pull requests, which the maintainer imports into the primary repository. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the CLA, the sign-off and how we work, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
 ## Development
 
 - `make test`: go test -race ./...

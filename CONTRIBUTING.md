@@ -2,6 +2,15 @@
 
 OSBC is free software under the GNU AGPL-3.0-only (see LICENSE and NOTICE).
 
+## Where to send a pull request
+
+**The preferred place for pull requests is the project's own Gitea server: https://gogs.tftsr.com/sarman/tftsr-osbc**. Self-registration is disabled there: **to get an account, write to support@tftsr.com**. A pull request opened there is reviewed by the maintainer directly, and the CI checks run on the project's own infrastructure.
+
+The project is also on GitHub, at https://github.com/tftsr-llc/tftsr-osbc. That repository is a **mirror** of the primary one (its `main` branch and release
+tags are published from the primary), and it accepts pull requests too, for people who would rather not create another account. Those are not merged on
+GitHub: after the same checks pass there (the CLA and a build and test run), the change is reviewed by the maintainer and **imported** into the primary repository,
+which takes a little longer, and the GitHub pull request is then closed with a comment saying it was accepted and merged. Whichever you choose, the rules below are the same.
+
 ## Before your first pull request
 
 **Outside contributions are not being accepted yet.** The CLA and the trademark policy are final (version 1.0), but the public repository is not open yet (tracked in `docs/ROADMAP.md`); this page describes the process that starts then.

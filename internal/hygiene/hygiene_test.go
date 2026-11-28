@@ -246,6 +246,10 @@ func TestReleaseBlockers(t *testing.T) {
 	}
 	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
 		b, rerr := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // our own tracked files
+		// The project's own Gitea address is named where contributors are sent (TestTheGiteaAddressIsNamedOnlyWhereContributorsAreSentThere checks where).
+		if name == "CONTRIBUTING.md" || name == "README.md" {
+			continue
+		}
 		if rerr == nil && strings.Contains(string(b), internal) {
 			t.Errorf("%s still names the internal Gitea host", name)
 		}
@@ -518,6 +522,16 @@ func TestTheUpstreamLicenseTextsAreUnaltered(t *testing.T) {
 		}
 		if got := sum(b); got != want {
 			t.Errorf("%s has sha256 %s, want %s (it must stay an unaltered copy of upstream's text)", f, got, want)
+		}
+	}
+}
+
+// A public repository needs somewhere to send a vulnerability report.
+func TestTheSecurityPolicyNamesWhereToReport(t *testing.T) {
+	c := read(t, "SECURITY.md")
+	for _, must := range []string{"support@tftsr.com", "Report a vulnerability", "do not open a public issue"} {
+		if !strings.Contains(strings.ToLower(c), strings.ToLower(must)) {
+			t.Errorf("SECURITY.md does not contain %q", must)
 		}
 	}
 }

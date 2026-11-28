@@ -1,0 +1,3 @@
+# Contributors who accepted the Contributor License Agreement (CLA.md) on GitHub, by numeric GitHub user id (a login can be renamed and claimed by someone else).
+# id  login  kind(individual|corporate)  version  date  pull-request-URL
+# The import tool (cmd/gh-import) reports the line to add when a first pull request is merged; a maintainer adds it in the same change. No e-mail addresses.

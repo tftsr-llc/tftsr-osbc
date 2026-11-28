@@ -11,11 +11,11 @@ This file lists the people and organisations that have signed the [Contributor L
 
 ## Contributors
 
-*No outside contributors yet.* New entries use this form, one per line, added by a maintainer when the contributor's first pull request is merged:
+Added by the import tool (`gh-import accept`) when a contributor's first pull request is merged: the GitHub handle and the month. A real name appears only with the contributor's consent, added by hand.
 
-```
-- Name or handle (organisation, optional): area of contribution, first contribution YYYY-MM
-```
+<!-- contributors:begin -->
+*No outside contributors yet.*
+<!-- contributors:end -->
 
 ## Acknowledgements
 

@@ -8,57 +8,51 @@ repository is cloned, cached and indexed within minutes, and deleting it later d
 
 | # | Gate | Why | Status |
 |---|---|---|---|
-| 1 | **Rewrite the git history** (squash to a fresh initial commit, or rewrite) so no commit carries a personal or employer e-mail address; set the repository's own `user.email`. | Early commits may carry a personal or employer address; it would be public forever, and an employer address invites an ownership claim. | open (decide: fresh squashed history is simplest) |
+| 1 | **Rewrite the git history** (squash to a fresh initial commit, or rewrite) so no commit carries a personal or employer e-mail address; set the repository's own `user.email`. | Early commits may carry a personal or employer address; it would be public forever, and an employer address invites an ownership claim. | done (2026-11-28): `main` was rewritten in place once (the root commit's author and the name variant); 19 commits, tree unchanged, a backup bundle kept |
 | 2 | **Change the Go module path** from the internal Gitea host to the public path (`github.com/tftsr-llc/...`), in `go.mod` and every import. | The path exposes an internal host and an account name, and must match the mirror for `go install` to work. | done: the module is `github.com/tftsr-llc/tftsr-osbc` and no tracked file names the internal host (a release test enforces both) |
-| 3 | **Secrets and private-data audit of every ref that will be public** (the mirror publishes only `main` and release tags, section 2) and of the working tree (gitleaks, trufflehog) and of the working tree: keys, tokens, license files, customer data, internal hostnames and addresses, home paths. | A public push publishes every file ever committed on the refs it carries. | open |
-| 4 | **Legal review (owner's decision 2026-11-28: no outside counsel for the CLAs and trademark policy).** The CLAs, `NOTICE`, `TRADEMARKS.md` and `CONTRIBUTORS.md` are complete (owner: The Foundation for Technology Software and Reliability, LLC, an Iowa limited liability company doing business as TFTSR; Iowa law, Buchanan County venue; contact support@tftsr.com). **Still open, and not legal drafting:** the factual license questions in `THIRD_PARTY_LICENSES.md` (the `libwebsockets` license mix and the Duktape question; Kamailio's license is settled from upstream's headers, see `THIRD_PARTY_LICENSES.md`) and the AGPL network-use question for SIP callers (`docs/CODE-LICENSING.md`); the owner accepts the risk of a CLA no lawyer has read. | A wrong license statement or an unenforceable CLA is expensive to repair after outside contributions arrive. | open |
-| 5 | **GPL compliance pack for images** (not needed to publish source, needed before any image is distributed): license texts in the image (**done**: `/usr/share/licenses/osbc/`), the written offer, the exact source RPMs mirrored, a per-architecture bill of materials, a build check for empty license lists. | See THIRD_PARTY_LICENSES.md. | open |
-| 6 | **`OSBC_RELEASE=1 go test ./internal/hygiene` passes** (no placeholders or drafts left in the legal documents). | The legal documents must be final. | open |
-| 7 | **CI for a public repository is safe** (section 3 is built and tested). | Fork pull requests run attacker-written code. | open |
+| 3 | **Secrets and private-data audit of every ref that will be public** (the mirror publishes only `main` and release tags, section 2) and of the working tree (gitleaks, trufflehog) and of the working tree: keys, tokens, license files, customer data, internal hostnames and addresses, home paths. | A public push publishes every file ever committed on the refs it carries. | done (2026-11-28): gitleaks over every commit of `main`: no findings; the mirror script scans again before every push |
+| 4 | **Legal review (owner's decision 2026-11-28: no outside counsel for the CLAs and trademark policy).** The CLAs, `NOTICE`, `TRADEMARKS.md` and `CONTRIBUTORS.md` are complete (owner: The Foundation for Technology Software and Reliability, LLC, an Iowa limited liability company doing business as TFTSR; Iowa law, Buchanan County venue; contact support@tftsr.com). **Still open, and not legal drafting:** the factual license questions in `THIRD_PARTY_LICENSES.md` (the `libwebsockets` license mix and the Duktape question; Kamailio's license is settled from upstream's headers, see `THIRD_PARTY_LICENSES.md`) and the AGPL network-use question for SIP callers (`docs/CODE-LICENSING.md`); the owner accepts the risk of a CLA no lawyer has read. | A wrong license statement or an unenforceable CLA is expensive to repair after outside contributions arrive. | owner's decision: no outside counsel; the texts are final (version 1.0) |
+| 5 | **GPL compliance pack for images** (not needed to publish source, needed before any image is distributed): license texts in the image (**done**: `/usr/share/licenses/osbc/`), the written offer, the exact source RPMs mirrored, a per-architecture bill of materials, a build check for empty license lists. | See THIRD_PARTY_LICENSES.md. | open, but only before an image is distributed (texts of the components are in the image already) |
+| 6 | **`OSBC_RELEASE=1 go test ./internal/hygiene` passes** (no placeholders or drafts left in the legal documents). | The legal documents must be final. | open: fails only on the `CONTRIBUTING.md` line, which is changed in the commit that opens the repository (section 7) |
+| 7 | **CI for a public repository is safe** (section 3 is built and tested). | Fork pull requests run attacker-written code. | open: `ci.yml` has never run on GitHub; the first run decides (section 7, step 4) |
 | 8 | **Pricing research stays private** (it is not in this repository; the public price list is `docs/PRICING.md`). | Price floors and risks are business-confidential. | done |
 | 9 | **The license server is not in this repository** and never will be. | Owner decision. | done |
-| 10 | **Branch protection on `main`, with the owner as the only code owner and the only one who can approve or merge** (section 2a), the code owner's account having write access (GitHub ignores a CODEOWNERS entry for an account without it), plus: required status checks (`cla` and the CI jobs), signed commits, no force-pushes or deletions, secret scanning with push protection, Dependabot, signed tags, "require approval for all outside collaborators" for workflow runs, and a `SECURITY.md` with a reporting address. | Defaults are permissive. | open |
+| 10 | **Branch protection on `main`, with the owner as the only code owner and the only one who can approve or merge** (section 2a), the code owner's account having write access (GitHub ignores a CODEOWNERS entry for an account without it), plus: required status checks (`cla` and the CI jobs), signed commits, no force-pushes or deletions, secret scanning with push protection, Dependabot, signed tags, "require approval for all outside collaborators" for workflow runs, and a `SECURITY.md` with a reporting address. | Defaults are permissive. | done on both sides (2026-11-28): Gitea branch protection; on GitHub two rulesets, the settings of section 2a, and the deploy key |
 
-## 2. Who is primary after publication (decision needed)
+## 2. Gitea is primary; GitHub is a one-way mirror (owner decision, 2026-11-28)
 
-The owner wants GitHub's CI to decide whether a pull request can be merged. That only means something if pull requests are **merged on GitHub**, so:
+The private Gitea repository is where the project is developed, reviewed and merged. GitHub carries a **read-only copy of `main` and the release tags**, the pull requests and issues of outside contributors, and the CI that proves a
+contribution before it is imported.
 
-- **Recommended: GitHub is primary for the public project once it is published.** Pull requests, issues, reviews, CI, the required status checks, the code-owner rule and the owner's
-  bypass all live there and work as described in section 2a. The private Gitea repository becomes a **pull mirror** of GitHub `main` and the release tags (a backup and the base for
-  internal tooling), and nothing pushes to GitHub `main` except through GitHub pull requests. No mirror identity needs a bypass, and there are no SHA-rewriting problems.
-- **Alternative: Gitea stays primary and GitHub is a one-way mirror of `main` and release tags** (fast-forward only: a squash or rebase merge on Gitea changes SHAs, so the mirror pushes
-  would be rejected by linear-history and fast-forward rules unless merges there are fast-forward only). The mirror identity must then be a **deploy key or a GitHub App** (a fine-grained token acts
-  as its user, and bypass actors are roles, teams, apps and deploy keys) allowed to push to the protected `main` through a ruleset bypass limited to that identity. In this mode **GitHub's checks
-  gate nothing**: every change reaches GitHub `main` by the mirror, never by a GitHub pull request. The gate is then the maintainer's own procedure, which must be written down and requires a green
-  GitHub `ci` run on the exact SHA before the contributor's change is pulled into Gitea. Contributors' pull requests on GitHub are never merged there; they are re-created on Gitea by the maintainer.
-- In either mode, **contributor changes that touch `.github/workflows/` or `.gitea/workflows/` are never taken as they are:** the maintainer re-authors them. Pushing a fork's commits to Gitea or
-  to a branch of the base repository gives them the base repository's privileges (the build-VM runner on Gitea, the base token and any secrets on GitHub), so this is forbidden unless
-  every file under the workflow directories has been read, and **no repository or organisation secret may exist** on a repository that runs contributor code.
+- **The mirror** is `scripts/mirror-to-github.sh`, run by the owner from a clone after a merge. It pushes **fixed refs as plain fast-forwards** (`main`, and tags `v*` that are on `main` and signed), with the deploy key `osbc-mirror`: never a force,
+  `--mirror`, `--tags` or a deletion, so work branches, other tags and imported contributor branches cannot reach GitHub, and a GitHub that has moved on its own makes the push fail. It refuses unless the local `main` equals the primary's, and
+  unless gitleaks finds nothing in the history. Gitea's built-in push mirror is not used (it may push every branch and tag). Merges on Gitea stay fast-forward-compatible: a change must never be rewritten after it was mirrored.
+- **GitHub pull requests are never merged on GitHub.** The rulesets allow no push to any branch or `v*` tag except by the deploy key; closing a pull request stays possible.
+- **Contribution flow:** a contributor opens a pull request on GitHub; the `cla` and `ci` workflows run (for a fork, `ci` only after the owner approved the run); `gh-import verify` decides (section 5); `gh-import import` puts the verified commit in the
+  **staging repository** and opens a pull request there (section 6); the owner reviews and approves it; `accept` (to be built) fast-forwards the exact commit into the primary's `main` and closes the GitHub pull request with a comment saying it was
+  accepted and merged (or `reject` closes it with a short explanation); the mirror then publishes it. Contributors, their CLA acceptances and the ledger are recorded on every merge.
+- **Issues:** an open GitHub issue is imported only when the owner labels it, as inert text, never with an internal URL (to be built).
+- **Workflow files are never imported as they are** (section 5): a change to them is re-authored by the owner.
 
-## 2a. Branch protection and code ownership (owner decision, 2026-11-28)
+## 2a. What is configured where (done 2026-11-28)
 
-Applied when the repository is created on GitHub (rulesets), and the same settings on Gitea. **Two separate rulesets**, because a bypass actor skips every rule in the ruleset it is listed in,
-the required status checks included:
+**Gitea (binding), repository `tftsr-osbc`:** branch protection on `main`: pushes and merges only by the owner; required status checks with **exact names** `ci / go (pull_request)` and `cla / cla (pull_request_target)`; no force-push; the owner cannot override
+a red or missing check (`block_admin_merge_override`); no required approvals (Gitea does not let an author approve their own pull request: the checks are the gate); signed commits are not required (a contributor's commits cannot be re-signed without changing
+their ids). The repository variable `CLA_API_URL` (the public https API address; a self-hosted runner reports its own plain-http address, which the check refuses) must stay set. `.gitea/CODEOWNERS` is a regular expression, `.* @sarman`. **Accounts:** self-registration is disabled on this Gitea; people who want to send a pull request there ask for an account at support@tftsr.com.
+**Runners:** the CI jobs (`ci`, `cla`) run on the cluster's global `ubuntu-latest` runners. The build VM's runner `tftsr-build-01-osbc` (label `tftsr-osbc`, meant for the real-stack suite) is registered at **user level**, so recreating a repository
+can never strand it again; no workflow asks for its label yet. **The repository was recreated on 2026-11-28** (section 8).
 
-1. *Ruleset "main: review and merge" (the owner is a bypass actor, for pull requests only):* require a pull request before merging; require review from Code Owners (only the code owner's approval counts);
-   dismiss stale approvals on new commits; require conversation resolution; restrict who can push to `main` to the owner (with this restriction nobody else can merge either); linear history; no force-pushes,
-   no deletion.
-2. *Ruleset "main: required checks" (no bypass actors at all):* required status checks `ci` and `cla`, branch up to date with `main`, signed commits. The owner therefore **cannot** merge a pull request whose
-   checks are red or missing: the bypass covers the missing second approval, not the checks.
+**Gitea, repository `tftsr-osbc-import` (staging):** private, **Actions off**, no secrets, no mirror, wiki, projects, packages and releases off. The restricted user `osbc-import` is its only collaborator (write); its token (scope `write:repository`, Vault path
+`tftsr/osbc/import-gitea`) cannot see the primary repository, use the admin API or create repositories.
 
-- **The owner may bypass the code-owner approval (decided 2026-11-28),** because GitHub does not let an author approve their own pull request and a single code owner could otherwise never merge their own work.
-  Nobody else may bypass. When a second maintainer exists, add them as a co-owner and remove the bypass.
-- **The code owner is the GitHub account `armconsol`** (`.github/CODEOWNERS`: `* @armconsol`); the account needs write access or GitHub ignores the entry. `.gitea/CODEOWNERS` does the same on Gitea
-  (a regular expression there, `.* @sarman`; Gitea only requests the review, and blocking needs the branch-protection setting).
-- **Gitea repository variable `CLA_API_URL`** (Gitea settings, Actions, Variables; not in this repository): the public **https** API address of the Gitea instance (its address followed by `/api/v1`). A self-hosted runner reports its own in-cluster
-  address (plain http) as `github.server_url`, and the check refuses a non-https API address because it sends a token, so without this variable the Gitea `cla` check fails closed on every run.
-- **The exact required-check settings for `cla`** (a required check is matched by name, never tied to a workflow file, so a fork can add a *different* workflow that emits the same name):
-  - *Gitea:* require exactly `cla / cla (pull_request_target)`, with **no wildcard** (`cla*` or `cla / *` would also match a fork's `cla / cla (pull_request)`). The event name in a status is set by the
-    server and a `pull_request_target` workflow is only ever read from the base branch. Note that Gitea asks for approval of fork runs only until a contributor has one merged pull request.
-  - *GitHub:* the required check is the job name `cla`; pinning the source to the GitHub Actions app does not help (a fork workflow is the same app). So: "require approval for all outside collaborators"
-    with every workflow file in the diff read before approving, the code-owner rule on `.github/workflows/` and `.gitea/workflows/`, and, where the plan allows, a ruleset "require workflows to pass"
-    pinned to `.github/workflows/cla.yml` on `refs/heads/main`. Do not add `branches:` or `paths:` filters to the `cla` workflows (Gitea reports a filtered-out required workflow as a passing "skipped" check).
-  The CLA-check workflow itself is added by the CLA-check change.
+**GitHub, `tftsr-llc/tftsr-osbc` (public), organisation `tftsr-llc` (Free plan; two-factor authentication required):**
+- **Rulesets:** `branches: mirror only` (all branches) and `tags: mirror only` (`v*`): creation, update, deletion and force-pushes are restricted; the only bypass is the deploy key `osbc-mirror` (write). The owner is not a bypass actor. There is deliberately **no
+  required-checks rule on GitHub `main`**: it would reject the owner's own commits, which never ran GitHub checks.
+- **Settings:** secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reporting, the workflow token read-only and Actions may not approve pull requests, **approval for all external contributors**, only
+  GitHub-owned actions may run, wiki and projects off, **no self-hosted runner**.
+- **Code owner:** `.github/CODEOWNERS` is `* @armconsol` (an organisation owner, so the entry takes effect).
+- **What the Free plan does not give:** the ruleset rule "require workflows to pass" (Enterprise). A required check is matched by name, so a fork could add a different workflow that emits the same name; the import tool's checks (app, workflow path, event,
+  branch and commit, section 5) are the defence, not the name. `cla` runs on `pull_request_target` (base-branch code only, no approval needed); do not add `branches:` or `paths:` filters to it (Gitea reports a filtered-out required workflow as a passing "skipped").
 
 ## 3. CI: GitHub-hosted runners now, an isolated self-hosted runner only when it is ready
 
@@ -74,8 +68,9 @@ if a runner group is ever created, exclude public repositories from it.
 **What the import tool must verify on GitHub** (a green `ci` is not enough by itself, because a fork can edit `ci.yml` or the `Makefile` to `true` and still get a green run):
 - Find the run with `GET /repos/<org>/<repo>/actions/workflows/ci.yml/runs?event=pull_request&head_sha=<head>`. Match on the workflow's **path** (`.github/workflows/ci.yml`) and workflow id, never on the name `ci` (a fork can add another workflow with that name).
 - The run is `completed` and `success`, its `head_sha` equals the commit the tool will import, its head repository equals the pull request's, and a newer attempt wins. `action_required` (awaiting approval) is a failure. Do not rely on `pull_requests[]`: it is empty for forks.
-- Read the **jobs** (`GET /actions/runs/<id>/jobs`): exactly the expected jobs, `go` and `integration`, each `success` and not skipped (a run whose jobs are all skipped reports success).
-- **Refuse, or send for manual review, any pull request that touches what makes the checks meaningful:** `.github/**`, `.gitea/**`, `Makefile`, `.golangci.yml`, `internal/hygiene/**`, `go.mod`, `packaging/**`. Compute this on the owner's side from a git diff against the merge base (the files API stops at 3000 files). Test code can still be weakened (a skipped test); only the owner's review of the diff catches that.
+- Read the **jobs** (`GET /actions/runs/<id>/jobs`): exactly the expected jobs, `go` and `integration`, each `success` and not skipped (a run whose jobs are all skipped reports success), with no duplicated names. The run must be this pull request's own: same fork, same **branch** and commit, event `pull_request`, and **no other pull request (any state, any base) may use the same branch**.
+- **Deny by default.** A change is imported as it is only when **every changed path, in every commit and in the net diff** (a file one commit adds and a later one removes would otherwise be hidden), is under product code or documentation and passes all of: it is under `cmd/`, `internal/`, `docs/`, `test/` or is `README.md` (matched **exactly**, case-sensitively, and every directory name is lower case); it is a plain non-executable file (mode 100644: no symlink, submodule or executable); it has an allowed kind (`.go .md .txt .json .cfg .golden` under the code areas, `.md .txt .png .jpg .svg .drawio` under `docs/`, anything but code under `testdata/`; **never** `.syso .c .h .s`, scripts or binaries, which the Go tool links or runs); it does not differ from an existing path only in case (the owner's macOS file system would merge them); it is not under the areas the owner re-authors (`cmd/cla-check/`, `cmd/gh-import/`, `internal/hygiene/`, `internal/clacheck/`, `internal/ghimport/`, `internal/license/`, `docs/bom/`, and the policy, legal and pricing documents `docs/LICENSING.md`, `CODE-LICENSING.md`, `LICENSE-V2.md`, `PRICING.md`, `BRANDING.md`, `PUBLIC-MIRROR.md`, `FLEET-MANAGEMENT.md`, `ROADMAP.md`); and it is not a file named Makefile, GNUmakefile, makefile, go.mod, go.sum, go.work, go.work.sum, CODEOWNERS, Dockerfile, Containerfile, LICENSE, NOTICE, CLAUDE.md or AGENTS.md anywhere. Anything else is refused: workflows, `packaging/`, `cla/`, `vendor/`, new root files, any path with a dot-component (`.github`, `.claude`, `.vscode`, `.gitattributes`, `.dockerignore` ...), and paths with control, space or non-ASCII characters. The diff is computed on the owner's side from git, with renames listed as both paths and `diff.relative` ignored.
+- **Allowed Go code still runs.** Every imported `.go` file can execute code when anyone runs `go test`, `make` or the linter on it (`init` functions, `TestMain`, cgo), and a green GitHub run says nothing about that. **Do not run any of them on a pull request's commit until you have read every Go file in it**; the report lists all Go files and fixtures for exactly that, and prints a warning. After the import they run on the internal runner too, which is why the staging repository has no runner and imports are read before they are merged.
 - GitHub tested the pull request merged onto `main` at that moment (`refs/pull/N/merge`), so require that `main` has not moved since (or re-run), and import exactly the verified commit, never the moving pull request reference.
 
 GitHub's guidance is not to use self-hosted runners for public repositories unless they are ephemeral and isolated, and the build VM sits on the internal network next to a runner that serves other projects. The rest of
@@ -100,7 +95,65 @@ this section is therefore a set of **conditions that must hold before any fork p
 
 ## 4. Open decisions for the owner
 
-- **Primary after publication:** GitHub primary with Gitea as a pull mirror (recommended, section 2), or Gitea primary with a one-way mirror in which GitHub's checks gate nothing.
-- Fresh squashed history (recommended) or a rewritten history (gate 1).
-- The exact legal name and entity type (gate 4).
-- Whether fork pull requests may use the self-hosted runner at all before the section 3 conditions are met (recommended: no, GitHub-hosted runners until then).
+- Whether fork pull requests may ever use a self-hosted runner (recommended: no; GitHub-hosted until the section 3 conditions are met and tested).
+- Whether the import tool mirrors Gitea issue state back to GitHub issues (recommended: a closing comment only).
+- The GitHub `cla` run lookup stays off until a real fork pull request shows how GitHub reports `pull_request_target` runs (section 5).
+
+## 5. The verdict is a contract
+
+`gh-import verify` prints, and pins under `refs/gh-import/<N>/<commit>`, the exact head it verified, together with `main` (identical on GitHub and in the primary repository), the `ci` run, the commits and the changed files.
+The import step must take **that commit and no other**, must refuse unless the primary's `main` still equals the verified one, and must push fast-forward only with an expected old value. The pull request is read again at the end of
+the check, so a push or a close in between voids the verdict. The CLA version and the signatory ledger are read from the primary repository's `main` **commit**, never from the working tree, and only the project's own repository
+is accepted (a typo-squatted one could answer every question as an attacker likes). Imports take **only the pull request author's own commits**: a commit whose author address belongs to someone else, a ledger member included,
+is credited to them by GitHub whatever they consented to, so a second author opens their own pull request. The GitHub `cla` run is an extra signal and **off by default**: for `pull_request_target` GitHub reports the base commit,
+and no pull request list for forks, so a run cannot be tied to the pull request with certainty (to be confirmed on the first real fork pull request); the owner-side re-check of the CLA rules is the authority.
+
+## 6. The import step (`gh-import import`)
+
+`gh-import import -repo <public repo> -pr N -sha <the head verify printed> -gitea-url https://<gitea>` verifies the pull request again and refuses unless the verified head equals the `-sha` the owner confirmed. Everything that can refuse
+happens **before the first write**:
+
+- the gate (section 5), and the confirmed `-sha`;
+- **the target:** the staging repository must be a repository of its own, different from the primary one (its name is compared with the primary remote's), the Gitea address must be **on the primary remote's host** (a mistyped or look-alike host
+  would receive the token with the first request), and the staging repository must pass a check made with the token itself: it is the configured one, **private, with Actions off, and the token cannot administer it**;
+- the staging repository's `main` must be an ancestor of the primary's (never forced), and the lookups of the branch and of an existing pull request must succeed.
+
+Then it:
+
+1. fast-forwards the staging repository's `main` to the primary's `main`;
+2. pushes the pinned verified commit (`refs/gh-import/N/<commit>`) to the branch `gh-pr-N` of the staging repository, replacing an older import of the same pull request only **under a lease** on the value it last saw. The pusher accepts only two
+   push shapes, and refuses a `+` in a refspec itself (git would treat it as an unconditional force that overrides the lease);
+3. opens, or updates, the pull request in the staging repository (only this repository's own `gh-pr-N` branch into `main` counts as the existing one: a fork's pull request using the name does not). What the contributor wrote (their login and
+   the title, on one line) appears **only inside a code fence** longer than any backtick run in it, stripped of control, invisible and reordering Unicode characters; the title is reduced to letters, digits and a few quiet symbols; the changed files
+   are listed (all Go files and fixtures first: they run when anyone runs go test, make or the linter, and on the internal runner after the import); the link to the GitHub pull request is **built from the repository and the number**,
+   never taken from GitHub's answer; a new signatory is shown as the ledger line to record.
+
+It uses the **staging bot** (`osbc-import`): a restricted Gitea user, a collaborator with write access only on the staging repository, with a token of scope `write:repository` kept in Vault at `tftsr/osbc/import-gitea` and read from
+**`GH_IMPORT_STAGING_TOKEN`** (a name specific to this tool: a generic `GITEA_TOKEN` is often the owner's own, far more powerful token, and is ignored) or from Vault. It cannot see the primary repository, use the admin API or create repositories.
+The token travels in an HTTP header only (never argv, a URL or `.git/config`), scoped to the staging URL; git is run **without the owner's global configuration** (an `insteadOf` rewrite could send the push to another host; a credential helper could store
+or erase the owner's own credentials) and **without following redirects**; the API client never follows redirects either; a failed read (never a write) is retried a few times. Errors never carry the token.
+
+**Re-running is safe.** If the branch was pushed but the pull request could not be written, run the same command again: the push is a no-op under its lease and the pull request is then created (or updated, if one is open).
+Merging into the primary repository (`accept`) is a separate step with the owner's own login.
+
+## 7. The first push: checklist
+
+1. `make test lint`, and `OSBC_RELEASE=1 go test ./internal/hygiene` must pass. It fails today only on the `CONTRIBUTING.md` line "Outside contributions are not being accepted yet": **in the same commit that is pushed first**, change
+   that page to describe how to contribute (the process it already lists) and remove the sentence; add `SECURITY.md` (done).
+2. Merge it through a pull request on Gitea (checks green), and sync the local `main` with the primary's.
+3. `scripts/mirror-to-github.sh --dry-run`, then without `--dry-run`. The first push creates `main` on the empty GitHub repository (the deploy key bypasses the rulesets).
+4. Watch the first GitHub `ci` run (Actions tab on the repository, or `gh run watch`). The `integration` job builds the SBC image and runs the privileged systemd test on a GitHub-hosted runner: if something needs tuning, change the workflow in the primary,
+   merge, and mirror again.
+5. Check the repository page: the license (AGPL-3.0), `SECURITY.md`, the code owners, and that **Settings, Rules** shows both rulesets active.
+6. Open a test pull request from a second GitHub account or fork, with and without the CLA sentence, and run `gh-import verify` on it; that confirms how GitHub reports the `cla` run (section 5), and that the checks behave as designed.
+
+## 8. Lessons that are written down because they cost something
+
+- **Gitea keeps a hidden `refs/pull/N/head` for every pull request, and a history rewrite does not touch them.** They are invisible while a repository is private and **fetchable by anyone the moment it is made public**: on 2026-11-28 the pre-rewrite history (with the owner's
+  former employer address in 104 identity entries) became downloadable for a few minutes. They cannot be deleted through the web interface or the API. The fix was to **recreate the repository** from the rewritten `main` (a new repository has no pull refs);
+  the old one was renamed, kept private, and is deleted once nothing needs it. **Rule: rewrite history before the first pull request exists, or recreate the repository after a rewrite, and check what an anonymous visitor can fetch
+  (`git ls-remote` with no credentials, then `git fetch '+refs/*:refs/x/*'`) before making any repository public.**
+- **The identity in a commit comes from `git config user.email`**, and a global setting follows you into every repository. The old address came from `~/.gitconfig`; it is now the owner's own project address.
+- **`act_runner register` ignores a token given in the environment** (version 0.2.11 reports "token is empty") and takes it as `--token` on the command line; giving the answers to its prompts on standard input keeps the token out of the process list. A runner registered to
+  one repository disappears with that repository; register it at user level.
+- **A GitHub ruleset's bypass applies to every rule in that ruleset**, and a required-checks rule on `main` would also reject the mirror's own pushes: see section 2a.
