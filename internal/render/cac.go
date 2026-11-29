@@ -84,3 +84,22 @@ func capCheck(c config.Config, t config.Trunk) string {
 	b.WriteString("\t\t}\n\t\t}\n")
 	return b.String()
 }
+
+// blockRedirects is the condition under which a 3xx is refused, in a route where the call's trunk is $dlg_var(trunk_id), or "" when
+// every trunk passes redirects. It fails closed: with no passing trunk it is "1" (no test on the trunk, so a missing value cannot let
+// a 3xx through); otherwise it names the trunks that pass and refuses everything else.
+func blockRedirects(c config.Config) string {
+	var pass []string
+	for _, t := range sortedTrunks(c) {
+		if t.RedirectPolicy() == config.RedirectsPass {
+			pass = append(pass, fmt.Sprintf("$dlg_var(trunk_id) == \"%s\"", t.Name))
+		}
+	}
+	switch {
+	case len(pass) == 0:
+		return "1"
+	case len(pass) == len(c.Trunks):
+		return ""
+	}
+	return "!(" + strings.Join(pass, " || ") + ")"
+}

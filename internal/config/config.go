@@ -155,6 +155,23 @@ type Trunk struct {
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
+	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
+	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
+	Redirects string `json:"redirects,omitempty"`
+}
+
+// Redirect policies.
+const (
+	RedirectsBlock = "block"
+	RedirectsPass  = "pass"
+)
+
+// RedirectPolicy is Redirects with its default.
+func (t Trunk) RedirectPolicy() string {
+	if t.Redirects == RedirectsPass {
+		return RedirectsPass
+	}
+	return RedirectsBlock
 }
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
@@ -384,6 +401,9 @@ func (t Trunk) validate() error {
 	}
 	if err := t.validateAlternates(); err != nil {
 		return err
+	}
+	if t.Redirects != "" && t.Redirects != RedirectsBlock && t.Redirects != RedirectsPass {
+		return bad("trunk %q redirects must be %q or %q", t.Name, RedirectsBlock, RedirectsPass)
 	}
 	switch {
 	case t.MaxCalls < 0 || t.MaxCalls > MaxCallsLimit:

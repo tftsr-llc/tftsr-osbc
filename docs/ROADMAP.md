@@ -135,6 +135,7 @@ Source and reasoning: [AUDIOCODES-GAP-ANALYSIS.md](AUDIOCODES-GAP-ANALYSIS.md). 
 - [ ] MUST SIPREC client with fail-open for emergency, RFC 7865 metadata with UTC timestamps, ordered recording servers; triggers from the admin API only.
 - [ ] MUST MSRP back-to-back relay (spike Kamailio `msrp` first); RTT/T.140 pass-through and a G.711-only no-transcode policy for 911 profiles.
 - [ ] MUST REFER/3xx policy (block, pass, handle) with a signed token and routable targets only.
+- [~] REFER/3xx policy, first slice done (2026-11-29): per-trunk `redirects` (`block`, the default: a 3xx from the trunk becomes a 502 with no Contact; or `pass`). REFER stays refused (405). **Still open:** `handle` (the SBC follows a redirect itself to a routable target, with a loop limit), REFER policy (block, pass or handle with a signed token), and 3xx from a caller's side.
 - [ ] MUST Media-loss policy that tolerates silent open-line callers (lower RTPEngine timeouts, alarm, keep emergency calls).
 - [ ] SHOULD Declarative SIP message manipulation; message policy and malicious-UA signatures (`secfilter`) that exempt trusted peers and allow the i3 body types; i3 event packages with a SUBSCRIBE/NOTIFY allow-list; early media and 182 with several early dialogs; session timers on behalf of peers (non-emergency); group sets across PSAP sites; emergency DSCP.
 - [ ] COULD Registrar, NAT and digest for remote call-takers; WebRTC gateway; transcoding; registration accounts; ELIN callback table for enterprise MLTS customers.

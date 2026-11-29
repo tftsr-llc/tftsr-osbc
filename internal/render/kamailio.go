@@ -1163,6 +1163,15 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .BlockRedirects}}
+	# A 3xx to a later request in the call (a re-INVITE, an UPDATE) never reaches the failure route: it loses what would send the
+	# caller elsewhere. (The 3xx to the call's first INVITE is replaced by a 502 in the failure route.)
+	if (status =~ "^3" && ({{.BlockRedirects}})) {
+		remove_hf("Contact");
+		remove_hf("Diversion");
+		remove_hf("History-Info");
+	}
+{{- end}}
 {{- if .Failover}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
 	if (status =~ "^1" && status != 100 && $dlg_var(failover) == "1") {
@@ -1349,6 +1358,19 @@ failure_route[MEDIA_FAIL] {
 	if ($dlg_var(media) == "2") {
 		rtpengine_delete("from-tag=$dlg_var(m_tag) to-tag=$ft");
 	}
+{{- if .BlockRedirects}}
+	# A 3xx answer from a trunk that does not pass redirects: the caller is told 502, and never sees the Contact the trunk chose.
+	# (In a failure route $si is the source of the original request: the reply's is $T_rpl($si).)
+	if (t_check_status("3[0-9][0-9]") && ({{.BlockRedirects}})) {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "call $ci: redirect from $T_rpl($si) refused, the policy of trunk $dlg_var(trunk_id) is block\n");
+		}
+		if (!t_reply("502", "Bad Gateway")) {
+			xlog("L_ERR", "call $ci: the 502 for a refused redirect could not be sent, the trunk's 3xx goes through\n");
+		}
+	}
+{{- end}}
 	# Recompute the key from the original request instead of trusting a dialog
 	# variable that may never have been set.
 	$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});
@@ -1386,6 +1408,7 @@ type mainData struct {
 	CAC                bool   // a trunk has max_calls
 	CapProfiles        string // the dialog profiles of the capped trunks
 	CapSet             string // the statements that put a call in its trunk's profile
+	BlockRedirects     string // the condition that names the trunks whose 3xx answers are refused
 	DispatcherList     string // where dispatcher.list is installed
 	TLSConfigPath      string
 	IPv6               bool
@@ -1445,6 +1468,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
+	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {

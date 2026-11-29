@@ -2147,6 +2147,10 @@ func main() {
 		res = e.failover()
 	case "cac":
 		res = e.cac()
+	case "redirect":
+		res = e.redirect()
+	case "redirect-reinvite":
+		res = e.redirectReinvite()
 	case "normal-call":
 		res = e.normalCall()
 	case "confirmed-abuse":
