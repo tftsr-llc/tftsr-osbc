@@ -72,6 +72,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if err := deploy.CheckKeyFiles(*root, cfg); err != nil {
+		out(stderr, "osbc-render:", err)
+		return 1
+	}
 	changed, err := deploy.Install(*root, files)
 	if err != nil {
 		out(stderr, "osbc-render:", err)

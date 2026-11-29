@@ -174,3 +174,43 @@ func TestTheInstanceUnitIsHardenedToo(t *testing.T) {
 		t.Error("the Containerfile does not install the instance drop-in next to kamailio@.service")
 	}
 }
+
+const tlsKeyConfig = `{
+  "listen": {"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060, "tls_port": 5061, "tls_context": "server"},
+  "tls_contexts": [{"name": "server", "certificate_file": "/etc/osbc/tls/server.crt", "private_key_file": "/etc/osbc/tls/server.key"}],
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["127.0.0.1"]},
+  "trunks": [{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}],
+  "routes": [{"name": "us", "prefix": "1", "trunk": "carrier-a"}]
+}`
+
+// A private key others can read stops the install before any file is written; a dry run, which touches nothing, does not look.
+func TestRenderRefusesAReadableTLSKeyAndWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc/osbc/tls")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "server.key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0o644); err != nil { //nolint:gosec // the test needs a key mode that is too open, then an allowed one
+		t.Fatal(err)
+	}
+	code, _, errs := run1(t, "", "-config", cfgFile(t, tlsKeyConfig), "-root", root)
+	if code != 1 || !strings.Contains(errs, "server.key") {
+		t.Fatalf("exit %d, stderr %q: a world-readable key was accepted", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/kamailio/kamailio.cfg")); err == nil {
+		t.Error("files were installed despite the key")
+	}
+	if code, _, errs := run1(t, "", "-config", cfgFile(t, tlsKeyConfig), "-root", root, "-dry-run"); code != 0 {
+		t.Errorf("a dry run must not look at the key: exit %d %s", code, errs)
+	}
+	if err := os.Chmod(key, 0o640); err != nil { //nolint:gosec // the test needs a key mode that is too open, then an allowed one
+		t.Fatal(err)
+	}
+	if code, _, errs := run1(t, "", "-config", cfgFile(t, tlsKeyConfig), "-root", root); code != 0 {
+		t.Errorf("a 0640 key was refused: exit %d %s", code, errs)
+	}
+}
