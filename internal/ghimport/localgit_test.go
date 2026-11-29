@@ -13,7 +13,7 @@ import (
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"}, args...)...) //nolint:gosec // test helper, constant arguments
+	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"}, args...)...) //nolint:gosec // test helper, constant arguments
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
@@ -338,5 +338,20 @@ func TestEachPullRequestIsFetchedIntoItsOwnRef(t *testing.T) {
 	}
 	if got := git(t, scratch, "rev-parse", "refs/gh-import/8/fetched"); got != stray {
 		t.Errorf("pull request 8 points at %s", got)
+	}
+}
+
+// git must not leave a background gc or maintenance process behind after a fetch: it writes into the repository after the command
+// returned (a test's TempDir cleanup failed with "directory not empty"; on a real clone it is a process nobody waits for).
+func TestGitIsRunWithoutBackgroundMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	for name, run := range map[string]func(context.Context, string, ...string) (string, error){"runGit": runGit, "runGitIsolated": runGitIsolated} {
+		for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
+			out, err := run(context.Background(), dir, "config", "--get", key)
+			if err != nil || strings.TrimSpace(out) != want {
+				t.Errorf("%s: %s = %q (%v), want %q", name, key, out, err, want)
+			}
+		}
 	}
 }

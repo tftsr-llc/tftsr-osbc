@@ -40,7 +40,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	// No external transports, no hooks, and every received object is checked.
-	full := append([]string{"-C", dir, "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "transfer.fsckObjects=true"}, args...)
+	full := append([]string{"-C", dir, "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "transfer.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...) //nolint:gosec // arguments are validated by the callers
 	cmd.Env = cleanEnv()
 	out, err := cmd.Output()
@@ -53,7 +53,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 func runGitIsolated(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	full := append([]string{"-C", dir, "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "transfer.fsckObjects=true",
+	full := append([]string{"-C", dir, "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "transfer.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "credential.helper=", "-c", "http.followRedirects=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...) //nolint:gosec // arguments are validated by the callers
 	cmd.Env = append(cleanEnv(), "GIT_CONFIG_GLOBAL=/dev/null")
