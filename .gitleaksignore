@@ -1,0 +1,2 @@
+# The one historic finding: a fake key in a test of the TLS model (merged as da0fc68), a fixture that made sure a key pasted into a field is refused. Later commits build it at run time.
+da0fc681f2254802284cfb6e833208341c2b6380:internal/config/tls_test.go:private-key:138
