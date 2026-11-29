@@ -2,6 +2,17 @@
 # built by packaging/rtpengine/build.sh. Build with `make sbc-image` from the
 # repository root, which builds both prerequisites first.
 ARG KAMAILIO_IMAGE=osbc-kamailio:dev
+ARG GO_IMAGE=golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666
+
+# The tools run on the SBC, built static from this repository for the image's architecture.
+FROM ${GO_IMAGE} AS tools
+WORKDIR /src
+COPY go.mod go.sum* ./
+COPY cmd ./cmd
+COPY internal ./internal
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api
+
 FROM ${KAMAILIO_IMAGE}
 
 # Must match RTPENGINE_TAG in packaging/rtpengine/Containerfile (without "mr").
@@ -43,7 +54,17 @@ RUN set -eu; \
 
 # Where the operator places certificates and private keys (see internal/config/tls.go): readable by root and the service
 # group only. Kamailio (user kamailio, group kamailio) reads the files through the group.
-RUN install -d -m 0750 -o root -g kamailio /etc/osbc/tls
+RUN install -d -m 0710 -o root -g kamailio /etc/osbc && install -d -m 0750 -o root -g kamailio /etc/osbc/tls
+
+# The management plane: the tools, its unit and its directories. The unit starts only once /etc/osbc/osbc-api.conf exists. It is enabled by the operator (systemctl enable --now osbc-api) after the certificate,
+# the first administrator (osbc-api user create) and that file are in place.
+COPY --from=tools /out/osbc-render /out/osbc-audit /out/osbc-api /usr/sbin/
+COPY packaging/sbc/osbc-api.service /usr/lib/systemd/system/osbc-api.service
+COPY packaging/sbc/osbc-tmpfiles.conf /usr/lib/tmpfiles.d/osbc.conf
+RUN set -eu; \
+    chown root:root /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/lib/systemd/system/osbc-api.service /usr/lib/tmpfiles.d/osbc.conf; \
+    chmod 0755 /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api; \
+    chmod 0644 /usr/lib/systemd/system/osbc-api.service /usr/lib/tmpfiles.d/osbc.conf
 
 # License texts of what this image ships (Kamailio's package installs none, and the Duktape engine inside its JavaScript
 # module needs its MIT notice to accompany copies), plus OSBC's own license, notice and third-party list.

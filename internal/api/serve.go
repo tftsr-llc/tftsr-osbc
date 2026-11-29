@@ -32,7 +32,7 @@ const (
 )
 
 // LoadCertificate loads the server's certificate and private key. The key file must be a regular file (not a link), owned by the user
-// running the service, closed to others and not writable by its group (mode 0600 or 0640).
+// running the service, closed to its group and others (mode 0600).
 func LoadCertificate(certFile, keyFile string) (tls.Certificate, error) {
 	f, err := os.OpenFile(keyFile, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the operator's path
 	if err != nil {
@@ -47,8 +47,8 @@ func LoadCertificate(certFile, keyFile string) (tls.Certificate, error) {
 	switch {
 	case !fi.Mode().IsRegular():
 		return tls.Certificate{}, fmt.Errorf("api: private key %s is not a regular file", keyFile)
-	case fi.Mode().Perm()&0o007 != 0 || fi.Mode().Perm()&0o020 != 0:
-		return tls.Certificate{}, fmt.Errorf("api: private key %s (mode %04o) can be used by others or written by its group; use 0600 or 0640", keyFile, fi.Mode().Perm())
+	case fi.Mode().Perm()&0o077 != 0:
+		return tls.Certificate{}, fmt.Errorf("api: private key %s (mode %04o) can be used by its group or others (the signalling service's group reads /etc/osbc); use 0600", keyFile, fi.Mode().Perm())
 	case !ok || int(st.Uid) != os.Geteuid():
 		return tls.Certificate{}, fmt.Errorf("api: private key %s is not owned by the user running the service", keyFile)
 	}

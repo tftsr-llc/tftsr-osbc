@@ -61,11 +61,7 @@ func TestACertificateIsLoadedOnlyWithAPrivateKeyFile(t *testing.T) {
 	if _, err := LoadCertificate(cert, key); err != nil {
 		t.Fatalf("a good pair: %v", err)
 	}
-	c2, k2, _ := selfSigned(t, 0o640)
-	if _, err := LoadCertificate(c2, k2); err != nil {
-		t.Errorf("a key readable by the group: %v", err)
-	}
-	for name, mode := range map[string]os.FileMode{"readable by others": 0o644, "group writable": 0o660, "world writable": 0o602} {
+	for name, mode := range map[string]os.FileMode{"readable by its group (Kamailio's group reads /etc/osbc)": 0o640, "readable by others": 0o644, "group writable": 0o660, "world writable": 0o602} {
 		c, k, _ := selfSigned(t, mode)
 		if _, err := LoadCertificate(c, k); err == nil {
 			t.Errorf("a key %s was accepted", name)
