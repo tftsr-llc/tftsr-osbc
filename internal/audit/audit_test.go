@@ -4,6 +4,8 @@ package audit
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -705,13 +707,27 @@ func TestMoreSecretNamesAndValuesAreMasked(t *testing.T) {
 	}
 }
 
-func TestAnUnknownLoginNameIsNeverLoggedAsTyped(t *testing.T) {
-	a, b := Unknown("hunter2-typed-as-a-name"), Unknown("someone")
+func TestAnUnknownLoginNameIsNeverLoggedAsTypedNorAsAGuessableHash(t *testing.T) {
+	l, _ := open(t)
+	a, b := l.Unknown("hunter2-typed-as-a-name"), l.Unknown("someone")
 	if strings.Contains(a, "hunter2") || !strings.HasPrefix(a, "unknown:") || a == b || len(a) > 40 {
 		t.Errorf("%q %q", a, b)
 	}
-	if Unknown("someone") != b {
+	if l.Unknown("someone") != b {
 		t.Error("the same name does not give the same stand-in, so repeated attempts cannot be correlated")
+	}
+	// keyed: whoever can read the audit records cannot test password guesses against the stand-in
+	other, err := Open(filepath.Join(t.TempDir(), "other"), bytes.Repeat([]byte{0x99}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	if other.Unknown("someone") == b {
+		t.Error("two logs with different keys give the same stand-in: it is an unkeyed hash")
+	}
+	sum := sha256.Sum256([]byte("osbc-audit-unknown|someone"))
+	if strings.Contains(b, hex.EncodeToString(sum[:6])) {
+		t.Error("the stand-in is the plain SHA-256 of the name")
 	}
 }
 
@@ -733,5 +749,48 @@ func TestALogThatIsALinkIsRefused(t *testing.T) {
 	}
 	if _, err := Verify(dir, key()); err == nil {
 		t.Error("a log that is a symlink was verified")
+	}
+}
+
+func TestReadyTellsWhetherTheLogCanTakeARecord(t *testing.T) {
+	l, _ := open(t)
+	if err := l.Ready(); err != nil {
+		t.Fatal(err)
+	}
+	l.sync = func() error { return fmt.Errorf("EIO") }
+	_, _ = l.Append(ev("x"))
+	if err := l.Ready(); err == nil {
+		t.Error("a log that stopped after a failed fsync says it is ready")
+	}
+	_ = l.Close()
+	l2, _ := open(t)
+	_ = l2.Close()
+	if err := l2.Ready(); err == nil {
+		t.Error("a closed log says it is ready")
+	}
+}
+
+func TestCheckSaysWhetherAnEventWouldBeAccepted(t *testing.T) {
+	if err := Check(ev("x")); err != nil {
+		t.Errorf("a good event: %v", err)
+	}
+	bad := ev("x")
+	bad.Actor = "host:bob\nroot"
+	if err := Check(bad); err == nil {
+		t.Error("an actor with a newline would be accepted")
+	}
+	if err := Check(Event{}); err == nil {
+		t.Error("an empty event would be accepted")
+	}
+}
+
+func TestSafeTextCutsAtACharacterAndKeepsItPrintable(t *testing.T) {
+	long := strings.Repeat("é", 200)
+	got := SafeText(long, 101)
+	if len(got) > 101 || !strings.HasPrefix(long, got) || strings.ContainsRune(got, '�') {
+		t.Errorf("%d bytes %q", len(got), got)
+	}
+	if got := SafeText("a\x00b\nc\u202ed", 50); got != "a b c d" {
+		t.Errorf("%q", got)
 	}
 }

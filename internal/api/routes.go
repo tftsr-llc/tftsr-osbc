@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"net/http"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// Request and response bodies.
+
+// LoginRequest is the body of POST /v1/login.
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// LoginResponse is what a login returns: the token is shown once.
+type LoginResponse struct {
+	Token              string    `json:"token"`
+	Expires            time.Time `json:"expires"`
+	Role               auth.Role `json:"role"`
+	MustChangePassword bool      `json:"must_change_password"`
+}
+
+// MeResponse says who the token is.
+type MeResponse struct {
+	Name               string            `json:"name"`
+	Role               auth.Role         `json:"role"`
+	Kind               string            `json:"kind"`
+	MustChangePassword bool              `json:"must_change_password"`
+	Permissions        []auth.Permission `json:"permissions"`
+}
+
+// PasswordRequest is the body of POST /v1/password.
+type PasswordRequest struct {
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
+// PasswordResponse carries the session that replaces the ones the change ended.
+type PasswordResponse struct {
+	Token   string    `json:"token"`
+	Expires time.Time `json:"expires"`
+}
+
+// UserCreateRequest is the body of POST /v1/users: the user must change the password at the first login.
+type UserCreateRequest struct {
+	Name     string    `json:"name"`
+	Role     auth.Role `json:"role"`
+	Password string    `json:"password"`
+}
+
+// UserPatchRequest is the body of PATCH /v1/users/{name}.
+type UserPatchRequest struct {
+	Role auth.Role `json:"role"`
+}
+
+// UserResetRequest is the body of POST /v1/users/{name}/reset.
+type UserResetRequest struct {
+	Password string `json:"password"`
+}
+
+// UsersResponse lists the users.
+type UsersResponse struct {
+	Users []auth.UserInfo `json:"users"`
+}
+
+// TokenCreateRequest is the body of POST /v1/tokens. Owner defaults to the caller.
+type TokenCreateRequest struct {
+	Owner    string    `json:"owner,omitempty"`
+	Name     string    `json:"name"`
+	Role     auth.Role `json:"role"`
+	TTLHours int       `json:"ttl_hours"`
+}
+
+// TokenCreatedResponse returns the token once, with its description.
+type TokenCreatedResponse struct {
+	Token string         `json:"token"`
+	Info  auth.TokenInfo `json:"info"`
+}
+
+// TokensResponse lists API tokens (never their values).
+type TokensResponse struct {
+	Tokens []auth.TokenInfo `json:"tokens"`
+}
+
+// AuditResponse lists audit records, newest first.
+type AuditResponse struct {
+	Records []audit.Record `json:"records"`
+}
+
+// AuditVerifyResponse is the result of walking the audit log.
+type AuditVerifyResponse struct {
+	OK      bool   `json:"ok"`
+	Records int    `json:"records"`
+	LastSeq uint64 `json:"last_seq"`
+	Error   string `json:"error,omitempty"`
+}
+
+// StatusResponse is the status page.
+type StatusResponse struct {
+	Version string    `json:"version"`
+	Time    time.Time `json:"time"`
+}
+
+// newValue returns a pointer to a new zero value of the type of v.
+var cleanTarget = regexp.MustCompile(`^[A-Za-z0-9._@:-]{1,64}$`)
+
+// safeTarget is what the audit record names as the target: the text as it came when it is plain, a stand-in otherwise (it comes from
+// the request, and an audit field refuses what is long or not printable).
+func (s *Server) safeTarget(v string) string {
+	if cleanTarget.MatchString(v) {
+		return v
+	}
+	return s.deps.Audit.Unknown(v)
+}
+
+func newValue(v any) any { return reflect.New(reflect.TypeOf(v)).Interface() }
+
+func (s *Server) baseRoutes() []Route {
+	return []Route{
+		{Method: http.MethodGet, Path: "/v1/openapi.json", OperationID: "openapi", Summary: "The OpenAPI 3.1 document of this API", Auth: AuthNone,
+			Handler: func(*Call) (any, error) { return rawJSON(s.doc), nil }},
+		{Method: http.MethodPost, Path: "/v1/login", OperationID: "login", Summary: "Log in with a user name and password and get a session token",
+			Auth: AuthNone, Request: LoginRequest{}, Response: LoginResponse{}, Audited: true, Handler: s.login},
+		{Method: http.MethodPost, Path: "/v1/logout", OperationID: "logout", Summary: "End the session of the token", Auth: AuthToken, Audited: true, Handler: s.logout},
+		{Method: http.MethodGet, Path: "/v1/me", OperationID: "me", Summary: "Who the token is and what it may do", Auth: AuthToken, Response: MeResponse{}, Handler: s.me},
+		{Method: http.MethodPost, Path: "/v1/password", OperationID: "password.change", Summary: "Change the password of the caller (ends their sessions and API tokens and returns a new session)",
+			Auth: AuthToken, Request: PasswordRequest{}, Response: PasswordResponse{}, Audited: true, Handler: s.changePassword},
+		{Method: http.MethodGet, Path: "/v1/status", OperationID: "status", Summary: "The version and the time", Auth: AuthPermission, Permission: auth.PermStatusRead,
+			Response: StatusResponse{}, Handler: s.status},
+		{Method: http.MethodGet, Path: "/v1/users", OperationID: "users.list", Summary: "List the users", Auth: AuthPermission, Permission: auth.PermUsersManage,
+			Response: UsersResponse{}, Audited: true, Handler: s.usersList},
+		{Method: http.MethodPost, Path: "/v1/users", OperationID: "users.create", Summary: "Create a user, who must change the password at the first login",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Request: UserCreateRequest{}, Response: UserCreatedResponse{}, Status: http.StatusCreated, Audited: true, Handler: s.userCreate},
+		{Method: http.MethodPatch, Path: "/v1/users/{name}", OperationID: "users.update", Summary: "Change the role of a user",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Request: UserPatchRequest{}, Audited: true, Handler: s.userPatch},
+		{Method: http.MethodPost, Path: "/v1/users/{name}/reset", OperationID: "users.reset", Summary: "Set a new password for a user, who must change it at the next login",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Request: UserResetRequest{}, Audited: true, Handler: s.userReset},
+		{Method: http.MethodDelete, Path: "/v1/users/{name}", OperationID: "users.delete", Summary: "Delete a user",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Audited: true, Handler: s.userDelete},
+		{Method: http.MethodGet, Path: "/v1/tokens", OperationID: "tokens.list", Summary: "List the API tokens (never their values)",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Response: TokensResponse{}, Audited: true, Handler: s.tokensList},
+		{Method: http.MethodPost, Path: "/v1/tokens", OperationID: "tokens.create", Summary: "Issue an API token (shown once)",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Request: TokenCreateRequest{}, Response: TokenCreatedResponse{}, Status: http.StatusCreated,
+			Audited: true, Handler: s.tokenCreate},
+		{Method: http.MethodDelete, Path: "/v1/tokens/{id}", OperationID: "tokens.revoke", Summary: "Revoke an API token",
+			Auth: AuthPermission, Permission: auth.PermUsersManage, Audited: true, Handler: s.tokenRevoke},
+		{Method: http.MethodGet, Path: "/v1/audit", OperationID: "audit.list", Summary: "The newest audit records (query: limit, 1 to 1000, default 100)",
+			Auth: AuthPermission, Permission: auth.PermAuditRead, Response: AuditResponse{}, Audited: true, Handler: s.auditList},
+		{Method: http.MethodGet, Path: "/v1/audit/verify", OperationID: "audit.verify", Summary: "Walk the audit log's chain and checkpoint",
+			Auth: AuthPermission, Permission: auth.PermAuditRead, Response: AuditVerifyResponse{}, Audited: true, Handler: s.auditVerify},
+	}
+}
+
+// rawJSON is a response that is already encoded.
+type rawJSON []byte
+
+// MarshalJSON returns the bytes as they are.
+func (r rawJSON) MarshalJSON() ([]byte, error) { return r, nil }
+
+// ---- authentication ------------------------------------------------------------------------------
+
+func (s *Server) knownUser(name string) bool {
+	us, err := s.deps.Auth.Users(auth.System)
+	if err != nil {
+		return false
+	}
+	for _, u := range us {
+		if u.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) login(c *Call) (any, error) {
+	req := c.Body.(*LoginRequest)
+	// A name that is not a user is never recorded as typed: it may be a password in the wrong box.
+	if len(req.Username) > 64 || !s.knownUser(req.Username) {
+		c.Actor(s.deps.Audit.Unknown(req.Username))
+	} else {
+		c.Actor(req.Username)
+	}
+	c.Target("session")
+	p, tok, err := s.deps.Auth.LoginSession(req.Username, req.Password, c.Source)
+	if err != nil {
+		return nil, err
+	}
+	c.Actor(p.Name)
+	c.role = string(p.Role)
+	return LoginResponse{Token: tok, Expires: s.deps.Now().UTC().Add(auth.SessionTTL), Role: p.Role, MustChangePassword: p.MustChange}, nil
+}
+
+func (s *Server) logout(c *Call) (any, error) {
+	c.Target("session")
+	if c.P.Kind == "session" {
+		_ = s.deps.Auth.Logout(c.Token)
+	} else {
+		c.skipAudit = true // an API token is not a session: nothing happened
+	}
+	return nil, nil
+}
+
+func (s *Server) me(c *Call) (any, error) {
+	return MeResponse{Name: c.P.Name, Role: c.P.Role, Kind: c.P.Kind, MustChangePassword: c.P.MustChange, Permissions: c.P.Role.Permissions()}, nil
+}
+
+func (s *Server) changePassword(c *Call) (any, error) {
+	if c.P.Kind != "session" {
+		return nil, errf(http.StatusForbidden, "forbidden", "an API token cannot change a password")
+	}
+	req := c.Body.(*PasswordRequest)
+	c.Target(c.P.Name)
+	if _, err := s.deps.Auth.ChangePassword(c.P.Name, req.OldPassword, req.NewPassword, c.Source); err != nil {
+		return nil, err
+	}
+	tok, err := s.deps.Auth.IssueSession(c.P.Name)
+	if err != nil {
+		return nil, err
+	}
+	return PasswordResponse{Token: tok, Expires: s.deps.Now().UTC().Add(auth.SessionTTL)}, nil
+}
+
+func (s *Server) status(*Call) (any, error) {
+	return StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC()}, nil
+}
+
+// ---- users and tokens ----------------------------------------------------------------------------
+
+func (s *Server) usersList(c *Call) (any, error) {
+	us, err := s.deps.Auth.Users(c.P)
+	if err != nil {
+		return nil, err
+	}
+	return UsersResponse{Users: us}, nil
+}
+
+func (s *Server) userCreate(c *Call) (any, error) {
+	req := c.Body.(*UserCreateRequest)
+	c.Target(s.safeTarget(req.Name))
+	c.Note("role", audit.SafeText(string(req.Role), 32))
+	if err := s.deps.Auth.CreateUser(c.P, req.Name, req.Role, req.Password); err != nil {
+		return nil, err
+	}
+	return UserCreatedResponse{Name: req.Name, Role: req.Role, MustChangePassword: true}, nil
+}
+
+// UserCreatedResponse says what was made.
+type UserCreatedResponse struct {
+	Name               string    `json:"name"`
+	Role               auth.Role `json:"role"`
+	MustChangePassword bool      `json:"must_change_password"`
+}
+
+func (s *Server) userPatch(c *Call) (any, error) {
+	req := c.Body.(*UserPatchRequest)
+	name := c.R.PathValue("name")
+	c.Target(s.safeTarget(name))
+	c.Note("role", audit.SafeText(string(req.Role), 32))
+	return nil, s.deps.Auth.SetRole(c.P, name, req.Role)
+}
+
+func (s *Server) userReset(c *Call) (any, error) {
+	req := c.Body.(*UserResetRequest)
+	name := c.R.PathValue("name")
+	c.Target(s.safeTarget(name))
+	return nil, s.deps.Auth.ResetPassword(c.P, name, req.Password)
+}
+
+func (s *Server) userDelete(c *Call) (any, error) {
+	name := c.R.PathValue("name")
+	c.Target(s.safeTarget(name))
+	return nil, s.deps.Auth.DeleteUser(c.P, name)
+}
+
+func (s *Server) tokensList(c *Call) (any, error) {
+	owner := c.R.URL.Query().Get("owner")
+	ts, err := s.deps.Auth.Tokens(c.P, owner)
+	if err != nil {
+		return nil, err
+	}
+	return TokensResponse{Tokens: ts}, nil
+}
+
+func (s *Server) tokenCreate(c *Call) (any, error) {
+	req := c.Body.(*TokenCreateRequest)
+	owner := req.Owner
+	if owner == "" {
+		owner = c.P.Name
+	}
+	if req.TTLHours < 1 || req.TTLHours > int(auth.MaxAPITokenTTL/time.Hour) {
+		return nil, errf(http.StatusBadRequest, "invalid", "ttl_hours is 1 to %d", int(auth.MaxAPITokenTTL/time.Hour))
+	}
+	c.Target(s.safeTarget(owner))
+	c.Note("tlabel", audit.SafeText(req.Name, 64))
+	c.Note("role", audit.SafeText(string(req.Role), 32))
+	tok, info, err := s.deps.Auth.IssueAPIToken(c.P, owner, req.Name, req.Role, time.Duration(req.TTLHours)*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	c.Note("issued_tid", info.ID)
+	return TokenCreatedResponse{Token: tok, Info: info}, nil
+}
+
+func (s *Server) tokenRevoke(c *Call) (any, error) {
+	id := c.R.PathValue("id")
+	c.Target(s.safeTarget(id))
+	return nil, s.deps.Auth.RevokeToken(c.P, id)
+}
+
+// ---- audit ---------------------------------------------------------------------------------------
+
+func (s *Server) auditList(c *Call) (any, error) {
+	limit := 100
+	if v := c.R.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > audit.MaxRead {
+			return nil, errf(http.StatusBadRequest, "invalid", "limit is 1 to %d", audit.MaxRead)
+		}
+		limit = n
+	}
+	if s.tooSoon("audit.list", listEvery) {
+		e := errf(http.StatusTooManyRequests, "too_soon", "the audit log was read a moment ago, wait %s", listEvery)
+		e.RetryAfter = int(listEvery / time.Second)
+		return nil, e
+	}
+	rs, err := audit.Read(s.deps.AuditDir, s.deps.AuditKey, limit)
+	if err != nil {
+		s.deps.Logf("api: reading the audit log: %v", err)
+		return nil, errf(http.StatusInternalServerError, "audit_unreadable", "the audit log does not verify, see osbc-audit verify")
+	}
+	return AuditResponse{Records: rs}, nil
+}
+
+func (s *Server) auditVerify(c *Call) (any, error) {
+	if s.tooSoon("audit.verify", verifyEvery) {
+		e := errf(http.StatusTooManyRequests, "too_soon", "the audit log was verified a moment ago, wait %s", verifyEvery)
+		e.RetryAfter = int(verifyEvery / time.Second)
+		return nil, e
+	}
+	res, err := audit.Verify(s.deps.AuditDir, s.deps.AuditKey)
+	if err != nil {
+		c.Note("verify", "failed")
+		return AuditVerifyResponse{OK: false, Records: res.Records, LastSeq: res.LastSeq, Error: strings.TrimPrefix(err.Error(), "audit: ")}, nil
+	}
+	return AuditVerifyResponse{OK: true, Records: res.Records, LastSeq: res.LastSeq}, nil
+}

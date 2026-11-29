@@ -267,6 +267,20 @@ func (l *Log) Close() error {
 	return err
 }
 
+// Ready reports whether the log can take a record now: a log that stopped after a failure, or was closed, cannot. A caller that must not
+// act without recording it asks first.
+func (l *Log) Ready() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return errors.New("audit: the log is closed")
+	}
+	if l.broken != nil {
+		return fmt.Errorf("audit: the log stopped after an earlier failure: %w", l.broken)
+	}
+	return nil
+}
+
 // Head returns the sequence number and MAC of the newest record: the anchor to keep somewhere else. On a log with no record yet it
 // returns sequence number 0 and the log's id, which is not a record (VerifyAnchored refuses it).
 func (l *Log) Head() (uint64, string) {
@@ -352,11 +366,12 @@ func masked(name, value string) bool {
 	return false
 }
 
-// Unknown is what to record as the actor of a login by a name that is not a user: the name may be a password typed in the wrong box,
-// so it is never logged as typed. The same name always gives the same stand-in, so repeated attempts can still be correlated.
-func Unknown(name string) string {
-	sum := sha256.Sum256([]byte("osbc-audit-unknown|" + name))
-	return "unknown:" + hex.EncodeToString(sum[:6])
+// Unknown is what to record as the actor of a login by a name that is not a user: the name may be a password typed into the wrong box,
+// so it is never logged as typed, and it is not a plain hash either (that could be tested against a list of passwords by anyone who can
+// read the records): it is keyed with the log's key. The same name always gives the same stand-in, so repeated attempts can still be
+// correlated.
+func (l *Log) Unknown(name string) string {
+	return "unknown:" + mac(l.key, []byte("unknown|"+name))[:12]
 }
 
 func validate(e Event) (map[string]string, error) {
@@ -394,6 +409,34 @@ func validate(e Event) (map[string]string, error) {
 		d[k] = v
 	}
 	return d, nil
+}
+
+// Check says whether an event would be accepted by Append, so that a caller can find out before it changes anything.
+func Check(e Event) error {
+	_, err := validate(e)
+	return err
+}
+
+// SafeText makes arbitrary text fit an audit field: every character that is not printable becomes a space (runs of them one space), and
+// it is cut to at most max bytes at a character boundary.
+func SafeText(s string, max int) string {
+	var b strings.Builder
+	space := false
+	for _, c := range strings.ToValidUTF8(s, " ") {
+		if c == utf8.RuneError || !unicode.IsPrint(c) {
+			if !space {
+				b.WriteByte(' ')
+			}
+			space = true
+			continue
+		}
+		space = false
+		if b.Len()+utf8.RuneLen(c) > max {
+			break
+		}
+		b.WriteRune(c)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Append writes one event and returns the record. The record is on disk (fsync) and the checkpoint updated before it returns. A write

@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-api is the SBC's management plane: serve runs the HTTPS API (docs/API.md), and the user subcommands are what the host's
+// operator uses to make the first administrator or to reset a password nobody on the network can (they need the service stopped, and
+// every one of them is an audit record).
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "dev"
+
+const (
+	defaultStateDir = "/var/lib/osbc"
+	drainTime       = 30 * time.Second
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run returns the exit status: 0 done, 1 failed, 2 bad usage.
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	usage := func() int {
+		out(stderr, "usage: osbc-api serve -listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...] [-state-dir DIR] [-audit-key-file FILE]")
+		out(stderr, "       osbc-api user create|reset|delete|list [-name NAME] [-role ROLE] [-state-dir DIR] [-audit-key-file FILE]   (the password on standard input)")
+		out(stderr, "       osbc-api version")
+		return 2
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	switch args[0] {
+	case "version":
+		if len(args) != 1 {
+			return usage()
+		}
+		out(stdout, "osbc-api", version)
+		return 0
+	case "serve":
+		return serve(ctx, args[1:], stdout, stderr, usage)
+	case "user":
+		return userCommand(args[1:], stdin, stdout, stderr, usage)
+	}
+	return usage()
+}
+
+// ---- serve ---------------------------------------------------------------------------------------
+
+// hostOwns says whether the address is one of this machine's interfaces.
+func hostOwns(a netip.Addr) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, x := range addrs {
+		if ipn, ok := x.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(ipn.IP); ok && ip.Unmap() == a {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// listenAddr checks that the management plane binds one specific address of this host: a wildcard (in any spelling, an IPv4-mapped
+// one included) would answer on every interface, the service NICs among them.
+func listenAddr(s string) (string, error) {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return "", fmt.Errorf("-listen must be ADDRESS:PORT: %w", err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Unmap().IsUnspecified() || ip.Zone() != "" {
+		return "", errors.New("-listen must name one specific IP address of the management interface, not a name or a wildcard")
+	}
+	if !hostOwns(ip.Unmap()) {
+		return "", errors.New("-listen is not an address of this host")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+		return "", errors.New("-listen has a bad port")
+	}
+	return s, nil
+}
+
+// Narrowest-width rules for the access list: a network wider than these is "anyone" for practical purposes.
+const (
+	minAllowBits4 = 8
+	minAllowBits6 = 32
+)
+
+func parseAllow(s string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.Split(s, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(f); err == nil {
+			p = p.Masked()
+			if p.Addr().Is4In6() && p.Bits() >= 96 { // an IPv4 network written in mapped form
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			if (p.Addr().Is4() && p.Bits() < minAllowBits4) || (p.Addr().Is6() && p.Bits() < minAllowBits6) {
+				return nil, fmt.Errorf("-allow: %s is wider than a management network should be (at least /%d for IPv4, /%d for IPv6)", f, minAllowBits4, minAllowBits6)
+			}
+			out = append(out, p)
+			continue
+		}
+		a, err := netip.ParseAddr(f)
+		if err != nil {
+			return nil, fmt.Errorf("-allow: %q is not an address or a network", f)
+		}
+		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("-allow needs at least one network (the management plane answers nobody by default)")
+	}
+	return out, nil
+}
+
+func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage func() int) int {
+	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	fs := flag.NewFlagSet("osbc-api serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	listen := fs.String("listen", "", "the management address and port")
+	certFile := fs.String("cert", "", "the server certificate (PEM)")
+	keyFile := fs.String("key", "", "the server's private key (PEM, mode 0600 or 0640)")
+	allow := fs.String("allow", "", "the networks that may use the management plane")
+	state := fs.String("state-dir", defaultStateDir, "the directory of the user store and the audit log")
+	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *allow == "" {
+		return usage()
+	}
+	addr, err := listenAddr(*listen)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 2
+	}
+	prefixes, err := parseAllow(*allow)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 2
+	}
+	cert, err := api.LoadCertificate(*certFile, *keyFile)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	st, err := openStores(*state, *keyPath)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	defer st.close()
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version,
+		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	// whatever way serve returns, the requests still running finish (or 30 s pass) before the stores are closed, and what the budgets left
+	// out is written; the deferred close of the stores comes after this
+	var flushed <-chan struct{}
+	defer func() {
+		if flushed != nil {
+			select { // the ticker's last flush lands before the stop record and the close
+			case <-flushed:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		if !srv.Drain(drainTime) {
+			out(stderr, "osbc-api: some requests were still running when the service stopped")
+		}
+		srv.Flush()
+		_, _ = st.log.Append(audit.Event{Actor: "system", Action: "service.stop", Result: audit.ResultOK})
+	}()
+	if _, err := st.log.Append(audit.Event{Actor: "system", Action: "service.start", Result: audit.ResultOK,
+		Detail: map[string]string{"version": version, "listen": ln.Addr().String()}}); err != nil {
+		_ = ln.Close()
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	flushed = srv.Start(ctx)
+	out(stdout, "listening on", ln.Addr().String())
+	// connections from outside the access list are closed at accept, before any handshake
+	if err := api.Serve(ctx, api.NewListener(ln, prefixes, 0), api.NewHTTPServer(srv, cert, nil)); err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	return 0
+}
+
+// ---- stores --------------------------------------------------------------------------------------
+
+type stores struct {
+	auth     *auth.Store
+	log      *audit.Log
+	auditDir string
+	key      []byte
+}
+
+func (s *stores) close() {
+	_ = s.log.Close()
+	_ = s.auth.Close()
+}
+
+// openStores opens the user store and the audit log under the state directory. Each is owned by one process at a time: while the
+// service runs, the host commands cannot open them.
+func openStores(stateDir, keyFile string) (*stores, error) {
+	key, err := audit.LoadKey(keyFile)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(stateDir, "audit")
+	st, err := auth.NewStore(filepath.Join(stateDir, "auth", "auth.json"))
+	if err != nil {
+		return nil, holdHint(err)
+	}
+	log, err := audit.Open(dir, key)
+	if err != nil {
+		_ = st.Close()
+		return nil, holdHint(err)
+	}
+	return &stores{auth: st, log: log, auditDir: dir, key: key}, nil
+}
+
+// holdHint says what to do when another process (the service) has the store.
+func holdHint(err error) error {
+	if strings.Contains(err.Error(), "owns the store") || strings.Contains(err.Error(), "holds the log") {
+		return fmt.Errorf("%w: the service is running; stop osbc-api first (the host commands cannot run beside it)", err)
+	}
+	return err
+}
+
+// ---- user ----------------------------------------------------------------------------------------
+
+var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// hostActor names the operator of a host command in the audit log: the user running it, or the one who used sudo (the variable is the
+// caller's, so it is used only when it is plain text; whoever can set it can already read the audit key).
+func hostActor() string {
+	name := ""
+	if u, err := user.Current(); err == nil {
+		name = u.Username
+	}
+	if sudo := os.Getenv("SUDO_USER"); plainName.MatchString(sudo) {
+		name = sudo
+	}
+	if !plainName.MatchString(name) {
+		name = "uid" + strconv.Itoa(os.Geteuid())
+	}
+	return "host:" + name
+}
+
+func userCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usage func() int) int {
+	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	if len(args) == 0 {
+		return usage()
+	}
+	sub := args[0]
+	if sub != "create" && sub != "reset" && sub != "delete" && sub != "list" {
+		return usage()
+	}
+	fs := flag.NewFlagSet("osbc-api user "+sub, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	name := fs.String("name", "", "the user's name")
+	role := fs.String("role", "", "the role: viewer, operator, admin or auditor")
+	state := fs.String("state-dir", defaultStateDir, "the directory of the user store and the audit log")
+	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+		return usage()
+	}
+	if sub != "list" && *name == "" || sub == "create" && *role == "" {
+		return usage()
+	}
+	var password string
+	if sub == "create" || sub == "reset" {
+		line, _ := bufio.NewReader(io.LimitReader(stdin, 1024)).ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			out(stderr, "osbc-api: the password is read from standard input (one line)")
+			return 1
+		}
+		password = line
+	}
+	st, err := openStores(*state, *keyPath)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	defer st.close()
+	if err := st.log.Ready(); err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	// the record is checked before anything is changed: a change that cannot be recorded is not made
+	probe := audit.Event{Actor: hostActor(), Source: "local", Action: "cli.users." + sub, Target: *name, Result: audit.ResultOK}
+	if sub == "create" {
+		probe.Detail = map[string]string{"role": *role}
+	}
+	if err := audit.Check(probe); err != nil {
+		out(stderr, "osbc-api: nothing was changed:", err)
+		return 1
+	}
+	var opErr error
+	switch sub {
+	case "create":
+		opErr = st.auth.CreateUser(auth.System, *name, auth.Role(*role), password)
+	case "reset":
+		opErr = st.auth.ResetPassword(auth.System, *name, password)
+	case "delete":
+		opErr = st.auth.DeleteUser(auth.System, *name)
+	case "list":
+		us, err := st.auth.Users(auth.System)
+		opErr = err
+		for _, u := range us {
+			out(stdout, u.Name, u.Role, "must_change_password="+strconv.FormatBool(u.MustChange))
+		}
+	}
+	ev := audit.Event{Actor: hostActor(), Source: "local", Action: "cli.users." + sub, Target: *name, Result: audit.ResultOK}
+	if sub == "create" {
+		ev.Detail = map[string]string{"role": *role}
+	}
+	if opErr != nil {
+		ev.Result = audit.ResultError
+		ev.Detail = map[string]string{"reason": audit.SafeText(opErr.Error(), 200)}
+	}
+	if _, aerr := st.log.Append(ev); aerr != nil {
+		out(stderr, "osbc-api: the change could not be recorded in the audit log:", aerr)
+		return 1
+	}
+	if opErr != nil {
+		out(stderr, "osbc-api:", opErr)
+		return 1
+	}
+	return 0
+}

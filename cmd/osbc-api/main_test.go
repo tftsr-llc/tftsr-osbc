@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+)
+
+const pw1 = "an initial password!"
+
+// safeBuf is a buffer a goroutine may write while the test reads.
+type safeBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type env struct {
+	t     *testing.T
+	state string
+	key   string
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	base := t.TempDir()
+	e := &env{t: t, state: filepath.Join(base, "state"), key: filepath.Join(base, "audit.key")}
+	if err := audit.GenerateKey(e.key); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *env) run(stdin string, args ...string) (int, string, string) {
+	e.t.Helper()
+	var out, errb bytes.Buffer
+	full := args
+	if len(args) >= 2 && args[0] == "user" {
+		full = append([]string{"user", args[1], "-state-dir", e.state, "-audit-key-file", e.key}, args[2:]...)
+	}
+	code := run(context.Background(), full, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestUserCommandsMakeAdministratorsAndRecordThemInTheAuditLog(t *testing.T) {
+	e := newEnv(t)
+	if code, out, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatalf("create: %d %s %s", code, out, errs)
+	}
+	if code, out, _ := e.run("", "user", "list"); code != 0 || !strings.Contains(out, "alice") || !strings.Contains(out, "admin") || strings.Contains(out, pw1) {
+		t.Errorf("list: %d %q", code, out)
+	}
+	if code, _, _ := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 1 {
+		t.Error("a duplicate user was made")
+	}
+	if code, _, errs := e.run("short\n", "user", "create", "-name", "bob", "-role", "viewer"); code != 1 || !strings.Contains(errs, "password") {
+		t.Errorf("a password the policy refuses: %d %s", code, errs)
+	}
+	if code, _, _ := e.run("", "user", "create", "-name", "bob", "-role", "viewer"); code != 1 {
+		t.Error("no password on stdin was accepted")
+	}
+	if code, _, _ := e.run("another long password\n", "user", "reset", "-name", "alice"); code != 0 {
+		t.Error("reset failed")
+	}
+	if code, _, errs := e.run("", "user", "delete", "-name", "alice"); code != 1 || !strings.Contains(errs, "last administrator") {
+		t.Errorf("the last administrator was deleted: %d %s", code, errs)
+	}
+	key, _ := audit.LoadKey(e.key)
+	rs, err := audit.Read(filepath.Join(e.state, "audit"), key, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range rs {
+		seen[r.Action+"/"+r.Result] = true
+		if !strings.HasPrefix(r.Actor, "host:") || r.Source != "local" {
+			t.Errorf("record %+v: a host command is recorded as the host's operator", r)
+		}
+	}
+	for _, want := range []string{"cli.users.create/ok", "cli.users.create/error", "cli.users.reset/ok", "cli.users.delete/error"} {
+		if !seen[want] {
+			t.Errorf("no audit record %s (%v)", want, seen)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(e.state, "audit", audit.LogFile)) //nolint:gosec // test path
+	if strings.Contains(string(b), pw1) || strings.Contains(string(b), "another long password") {
+		t.Error("a password is in the audit log")
+	}
+}
+
+func TestUsage(t *testing.T) {
+	e := newEnv(t)
+	for _, args := range [][]string{{}, {"nope"}, {"user"}, {"user", "nope"}, {"serve", "extra"}, {"version", "extra"}} {
+		var out, errb bytes.Buffer
+		if code := run(context.Background(), args, strings.NewReader(""), &out, &errb); code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "osbc-api") {
+		t.Errorf("version: %d %q", code, out)
+	}
+}
+
+func TestServeRefusesWhatCannotBeSafe(t *testing.T) {
+	e := newEnv(t)
+	cert, keyf, _ := selfSigned(t)
+	base := []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-allow", "127.0.0.0/8"}
+	with := func(extra ...string) int {
+		var out, errb bytes.Buffer
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return run(ctx, append(append([]string{}, base...), extra...), strings.NewReader(""), &out, &errb)
+	}
+	for name, extra := range map[string][]string{
+		"no listen address":  {},
+		"wildcard v4":        {"-listen", "0.0.0.0:8443"},
+		"wildcard v6":        {"-listen", "[::]:8443"},
+		"mapped wildcard":    {"-listen", "[::ffff:0.0.0.0]:8443"},
+		"long mapped wild":   {"-listen", "[0:0:0:0:0:ffff:0:0]:8443"},
+		"not our address":    {"-listen", "192.0.2.77:8443"},
+		"everyone v4":        {"-listen", "127.0.0.1:0", "-allow", "0.0.0.0/0"},
+		"everyone v6":        {"-listen", "127.0.0.1:0", "-allow", "::/0"},
+		"far too wide":       {"-listen", "127.0.0.1:0", "-allow", "10.0.0.0/7"},
+		"wide v6":            {"-listen", "127.0.0.1:0", "-allow", "2001:db8::/16"},
+		"no host":            {"-listen", ":8443"},
+		"a name":             {"-listen", "localhost:8443"},
+		"a bad port":         {"-listen", "127.0.0.1:99999"},
+		"a bad allow":        {"-listen", "127.0.0.1:0", "-allow", "not-a-network"},
+		"a missing key file": {"-listen", "127.0.0.1:0", "-key", filepath.Join(t.TempDir(), "none")},
+	} {
+		if code := with(extra...); code == 0 {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	// no access list at all
+	var out, errb bytes.Buffer
+	args := []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0"}
+	if code := run(context.Background(), args, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Errorf("no access list: exit %d, want 2", code)
+	}
+}
+
+func selfSigned(t *testing.T) (certFile, keyFile string, pool *x509.CertPool) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "osbc-test"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "api.crt"), filepath.Join(dir, "api.key")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil { //nolint:gosec // a certificate is public
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalECPrivateKey(k)
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	pool = x509.NewCertPool()
+	pool.AddCert(c)
+	return certFile, keyFile, pool
+}
+
+// The whole thing: a first administrator made on the host, the service started over HTTPS, a login that must change the password, the
+// change, and the audit log verified through the API.
+func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *testing.T) {
+	e := newEnv(t)
+	if code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatal(errs)
+	}
+	cert, keyf, pool := selfSigned(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	out, errb := &safeBuf{}, &safeBuf{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8"},
+			strings.NewReader(""), out, errb)
+	}()
+	var addr string
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
+			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
+			break
+		}
+	}
+	if addr == "" {
+		cancel()
+		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
+	}
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	call := func(method, path, token string, body any) (int, map[string]any) {
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(context.Background(), method, "https://"+addr+path, rd)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+	st, m := call("POST", "/v1/login", "", map[string]string{"username": "alice", "password": pw1})
+	if st != 200 || m["must_change_password"] != true {
+		t.Fatalf("login: %d %v", st, m)
+	}
+	tok := m["token"].(string)
+	if st, _ := call("GET", "/v1/status", tok, nil); st != 403 {
+		t.Errorf("work before the password change: %d", st)
+	}
+	st, m = call("POST", "/v1/password", tok, map[string]string{"old_password": pw1, "new_password": "a much better password"})
+	if st != 200 {
+		t.Fatalf("change: %d %v", st, m)
+	}
+	tok = m["token"].(string)
+	if st, m := call("GET", "/v1/status", tok, nil); st != 200 || m["version"] == nil {
+		t.Errorf("status: %d %v", st, m)
+	}
+	if st, m := call("GET", "/v1/audit/verify", tok, nil); st != 200 || m["ok"] != true {
+		t.Errorf("verify: %d %v", st, m)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit %d after a graceful stop: %s", code, errb.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the service did not stop")
+	}
+	// the service held the stores, so the host commands could not run beside it; now they can
+	if code, _, errs := e.run("", "user", "list"); code != 0 {
+		t.Errorf("after the stop: %s", errs)
+	}
+}
+
+func TestHostCommandsCannotRunBesideTheService(t *testing.T) {
+	e := newEnv(t)
+	if code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatal(errs)
+	}
+	cert, keyf, _ := selfSigned(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &safeBuf{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8"},
+			strings.NewReader(""), out, &safeBuf{})
+	}()
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && !strings.Contains(out.String(), "listening on"); time.Sleep(50 * time.Millisecond) {
+	}
+	code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "bob", "-role", "viewer")
+	cancel()
+	<-done
+	if code == 0 || !strings.Contains(errs, "stop") {
+		t.Errorf("a host command ran beside the service: %d %s", code, errs)
+	}
+}
+
+func TestTheAuditActorOfAHostCommandIsAlwaysClean(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("SUDO_USER", "bad\nuser\u202e")
+	if code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatalf("a command run under a strange SUDO_USER must still work and be recorded: %s", errs)
+	}
+	key, _ := audit.LoadKey(e.key)
+	rs, err := audit.Read(filepath.Join(e.state, "audit"), key, 5)
+	if err != nil || len(rs) == 0 {
+		t.Fatalf("%v %v", rs, err)
+	}
+	if !strings.HasPrefix(rs[0].Actor, "host:") || strings.ContainsAny(rs[0].Actor, "\n\u202e") {
+		t.Errorf("actor %q", rs[0].Actor)
+	}
+	t.Setenv("SUDO_USER", "operator.name-1")
+	if code, _, _ := e.run("", "user", "list"); code != 0 {
+		t.Fatal("list")
+	}
+	if rs, _ := audit.Read(filepath.Join(e.state, "audit"), key, 1); rs[0].Actor != "host:operator.name-1" {
+		t.Errorf("a plain SUDO_USER is used as it is: %q", rs[0].Actor)
+	}
+}
+
+func TestACommandThatCannotBeRecordedChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	// a user name the audit log refuses (a control character) is refused before anything is changed
+	if code, _, _ := e.run(pw1+"\n", "user", "delete", "-name", "bad\x01name"); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	if code, out, _ := e.run("", "user", "list"); code != 0 || strings.Contains(out, "bad") {
+		t.Errorf("%d %q", code, out)
+	}
+}
