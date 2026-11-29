@@ -192,6 +192,31 @@ func TestInstallRefusesARootThatIsNotADirectory(t *testing.T) {
 	}
 }
 
+func TestTheTLSProfilesAreInstalledWhereKamailioReadsThemAndAreOptional(t *testing.T) {
+	if "/"+targets["tls.cfg"].path != render.TLSConfigPath {
+		t.Errorf("the TLS profiles install at %s but kamailio.cfg loads %s", targets["tls.cfg"].path, render.TLSConfigPath)
+	}
+	if !targets["tls.cfg"].optional {
+		t.Error("tls.cfg must be optional: a configuration without TLS does not produce it")
+	}
+	root := t.TempDir()
+	f := files()
+	f["tls.cfg"] = "tls\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(root, "etc/kamailio/tls.cfg")); got != "tls\n" {
+		t.Errorf("tls.cfg = %q", got)
+	}
+	delete(f, "tls.cfg") // TLS switched off: the old profiles are removed with the rest
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/kamailio/tls.cfg")); err == nil {
+		t.Error("tls.cfg is still installed after TLS was switched off")
+	}
+}
+
 func TestInstallPathsMatchThePathsTheConfigurationNames(t *testing.T) {
 	if "/"+targets["osbc-egress.js"].path != render.EgressJSPath {
 		t.Errorf("egress checker installs at %s but kamailio.cfg loads %s", targets["osbc-egress.js"].path, render.EgressJSPath)
@@ -276,6 +301,9 @@ func TestAFailedRenameRestoresEveryFileAlreadyReplaced(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	for name, tg := range targets {
+		if _, ok := files()[name]; !ok {
+			continue // an optional target this fixture does not produce
+		}
 		if got := read(t, filepath.Join(root, tg.path)); got != files()[name] {
 			t.Errorf("%s = %q after the failed install, want the old content", name, got)
 		}

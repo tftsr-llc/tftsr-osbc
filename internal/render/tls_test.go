@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// withTLS is base() with a TLS listener (mutual TLS) and a TLS trunk named by host name.
+func withTLS() config.Config {
+	c := base()
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{
+		{
+			Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key",
+			CAFile: "/etc/osbc/tls/clients-ca.pem", VerifyClient: "required",
+		},
+		{Name: "carrier", CAFile: "/etc/osbc/tls/carrier-ca.pem", CertificateFile: "/etc/osbc/tls/client.crt", PrivateKeyFile: "/etc/osbc/tls/client.key"},
+	}
+	c.Trunks[1] = config.Trunk{Name: "pbx", Host: "pbx.example.com", Port: 5071, Transport: "tls", TLSContext: "carrier"}
+	return c
+}
+
+func TestWithoutTLSNothingTLSIsRendered(t *testing.T) {
+	f := mustRender(t, base())
+	if _, ok := f["tls.cfg"]; ok {
+		t.Error("tls.cfg is produced for a configuration without TLS")
+	}
+	for _, s := range []string{"listen=tls:", "enable_tls", `"tls.so"`, "xavp(tls"} {
+		if strings.Contains(f["kamailio.cfg"], s) || strings.Contains(f["routes.cfg"], s) {
+			t.Errorf("%q appears without TLS", s)
+		}
+	}
+}
+
+func TestATLSListenerIsRendered(t *testing.T) {
+	f := mustRender(t, withTLS())
+	k := f["kamailio.cfg"]
+	for _, want := range []string{
+		"listen=tls:192.0.2.10:5061",
+		"enable_tls=1",
+		`loadmodule "tls.so"`,
+		`modparam("tls", "config", "/etc/kamailio/tls.cfg")`,
+		`modparam("tls", "xavp_cfg", "tls")`,
+	} {
+		if !strings.Contains(k, want) {
+			t.Errorf("kamailio.cfg lacks %q", want)
+		}
+	}
+}
+
+func TestAnIPv6TLSListenerIsBracketed(t *testing.T) {
+	c := baseV6()
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/s.crt", PrivateKeyFile: "/etc/osbc/tls/s.key"}}
+	f := mustRender(t, c)
+	if !strings.Contains(f["kamailio.cfg"], "listen=tls:[2001:db8::10]:5061") {
+		t.Error("the IPv6 TLS listener is not bracketed")
+	}
+	if !strings.Contains(f["tls.cfg"], "[server:[2001:db8::10]:5061]") {
+		t.Errorf("the server profile is not keyed by the bracketed address:\n%s", f["tls.cfg"])
+	}
+}
+
+func TestTheServerProfile(t *testing.T) {
+	cfg := mustRender(t, withTLS())["tls.cfg"]
+	section := between(cfg, "[server:192.0.2.10:5061]", "\n[")
+	for _, want := range []string{
+		"method = TLSv1.2+",
+		"certificate = /etc/osbc/tls/server.crt",
+		"private_key = /etc/osbc/tls/server.key",
+		"ca_list = /etc/osbc/tls/clients-ca.pem",
+		"verify_client = on",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("server profile lacks %q:\n%s", want, section)
+		}
+	}
+}
+
+func TestClientVerificationModes(t *testing.T) {
+	for mode, want := range map[string]string{"": "verify_client = off", "off": "verify_client = off", "optional": "verify_client = optional", "required": "verify_client = on"} {
+		c := withTLS()
+		c.TLSContexts[0].VerifyClient = mode
+		if mode == "" || mode == "off" {
+			c.TLSContexts[0].CAFile = ""
+		}
+		section := between(mustRender(t, c)["tls.cfg"], "[server:192.0.2.10:5061]", "\n[")
+		if !strings.Contains(section, want) {
+			t.Errorf("verify_client %q: want %q in\n%s", mode, want, section)
+		}
+	}
+}
+
+func TestMinimumVersion13(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts[0].MinVersion = "1.3"
+	if !strings.Contains(mustRender(t, c)["tls.cfg"], "method = TLSv1.3+") {
+		t.Error("min_version 1.3 did not render TLSv1.3+")
+	}
+}
+
+func TestEveryProfileRefusesTheOldProtocols(t *testing.T) {
+	cfg := mustRender(t, withTLS())["tls.cfg"]
+	for _, bad := range []string{"SSLv", "TLSv1.0", "TLSv1.1", "TLSv1+", "TLSv1 ", "method = TLSv1\n", "verify_certificate = no", "require_certificate = no"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("tls.cfg contains %q", bad)
+		}
+	}
+	// the profiles that apply when nothing more specific matches fail closed
+	def := between(cfg, "[client:default]", "\n[")
+	for _, want := range []string{"method = TLSv1.2+", "verify_certificate = yes", "require_certificate = yes"} {
+		if !strings.Contains(def, want) {
+			t.Errorf("[client:default] lacks %q:\n%s", want, def)
+		}
+	}
+}
+
+// Kamailio refuses to start unless its default server profile has a certificate that loads, so the fallback carries
+// the listener's identity (and still demands a verified client).
+func TestTheDefaultServerProfileHasAnIdentityAndStaysStrict(t *testing.T) {
+	def := between(mustRender(t, withTLS())["tls.cfg"], "[server:default]", "\n[")
+	for _, want := range []string{"certificate = /etc/osbc/tls/server.crt", "private_key = /etc/osbc/tls/server.key", "ca_list = /etc/osbc/tls/clients-ca.pem", "verify_client = on"} {
+		if !strings.Contains(def, want) {
+			t.Errorf("[server:default] lacks %q:\n%s", want, def)
+		}
+	}
+}
+
+func TestATLSTrunkGetsItsOwnClientProfile(t *testing.T) {
+	cfg := mustRender(t, withTLS())["tls.cfg"]
+	section := between(cfg, "[client:any]", "\n[")
+	for _, want := range []string{
+		"server_name = pbx.example.com",
+		"method = TLSv1.2+",
+		"verify_certificate = yes",
+		"require_certificate = yes",
+		"ca_list = /etc/osbc/tls/carrier-ca.pem",
+		"certificate = /etc/osbc/tls/client.crt",
+		"private_key = /etc/osbc/tls/client.key",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the trunk's client profile lacks %q:\n%s", want, section)
+		}
+	}
+}
+
+func TestATrunkContextWithoutIdentityPresentsNoCertificate(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts[1].CertificateFile, c.TLSContexts[1].PrivateKeyFile = "", ""
+	section := between(mustRender(t, c)["tls.cfg"], "[client:any]", "\n[")
+	for _, line := range strings.Split(section, "\n") {
+		if strings.HasPrefix(line, "private_key") || strings.HasPrefix(line, "certificate") {
+			t.Errorf("an identity is rendered for a context that has none: %q", line)
+		}
+	}
+}
+
+func TestTheRouteSelectsTheTrunksClientProfileAndName(t *testing.T) {
+	r := mustRender(t, withTLS())["routes.cfg"]
+	for _, want := range []string{
+		`$xavp(tls=>server_name) = "pbx.example.com";`,
+		`transport=tls`,
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("routes.cfg lacks %q", want)
+		}
+	}
+	if strings.Contains(r, "server_id") {
+		t.Error("a trunk with a server name is selected by that name, not by an id")
+	}
+	// the profile is chosen before the destination is set, in the trunk's own route block
+	if strings.Index(r, `$xavp(tls=>server_name)`) > strings.Index(r, `$du = "sip:pbx.example.com:5071;transport=tls"`) {
+		t.Error("the TLS profile is selected after the destination")
+	}
+}
+
+func TestAServerNameOverridesTheHostAndAnIPAddressSendsNoSNI(t *testing.T) {
+	c := withTLS()
+	c.Trunks[1].TLSServerName = "sbc.carrier.example"
+	if r := mustRender(t, c)["routes.cfg"]; !strings.Contains(r, `$xavp(tls=>server_name) = "sbc.carrier.example";`) {
+		t.Error("tls_server_name is not used as the SNI")
+	}
+	c = withTLS()
+	c.Trunks[1] = config.Trunk{Name: "pbx", Host: "203.0.113.9", Port: 5071, Transport: "tls", TLSContext: "carrier"}
+	r := mustRender(t, c)["routes.cfg"]
+	if strings.Contains(r, "server_name") {
+		t.Error("an SNI is sent for an IP address (RFC 6066 forbids it)")
+	}
+	if !strings.Contains(r, `$xavp(tls=>server_id) = "pbx";`) {
+		t.Error("an IP trunk's profile is not selected by id")
+	}
+}
+
+func TestTLSIsDeterministic(t *testing.T) {
+	a, b := mustRender(t, withTLS()), mustRender(t, withTLS())
+	for n := range a {
+		if a[n] != b[n] {
+			t.Fatalf("%s differs between renders", n)
+		}
+	}
+}
+
+func TestOnlyPathsAreRendered(t *testing.T) {
+	for n, content := range mustRender(t, withTLS()) {
+		if strings.Contains(content, "BEGIN ") {
+			t.Errorf("%s contains PEM text", n)
+		}
+	}
+}
+
+// between returns the text from start up to (not including) the next occurrence of end after it, or "" if start is absent.
+func between(s, start, end string) string {
+	i := strings.Index(s, start)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(start):]
+	if j := strings.Index(rest, end); j >= 0 {
+		return start + rest[:j]
+	}
+	return start + rest
+}
+
+// A trunk named by an IP address sends no SNI, so its profile is chosen by server_id and its server_name is only a label.
+func TestAnIPTrunksProfileIsLabelledAndSelectedByID(t *testing.T) {
+	c := withTLS()
+	c.Trunks[1] = config.Trunk{Name: "pbx", Host: "203.0.113.9", Port: 5071, Transport: "tls", TLSContext: "carrier"}
+	section := between(mustRender(t, c)["tls.cfg"], "[client:any]", "\n[")
+	for _, want := range []string{"server_id = pbx", "server_name = pbx.trunk.invalid"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("lacks %q:\n%s", want, section)
+		}
+	}
+}
+
+// Two trunks that send the same name share one profile: it is written once.
+func TestTrunksSharingANameShareOneProfile(t *testing.T) {
+	c := withTLS()
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "carrier"})
+	if n := strings.Count(mustRender(t, c)["tls.cfg"], "server_name = pbx.example.com"); n != 1 {
+		t.Errorf("the profile for pbx.example.com is written %d times, want 1", n)
+	}
+}
+
+// Validation refuses a configuration where two trunks would share a profile name but not a context; the renderer
+// refuses it too, rather than write one profile and silently serve both trunks with it.
+func TestTheRendererRefusesTwoTrunksSharingAProfileNameButNotAContext(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts = append(c.TLSContexts, config.TLSContext{Name: "other", CAFile: "/etc/osbc/tls/other-ca.pem"})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "other"})
+	if _, err := tlsConfig(c); err == nil {
+		t.Error("two contexts for one profile name were rendered")
+	}
+}
+
+func TestTheTLSConnectionCapIsExplicit(t *testing.T) {
+	k := mustRender(t, withTLS())["kamailio.cfg"]
+	if !strings.Contains(k, "tls_max_connections=") {
+		t.Error("tls_max_connections is left at Kamailio's default")
+	}
+	if strings.Contains(mustRender(t, base())["kamailio.cfg"], "tls_max_connections") {
+		t.Error("a TLS setting appears without TLS")
+	}
+}

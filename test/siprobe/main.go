@@ -2191,6 +2191,14 @@ func main() {
 		res = e.toTagged("maxfwd")
 	case "banned-bye":
 		res = e.bannedBye()
+	case "tls-listener":
+		res = e.tlsListener()
+	case "tls-conn-limit":
+		res = e.tlsConnLimit()
+	case "tls-trunk":
+		res = e.tlsTrunk("trunk")
+	case "tls-trunk-untrusted":
+		res = e.tlsTrunk("untrusted-trunk")
 	case "retransmit-slow":
 		res = e.retransmitSlow()
 	case "stranger-flood":

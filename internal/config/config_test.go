@@ -10,7 +10,7 @@ import (
 
 func valid() Config {
 	return Config{
-		Listen: Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
+		Listen: Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060, TLSPort: 5061, TLSContext: "carrier-ca"},
 		RTPEngine: RTPEngine{
 			Socket:         "udp:127.0.0.1:22222",
 			MediaAddresses: []string{"192.0.2.11", "2001:db8::11"},
@@ -19,7 +19,7 @@ func valid() Config {
 			{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"},
 			{Name: "pbx", Host: "pbx.example.com", Port: 5061, Transport: "tls", TLSContext: "carrier-ca"},
 		},
-		TLSContexts: []TLSContext{{Name: "carrier-ca", CAFile: "/etc/osbc/tls/carrier-ca.pem"}},
+		TLSContexts: []TLSContext{{Name: "carrier-ca", CAFile: "/etc/osbc/tls/carrier-ca.pem", CertificateFile: "/etc/osbc/tls/client.crt", PrivateKeyFile: "/etc/osbc/tls/client.key"}},
 		Routes: []Route{
 			{Name: "us", Prefix: "1", Trunk: "carrier-a"},
 			{Name: "us-tollfree", Prefix: "1800", Trunk: "pbx"},

@@ -101,6 +101,37 @@ func TestTLSValidateRejects(t *testing.T) {
 		"tls server name loopback v6":     func(c *Config) { c.Trunks[1].TLSServerName = "::1" },
 		// a trunk context must say whom to trust; the system bundle is not a default
 		"trunk context without a ca file": func(c *Config) { c.TLSContexts[1].CAFile = "" },
+		// Kamailio opens an outgoing TLS connection from its own TLS listening socket: without one the call fails
+		"tls trunk without a tls listener": func(c *Config) {
+			c.Listen.TLSPort, c.Listen.TLSContext = 0, ""
+			c.TLSContexts[0].VerifyClient = "" // only the missing listener may be what refuses this
+		},
+		// Kamailio picks a trunk's client profile by the name it sends: the same name cannot lead to two contexts
+		"two tls trunks, one name, two contexts": func(c *Config) {
+			c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "server"})
+		},
+		// the name is not checked yet, so the CA file is all that binds a trunk to its peer: two different peers may not share one
+		"two tls trunks with different names, one CA file": func(c *Config) {
+			c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "other.example.com", Port: 5072, Transport: "tls", TLSContext: "carrier-ca"})
+		},
+		"two tls trunks at different addresses, one CA file": func(c *Config) {
+			c.Trunks[1] = Trunk{Name: "pbx", Host: "203.0.113.9", Port: 5071, Transport: "tls", TLSContext: "carrier-ca"}
+			c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "203.0.113.10", Port: 5071, Transport: "tls", TLSContext: "carrier-ca"})
+		},
+		"two contexts that name the same CA file for two peers": func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "again", CAFile: c.TLSContexts[1].CAFile})
+			c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "other.example.com", Port: 5072, Transport: "tls", TLSContext: "again"})
+		},
+		// a server name differing only in case is the same name to the resolver and to Kamailio's profile lookup
+		"server names that differ only in case": func(c *Config) {
+			c.Trunks[1].TLSServerName = "PBX.example.com"
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "other", CAFile: "/etc/osbc/tls/other-ca.pem"})
+			c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "other"})
+		},
+		// the renderer's label for a trunk with no name must not be sendable as one
+		"server name in the label's zone": func(c *Config) { c.Trunks[1].TLSServerName = "a.trunk.invalid" },
+		"trunk host in the label's zone":  func(c *Config) { c.Trunks[1].Host = "a.trunk.invalid" },
+		"any .invalid server name":        func(c *Config) { c.Trunks[1].TLSServerName = "x.invalid" },
 		// verify_client means nothing on a context the listener does not use
 		"verify_client on a trunk-only context": func(c *Config) { c.TLSContexts[1].VerifyClient = "required" },
 	}
@@ -192,5 +223,33 @@ func TestUnknownTLSFieldsAreRefusedWhenParsing(t *testing.T) {
 	  "tls_contexts":[{"name":"s","certificate_file":"/etc/osbc/tls/s.crt","private_key_file":"/etc/osbc/tls/s.key","private_key":"inline secret"}]}`
 	if _, err := Parse(strings.NewReader(doc)); err == nil {
 		t.Error("an unknown field in a TLS context (a private key written inline) was accepted")
+	}
+}
+
+func TestTheServerNameATrunkSends(t *testing.T) {
+	for _, tc := range []struct {
+		trunk Trunk
+		want  string
+	}{
+		{Trunk{Host: "pbx.example.com", Transport: "tls"}, "pbx.example.com"},
+		{Trunk{Host: "pbx.example.com", Transport: "tls", TLSServerName: "sbc.carrier.example"}, "sbc.carrier.example"},
+		{Trunk{Host: "203.0.113.9", Transport: "tls"}, ""},
+		{Trunk{Host: "203.0.113.9", Transport: "tls", TLSServerName: "sbc.carrier.example"}, "sbc.carrier.example"},
+		{Trunk{Host: "203.0.113.9", Transport: "tls", TLSServerName: "203.0.113.9"}, ""},
+		{Trunk{Host: "pbx.example.com", Transport: "udp"}, ""},
+		{Trunk{Host: "PBX.Example.COM", Transport: "tls"}, "pbx.example.com"},
+		{Trunk{Host: "203.0.113.9", Transport: "tls", TLSServerName: "SBC.Carrier.Example"}, "sbc.carrier.example"},
+	} {
+		if got := tc.trunk.TLSName(); got != tc.want {
+			t.Errorf("%+v: TLSName() = %q, want %q", tc.trunk, got, tc.want)
+		}
+	}
+}
+
+func TestTwoTLSTrunksMayShareANameWhenTheyShareAContext(t *testing.T) {
+	c := withTLS()
+	c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "carrier-ca"})
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

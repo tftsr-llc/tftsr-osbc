@@ -3,6 +3,7 @@
 package config
 
 import (
+	"net"
 	"regexp"
 	"strings"
 )
@@ -24,7 +25,9 @@ type TLSContext struct {
 	CertificateFile string `json:"certificate_file,omitempty"`
 	PrivateKeyFile  string `json:"private_key_file,omitempty"`
 	// CAFile is the PEM bundle of the certificate authorities that sign the certificates of the peers (a trunk's server certificate,
-	// or the clients of the listener). Without it, the system's CA bundle verifies trunks.
+	// or the clients of the listener). A TLS trunk's context needs one: there is no fallback to the system's CA bundle. The name in
+	// a trunk's certificate is not compared with the trunk's yet (docs/ROADMAP.md), so the CA file is all that binds a trunk to its
+	// peer: it must hold only that peer's authority, and trunks of different peers may not share one.
 	CAFile string `json:"ca_file,omitempty"`
 	// MinVersion is "1.2" (the default) or "1.3". Older protocol versions are never offered.
 	MinVersion string `json:"min_version,omitempty"`
@@ -127,12 +130,17 @@ func (c Config) validateTLS() error {
 			return bad("tls context %q sets verify_client but the listener does not use it; it would be ignored", tc.Name)
 		}
 	}
+	nameContext := map[string]string{} // the server name a TLS trunk sends -> its context
+	caPeer := map[string]string{}      // a CA file a TLS trunk trusts -> the peer it is used for (its name, or its address)
 	for _, t := range c.Trunks {
 		if t.Transport != "tls" {
 			if t.TLSContext != "" || t.TLSServerName != "" {
 				return bad("trunk %q sets TLS options but its transport is %s", t.Name, t.Transport)
 			}
 			continue
+		}
+		if l.TLSPort == 0 {
+			return bad("trunk %q uses tls: Kamailio opens an outgoing TLS connection from its own TLS listening socket, so listen.tls_port and tls_context are required", t.Name)
 		}
 		if t.TLSContext == "" {
 			return bad("trunk %q uses tls and needs a tls_context", t.Name)
@@ -146,6 +154,49 @@ func (c Config) validateTLS() error {
 		if t.TLSServerName != "" && !validHost(t.TLSServerName, false) {
 			return bad("trunk %q tls_server_name must be a non-loopback host name or IP address", t.Name)
 		}
+		// The renderer labels a trunk that sends no name <trunk>.trunk.invalid: nothing in that zone may be a real name.
+		for _, h := range []string{t.Host, t.TLSServerName} {
+			if strings.HasSuffix(strings.ToLower(h), ".invalid") {
+				return bad("trunk %q: a host or tls_server_name ending in .invalid is reserved for generated profile labels", t.Name)
+			}
+		}
+		// Kamailio picks the client profile by the name the connection sends, so one name cannot lead to two contexts.
+		if n := t.TLSName(); n != "" {
+			if other, ok := nameContext[n]; ok && other != t.TLSContext {
+				return bad("trunk %q sends the server name %q with the tls context %q, but another trunk sends it with %q: Kamailio could not tell the two profiles apart", t.Name, n, t.TLSContext, other)
+			}
+			nameContext[n] = t.TLSContext
+		}
+		// Until the certificate's name is checked, the CA file is what ties a trunk to its peer: trunks of different peers
+		// (a different name, or a different address when there is none) must not trust the same CA file.
+		peer := t.TLSName()
+		if peer == "" {
+			peer = "address " + CanonicalHost(t.Host)
+		}
+		if ca := contexts[t.TLSContext].CAFile; ca != "" {
+			if other, ok := caPeer[ca]; ok && other != peer {
+				return bad("trunk %q and another trunk (%s) trust the same ca_file but are different peers: until the certificate name is checked, give each peer its own CA file", t.Name, other)
+			}
+			caPeer[ca] = peer
+		}
 	}
 	return nil
+}
+
+// TLSName is the server name a TLS trunk's connection carries (SNI), and the name Kamailio selects its client profile
+// by: tls_server_name, else the trunk's host, in lower case. It is empty for a trunk that is not TLS and for an IP address, which is
+// not a server name (RFC 6066).
+func (t Trunk) TLSName() string {
+	if t.Transport != "tls" {
+		return ""
+	}
+	name := t.TLSServerName
+	if name == "" {
+		name = t.Host
+	}
+	if net.ParseIP(name) != nil {
+		return ""
+	}
+	// Names compare without regard to case (DNS, and Kamailio's profile lookup), so they are kept in one form.
+	return strings.ToLower(name)
 }

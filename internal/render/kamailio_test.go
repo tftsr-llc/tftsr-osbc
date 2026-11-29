@@ -80,26 +80,6 @@ func TestInvalidConfigRendersNothing(t *testing.T) {
 	}
 }
 
-func TestTLSIsExplicitlyUnsupportedForNow(t *testing.T) {
-	// Valid TLS configurations (the model exists) still render nothing until the renderer learns them.
-	tlsContexts := []config.TLSContext{
-		{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"},
-		{Name: "carrier-ca", CAFile: "/etc/osbc/tls/carrier-ca.pem"},
-	}
-	c := base()
-	c.TLSContexts = tlsContexts
-	c.Trunks[1].Transport, c.Trunks[1].TLSContext = "tls", "carrier-ca"
-	if _, err := Kamailio(c); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("tls trunk: want ErrUnsupported, got %v", err)
-	}
-	c = base()
-	c.TLSContexts = tlsContexts
-	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
-	if _, err := Kamailio(c); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("tls listener: want ErrUnsupported, got %v", err)
-	}
-}
-
 func TestDeterministic(t *testing.T) {
 	a, b := mustRender(t, base()), mustRender(t, base())
 	for n := range a {

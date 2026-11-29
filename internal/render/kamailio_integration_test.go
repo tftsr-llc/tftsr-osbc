@@ -260,6 +260,13 @@ func startSBC(t *testing.T, post func(Files)) *sbc {
 // startSBCConfig is startSBC with a hook to change the configuration before it is rendered.
 func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *sbc {
 	t.Helper()
+	return startSBCPrepared(t, cfg, post, nil)
+}
+
+// startSBCPrepared is startSBCConfig with a step that runs once the container's address is known and before Kamailio
+// starts: it may put files in the work directory (the TLS tests place their certificates there, under tls/).
+func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), prep func(dir, ip string)) *sbc {
+	t.Helper()
 	dir := mkFixtureDir(t, "kamailio-run-")
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -289,6 +296,9 @@ func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *s
 		t.Fatal(err)
 	}
 	s.ip = strings.Fields(ipOut)[0]
+	if prep != nil {
+		prep(dir, s.ip)
+	}
 
 	c := base()
 	c.Listen.Address = s.ip
@@ -304,6 +314,11 @@ func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *s
 	// the checker is installed under /etc/kamailio on a real SBC; here it sits next to the config
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], EgressJSPath, "/work/osbc-egress.js")
 	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
+	// the certificates and the profiles that name them sit in the work directory too
+	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
+	if _, ok := files["tls.cfg"]; ok {
+		files["tls.cfg"] = strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/")
+	}
 	for fname, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, fname), []byte(content), 0o644); err != nil { //nolint:gosec // fixture read by a container
 			t.Fatal(err)

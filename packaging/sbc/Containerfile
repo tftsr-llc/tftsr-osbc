@@ -41,6 +41,10 @@ RUN set -eu; \
     printf 'a\n' | cat -n >/dev/null; \
     printf '1 a\n' | sort -k1,1n >/dev/null
 
+# Where the operator places certificates and private keys (see internal/config/tls.go): readable by root and the service
+# group only. Kamailio (user kamailio, group kamailio) reads the files through the group.
+RUN install -d -m 0750 -o root -g kamailio /etc/osbc/tls
+
 # License texts of what this image ships (Kamailio's package installs none, and the Duktape engine inside its JavaScript
 # module needs its MIT notice to accompany copies), plus OSBC's own license, notice and third-party list.
 COPY packaging/licenses/ /usr/share/licenses/osbc/

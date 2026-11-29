@@ -53,6 +53,16 @@ listen=udp:{{.UDP}}
 {{- if .TCP}}
 listen=tcp:{{.TCP}}
 {{- end}}
+{{- if .UseTLS}}
+# Off unless asked for: without it the module loads, warns and no TLS listener exists.
+enable_tls=1
+# Explicit, and counting the connections the SBC opens to its TLS trunks. A client that connects and never finishes the
+# handshake is held by tcp_accept_iplimit (per source address), not by this cap.
+tls_max_connections=2048
+{{- end}}
+{{- if .TLS}}
+listen=tls:{{.TLS}}
+{{- end}}
 
 loadmodule "kex.so"
 loadmodule "corex.so"
@@ -77,6 +87,13 @@ loadmodule "exec.so"
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
+{{- if .UseTLS}}
+loadmodule "tls.so"
+# The profiles (certificates, protocol floor, peer verification) are in tls.cfg. A trunk picks its client
+# profile and SNI per call through this XAVP (see routes.cfg).
+modparam("tls", "config", "{{.TLSConfigPath}}")
+modparam("tls", "xavp_cfg", "tls")
+{{- end}}
 
 modparam("rr", "enable_full_lr", 1)
 modparam("rr", "append_fromtag", 0)
@@ -1187,7 +1204,9 @@ type mainData struct {
 	EmergencyPerSource int
 	EmergencyNumbers   []string
 	RTPEngine          string
-	UDP, TCP           string // host:port, IPv6 hosts bracketed; empty when disabled
+	UDP, TCP, TLS      string // host:port, IPv6 hosts bracketed; empty when disabled
+	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	TLSConfigPath      string
 	IPv6               bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
 	Ring, RingMS, EarlySec, PreSlot, MaxCall, SlotAfter int
@@ -1211,14 +1230,6 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	}
 	if c.Emergency != nil && !ent.Has(license.FeatureNENA) {
 		return nil, fmt.Errorf("%w: the emergency class needs the %q feature", ErrNotLicensed, license.FeatureNENA)
-	}
-	if c.Listen.TLSPort != 0 {
-		return nil, fmt.Errorf("%w: TLS listener", ErrUnsupported)
-	}
-	for _, t := range c.Trunks {
-		if t.Transport == "tls" {
-			return nil, fmt.Errorf("%w: TLS trunk %q", ErrUnsupported, t.Name)
-		}
 	}
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
@@ -1245,6 +1256,10 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	if c.Listen.TCPPort != 0 {
 		d.TCP = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.TCPPort))
 	}
+	if c.Listen.TLSPort != 0 {
+		d.TLS = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.TLSPort))
+	}
+	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
 		return nil, err
@@ -1253,6 +1268,13 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	files := Files{"kamailio.cfg": main.String(), "routes.cfg": routes(c), "osbc-egress.js": egressJS(c), "kamailio.sysconfig": sysconfig}
 	if len(d.Hosts) > 0 {
 		files["osbc-dns.sh"] = dnsScript(d.Hosts)
+	}
+	if d.UseTLS {
+		tc, err := tlsConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files["tls.cfg"] = tc
 	}
 	return files, nil
 }
@@ -1287,6 +1309,7 @@ func routes(c config.Config) string {
 		// The trunk must see its own address in the Request-URI, not the SBC's.
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+		b.WriteString(tlsSelection(t))
 		fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
 	}
 	b.WriteString("\tsl_send_reply(\"404\", \"No route\");\n\texit;\n}\n")
