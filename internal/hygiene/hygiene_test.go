@@ -540,7 +540,7 @@ func TestTheSecurityPolicyNamesWhereToReport(t *testing.T) {
 // annotations do not).
 func TestTheIntegrationJobReportsWhichTestsFailed(t *testing.T) {
 	ci := read(t, ".github/workflows/ci.yml")
-	for _, want := range []string{"if: failure()", "scripts/ci-annotate-failures.sh integration.log"} {
+	for _, want := range []string{"if: failure()", "scripts/ci-annotate-failures.sh integration.log", "scripts/ci-annotate-failures.sh unit.log"} {
 		if !strings.Contains(ci, want) {
 			t.Errorf(".github/workflows/ci.yml does not contain %q", want)
 		}

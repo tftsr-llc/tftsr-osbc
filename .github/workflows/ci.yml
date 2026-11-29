@@ -45,8 +45,12 @@ jobs:
           set -eu
           gopath="$(go env GOPATH)"
           export PATH="$PATH:${gopath}/bin"
-          make test
+          set -o pipefail; make test 2>&1 | tee unit.log
           make lint
+      # The log of a job needs a login to read; an annotation does not.
+      - name: Say which tests failed
+        if: failure()
+        run: sh scripts/ci-annotate-failures.sh unit.log
 
   # The real-stack suite: builds the SBC image (Kamailio, RTPEngine) and drives it with the SIP test client.
   integration:
