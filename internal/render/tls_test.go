@@ -444,3 +444,18 @@ func TestTheEndOfARefusedCallIsOnlyForTheCallersACKAndComesFirst(t *testing.T) {
 		t.Error("ENDCALL must release the media session before ending the call")
 	}
 }
+
+// A call the gate refuses is counted (and one that carried an emergency marker is counted apart), so a trunk that became uncallable
+// shows in the stats table instead of only in a log line.
+func TestAGateRefusalIsCounted(t *testing.T) {
+	f := mustRender(t, withTLS())
+	block := between(f["routes.cfg"], `$var(trunkid) = "pbx"`, "return;")
+	for _, want := range []string{`$var(sk) = "tls_gate_refused";`, `$var(sk) = "tls_gate_refused_emergency";`, "route(STAT_INC);", "isflagset(2)"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the gate lacks %q:\n%s", want, block)
+		}
+	}
+	if !strings.Contains(f["kamailio.cfg"], `"stats=>size=`) {
+		t.Error("the stats table is not defined for a configuration with a TLS trunk")
+	}
+}

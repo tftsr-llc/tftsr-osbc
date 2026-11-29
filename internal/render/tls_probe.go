@@ -45,6 +45,8 @@ func tlsGate(t config.Trunk) string {
 	}
 	return fmt.Sprintf("\t\tif ($sht(tlsok=>%s) == $null) {\n"+
 		"\t\t\txlog(\"L_WARN\", \"trunk %s: no verified certificate naming it yet, call refused\\n\");\n"+
+		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
+		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+
 		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n", t.Name, t.Name)
 }
 

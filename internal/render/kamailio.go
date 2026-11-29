@@ -150,10 +150,12 @@ modparam("htable", "htable", "tlsprobed=>size=6;autoexpire=10;")
 modparam("htable", "htable", "tlsflight=>size=6;autoexpire=3;")
 {{- end}}
 {{- if .Emergency}}
-# Addresses written in the configuration that may mark a call as an emergency call (never a resolved name), and
-# the counters the API will read (kept for the life of the process, not expired).
+# Addresses written in the configuration that may mark a call as an emergency call (never a resolved name).
 modparam("htable", "htable", "emergsrc=>size=10;")
-modparam("htable", "htable", "stats=>size=4;")
+{{- end}}
+{{- if or .Emergency .TLSTrunks}}
+# The counters the API will read (kept for the life of the process, not expired).
+modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
 {{- if .Hosts}}
 # Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns
@@ -445,6 +447,8 @@ route[LOG_OK_EC] {
 	route(LOG_BUDGET);
 }
 
+{{- end}}
+{{- if or .Emergency .TLSTrunks}}
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
 	sht_lock("stats=>$var(sk)");
@@ -454,6 +458,8 @@ route[STAT_INC] {
 	$var(sn) = $shtinc(stats=>$var(sk));
 	sht_unlock("stats=>$var(sk)");
 }
+{{- end}}
+{{- if .Emergency}}
 
 # route[EMERGENCY]: $var(emerg) = 1 when this initial INVITE carries an emergency marker AND comes from an address
 # written in the configuration as eligible. Markers: a urn:service:sos (or sos.<sub>) Request-URI, a

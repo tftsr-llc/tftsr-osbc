@@ -105,6 +105,10 @@ func TestACallIsNotSentToATLSTrunkWhoseCertificateNamesAnotherServer(t *testing.
 	if strings.Contains(got, "invite=true") || !strings.Contains(got, "caller=SIP/2.0_503") {
 		t.Errorf("a call went through to a trunk whose certificate is for another name, or the caller was not refused: %q", got)
 	}
+	// the refusal is counted, readable with kamcmd (an operator watching for a trunk that stopped being callable)
+	if out := s.kamcmd("htable.get", "stats", "tls_gate_refused"); !strings.Contains(out, "value: 1") {
+		t.Errorf("the refusal was not counted: %q", out)
+	}
 }
 
 // The floor comes from the configuration, not from the operating system's crypto policy (which already refuses

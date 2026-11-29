@@ -11,7 +11,7 @@ An initial INVITE that carries an emergency marker **and comes from an eligible 
 - It is never banned (trusted sources never are) and is logged at INFO when admitted. 
 - The log has a budget of 20 lines a second for each of: admitted calls, ignored markers, and refusals (source limit and cap), so none can hide another. Refusals are logged at CRITICAL.
 - Its dialog is flagged (`$dlg_var(emergency) = "1"`) so later work (preemption, CDR, recording, alarms) can see it.
-- It is counted in the `stats` table (`emergency_admitted`, `emergency_refused_cap`), readable with `kamcmd htable.get stats <name>`.
+- It is counted in the `stats` table (`emergency_admitted`, `emergency_refused_cap`), readable with `kamcmd htable.get stats <name>`. `emergency_admitted` counts calls that passed the emergency caps, not calls that connected: one that a TLS trunk's gate then refuses is also counted in `tls_gate_refused_emergency`.
 
 It changes nothing else: the egress checks, the media policing, the ACL and the dialog checks apply to emergency calls exactly as to any other, and a marker never opens anything for a source that is not eligible.
 
