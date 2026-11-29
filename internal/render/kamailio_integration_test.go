@@ -316,6 +316,7 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
 	// the certificates and the profiles that name them sit in the work directory too
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
+	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], DispatcherListPath, "/work/dispatcher.list")
 	if _, ok := files["tls.cfg"]; ok {
 		files["tls.cfg"] = strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/")
 	}

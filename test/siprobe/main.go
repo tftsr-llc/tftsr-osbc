@@ -2143,6 +2143,8 @@ func main() {
 		return
 	}
 	switch os.Args[2] {
+	case "failover":
+		res = e.failover()
 	case "normal-call":
 		res = e.normalCall()
 	case "confirmed-abuse":

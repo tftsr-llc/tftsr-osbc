@@ -87,7 +87,7 @@ loadmodule "ipops.so"
 {{- if .Hosts}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks}}
+{{- if or .Hosts .TLSTrunks .Failover}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
@@ -156,6 +156,24 @@ modparam("htable", "htable", "emergsrc=>size=10;")
 {{- if or .Emergency .TLSTrunks}}
 # The counters the API will read (kept for the life of the process, not expired).
 modparam("htable", "htable", "stats=>size=8;")
+{{- end}}
+{{- if .Failover}}
+# A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
+# is up is decided by the script (route[DSPROBE], every 5 s: an OPTIONS to each address, two misses mark it down, one answer up):
+# the module's own pings never marked an address down.
+loadmodule "dispatcher.so"
+loadmodule "jsonrpcs.so"
+modparam("dispatcher", "list_file", "{{.DispatcherList}}")
+modparam("dispatcher", "flags", 2)
+modparam("rtimer", "timer", "name=dsprobe;interval=5;mode=1;")
+modparam("rtimer", "exec", "timer=dsprobe;route=DSPROBE;")
+modparam("htable", "htable", "dsmiss=>size=6;")
+modparam("htable", "htable", "dsdown=>size=6;")
+modparam("htable", "htable", "dspend=>size=6;")
+{{- if not .TLSTrunks}}
+loadmodule "uac.so"
+modparam("uac", "restore_mode", "none")
+{{- end}}
 {{- end}}
 {{- if .Hosts}}
 # Host names are resolved by a generated script (osbc-dns.sh: getent, which reads /etc/hosts and DNS and returns
@@ -448,6 +466,14 @@ route[LOG_OK_EC] {
 }
 
 {{- end}}
+{{- if .Failover}}
+# route[ALT_RURI]: the Request-URI names the address chosen by the dispatcher (the trunk must see its own address). $dd is the
+# host of the destination URI (an IPv6 address keeps its brackets) and $dp its port.
+route[ALT_RURI] {
+	$ru = "sip:" + $rU + "@" + $dd + ":" + $dp;
+}
+
+{{- end}}
 {{- if or .Emergency .TLSTrunks}}
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
@@ -698,6 +724,14 @@ request_route {
 	# first reply: only a hostname trunk with no configured sources is (see TRUNK_SOURCE).
 	$dlg_var(trunk_id) = $var(trunkid);
 	$dlg_var(trunk_dyn) = $var(trunkdyn);
+{{- if .Failover}}
+	# A trunk with alternate addresses retries the next one on 408 or 503 (failure_route[MEDIA_FAIL]).
+	if ($var(failover) == 1) {
+		$dlg_var(failover) = "1";
+		# Without any reply in 3 s the first address is given up on (the call then goes to the next one).
+		t_set_fr(0, 3000);
+	}
+{{- end}}
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
 	$dlg_var(msflags) = $var(msflags);
 {{- if .Emergency}}
@@ -1119,6 +1153,12 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .Failover}}
+	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
+	if (status =~ "^1" && status != 100 && $dlg_var(failover) == "1") {
+		$dlg_var(progress) = "1";
+	}
+{{- end}}
 	# $var(ok) stays 1 only for a reply this SBC accepts; a refused reply must not pin the trunk.
 	$var(ok) = 1;
 	route(HAS_SDP);
@@ -1272,6 +1312,25 @@ onreply_route[MEDIA_REPLY] {
 # Release the media session and the call slot when the call fails (negative
 # reply, timeout or CANCEL).
 failure_route[MEDIA_FAIL] {
+{{- if .Failover}}
+	# A trunk with alternate addresses: an address that answered 408 or 503, or not at all, hands the call to the next one that is
+	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
+	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
+	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
+	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"))) {
+		if (ds_next_dst()) {
+			route(ALT_RURI);
+			$dlg_var(to_trunk) = $du;
+			xlog("L_WARN", "call $ci: the trunk's address failed, trying $du\n");
+			t_set_fr(0, 3000);
+			t_on_failure("MEDIA_FAIL");
+			if (t_relay()) {
+				exit;
+			}
+			# the new branch could not be sent: the cleanup below frees the call slot and the media session
+		}
+	}
+{{- end}}
 	if (isflagset(1) || $dlg_var(media) == "1") {
 		rtpengine_delete();
 	}
@@ -1313,6 +1372,8 @@ type mainData struct {
 	UDP, TCP, TLS      string // host:port, IPv6 hosts bracketed; empty when disabled
 	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
 	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
+	Failover           bool   // a trunk has alternate addresses: the dispatcher module
+	DispatcherList     string // where dispatcher.list is installed
 	TLSConfigPath      string
 	IPv6               bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
@@ -1368,6 +1429,8 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	}
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
+	d.Failover = len(failoverTrunks(c)) > 0
+	d.DispatcherList = DispatcherListPath
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
 		return nil, err
@@ -1376,6 +1439,9 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	files := Files{"kamailio.cfg": main.String(), "routes.cfg": routes(c), "osbc-egress.js": egressJS(c), "kamailio.sysconfig": sysconfig}
 	if len(d.Hosts) > 0 {
 		files["osbc-dns.sh"] = dnsScript(d.Hosts)
+	}
+	if d.Failover {
+		files["dispatcher.list"] = dispatcherList(c)
 	}
 	if d.UseTLS {
 		tc, err := tlsConfig(c)
@@ -1405,7 +1471,7 @@ func routes(c config.Config) string {
 	b.WriteString("# Generated by tftsr-osbc. Do not edit.\n\nroute[DISPATCH] {\n")
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
-	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n")
+	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
 	for _, r := range rs {
 		t := trunks[r.Trunk]
 		dyn := 0
@@ -1421,6 +1487,11 @@ func routes(c config.Config) string {
 		b.WriteString(tlsSelection(t))
 		if f := mediaFlags(t); f != "" {
 			fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
+		}
+		if set := failoverSet(c, t.Name); set > 0 {
+			b.WriteString(failoverSelect(set, t.Name))
+			b.WriteString("\t\treturn;\n\t}\n")
+			continue
 		}
 		fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
 	}
@@ -1527,6 +1598,7 @@ func routes(c config.Config) string {
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
 	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n}\n")
 	b.WriteString(tlsProbeRoutes(c))
+	b.WriteString(failoverProbeRoutes(c, len(tlsTrunks(c)) > 0))
 	b.WriteString(tlsDialogRoute(c))
 	return b.String()
 }

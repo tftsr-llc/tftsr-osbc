@@ -143,10 +143,24 @@ type Trunk struct {
 	// is trusted from its own address only. A hostname trunk with none is pinned to the address
 	// of the first provisional or final reply it sends, which is weaker: list its Sources.
 	Sources []string `json:"sources,omitempty"`
+	// Alternates are backup addresses of the same trunk, tried in the order written when the primary (Host and Port) is down
+	// (its OPTIONS keep-alive was not answered) or answers a call with 408 or 503, or not at all. Only for a UDP or TCP trunk
+	// whose Host is an IP literal; an alternate is an IP literal too. A trunk with alternates is probed with an OPTIONS
+	// every 5 s and is marked down after 2 misses.
+	Alternates []Alternate `json:"alternates,omitempty"`
+}
+
+// Alternate is a backup address of a trunk.
+type Alternate struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 // MaxSources bounds Trunk.Sources.
 const MaxSources = 8
+
+// MaxAlternates bounds Trunk.Alternates.
+const MaxAlternates = 7
 
 // CanonicalHost returns an IP literal in the form Kamailio reports sender addresses in
 // (RFC 5952: lower case, zero runs compressed), and any other host unchanged. Comparing
@@ -250,6 +264,15 @@ func (c Config) Validate() error {
 				return bad("trunk %q source %q address family differs from the listener", t.Name, src)
 			}
 		}
+		for _, a := range t.Alternates {
+			if isV6(a.Host) != isV6(c.Listen.Address) {
+				return bad("trunk %q alternate %q address family differs from the listener", t.Name, a.Host)
+			}
+			// An address that is the SBC's own listener would send the trunk's calls back into the SBC.
+			if CanonicalHost(a.Host) == CanonicalHost(c.Listen.Address) && (a.Port == c.Listen.UDPPort || a.Port == c.Listen.TCPPort || a.Port == c.Listen.TLSPort) {
+				return bad("trunk %q alternate %s:%d is the SBC's own listener", t.Name, a.Host, a.Port)
+			}
+		}
 		if trunks[t.Name] {
 			return bad("duplicate trunk name %q", t.Name)
 		}
@@ -346,6 +369,9 @@ func (t Trunk) validate() error {
 	case len(t.Sources) > MaxSources:
 		return bad("trunk %q has more than %d sources", t.Name, MaxSources)
 	}
+	if err := t.validateAlternates(); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, src := range t.Sources {
 		if net.ParseIP(src) == nil || !usableIP(src, false) {
@@ -356,6 +382,35 @@ func (t Trunk) validate() error {
 		} else {
 			seen[c] = true
 		}
+	}
+	return nil
+}
+
+func (t Trunk) validateAlternates() error {
+	if len(t.Alternates) == 0 {
+		return nil
+	}
+	switch {
+	case t.Transport == "tls":
+		return bad("trunk %q: alternates are not supported on a TLS trunk yet (each address needs its own certificate check)", t.Name)
+	case len(t.Alternates) > MaxAlternates:
+		return bad("trunk %q has more than %d alternates", t.Name, MaxAlternates)
+	case net.ParseIP(t.Host) == nil:
+		return bad("trunk %q: a trunk with alternates needs its host as an IP address", t.Name)
+	}
+	seen := map[string]bool{net.JoinHostPort(CanonicalHost(t.Host), strconv.Itoa(t.Port)): true}
+	for _, a := range t.Alternates {
+		if net.ParseIP(a.Host) == nil || !usableIP(a.Host, false) {
+			return bad("trunk %q alternate %q must be a specific, non-loopback IP address", t.Name, a.Host)
+		}
+		if !validPort(a.Port) {
+			return bad("trunk %q alternate %q port is out of range", t.Name, a.Host)
+		}
+		k := net.JoinHostPort(CanonicalHost(a.Host), strconv.Itoa(a.Port))
+		if seen[k] {
+			return bad("trunk %q lists %s twice (or an alternate equals the primary)", t.Name, k)
+		}
+		seen[k] = true
 	}
 	return nil
 }
@@ -810,6 +865,17 @@ func (t Trunk) StaticAddresses() []string {
 	}
 	if len(out) == 0 && net.ParseIP(t.Host) != nil {
 		out = append(out, CanonicalHost(t.Host))
+	}
+	// An alternate answers from its own address: it is always a source.
+	for _, a := range t.Alternates {
+		c := CanonicalHost(a.Host)
+		dup := false
+		for _, o := range out {
+			dup = dup || o == c
+		}
+		if !dup {
+			out = append(out, c)
+		}
 	}
 	return out
 }

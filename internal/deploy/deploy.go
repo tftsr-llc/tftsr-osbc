@@ -37,6 +37,7 @@ var targets = map[string]target{
 	"osbc-dns.sh":        {path: "etc/kamailio/osbc-dns.sh", optional: true},
 	"kamailio.sysconfig": {path: "etc/sysconfig/kamailio"},
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
+	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 }
 
 // order lists every target, kamailio.cfg last: it is the file a reload reads first, and everything it

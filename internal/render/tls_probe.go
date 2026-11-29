@@ -102,6 +102,7 @@ func tlsProbeRoutes(c config.Config) string {
 	b.WriteString("}\n")
 
 	b.WriteString("\n# The probe's answer, or the lack of one (408): the entry is set only for a verified certificate that names the trunk.\nevent_route[uac:reply] {\n\t$var(tn) = \"\";\n")
+	b.WriteString(failoverReplyHook(c))
 	for _, t := range ts {
 		fmt.Fprintf(&b, "\tif ($uac_req(evparam) == \"%s\") {\n\t\t$var(tn) = \"%s\";\n\t}\n", t.Name, t.Name)
 	}
