@@ -121,3 +121,63 @@ func TestHeadAndAnAnchorFindARolledBackLog(t *testing.T) {
 		}
 	}
 }
+
+// rotated makes a log of n records in segments of the smallest size.
+func rotated(t *testing.T, n int) (dir, keyFile string) {
+	t.Helper()
+	base := t.TempDir()
+	keyFile = filepath.Join(base, "audit.key")
+	if code, _, errs := runCmd("keygen", "-key-file", keyFile); code != 0 {
+		t.Fatalf("keygen: %s", errs)
+	}
+	key, err := audit.LoadKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(base, "audit")
+	l, err := audit.Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetSegmentLimit(audit.MinSegmentBytes); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if _, err := l.Append(audit.Event{Actor: "alice", Action: "config.commit", Result: audit.ResultOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = l.Close()
+	return dir, keyFile
+}
+
+func TestSegmentsListsTheRotatedFiles(t *testing.T) {
+	dir, keyFile := rotated(t, 40)
+	code, out, errs := runCmd("segments", "-dir", dir, "-key-file", keyFile)
+	if code != 0 || strings.Count(out, "audit-0000") < 2 || !strings.Contains(out, "first=1 ") {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+	if code, out, _ := runCmd("segments", "-dir", filepath.Join(t.TempDir(), "none"), "-key-file", keyFile); code == 0 {
+		t.Errorf("a directory without a log: %q", out)
+	}
+}
+
+func TestPruneNeedsTheConfirmationAndKeepsTheLogVerifiable(t *testing.T) {
+	dir, keyFile := rotated(t, 60)
+	if code, _, errs := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "1"); code != 2 || !strings.Contains(errs, "-yes") {
+		t.Errorf("without -yes: %d %q", code, errs)
+	}
+	if code, _, _ := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-yes"); code != 2 {
+		t.Errorf("without -keep: %d", code)
+	}
+	code, out, errs := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "1", "-yes")
+	if code != 0 || !strings.Contains(out, "removed") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if code, out, errs := runCmd("verify", "-dir", dir, "-key-file", keyFile); code != 0 || !strings.Contains(out, "last 60") {
+		t.Errorf("after the prune: %d %q %q", code, out, errs)
+	}
+	if code, out, _ := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "1", "-yes"); code != 0 || !strings.Contains(out, "removed 0") {
+		t.Errorf("nothing left to prune: %d %q", code, out)
+	}
+}

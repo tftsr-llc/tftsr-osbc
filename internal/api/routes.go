@@ -109,6 +109,9 @@ type AuditVerifyResponse struct {
 type StatusResponse struct {
 	Version string    `json:"version"`
 	Time    time.Time `json:"time"`
+	// AuditRotationFailing is true while the audit log cannot start a new segment: the active file then grows past its limit until
+	// the cause (full disk, a file in the way) is cured.
+	AuditRotationFailing bool `json:"audit_rotation_failing,omitempty"`
 }
 
 // newValue returns a pointer to a new zero value of the type of v.
@@ -231,7 +234,7 @@ func (s *Server) changePassword(c *Call) (any, error) {
 }
 
 func (s *Server) status(*Call) (any, error) {
-	return StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC()}, nil
+	return StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC(), AuditRotationFailing: s.deps.Audit.RotateError() != nil}, nil
 }
 
 // ---- users and tokens ----------------------------------------------------------------------------
@@ -341,6 +344,14 @@ func (s *Server) auditList(c *Call) (any, error) {
 	return AuditResponse{Records: rs}, nil
 }
 
+// scrub removes the server's own directory from a message that leaves it.
+func (s *Server) scrub(msg string) string {
+	if d := s.deps.AuditDir; d != "" {
+		msg = strings.ReplaceAll(msg, d, "<audit directory>")
+	}
+	return msg
+}
+
 func (s *Server) auditVerify(c *Call) (any, error) {
 	if s.tooSoon("audit.verify", verifyEvery) {
 		e := errf(http.StatusTooManyRequests, "too_soon", "the audit log was verified a moment ago, wait %s", verifyEvery)
@@ -350,7 +361,7 @@ func (s *Server) auditVerify(c *Call) (any, error) {
 	res, err := audit.Verify(s.deps.AuditDir, s.deps.AuditKey)
 	if err != nil {
 		c.Note("verify", "failed")
-		return AuditVerifyResponse{OK: false, Records: res.Records, LastSeq: res.LastSeq, Error: strings.TrimPrefix(err.Error(), "audit: ")}, nil
+		return AuditVerifyResponse{OK: false, Records: res.Records, LastSeq: res.LastSeq, Error: s.scrub(strings.TrimPrefix(err.Error(), "audit: "))}, nil
 	}
 	return AuditVerifyResponse{OK: true, Records: res.Records, LastSeq: res.LastSeq}, nil
 }

@@ -77,8 +77,19 @@ number and MAC, HMAC'd) so a log cut short is noticed.
 together with its older checkpoint, or delete both and start a new log; nothing inside the directory shows that. Two things cover this:
 an **anchor** (`osbc-audit head` prints the newest record's sequence number and MAC; keep it somewhere else, the remote collector for
 instance; `osbc-audit verify -anchor SEQ:MAC` then shows a log that was rolled back past it or replaced), and forwarding every record to
-a remote collector over TLS (the roadmap's syslog item). The log is not rotated yet and grows with every event, including failed
-logins; verification reads all of it, so the verify route is for administrators and auditors only and is rate-limited.
+a remote collector over TLS (the roadmap's syslog item). Verification reads all of the log, so the verify route is for administrators and
+auditors only and is rate-limited.
+
+**Rotation and retention.** The log is a chain over several files: the active `audit.log` and the rotated segments
+`audit-<first sequence number>.log`. At 32 MiB the active file becomes a segment (a hard link, then a rename, so `audit.log` always
+exists and a crash in between is repaired at the next start) and the chain goes on: the first record of a file carries the MAC of the last
+record of the file before it, so a segment that is changed, removed, moved or renamed breaks the verification like a changed record. A
+rotation that fails (disk full, a file in the way) never fails an event; the active file grows past its limit and `GET /v1/status` shows
+`audit_rotation_failing`. Records are never deleted by the service. `osbc-audit segments` lists the segments and
+`osbc-audit prune -keep N -yes` (the service stopped, the log verified first) removes the oldest ones for good: copy them elsewhere
+first. A prune writes a signed base (`audit.base`: the last record removed) first, so the rest of the chain still starts at something
+only the key can sign; a log whose old segments were removed without it does not verify, and an anchor on the newest removed record
+still finds the log.
 
 ## Configuration transactions
 

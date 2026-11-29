@@ -24,3 +24,14 @@ sandbox: read-only file system except `/var/lib/osbc`, `/etc/kamailio` and `/etc
 `TestTheManagementServiceRunsUnderSystemdFromTheImage` boots the image with systemd and proves it: the service answers over TLS, the
 state is private, the audit key survives a restart, a configuration commit goes through the real check and restart of Kamailio, and the
 audit log verifies. Stopping the service waits for a change being applied (up to 6 minutes).
+
+## The audit log: segments, retention, pruning
+
+The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB; `osbc-audit verify` checks
+all of them and the chain between them. `osbc-audit segments` lists them. The service never deletes records. To free space, copy the
+oldest segments away (they stay verifiable together with the log: keep the key), stop the service, and run
+`osbc-audit prune -keep N -yes`, which keeps the N newest segments and the active file. If `GET /v1/status` shows
+`audit_rotation_failing`, free disk space or remove the file that is in the way of the next segment; nothing is lost meanwhile.
+
+An anchor (`osbc-audit head`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
+the prune removed (the base). Take a new anchor after each prune.

@@ -26,14 +26,14 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	usage := func() int {
-		out(stderr, "usage: osbc-audit verify|head|tail|keygen [-dir DIR] [-key-file FILE] [-n COUNT] [-anchor SEQ:MAC]")
+		out(stderr, "usage: osbc-audit verify|head|tail|keygen|segments|prune [-dir DIR] [-key-file FILE] [-n COUNT] [-anchor SEQ:MAC] [-keep SEGMENTS -yes]")
 		return 2
 	}
 	if len(args) == 0 {
 		return usage()
 	}
 	cmd := args[0]
-	if cmd != "verify" && cmd != "head" && cmd != "tail" && cmd != "keygen" {
+	if cmd != "verify" && cmd != "head" && cmd != "tail" && cmd != "keygen" && cmd != "segments" && cmd != "prune" {
 		return usage()
 	}
 	fs := flag.NewFlagSet("osbc-audit "+cmd, flag.ContinueOnError)
@@ -42,6 +42,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	keyFile := fs.String("key-file", audit.DefaultKeyFile, "the key file")
 	n := fs.Int("n", 20, "tail: how many records")
 	anchorFlag := fs.String("anchor", "", "verify: SEQ:MAC of a record kept elsewhere that the log must contain")
+	keep := fs.Int("keep", -1, "prune: how many of the newest rotated segments to keep")
+	yes := fs.Bool("yes", false, "prune: confirm that the oldest segments are removed for good")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -60,6 +62,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		out(stderr, "osbc-audit:", err)
 		return 1
+	}
+	if cmd == "segments" {
+		segs, err := audit.Segments(*dir)
+		if err != nil {
+			out(stderr, "osbc-audit:", err)
+			return 1
+		}
+		for _, sg := range segs {
+			out(stdout, fmt.Sprintf("%s first=%d size=%d", sg.Name, sg.FirstSeq, sg.Size))
+		}
+		return 0
+	}
+	if cmd == "prune" {
+		if *keep < 0 || !*yes {
+			out(stderr, "osbc-audit: prune removes the oldest rotated segments for good (copy them elsewhere first, the service must be stopped): give -keep SEGMENTS and -yes")
+			return 2
+		}
+		n, err := audit.Prune(*dir, key, *keep)
+		if err != nil {
+			out(stderr, "osbc-audit:", err)
+			return 1
+		}
+		out(stdout, fmt.Sprintf("removed %d segments", n))
+		return 0
 	}
 	if cmd == "head" {
 		rs, err := audit.Read(*dir, key, 1)

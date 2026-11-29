@@ -120,7 +120,11 @@ type Log struct {
 	last   string
 	broken error
 	write  func([]byte) (int, error)
-	sync   func() error
+
+	limit       int64  // the active file becomes a segment at this size
+	activeFirst uint64 // the sequence number of the active file's first record (the next one while it is empty)
+	rotateErr   error
+	sync        func() error
 
 	// Repaired is how many bytes of an unfinished last line (a write cut short by a crash, never checkpointed) Open removed. A caller
 	// that audits itself records the repair.
@@ -191,15 +195,22 @@ func Open(dir string, key []byte) (*Log, error) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 || !ownedByUs(fi) {
 		return fail(fmt.Errorf("audit: %s must be a regular file, owned by the service and closed to others (mode 0600)", p))
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor fits an int
-		return fail(fmt.Errorf("audit: another process holds the log: %w", err))
+	if err := lockActive(f, dir); err != nil {
+		return fail(err)
 	}
 	removeStrays(dir)
-	res, valid, err := verifyFile(f, dir, key, nil)
+	dropHalfRotation(dir, fi)
+	res, w, err := verifyAll(dir, key, nil, func() (*os.File, error) { return f, nil })
 	if err != nil {
 		return fail(fmt.Errorf("audit: the existing log does not verify, refusing to append to it: %w", err))
 	}
-	l := &Log{dir: dir, key: append([]byte(nil), key...), f: f, seq: res.LastSeq, last: res.LastMAC, write: f.Write, sync: f.Sync}
+	removeStale(dir, w.stale)
+	valid := w.activeValid
+	l := &Log{dir: dir, key: append([]byte(nil), key...), f: f, seq: res.LastSeq, last: res.LastMAC, write: f.Write, sync: f.Sync,
+		limit: DefaultSegmentBytes, activeFirst: w.activeFirst}
+	if l.activeFirst == 0 {
+		l.activeFirst = res.LastSeq + 1
+	}
 	if fi.Size() > valid {
 		if err := f.Truncate(valid); err != nil {
 			return fail(fmt.Errorf("audit: cutting off an unfinished record: %w", err))
@@ -214,9 +225,9 @@ func Open(dir string, key []byte) (*Log, error) {
 		return fail(err)
 	}
 	switch {
-	case res.Records == 0 && cp != nil:
+	case res.LastSeq == 0 && cp != nil:
 		l.last = cp.Last // the log's id, written when the log was made
-	case res.Records == 0:
+	case res.LastSeq == 0:
 		id := make([]byte, 32)
 		if _, err := rand.Read(id); err != nil {
 			return fail(fmt.Errorf("audit: %w", err))
@@ -242,14 +253,52 @@ func Open(dir string, key []byte) (*Log, error) {
 	return l, nil
 }
 
-// removeStrays deletes the temporary checkpoint files a crash can leave behind.
+// dropHalfRotation removes the second name of the active file that a rotation interrupted between linking the segment and putting the
+// new file in place: the segment that is the same file as audit.log is not a segment yet.
+func dropHalfRotation(dir string, active os.FileInfo) {
+	segs, err := Segments(dir)
+	if err != nil {
+		return
+	}
+	for _, s := range segs {
+		if fi, err := os.Lstat(filepath.Join(dir, s.Name)); err == nil && os.SameFile(fi, active) {
+			_ = os.Remove(filepath.Join(dir, s.Name))
+		}
+	}
+}
+
+// testHookAfterLock lets a test act between taking the lock on the active file and checking that it is still the log (nil outside tests).
+var testHookAfterLock func()
+
+// lockActive takes the exclusive lock on the open active file and checks that the file is still the one named audit.log: a service that
+// rotates closes the old file after putting a new one in place, so a lock taken on the old one in that moment would be a lock on a
+// segment, and a second writer could then coexist with the service.
+func lockActive(f *os.File, dir string) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor fits an int
+		return fmt.Errorf("audit: another process holds the log: %w", err)
+	}
+	if testHookAfterLock != nil {
+		testHookAfterLock()
+	}
+	mine, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	cur, err := os.Lstat(filepath.Join(dir, LogFile))
+	if err != nil || !os.SameFile(mine, cur) {
+		return errors.New("audit: the log was rotated while it was being opened: try again")
+	}
+	return nil
+}
+
+// removeStrays deletes the temporary checkpoint and rotation files a crash can leave behind.
 func removeStrays(dir string) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".chk-") && e.Type().IsRegular() {
+		if (strings.HasPrefix(e.Name(), ".chk-") || strings.HasPrefix(e.Name(), ".next-")) && e.Type().IsRegular() {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
@@ -455,6 +504,9 @@ func (l *Log) Append(e Event) (Record, error) {
 	if l.broken != nil {
 		return Record{}, fmt.Errorf("audit: the log stopped after an earlier failure: %w", l.broken)
 	}
+	if fi, err := l.f.Stat(); err == nil && fi.Size() >= l.limit {
+		l.rotateErr = l.rotateLocked() // housekeeping: a failure is reported by RotateError and never fails the event
+	}
 	r := Record{Seq: l.seq + 1, Time: now(), Actor: e.Actor, Role: e.Role, Source: e.Source, Action: e.Action, Target: e.Target,
 		Result: e.Result, Detail: detail, Prev: l.last}
 	if r.MAC, err = recordMAC(l.key, r); err != nil {
@@ -531,7 +583,7 @@ func writeCheckpoint(dir string, key []byte, seq uint64, last string) error {
 
 // readCheckpoint returns nil when there is no checkpoint file.
 func readCheckpoint(dir string, key []byte) (*checkpoint, error) {
-	f, err := os.OpenFile(filepath.Join(dir, CheckpointFile), os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the audit directory is the service's own
+	f, err := os.OpenFile(filepath.Join(dir, CheckpointFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the audit directory is the service's own
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -581,124 +633,15 @@ func readLine(br *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// verifyFile checks the checkpoint (read before and after) and every complete line of f once. An unfinished last line is not a record
-// yet and is ignored (Open cuts it off); valid is the number of bytes of complete, verified lines. The checkpoint read before the pass
-// must name a record the log has (records are never removed, so a log that lacks it was cut short). The one read after the pass must be at
-// most one record behind the log's end: the service writes the checkpoint right after each record, so anything older than that is an old
-// checkpoint put back; a newer one is a record written while we read.
-func verifyFile(f *os.File, dir string, key []byte, keep func(Record)) (Result, int64, error) {
-	var res Result
-	cp1, err := readCheckpoint(dir, key)
-	if err != nil {
-		return res, 0, err
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return res, 0, fmt.Errorf("audit: %w", err)
-	}
-	br := bufio.NewReaderSize(io.NewSectionReader(f, 0, fi.Size()), 64*1024)
-	var prev, firstPrev, atCP1, beforeLast string
-	var valid int64
-	for {
-		line, err := readLine(br)
-		if errors.Is(err, errLineTooLong) {
-			return res, valid, fmt.Errorf("audit: record %d is longer than any record we write", res.Records+1)
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break // an unfinished last line (len(line) > 0) is not a record yet
-			}
-			return res, valid, fmt.Errorf("audit: reading the log: %w", err)
-		}
-		n := res.Records + 1
-		body := line[:len(line)-1]
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.DisallowUnknownFields()
-		var r Record
-		if err := dec.Decode(&r); err != nil {
-			return res, valid, fmt.Errorf("audit: record %d is not a record: %w", n, err)
-		}
-		if canon, err := json.Marshal(r); err != nil || !bytes.Equal(canon, body) {
-			return res, valid, fmt.Errorf("audit: record %d is not written the way this log writes records", n)
-		}
-		if r.Seq != uint64(n) { //nolint:gosec // n counts lines
-			return res, valid, fmt.Errorf("audit: record %d has sequence number %d (a record is missing or moved)", n, r.Seq)
-		}
-		if n == 1 {
-			if !isLogID(r.Prev) {
-				return res, valid, errors.New("audit: record 1 does not carry a log id")
-			}
-			firstPrev = r.Prev
-		} else if r.Prev != prev {
-			return res, valid, fmt.Errorf("audit: record %d does not follow the record before it", n)
-		}
-		want, err := recordMAC(key, r)
-		if err != nil || !hmac.Equal([]byte(want), []byte(r.MAC)) {
-			return res, valid, fmt.Errorf("audit: record %d was changed (its MAC does not match)", n)
-		}
-		beforeLast = prev
-		prev = r.MAC
-		valid += int64(len(line))
-		res = Result{Records: n, LastSeq: r.Seq, LastMAC: r.MAC}
-		if cp1 != nil && r.Seq == cp1.Seq {
-			atCP1 = r.MAC
-		}
-		if keep != nil {
-			keep(r)
-		}
-	}
-	// the checkpoint named before the pass
-	if cp1 != nil {
-		switch {
-		case cp1.Seq > res.LastSeq:
-			return res, valid, fmt.Errorf("audit: the log ends at record %d but its checkpoint says %d (the log was cut short)", res.LastSeq, cp1.Seq)
-		case cp1.Seq == 0 && res.Records > 0 && cp1.Last != firstPrev, cp1.Seq == 0 && !isLogID(cp1.Last):
-			return res, valid, errors.New("audit: the checkpoint belongs to another log")
-		case cp1.Seq > 0 && atCP1 != cp1.Last:
-			return res, valid, fmt.Errorf("audit: record %d is not the one the checkpoint names", cp1.Seq)
-		}
-	}
-	// the checkpoint now
-	cp2, err := readCheckpoint(dir, key)
-	if err != nil {
-		return res, valid, err
-	}
-	if cp2 == nil {
-		if cp1 == nil && res.Records == 0 {
-			return res, valid, nil // a log with nothing in it yet (Open writes its checkpoint)
-		}
-		return res, valid, errors.New("audit: the checkpoint file is missing")
-	}
-	if res.LastSeq > 0 && cp2.Seq+1 < res.LastSeq {
-		return res, valid, fmt.Errorf("audit: the checkpoint (record %d) is %d records behind the log: an old checkpoint was put back", cp2.Seq, res.LastSeq-cp2.Seq)
-	}
-	switch {
-	case cp2.Seq == res.LastSeq && res.LastSeq > 0:
-		if cp2.Last != res.LastMAC {
-			return res, valid, fmt.Errorf("audit: record %d is not the one the checkpoint names", cp2.Seq)
-		}
-	case res.LastSeq > 0 && cp2.Seq+1 == res.LastSeq:
-		want := beforeLast
-		if cp2.Seq == 0 {
-			want = firstPrev
-		}
-		if cp2.Last != want {
-			return res, valid, fmt.Errorf("audit: record %d is not the one the checkpoint names", cp2.Seq)
-		}
-	case cp2.Seq == 0 && res.Records == 0 && !isLogID(cp2.Last):
-		return res, valid, errors.New("audit: the checkpoint of an empty log does not name a log")
-	}
-	return res, valid, nil
-}
-
-func openRead(dir string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(dir, LogFile), os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the audit directory is the service's own
+// openRead opens a file of the log (the active file when name is LogFile) for reading, refusing a link.
+func openRead(dir, name string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the audit directory is the service's own; a FIFO must not block the open
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, errors.New("audit: the log is not a regular file")
+		return nil, fmt.Errorf("audit: %s is not a regular file", name)
 	}
 	return f, nil
 }
@@ -710,16 +653,26 @@ func Verify(dir string, key []byte) (Result, error) {
 }
 
 func verify(dir string, key []byte, keep func(Record)) (Result, error) {
-	if err := checkKey(key); err != nil {
-		return Result{}, err
-	}
-	f, err := openRead(dir)
-	if err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = f.Close() }()
-	res, _, err := verifyFile(f, dir, key, keep)
+	res, _, err := verifyW(dir, key, keep)
 	return res, err
+}
+
+// verifyW is verify, and also returns what the pass learned (the base it used).
+func verifyW(dir string, key []byte, keep func(Record)) (Result, walk, error) {
+	if err := checkKey(key); err != nil {
+		return Result{}, walk{}, err
+	}
+	var f *os.File
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+	}()
+	return verifyAll(dir, key, keep, func() (*os.File, error) {
+		var err error
+		f, err = openRead(dir, LogFile)
+		return f, err
+	})
 }
 
 // VerifyAnchored is Verify, and also requires the log to contain the anchor's record: a log rolled back past it, or replaced, does not.
@@ -729,11 +682,14 @@ func VerifyAnchored(dir string, key []byte, a Anchor) (Result, error) {
 	}
 	a.MAC = strings.ToLower(a.MAC)
 	var found bool
-	res, err := verify(dir, key, func(r Record) {
+	res, w, err := verifyW(dir, key, func(r Record) {
 		if r.Seq == a.Seq && hmac.Equal([]byte(r.MAC), []byte(a.MAC)) {
 			found = true
 		}
 	})
+	if w.base != nil && a.Seq == w.base.Seq && hmac.Equal([]byte(w.base.Last), []byte(a.MAC)) {
+		found = true // the newest record a prune removed: the base this same pass checked names it
+	}
 	if err != nil {
 		return res, err
 	}

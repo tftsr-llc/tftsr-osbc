@@ -4,6 +4,7 @@ package api
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -351,5 +352,45 @@ func TestTheRoutesThatApplyAConfigurationHaveALongerWriteDeadline(t *testing.T) 
 	}
 	if len(long) != 2 || !long["config.commit"] || !long["config.rollback"] {
 		t.Errorf("%v", long)
+	}
+}
+
+func TestTheStatusSaysWhenTheAuditLogCannotRotate(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	vera := h.login("vera")
+	if got := h.do("GET", "/v1/status", vera, nil).json(t); got["audit_rotation_failing"] != nil {
+		t.Errorf("a healthy log: %v", got)
+	}
+	// a file already has the name the first segment would get, so the log cannot rotate
+	if err := os.WriteFile(filepath.Join(h.dir, "audit-00000000000000000001.log"), []byte("in the way"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.log.SetSegmentLimit(audit.MinSegmentBytes); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ { // the records of these logins fill the file past its limit
+		h.login("oscar")
+	}
+	if h.log.RotateError() == nil {
+		t.Fatal("the rotation did not fail")
+	}
+	if got := h.do("GET", "/v1/status", vera, nil).json(t); got["audit_rotation_failing"] != true {
+		t.Errorf("the status does not say that the log cannot rotate: %v", got)
+	}
+}
+
+func TestAnAuditVerifyFailureDoesNotShowThePathsOfTheServer(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	ada := h.login("ada")
+	// a file that is not a segment's but is named like one: the verification fails with an error that names a path
+	if err := os.Symlink("/etc/hostname", filepath.Join(h.dir, "audit-00000000000000000009.log")); err != nil {
+		t.Fatal(err)
+	}
+	r := h.do("GET", "/v1/audit/verify", ada, nil)
+	if r.status != 200 || r.json(t)["ok"] != false {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if strings.Contains(string(r.body), h.dir) {
+		t.Errorf("the answer names the server's audit directory: %s", r.body)
 	}
 }
