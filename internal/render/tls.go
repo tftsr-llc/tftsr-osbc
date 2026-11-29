@@ -128,3 +128,16 @@ func tlsSelection(t config.Trunk) string {
 	}
 	return fmt.Sprintf("\t\t$xavp(tls=>server_id) = \"%s\";\n", t.Name)
 }
+
+// mediaFlags returns the RTPEngine flags for the offer sent to a trunk, from its media_security. These are fixed words of a
+// two-value enumeration; nothing from the configuration is copied into them. SDES is the key exchange (the keys are in the SDP,
+// so "required" is only valid on TLS); DTLS-SRTP is switched off because RTPEngine otherwise offers it first.
+func mediaFlags(t config.Trunk) string {
+	switch t.MediaSecurity {
+	case "off":
+		return "transport-protocol=RTP/AVP"
+	case "required":
+		return "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
+	}
+	return ""
+}

@@ -130,6 +130,17 @@ func (c Config) validateTLS() error {
 			return bad("tls context %q sets verify_client but the listener does not use it; it would be ignored", tc.Name)
 		}
 	}
+	for _, t := range c.Trunks {
+		switch t.MediaSecurity {
+		case "", "off":
+		case "required":
+			if t.Transport != "tls" {
+				return bad("trunk %q: media_security required needs transport tls (SDES keys travel in the SDP, which must be encrypted)", t.Name)
+			}
+		default:
+			return bad("trunk %q: media_security must be off or required (or left out)", t.Name)
+		}
+	}
 	nameContext := map[string]string{} // the server name a TLS trunk sends -> its context
 	caPeer := map[string]string{}      // a CA file a TLS trunk trusts -> the peer it is used for (its name, or its address)
 	for _, t := range c.Trunks {

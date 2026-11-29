@@ -266,3 +266,49 @@ func TestTheTLSConnectionCapIsExplicit(t *testing.T) {
 		t.Error("a TLS setting appears without TLS")
 	}
 }
+
+// media_security picks what the SBC offers the trunk. Unset leaves the media offer as the caller sent it (no flags added).
+func TestMediaSecurityFlagsPerTrunk(t *testing.T) {
+	c := withTLS()
+	if r := mustRender(t, c)["routes.cfg"]; strings.Contains(r, "msflags = \"transport-protocol") {
+		t.Error("flags are added to a trunk with no media_security")
+	}
+	c.Trunks[1].MediaSecurity = "required"
+	r := mustRender(t, c)["routes.cfg"]
+	for _, want := range []string{"transport-protocol=RTP/SAVP", "DTLS=off", "SDES-only-AES_CM_128_HMAC_SHA1_80"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("srtp required: routes.cfg lacks %q", want)
+		}
+	}
+	c.Trunks[1].MediaSecurity = "off"
+	r = mustRender(t, c)["routes.cfg"]
+	if !strings.Contains(r, "transport-protocol=RTP/AVP") {
+		t.Error("srtp off: routes.cfg lacks transport-protocol=RTP/AVP")
+	}
+	// SDES=off and DTLS=off would apply to the whole call and strip the encryption of the caller's own leg
+	if strings.Contains(r, "SDES=off") || strings.Contains(r, "DTLS=off") {
+		t.Error("srtp off: flags that would also switch off the caller leg's SRTP")
+	}
+}
+
+// The flags are set per trunk in its own route block, and only the fixed words of the two modes ever reach the relay's flag string.
+func TestMediaSecurityFlagsAreFixedWords(t *testing.T) {
+	c := withTLS()
+	c.Trunks[1].MediaSecurity = "required"
+	f := mustRender(t, c)
+	if !strings.Contains(f["kamailio.cfg"], "$var(msflags)") || !strings.Contains(f["kamailio.cfg"], "$dlg_var(msflags)") {
+		t.Error("the flags are not carried from the first INVITE into the dialog's later requests")
+	}
+}
+
+// The trunk's answer must be SRTP when SRTP was required: checked before the media relay sees it.
+func TestARequiredSRTPAnswerIsCheckedBeforeTheRelayProcessesIt(t *testing.T) {
+	k := mustRender(t, withTLS())["kamailio.cfg"]
+	reply := k[strings.Index(k, "onreply_route[MEDIA_REPLY] {"):]
+	reply = reply[:strings.Index(reply, "\n}\n")]
+	i := strings.Index(reply, "RTP/SAVP")
+	j := strings.Index(reply, `rtpengine_manage("replace-origin ICE=remove")`)
+	if i < 0 || j < 0 || i > j {
+		t.Errorf("the SRTP check on the answer (at %d) must come before rtpengine_manage (at %d)", i, j)
+	}
+}

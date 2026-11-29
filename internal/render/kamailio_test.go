@@ -904,7 +904,7 @@ func TestAddressChecksRunInTheScriptEngineAndFailClosed(t *testing.T) {
 	}
 	rel := m[strings.Index(m, "route[RELAY] {"):]
 	rel = rel[:strings.Index(rel, "\n}\n")]
-	if strings.Index(rel, "route(SDP_PRECHECK);") > strings.Index(rel, `rtpengine_manage("replace-origin ICE=remove")`) {
+	if strings.Index(rel, "route(SDP_PRECHECK);") > strings.Index(rel, `rtpengine_manage("$var(rtpflags)")`) {
 		t.Error("the pre-check must run before rtpengine_manage: a refusal after it leaves the relay's media state out of step")
 	}
 	if !strings.Contains(rel, "msg_apply_changes()") || !strings.Contains(rel, "route(SDP_EGRESS);") {

@@ -134,6 +134,10 @@ type Trunk struct {
 	// (docs/ROADMAP.md), so that CA file must hold only the authority of this trunk.
 	TLSContext    string `json:"tls_context,omitempty"`
 	TLSServerName string `json:"tls_server_name,omitempty"`
+	// MediaSecurity is what the SBC offers this trunk for media: "" leaves the offer as the caller sent it, "off" is plain RTP
+	// (an SRTP offer is decrypted), "required" is SRTP with SDES keys (a plain offer is encrypted). SDES puts the keys in the
+	// SDP, so "required" is only allowed on a TLS trunk.
+	MediaSecurity string `json:"media_security,omitempty"`
 	// Sources lists the addresses the trunk sends from, when they differ from Host (a carrier that
 	// answers from several addresses, or a hostname trunk). An IP-literal trunk with no Sources
 	// is trusted from its own address only. A hostname trunk with none is pinned to the address

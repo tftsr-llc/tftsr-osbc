@@ -2133,6 +2133,10 @@ func main() {
 		os.Exit(1)
 	}
 	var res string
+	if parts := strings.Split(os.Args[2], ":"); len(parts) == 4 && parts[0] == "tls-media" {
+		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3]))
+		return
+	}
 	switch os.Args[2] {
 	case "normal-call":
 		res = e.normalCall()

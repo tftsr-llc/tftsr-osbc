@@ -581,7 +581,7 @@ func TestProbeDetectsMissingRequestURICheck(t *testing.T) {
 func TestProbeDetectsUnanchoredMedia(t *testing.T) {
 	s := startSBC(t, func(f Files) {
 		// Skip the media relay entirely on the request path.
-		weaken(t, f, `if (rtpengine_manage("replace-origin ICE=remove")) {
+		weaken(t, f, `if (rtpengine_manage("$var(rtpflags)")) {
 				if (msg_apply_changes()) {
 					route(SDP_EGRESS);
 					if ($var(egress) == 0) {

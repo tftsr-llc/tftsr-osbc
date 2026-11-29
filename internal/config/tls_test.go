@@ -132,6 +132,12 @@ func TestTLSValidateRejects(t *testing.T) {
 		"server name in the label's zone": func(c *Config) { c.Trunks[1].TLSServerName = "a.trunk.invalid" },
 		"trunk host in the label's zone":  func(c *Config) { c.Trunks[1].Host = "a.trunk.invalid" },
 		"any .invalid server name":        func(c *Config) { c.Trunks[1].TLSServerName = "x.invalid" },
+		// SRTP keys travel in the SDP (SDES): only over a signalling channel that is encrypted
+		"srtp required on a udp trunk":     func(c *Config) { c.Trunks[0].MediaSecurity = "required" },
+		"srtp required on a tcp trunk":     func(c *Config) { c.Trunks[0].Transport = "tcp"; c.Trunks[0].MediaSecurity = "required" },
+		"unknown media security":           func(c *Config) { c.Trunks[1].MediaSecurity = "optional" },
+		"media security with injection":    func(c *Config) { c.Trunks[1].MediaSecurity = `required"; exit; "` },
+		"media security in the wrong case": func(c *Config) { c.Trunks[1].MediaSecurity = "Required" },
 		// verify_client means nothing on a context the listener does not use
 		"verify_client on a trunk-only context": func(c *Config) { c.TLSContexts[1].VerifyClient = "required" },
 	}
@@ -251,5 +257,20 @@ func TestTwoTLSTrunksMayShareANameWhenTheyShareAContext(t *testing.T) {
 	c.Trunks = append(c.Trunks, Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "carrier-ca"})
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMediaSecurityValues(t *testing.T) {
+	for _, v := range []string{"", "off", "required"} {
+		c := withTLS()
+		c.Trunks[1].MediaSecurity = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("media_security %q: %v", v, err)
+		}
+	}
+	c := withTLS()
+	c.Trunks[0].MediaSecurity = "off" // plain RTP is allowed on any transport
+	if err := c.Validate(); err != nil {
+		t.Errorf("off on a udp trunk: %v", err)
 	}
 }

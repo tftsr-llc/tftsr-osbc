@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -189,4 +190,157 @@ func (e *env) tlsConnLimit() string {
 		}
 	}
 	return fmt.Sprintf("attempted=%d open=%d", len(conns), open)
+}
+
+// Media security scenarios: tls-media:CALLER:ANSWER:REINVITE. The caller offers rtp or srtp (SDES); the SBC offers the trunk
+// what media_security says; the trunk (played here over TLS) answers with ANSWER and, if REINVITE is not "-", then sends a
+// re-INVITE of its own with that kind of media. The result reports what each side saw.
+
+// A throw-away key, assembled at run time (16 bytes of key and 14 of salt: ASCII text, not secret).
+var srtpKey = base64.StdEncoding.EncodeToString([]byte("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"))
+
+// mediaSDP builds the SDP a probe party sends. kind is rtp, srtp, or one of the defective answers a trunk might give.
+func mediaSDP(ip string, port int, kind string) string {
+	head := fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\n", ip, ip)
+	audio := func(proto string, lines ...string) string {
+		return fmt.Sprintf("m=audio %d %s 0\r\na=rtpmap:0 PCMU/8000\r\n", port, proto) + strings.Join(lines, "")
+	}
+	crypto := func(suite, params string) string {
+		return "a=crypto:1 " + suite + " inline:" + srtpKey + params + "\r\n"
+	}
+	switch kind {
+	case "srtp":
+		return head + audio("RTP/SAVP", crypto("AES_CM_128_HMAC_SHA1_80", ""))
+	case "unencrypted": // SRTP in name, protection switched off by session parameters (RFC 4568)
+		return head + audio("RTP/SAVP", crypto("AES_CM_128_HMAC_SHA1_80", " UNENCRYPTED_SRTP UNENCRYPTED_SRTCP"))
+	case "nocrypto":
+		return head + audio("RTP/SAVP")
+	case "suite32":
+		return head + audio("RTP/SAVP", crypto("AES_CM_128_HMAC_SHA1_32", ""))
+	case "decoy": // a rejected SRTP audio stream in front of a plain image stream
+		return head + fmt.Sprintf("m=audio 0 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s\r\nm=image %d udptl t38\r\n", srtpKey, port+2)
+	case "spaced": // fields separated by more than one space and a tab: still a plain stream
+		return head + fmt.Sprintf("m=audio  %d\tRTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=x:m=audio 1 RTP/SAVP 0\r\n", port)
+	}
+	return head + audio("RTP/AVP")
+}
+
+// withBody replaces the SDP of a message and fixes its Content-Length.
+func withBody(msg, body string) string {
+	head, _, _ := strings.Cut(msg, "\r\n\r\n")
+	var keep []string
+	for _, l := range strings.Split(head, "\r\n") {
+		if !strings.HasPrefix(strings.ToLower(l), "content-length:") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\r\n") + fmt.Sprintf("\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+}
+
+// describeSDP reports the protocol of the first active media line and whether the SDP carries SDES keys (and which suites)
+// and a DTLS fingerprint.
+func describeSDP(msg string) (proto string, suites []string, fingerprint bool) {
+	_, body, _ := strings.Cut(msg, "\r\n\r\n")
+	for _, l := range strings.Split(body, "\r\n") {
+		switch {
+		case strings.HasPrefix(l, "m=audio "):
+			if f := strings.Fields(l); len(f) >= 3 && proto == "" {
+				proto = f[2]
+			}
+		case strings.HasPrefix(l, "a=crypto:"):
+			if f := strings.Fields(l); len(f) >= 2 {
+				suites = append(suites, f[1])
+			}
+		case strings.HasPrefix(l, "a=fingerprint:"):
+			fingerprint = true
+		}
+	}
+	return proto, suites, fingerprint
+}
+
+// tlsMedia plays the TLS trunk for one call.
+func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
+	cert, err := tls.LoadX509KeyPair(tlsDir+"trunk.crt", tlsDir+"trunk.key")
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	clients, err := loadPool("ca.pem")
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, MinVersion: tls.VersionTLS12}
+	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsTrunkPort)))
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	ln, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	defer func() { _ = ln.Close() }()
+	got := make(chan string, 1)
+	go func() {
+		_ = ln.SetDeadline(time.Now().Add(8 * time.Second))
+		raw, err := ln.Accept()
+		if err != nil {
+			got <- "trunk=none"
+			return
+		}
+		conn := tls.Server(raw, cfg)
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
+		buf := make([]byte, 8192)
+		n, err := conn.Read(buf)
+		if err != nil && n == 0 {
+			got <- "trunk=failed"
+			return
+		}
+		inv := string(buf[:n])
+		proto, suites, fp := describeSDP(inv)
+		ok := reply(inv, "200 OK", "tm1", true)
+		_, _ = conn.Write([]byte(fixLength(strings.ReplaceAll(withBody(ok, mediaSDP("TRUNKIP", 41000, answerKind)), "TRUNKIP", e.ip))))
+		res := fmt.Sprintf("trunk_proto=%s trunk_suites=%s trunk_fingerprint=%v", strings.ReplaceAll(proto, "/", "_"), strings.Join(suites, ","), fp)
+		if reinviteKind != "-" {
+			time.Sleep(800 * time.Millisecond)
+			to := headers(inv, "From")[0]
+			from := headers(ok, "To")[0]
+			var routes strings.Builder
+			for _, r := range headers(inv, "Record-Route") {
+				routes.WriteString("Route: " + r + "\r\n")
+			}
+			ri := fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/TLS %s:%d;branch=z9hG4bKre%d\r\nMax-Forwards: 70\r\n%sFrom: %s\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: 100 INVITE\r\nContact: <sip:trunk@%s:%d;transport=tls>\r\nContent-Type: application/sdp\r\nContent-Length: 0\r\n\r\n",
+				e.ip, callerPort, e.ip, tlsTrunkPort, time.Now().UnixNano()%100000, routes.String(), from, to, headers(inv, "Call-ID")[0], e.ip, tlsTrunkPort)
+			_, _ = conn.Write([]byte(fixLength(withBody(ri, mediaSDP(e.ip, 41100, reinviteKind)))))
+			rb := make([]byte, 4096)
+			rn, _ := conn.Read(rb)
+			status := firstLine(string(rb[:rn]))
+			if status == "" {
+				status = "none"
+			}
+			res += " reinvite_response=" + strings.ReplaceAll(status, " ", "_")
+		}
+		got <- res
+	}()
+	c := &call{id: "ms1", fromTag: "fms1", ip: e.ip}
+	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	e.caller.send(sbcPort, withBody(inv, mediaSDP(e.ip, 40000, callerKind)))
+	// what the caller sees: the final answer, and (after a trunk re-INVITE) whether that request was relayed to it
+	status, answer, relayed := "none", "", false
+	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); {
+		m := e.caller.recv(500 * time.Millisecond)
+		switch {
+		case m == "":
+		case strings.HasPrefix(m, "INVITE "):
+			relayed = true
+		case strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") && !strings.HasPrefix(m, "SIP/2.0 18") && answer == "":
+			status, answer = firstLine(m), m
+		}
+		if reinviteKind == "-" && answer != "" {
+			break
+		}
+	}
+	res := <-got
+	proto, suites, fp := describeSDP(answer)
+	return fmt.Sprintf("%s caller_status=%s caller_proto=%s caller_suites=%s caller_fingerprint=%v reinvite_relayed_to_caller=%v",
+		res, strings.ReplaceAll(status, " ", "_"), strings.ReplaceAll(proto, "/", "_"), strings.Join(suites, ","), fp, relayed)
 }

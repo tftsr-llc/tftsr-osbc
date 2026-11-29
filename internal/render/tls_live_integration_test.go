@@ -159,3 +159,96 @@ func TestTheIdleConnectionProbeSeesAMissingLimit(t *testing.T) {
 		t.Fatalf("with no effective limit the probe should see nearly all connections open, got %q", got)
 	}
 }
+
+// mediaConfig is trunkConfig with a media_security value.
+func mediaConfig(ms string) func(*config.Config) {
+	return func(c *config.Config) {
+		trunkConfig("pbx.test")(c)
+		c.Trunks[0].MediaSecurity = ms
+	}
+}
+
+func media(t *testing.T, ms, caller, answer, reinvite string) string {
+	t.Helper()
+	s := startSBCPrepared(t, mediaConfig(ms), nil, prepPKI(t))
+	return s.probe("tls-media:" + caller + ":" + answer + ":" + reinvite)
+}
+
+func mustContain(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in %q", want, got)
+		}
+	}
+}
+
+// required: a plain caller is offered exactly one SDES suite, SRTP only, no DTLS; the caller gets plain RTP back.
+func TestRequiredMediaSecurityEncryptsAPlainCallTowardTheTrunkWithSDES(t *testing.T) {
+	got := media(t, "required", "rtp", "srtp", "-")
+	mustContain(t, got, "trunk_proto=RTP_SAVP", "trunk_suites=AES_CM_128_HMAC_SHA1_80 ", "trunk_fingerprint=false",
+		"caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP", "caller_suites= ")
+}
+
+// required is not a preference: an answer that is not SRTP with the offered suite gets the caller no media at all (nothing is
+// anchored in the clear), whatever way it falls short.
+func TestRequiredMediaSecurityRefusesAnAnswerThatIsNotSRTP(t *testing.T) {
+	for _, answer := range []string{
+		"rtp",         // plain RTP
+		"unencrypted", // SAVP, but the session parameters switch the protection off
+		"nocrypto",    // SAVP with no key at all
+		"suite32",     // a suite that was not offered (32-bit tag)
+		"decoy",       // a rejected SRTP stream in front of a plain stream
+		"spaced",      // a plain stream written with extra spacing, with a decoy attribute line
+	} {
+		got := media(t, "required", "rtp", answer, "-")
+		if !strings.Contains(got, "caller_proto= ") {
+			t.Errorf("answer %q: the caller was given media: %q", answer, got)
+		}
+	}
+}
+
+func TestOffMediaSecurityDecryptsAnSRTPCallerTowardTheTrunk(t *testing.T) {
+	got := media(t, "off", "srtp", "rtp", "-")
+	mustContain(t, got, "trunk_proto=RTP_AVP", "trunk_suites= ", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_SAVP", "caller_suites=AES_CM_128_HMAC_SHA1_80 ")
+}
+
+// Left out, media_security changes nothing: a plain offer reaches the trunk as plain.
+func TestUnsetMediaSecurityLeavesThePlainOfferAlone(t *testing.T) {
+	got := media(t, "", "rtp", "rtp", "-")
+	mustContain(t, got, "trunk_proto=RTP_AVP", "trunk_suites= ", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+}
+
+// The trunk's own re-INVITE (a session refresh, a hold) is the trunk's offer: SRTP passes to the caller...
+func TestRequiredMediaSecurityLetsTheTrunkRefreshTheSessionWithSRTP(t *testing.T) {
+	got := media(t, "required", "rtp", "srtp", "srtp")
+	mustContain(t, got, "reinvite_relayed_to_caller=true")
+}
+
+// ...and a plain one would drop the trunk leg to plain RTP behind the SBC's back: refused.
+func TestRequiredMediaSecurityRefusesATrunkReINVITEThatDropsToPlainRTP(t *testing.T) {
+	got := media(t, "required", "rtp", "srtp", "rtp")
+	mustContain(t, got, "reinvite_relayed_to_caller=false", "reinvite_response=SIP/2.0_488")
+}
+
+// Proves the answer tests above can fail: without the check on the answer the plain answers are accepted and the caller is given media.
+func TestTheRequiredSRTPProbeSeesAMissingAnswerCheck(t *testing.T) {
+	s := startSBCPrepared(t, mediaConfig("required"), func(f Files) {
+		weaken(t, f, `if ($var(egress) == 0 && $ft == $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {`, `if (false) {`)
+	}, prepPKI(t))
+	got := s.probe("tls-media:rtp:rtp:-")
+	if strings.Contains(got, "caller_proto= ") {
+		t.Errorf("with the check removed the probe should see the caller given media, got %q", got)
+	}
+}
+
+// Proves the re-INVITE test can fail: without the check on the trunk's own offer, the plain re-INVITE is relayed.
+func TestTheRequiredSRTPProbeSeesAMissingTrunkOfferCheck(t *testing.T) {
+	s := startSBCPrepared(t, mediaConfig("required"), func(f Files) {
+		weaken(t, f, `if ($var(egress) == 0 && has_totag() && $ft != $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {`, `if (false) {`)
+	}, prepPKI(t))
+	got := s.probe("tls-media:rtp:srtp:rtp")
+	if strings.Contains(got, "reinvite_relayed_to_caller=false") {
+		t.Errorf("with the check removed the plain re-INVITE should reach the caller, got %q", got)
+	}
+}

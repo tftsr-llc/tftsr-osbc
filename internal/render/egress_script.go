@@ -331,6 +331,45 @@ function scan(mode) {
   return checkLines(body.split(SEP_FINE), mode);
 }
 
+// media_security required: is every media stream of this SDP SRTP with SDES keys, and nothing weaker? Read line by line,
+// like the checks above (a regular expression over the whole body is fooled by a decoy line or by spacing). Every section
+// whose port is not 0 must use RTP/SAVP (or SAVPF), carry at least one a=crypto line, and name only the suite the SBC
+// offers; a session parameter that switches protection off (RFC 4568: UNENCRYPTED_SRTP, UNENCRYPTED_SRTCP,
+// UNAUTHENTICATED_SRTP) refuses the SDP. A section with port 0 is a rejected stream and carries no media. An SDP with no
+// m= line at all is not accepted: fail closed.
+var SRTP_SUITE = "AES_CM_128_HMAC_SHA1_80";
+
+function srtpOK(body) {
+  var lines = body.split(SEP_FINE), media = 0, active = false, crypto = 0, i, m, c;
+  function close() { return !active || crypto > 0; }
+  for (i = 0; i < lines.length; i++) {
+    var l = lines[i].replace(/^[ \t]+/, "");
+    if (/^m=/i.test(l)) {
+      if (!close()) { return 0; }
+      m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)/.exec(l);
+      if (m === null) { return 0; }
+      media++;
+      active = parseInt(m[2], 10) !== 0;
+      crypto = 0;
+      if (active && !/^RTP\/SAVPF?$/i.test(m[3])) { return 0; }
+    } else if (/^a=crypto:/i.test(l)) {
+      c = /^a=crypto:\d+[ \t]+([A-Za-z0-9_]+)[ \t]+(\S+)(.*)$/i.exec(l);
+      if (c === null || c[1].toUpperCase() !== SRTP_SUITE) { return 0; }
+      if (/UNENCRYPTED_SRTP|UNENCRYPTED_SRTCP|UNAUTHENTICATED_SRTP/i.test(c[3])) { return 0; }
+      if (active) { crypto++; }
+    }
+  }
+  if (!close()) { return 0; }
+  return media > 0 ? 1 : 0;
+}
+
+function osbc_srtp() {
+  var ok = 0;
+  try { ok = srtpOK(KSR.pv.get("$rb")); } catch (e) { KSR.warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(srtpok)", ok);
+  return 1;
+}
+
 function osbc_pre() {
   var bad = 1;
   try { bad = scan("pre"); } catch (e) { KSR.warn("osbc-egress: " + e + "\n"); }
