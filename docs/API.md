@@ -82,11 +82,35 @@ logins; verification reads all of it, so the verify route is for administrators 
 
 ## Configuration transactions
 
-`candidate` and `running` configurations. Edits go to the candidate (validated by `config.Parse` and `Validate`, a failing document is
-refused with the reason); `diff` shows candidate against running; `commit` renders, installs (`deploy.Install`: all or nothing),
-reloads Kamailio and, if the reload or a health check fails, puts the previous files back; `commit-confirm` (commit that reverts by
-itself after N seconds unless confirmed) is for changes that could cut the operator off; `rollback` returns to a stored earlier version
-(the last 20 are kept).
+There is one **running** configuration (what the services run), at most one **candidate** that people edit, and a **history** of the last 20
+committed versions (`internal/cfgstore`; documents are kept by their SHA-256 in private files, the state in one file written atomically, one
+process owns the directory).
+
+- **Edit.** `PUT /v1/config/candidate` takes `{revision, config}`; the document is read strictly (no unknown field at any depth) and must
+  pass the configuration's own validation. `revision` is the one read last (0 for the first edit): two editors cannot overwrite each other
+  unseen, the second gets 409 `conflict` and reads again. `DELETE /v1/config/candidate?revision=N` discards it.
+- **Diff.** `GET /v1/config/diff` is a unified diff of the canonical forms of the candidate and the running configuration (empty when they
+  are the same).
+- **Commit.** `POST /v1/config/commit {revision, confirm_seconds?}` makes the candidate live through the applier and records a version.
+  The applier renders the files (a configuration that needs a license the host lacks is refused, 402 `not_licensed`), installs them all
+  or nothing, runs `kamailio -c`, and **restarts** the signalling service, because Kamailio does not reload its script: **calls in
+  progress are dropped**. If the check or the restart fails, the previous files are put back and the service restarted on them, the answer
+  is 422 `apply_failed` with the command's output, and the candidate stays for another try. A configuration that changes no file restarts
+  nothing. One commit at a time.
+- **Commit with confirmation.** With `confirm_seconds` (10 to 3600) the commit goes back by itself, as a new version, unless
+  `POST /v1/config/confirm` comes in time: for a change that could cut the operator off. It is kept across a restart of the API (a service
+  that was down past the deadline reverts at its start), and a revert that fails is tried again every 30 s, three times at most: then it is given up, the SBC stays on what it runs, and the audit log says why (`config.revert.failed`, `config.revert.abandoned`; readers of the history see only that a revert failed, the command output is in the audit record). A confirmation that arrives while a change is being applied is refused (409 `busy`), never answered with a success that is not true.
+  While one waits, no other commit or rollback is accepted.
+- **Interrupted changes.** The intent to change the running configuration is saved before the applier runs. If the API died in between, the next start puts the services back on the recorded configuration and records `config.commit.interrupted`; the candidate is kept. A stop of the service waits (up to 6 minutes) for a change being applied.
+- **Limits.** A candidate whose stored form is larger than 1 MiB is refused (400), because the store could not read it back; a key given twice in the configuration is refused, as `osbc-render` refuses it. A commit and a rollback may take minutes (check 30 s, restart 90 s, and the restart back on failure), so their responses have a 5 minute write deadline. The commands are run by absolute path (`/usr/sbin/kamailio`, `/usr/bin/systemctl`). If the check or the restart fails, the files are put back exactly as they were (files that did not exist are removed again), including on a machine that had only the distribution's files.
+- **Rollback.** `POST /v1/config/rollback {version}` makes an earlier version the running configuration again, as a new version; the
+  candidate is left alone.
+- **History.** `GET /v1/config/versions`: number, time, who, note and digest of each, with the commit that waits for its confirmation.
+- **Audit.** Every edit, discard, commit, confirmation and rollback is a record: who, the digest (first 12 hex digits, `doc`, `before`,
+  `after`), the revision, the version, the number of lines the commit changed, and the result (a failed commit is a record with its reason).
+
+Permissions: reading is `config.read` (viewer), editing `config.edit` (operator), committing, confirming and rolling back `config.commit`
+(administrator). The configuration holds paths and names, never key material, so reading it is not a secret.
 
 ## Resources
 
@@ -107,6 +131,9 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
+| `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions` | `config.read` | the running configuration, the candidate and its revision, the diff, the history |
+| `PUT /v1/config/candidate`, `DELETE /v1/config/candidate` | `config.edit` | |
+| `POST /v1/config/commit`, `POST /v1/config/confirm`, `POST /v1/config/rollback` | `config.commit` | |
 
 Every call that changes something is refused with 503 while the audit log cannot take a record (nothing is changed that cannot be
 recorded), and answers 500 `audit_failed` if the record cannot be written after the change. **What is recorded, and what is bounded.** A successful login and every change that was carried out are always recorded. Refusals and
@@ -133,7 +160,7 @@ spelling, nor a name). On a stop the service waits up to 30 s for the requests s
 
 `osbc-api serve -listen ADDRESS:PORT -cert FILE -key FILE -allow NET[,NET...]` (HTTPS only, TLS 1.2 or newer, the key file mode 0600 or
 0640 owned by the service; `-listen` names one address, never a wildcard; `-allow` is required, the management plane answers nobody by
-default). State is under `/var/lib/osbc` (`auth/auth.json`, `audit/`), the audit key in `/etc/osbc/audit.key` (`osbc-audit keygen`).
+default). State is under `/var/lib/osbc` (`auth/auth.json`, `audit/`), the audit key in `/etc/osbc/audit.key` (`osbc-audit keygen`). The configuration store is in `/var/lib/osbc/config` (`-config-dir`), and the generated files are installed under `-root` (`/` on the SBC).
 The first administrator and a reset for one who is locked out are made on the host, with the service stopped (the stores belong to one
 process at a time), the password on standard input:
 
@@ -148,5 +175,5 @@ Each is an audit record (`cli.users.*`, by `host:<user>`), and the user must cha
 1. `internal/audit` and `osbc-audit`: the tamper-evident log and its verifier (done).
 2. `internal/auth`: users, password hashing and policy, lockout, tokens, roles and permissions (done).
 3. `internal/api`, `cmd/osbc-api`: the route table, OpenAPI generation, the HTTPS server, login, users, tokens, audit, status (done).
-4. The configuration transactions (candidate, diff, commit with rollback, commit-confirm) as routes of the same table.
+4. The configuration transactions (candidate, diff, commit with rollback, commit-confirm) as routes of the same table (done).
 5. The CLI (`osbc-cli`) and the GUI are clients of this API; each is its own milestone.

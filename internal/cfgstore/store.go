@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package cfgstore holds the SBC's configuration transactions (docs/API.md): the running configuration, one candidate that people edit
+// (with a revision, so that two editors cannot overwrite each other unseen), a diff of the two, a commit that makes the candidate live
+// through an Applier and records a version, a commit-confirm that goes back by itself unless it is confirmed in time, and a rollback to
+// an earlier version. Documents are kept by their digest in private files; the state is one small file written atomically.
+package cfgstore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// Bounds.
+const (
+	// MaxVersions is how many committed versions are kept.
+	MaxVersions = 20
+	// MinConfirm and MaxConfirm bound the time a commit-confirm waits for its confirmation.
+	MinConfirm = 10 * time.Second
+	MaxConfirm = time.Hour
+	// RevertRetry is how long a revert that failed waits before it is tried again, and MaxRevertTries how many times it is tried: a
+	// revert that keeps failing (and restarts the service each time, dropping the calls) is given up and the SBC stays on what it runs.
+	RevertRetry    = 30 * time.Second
+	MaxRevertTries = 3
+	// closeWait is how long Close waits for a change that is being applied.
+	closeWait = 6 * time.Minute
+
+	maxDoc      = 16 << 20
+	maxState    = 4 << 20
+	stateFile   = "state.json"
+	lockFile    = "store.lock"
+	cfgPrefix   = "cfg-"
+	stateFormat = 1
+)
+
+// The errors callers tell apart.
+var (
+	ErrInvalid     = errors.New("cfgstore: not acceptable")
+	ErrConflict    = errors.New("cfgstore: the candidate was changed by someone else (its revision is not the one given)")
+	ErrNoCandidate = errors.New("cfgstore: there is no candidate configuration")
+	ErrApply       = errors.New("cfgstore: the configuration could not be made live")
+	ErrPending     = errors.New("cfgstore: a commit is waiting for its confirmation")
+	ErrNoPending   = errors.New("cfgstore: no commit is waiting for confirmation")
+	ErrNotFound    = errors.New("cfgstore: no such version")
+	ErrBusy        = errors.New("cfgstore: a configuration change is being applied: try again in a moment")
+
+	errCrashed = errors.New("cfgstore: simulated crash")
+)
+
+// maxCanonical is the largest document a candidate may be once it is stored (config.Parse refuses a larger one when the store reads
+// it back, which would keep the service from starting). A variable so that a test can lower it.
+var maxCanonical = config.MaxConfigBytes
+
+// Event is something that happened to the configuration without a request: a commit that was not confirmed and was reverted, a revert
+// that failed or was given up, a change an earlier run did not finish. The service records them in the audit log.
+type Event struct {
+	Kind   string // "revert", "revert.failed", "revert.abandoned", "commit.interrupted"
+	Detail map[string]string
+}
+
+// Applier makes a configuration live: it renders, installs, checks and restarts the services. It must be all or nothing: when it
+// returns an error the services still run the configuration they ran before.
+type Applier interface {
+	Apply(config.Config) error
+}
+
+// Version is one committed configuration in the history.
+type Version struct {
+	N      int       `json:"n"`
+	Time   time.Time `json:"time"`
+	Actor  string    `json:"actor"`
+	Note   string    `json:"note,omitempty"`
+	Digest string    `json:"digest"`
+}
+
+// Pending is a commit that waits for its confirmation.
+type Pending struct {
+	Deadline time.Time `json:"deadline"`
+	Previous string    `json:"previous"` // the digest of the configuration to go back to
+	Version  int       `json:"version"`  // the version the commit made
+	Actor    string    `json:"actor"`
+}
+
+// Intent is a change that was started: it is saved before the applier runs and cleared when the change is recorded, so that a run that
+// died between the two is noticed (the services may be running the new configuration while the state says the old one).
+type Intent struct {
+	Kind     string `json:"kind"` // "commit" or "rollback"
+	Digest   string `json:"digest"`
+	Previous string `json:"previous"`
+	Actor    string `json:"actor"`
+}
+
+type state struct {
+	Format    int       `json:"format"`
+	Next      int       `json:"next"` // the number of the next version
+	Running   string    `json:"running,omitempty"`
+	Candidate string    `json:"candidate,omitempty"`
+	CandRev   int       `json:"candidate_revision"`
+	Pending   *Pending  `json:"pending,omitempty"`
+	Intent    *Intent   `json:"intent,omitempty"`
+	Versions  []Version `json:"versions"` // oldest first
+}
+
+// Store is the configuration store. One process owns a directory at a time.
+type Store struct {
+	applier  Applier
+	dir      string
+	lock     *os.File
+	now      func() time.Time
+	commitMu sync.Mutex // one commit, revert or rollback at a time
+
+	mu         sync.Mutex // the state
+	st         state
+	run, cand  *config.Config
+	applying   string // the digest of the document a commit is applying: its file must not be swept
+	revertErr  error
+	retryAt    time.Time
+	revertFail int // failed reverts of the pending commit (or of an interrupted change) so far
+	notify     func(Event)
+
+	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
+	failSave        bool // tests: the state cannot be saved
+}
+
+// SetNotify sets the function that is told what happens without a request. It is called with no lock held.
+func (s *Store) SetNotify(f func(Event)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notify = f
+}
+
+func (s *Store) emit(e Event) {
+	s.mu.Lock()
+	f := s.notify
+	s.mu.Unlock()
+	if f != nil {
+		f(e)
+	}
+}
+
+// Open opens (creating it, mode 0700) the store in dir.
+func Open(dir string, a Applier) (*Store, error) {
+	if a == nil {
+		return nil, errors.New("cfgstore: an applier is required")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cfgstore: %w", err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 || !ownedByUs(fi) {
+		return nil, fmt.Errorf("cfgstore: %s must be a real directory, owned by the service and closed to others (mode 0700)", dir)
+	}
+	lk, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the service's own directory
+	if err != nil {
+		return nil, fmt.Errorf("cfgstore: %w", err)
+	}
+	if err := syscall.Flock(int(lk.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor fits an int
+		_ = lk.Close()
+		return nil, fmt.Errorf("cfgstore: another process owns the store: %w", err)
+	}
+	s := &Store{applier: a, dir: dir, lock: lk, now: time.Now, st: state{Format: stateFormat, Next: 1}}
+	if err := s.load(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func ownedByUs(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid()
+}
+
+// SetClock replaces the clock (tests move it to make a confirmation time out).
+func (s *Store) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
+}
+
+// Run calls Tick every interval until ctx ends, and once at the start (a service that was down past a deadline reverts then). The
+// channel is closed when it has stopped.
+func (s *Store) Run(ctx context.Context, every time.Duration) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Tick()
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.Tick()
+			}
+		}
+	}()
+	return done
+}
+
+// Close waits (up to closeWait) for a change that is being applied, so that it is recorded, and then releases the store.
+func (s *Store) Close() error {
+	deadline := time.Now().Add(closeWait)
+	held := true
+	for !s.commitMu.TryLock() {
+		if time.Now().After(deadline) {
+			held = false
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if held {
+		defer s.commitMu.Unlock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock == nil {
+		return nil
+	}
+	err := s.lock.Close()
+	s.lock = nil
+	return err
+}
+
+// ---- documents -----------------------------------------------------------------------------------
+
+// canonical is the form a configuration is kept and compared in.
+func canonical(c config.Config) []byte {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return nil // a Config always marshals
+	}
+	return append(b, '\n')
+}
+
+// Digest is the SHA-256 of the canonical form of a configuration.
+func Digest(c config.Config) string {
+	sum := sha256.Sum256(canonical(c))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) docPath(digest string) string { return filepath.Join(s.dir, cfgPrefix+digest+".json") }
+
+func validDigest(d string) bool {
+	b, err := hex.DecodeString(d)
+	return err == nil && len(b) == sha256.Size
+}
+
+// writeDoc keeps a configuration under its digest and returns the digest.
+func (s *Store) writeDoc(c config.Config) (string, error) {
+	d := Digest(c)
+	p := s.docPath(d)
+	if _, err := os.Lstat(p); err == nil {
+		return d, nil
+	}
+	if err := s.writeFile(p, canonical(c)); err != nil {
+		return "", err
+	}
+	return d, nil
+}
+
+// readDoc reads a configuration back and checks that it is the document its name says it is, and acceptable.
+func (s *Store) readDoc(digest string) (config.Config, error) {
+	if !validDigest(digest) {
+		return config.Config{}, fmt.Errorf("cfgstore: %q is not a digest", digest)
+	}
+	f, err := os.OpenFile(s.docPath(digest), os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the service's own directory
+	if err != nil {
+		return config.Config{}, fmt.Errorf("cfgstore: the configuration %.12s: %w", digest, err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxDoc+1))
+	if err != nil || len(b) > maxDoc {
+		return config.Config{}, fmt.Errorf("cfgstore: the configuration %.12s cannot be read", digest)
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != digest {
+		return config.Config{}, fmt.Errorf("cfgstore: the file of configuration %.12s was changed (its digest does not match)", digest)
+	}
+	c, err := config.Parse(bytes.NewReader(b))
+	if err != nil {
+		return config.Config{}, fmt.Errorf("cfgstore: the configuration %.12s is not valid: %w", digest, err)
+	}
+	return c, nil
+}
+
+func (s *Store) writeFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(s.dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	name := tmp.Name()
+	done := false
+	defer func() {
+		if !done {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	done = true
+	if d, err := os.Open(s.dir); err == nil { //nolint:gosec // the service's own directory
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// ---- state ---------------------------------------------------------------------------------------
+
+func (s *Store) load() error {
+	p := filepath.Join(s.dir, stateFile)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the service's own directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cfgstore: the state file: %w (a link is refused)", err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 || !ownedByUs(fi) {
+		return fmt.Errorf("cfgstore: %s must be a regular file, owned by the service and closed to others (mode 0600)", p)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxState+1))
+	if err != nil || len(b) > maxState {
+		return errors.New("cfgstore: the state file cannot be read or is too large")
+	}
+	var st state
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&st); err != nil {
+		return fmt.Errorf("cfgstore: the state file is not valid: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("cfgstore: the state file has data after its document")
+	}
+	if st.Format != stateFormat || st.Next < 1 || st.CandRev < 0 || len(st.Versions) > MaxVersions {
+		return errors.New("cfgstore: the state file is of a form this build does not read")
+	}
+	s.st = st
+	if st.Running != "" {
+		c, err := s.readDoc(st.Running)
+		if err != nil {
+			return err
+		}
+		s.run = &c
+	}
+	if st.Candidate != "" {
+		c, err := s.readDoc(st.Candidate)
+		if err != nil {
+			return err
+		}
+		s.cand = &c
+	}
+	if st.Pending != nil {
+		if st.Pending.Previous == "" {
+			return errors.New("cfgstore: a pending commit has nothing to go back to")
+		}
+		if _, err := s.readDoc(st.Pending.Previous); err != nil {
+			return err
+		}
+	}
+	if in := st.Intent; in != nil && ((in.Kind != "commit" && in.Kind != "rollback") || !validDigest(in.Digest) || (in.Previous != "" && !validDigest(in.Previous))) {
+		return errors.New("cfgstore: the unfinished change in the state file is not valid")
+	}
+	// An old version whose document is gone only shortens the history: the service must still start. The running configuration, the
+	// candidate and a pending commit's way back are checked above and are required.
+	last, kept := 0, s.st.Versions[:0:0]
+	for _, v := range st.Versions {
+		if v.N <= last || v.N >= st.Next {
+			return errors.New("cfgstore: the versions in the state file are out of order")
+		}
+		last = v.N
+		if _, err := s.readDoc(v.Digest); err != nil && v.Digest != st.Running {
+			continue
+		}
+		kept = append(kept, v)
+	}
+	s.st.Versions = kept
+	return nil
+}
+
+// saveLocked writes the state file. The caller holds s.mu.
+func (s *Store) saveLocked() error {
+	if s.failSave {
+		return errors.New("cfgstore: the state could not be saved (test)")
+	}
+	b, err := json.MarshalIndent(s.st, "", "  ")
+	if err != nil {
+		return fmt.Errorf("cfgstore: %w", err)
+	}
+	return s.writeFile(filepath.Join(s.dir, stateFile), append(b, '\n'))
+}
+
+// trimLocked drops the versions beyond MaxVersions from the state. The files go only after the state without them is saved (sweepLocked).
+func (s *Store) trimLocked() {
+	if len(s.st.Versions) > MaxVersions {
+		s.st.Versions = s.st.Versions[len(s.st.Versions)-MaxVersions:]
+	}
+}
+
+// sweepLocked removes the document files nothing refers to: not the running configuration, the candidate, a pending commit's way back,
+// the history, an unfinished change's target or previous, nor the document a commit is applying right now. The caller holds s.mu and
+// has saved the state it is based on.
+func (s *Store) sweepLocked() {
+	keep := map[string]bool{s.st.Running: true, s.st.Candidate: true, s.applying: true}
+	if s.st.Pending != nil {
+		keep[s.st.Pending.Previous] = true
+	}
+	if in := s.st.Intent; in != nil {
+		keep[in.Digest], keep[in.Previous] = true, true
+	}
+	for _, v := range s.st.Versions {
+		keep[v.Digest] = true
+	}
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		name := e.Name()
+		if !strings.HasPrefix(name, cfgPrefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if d := strings.TrimSuffix(strings.TrimPrefix(name, cfgPrefix), ".json"); !keep[d] {
+			_ = os.Remove(filepath.Join(s.dir, name))
+		}
+	}
+}
+
+// ---- reading -------------------------------------------------------------------------------------
+
+// Running is the configuration the services run, if one was ever committed.
+func (s *Store) Running() (config.Config, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil {
+		return config.Config{}, false
+	}
+	return *s.run, true
+}
+
+// Candidate is the configuration being edited, with its revision.
+func (s *Store) Candidate() (config.Config, int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cand == nil {
+		return config.Config{}, s.st.CandRev, false
+	}
+	return *s.cand, s.st.CandRev, true
+}
+
+// CandidateRevision is the revision the next edit must be based on.
+func (s *Store) CandidateRevision() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.CandRev
+}
+
+// Versions lists the history, newest first.
+func (s *Store) Versions() []Version {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Version, 0, len(s.st.Versions))
+	for i := len(s.st.Versions) - 1; i >= 0; i-- {
+		out = append(out, s.st.Versions[i])
+	}
+	return out
+}
+
+// Pending is the commit that waits for its confirmation, if any.
+func (s *Store) Pending() (Pending, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Pending == nil {
+		return Pending{}, false
+	}
+	return *s.st.Pending, true
+}
+
+// RevertError is why the last automatic revert failed, until one succeeds.
+func (s *Store) RevertError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revertErr
+}
+
+// ---- editing -------------------------------------------------------------------------------------
+
+// SetCandidate replaces the candidate with c, which must pass the configuration's own validation and be small enough to be read back
+// from the store, if baseRev is the candidate's current revision (ErrConflict otherwise). It returns the new revision.
+func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, error) {
+	if err := c.Validate(); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if n := len(canonical(c)); n > maxCanonical {
+		return 0, fmt.Errorf("%w: the document is too large once stored (%d bytes, the limit is %d)", ErrInvalid, n, maxCanonical)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if baseRev != s.st.CandRev {
+		return 0, ErrConflict
+	}
+	d, err := s.writeDoc(c)
+	if err != nil {
+		return 0, err
+	}
+	prev := s.st
+	s.st.Candidate, s.st.CandRev = d, s.st.CandRev+1
+	if err := s.saveLocked(); err != nil {
+		s.st = prev
+		return 0, err
+	}
+	s.cand = &c
+	s.sweepLocked()
+	_ = actor
+	return s.st.CandRev, nil
+}
+
+// DiscardCandidate drops the candidate (if baseRev is its revision).
+func (s *Store) DiscardCandidate(actor string, baseRev int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cand == nil {
+		return ErrNoCandidate
+	}
+	if baseRev != s.st.CandRev {
+		return ErrConflict
+	}
+	prev := s.st
+	s.st.Candidate, s.st.CandRev = "", s.st.CandRev+1
+	if err := s.saveLocked(); err != nil {
+		s.st = prev
+		return err
+	}
+	s.cand = nil
+	s.sweepLocked()
+	_ = actor
+	return nil
+}
+
+// Diff shows what a commit would change: the candidate against the running configuration, as a unified diff of their canonical forms
+// (nothing at all when they are the same).
+func (s *Store) Diff() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cand == nil {
+		return "", ErrNoCandidate
+	}
+	var old []byte
+	if s.run != nil {
+		old = canonical(*s.run)
+	}
+	return unifiedDiff(string(old), string(canonical(*s.cand))), nil
+}
+
+// ---- committing ----------------------------------------------------------------------------------
+
+func (s *Store) apply(c config.Config) error {
+	if err := s.applier.Apply(c); err != nil {
+		return fmt.Errorf("%w: %w", ErrApply, err)
+	}
+	return nil
+}
+
+// recordLocked makes digest the running configuration as a new version. The caller holds s.mu.
+func (s *Store) recordLocked(actor, note, digest string, c config.Config) Version {
+	v := Version{N: s.st.Next, Time: s.now().UTC(), Actor: actor, Note: note, Digest: digest}
+	s.st.Next++
+	s.st.Versions = append(s.st.Versions, v)
+	s.st.Running = digest
+	s.run = &c
+	return v
+}
+
+// begin saves the intent to change the running configuration to digest, before the applier runs: a run that dies in the middle leaves it
+// behind and the next one reconciles. The caller holds s.mu.
+func (s *Store) beginLocked(kind, digest, actor string) error {
+	s.st.Intent = &Intent{Kind: kind, Digest: digest, Previous: s.st.Running, Actor: actor}
+	s.applying = digest
+	if err := s.saveLocked(); err != nil {
+		s.st.Intent, s.applying = nil, ""
+		return err
+	}
+	return nil
+}
+
+// failedLocked ends a change whose applier refused it: nothing changed. The caller holds s.mu.
+func (s *Store) failedLocked() {
+	s.st.Intent, s.applying = nil, ""
+	_ = s.saveLocked() // best effort: an intent left behind is reconciled by re-applying what is recorded, which is what is running
+}
+
+// Commit makes the candidate (if baseRev is its revision) the running configuration through the applier. With confirm > 0 the commit
+// goes back by itself after that time unless Confirm is called (it needs a running configuration to go back to).
+func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Version, error) {
+	if confirm != 0 && (confirm < MinConfirm || confirm > MaxConfirm) {
+		return Version{}, fmt.Errorf("%w: the time to confirm is %s to %s", ErrInvalid, MinConfirm, MaxConfirm)
+	}
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	switch {
+	case s.cand == nil:
+		s.mu.Unlock()
+		return Version{}, ErrNoCandidate
+	case s.st.Pending != nil || s.st.Intent != nil:
+		s.mu.Unlock()
+		return Version{}, ErrPending
+	case baseRev != s.st.CandRev:
+		s.mu.Unlock()
+		return Version{}, ErrConflict
+	case confirm > 0 && s.run == nil:
+		s.mu.Unlock()
+		return Version{}, fmt.Errorf("%w: a commit with a confirmation needs a running configuration to go back to", ErrInvalid)
+	}
+	cand, digest, previous := *s.cand, s.st.Candidate, s.st.Running
+	if err := s.beginLocked("commit", digest, actor); err != nil {
+		s.mu.Unlock()
+		return Version{}, err
+	}
+	s.mu.Unlock()
+
+	err := s.apply(cand)
+	if err == nil && s.crashAfterApply {
+		return Version{}, errCrashed
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.failedLocked()
+		return Version{}, err
+	}
+	v := s.recordLocked(actor, "", digest, cand)
+	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
+		s.st.Candidate, s.cand = "", nil
+	}
+	if confirm > 0 {
+		s.st.Pending = &Pending{Deadline: s.now().Add(confirm), Previous: previous, Version: v.N, Actor: actor}
+	}
+	s.st.Intent, s.applying = nil, ""
+	s.trimLocked()
+	if err := s.saveLocked(); err != nil {
+		// the configuration is live but the record of it could not be written: it is kept in memory, and the sweep is not run
+		return v, fmt.Errorf("cfgstore: the configuration is live (version %d) but the state could not be saved: %w", v.N, err)
+	}
+	s.sweepLocked()
+	return v, nil
+}
+
+// Confirm keeps a commit that waited for it. It is refused (ErrBusy) while a change is being applied, a revert included: the answer
+// is then not "kept" but "look at the history".
+func (s *Store) Confirm(actor string) error {
+	if !s.commitMu.TryLock() {
+		return ErrBusy
+	}
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Pending == nil {
+		return ErrNoPending
+	}
+	prev := s.st.Pending
+	s.st.Pending = nil
+	if err := s.saveLocked(); err != nil {
+		s.st.Pending = prev
+		return err
+	}
+	s.revertErr, s.revertFail = nil, 0
+	s.sweepLocked()
+	_ = actor
+	return nil
+}
+
+// Tick reverts a commit whose confirmation did not come in time, and puts right a change an earlier run did not finish. It returns true
+// when it did something. A revert that fails is tried again after RevertRetry, at most MaxRevertTries times, and then given up (the
+// SBC stays on what it runs, RevertError says why, and the notifier is told). The service calls it every second and once at its
+// start (a service that was down past a deadline reverts then).
+func (s *Store) Tick() bool {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	now := s.now()
+	if now.Before(s.retryAt) {
+		s.mu.Unlock()
+		return false
+	}
+	if in := s.st.Intent; in != nil {
+		in := *in
+		s.mu.Unlock()
+		return s.reconcile(in)
+	}
+	p := s.st.Pending
+	if p == nil || now.Before(p.Deadline) {
+		s.mu.Unlock()
+		return false
+	}
+	pc := *p
+	s.mu.Unlock()
+
+	prev, err := s.readDoc(pc.Previous)
+	if err == nil {
+		err = s.apply(prev)
+	}
+	s.mu.Lock()
+	if s.st.Pending == nil || *s.st.Pending != pc { // changed while we were applying (nothing else can: commitMu is held)
+		s.mu.Unlock()
+		return false
+	}
+	if err != nil {
+		s.revertFail++
+		failed := Event{Kind: "revert.failed", Detail: map[string]string{"version": strconv.Itoa(pc.Version), "try": strconv.Itoa(s.revertFail), "reason": clip(err.Error())}}
+		s.revertErr, s.retryAt = err, s.now().Add(RevertRetry)
+		var abandoned *Event
+		if s.revertFail >= MaxRevertTries {
+			s.revertErr = fmt.Errorf("gave up reverting the commit of version %d after %d tries (the SBC stays on it): %w", pc.Version, s.revertFail, err)
+			s.st.Pending, s.revertFail, s.retryAt = nil, 0, time.Time{}
+			_ = s.saveLocked()
+			abandoned = &Event{Kind: "revert.abandoned", Detail: map[string]string{"version": strconv.Itoa(pc.Version), "reason": clip(err.Error())}}
+		}
+		s.mu.Unlock()
+		s.emit(failed)
+		if abandoned != nil {
+			s.emit(*abandoned)
+		}
+		return false
+	}
+	s.recordLocked("system", fmt.Sprintf("commit of version %d not confirmed in time: reverted", pc.Version), pc.Previous, prev)
+	s.st.Pending = nil
+	s.revertErr, s.retryAt, s.revertFail = nil, time.Time{}, 0
+	s.trimLocked()
+	if err := s.saveLocked(); err != nil {
+		s.revertErr = err
+	} else {
+		s.sweepLocked()
+	}
+	s.mu.Unlock()
+	s.emit(Event{Kind: "revert", Detail: map[string]string{"from": strconv.Itoa(pc.Version)}})
+	return true
+}
+
+func clip(s string) string {
+	if len(s) > 300 {
+		return strings.ToValidUTF8(s[:300], "?")
+	}
+	return s
+}
+
+// reconcile puts right a change that an earlier run started and did not record: the services may run the new configuration while the
+// state says the old one, so the recorded running configuration is applied again (nothing is restarted if the files are the same). With
+// no running configuration recorded there is nothing to go back to: the intent is cleared and the event says so. The caller holds
+// commitMu.
+func (s *Store) reconcile(in Intent) bool {
+	s.mu.Lock()
+	run := s.run
+	s.mu.Unlock()
+	var err error
+	if run != nil {
+		err = s.apply(*run)
+	}
+	s.mu.Lock()
+	if err != nil {
+		s.revertFail++
+		s.revertErr, s.retryAt = err, s.now().Add(RevertRetry)
+		failed := Event{Kind: "revert.failed", Detail: map[string]string{"try": strconv.Itoa(s.revertFail), "reason": clip(err.Error()), "of": "interrupted " + in.Kind}}
+		giveUp := s.revertFail >= MaxRevertTries
+		if giveUp {
+			s.revertErr = fmt.Errorf("gave up putting the services back on the recorded configuration after %d tries: %w", s.revertFail, err)
+			s.st.Intent, s.revertFail, s.retryAt, s.applying = nil, 0, time.Time{}, ""
+			_ = s.saveLocked()
+		}
+		s.mu.Unlock()
+		s.emit(failed)
+		if giveUp {
+			s.emit(Event{Kind: "revert.abandoned", Detail: map[string]string{"of": "interrupted " + in.Kind, "reason": clip(err.Error())}})
+		}
+		return false
+	}
+	s.st.Intent, s.applying = nil, ""
+	s.revertErr, s.revertFail, s.retryAt = nil, 0, time.Time{}
+	if err := s.saveLocked(); err != nil {
+		s.revertErr = err
+	} else {
+		s.sweepLocked()
+	}
+	s.mu.Unlock()
+	s.emit(Event{Kind: "commit.interrupted", Detail: map[string]string{"kind": in.Kind, "by": in.Actor, "back_on_recorded": strconv.FormatBool(run != nil)}})
+	return true
+}
+
+// Rollback makes an earlier version the running configuration again, as a new version. The candidate is left alone.
+func (s *Store) Rollback(actor string, version int) (Version, error) {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	if s.st.Pending != nil || s.st.Intent != nil {
+		s.mu.Unlock()
+		return Version{}, ErrPending
+	}
+	var digest string
+	for _, v := range s.st.Versions {
+		if v.N == version {
+			digest = v.Digest
+		}
+	}
+	s.mu.Unlock()
+	if digest == "" {
+		return Version{}, ErrNotFound
+	}
+	c, err := s.readDoc(digest)
+	if err != nil {
+		return Version{}, err
+	}
+	s.mu.Lock()
+	if err := s.beginLocked("rollback", digest, actor); err != nil {
+		s.mu.Unlock()
+		return Version{}, err
+	}
+	s.mu.Unlock()
+	err = s.apply(c)
+	if err == nil && s.crashAfterApply {
+		return Version{}, errCrashed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.failedLocked()
+		return Version{}, err
+	}
+	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
+	s.st.Intent, s.applying = nil, ""
+	s.trimLocked()
+	if err := s.saveLocked(); err != nil {
+		return v, fmt.Errorf("cfgstore: the configuration is live (version %d) but the state could not be saved: %w", v.N, err)
+	}
+	s.sweepLocked()
+	return v, nil
+}

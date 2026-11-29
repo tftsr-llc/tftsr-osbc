@@ -691,6 +691,9 @@ func Parse(r io.Reader) (Config, error) {
 	return c, nil
 }
 
+// CheckKeys is checkKeys for a caller that decodes the document itself (the management API): the same refusal of a key given twice.
+func CheckKeys(raw []byte) error { return checkKeys(raw) }
+
 // checkKeys refuses a document whose top level is not an object, and any object with a key that appears
 // twice (compared the way encoding/json matches field names: bytes.EqualFold, i.e. Unicode simple folding, under which
 // the long s and the Kelvin sign equal s and k).

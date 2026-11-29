@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package cfgstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+)
+
+// cfg returns a valid configuration that differs from the others by its trunk's port.
+func cfg(port int) config.Config {
+	return config.Config{
+		Listen:    config.Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
+		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
+		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: port, Transport: "udp"}},
+		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
+	}
+}
+
+// fakeApplier records what it was asked to make live and fails when told to.
+type fakeApplier struct {
+	mu      sync.Mutex
+	applied []config.Config
+	failing int // the next n Apply calls fail
+	err     error
+	always  bool          // every Apply fails
+	entered chan struct{} // when set, Apply says it has begun and waits for release
+	release chan struct{}
+}
+
+func (f *fakeApplier) Apply(c config.Config) error {
+	f.mu.Lock()
+	entered, release := f.entered, f.release
+	f.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+		<-release
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.always {
+		return f.err
+	}
+	if f.failing > 0 {
+		f.failing--
+		return f.err
+	}
+	f.applied = append(f.applied, c)
+	return nil
+}
+
+func (f *fakeApplier) last() config.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.applied[len(f.applied)-1]
+}
+
+func (f *fakeApplier) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.applied)
+}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func newStore(t *testing.T) (*Store, *fakeApplier, *clock, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "config")
+	fa := &fakeApplier{err: errors.New("the check failed")}
+	s, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	s.now = c.now
+	return s, fa, c, dir
+}
+
+func mustCandidate(t *testing.T, s *Store, port int) int {
+	t.Helper()
+	rev, err := s.SetCandidate("alice", s.CandidateRevision(), cfg(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev
+}
+
+func mustCommit(t *testing.T, s *Store, port int) Version {
+	t.Helper()
+	rev := mustCandidate(t, s, port)
+	v, err := s.Commit("alice", rev, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestACandidateIsValidatedAndTheRevisionGuardsConcurrentEdits(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	if _, ok := s.Running(); ok {
+		t.Error("a new store has a running configuration")
+	}
+	bad := cfg(5060)
+	bad.Routes[0].Trunk = "nobody"
+	if _, err := s.SetCandidate("alice", 0, bad); err == nil || !errors.Is(err, ErrInvalid) {
+		t.Errorf("an invalid candidate: %v", err)
+	}
+	rev, err := s.SetCandidate("alice", 0, cfg(5060))
+	if err != nil || rev != 1 {
+		t.Fatalf("%d %v", rev, err)
+	}
+	if _, err := s.SetCandidate("bob", 0, cfg(5061)); !errors.Is(err, ErrConflict) {
+		t.Errorf("an edit based on a stale revision: %v", err)
+	}
+	if rev2, err := s.SetCandidate("bob", rev, cfg(5061)); err != nil || rev2 != 2 {
+		t.Errorf("%d %v", rev2, err)
+	}
+	c, r, ok := s.Candidate()
+	if !ok || r != 2 || c.Trunks[0].Port != 5061 {
+		t.Errorf("%+v %d %v", c, r, ok)
+	}
+}
+
+func TestOnlyOneOfTwoParallelEditsWins(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	var wg sync.WaitGroup
+	var ok, conflict int
+	var mu sync.Mutex
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := s.SetCandidate("alice", 0, cfg(5000+i))
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				ok++
+			} else if errors.Is(err, ErrConflict) {
+				conflict++
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok != 1 || conflict != 19 {
+		t.Errorf("%d won, %d conflicted", ok, conflict)
+	}
+}
+
+func TestTheDiffShowsWhatACommitWouldChange(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	if _, err := s.Diff(); !errors.Is(err, ErrNoCandidate) {
+		t.Errorf("a diff without a candidate: %v", err)
+	}
+	rev := mustCandidate(t, s, 5060)
+	d, err := s.Diff()
+	if err != nil || !strings.Contains(d, `+      "port": 5060`) || strings.Contains(d, "\n-") {
+		t.Fatalf("%v\n%s", err, d)
+	}
+	if _, err := s.Commit("alice", rev, 0); err != nil {
+		t.Fatal(err)
+	}
+	mustCandidate(t, s, 5099)
+	d, err = s.Diff()
+	if err != nil || !strings.Contains(d, `-      "port": 5060`) || !strings.Contains(d, `+      "port": 5099`) {
+		t.Fatalf("%v\n%s", err, d)
+	}
+	if strings.Count(d, "\n+")+strings.Count(d, "\n-") != 2 {
+		t.Errorf("only the changed line should differ:\n%s", d)
+	}
+	// the same candidate as the running configuration: nothing to show
+	mustCandidate(t, s, 5060)
+	if d, _ := s.Diff(); strings.TrimSpace(d) != "" {
+		t.Errorf("an unchanged candidate has a diff:\n%s", d)
+	}
+}
+
+func TestACommitMakesTheCandidateRunningAndRecordsAVersion(t *testing.T) {
+	s, fa, c, _ := newStore(t)
+	if _, err := s.Commit("alice", 0, 0); !errors.Is(err, ErrNoCandidate) {
+		t.Errorf("a commit without a candidate: %v", err)
+	}
+	rev := mustCandidate(t, s, 5060)
+	if _, err := s.Commit("alice", rev+1, 0); !errors.Is(err, ErrConflict) {
+		t.Errorf("a commit of another revision: %v", err)
+	}
+	v, err := s.Commit("alice", rev, 0)
+	if err != nil || v.N != 1 || v.Actor != "alice" || !v.Time.Equal(c.now()) || len(v.Digest) != 64 {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if fa.count() != 1 || fa.last().Trunks[0].Port != 5060 {
+		t.Errorf("the applier: %d calls", fa.count())
+	}
+	if run, ok := s.Running(); !ok || run.Trunks[0].Port != 5060 {
+		t.Errorf("running: %+v %v", run, ok)
+	}
+	if _, _, ok := s.Candidate(); ok {
+		t.Error("the candidate is still there after its commit")
+	}
+	if vs := s.Versions(); len(vs) != 1 || vs[0].N != 1 {
+		t.Errorf("%+v", vs)
+	}
+}
+
+func TestAFailedApplyChangesNothing(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	fa.failing = 1
+	_, err := s.Commit("alice", rev, 0)
+	if !errors.Is(err, ErrApply) || !strings.Contains(err.Error(), "the check failed") {
+		t.Fatalf("%v", err)
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("running changed to %d", run.Trunks[0].Port)
+	}
+	if _, r, ok := s.Candidate(); !ok || r != rev {
+		t.Error("the candidate was lost with the failed commit")
+	}
+	if len(s.Versions()) != 1 {
+		t.Errorf("a failed commit left a version: %+v", s.Versions())
+	}
+	if _, err := s.Commit("alice", rev, 0); err != nil {
+		t.Errorf("the commit after the failure: %v", err)
+	}
+}
+
+func TestACommitConfirmRevertsByItselfUnlessConfirmed(t *testing.T) {
+	s, fa, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 5*time.Second); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a confirm time under 10 s: %v", err)
+	}
+	if _, err := s.Commit("alice", rev, 2*time.Hour); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a confirm time over an hour: %v", err)
+	}
+	v, err := s.Commit("alice", rev, 60*time.Second)
+	if err != nil || v.N != 2 {
+		t.Fatalf("%+v %v", v, err)
+	}
+	p, ok := s.Pending()
+	if !ok || !p.Deadline.Equal(c.now().Add(60*time.Second)) {
+		t.Fatalf("%+v %v", p, ok)
+	}
+	if _, err := s.Commit("alice", mustCandidate(t, s, 5111), 0); !errors.Is(err, ErrPending) {
+		t.Errorf("a commit while one awaits confirmation: %v", err)
+	}
+	// before the deadline nothing happens
+	c.advance(59 * time.Second)
+	if s.Tick() {
+		t.Error("a revert before the deadline")
+	}
+	// after it, the previous configuration is applied again
+	c.advance(2 * time.Second)
+	if !s.Tick() {
+		t.Fatal("no revert after the deadline")
+	}
+	if fa.last().Trunks[0].Port != 5060 {
+		t.Errorf("the revert applied port %d", fa.last().Trunks[0].Port)
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("running after the revert: %d", run.Trunks[0].Port)
+	}
+	if _, ok := s.Pending(); ok {
+		t.Error("still pending after the revert")
+	}
+	vs := s.Versions()
+	if len(vs) != 3 || !strings.Contains(vs[0].Note, "not confirmed") {
+		t.Errorf("the revert is not in the history: %+v", vs)
+	}
+}
+
+func TestConfirmingKeepsTheNewConfiguration(t *testing.T) {
+	s, _, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Confirm("alice"); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Hour)
+	if s.Tick() {
+		t.Error("a confirmed commit was reverted")
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5099 {
+		t.Errorf("%d", run.Trunks[0].Port)
+	}
+	if err := s.Confirm("alice"); !errors.Is(err, ErrNoPending) {
+		t.Errorf("a second confirm: %v", err)
+	}
+}
+
+func TestARevertThatFailsIsRetriedLater(t *testing.T) {
+	s, fa, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(31 * time.Second)
+	fa.failing = 1
+	if s.Tick() {
+		t.Error("a revert that failed was reported as done")
+	}
+	p, ok := s.Pending()
+	if !ok || s.RevertError() == nil {
+		t.Fatalf("the failed revert is not visible: %+v %v", p, ok)
+	}
+	c.advance(RevertRetry + time.Second)
+	if !s.Tick() {
+		t.Error("the revert was not retried")
+	}
+	if s.RevertError() != nil {
+		t.Errorf("an old failure is still reported: %v", s.RevertError())
+	}
+}
+
+func TestRollbackAppliesAnEarlierVersion(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	mustCommit(t, s, 5070)
+	if _, err := s.Rollback("alice", 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown version: %v", err)
+	}
+	v, err := s.Rollback("alice", 1)
+	if err != nil || v.N != 3 || !strings.Contains(v.Note, "rollback to version 1") {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if fa.last().Trunks[0].Port != 5060 {
+		t.Errorf("applied %d", fa.last().Trunks[0].Port)
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("%d", run.Trunks[0].Port)
+	}
+	// a rollback does not touch what somebody is editing
+	mustCandidate(t, s, 5555)
+	if _, err := s.Rollback("alice", 2); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, ok := s.Candidate(); !ok || c.Trunks[0].Port != 5555 {
+		t.Error("the candidate was lost by a rollback")
+	}
+	rev := mustCandidate(t, s, 5600)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Rollback("alice", 1); !errors.Is(err, ErrPending) {
+		t.Errorf("a rollback while a commit awaits confirmation: %v", err)
+	}
+}
+
+func TestTheHistoryIsBoundedAndItsFilesGoWithIt(t *testing.T) {
+	s, _, _, dir := newStore(t)
+	for i := 0; i < MaxVersions+5; i++ {
+		mustCommit(t, s, 6000+i)
+	}
+	vs := s.Versions()
+	if len(vs) != MaxVersions || vs[0].N != MaxVersions+5 {
+		t.Fatalf("%d versions, newest %d", len(vs), vs[0].N)
+	}
+	if _, err := s.Rollback("alice", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a pruned version: %v", err)
+	}
+	ents, _ := os.ReadDir(dir)
+	n := 0
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), "cfg-") {
+			n++
+		}
+	}
+	if n > MaxVersions+1 { // the versions and a candidate, if any
+		t.Errorf("%d configuration files for %d versions", n, MaxVersions)
+	}
+}
+
+func TestEverythingSurvivesARestart(t *testing.T) {
+	s, fa, c, dir := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 60*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	cand := mustCandidate(t, s, 5123)
+	_ = s.Close()
+	s2, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s2.Close() }()
+	s2.now = c.now
+	if run, ok := s2.Running(); !ok || run.Trunks[0].Port != 5099 {
+		t.Errorf("running: %+v", run)
+	}
+	if cc, r, ok := s2.Candidate(); !ok || r != cand || cc.Trunks[0].Port != 5123 {
+		t.Errorf("candidate: %+v %d %v", cc, r, ok)
+	}
+	if p, ok := s2.Pending(); !ok || !p.Deadline.Equal(c.now().Add(60*time.Second)) {
+		t.Errorf("pending: %+v %v", p, ok)
+	}
+	if len(s2.Versions()) != 2 {
+		t.Errorf("%+v", s2.Versions())
+	}
+	// the service was down past the deadline: the first tick after the restart reverts
+	c.advance(2 * time.Minute)
+	if !s2.Tick() {
+		t.Error("a pending commit that expired while the service was down was not reverted")
+	}
+}
+
+func TestTheFilesArePrivateAndATamperedOneIsFound(t *testing.T) {
+	s, _, _, dir := newStore(t)
+	mustCommit(t, s, 5060)
+	_ = s.Close()
+	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
+		t.Errorf("directory %v", fi.Mode().Perm())
+	}
+	var cfgFile string
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		fi, _ := e.Info()
+		if !fi.IsDir() && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v", e.Name(), fi.Mode().Perm())
+		}
+		if strings.HasPrefix(e.Name(), "cfg-") {
+			cfgFile = filepath.Join(dir, e.Name())
+		}
+	}
+	b, _ := os.ReadFile(cfgFile)                                                                                //nolint:gosec // test path
+	if err := os.WriteFile(cfgFile, []byte(strings.Replace(string(b), "5060", "5061", 1)), 0o600); err != nil { //nolint:gosec // test path
+		t.Fatal(err)
+	}
+	if s2, err := Open(dir, &fakeApplier{}); err == nil {
+		_ = s2.Close()
+		t.Error("a configuration file that no longer matches its digest was accepted")
+	}
+}
+
+func TestOnlyOneProcessOwnsTheStore(t *testing.T) {
+	s, _, _, dir := newStore(t)
+	if s2, err := Open(dir, &fakeApplier{}); err == nil {
+		_ = s2.Close()
+		t.Error("two stores on one directory")
+	}
+	_ = s.Close()
+	s3, err := Open(dir, &fakeApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s3.Close()
+}
+
+func TestADocumentIsKeptByItsDigest(t *testing.T) {
+	a, b := Digest(cfg(5060)), Digest(cfg(5060))
+	if a != b || len(a) != 64 || Digest(cfg(5061)) == a {
+		t.Errorf("%s %s", a, b)
+	}
+	if fmt.Sprint(Version{}) == "" {
+		t.Error("unreachable")
+	}
+}
+
+func nenaEntitlements() license.Entitlements {
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureNENA)
+	return e
+}
+
+func TestRunRevertsAnExpiredCommitAtStartAndKeepsTicking(t *testing.T) {
+	s, _, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute) // the deadline passed while the service was down
+	ctx, cancel := context.WithCancel(context.Background())
+	done := s.Run(ctx, 10*time.Millisecond)
+	for i := 0; i < 200; i++ {
+		if _, ok := s.Pending(); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := s.Pending(); ok {
+		t.Error("an expired commit was not reverted by the loop")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+}
+
+// ---- the review's findings -------------------------------------------------------------------------
+
+func TestACandidateThatWouldNotBeReadBackIsRefusedWhenItIsStored(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	old := maxCanonical
+	maxCanonical = 500
+	defer func() { maxCanonical = old }()
+	if _, err := s.SetCandidate("alice", 0, cfg(5060)); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("a document larger than the limit that Parse applies when it is read back: %v", err)
+	}
+	if got := len(canonical(cfg(5060))); got <= 500 {
+		t.Fatalf("the test document is only %d bytes", got)
+	}
+}
+
+func TestAnEditDuringACommitDoesNotDeleteTheVersionBeingCommitted(t *testing.T) {
+	s, fa, _, dir := newStore(t)
+	fa.entered, fa.release = make(chan struct{}), make(chan struct{})
+	rev := mustCandidate(t, s, 5060)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Commit("alice", rev, 0)
+		done <- err
+	}()
+	<-fa.entered // the commit is being applied
+	if _, err := s.SetCandidate("bob", rev, cfg(5099)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DiscardCandidate("bob", rev+1); err != nil {
+		t.Fatal(err)
+	}
+	fa.release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s2, err := Open(dir, &fakeApplier{})
+	if err != nil {
+		t.Fatalf("the store cannot be opened after an edit during a commit: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if run, ok := s2.Running(); !ok || run.Trunks[0].Port != 5060 {
+		t.Errorf("running %+v", run)
+	}
+}
+
+func TestConfirmDuringARevertIsRefusedNotAnsweredWithASuccessThatIsNotTrue(t *testing.T) {
+	s, fa, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute)
+	fa.entered, fa.release = make(chan struct{}), make(chan struct{})
+	reverted := make(chan bool, 1)
+	go func() { reverted <- s.Tick() }()
+	<-fa.entered // the revert is being applied
+	if err := s.Confirm("alice"); !errors.Is(err, ErrBusy) {
+		t.Errorf("a confirmation while the revert runs: %v", err)
+	}
+	fa.release <- struct{}{}
+	if !<-reverted {
+		t.Fatal("no revert")
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("running %d", run.Trunks[0].Port)
+	}
+	if err := s.Confirm("alice"); !errors.Is(err, ErrNoPending) {
+		t.Errorf("after the revert: %v", err)
+	}
+	if s.RevertError() != nil {
+		t.Errorf("a stale revert error: %v", s.RevertError())
+	}
+}
+
+func TestACommitThatDiedBetweenApplyAndRecordIsReconciledAtTheNextTick(t *testing.T) {
+	s, fa, _, dir := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	s.crashAfterApply = true
+	if _, err := s.Commit("alice", rev, 30*time.Second); !errors.Is(err, errCrashed) {
+		t.Fatalf("%v", err)
+	}
+	_ = s.Close()
+	var events []Event
+	s2, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s2.Close() }()
+	s2.SetNotify(func(e Event) { events = append(events, e) })
+	before := fa.count()
+	if !s2.Tick() {
+		t.Fatal("the unfinished commit was not reconciled")
+	}
+	// the services are put back on what the store recorded as running: version 1, port 5060
+	if fa.count() != before+1 || fa.last().Trunks[0].Port != 5060 {
+		t.Errorf("the applier was not asked to go back to the recorded configuration: %d calls, port %d", fa.count()-before, fa.last().Trunks[0].Port)
+	}
+	if run, _ := s2.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("running %d", run.Trunks[0].Port)
+	}
+	if _, _, ok := s2.Candidate(); !ok {
+		t.Error("the candidate was lost with the interrupted commit")
+	}
+	if len(events) != 1 || events[0].Kind != "commit.interrupted" {
+		t.Errorf("%+v", events)
+	}
+	if s2.Tick() {
+		t.Error("the reconciliation ran twice")
+	}
+}
+
+func TestAFirstCommitThatDiedLeavesNothingToGoBackToAndSaysSo(t *testing.T) {
+	s, fa, _, dir := newStore(t)
+	rev := mustCandidate(t, s, 5060)
+	s.crashAfterApply = true
+	_, _ = s.Commit("alice", rev, 0)
+	_ = s.Close()
+	s2, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s2.Close() }()
+	var events []Event
+	s2.SetNotify(func(e Event) { events = append(events, e) })
+	n := fa.count()
+	s2.Tick()
+	if fa.count() != n || len(events) != 1 || events[0].Kind != "commit.interrupted" {
+		t.Errorf("%d applies, %+v", fa.count()-n, events)
+	}
+	if _, ok := s2.Running(); ok {
+		t.Error("a configuration that was never recorded is running")
+	}
+}
+
+func TestNothingIsDeletedBeforeTheStateThatNoLongerNeedsItIsSaved(t *testing.T) {
+	s, _, _, dir := newStore(t)
+	for i := 0; i < MaxVersions; i++ {
+		mustCommit(t, s, 7000+i)
+	}
+	oldest := s.Versions()[MaxVersions-1].Digest
+	rev := mustCandidate(t, s, 7999)
+	s.failSave = true
+	if _, err := s.Commit("alice", rev, 0); err == nil {
+		t.Fatal("a commit whose state could not be saved reported success")
+	}
+	s.failSave = false
+	if _, err := os.Stat(filepath.Join(dir, "cfg-"+oldest+".json")); err != nil {
+		t.Errorf("the document of a version still in the saved history was deleted: %v", err)
+	}
+	_ = s.Close()
+	s2, err := Open(dir, &fakeApplier{})
+	if err != nil {
+		t.Fatalf("the store cannot be opened after a failed save: %v", err)
+	}
+	_ = s2.Close()
+}
+
+func TestAMissingHistoryDocumentShortensTheHistoryButTheRunningOneIsRequired(t *testing.T) {
+	s, _, _, dir := newStore(t)
+	mustCommit(t, s, 5060)
+	mustCommit(t, s, 5070)
+	vs := s.Versions()
+	_ = s.Close()
+	if err := os.Remove(filepath.Join(dir, "cfg-"+vs[1].Digest+".json")); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir, &fakeApplier{})
+	if err != nil {
+		t.Fatalf("a missing old version must not stop the service: %v", err)
+	}
+	if got := s2.Versions(); len(got) != 1 || got[0].N != 2 {
+		t.Errorf("%+v", got)
+	}
+	_ = s2.Close()
+	if err := os.Remove(filepath.Join(dir, "cfg-"+vs[0].Digest+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if s3, err := Open(dir, &fakeApplier{}); err == nil {
+		_ = s3.Close()
+		t.Error("a store whose running configuration is gone was opened")
+	}
+}
+
+func TestARevertThatKeepsFailingIsGivenUpAndSaidSo(t *testing.T) {
+	s, fa, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var events []Event
+	s.SetNotify(func(e Event) { events = append(events, e) })
+	fa.always = true
+	c.advance(time.Minute)
+	n := fa.count()
+	for i := 0; i < MaxRevertTries+3; i++ {
+		s.Tick()
+		c.advance(RevertRetry + time.Second)
+	}
+	if fa.count() != n {
+		t.Errorf("a failing applier succeeded?")
+	}
+	kinds := ""
+	for _, e := range events {
+		kinds += e.Kind + " "
+	}
+	if strings.Count(kinds, "revert.failed") != MaxRevertTries || !strings.Contains(kinds, "revert.abandoned") {
+		t.Errorf("events: %s", kinds)
+	}
+	if _, ok := s.Pending(); ok {
+		t.Error("the commit is still pending after the revert was given up")
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5099 {
+		t.Errorf("running %d: the SBC stays on what it runs", run.Trunks[0].Port)
+	}
+	if s.RevertError() == nil || !strings.Contains(s.RevertError().Error(), "gave up") {
+		t.Errorf("%v", s.RevertError())
+	}
+	// a commit is possible again
+	fa.always = false
+	if _, err := s.Commit("alice", mustCandidate(t, s, 5123), 0); err != nil {
+		t.Errorf("after the revert was given up: %v", err)
+	}
+}
+
+func TestCloseWaitsForACommitThatIsBeingApplied(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	fa.entered, fa.release = make(chan struct{}), make(chan struct{})
+	rev := mustCandidate(t, s, 5060)
+	go func() { _, _ = s.Commit("alice", rev, 0) }()
+	<-fa.entered
+	closed := make(chan struct{})
+	go func() {
+		_ = s.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a commit was still being applied")
+	case <-time.After(150 * time.Millisecond):
+	}
+	fa.release <- struct{}{}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after the commit finished")
+	}
+	if len(s.Versions()) != 1 {
+		t.Error("the commit was not recorded before Close returned")
+	}
+}
+
+func TestARevertIsReportedToTheNotifier(t *testing.T) {
+	s, _, c, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	rev := mustCandidate(t, s, 5099)
+	_, _ = s.Commit("alice", rev, 30*time.Second)
+	var events []Event
+	s.SetNotify(func(e Event) { events = append(events, e) })
+	c.advance(time.Minute)
+	s.Tick()
+	if len(events) != 1 || events[0].Kind != "revert" || events[0].Detail["from"] != "2" {
+		t.Errorf("%+v", events)
+	}
+}

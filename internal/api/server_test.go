@@ -252,7 +252,16 @@ func pathFor(p string) string {
 }
 
 func TestEveryRouteThatNeedsAuthenticationRefusesAnAnonymousRequest(t *testing.T) {
-	h := newHarness(t)
+	walkAnonymous(t, newHarness(t), 10)
+}
+
+func TestEveryConfigurationRouteRefusesAnAnonymousRequestToo(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	walkAnonymous(t, h, 19)
+}
+
+func walkAnonymous(t *testing.T, h *harness, atLeast int) {
+	t.Helper()
 	n := 0
 	for _, rt := range h.srv.Routes() {
 		r := h.do(rt.Method, pathFor(rt.Path), "", nil)
@@ -273,13 +282,22 @@ func TestEveryRouteThatNeedsAuthenticationRefusesAnAnonymousRequest(t *testing.T
 			}
 		}
 	}
-	if n < 10 {
+	if n < atLeast {
 		t.Errorf("only %d protected routes were walked", n)
 	}
 }
 
 func TestEveryRouteGivesEachRoleExactlyItsPermissions(t *testing.T) {
-	h := newHarness(t)
+	walkRoles(t, newHarness(t))
+}
+
+func TestEveryConfigurationRouteGivesEachRoleExactlyItsPermissions(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	walkRoles(t, h)
+}
+
+func walkRoles(t *testing.T, h *harness) {
+	t.Helper()
 	roles := map[auth.Role]string{auth.RoleAdmin: h.login("alice"), auth.RoleOperator: h.login("oscar"), auth.RoleViewer: h.login("vera"), auth.RoleAuditor: h.login("ada")}
 	for _, rt := range h.srv.Routes() {
 		if rt.Auth != AuthPermission {
@@ -299,7 +317,16 @@ func TestEveryRouteGivesEachRoleExactlyItsPermissions(t *testing.T) {
 }
 
 func TestTheOpenAPIDocumentIsTheRouteTable(t *testing.T) {
-	h := newHarness(t)
+	checkDocument(t, newHarness(t))
+}
+
+func TestTheOpenAPIDocumentIsTheRouteTableWithTheConfigurationRoutes(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	checkDocument(t, h)
+}
+
+func checkDocument(t *testing.T, h *harness) {
+	t.Helper()
 	r := h.do("GET", "/v1/openapi.json", "", nil)
 	if r.status != 200 {
 		t.Fatal(r.status)

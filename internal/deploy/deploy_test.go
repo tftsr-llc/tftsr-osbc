@@ -625,3 +625,109 @@ func TestAResolverIsRemovedOnlyAfterTheNewMainConfigIsInPlace(t *testing.T) {
 		t.Errorf("the resolver script was not removed: %v", err)
 	}
 }
+
+func TestInstalledReadsBackWhatInstallWrote(t *testing.T) {
+	root := t.TempDir()
+	if got, err := Installed(root); err != nil || len(got) != 0 {
+		t.Fatalf("an empty root: %v %v", got, err)
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Installed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range files() {
+		if got[name] != want {
+			t.Errorf("%s: %q, want %q", name, got[name], want)
+		}
+	}
+	// what Installed returns is what Install accepts: putting it back changes nothing
+	if changed, err := Install(root, got); err != nil || len(changed) != 0 {
+		t.Errorf("reinstalling what was read back: %v %v", changed, err)
+	}
+}
+
+func TestInstalledSkipsALinkAndAFileThatIsNotOurs(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/kamailio/routes.cfg")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Installed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["routes.cfg"]; ok {
+		t.Error("a symlink in place of a generated file was followed and read")
+	}
+	if _, ok := got["kamailio.cfg"]; !ok {
+		t.Error("the other files are missing")
+	}
+}
+
+func TestRestorePutsBackExactlyWhatSnapshotSawEvenAnIncompleteSet(t *testing.T) {
+	root := t.TempDir()
+	// the state of a fresh machine: the package's own kamailio.cfg and sysconfig, nothing else of ours
+	for p, c := range map[string]string{"etc/kamailio/kamailio.cfg": "package default\n", "etc/sysconfig/kamailio": "SHM_MEMORY=64\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil { //nolint:gosec // like a distribution's /etc
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte(c), 0o644); err != nil { //nolint:gosec // like a distribution's files
+			t.Fatal(err)
+		}
+	}
+	snap, err := Snapshot(root)
+	if err != nil || len(snap) != 2 {
+		t.Fatalf("%v %v", snap, err)
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(root, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Installed(root); len(got) != 2 || got["kamailio.cfg"] != "package default\n" || got["kamailio.sysconfig"] != "SHM_MEMORY=64\n" {
+		t.Errorf("after the restore: %v", got)
+	}
+	for _, gone := range []string{"etc/kamailio/routes.cfg", "etc/kamailio/osbc-egress.js", "etc/kamailio/osbc-dns.sh"} {
+		if _, err := os.Lstat(filepath.Join(root, gone)); err == nil {
+			t.Errorf("%s is still there after the restore", gone)
+		}
+	}
+	fi, _ := os.Stat(filepath.Join(root, "etc/kamailio/kamailio.cfg"))
+	if fi.Mode().Perm() != 0o644 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	// restoring an empty snapshot removes everything of ours
+	if err := Restore(root, render.Files{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Installed(root); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestSnapshotRefusesWhatARestoreCouldNotPutBack(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/kamailio/routes.cfg")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Snapshot(root); err == nil {
+		t.Error("a snapshot was taken of a symlink in place of a generated file")
+	}
+}

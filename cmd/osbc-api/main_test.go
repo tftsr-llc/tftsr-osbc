@@ -212,7 +212,8 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 	out, errb := &safeBuf{}, &safeBuf{}
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8"},
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8",
+			"-config-dir", filepath.Join(e.state, "config"), "-root", filepath.Join(e.state, "root")},
 			strings.NewReader(""), out, errb)
 	}()
 	var addr string
@@ -268,6 +269,23 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 	if st, m := call("GET", "/v1/audit/verify", tok, nil); st != 200 || m["ok"] != true {
 		t.Errorf("verify: %d %v", st, m)
 	}
+	// the configuration routes are there: an edit is kept, and a commit through the real applier fails here (no Kamailio on this machine)
+	// with an answer, not a crash, and leaves the candidate in place
+	cfgDoc := map[string]any{
+		"listen":    map[string]any{"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
+		"rtpengine": map[string]any{"socket": "udp:127.0.0.1:22222", "media_addresses": []string{"127.0.0.1"}},
+		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}},
+		"routes":    []map[string]any{{"name": "us", "prefix": "1", "trunk": "carrier-a"}},
+	}
+	if st, m := call("PUT", "/v1/config/candidate", tok, map[string]any{"revision": 0, "config": cfgDoc}); st != 200 || m["revision"] != float64(1) {
+		t.Errorf("candidate: %d %v", st, m)
+	}
+	if st, m := call("POST", "/v1/config/commit", tok, map[string]any{"revision": 1}); st != 422 {
+		t.Errorf("commit without Kamailio: %d %v", st, m)
+	}
+	if st, m := call("GET", "/v1/config/candidate", tok, nil); st != 200 || m["present"] != true {
+		t.Errorf("the candidate after a failed commit: %d %v", st, m)
+	}
 	cancel()
 	select {
 	case code := <-done:
@@ -293,7 +311,8 @@ func TestHostCommandsCannotRunBesideTheService(t *testing.T) {
 	out := &safeBuf{}
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8"},
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8",
+			"-config-dir", filepath.Join(e.state, "config"), "-root", filepath.Join(e.state, "root")},
 			strings.NewReader(""), out, &safeBuf{})
 	}()
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && !strings.Contains(out.String(), "listening on"); time.Sleep(50 * time.Millisecond) {

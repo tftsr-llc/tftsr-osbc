@@ -27,14 +27,16 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").
 var version = "dev"
 
 const (
-	defaultStateDir = "/var/lib/osbc"
-	drainTime       = 30 * time.Second
+	defaultStateDir  = "/var/lib/osbc"
+	defaultConfigDir = "/var/lib/osbc/config"
+	drainTime        = 30 * time.Second
 )
 
 func main() {
@@ -155,6 +157,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	allow := fs.String("allow", "", "the networks that may use the management plane")
 	state := fs.String("state-dir", defaultStateDir, "the directory of the user store and the audit log")
 	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
+	cfgDir := fs.String("config-dir", defaultConfigDir, "the directory of the configuration store (running, candidate, history)")
+	root := fs.String("root", "/", "the directory the generated configuration is installed under (/ on the SBC)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *allow == "" {
 		return usage()
 	}
@@ -179,7 +183,14 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer st.close()
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version,
+	cs, err := cfgstore.Open(*cfgDir, cfgstore.NewSystemApplier(*root))
+	if err != nil {
+		out(stderr, "osbc-api:", holdHint(err))
+		return 1
+	}
+	defer func() { _ = cs.Close() }()
+	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -192,8 +203,14 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	}
 	// whatever way serve returns, the requests still running finish (or 30 s pass) before the stores are closed, and what the budgets left
 	// out is written; the deferred close of the stores comes after this
-	var flushed <-chan struct{}
+	var flushed, ticking <-chan struct{}
 	defer func() {
+		if ticking != nil {
+			select { // the loop that reverts a commit nobody confirmed has stopped before the store closes
+			case <-ticking:
+			case <-time.After(5 * time.Second):
+			}
+		}
 		if flushed != nil {
 			select { // the ticker's last flush lands before the stop record and the close
 			case <-flushed:
@@ -213,6 +230,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	flushed = srv.Start(ctx)
+	ticking = cs.Run(ctx, time.Second) // reverts a commit that was not confirmed in time, also at the start
 	out(stdout, "listening on", ln.Addr().String())
 	// connections from outside the access list are closed at accept, before any handshake
 	if err := api.Serve(ctx, api.NewListener(ln, prefixes, 0), api.NewHTTPServer(srv, cert, nil)); err != nil {

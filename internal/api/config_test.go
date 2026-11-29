@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+)
+
+type recordingApplier struct {
+	mu      sync.Mutex
+	applied []config.Config
+	err     error
+}
+
+func (r *recordingApplier) Apply(c config.Config) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	r.applied = append(r.applied, c)
+	return nil
+}
+
+func (r *recordingApplier) n() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.applied)
+}
+
+func testCfg(port int) config.Config {
+	return config.Config{
+		Listen:    config.Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
+		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
+		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: port, Transport: "udp"}},
+		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
+	}
+}
+
+// newConfigHarness is the harness with a configuration store behind the config routes.
+func newConfigHarness(t *testing.T) (*harness, *cfgstore.Store, *recordingApplier) {
+	t.Helper()
+	ra := &recordingApplier{}
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), ra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	h := newHarness(t, ConfigRoutes(cs)...)
+	cs.SetClock(h.clk.now)
+	return h, cs, ra
+}
+
+func (h *harness) putCandidate(tok string, rev, port int) resp {
+	return h.do("PUT", "/v1/config/candidate", tok, CandidateRequest{Revision: rev, Config: testCfg(port)})
+}
+
+func TestTheConfigurationRoutesFollowTheRoles(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	viewer, op, admin := h.login("vera"), h.login("oscar"), h.login("alice")
+	if r := h.do("GET", "/v1/config/candidate", viewer, nil); r.status != 200 || r.json(t)["present"] != false {
+		t.Errorf("a viewer reads the candidate: %d %s", r.status, r.body)
+	}
+	if r := h.putCandidate(viewer, 0, 5060); r.status != 403 {
+		t.Errorf("a viewer edits: %d", r.status)
+	}
+	if r := h.putCandidate(op, 0, 5060); r.status != 200 || r.json(t)["revision"] != float64(1) {
+		t.Fatalf("an operator edits: %d %s", r.status, r.body)
+	}
+	if r := h.do("POST", "/v1/config/commit", op, CommitRequest{Revision: 1}); r.status != 403 {
+		t.Errorf("an operator commits: %d", r.status)
+	}
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}); r.status != 200 {
+		t.Errorf("an administrator commits: %d %s", r.status, r.body)
+	}
+}
+
+func TestEditingDiffingCommittingAndReadingTheRunningConfiguration(t *testing.T) {
+	h, _, ra := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	if r := h.do("GET", "/v1/config", op, nil); r.status != 404 || r.errCode(t) != "no_running_config" {
+		t.Errorf("before any commit: %d %s", r.status, r.body)
+	}
+	if r := h.do("GET", "/v1/config/diff", op, nil); r.status != 404 || r.errCode(t) != "no_candidate" {
+		t.Errorf("a diff without a candidate: %d %s", r.status, r.body)
+	}
+	bad := testCfg(5060)
+	bad.Routes[0].Trunk = "nobody"
+	if r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Revision: 0, Config: bad}); r.status != 400 || !strings.Contains(r.json(t)["error"].(map[string]any)["message"].(string), "nobody") {
+		t.Errorf("an invalid candidate: %d %s", r.status, r.body)
+	}
+	if r := h.putCandidate(op, 0, 5060); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if r := h.putCandidate(op, 0, 5061); r.status != 409 || r.errCode(t) != "conflict" {
+		t.Errorf("an edit on a stale revision: %d %s", r.status, r.body)
+	}
+	d := h.do("GET", "/v1/config/diff", op, nil)
+	if d.status != 200 || d.json(t)["changed"] != true || !strings.Contains(d.json(t)["diff"].(string), `+      "port": 5060`) {
+		t.Errorf("%d %s", d.status, d.body)
+	}
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2}); r.status != 409 {
+		t.Errorf("a commit of another revision: %d", r.status)
+	}
+	c := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	if c.status != 200 || c.json(t)["version"].(map[string]any)["n"] != float64(1) || ra.n() != 1 {
+		t.Fatalf("%d %s", c.status, c.body)
+	}
+	run := h.do("GET", "/v1/config", op, nil)
+	if run.status != 200 || run.json(t)["version"] != float64(1) || len(run.json(t)["digest"].(string)) != 64 ||
+		run.json(t)["config"].(map[string]any)["trunks"].([]any)[0].(map[string]any)["port"] != float64(5060) {
+		t.Errorf("%d %s", run.status, run.body)
+	}
+	if r := h.do("GET", "/v1/config/candidate", op, nil); r.json(t)["present"] != false || r.json(t)["revision"] != float64(1) {
+		t.Errorf("the candidate after its commit: %s", r.body)
+	}
+	if r := h.do("DELETE", "/v1/config/candidate?revision=1", op, nil); r.status != 404 {
+		t.Errorf("discarding nothing: %d", r.status)
+	}
+	h.putCandidate(op, 1, 5099)
+	if r := h.do("DELETE", "/v1/config/candidate?revision=1", op, nil); r.status != 409 {
+		t.Errorf("a discard on a stale revision: %d", r.status)
+	}
+	if r := h.do("DELETE", "/v1/config/candidate?revision=2", op, nil); r.status != 204 {
+		t.Errorf("a discard: %d", r.status)
+	}
+	if r := h.do("DELETE", "/v1/config/candidate?revision=x", op, nil); r.status != 400 {
+		t.Errorf("a bad revision: %d", r.status)
+	}
+}
+
+func TestAConfigurationThatCannotBeMadeLiveIsRefusedAndTheCandidateStays(t *testing.T) {
+	h, cs, ra := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	ra.err = errors.New("the kamailio check refused the configuration: syntax error at line 3")
+	r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	if r.status != 422 || r.errCode(t) != "apply_failed" || !strings.Contains(r.body2(), "syntax error at line 3") {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if _, _, ok := cs.Candidate(); !ok {
+		t.Error("the candidate was lost with the failed commit")
+	}
+	last := h.records(1)[0]
+	if last.Action != "config.commit" || last.Result != audit.ResultError {
+		t.Errorf("a failed commit is not in the audit log: %+v", last)
+	}
+	ra.err = nil
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}); r.status != 200 {
+		t.Errorf("after the cause was removed: %d %s", r.status, r.body)
+	}
+}
+
+func (r resp) body2() string { return string(r.body) }
+
+func TestAConfigurationThatNeedsALicenseIsAnError402(t *testing.T) {
+	h, _, ra := newConfigHarness(t)
+	ra.err = render.ErrNotLicensed
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	if r.status != 402 || r.errCode(t) != "not_licensed" {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	_ = license.Free
+}
+
+func TestACommitConfirmRevertsUnlessConfirmed(t *testing.T) {
+	h, cs, ra := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	h.putCandidate(op, 1, 5099)
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmSeconds: 3}); r.status != 400 {
+		t.Errorf("a confirm time under the minimum: %d", r.status)
+	}
+	r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmSeconds: 60})
+	if r.status != 200 || r.json(t)["confirm_by"] == nil {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	v := h.do("GET", "/v1/config/versions", op, nil)
+	if v.json(t)["pending"] == nil || len(v.json(t)["versions"].([]any)) != 2 {
+		t.Errorf("%s", v.body)
+	}
+	h.putCandidate(op, 2, 5111)
+	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 3}); r.status != 409 || r.errCode(t) != "pending" {
+		t.Errorf("a commit while one waits: %d %s", r.status, r.body)
+	}
+	h.clk.advance(2 * time.Minute)
+	if !cs.Tick() {
+		t.Fatal("no revert")
+	}
+	if run, _ := cs.Running(); run.Trunks[0].Port != 5060 || ra.n() != 3 {
+		t.Errorf("running %d after %d applies", run.Trunks[0].Port, ra.n())
+	}
+	// confirming
+	h.putCandidate(op, 3, 5120)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 4, ConfirmSeconds: 60})
+	if r := h.do("POST", "/v1/config/confirm", admin, nil); r.status != 204 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	if r := h.do("POST", "/v1/config/confirm", admin, nil); r.status != 409 || r.errCode(t) != "no_pending" {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestRollbackReturnsToAnEarlierVersion(t *testing.T) {
+	h, cs, _ := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	h.putCandidate(op, 1, 5070)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2})
+	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: 99}); r.status != 404 || r.errCode(t) != "no_such_version" {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: 1})
+	if r.status != 200 || r.json(t)["version"].(map[string]any)["n"] != float64(3) {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if run, _ := cs.Running(); run.Trunks[0].Port != 5060 {
+		t.Errorf("%d", run.Trunks[0].Port)
+	}
+	rec := h.records(1)[0]
+	if rec.Action != "config.rollback" || rec.Detail["to"] != "1" || rec.Result != audit.ResultOK {
+		t.Errorf("%+v", rec)
+	}
+}
+
+func TestTheAuditRecordsOfConfigurationChangesNameWhatChanged(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	edit := h.records(1)[0]
+	if edit.Action != "config.candidate.set" || edit.Target != "candidate" || len(edit.Detail["doc"]) != 12 || edit.Detail["revision"] != "1" || edit.Actor != "oscar" {
+		t.Errorf("%+v", edit)
+	}
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	com := h.records(1)[0]
+	if com.Action != "config.commit" || com.Detail["version"] != "1" || len(com.Detail["after"]) != 12 || com.Detail["before"] != "none" || com.Actor != "alice" {
+		t.Errorf("%+v", com)
+	}
+	h.putCandidate(op, 1, 5099)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2})
+	com = h.records(1)[0]
+	if com.Detail["before"] == "none" || com.Detail["before"] == com.Detail["after"] || com.Detail["changed_lines"] != "2" {
+		t.Errorf("%+v", com)
+	}
+}
+
+func TestACandidateWithUnknownFieldsOrTheWrongShapeIsRefused(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	op := h.login("oscar")
+	for name, body := range map[string]string{
+		"an unknown field":        `{"revision":0,"config":{"listen":{"address":"192.0.2.10","udp_port":5060},"surprise":1}}`,
+		"an unknown nested field": `{"revision":0,"config":{"listen":{"address":"192.0.2.10","udp_port":5060,"bogus":true}}}`,
+		"no config":               `{"revision":0}`,
+		"a string for a number":   `{"revision":"0","config":{}}`,
+		"a key given twice":       `{"revision":0,"config":{"listen":{"address":"192.0.2.10","udp_port":5060},"security":{"allowed_sources":["10.0.0.0/8"],"Allowed_Sources":[]}}}`,
+	} {
+		if r := h.do("PUT", "/v1/config/candidate", op, body); r.status != 400 {
+			t.Errorf("%s: %d %s", name, r.status, r.body)
+		}
+	}
+}
+
+func TestTheOpenAPIDocumentDescribesTheConfigurationBodies(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	doc := h.do("GET", "/v1/openapi.json", "", nil).json(t)
+	comps := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	for _, name := range []string{"CandidateRequest", "Config", "CommitRequest", "RollbackRequest", "Version", "Trunk", "Listen"} {
+		if _, ok := comps[name]; !ok {
+			t.Errorf("no schema %s", name)
+		}
+	}
+	if comps["Trunk"].(map[string]any)["additionalProperties"] != false {
+		t.Error("the trunk schema accepts unknown properties, the decoder does not")
+	}
+}
+
+func TestAConfirmationDuringAnApplyIsAnAnswerNotAFalseSuccess(t *testing.T) {
+	if got, ok := configError(cfgstore.ErrBusy); !ok || got.Status != 409 || got.Code != "busy" {
+		t.Errorf("%+v %v", got, ok)
+	}
+}
+
+func TestReadersSeeThatARevertFailedButNotTheCommandOutput(t *testing.T) {
+	h, cs, ra := newConfigHarness(t)
+	op, admin, viewer := h.login("oscar"), h.login("alice"), h.login("vera")
+	h.putCandidate(op, 0, 5060)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	h.putCandidate(op, 1, 5099)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmSeconds: 30})
+	ra.mu.Lock()
+	ra.err = errors.New("systemctl: exit status 1: Job failed, see /var/log/secret-path/kamailio.log")
+	ra.mu.Unlock()
+	h.clk.advance(time.Minute)
+	cs.Tick()
+	r := h.do("GET", "/v1/config/versions", viewer, nil)
+	got, _ := r.json(t)["revert_error"].(string)
+	if got == "" || strings.Contains(got, "secret-path") || strings.Contains(got, "systemctl") {
+		t.Errorf("revert_error for a reader: %q", got)
+	}
+}
+
+func TestWhatHappensWithoutARequestIsAnAuditRecord(t *testing.T) {
+	h, cs, ra := newConfigHarness(t)
+	AuditConfigEvents(cs, h.log, func(string, ...any) {})
+	op, admin := h.login("oscar"), h.login("alice")
+	h.putCandidate(op, 0, 5060)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	h.putCandidate(op, 1, 5099)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2, ConfirmSeconds: 30})
+	ra.mu.Lock()
+	ra.err = errors.New("restart failed")
+	ra.mu.Unlock()
+	h.clk.advance(time.Minute)
+	cs.Tick()
+	var found bool
+	for _, rec := range h.records(200) {
+		if rec.Action == "config.revert.failed" && rec.Actor == "system" && rec.Result == audit.ResultError && rec.Detail["reason"] != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("no audit record of the failed revert")
+	}
+}
+
+var _ = auth.RoleAdmin
+
+func TestTheRoutesThatApplyAConfigurationHaveALongerWriteDeadline(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	long := map[string]bool{}
+	for _, rt := range h.srv.Routes() {
+		if rt.LongRunning {
+			long[rt.OperationID] = true
+		}
+	}
+	if len(long) != 2 || !long["config.commit"] || !long["config.rollback"] {
+		t.Errorf("%v", long)
+	}
+}

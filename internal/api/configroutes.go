@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+)
+
+// Bodies of the configuration routes.
+
+// ConfigResponse is the running configuration.
+type ConfigResponse struct {
+	Version int           `json:"version"`
+	Digest  string        `json:"digest"`
+	Config  config.Config `json:"config"`
+}
+
+// CandidateResponse is the candidate (Present false when there is none) and the revision an edit must be based on.
+type CandidateResponse struct {
+	Revision int            `json:"revision"`
+	Present  bool           `json:"present"`
+	Config   *config.Config `json:"config,omitempty"`
+}
+
+// CandidateRequest replaces the candidate; Revision is the one read last (0 for the first edit).
+type CandidateRequest struct {
+	Revision int           `json:"revision"`
+	Config   config.Config `json:"config"`
+}
+
+// RevisionResponse is the new revision of the candidate.
+type RevisionResponse struct {
+	Revision int `json:"revision"`
+}
+
+// DiffResponse is the candidate against the running configuration, as a unified diff.
+type DiffResponse struct {
+	Changed bool   `json:"changed"`
+	Diff    string `json:"diff"`
+}
+
+// CommitRequest makes the candidate live. ConfirmSeconds (10 to 3600, or 0 for none) goes back by itself unless confirmed in time.
+type CommitRequest struct {
+	Revision       int `json:"revision"`
+	ConfirmSeconds int `json:"confirm_seconds,omitempty"`
+}
+
+// CommitResponse is the version a commit (or a rollback) made.
+type CommitResponse struct {
+	Version   cfgstore.Version `json:"version"`
+	ConfirmBy *time.Time       `json:"confirm_by,omitempty"`
+}
+
+// RollbackRequest names the version to go back to.
+type RollbackRequest struct {
+	Version int `json:"version"`
+}
+
+// VersionsResponse is the history, newest first, with the commit that waits for its confirmation and the reason the last automatic revert
+// failed, if either.
+type VersionsResponse struct {
+	Versions    []cfgstore.Version `json:"versions"`
+	Pending     *cfgstore.Pending  `json:"pending,omitempty"`
+	RevertError string             `json:"revert_error,omitempty"`
+}
+
+const maxMessage = 1500
+
+// cleanMessage makes the text of an error fit an answer: valid text, controls other than a newline or tab replaced, cut at a character.
+func cleanMessage(s string, n int) string {
+	var b strings.Builder
+	for _, c := range strings.ToValidUTF8(s, "?") {
+		if c < 0x20 && c != '\n' && c != '\t' || c == 0x7f {
+			c = ' '
+		}
+		if b.Len()+utf8.RuneLen(c) > n {
+			break
+		}
+		b.WriteRune(c)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// short is the first 12 digits of a digest, as the audit log shows it.
+func short(d string) string {
+	if len(d) > 12 {
+		return d[:12]
+	}
+	return d
+}
+
+// ConfigRoutes returns the configuration routes (docs/API.md) working on the store: reading the running configuration and the candidate,
+// editing the candidate, the diff, commit with an optional confirmation, rollback and the history. Pass them to New as Deps.Extra.
+func ConfigRoutes(cs *cfgstore.Store) []Route {
+	h := &configHandlers{cs: cs}
+	return []Route{
+		{Method: http.MethodGet, Path: "/v1/config", OperationID: "config.get", Summary: "The running configuration", Auth: AuthPermission, Permission: auth.PermConfigRead,
+			Response: ConfigResponse{}, Handler: h.running},
+		{Method: http.MethodGet, Path: "/v1/config/candidate", OperationID: "config.candidate.get", Summary: "The candidate configuration and its revision",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: CandidateResponse{}, Handler: h.candidate},
+		{Method: http.MethodPut, Path: "/v1/config/candidate", OperationID: "config.candidate.set", Summary: "Replace the candidate configuration (it must be valid and based on the current revision)",
+			Auth: AuthPermission, Permission: auth.PermConfigEdit, Request: CandidateRequest{}, Response: RevisionResponse{}, Audited: true, Handler: h.setCandidate, CheckBody: checkCandidateKeys},
+		{Method: http.MethodDelete, Path: "/v1/config/candidate", OperationID: "config.candidate.discard", Summary: "Discard the candidate configuration (query: revision)",
+			Auth: AuthPermission, Permission: auth.PermConfigEdit, Audited: true, Handler: h.discard},
+		{Method: http.MethodGet, Path: "/v1/config/diff", OperationID: "config.diff", Summary: "What a commit would change: the candidate against the running configuration",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: DiffResponse{}, Handler: h.diff},
+		{Method: http.MethodPost, Path: "/v1/config/commit", OperationID: "config.commit", Summary: "Make the candidate the running configuration (restarts the signalling service, which drops the calls in progress)",
+			Auth: AuthPermission, Permission: auth.PermConfigCommit, Request: CommitRequest{}, Response: CommitResponse{}, Audited: true, LongRunning: true, Handler: h.commit},
+		{Method: http.MethodPost, Path: "/v1/config/confirm", OperationID: "config.confirm", Summary: "Keep a commit that waits for its confirmation",
+			Auth: AuthPermission, Permission: auth.PermConfigCommit, Audited: true, Handler: h.confirm},
+		{Method: http.MethodPost, Path: "/v1/config/rollback", OperationID: "config.rollback", Summary: "Make an earlier version the running configuration again",
+			Auth: AuthPermission, Permission: auth.PermConfigCommit, Request: RollbackRequest{}, Response: CommitResponse{}, Audited: true, LongRunning: true, Handler: h.rollback},
+		{Method: http.MethodGet, Path: "/v1/config/versions", OperationID: "config.versions", Summary: "The history of the running configuration, newest first",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: VersionsResponse{}, Handler: h.versions},
+	}
+}
+
+type configHandlers struct{ cs *cfgstore.Store }
+
+func (h *configHandlers) running(*Call) (any, error) {
+	c, ok := h.cs.Running()
+	if !ok {
+		return nil, errf(http.StatusNotFound, "no_running_config", "no configuration has been committed yet")
+	}
+	vs := h.cs.Versions()
+	return ConfigResponse{Version: vs[0].N, Digest: cfgstore.Digest(c), Config: c}, nil
+}
+
+func (h *configHandlers) candidate(*Call) (any, error) {
+	c, rev, ok := h.cs.Candidate()
+	if !ok {
+		return CandidateResponse{Revision: rev}, nil
+	}
+	return CandidateResponse{Revision: rev, Present: true, Config: &c}, nil
+}
+
+func (h *configHandlers) setCandidate(c *Call) (any, error) {
+	req := c.Body.(*CandidateRequest)
+	c.Target("candidate")
+	c.Note("doc", short(cfgstore.Digest(req.Config))) // not "digest": the audit log masks that word (SIP digest credentials)
+	rev, err := h.cs.SetCandidate(c.P.Name, req.Revision, req.Config)
+	if err != nil {
+		return nil, err
+	}
+	c.Note("revision", strconv.Itoa(rev))
+	return RevisionResponse{Revision: rev}, nil
+}
+
+func (h *configHandlers) discard(c *Call) (any, error) {
+	c.Target("candidate")
+	rev, err := strconv.Atoi(c.R.URL.Query().Get("revision"))
+	if err != nil || rev < 0 {
+		return nil, errf(http.StatusBadRequest, "invalid", "the query needs revision=N, the candidate's revision")
+	}
+	return nil, h.cs.DiscardCandidate(c.P.Name, rev)
+}
+
+func (h *configHandlers) diff(*Call) (any, error) {
+	d, err := h.cs.Diff()
+	if err != nil {
+		return nil, err
+	}
+	return DiffResponse{Changed: d != "", Diff: d}, nil
+}
+
+// changedLines counts the lines a diff adds or removes.
+func changedLines(d string) int {
+	n := 0
+	for _, l := range strings.Split(d, "\n") {
+		if strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-") {
+			n++
+		}
+	}
+	return n
+}
+
+func (h *configHandlers) commit(c *Call) (any, error) {
+	req := c.Body.(*CommitRequest)
+	c.Target("running")
+	before := "none"
+	if run, ok := h.cs.Running(); ok {
+		before = short(cfgstore.Digest(run))
+	}
+	if d, err := h.cs.Diff(); err == nil {
+		c.Note("changed_lines", strconv.Itoa(changedLines(d)))
+	}
+	c.Note("before", before)
+	if req.ConfirmSeconds < 0 || req.ConfirmSeconds > int(cfgstore.MaxConfirm/time.Second) {
+		return nil, errf(http.StatusBadRequest, "invalid", "confirm_seconds is 0 or %d to %d", int(cfgstore.MinConfirm/time.Second), int(cfgstore.MaxConfirm/time.Second))
+	}
+	if req.ConfirmSeconds > 0 {
+		c.Note("confirm_seconds", strconv.Itoa(req.ConfirmSeconds))
+	}
+	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
+	if v.N != 0 {
+		c.Note("version", strconv.Itoa(v.N))
+		c.Note("after", short(v.Digest))
+	}
+	if err != nil {
+		if v.N != 0 { // live, but the state could not be written
+			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))
+		}
+		return nil, err
+	}
+	resp := CommitResponse{Version: v}
+	if p, ok := h.cs.Pending(); ok {
+		resp.ConfirmBy = &p.Deadline
+	}
+	return resp, nil
+}
+
+func (h *configHandlers) confirm(c *Call) (any, error) {
+	c.Target("running")
+	return nil, h.cs.Confirm(c.P.Name)
+}
+
+func (h *configHandlers) rollback(c *Call) (any, error) {
+	req := c.Body.(*RollbackRequest)
+	c.Target("running")
+	c.Note("to", strconv.Itoa(req.Version))
+	v, err := h.cs.Rollback(c.P.Name, req.Version)
+	if v.N != 0 {
+		c.Note("version", strconv.Itoa(v.N))
+		c.Note("after", short(v.Digest))
+	}
+	if err != nil {
+		if v.N != 0 {
+			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))
+		}
+		return nil, err
+	}
+	return CommitResponse{Version: v}, nil
+}
+
+func (h *configHandlers) versions(*Call) (any, error) {
+	out := VersionsResponse{Versions: h.cs.Versions()}
+	if p, ok := h.cs.Pending(); ok {
+		out.Pending = &p
+	}
+	if err := h.cs.RevertError(); err != nil {
+		// the command output and paths of the failure are in the audit record (audit.read), not for everyone who can read the history
+		out.RevertError = "the last automatic revert failed or was given up: see the audit log (config.revert.failed, config.revert.abandoned)"
+	}
+	return out, nil
+}
+
+// configError maps the configuration store's errors to answers; ok is false for an error that is not one of its own.
+func configError(err error) (*Error, bool) {
+	trim := func(sentinel error) string {
+		return cleanMessage(strings.TrimPrefix(err.Error(), sentinel.Error()+": "), maxMessage)
+	}
+	switch {
+	case errors.Is(err, render.ErrNotLicensed):
+		return errf(http.StatusPaymentRequired, "not_licensed", "%s", cleanMessage(err.Error(), maxMessage)), true
+	case errors.Is(err, cfgstore.ErrApply):
+		return errf(http.StatusUnprocessableEntity, "apply_failed", "%s", trim(cfgstore.ErrApply)), true
+	case errors.Is(err, cfgstore.ErrInvalid):
+		return errf(http.StatusBadRequest, "invalid", "%s", trim(cfgstore.ErrInvalid)), true
+	case errors.Is(err, cfgstore.ErrConflict):
+		return errf(http.StatusConflict, "conflict", "the candidate was changed since you read it: read it again"), true
+	case errors.Is(err, cfgstore.ErrNoCandidate):
+		return errf(http.StatusNotFound, "no_candidate", "there is no candidate configuration"), true
+	case errors.Is(err, cfgstore.ErrPending):
+		return errf(http.StatusConflict, "pending", "a commit is waiting for its confirmation: confirm it or wait for it to revert"), true
+	case errors.Is(err, cfgstore.ErrBusy):
+		return errf(http.StatusConflict, "busy", "a configuration change is being applied: look at the history in a moment"), true
+	case errors.Is(err, cfgstore.ErrNoPending):
+		return errf(http.StatusConflict, "no_pending", "no commit is waiting for confirmation"), true
+	case errors.Is(err, cfgstore.ErrNotFound):
+		return errf(http.StatusNotFound, "no_such_version", "no such version (the history keeps the last %d)", cfgstore.MaxVersions), true
+	}
+	return nil, false
+}
+
+// checkCandidateKeys refuses a candidate whose configuration has a key twice (encoding/json would keep the last and match names without
+// regard to case, so `Allowed_Sources` after `allowed_sources` would silently replace it): the same rule config.Parse applies.
+func checkCandidateKeys(raw []byte) error {
+	var env struct {
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.Config) == 0 {
+		return nil //nolint:nilerr // the decoder that follows reports the shape problems
+	}
+	return config.CheckKeys(env.Config)
+}
+
+// AuditConfigEvents makes what happens to the configuration without a request (a commit that was not confirmed and was reverted, a
+// revert that failed or was given up, a change an earlier run did not finish) a record in the audit log.
+func AuditConfigEvents(cs *cfgstore.Store, log *audit.Log, logf func(string, ...any)) {
+	cs.SetNotify(func(e cfgstore.Event) {
+		result := audit.ResultOK
+		if e.Kind == "revert.failed" || e.Kind == "revert.abandoned" {
+			result = audit.ResultError
+		}
+		if _, err := log.Append(audit.Event{Actor: "system", Action: "config." + e.Kind, Target: "config", Result: result, Detail: e.Detail}); err != nil {
+			logf("api: audit failed: %v", err)
+		}
+	})
+}

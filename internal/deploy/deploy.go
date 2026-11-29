@@ -40,6 +40,102 @@ var targets = map[string]target{
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 }
 
+// maxInstalled bounds how much of an installed file Installed reads.
+const maxInstalled = 8 << 20
+
+// Installed returns the generated files that are installed under root now, by their generated names (the optional ones only if they are
+// there), so that a caller can put them back after a change that failed. A target that is a link, or not a regular file, or too large is
+// left out: it is not what the installer wrote.
+func Installed(root string) (render.Files, error) {
+	out := render.Files{}
+	for name, t := range targets {
+		p := filepath.Join(root, t.path)
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("deploy: %w", err)
+		}
+		if !fi.Mode().IsRegular() || fi.Size() > maxInstalled {
+			continue
+		}
+		b, err := os.ReadFile(p) //nolint:gosec // a path of the install table
+		if err != nil {
+			return nil, fmt.Errorf("deploy: %w", err)
+		}
+		out[name] = string(b)
+	}
+	return out, nil
+}
+
+// Snapshot is Installed for a caller that means to put the files back: it refuses a target that is not a regular file of a sane size
+// (a link, a directory), because Restore could not put that back as it was.
+func Snapshot(root string) (render.Files, error) {
+	for _, t := range targets {
+		fi, err := os.Lstat(filepath.Join(root, t.path))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("deploy: %w", err)
+		}
+		if !fi.Mode().IsRegular() || fi.Size() > maxInstalled {
+			return nil, fmt.Errorf("deploy: %s is not a regular file of a sane size, so it cannot be put back after a change", filepath.Join(root, t.path))
+		}
+	}
+	return Installed(root)
+}
+
+// Restore puts the installed files back exactly as a Snapshot saw them: every file in it written (atomically), every other target
+// removed. Unlike Install it does not need a complete set, so it can put back the state of a machine that never had all the files.
+func Restore(root string, snap render.Files) error {
+	for name := range snap {
+		if _, ok := targets[name]; !ok {
+			return fmt.Errorf("deploy: unknown generated file %q", name)
+		}
+	}
+	var first error
+	note := func(err error) {
+		if first == nil && err != nil {
+			first = err
+		}
+	}
+	names := order()
+	for _, name := range names {
+		content, ok := snap[name]
+		if !ok {
+			continue
+		}
+		dest := filepath.Join(root, targets[name].path)
+		if err := os.MkdirAll(filepath.Dir(dest), dirMode); err != nil { //nolint:gosec // an install directory
+			note(fmt.Errorf("deploy: %w", err))
+			continue
+		}
+		if same(dest, content) {
+			continue
+		}
+		tmp, err := writeTemp(filepath.Dir(dest), content)
+		if err != nil {
+			note(err)
+			continue
+		}
+		if err := rename(tmp, dest); err != nil {
+			_ = os.Remove(tmp)
+			note(fmt.Errorf("deploy: %w", err))
+		}
+	}
+	for _, name := range names {
+		if _, ok := snap[name]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, targets[name].path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			note(fmt.Errorf("deploy: %w", err))
+		}
+	}
+	return first
+}
+
 // order lists every target, kamailio.cfg last: it is the file a reload reads first, and everything it
 // includes is already in place by then. It is derived from targets, so a target cannot be required and
 // checked yet never written.

@@ -55,6 +55,9 @@ const (
 // package's, which are mapped to a status.
 type Handler func(c *Call) (any, error)
 
+// longRunningWrite is the write deadline of a LongRunning route: longer than the check (30 s) and two restarts (90 s each) of a commit.
+const longRunningWrite = 5 * time.Minute
+
 // Route is one entry of the route table: the source of the mux's routes, of the permission checks and of the OpenAPI document.
 type Route struct {
 	Method      string
@@ -68,6 +71,10 @@ type Route struct {
 	Status      int             // the success status, 200 when zero
 	Audited     bool            // every call, success or failure, is an audit record
 	Handler     Handler
+	// CheckBody, when set, looks at the raw body before it is decoded (a check the decoder cannot make, such as a key given twice).
+	CheckBody func(raw []byte) error
+	// LongRunning gives the response a longer write deadline (longRunningWrite): the handler may take minutes (a commit checks and restarts a service).
+	LongRunning bool
 }
 
 // Call is what a handler gets.
@@ -313,6 +320,9 @@ func (s *Server) statusOf(err error) *Error {
 	switch {
 	case errors.As(err, &e):
 		return e
+	case isConfigError(err):
+		e, _ := configError(err)
+		return e
 	case errors.As(err, &inv):
 		return errf(http.StatusBadRequest, "invalid", "%s", strings.TrimPrefix(inv.Error(), "auth: "))
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -548,6 +558,11 @@ func decode(w http.ResponseWriter, r *http.Request, rt Route) (any, *Error) {
 		}
 		return nil, errf(http.StatusBadRequest, "invalid", "the body could not be read")
 	}
+	if rt.CheckBody != nil {
+		if err := rt.CheckBody(b); err != nil {
+			return nil, errf(http.StatusBadRequest, "invalid", "the body is not valid: %s", cleanMessage(err.Error(), maxMessage))
+		}
+	}
 	v := newValue(rt.Request)
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -566,6 +581,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 		status = http.StatusOK
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if rt.LongRunning {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longRunningWrite)) // a writer without deadlines keeps the server's
+		}
 		addr, _ := clientAddr(r)
 		c := &Call{R: r, Source: sourceKey(addr), srv: s}
 		var p auth.Principal
@@ -687,4 +705,9 @@ func nonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func isConfigError(err error) bool {
+	_, ok := configError(err)
+	return ok
 }
