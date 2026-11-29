@@ -10,6 +10,10 @@ The config engine renders `kamailio.cfg` from one JSON document. The renderer re
 | `host` | IP literal (rendered in RFC 5952 form) or hostname. Loopback, unspecified, multicast, v4-mapped, `localhost` and numeric last labels are refused. |
 | `port` | Destination port. |
 | `sources` | Up to 8 specific IPs (same family as the listener) the trunk's traffic may arrive from. In-dialog requests and late 2xx replies from other addresses are refused. **A hostname trunk without `sources` is pinned to the first address that answers, which is weaker; give every production trunk `sources`.** |
+| `transport` | `udp`, `tcp` or `tls`. |
+| `tls_context` | Required for a `tls` trunk: the name of a `tls_contexts[]` entry that verifies the trunk's certificate and supplies the client certificate the SBC presents. Not allowed on other transports. |
+| `tls_server_name` | The server name sent to the trunk (SNI); default the trunk's `host`; none is sent for an IP address (RFC 6066). Compared without regard to case. Names ending in `.invalid` are reserved. **The certificate's name is not compared with it yet** (see TLS below). |
+| `media_security` | What the SBC offers this trunk for media. Left out: the offer passes as the caller sent it. `off`: plain RTP toward the trunk (an SRTP caller is decrypted). `required`: SRTP with SDES keys, only on a `tls` trunk; a plain caller is encrypted. See SRTP below. |
 
 ## `routes[]` (max 1000)
 
@@ -62,6 +66,25 @@ kamailio -c -f /etc/kamailio/kamailio.cfg && systemctl reload kamailio
 ## `emergency` (the emergency class, a paid feature)
 
 Present only with the `nena` license. An INVITE with an emergency marker from an address written in the configuration is exempt from the per-source and global INVITE limits and has caps of its own (`max_invite_per_sec`, default 500, and `max_invite_per_source_per_sec`, default half of it). See [EMERGENCY.md](EMERGENCY.md) for the markers, who may mark, and the tests.
+
+## `listen` TLS, `tls_contexts[]`
+
+| Field | Meaning |
+|---|---|
+| `listen.tls_port`, `listen.tls_context` | The TLS listener and the context whose certificate it presents (both or neither). A TLS trunk needs the listener: Kamailio opens its outgoing connections from that socket. |
+| `tls_contexts[].name` | Unique name (same rule as trunk names, up to 16 contexts). |
+| `certificate_file`, `private_key_file` | The identity the SBC presents: PEM files directly in `/etc/osbc/tls`, with the extensions `.pem`, `.crt` (certificate) and `.key` (the private key, and only that). Both or neither. Paths only: key material is never part of the configuration, an export or an API response, and an unknown field is refused when the document is read. |
+| `ca_file` | The authorities that sign the peers' certificates (a trunk's, or the listener's clients'). A context used by a TLS trunk needs one: there is no fallback to the system's CA bundle. |
+| `min_version` | `1.2` (default) or `1.3`. Older protocol versions are never offered. |
+| `verify_client` | The listener's client-certificate policy: `off` (default), `optional` (a presented certificate must verify) or `required` (mutual TLS). Needs `ca_file`, and only on the context the listener uses. |
+
+Put the files in `/etc/osbc/tls` (the image creates it, mode 0750, owner root, group `kamailio`). Every connection that falls through to a fallback profile has to present a verified certificate.
+
+**Known gap: the trunk certificate's name is not checked.** Kamailio 6.1.5 verifies the chain against the context's `ca_file` but does not compare the name in the certificate with the trunk's, and the hook that could do it before the INVITE is sent does not run. Until that is closed (`docs/ROADMAP.md`): give each trunk's context a `ca_file` that holds only that peer's authority (never a public bundle); trunks of different peers may not share a `ca_file` (the validator refuses it).
+
+## SRTP (`media_security`)
+
+SDES puts the keys in the SDP, so `required` is valid only on a `tls` trunk. The SBC offers `RTP/SAVP` with one suite (`AES_CM_128_HMAC_SHA1_80`) and no DTLS. RTPEngine accepts a plain answer to such an offer, so the script judges the trunk's answer, and the trunk's own re-INVITEs and UPDATEs, line by line: every active stream must be `RTP/SAVP`, carry a key, name only that suite and no parameter that switches protection off. An answer that falls short gets the caller no media (the call is answered without media; see `docs/ROADMAP.md` for the plan to refuse it outright). The caller's own leg is not covered: SDES keys sent by a caller over UDP or TCP are readable on the wire.
 
 ## RTP
 
