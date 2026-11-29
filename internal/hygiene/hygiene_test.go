@@ -535,3 +535,135 @@ func TestTheSecurityPolicyNamesWhereToReport(t *testing.T) {
 		}
 	}
 }
+
+// A failed CI run must say which tests failed without anyone having to download the log (the log of a job needs a login;
+// annotations do not).
+func TestTheIntegrationJobReportsWhichTestsFailed(t *testing.T) {
+	ci := read(t, ".github/workflows/ci.yml")
+	for _, want := range []string{"if: failure()", "scripts/ci-annotate-failures.sh integration.log"} {
+		if !strings.Contains(ci, want) {
+			t.Errorf(".github/workflows/ci.yml does not contain %q", want)
+		}
+	}
+}
+
+// A pipe into tee hides the test command's failure unless pipefail is on. It is part of the command itself, not of the step's
+// shell setting, so deleting a `shell:` line cannot turn a failing suite into a passing job.
+func TestEveryPipeIntoTeeInTheWorkflowsSetsPipefailOnTheSameLine(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(root, ".github/workflows/*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows found: %v", err)
+	}
+	piped := 0
+	for _, f := range files {
+		b, err := os.ReadFile(f) //nolint:gosec // repository paths from a glob
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, "| tee") {
+				piped++
+				if !strings.Contains(l, "set -o pipefail;") {
+					t.Errorf("%s: a pipe into tee without `set -o pipefail;` on the same line: %s", filepath.Base(f), strings.TrimSpace(l))
+				}
+			}
+		}
+	}
+	if piped == 0 {
+		t.Error("the integration step no longer tees its output: nothing to annotate from")
+	}
+}
+
+func annotate(t *testing.T, log string, create bool) (string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "integration.log")
+	if create {
+		if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), "sh", filepath.Join(root, "scripts/ci-annotate-failures.sh"), path).Output() //nolint:gosec // fixed script, temp file argument
+	return string(out), err
+}
+
+func TestTheAnnotationScriptNamesFailedTestsAndSuites(t *testing.T) {
+	out, err := annotate(t, "ok  \tpkg/a\t1.0s\n--- FAIL: TestOne (2.00s)\n    --- FAIL: TestOne/sub_case (0.10s)\nFAIL\tgithub.com/x/y\t12.3s\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"::error title=failed test::TestOne\n", "::error title=failed test::TestOne/sub_case\n", "::error title=suite::FAIL github.com/x/y 12.3s\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+// Cases where there is no failed test line: a timeout and a build failure are exactly when the suite line matters.
+func TestTheAnnotationScriptStillReportsTheSuiteWhenNoTestIsNamed(t *testing.T) {
+	for name, log := range map[string]string{
+		"timeout":      "panic: test timed out after 75m0s\nFAIL\tgithub.com/x/y\t4500.1s\n",
+		"build failed": "FAIL\tgithub.com/x/y [build failed]\n",
+	} {
+		out, err := annotate(t, log, true)
+		if err != nil || !strings.Contains(out, "::error title=suite::") {
+			t.Errorf("%s: want a suite annotation, got %q (%v)", name, out, err)
+		}
+	}
+}
+
+// Whatever the log holds, every line the script prints is one annotation of ours: nothing can start another workflow command.
+func TestTheAnnotationScriptCannotBeUsedToInjectWorkflowCommands(t *testing.T) {
+	hostile := []string{
+		"--- FAIL: \r::warning file=README.md::spoof\n",
+		"--- FAIL: Evil::error::x\n",
+		"--- FAIL: %0A::stop-commands::x\n",
+		"--- FAIL: \t::warning::tab\n",
+		"FAIL\r::warning::spoof\n",
+		"panic: x\r\n::error::forged\n",
+		"    --- FAIL: \x1b[31m::error::colour\n",
+	}
+	out, err := annotate(t, strings.Join(hostile, ""), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(out, "\r\x1b%") {
+		t.Errorf("control or escape characters survive: %q", out)
+	}
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if line != "" && !strings.HasPrefix(line, "::error title=failed test::") && !strings.HasPrefix(line, "::error title=suite::") {
+			t.Errorf("a line that is not one of our annotations: %q", line)
+		}
+		// after our fixed prefix the text holds no workflow-command marker
+		if i := strings.Index(line, "::error title="); i == 0 {
+			rest := line[strings.Index(line[len("::error title="):], "::")+len("::error title=")+2:]
+			if strings.Contains(rest, "::") {
+				t.Errorf("a command marker inside the message: %q", line)
+			}
+		}
+	}
+}
+
+func TestTheAnnotationScriptIsQuietWithoutALog(t *testing.T) {
+	out, err := annotate(t, "", false)
+	if err != nil || out != "" {
+		t.Errorf("a missing log must give no output and exit 0, got %q (%v)", out, err)
+	}
+}
+
+func TestTheAnnotationScriptCapsWhatItPrints(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, "--- FAIL: TestMany%d (0.01s)\n", i)
+	}
+	b.WriteString("FAIL\tgithub.com/x/y\t1.0s\n")
+	out, err := annotate(t, b.String(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out, "title=failed test"); n != 50 {
+		t.Errorf("want 50 failed-test annotations, got %d", n)
+	}
+	if !strings.Contains(out, "title=suite") {
+		t.Error("the suite annotation was lost to the cap (a closed pipe stopped the script)")
+	}
+}

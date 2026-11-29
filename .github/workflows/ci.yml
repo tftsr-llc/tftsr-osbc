@@ -63,4 +63,9 @@ jobs:
       - name: Build the SBC image
         run: make sbc-image
       - name: Integration suite
-        run: go test -count=1 -timeout 75m -tags integration ./...
+        shell: bash
+        run: set -o pipefail; go test -count=1 -timeout 75m -tags integration ./... 2>&1 | tee integration.log
+      # The log of a job needs a login to read; an annotation does not.
+      - name: Say which tests failed
+        if: failure()
+        run: sh scripts/ci-annotate-failures.sh integration.log
