@@ -391,3 +391,56 @@ func TestCertNamesFollowTheTrunk(t *testing.T) {
 		}
 	}
 }
+
+// A request inside a call (the caller's BYE, a BYE the dialog module sends) is sent with the call's trunk's client profile, like a new call.
+func TestRequestsInsideACallUseTheTrunksClientProfile(t *testing.T) {
+	f := mustRender(t, withTLS())
+	body := f["kamailio.cfg"] + f["routes.cfg"]
+	i := strings.Index(body, "route[TLSCTX] {")
+	if i < 0 {
+		t.Fatal("route[TLSCTX] is not rendered for a TLS trunk")
+	}
+	ctx := body[i:]
+	if j := strings.Index(ctx, "\n}\n"); j > 0 {
+		ctx = ctx[:j]
+	}
+	if !strings.Contains(ctx, `$dlg_var(trunk_id) == "pbx"`) || !strings.Contains(ctx, `$xavp(tls=>server_name) = "pbx.example.com"`) {
+		t.Errorf("the profile is not chosen by the call's trunk:\n%s", ctx)
+	}
+	if strings.Count(body, "route(TLSCTX);") != 2 {
+		t.Errorf("route(TLSCTX) must run before the relay of a caller's in-dialog request and before dlg_bye:\n%s", body)
+	}
+	if strings.Contains(func() string { g := mustRender(t, base()); return g["kamailio.cfg"] + g["routes.cfg"] }(), "TLSCTX") {
+		t.Error("TLSCTX is rendered without a TLS trunk")
+	}
+}
+
+// A refused answer ends the call once the caller acknowledges it.
+func TestARefusedAnswerEndsTheCallAtTheCallersACK(t *testing.T) {
+	g := mustRender(t, base())
+	body := g["kamailio.cfg"] + g["routes.cfg"]
+	for _, want := range []string{`$dlg_var(endcall) = "1";`, `$dlg_var(endcall) == "1"`, `dlg_bye("all");`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+// Only the caller's ACK of the call's first INVITE may end the call (the trunk's own re-INVITE can carry the same CSeq), and it
+// does so before the ACK's body is screened, so a late-offer call's ACK (which carries the answer) cannot skip it.
+func TestTheEndOfARefusedCallIsOnlyForTheCallersACKAndComesFirst(t *testing.T) {
+	g := mustRender(t, base())
+	body := g["kamailio.cfg"] + g["routes.cfg"]
+	if !strings.Contains(body, `$cs == $dlg_var(init_cseq)) {`+"\n\t\t$dlg_var(endcall)") && !strings.Contains(body, `$ft == $dlg(from_tag) && $cs == $dlg_var(init_cseq)`) {
+		t.Error("the flag is set without checking that the reply answers the caller's request")
+	}
+	i := strings.Index(body, "route[RELAY] {")
+	j := strings.Index(body[i:], "route(HAS_SDP);")
+	k := strings.Index(body[i:], "route(ENDCALL);")
+	if i < 0 || j < 0 || k < 0 || k > j {
+		t.Errorf("route(ENDCALL) must run before the body is screened (HAS_SDP at %d, ENDCALL at %d)", j, k)
+	}
+	if !strings.Contains(body, `route[ENDCALL] {`) || !strings.Contains(body, `rtpengine_delete();`) {
+		t.Error("ENDCALL must release the media session before ending the call")
+	}
+}

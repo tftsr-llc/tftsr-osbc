@@ -104,7 +104,7 @@ func TestTheLicenseFilesExist(t *testing.T) {
 func TestEveryGoFileHasItsSPDXHeader(t *testing.T) {
 	skip := func(name string) bool {
 		return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" ||
-			strings.HasPrefix(name, "kamailio-run-") || strings.HasPrefix(name, "kamailio-check-") ||
+			strings.HasPrefix(name, "kamailio-run-") || strings.HasPrefix(name, "kamailio-check-") || strings.HasPrefix(name, "kamailio-mode-") ||
 			strings.HasPrefix(name, "osbc-root-") || strings.HasPrefix(name, "osbc-deploy-") || strings.HasPrefix(name, "osbc-systemd-")
 	}
 	count := 0

@@ -137,3 +137,21 @@ func tlsProbeRoutes(c config.Config) string {
 	b.WriteString("\t\txlog(\"L_ERR\", \"reply from $si: the certificate does not name trunk $var(tn), its media is refused\\n\");\n\t}\n}\n")
 	return b.String()
 }
+
+// tlsDialogRoute renders route[TLSCTX]: the client profile and server name for a request inside a call, chosen by the call's
+// trunk the way a new call's is (tlsSelection). Without it a request that cannot reuse the call's open connection (a BYE
+// after the connection was closed, or one sent by the dialog module) would be sent over a connection set up with the default
+// profile, which does not trust the trunk's CA.
+func tlsDialogRoute(c config.Config) string {
+	ts := tlsTrunks(c)
+	if len(ts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# The TLS client profile of the call's trunk, for a request inside the call.\nroute[TLSCTX] {\n")
+	for _, t := range ts {
+		fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) == \"%s\") {\n%s\t\treturn;\n\t}\n", t.Name, tlsSelection(t))
+	}
+	b.WriteString("}\n")
+	return b.String()
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -329,7 +330,7 @@ func describeSDP(msg string) (proto string, suites []string, fingerprint bool) {
 }
 
 // tlsMedia plays the TLS trunk for one call.
-func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
+func (e *env) tlsMedia(callerKind, answerKind, reinviteKind, after string) string {
 	cert, err := tls.LoadX509KeyPair(tlsDir+"trunk.crt", tlsDir+"trunk.key")
 	if err != nil {
 		return "error:" + err.Error()
@@ -340,12 +341,20 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 	}
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, MinVersion: tls.VersionTLS12}
 	got := make(chan string, 1)
+	var trunkBye atomic.Bool
 	srv, err := e.newTrunk(cfg, func(conn *tls.Conn, inv string) {
+		// a BYE may arrive in the same read as the ACK before it
+		if i := strings.Index(inv, "BYE sip:"); i == 0 || (i > 0 && inv[i-1] == '\n') {
+			trunkBye.Store(true)
+			_, _ = conn.Write([]byte(fixLength(reply(inv[i:], "200 OK", "", false))))
+			return
+		}
 		if !strings.HasPrefix(inv, "INVITE ") {
 			return
 		}
 		proto, suites, fp := describeSDP(inv)
-		ok := reply(inv, "200 OK", "tm1", true)
+		// the trunk's Contact names the TLS listener, as a carrier's does: a BYE from the SBC comes back over TLS
+		ok := strings.Replace(reply(inv, "200 OK", "tm1", true), fmt.Sprintf("<sip:trunk@TRUNKIP:%d>", trunkPort), fmt.Sprintf("<sip:trunk@TRUNKIP:%d;transport=tls>", tlsTrunkPort), 1)
 		_, _ = conn.Write([]byte(fixLength(strings.ReplaceAll(withBody(ok, mediaSDP("TRUNKIP", 41000, answerKind)), "TRUNKIP", e.ip))))
 		res := fmt.Sprintf("trunk_proto=%s trunk_suites=%s trunk_fingerprint=%v", strings.ReplaceAll(proto, "/", "_"), strings.Join(suites, ","), fp)
 		if reinviteKind != "-" {
@@ -374,9 +383,12 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 	}
 	defer func() { _ = srv.ln.Close() }()
 	srv.waitProbed(6 * time.Second)
-	c := &call{id: "ms1", fromTag: "fms1", ip: e.ip}
+	c := &call{id: "ms1", fromTag: "fms1", ip: e.ip, noSDP: callerKind == "none"} // "none": a late-offer call, the answer is in the ACK
 	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
-	e.caller.send(sbcPort, withBody(inv, mediaSDP(e.ip, 40000, callerKind)))
+	if callerKind != "none" {
+		inv = withBody(inv, mediaSDP(e.ip, 40000, callerKind))
+	}
+	e.caller.send(sbcPort, inv)
 	// what the caller sees: the final answer, and (after a trunk re-INVITE) whether that request was relayed to it
 	status, answer, relayed := "none", "", false
 	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); {
@@ -398,6 +410,26 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 	case <-time.After(500 * time.Millisecond):
 	}
 	proto, suites, fp := describeSDP(answer)
-	return fmt.Sprintf("%s caller_status=%s caller_proto=%s caller_suites=%s caller_fingerprint=%v reinvite_relayed_to_caller=%v",
+	out := fmt.Sprintf("%s caller_status=%s caller_proto=%s caller_suites=%s caller_fingerprint=%v reinvite_relayed_to_caller=%v",
 		res, strings.ReplaceAll(status, " ", "_"), strings.ReplaceAll(proto, "/", "_"), strings.Join(suites, ","), fp, relayed)
+	if after != "" && strings.HasPrefix(status, "SIP/2.0 2") {
+		// the caller acknowledges the answer and waits to see whether the SBC ends the call
+		rrs := headers(answer, "Record-Route")
+		if len(rrs) > 0 {
+			ack := c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, tlsTrunkPort), "tm1", 1, []string{rrs[0]}, "")
+			if callerKind == "none" {
+				ack = withBody(strings.Replace(ack, "Content-Length:", "Content-Type: application/sdp\r\nContent-Length:", 1), mediaSDP(e.ip, 40000, "rtp"))
+			}
+			e.caller.send(sbcPort, ack)
+		}
+		if after == "bye" {
+			e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, tlsTrunkPort), "tm1", 2, []string{rrs[0]}, ""))
+			time.Sleep(1500 * time.Millisecond)
+			return out + fmt.Sprintf(" bye_to_trunk=%v", trunkBye.Load())
+		}
+		byeToCaller := e.caller.recvMatching(4*time.Second, isRequest("BYE")) != ""
+		time.Sleep(1500 * time.Millisecond)
+		out += fmt.Sprintf(" bye_to_caller=%v bye_to_trunk=%v", byeToCaller, trunkBye.Load())
+	}
+	return out
 }

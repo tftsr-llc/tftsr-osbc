@@ -2133,8 +2133,13 @@ func main() {
 		os.Exit(1)
 	}
 	var res string
-	if parts := strings.Split(os.Args[2], ":"); len(parts) == 4 && parts[0] == "tls-media" {
-		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3]))
+	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
+	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye"))) && parts[0] == "tls-media" {
+		after := ""
+		if len(parts) == 5 {
+			after = parts[4]
+		}
+		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
 	switch os.Args[2] {

@@ -566,6 +566,11 @@ request_route {
 			dlg_manage();
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
+{{- if .TLSTrunks}}
+			if ($ft == $dlg(from_tag)) {
+				route(TLSCTX);
+			}
+{{- end}}
 			route(RELAY);
 			exit;
 		}
@@ -722,6 +727,20 @@ route[INDIALOG_PEER] {
 	}
 }
 
+# Ends a call whose first answer was refused, on both legs, and releases its media session.
+route[ENDCALL] {
+	xlog("L_WARN", "call $ci: its answer was refused, ending it\n");
+	# An early-offer session is released here (the dialog end releases a late-offer one); BYEs from the dialog module
+	# do not pass through route[RELAY].
+	if ($dlg_var(media) == "1") {
+		rtpengine_delete();
+	}
+{{- if .TLSTrunks}}
+	route(TLSCTX);
+{{- end}}
+	dlg_bye("all");
+}
+
 # $var(sdp) = 1 when the message carries an SDP, as the body or as a part of a multipart body
 # (mixed, related, alternative...).
 route[HAS_SDP] {
@@ -861,6 +880,12 @@ route[NORMALIZE_CL] {
 }
 
 route[RELAY] {
+	# The answer to the call's first INVITE was refused and relayed without media (see the reply route): the caller's ACK ends
+	# the call, before its body is screened (a late-offer call's ACK carries the answer, and that screen can end the route).
+	if (is_method("ACK") && has_totag() && $ft == $dlg(from_tag) && $dlg_var(endcall) == "1") {
+		route(ENDCALL);
+		exit;
+	}
 	route(HAS_SDP);
 	# The flags for the media relay. A request that goes to the trunk (the call's first INVITE, or a later request from
 	# the caller's side) also carries the trunk's media_security flags; a request that comes from the trunk does not.
@@ -1202,6 +1227,10 @@ onreply_route[MEDIA_REPLY] {
 			set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
 		}
 	}
+	# A refused answer to the call's first INVITE is not left standing: the caller's ACK ends the call (route REQUEST).
+	if ($var(ok) == 0 && status =~ "^2" && is_method("INVITE") && $ft == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
+		$dlg_var(endcall) = "1";
+	}
 	# A late-offer first INVITE that is refused: delete its session now. RTPEngine knows that session
 	# by the callee's tag (it was created from the callee's offer), so the tags are given explicitly: the
 	# failure route would send the request's From-tag, which does not match.
@@ -1492,6 +1521,7 @@ func routes(c config.Config) string {
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
 	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n}\n")
 	b.WriteString(tlsProbeRoutes(c))
+	b.WriteString(tlsDialogRoute(c))
 	return b.String()
 }
 

@@ -289,6 +289,11 @@ func TestTheGateIsWhatKeepsACallFromAWrongNamedTrunk(t *testing.T) {
 // whose connection does not carry a certificate naming it, the trunk's answer is not relayed with its media.
 func wrongNamedTrunkAnswer(t *testing.T, post func(Files)) string {
 	t.Helper()
+	return wrongNamedTrunkScenario(t, "tls-media:rtp:rtp:-", post)
+}
+
+func wrongNamedTrunkScenario(t *testing.T, scenario string, post func(Files)) string {
+	t.Helper()
 	cfg := func(c *config.Config) {
 		trunkConfig("other.test")(c)
 		c.Trunks[0].MediaSecurity = ""
@@ -299,7 +304,7 @@ func wrongNamedTrunkAnswer(t *testing.T, post func(Files)) string {
 			post(f)
 		}
 	}
-	return startSBCPrepared(t, cfg, cut, prepPKI(t)).probe("tls-media:rtp:rtp:-")
+	return startSBCPrepared(t, cfg, cut, prepPKI(t)).probe(scenario)
 }
 
 func TestTheAnswerOfATrunkWhoseCertificateNamesAnotherServerCarriesNoMedia(t *testing.T) {
@@ -316,4 +321,30 @@ func TestTheAnswerNameProbeSeesAMissingReplyCheck(t *testing.T) {
 	if !strings.Contains(got, "caller_proto=RTP_AVP") {
 		t.Errorf("without the reply check the trunk's media should reach the caller, so the test proves nothing: %q", got)
 	}
+}
+
+// A refused answer must not leave a media-less call standing: once the caller acknowledges the 2xx, the SBC ends the call on both sides.
+func TestARefusedAnswerEndsTheCallOnBothSides(t *testing.T) {
+	t.Run("certificate does not name the trunk", func(t *testing.T) {
+		got := wrongNamedTrunkScenario(t, "tls-media:rtp:rtp:-:end", nil)
+		mustContain(t, got, "bye_to_caller=true", "bye_to_trunk=true")
+	})
+	t.Run("media security required and the answer is plain RTP", func(t *testing.T) {
+		s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
+		mustContain(t, s.probe("tls-media:rtp:rtp:-:end"), "bye_to_caller=true", "bye_to_trunk=true")
+	})
+	t.Run("a late-offer call, whose ACK carries the answer", func(t *testing.T) {
+		s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
+		mustContain(t, s.probe("tls-media:none:rtp:-:end"), "bye_to_caller=true", "bye_to_trunk=true")
+	})
+	t.Run("an accepted answer is left alone", func(t *testing.T) {
+		s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
+		mustContain(t, s.probe("tls-media:rtp:srtp:-:end"), "bye_to_caller=false", "bye_to_trunk=false")
+	})
+}
+
+// Requests inside a call reach the TLS trunk over a connection set up with the trunk's own client profile: the caller's BYE is relayed.
+func TestTheCallersByeReachesATLSTrunk(t *testing.T) {
+	s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
+	mustContain(t, s.probe("tls-media:rtp:srtp:-:bye"), "bye_to_trunk=true")
 }
