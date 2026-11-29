@@ -148,7 +148,17 @@ type Trunk struct {
 	// whose Host is an IP literal; an alternate is an IP literal too. A trunk with alternates is probed with an OPTIONS
 	// every 5 s and is marked down after 2 misses.
 	Alternates []Alternate `json:"alternates,omitempty"`
+	// MaxCalls caps the calls (dialogs, from the INVITE to the end) the SBC holds to this trunk at once; 0 is no cap. A call over
+	// the cap is refused with 503 before anything is sent to the trunk, and counted. It is separate from the flood limits
+	// (security.limits), which count requests a second.
+	MaxCalls int `json:"max_calls,omitempty"`
+	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
+	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
+	EmergencyReserved int `json:"emergency_reserved,omitempty"`
 }
+
+// MaxCallsLimit bounds Trunk.MaxCalls.
+const MaxCallsLimit = 100000
 
 // Alternate is a backup address of a trunk.
 type Alternate struct {
@@ -264,6 +274,9 @@ func (c Config) Validate() error {
 				return bad("trunk %q source %q address family differs from the listener", t.Name, src)
 			}
 		}
+		if t.EmergencyReserved > 0 && c.Emergency == nil {
+			return bad("trunk %q: emergency_reserved needs the emergency class (an emergency section)", t.Name)
+		}
 		for _, a := range t.Alternates {
 			if isV6(a.Host) != isV6(c.Listen.Address) {
 				return bad("trunk %q alternate %q address family differs from the listener", t.Name, a.Host)
@@ -371,6 +384,12 @@ func (t Trunk) validate() error {
 	}
 	if err := t.validateAlternates(); err != nil {
 		return err
+	}
+	switch {
+	case t.MaxCalls < 0 || t.MaxCalls > MaxCallsLimit:
+		return bad("trunk %q max_calls must be 0 (no cap) to %d", t.Name, MaxCallsLimit)
+	case t.EmergencyReserved < 0 || t.EmergencyReserved > t.MaxCalls:
+		return bad("trunk %q emergency_reserved must be 0 to max_calls (and needs max_calls)", t.Name)
 	}
 	seen := map[string]bool{}
 	for _, src := range t.Sources {

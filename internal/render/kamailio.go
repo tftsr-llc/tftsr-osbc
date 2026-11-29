@@ -125,6 +125,10 @@ modparam("dialog", "early_timeout", {{.EarlySec}})
 modparam("dialog", "noack_timeout", 60)
 modparam("dialog", "default_timeout", {{.MaxCall}})
 modparam("dialog", "timeout_noreset", 1)
+{{- if .CAC}}
+# One profile per capped trunk: the calls held to it (max_calls), counted from the INVITE to the end of the dialog.
+modparam("dialog", "profiles_no_value", "{{.CapProfiles}}")
+{{- end}}
 # Call slots, keyed by Call-ID and From-tag: a second initial INVITE for a key in use is
 # refused, so it cannot rebind another call's peers or media session. A slot lives
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
@@ -153,7 +157,7 @@ modparam("htable", "htable", "tlsflight=>size=6;autoexpire=3;")
 # Addresses written in the configuration that may mark a call as an emergency call (never a resolved name).
 modparam("htable", "htable", "emergsrc=>size=10;")
 {{- end}}
-{{- if or .Emergency .TLSTrunks}}
+{{- if or .Emergency .TLSTrunks .CAC}}
 # The counters the API will read (kept for the life of the process, not expired).
 modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
@@ -273,6 +277,9 @@ route[FLOOD] {
 	# No transaction yet while the media relay is still working on it: the call slot already holds this branch.
 	$var(fk) = $(ci{s.md5}) + "-" + $(ft{s.md5});
 	if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {
+{{- if .CAC}}
+		$var(retx) = 1;
+{{- end}}
 		return;
 	}
 {{- if .Emergency}}
@@ -474,7 +481,7 @@ route[ALT_RURI] {
 }
 
 {{- end}}
-{{- if or .Emergency .TLSTrunks}}
+{{- if or .Emergency .TLSTrunks .CAC}}
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
 	sht_lock("stats=>$var(sk)");
@@ -724,6 +731,9 @@ request_route {
 	# first reply: only a hostname trunk with no configured sources is (see TRUNK_SOURCE).
 	$dlg_var(trunk_id) = $var(trunkid);
 	$dlg_var(trunk_dyn) = $var(trunkdyn);
+{{- if .CAC}}
+{{.CapSet}}
+{{- end}}
 {{- if .Failover}}
 	# A trunk with alternate addresses retries the next one on 408 or 503 (failure_route[MEDIA_FAIL]).
 	if ($var(failover) == 1) {
@@ -1373,6 +1383,9 @@ type mainData struct {
 	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
 	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
 	Failover           bool   // a trunk has alternate addresses: the dispatcher module
+	CAC                bool   // a trunk has max_calls
+	CapProfiles        string // the dialog profiles of the capped trunks
+	CapSet             string // the statements that put a call in its trunk's profile
 	DispatcherList     string // where dispatcher.list is installed
 	TLSConfigPath      string
 	IPv6               bool
@@ -1430,6 +1443,8 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
+	d.CAC = len(cappedTrunks(c)) > 0
+	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.DispatcherList = DispatcherListPath
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
@@ -1483,6 +1498,7 @@ func routes(c config.Config) string {
 		// The trunk must see its own address in the Request-URI, not the SBC's.
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+		b.WriteString(capCheck(c, t))
 		b.WriteString(tlsGate(t))
 		b.WriteString(tlsSelection(t))
 		if f := mediaFlags(t); f != "" {

@@ -2145,6 +2145,8 @@ func main() {
 	switch os.Args[2] {
 	case "failover":
 		res = e.failover()
+	case "cac":
+		res = e.cac()
 	case "normal-call":
 		res = e.normalCall()
 	case "confirmed-abuse":
