@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"regexp"
+	"strings"
+)
+
+// MaxTLSContexts bounds Config.TLSContexts.
+const MaxTLSContexts = 16
+
+// tlsFileRe is the only shape a certificate, key or CA file reference may take: a plain file name with a known extension directly in
+// /etc/osbc/tls (no subdirectory, no "..", nothing a config file or a shell would read specially). The files are placed there by the
+// operator; their content never travels through the configuration, an export or an API response.
+var tlsFileRe = regexp.MustCompile(`^/etc/osbc/tls/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$`)
+
+// TLSContext names a set of certificate files and a policy. The SIP TLS listener and each TLS trunk point at one by name. Every file is
+// a path under /etc/osbc/tls; the private key is only ever a path.
+type TLSContext struct {
+	Name string `json:"name"`
+	// CertificateFile and PrivateKeyFile are the identity the SBC presents (PEM; the certificate file holds the chain, leaf first). Both
+	// or neither: a context without an identity can only verify a trunk's certificate, the SBC then presents none to that trunk.
+	CertificateFile string `json:"certificate_file,omitempty"`
+	PrivateKeyFile  string `json:"private_key_file,omitempty"`
+	// CAFile is the PEM bundle of the certificate authorities that sign the certificates of the peers (a trunk's server certificate,
+	// or the clients of the listener). Without it, the system's CA bundle verifies trunks.
+	CAFile string `json:"ca_file,omitempty"`
+	// MinVersion is "1.2" (the default) or "1.3". Older protocol versions are never offered.
+	MinVersion string `json:"min_version,omitempty"`
+	// VerifyClient is the listener's client-certificate policy: "off" (the default), "optional" (a certificate is not required, but if
+	// presented it must verify) or "required" (mutual TLS). It needs CAFile.
+	VerifyClient string `json:"verify_client,omitempty"`
+}
+
+// MinTLSVersion returns the minimum protocol version, applying the default.
+func (c TLSContext) MinTLSVersion() string {
+	if c.MinVersion == "" {
+		return "1.2"
+	}
+	return c.MinVersion
+}
+
+// ClientVerification returns the client-certificate policy, applying the default.
+func (c TLSContext) ClientVerification() string {
+	if c.VerifyClient == "" {
+		return "off"
+	}
+	return c.VerifyClient
+}
+
+// HasIdentity reports whether the context carries a certificate and key for the SBC to present.
+func (c TLSContext) HasIdentity() bool { return c.CertificateFile != "" && c.PrivateKeyFile != "" }
+
+func (c TLSContext) validate() error {
+	if !nameRe.MatchString(c.Name) {
+		return bad("tls context name must match %s", nameRe)
+	}
+	for _, f := range []struct{ what, path string }{{"certificate_file", c.CertificateFile}, {"private_key_file", c.PrivateKeyFile}, {"ca_file", c.CAFile}} {
+		if f.path == "" {
+			continue
+		}
+		if !tlsFileRe.MatchString(f.path) || strings.Contains(f.path, "..") {
+			return bad("tls context %q: %s must be a file directly in /etc/osbc/tls with the extension .pem, .crt or .key (a path, never key material)", c.Name, f.what)
+		}
+		// The private key is the only file that may carry the .key extension, and nothing else may point at it: a later
+		// feature that serves or exports a certificate or CA file must never be able to serve a key.
+		if isKey := strings.HasSuffix(f.path, ".key"); isKey != (f.what == "private_key_file") {
+			return bad("tls context %q: %s must not use the .key extension, and private_key_file must", c.Name, f.what)
+		}
+	}
+	if (c.CertificateFile == "") != (c.PrivateKeyFile == "") {
+		return bad("tls context %q: certificate_file and private_key_file go together", c.Name)
+	}
+	if c.CertificateFile != "" && c.CertificateFile == c.PrivateKeyFile {
+		return bad("tls context %q: the certificate and the private key must be different files", c.Name)
+	}
+	switch c.MinVersion {
+	case "", "1.2", "1.3":
+	default:
+		return bad("tls context %q: min_version must be 1.2 or 1.3", c.Name)
+	}
+	switch c.VerifyClient {
+	case "", "off":
+	case "optional", "required":
+		if c.CAFile == "" {
+			return bad("tls context %q: verify_client %q needs a ca_file to verify the client certificates against", c.Name, c.VerifyClient)
+		}
+	default:
+		return bad("tls context %q: verify_client must be off, optional or required", c.Name)
+	}
+	return nil
+}
+
+// validateTLS checks the contexts and everything that refers to one: the listener and the TLS trunks.
+func (c Config) validateTLS() error {
+	if len(c.TLSContexts) > MaxTLSContexts {
+		return bad("more than %d tls contexts", MaxTLSContexts)
+	}
+	contexts := map[string]TLSContext{}
+	for _, tc := range c.TLSContexts {
+		if err := tc.validate(); err != nil {
+			return err
+		}
+		if _, dup := contexts[tc.Name]; dup {
+			return bad("duplicate tls context name %q", tc.Name)
+		}
+		contexts[tc.Name] = tc
+	}
+	l := c.Listen
+	switch {
+	case l.TLSPort != 0 && l.TLSContext == "":
+		return bad("listen tls_port needs a tls_context")
+	case l.TLSPort == 0 && l.TLSContext != "":
+		return bad("listen tls_context is set but tls_port is 0")
+	case l.TLSContext != "":
+		tc, ok := contexts[l.TLSContext]
+		if !ok {
+			return bad("listen tls_context does not name a defined tls context")
+		}
+		if !tc.HasIdentity() {
+			return bad("listen tls_context %q has no certificate and key: the listener must present one", l.TLSContext)
+		}
+	}
+	for _, tc := range c.TLSContexts {
+		if tc.ClientVerification() != "off" && tc.Name != l.TLSContext {
+			return bad("tls context %q sets verify_client but the listener does not use it; it would be ignored", tc.Name)
+		}
+	}
+	for _, t := range c.Trunks {
+		if t.Transport != "tls" {
+			if t.TLSContext != "" || t.TLSServerName != "" {
+				return bad("trunk %q sets TLS options but its transport is %s", t.Name, t.Transport)
+			}
+			continue
+		}
+		if t.TLSContext == "" {
+			return bad("trunk %q uses tls and needs a tls_context", t.Name)
+		}
+		if _, ok := contexts[t.TLSContext]; !ok {
+			return bad("trunk %q tls_context does not name a defined tls context", t.Name)
+		}
+		if tc := contexts[t.TLSContext]; tc.CAFile == "" {
+			return bad("trunk %q: tls context %q has no ca_file; a TLS trunk must say which authorities to trust", t.Name, t.TLSContext)
+		}
+		if t.TLSServerName != "" && !validHost(t.TLSServerName, false) {
+			return bad("trunk %q tls_server_name must be a non-loopback host name or IP address", t.Name)
+		}
+	}
+	return nil
+}

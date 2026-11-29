@@ -2968,3 +2968,17 @@ func TestTheImageCarriesItsLicenseTexts(t *testing.T) {
 		}
 	}
 }
+
+// The probe above must be able to fail: with the exemption for an INVITE whose call slot already holds its branch
+// taken out, the retransmission is counted as a seventh INVITE in the second and refused, and the probe has to say so.
+func TestProbeDetectsARetransmissionBeingCounted(t *testing.T) {
+	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 5} }
+	s := startSBCConfig(t, cfg, func(f Files) {
+		weaken(t, f, `if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {`, `if (false) {`)
+	})
+	s.signalRTPEngine("STOP")
+	defer s.signalRTPEngine("CONT")
+	if got := s.probeAsyncFor(90*time.Second, "retransmit-slow")(); got != "x_got_503=true" {
+		t.Fatalf("probe failed to detect a retransmission being counted against the limit, got %q", got)
+	}
+}

@@ -1528,11 +1528,14 @@ func (e *env) retransmitSlow() string {
 	alignSecond()
 	_, x := e.invite("rs0")
 	e.caller.send(sbcPort, x)
+	// rs0 must be admitted before the others arrive: the workers take simultaneous datagrams in no fixed order, so
+	// sent together it could be the sixth one counted and be refused for its own sake (a flaky result, not a defect).
+	time.Sleep(200 * time.Millisecond)
 	for i := 1; i <= 5; i++ {
 		_, msg := e.invite(fmt.Sprintf("rs%d", i))
 		e.caller.send(sbcPort, msg)
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
 	e.caller.send(sbcPort, x)
 	x503 := false
 	for {

@@ -17,8 +17,9 @@ func valid() Config {
 		},
 		Trunks: []Trunk{
 			{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"},
-			{Name: "pbx", Host: "pbx.example.com", Port: 5061, Transport: "tls"},
+			{Name: "pbx", Host: "pbx.example.com", Port: 5061, Transport: "tls", TLSContext: "carrier-ca"},
 		},
+		TLSContexts: []TLSContext{{Name: "carrier-ca", CAFile: "/etc/osbc/tls/carrier-ca.pem"}},
 		Routes: []Route{
 			{Name: "us", Prefix: "1", Trunk: "carrier-a"},
 			{Name: "us-tollfree", Prefix: "1800", Trunk: "pbx"},

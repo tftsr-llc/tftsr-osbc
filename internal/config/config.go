@@ -48,6 +48,8 @@ type Config struct {
 	Routes    []Route   `json:"routes"`
 	Timers    Timers    `json:"timers"`
 	Security  Security  `json:"security"`
+	// TLSContexts are the named certificate sets the TLS listener and the TLS trunks refer to (see tls.go).
+	TLSContexts []TLSContext `json:"tls_contexts,omitempty"`
 	// Emergency turns the emergency class on (a paid, licensed feature): see Emergency. Nil means off.
 	Emergency *Emergency `json:"emergency,omitempty"`
 }
@@ -104,6 +106,8 @@ type Listen struct {
 	UDPPort int    `json:"udp_port"`
 	TCPPort int    `json:"tcp_port"`
 	TLSPort int    `json:"tls_port"`
+	// TLSContext names the TLS context whose certificate the TLS listener presents. Required with tls_port.
+	TLSContext string `json:"tls_context,omitempty"`
 }
 
 // RTPEngine locates the media relay's ng control socket, e.g. udp:127.0.0.1:22222.
@@ -124,6 +128,10 @@ type Trunk struct {
 	Host      string `json:"host"` // IP address or hostname
 	Port      int    `json:"port"`
 	Transport string `json:"transport"` // udp, tcp or tls
+	// TLSContext (required when Transport is tls) names the context that verifies the trunk's certificate and supplies the
+	// client certificate the SBC presents. TLSServerName is the name the trunk's certificate must carry (default: Host).
+	TLSContext    string `json:"tls_context,omitempty"`
+	TLSServerName string `json:"tls_server_name,omitempty"`
 	// Sources lists the addresses the trunk sends from, when they differ from Host (a carrier that
 	// answers from several addresses, or a hostname trunk). An IP-literal trunk with no Sources
 	// is trusted from its own address only. A hostname trunk with none is pinned to the address
@@ -240,6 +248,9 @@ func (c Config) Validate() error {
 			return bad("duplicate trunk name %q", t.Name)
 		}
 		trunks[t.Name] = true
+	}
+	if err := c.validateTLS(); err != nil {
+		return err
 	}
 	if err := c.validateEmergency(); err != nil {
 		return err
