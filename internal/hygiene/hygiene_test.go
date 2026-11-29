@@ -598,6 +598,28 @@ func TestTheAnnotationScriptNamesFailedTestsAndSuites(t *testing.T) {
 	}
 }
 
+// The first lines a failed test printed say why it failed; without them a failure seen only through annotations cannot be told from
+// a flake. They go out as annotations of ours, cut to the safe alphabet like the rest.
+func TestTheAnnotationScriptCarriesTheFirstLinesOfAFailedTestsMessage(t *testing.T) {
+	out, err := annotate(t, "--- FAIL: TestOne (2.00s)\n    one_test.go:57: git fetch: exit status 128: fatal: bad object ::error::x %0A\n    second line\n    third\n    fourth\n--- FAIL: TestTwo (1s)\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"::error title=detail TestOne::one_test.go 57 git fetch exit status 128 fatal bad object error x 0A\n", "::error title=detail TestOne::second line\n", "::error title=detail TestOne::third\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "fourth") {
+		t.Errorf("only the first three lines of a test's message are reported:\n%s", out)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if !strings.HasPrefix(l, "::error title=") {
+			t.Errorf("line %q is not one of our annotations", l)
+		}
+	}
+}
+
 // Cases where there is no failed test line: a timeout and a build failure are exactly when the suite line matters.
 func TestTheAnnotationScriptStillReportsTheSuiteWhenNoTestIsNamed(t *testing.T) {
 	for name, log := range map[string]string{

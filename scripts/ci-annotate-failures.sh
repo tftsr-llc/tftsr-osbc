@@ -19,6 +19,19 @@ grep -E -- '^[[:space:]]*--- FAIL: ' "$log" 2>/dev/null |
 		printf '::error title=failed test::%s\n' "$name"
 	done
 
+# The first three lines a failed test printed (the indented lines right after its "--- FAIL:" line) say why it failed. Each is cut to
+# the same safe alphabet, and a test name that is not safe is skipped.
+awk '
+	/^[[:space:]]*--- FAIL: / { name = $0; sub(/^[[:space:]]*--- FAIL: /, "", name); sub(/[[:space:]].*$/, "", name); n = 0; next }
+	/^(FAIL|ok|panic:|===|---)/ { name = ""; next }
+	name != "" && /^[[:space:]]+[^[:space:]]/ && n < 3 { print name "\t" $0; n++ }
+' "$log" 2>/dev/null | head -30 |
+	while IFS="$(printf '\t')" read -r name line; do
+		case $name in *[!A-Za-z0-9_/.-]* | "") continue ;; esac
+		line=$(printf '%s' "$line" | tr -c 'A-Za-z0-9_/.-' ' ' | sed -E 's/^ +//; s/ +/ /g; s/ +$//' | cut -c1-200)
+		[ -n "$line" ] && printf '::error title=detail %s::%s\n' "$name" "$line"
+	done
+
 # FAIL and panic lines say which package failed or timed out, which no test line does for a timeout or a build failure.
 grep -E '^(FAIL|panic:)' "$log" 2>/dev/null |
 	tr '\t' ' ' | tr -cd 'A-Za-z0-9_/.: \n-' | tr -s ':' | head -5 |
