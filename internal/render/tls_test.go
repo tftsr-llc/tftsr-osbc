@@ -312,3 +312,82 @@ func TestARequiredSRTPAnswerIsCheckedBeforeTheRelayProcessesIt(t *testing.T) {
 		t.Errorf("the SRTP check on the answer (at %d) must come before rtpengine_manage (at %d)", i, j)
 	}
 }
+
+// The certificate's name is checked by Kamailio's script, not by the TLS library, so a TLS trunk is only called while a
+// recent probe to it has seen a verified certificate that names it.
+func TestATLSTrunkIsGatedOnAVerifiedCertificateName(t *testing.T) {
+	f := mustRender(t, withTLS())
+	k, r := f["kamailio.cfg"], f["routes.cfg"]
+	for _, want := range []string{`loadmodule "uac.so"`, `"tlsok=>`, `"tlsprobed=>`, `"tlsflight=>`} {
+		if !strings.Contains(k, want) {
+			t.Errorf("kamailio.cfg lacks %q", want)
+		}
+	}
+	for _, want := range []string{"route[TLSPROBE]", "event_route[uac:reply]", `$sht(tlsok=>pbx) == $null`, `"503"`, "$tls_peer_verified"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("routes.cfg lacks %q", want)
+		}
+	}
+	// the gate sits inside the route's block, before the call is handed on
+	block := between(r, `$var(trunkid) = "pbx"`, "return;")
+	if !strings.Contains(block, `tlsok=>pbx`) {
+		t.Errorf("the route to pbx does not test the gate: %q", block)
+	}
+}
+
+func TestTheGateIsAbsentWithoutATLSTrunk(t *testing.T) {
+	f := mustRender(t, base())
+	for _, s := range []string{"uac.so", "tlsok", "TLSPROBE", "uac:reply"} {
+		if strings.Contains(f["kamailio.cfg"], s) || strings.Contains(f["routes.cfg"], s) {
+			t.Errorf("%q appears without a TLS trunk", s)
+		}
+	}
+}
+
+// The expected names come from the validated configuration: the trunk's name, and for a name with several labels the
+// single-label wildcard a carrier's certificate may carry. An IP trunk is matched on the address.
+func TestTheExpectedCertificateNames(t *testing.T) {
+	r := mustRender(t, withTLS())["routes.cfg"]
+	if !strings.Contains(r, `"pbx.example.com"`) || !strings.Contains(r, `"*.example.com"`) {
+		t.Errorf("the expected name and its wildcard are not in the probe check")
+	}
+	c := withTLS()
+	c.Trunks[1] = config.Trunk{Name: "pbx", Host: "192.0.2.10", Port: 5071, Transport: "tls", TLSContext: "carrier"}
+	r = mustRender(t, c)["routes.cfg"]
+	if !strings.Contains(r, `"192.0.2.10"`) || !strings.Contains(r, "tls_peer_san_ip") {
+		t.Errorf("an IP trunk is not matched on the certificate's address")
+	}
+}
+
+// A reply to a call that arrives over a connection whose certificate does not name the trunk ends the gate and the call.
+func TestAnInviteReplyIsCheckedAgainstTheTrunksName(t *testing.T) {
+	r := mustRender(t, withTLS())["routes.cfg"]
+	if !strings.Contains(r, "route[TLSNAME]") || !strings.Contains(r, "route[TLSREPLY]") {
+		t.Fatal("no certificate-name route is rendered")
+	}
+	k := mustRender(t, withTLS())["kamailio.cfg"]
+	if !strings.Contains(k, "route(TLSREPLY)") {
+		t.Errorf("the reply route does not check the certificate")
+	}
+}
+
+func TestCertNamesFollowTheTrunk(t *testing.T) {
+	for _, tc := range []struct {
+		trunk config.Trunk
+		names []string
+		ip    bool
+	}{
+		{config.Trunk{Host: "pbx.example.com"}, []string{"pbx.example.com", "*.example.com"}, false},
+		{config.Trunk{Host: "pbx.example.com", TLSServerName: "SIP.Carrier.NET"}, []string{"sip.carrier.net", "*.carrier.net"}, false},
+		{config.Trunk{Host: "pbx.local"}, []string{"pbx.local"}, false}, // a wildcard over a single label is never written
+		{config.Trunk{Host: "192.0.2.10"}, []string{"192.0.2.10"}, true},
+		{config.Trunk{Host: "pbx.example.com", TLSServerName: "192.0.2.7"}, []string{"192.0.2.7"}, true},
+		{config.Trunk{Host: "2001:DB8::1"}, []string{"2001:db8::1"}, true},
+	} {
+		tc.trunk.Transport = "tls"
+		names, ip := certNames(tc.trunk)
+		if strings.Join(names, ",") != strings.Join(tc.names, ",") || ip != tc.ip {
+			t.Errorf("%+v: got %v ip=%v, want %v ip=%v", tc.trunk, names, ip, tc.names, tc.ip)
+		}
+	}
+}

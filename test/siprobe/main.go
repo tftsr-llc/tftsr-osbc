@@ -2203,6 +2203,8 @@ func main() {
 		res = e.tlsTrunk("trunk")
 	case "tls-trunk-untrusted":
 		res = e.tlsTrunk("untrusted-trunk")
+	case "tls-trunk-wild":
+		res = e.tlsTrunk("wild-trunk")
 	case "retransmit-slow":
 		res = e.retransmitSlow()
 	case "stranger-flood":

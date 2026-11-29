@@ -26,7 +26,7 @@ type TLSContext struct {
 	PrivateKeyFile  string `json:"private_key_file,omitempty"`
 	// CAFile is the PEM bundle of the certificate authorities that sign the certificates of the peers (a trunk's server certificate,
 	// or the clients of the listener). A TLS trunk's context needs one: there is no fallback to the system's CA bundle. The name in
-	// a trunk's certificate is not compared with the trunk's yet (docs/ROADMAP.md), so the CA file is all that binds a trunk to its
+	// a trunk's certificate name is checked by a probe before a call, but a connection can be replaced between the probe and the call, so the CA file still binds a trunk to its
 	// peer: it must hold only that peer's authority, and trunks of different peers may not share one.
 	CAFile string `json:"ca_file,omitempty"`
 	// MinVersion is "1.2" (the default) or "1.3". Older protocol versions are never offered.
@@ -178,7 +178,7 @@ func (c Config) validateTLS() error {
 			}
 			nameContext[n] = t.TLSContext
 		}
-		// Until the certificate's name is checked, the CA file is what ties a trunk to its peer: trunks of different peers
+		// The CA file is what ties a trunk to its peer on a connection the name check has not seen: trunks of different peers
 		// (a different name, or a different address when there is none) must not trust the same CA file.
 		peer := t.TLSName()
 		if peer == "" {
@@ -186,7 +186,7 @@ func (c Config) validateTLS() error {
 		}
 		if ca := contexts[t.TLSContext].CAFile; ca != "" {
 			if other, ok := caPeer[ca]; ok && other != peer {
-				return bad("trunk %q and another trunk (%s) trust the same ca_file but are different peers: until the certificate name is checked, give each peer its own CA file", t.Name, other)
+				return bad("trunk %q and another trunk (%s) trust the same ca_file but are different peers: a connection replaced after the name check is only caught by the CA file, so give each peer its own", t.Name, other)
 			}
 			caPeer[ca] = peer
 		}

@@ -130,8 +130,8 @@ type Trunk struct {
 	Transport string `json:"transport"` // udp, tcp or tls
 	// TLSContext (required when Transport is tls) names the context that verifies the trunk's certificate and supplies the
 	// client certificate the SBC presents. TLSServerName is the name sent to the trunk as SNI (default: Host; none for an IP
-	// address). The certificate is verified against the context's CA file; its name is not compared with this one yet
-	// (docs/ROADMAP.md), so that CA file must hold only the authority of this trunk.
+	// address). The certificate is verified against the context's CA file, and the SBC's script checks that it names
+	// this one before a call is routed to the trunk (docs/CONFIG.md, TLS).
 	TLSContext    string `json:"tls_context,omitempty"`
 	TLSServerName string `json:"tls_server_name,omitempty"`
 	// MediaSecurity is what the SBC offers this trunk for media: "" leaves the offer as the caller sent it, "off" is plain RTP

@@ -59,6 +59,8 @@ enable_tls=1
 # Explicit, and counting the connections the SBC opens to its TLS trunks. A client that connects and never finishes the
 # handshake is held by tcp_accept_iplimit (per source address), not by this cap.
 tls_max_connections=2048
+# A connection is reused for another trunk at the same address only when it was made with the same profile and server name.
+tls_connection_match_domain=1
 {{- end}}
 {{- if .TLS}}
 listen=tls:{{.TLS}}
@@ -84,11 +86,16 @@ loadmodule "htable.so"
 loadmodule "ipops.so"
 {{- if .Hosts}}
 loadmodule "exec.so"
+{{- end}}
+{{- if or .Hosts .TLSTrunks}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
 {{- if .UseTLS}}
 loadmodule "tls.so"
+{{- if .TLSTrunks}}
+loadmodule "uac.so"
+{{- end}}
 # The profiles (certificates, protocol floor, peer verification) are in tls.cfg. A trunk picks its client
 # profile and SNI per call through this XAVP (see routes.cfg).
 modparam("tls", "config", "{{.TLSConfigPath}}")
@@ -134,6 +141,14 @@ modparam("htable", "htable", "trusted=>size=10;")
 # keeps its last known addresses for an hour.
 modparam("htable", "htable", "dnstrusted=>size=10;autoexpire=3600;")
 modparam("htable", "htable", "dnsctl=>size=4;")
+{{- if .TLSTrunks}}
+# A TLS trunk is called only while it is listed in tlsok: set by a probe that saw a verified certificate naming the trunk, gone
+# 30 s after the last good probe. tlsprobed paces the probes of a trunk that passes (one every 10 s), tlsflight holds back a
+# new one while the last is on its way (a trunk that does not pass is probed again every few seconds).
+modparam("htable", "htable", "tlsok=>size=6;autoexpire=30;")
+modparam("htable", "htable", "tlsprobed=>size=6;autoexpire=10;")
+modparam("htable", "htable", "tlsflight=>size=6;autoexpire=3;")
+{{- end}}
 {{- if .Emergency}}
 # Addresses written in the configuration that may mark a call as an emergency call (never a resolved name), and
 # the counters the API will read (kept for the life of the process, not expired).
@@ -148,6 +163,13 @@ modparam("rtimer", "timer", "name=dnsfirst;interval=2;mode=1;")
 modparam("rtimer", "exec", "timer=dnsfirst;route=DNS_FIRST;")
 modparam("rtimer", "timer", "name=dnsrefresh;interval=30;mode=1;")
 modparam("rtimer", "exec", "timer=dnsrefresh;route=DNS_REFRESH;")
+{{- end}}
+{{- if .TLSTrunks}}
+# The pre-flight to the TLS trunks (route[TLSPROBE] in routes.cfg), every 2 s.
+modparam("rtimer", "timer", "name=tlsprobe;interval=2;mode=1;")
+modparam("rtimer", "exec", "timer=tlsprobe;route=TLSPROBE;")
+# The module only sends the probes: no From rewriting, so it needs nothing from the record-route.
+modparam("uac", "restore_mode", "none")
 {{- end}}
 # The module sweeps expired items every 20 s by default: with 3 s counters that left up to 23 s of entries.
 modparam("htable", "timer_interval", 1)
@@ -1069,7 +1091,20 @@ onreply_route[MEDIA_REPLY] {
 	# $var(ok) stays 1 only for a reply this SBC accepts; a refused reply must not pin the trunk.
 	$var(ok) = 1;
 	route(HAS_SDP);
+{{- if .TLSTrunks}}
+	route(TLSREPLY);
+{{- end}}
 	$var(sig) = $via1(host) + "|" + $via1(port) + "|" + $via1(branch) + "|" + $via1(received) + "|" + $via1(rport);
+{{- if .TLSTrunks}}
+	if ($var(tlsbad) == 1) {
+		# The certificate this reply came over does not name the trunk (see route[TLSREPLY]).
+		$var(ok) = 0;
+		if (status =~ "^1") {
+			drop;
+		}
+		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+	} else
+{{- end}}
 	# A callee tag equal to the caller's From-tag makes the dialog direction
 	# ambiguous and the media session unusable; refuse to forward it.
 	if ($ft == $tt) {
@@ -1242,6 +1277,7 @@ type mainData struct {
 	RTPEngine          string
 	UDP, TCP, TLS      string // host:port, IPv6 hosts bracketed; empty when disabled
 	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
 	TLSConfigPath      string
 	IPv6               bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
@@ -1296,6 +1332,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 		d.TLS = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.TLSPort))
 	}
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
+	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
 		return nil, err
@@ -1345,6 +1382,7 @@ func routes(c config.Config) string {
 		// The trunk must see its own address in the Request-URI, not the SBC's.
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+		b.WriteString(tlsGate(t))
 		b.WriteString(tlsSelection(t))
 		if f := mediaFlags(t); f != "" {
 			fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
@@ -1453,6 +1491,7 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
 	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n}\n")
+	b.WriteString(tlsProbeRoutes(c))
 	return b.String()
 }
 

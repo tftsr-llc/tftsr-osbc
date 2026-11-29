@@ -97,15 +97,13 @@ func TestACallIsNotSentToATLSTrunkWhoseCertificateTheSBCDoesNotTrust(t *testing.
 // The trunk's certificate (made for pbx.test) is accepted by the CA check but names someone else than the name the SBC
 // is configured to expect: a certificate from the right authority for the wrong server must not be trusted.
 //
-// KNOWN GAP (docs/ROADMAP.md, "TLS trunks: the server certificate's name is not checked"): Kamailio 6.1.5 verifies the chain
-// only, and its connection-out event route does not run on this path, so this test fails today (the call is sent). It is
-// skipped, not deleted: it is the acceptance test for closing the gap.
+// Kamailio 6.1.5 verifies only the chain, so the name is read by the script's pre-flight (docs/CONFIG.md, TLS): a trunk whose
+// certificate names another server is never sent the INVITE, and the caller is refused.
 func TestACallIsNotSentToATLSTrunkWhoseCertificateNamesAnotherServer(t *testing.T) {
-	t.Skip("known gap: Kamailio does not compare the certificate's name with the trunk's; see docs/ROADMAP.md")
 	s := startSBCPrepared(t, trunkConfig("other.test"), nil, prepPKI(t))
 	got := s.probe("tls-trunk")
-	if strings.Contains(got, "invite=true") {
-		t.Errorf("a call went through to a trunk whose certificate is for another name: %q", got)
+	if strings.Contains(got, "invite=true") || !strings.Contains(got, "caller=SIP/2.0_503") {
+		t.Errorf("a call went through to a trunk whose certificate is for another name, or the caller was not refused: %q", got)
 	}
 }
 
@@ -250,5 +248,72 @@ func TestTheRequiredSRTPProbeSeesAMissingTrunkOfferCheck(t *testing.T) {
 	got := s.probe("tls-media:rtp:srtp:rtp")
 	if strings.Contains(got, "reinvite_relayed_to_caller=false") {
 		t.Errorf("with the check removed the plain re-INVITE should reach the caller, got %q", got)
+	}
+}
+
+// A wildcard certificate names the trunk when it replaces the trunk's first label, and only that label.
+func TestAWildcardCertificateNamesATrunkOfThatDomain(t *testing.T) {
+	s := startSBCPrepared(t, trunkConfig("a.pbx.test"), nil, prepPKI(t))
+	got := s.probe("tls-trunk-wild")
+	if !strings.Contains(got, "invite=true") {
+		t.Errorf("a call did not reach a trunk whose wildcard certificate covers it: %q", got)
+	}
+}
+
+func TestAWildcardCertificateDoesNotCoverADeeperName(t *testing.T) {
+	s := startSBCPrepared(t, trunkConfig("a.b.pbx.test"), nil, prepPKI(t))
+	got := s.probe("tls-trunk-wild")
+	if strings.Contains(got, "invite=true") || !strings.Contains(got, "caller=SIP/2.0_503") {
+		t.Errorf("a wildcard certificate for *.pbx.test was taken for a.b.pbx.test: %q", got)
+	}
+}
+
+// The refusal comes from the gate and nothing else: with the gate cut out of the route, the same call reaches the
+// trunk whose certificate names another server.
+func TestTheGateIsWhatKeepsACallFromAWrongNamedTrunk(t *testing.T) {
+	cut := func(f Files) {
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "$sht(tlsok=>pbx) == $null", "$var(trunkid) == \"never\"")
+	}
+	s := startSBCPrepared(t, trunkConfig("other.test"), cut, prepPKI(t))
+	got := s.probe("tls-trunk")
+	if !strings.Contains(got, "invite=true") {
+		t.Errorf("without the gate the call should reach the wrong-named trunk, so the test proves nothing: %q", got)
+	}
+}
+
+// A trunk that answers the pre-flight with a certificate for the right name but is first refused (wrong name) is called again
+// once it presents the right one: the gate is not a one-way latch. (Covered by the probe loop: a trunk that does not pass is
+// probed again every few seconds.)
+
+// The answer is checked too, not only the call's start: if the gate lets a call through (here it is cut out) to a trunk
+// whose connection does not carry a certificate naming it, the trunk's answer is not relayed with its media.
+func wrongNamedTrunkAnswer(t *testing.T, post func(Files)) string {
+	t.Helper()
+	cfg := func(c *config.Config) {
+		trunkConfig("other.test")(c)
+		c.Trunks[0].MediaSecurity = ""
+	}
+	cut := func(f Files) {
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "$sht(tlsok=>pbx) == $null", "$var(trunkid) == \"never\"")
+		if post != nil {
+			post(f)
+		}
+	}
+	return startSBCPrepared(t, cfg, cut, prepPKI(t)).probe("tls-media:rtp:rtp:-")
+}
+
+func TestTheAnswerOfATrunkWhoseCertificateNamesAnotherServerCarriesNoMedia(t *testing.T) {
+	got := wrongNamedTrunkAnswer(t, nil)
+	if !strings.Contains(got, "trunk_proto=") || strings.Contains(got, "caller_proto=RTP_AVP") {
+		t.Errorf("the trunk's media reached the caller: %q", got)
+	}
+}
+
+func TestTheAnswerNameProbeSeesAMissingReplyCheck(t *testing.T) {
+	got := wrongNamedTrunkAnswer(t, func(f Files) {
+		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], "route(TLSREPLY);", "")
+	})
+	if !strings.Contains(got, "caller_proto=RTP_AVP") {
+		t.Errorf("without the reply check the trunk's media should reach the caller, so the test proves nothing: %q", got)
 	}
 }

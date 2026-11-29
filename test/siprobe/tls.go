@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,8 +94,101 @@ func (e *env) tlsListener() string {
 		e.tlsAttempt("client", tls.VersionTLS12, tls.VersionTLS12))
 }
 
+// trunkSrv plays a TLS trunk on the trunk port. The SBC probes a TLS trunk with an OPTIONS before it routes a call there (it
+// reads the certificate's name from the answer), so the OPTIONS is answered here and every other message goes to onMsg.
+type trunkSrv struct {
+	ln     *net.TCPListener
+	probed chan struct{} // closed when the first OPTIONS has been answered
+	once   sync.Once
+	shakes chan string // one entry per accepted connection: the outcome of its handshake
+}
+
+func (e *env) newTrunk(cfg *tls.Config, onMsg func(conn *tls.Conn, msg string)) (*trunkSrv, error) {
+	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsTrunkPort)))
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	s := &trunkSrv{ln: ln, probed: make(chan struct{}), shakes: make(chan string, 16)}
+	go func() {
+		for {
+			_ = ln.SetDeadline(time.Now().Add(25 * time.Second))
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(e, raw, cfg, onMsg)
+		}
+	}()
+	return s, nil
+}
+
+func (s *trunkSrv) serve(e *env, raw net.Conn, base *tls.Config, onMsg func(conn *tls.Conn, msg string)) {
+	var sni string
+	cfg := base.Clone()
+	cfg.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		sni = h.ServerName
+		return nil, nil
+	}
+	conn := tls.Server(raw, cfg)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
+	buf := make([]byte, 8192)
+	first := true
+	for {
+		n, err := conn.Read(buf) // the first read runs the handshake
+		if n == 0 && err != nil {
+			if first {
+				s.shakes <- "connection=failed"
+			}
+			return
+		}
+		if first {
+			first = false
+			st := conn.ConnectionState()
+			cn := ""
+			if len(st.PeerCertificates) > 0 {
+				cn = st.PeerCertificates[0].Subject.CommonName
+			}
+			s.shakes <- fmt.Sprintf("connection=ok sni=%s client_cn=%s version=%x", sni, cn, st.Version)
+		}
+		msg := string(buf[:n])
+		if strings.HasPrefix(msg, "OPTIONS ") {
+			ok := strings.ReplaceAll(reply(msg, "200 OK", "", false), "TRUNKIP", e.ip)
+			_, _ = conn.Write([]byte(fixLength(ok)))
+			s.once.Do(func() { close(s.probed) })
+			continue
+		}
+		onMsg(conn, msg)
+	}
+}
+
+// waitProbed waits for the SBC's pre-flight to have been answered, then a moment for the SBC to act on the answer.
+func (s *trunkSrv) waitProbed(d time.Duration) bool {
+	select {
+	case <-s.probed:
+		time.Sleep(900 * time.Millisecond)
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// handshake is the outcome of the first connection's handshake, or "connection=none".
+func (s *trunkSrv) handshake() string {
+	select {
+	case r := <-s.shakes:
+		return r
+	case <-time.After(300 * time.Millisecond):
+		return "connection=none"
+	}
+}
+
 // tlsTrunk plays the TLS trunk: it listens with the named server certificate, demands a client certificate that the CA
-// signed, and reports what the SBC did when a call was routed to it.
+// signed, answers the SBC's pre-flight, and reports what the SBC did when a call was then routed to it.
 func (e *env) tlsTrunk(serverCert string) string {
 	cert, err := tls.LoadX509KeyPair(tlsDir+serverCert+".crt", tlsDir+serverCert+".key")
 	if err != nil {
@@ -104,61 +198,37 @@ func (e *env) tlsTrunk(serverCert string) string {
 	if err != nil {
 		return "error:" + err.Error()
 	}
-	var sni string
-	cfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    clients,
-		MinVersion:   tls.VersionTLS12,
-		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			sni = h.ServerName
-			return nil, nil
-		},
-	}
-	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsTrunkPort)))
+	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, MinVersion: tls.VersionTLS12}
+	invite := make(chan struct{}, 1)
+	srv, err := e.newTrunk(cfg, func(_ *tls.Conn, msg string) {
+		if strings.HasPrefix(msg, "INVITE ") {
+			select {
+			case invite <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err != nil {
 		return "error:" + err.Error()
 	}
-	ln, err := net.ListenTCP("tcp", addr)
-	if err != nil {
-		return "error:" + err.Error()
-	}
-	defer func() { _ = ln.Close() }()
-	got := make(chan string, 1)
-	go func() {
-		_ = ln.SetDeadline(time.Now().Add(8 * time.Second))
-		raw, err := ln.Accept()
-		if err != nil {
-			got <- "connection=none"
-			return
-		}
-		conn := tls.Server(raw, cfg)
-		defer func() { _ = conn.Close() }()
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		buf := make([]byte, 4096)
-		n, err := conn.Read(buf) // runs the handshake
-		if err != nil && n == 0 {
-			got <- "connection=failed"
-			return
-		}
-		st := conn.ConnectionState()
-		cn := ""
-		if len(st.PeerCertificates) > 0 {
-			cn = st.PeerCertificates[0].Subject.CommonName
-		}
-		got <- fmt.Sprintf("connection=ok invite=%v sni=%s client_cn=%s version=%x",
-			strings.HasPrefix(string(buf[:n]), "INVITE "), sni, cn, st.Version)
-	}()
+	defer func() { _ = srv.ln.Close() }()
+	srv.waitProbed(6 * time.Second)
 	c := &call{id: "tt1", fromTag: "ftt1", ip: e.ip}
 	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
-	res := <-got
 	final := firstLine(e.caller.recvMatching(3*time.Second, func(m string) bool {
 		return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") && !strings.HasPrefix(m, "SIP/2.0 18")
 	}))
 	if final == "" {
 		final = "none"
 	}
-	return res + " caller=" + strings.ReplaceAll(final, " ", "_")
+	hs := srv.handshake()
+	got := false
+	select {
+	case <-invite:
+		got = true
+	case <-time.After(300 * time.Millisecond):
+	}
+	return fmt.Sprintf("%s invite=%v caller=%s", hs, got, strings.ReplaceAll(final, " ", "_"))
 }
 
 // tlsConnLimit opens many TCP connections to the TLS listener and never starts a handshake (a slow-loris against the
@@ -269,33 +339,11 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 		return "error:" + err.Error()
 	}
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients, MinVersion: tls.VersionTLS12}
-	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsTrunkPort)))
-	if err != nil {
-		return "error:" + err.Error()
-	}
-	ln, err := net.ListenTCP("tcp", addr)
-	if err != nil {
-		return "error:" + err.Error()
-	}
-	defer func() { _ = ln.Close() }()
 	got := make(chan string, 1)
-	go func() {
-		_ = ln.SetDeadline(time.Now().Add(8 * time.Second))
-		raw, err := ln.Accept()
-		if err != nil {
-			got <- "trunk=none"
+	srv, err := e.newTrunk(cfg, func(conn *tls.Conn, inv string) {
+		if !strings.HasPrefix(inv, "INVITE ") {
 			return
 		}
-		conn := tls.Server(raw, cfg)
-		defer func() { _ = conn.Close() }()
-		_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
-		buf := make([]byte, 8192)
-		n, err := conn.Read(buf)
-		if err != nil && n == 0 {
-			got <- "trunk=failed"
-			return
-		}
-		inv := string(buf[:n])
 		proto, suites, fp := describeSDP(inv)
 		ok := reply(inv, "200 OK", "tm1", true)
 		_, _ = conn.Write([]byte(fixLength(strings.ReplaceAll(withBody(ok, mediaSDP("TRUNKIP", 41000, answerKind)), "TRUNKIP", e.ip))))
@@ -320,7 +368,12 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 			res += " reinvite_response=" + strings.ReplaceAll(status, " ", "_")
 		}
 		got <- res
-	}()
+	})
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	defer func() { _ = srv.ln.Close() }()
+	srv.waitProbed(6 * time.Second)
 	c := &call{id: "ms1", fromTag: "fms1", ip: e.ip}
 	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
 	e.caller.send(sbcPort, withBody(inv, mediaSDP(e.ip, 40000, callerKind)))
@@ -339,7 +392,11 @@ func (e *env) tlsMedia(callerKind, answerKind, reinviteKind string) string {
 			break
 		}
 	}
-	res := <-got
+	res := "trunk=none"
+	select {
+	case res = <-got:
+	case <-time.After(500 * time.Millisecond):
+	}
 	proto, suites, fp := describeSDP(answer)
 	return fmt.Sprintf("%s caller_status=%s caller_proto=%s caller_suites=%s caller_fingerprint=%v reinvite_relayed_to_caller=%v",
 		res, strings.ReplaceAll(status, " ", "_"), strings.ReplaceAll(proto, "/", "_"), strings.Join(suites, ","), fp, relayed)
