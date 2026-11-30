@@ -140,6 +140,17 @@ type Deps struct {
 	Now     func() time.Time
 	// Extra routes (the configuration's) are added to the table.
 	Extra []Route
+	// AuditForward, when set, says how the forwarding of the audit log to a collector is doing (shown by the status route).
+	AuditForward func() ForwardStatus
+}
+
+// ForwardStatus is what the status route says about the forwarding of the audit log. Error is the forwarder's own text and stays out of the
+// answer (it names addresses); the answer says only that forwarding is failing.
+type ForwardStatus struct {
+	Acked     uint64
+	Head      uint64
+	Connected bool
+	Error     string
 }
 
 type window struct {

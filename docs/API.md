@@ -77,8 +77,26 @@ number and MAC, HMAC'd) so a log cut short is noticed.
 together with its older checkpoint, or delete both and start a new log; nothing inside the directory shows that. Two things cover this:
 an **anchor** (`osbc-audit head` prints the newest record's sequence number and MAC; keep it somewhere else, the remote collector for
 instance; `osbc-audit verify -anchor SEQ:MAC` then shows a log that was rolled back past it or replaced), and forwarding every record to
-a remote collector over TLS (the roadmap's syslog item). Verification reads all of the log, so the verify route is for administrators and
+a remote collector over TLS (below). Verification reads all of the log, so the verify route is for administrators and
 auditors only and is rate-limited.
+
+**Forwarding.** With `-syslog-addr HOST:PORT` the service sends every record to a collector as an RFC 5424 message over TLS with
+octet-counting framing (RFC 5425; facility 13, severity 6 for ok, 4 for denied, 3 for error; application `osbc-audit`; the message id is the
+action; the timestamp has microseconds; the structured data element `osbc@32473` carries `seq`, `prev` and `mac` first, then `actor`, `role`,
+`source`, `target`, `result` and `detail` (the details as one JSON object, so no name is cut or lost; an empty field is left out), so the
+collector can check the chain links itself). The collector's certificate is always verified (against `-syslog-ca`, or the system's
+CAs, for `-syslog-server-name` or the host of the address); `-syslog-cert` and `-syslog-key` present a client certificate. The audit log is the
+spool: the position that was sent (sequence number and MAC) is kept in `forward.state` (0600), sealed with the audit key (a position
+moved by hand, to hide records from the collector, is refused), a restart or a collector that was away for a
+week continues from there, each record is checked against its MAC and the chain before it is sent, and a log that was changed behind the
+forwarder stops the forwarding at the change. A state that is ahead of the log (the log was rolled back or replaced) stops it too. Records a
+prune removed before they were sent are skipped and recorded as `audit.forward.gap`. Syslog over TLS has no acknowledgement: a batch counts as sent
+when the connection is still alive 250 ms after it was written and, on Linux, the kernel's send queue for it is empty (the collector's TCP has
+acknowledged the bytes; up to 15 s are waited for that), so a collector that closes with data in flight can cost records that the next
+connection resends (the sequence number identifies duplicates). `GET /v1/status` shows `audit_forward` (`acked`, `head`, `connected`,
+`failing`); the reason is in the service's output. When the service stops, the forwarder runs until the stop record is written and then
+sends what is left in one last bounded pass (10 s); a write that is blocked is interrupted. `osbc-audit prune` keeps the segments with records
+the collector has not got (read from `forward.state`) unless `-force-unforwarded` is given.
 
 **Rotation and retention.** The log is a chain over several files: the active `audit.log` and the rotated segments
 `audit-<first sequence number>.log`. At 32 MiB the active file becomes a segment (a hard link, then a rename, so `audit.log` always

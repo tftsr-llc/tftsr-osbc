@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 )
 
 func main() {
@@ -44,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	anchorFlag := fs.String("anchor", "", "verify: SEQ:MAC of a record kept elsewhere that the log must contain")
 	keep := fs.Int("keep", -1, "prune: how many of the newest rotated segments to keep")
 	yes := fs.Bool("yes", false, "prune: confirm that the oldest segments are removed for good")
+	fwdState := fs.String("forward-state", "", "prune: the forwarder's position file (forward.state next to the audit directory by default, when it exists)")
+	force := fs.Bool("force-unforwarded", false, "prune: also remove segments that were not forwarded to the collector")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -79,12 +83,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			out(stderr, "osbc-audit: prune removes the oldest rotated segments for good (copy them elsewhere first, the service must be stopped): give -keep SEGMENTS and -yes")
 			return 2
 		}
-		n, err := audit.Prune(*dir, key, *keep)
+		keepN, held, err := keepForwarded(*dir, key, *keep, *fwdState, *force)
 		if err != nil {
 			out(stderr, "osbc-audit:", err)
 			return 1
 		}
-		out(stdout, fmt.Sprintf("removed %d segments", n))
+		n, err := audit.Prune(*dir, key, keepN)
+		if err != nil {
+			out(stderr, "osbc-audit:", err)
+			return 1
+		}
+		msg := fmt.Sprintf("removed %d segments", n)
+		if held > 0 {
+			msg += fmt.Sprintf(" (%d more were kept because they were not forwarded to the collector yet; -force-unforwarded removes them too)", held)
+		}
+		out(stdout, msg)
 		return 0
 	}
 	if cmd == "head" {
@@ -156,4 +169,46 @@ func parseAnchor(s string) (audit.Anchor, bool) {
 		return audit.Anchor{}, false
 	}
 	return audit.Anchor{Seq: n, MAC: strings.ToLower(mac)}, true
+}
+
+// keepForwarded raises the number of segments to keep so that no segment with a record the collector has not got is removed. The position
+// is read from the forwarder's file (checked against the audit key); without one nothing is held back.
+func keepForwarded(dir string, key []byte, keep int, stateFile string, force bool) (keepN, held int, err error) {
+	if force {
+		return keep, 0, nil
+	}
+	if stateFile == "" {
+		stateFile = filepath.Join(filepath.Dir(filepath.Clean(dir)), "forward.state")
+		if _, serr := os.Lstat(stateFile); serr != nil { //nolint:gosec // beside the audit directory the operator named
+			return keep, 0, nil //nolint:nilerr // no state file: forwarding is not set up
+		}
+	}
+	acked, ok, err := auditfwd.Position(stateFile, key)
+	if err != nil {
+		return 0, 0, fmt.Errorf("the forwarding position cannot be trusted (%w): fix it, or give -force-unforwarded", err)
+	}
+	if !ok {
+		acked = 0 // nothing was sent
+	}
+	segs, err := audit.Segments(dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	forwarded := 0 // the oldest segments whose last record was sent
+	for i := range segs {
+		var last uint64
+		if i+1 < len(segs) {
+			last = segs[i+1].FirstSeq - 1
+		} else {
+			break // the newest segment's end is the active file's start, which Prune never removes anyway
+		}
+		if last > acked {
+			break
+		}
+		forwarded++
+	}
+	if canRemove := len(segs) - keep; canRemove > forwarded {
+		return len(segs) - forwarded, canRemove - forwarded, nil
+	}
+	return keep, 0, nil
 }

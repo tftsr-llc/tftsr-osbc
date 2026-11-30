@@ -124,6 +124,9 @@ type Log struct {
 	limit       int64  // the active file becomes a segment at this size
 	activeFirst uint64 // the sequence number of the active file's first record (the next one while it is empty)
 	rotateErr   error
+	changed     chan struct{} // signalled after records are written (Changed)
+	tail        *tailCursor   // where the last RecordsAfter batch ended
+	tailReuse   int           // how many batches continued at the cursor (tests)
 	sync        func() error
 
 	// Repaired is how many bytes of an unfinished last line (a write cut short by a crash, never checkpointed) Open removed. A caller
@@ -207,7 +210,7 @@ func Open(dir string, key []byte) (*Log, error) {
 	removeStale(dir, w.stale)
 	valid := w.activeValid
 	l := &Log{dir: dir, key: append([]byte(nil), key...), f: f, seq: res.LastSeq, last: res.LastMAC, write: f.Write, sync: f.Sync,
-		limit: DefaultSegmentBytes, activeFirst: w.activeFirst}
+		limit: DefaultSegmentBytes, activeFirst: w.activeFirst, changed: make(chan struct{}, 1)}
 	if l.activeFirst == 0 {
 		l.activeFirst = res.LastSeq + 1
 	}
@@ -539,6 +542,7 @@ func (l *Log) Append(e Event) (Record, error) {
 		l.broken = err
 		return r, fmt.Errorf("audit: the record was written but its checkpoint was not: %w", err)
 	}
+	l.signal()
 	return r, nil
 }
 

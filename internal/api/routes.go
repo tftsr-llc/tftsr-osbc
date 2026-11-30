@@ -112,6 +112,16 @@ type StatusResponse struct {
 	// AuditRotationFailing is true while the audit log cannot start a new segment: the active file then grows past its limit until
 	// the cause (full disk, a file in the way) is cured.
 	AuditRotationFailing bool `json:"audit_rotation_failing,omitempty"`
+	// AuditForward is present when audit records are forwarded to a collector.
+	AuditForward *ForwardResponse `json:"audit_forward,omitempty"`
+}
+
+// ForwardResponse is the forwarding's state: the newest record sent, the newest record there is, and whether it is failing.
+type ForwardResponse struct {
+	Acked     uint64 `json:"acked"`
+	Head      uint64 `json:"head"`
+	Connected bool   `json:"connected"`
+	Failing   bool   `json:"failing"`
 }
 
 // newValue returns a pointer to a new zero value of the type of v.
@@ -234,7 +244,12 @@ func (s *Server) changePassword(c *Call) (any, error) {
 }
 
 func (s *Server) status(*Call) (any, error) {
-	return StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC(), AuditRotationFailing: s.deps.Audit.RotateError() != nil}, nil
+	out := StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC(), AuditRotationFailing: s.deps.Audit.RotateError() != nil}
+	if s.deps.AuditForward != nil {
+		f := s.deps.AuditForward()
+		out.AuditForward = &ForwardResponse{Acked: f.Acked, Head: f.Head, Connected: f.Connected, Failing: f.Error != ""}
+	}
+	return out, nil
 }
 
 // ---- users and tokens ----------------------------------------------------------------------------

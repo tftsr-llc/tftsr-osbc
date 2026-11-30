@@ -26,6 +26,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 )
@@ -37,6 +38,7 @@ const (
 	defaultStateDir  = "/var/lib/osbc"
 	defaultConfigDir = "/var/lib/osbc/config"
 	drainTime        = 30 * time.Second
+	flushTime        = 10 * time.Second
 )
 
 func main() {
@@ -50,7 +52,7 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	usage := func() int {
-		out(stderr, "usage: osbc-api serve -listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...] [-state-dir DIR] [-audit-key-file FILE]")
+		out(stderr, "usage: osbc-api serve -listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...] [-state-dir DIR] [-audit-key-file FILE] [-syslog-addr HOST:PORT [-syslog-ca FILE] [-syslog-cert FILE -syslog-key FILE]]")
 		out(stderr, "       osbc-api user create|reset|delete|list [-name NAME] [-role ROLE] [-state-dir DIR] [-audit-key-file FILE]   (the password on standard input)")
 		out(stderr, "       osbc-api version")
 		return 2
@@ -153,12 +155,18 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", "", "the management address and port")
 	certFile := fs.String("cert", "", "the server certificate (PEM)")
-	keyFile := fs.String("key", "", "the server's private key (PEM, mode 0600 or 0640)")
+	keyFile := fs.String("key", "", "the server's private key (PEM, mode 0600)")
 	allow := fs.String("allow", "", "the networks that may use the management plane")
 	state := fs.String("state-dir", defaultStateDir, "the directory of the user store and the audit log")
 	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
 	cfgDir := fs.String("config-dir", defaultConfigDir, "the directory of the configuration store (running, candidate, history)")
 	root := fs.String("root", "/", "the directory the generated configuration is installed under (/ on the SBC)")
+	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
+	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
+	sysCA := fs.String("syslog-ca", "", "the CAs that sign the collector's certificate (PEM; the system's by default)")
+	sysCert := fs.String("syslog-cert", "", "the client certificate for a collector that asks for one (PEM)")
+	sysKey := fs.String("syslog-key", "", "the client certificate's private key (PEM, mode 0600)")
+	sysState := fs.String("syslog-state", "", "where the position that was forwarded is kept (the state directory's forward.state by default)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *allow == "" {
 		return usage()
 	}
@@ -177,6 +185,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
+	if *sysAddr == "" && (*sysName != "" || *sysCA != "" || *sysCert != "" || *sysKey != "" || *sysState != "") {
+		out(stderr, "osbc-api: the -syslog-* options need -syslog-addr")
+		return 2
+	}
 	st, err := openStores(*state, *keyPath)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -189,8 +201,19 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer func() { _ = cs.Close() }()
+	var fwd *auditfwd.Forwarder
+	if *sysAddr != "" {
+		stateFile := *sysState
+		if stateFile == "" {
+			stateFile = filepath.Join(*state, "forward.state")
+		}
+		if fwd, err = auditfwd.New(st.log, auditfwd.Config{Addr: *sysAddr, ServerName: *sysName, CAFile: *sysCA, CertFile: *sysCert, KeyFile: *sysKey, StateFile: stateFile}); err != nil {
+			out(stderr, "osbc-api:", err)
+			return 2
+		}
+	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs),
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -203,7 +226,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	}
 	// whatever way serve returns, the requests still running finish (or 30 s pass) before the stores are closed, and what the budgets left
 	// out is written; the deferred close of the stores comes after this
-	var flushed, ticking <-chan struct{}
+	fctx, fcancel := context.WithCancel(context.WithoutCancel(ctx)) // survives ctx: it stops after the stop record is written
+	defer fcancel()
+	var flushed, ticking, forwarding <-chan struct{}
 	defer func() {
 		if ticking != nil {
 			select { // the loop that reverts a commit nobody confirmed has stopped before the store closes
@@ -222,6 +247,20 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 		srv.Flush()
 		_, _ = st.log.Append(audit.Event{Actor: "system", Action: "service.stop", Result: audit.ResultOK})
+		// the forwarder ran until now, so the records of the requests that were finishing and the stop record are in the log; it stops
+		// (a write that is blocked is interrupted), the log is closed only after it has, and what is left is sent in one last bounded pass
+		fcancel()
+		if forwarding != nil {
+			select {
+			case <-forwarding:
+			case <-time.After(15 * time.Second):
+			}
+			flushCtx, cancelFlush := context.WithTimeout(context.WithoutCancel(ctx), flushTime)
+			defer cancelFlush()
+			if err := fwd.Flush(flushCtx); err != nil {
+				out(stderr, "osbc-api: the last audit records were not forwarded:", err)
+			}
+		}
 	}()
 	if _, err := st.log.Append(audit.Event{Actor: "system", Action: "service.start", Result: audit.ResultOK,
 		Detail: map[string]string{"version": version, "listen": ln.Addr().String()}}); err != nil {
@@ -230,6 +269,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	flushed = srv.Start(ctx)
+	if fwd != nil {
+		forwarding = fwd.Run(fctx)
+	}
 	ticking = cs.Run(ctx, time.Second) // reverts a commit that was not confirmed in time, also at the start
 	out(stdout, "listening on", ln.Addr().String())
 	// connections from outside the access list are closed at accept, before any handshake
@@ -384,4 +426,15 @@ func userCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usage
 		return 1
 	}
 	return 0
+}
+
+// forwardStatus adapts the forwarder's status for the status route; nil when nothing is forwarded.
+func forwardStatus(f *auditfwd.Forwarder) func() api.ForwardStatus {
+	if f == nil {
+		return nil
+	}
+	return func() api.ForwardStatus {
+		s := f.Status()
+		return api.ForwardStatus{Acked: s.Acked, Head: s.Head, Connected: s.Connected, Error: s.LastError}
+	}
 }

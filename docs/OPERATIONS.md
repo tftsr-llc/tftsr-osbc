@@ -35,3 +35,13 @@ oldest segments away (they stay verifiable together with the log: keep the key),
 
 An anchor (`osbc-audit head`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
 the prune removed (the base). Take a new anchor after each prune.
+
+## Forwarding the audit log to a collector
+
+Add to `OSBC_API_ARGS` in `/etc/osbc/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc/collector-ca.pem`
+(and `-syslog-cert FILE -syslog-key FILE` for a collector that asks for a client certificate; the key mode 0600, owned by root, outside
+`/etc/osbc/tls`). The collector's certificate must be valid for the name in the address (or `-syslog-server-name`); there is no way to
+switch the check off. Restart the service. `GET /v1/status` shows `audit_forward`: `failing` means the collector cannot be reached or
+trusted, or the log did not verify; read the service's output (`journalctl -u osbc-api`) for the reason. If the position in
+`/var/lib/osbc/forward.state` is ahead of the log, someone rolled the log back or replaced it: run `osbc-audit verify` before you remove the
+file. Keep the collector's copy: it is what an anchor is for.

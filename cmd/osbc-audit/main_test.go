@@ -4,8 +4,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -179,5 +181,61 @@ func TestPruneNeedsTheConfirmationAndKeepsTheLogVerifiable(t *testing.T) {
 	}
 	if code, out, _ := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "1", "-yes"); code != 0 || !strings.Contains(out, "removed 0") {
 		t.Errorf("nothing left to prune: %d %q", code, out)
+	}
+}
+
+// position writes a forwarding position sealed with the key, as the service does.
+func position(t *testing.T, path, keyFile string, seq uint64, mac string) {
+	t.Helper()
+	key, err := audit.LoadKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chk := audit.SignWith(key, "forward-position", strconv.FormatUint(seq, 10), mac)
+	b := fmt.Sprintf(`{"acked_seq":%d,"acked_mac":%q,"chk":%q}`+"\n", seq, mac, chk)
+	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPruneDoesNotRemoveRecordsThatWereNeverForwarded(t *testing.T) {
+	dir, keyFile := rotated(t, 80)
+	segs, _ := audit.Segments(dir)
+	if len(segs) < 4 {
+		t.Fatalf("%d segments", len(segs))
+	}
+	state := filepath.Join(filepath.Dir(dir), "forward.state")               // where the service keeps it, next to the audit directory
+	position(t, state, keyFile, segs[2].FirstSeq-1, strings.Repeat("a", 64)) // the first two segments were forwarded
+	code, out, errs := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "0", "-yes")
+	if code != 0 || !strings.Contains(out, "removed 2 segments") || !strings.Contains(out, "not forwarded") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	left, _ := audit.Segments(dir)
+	if len(left) != len(segs)-2 || left[0].FirstSeq != segs[2].FirstSeq {
+		t.Errorf("%+v", left)
+	}
+	// with -force-unforwarded the operator takes the loss
+	if code, out, _ := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "0", "-yes", "-force-unforwarded"); code != 0 || !strings.Contains(out, "removed") {
+		t.Errorf("%d %q", code, out)
+	}
+	if left, _ := audit.Segments(dir); len(left) != 0 {
+		t.Errorf("%+v", left)
+	}
+}
+
+func TestPruneWithAStateThatWasChangedOrNeverForwardedRefusesToGuess(t *testing.T) {
+	dir, keyFile := rotated(t, 60)
+	state := filepath.Join(filepath.Dir(dir), "forward.state")
+	if err := os.WriteFile(state, []byte(`{"acked_seq":50,"acked_mac":"`+strings.Repeat("a", 64)+`","chk":"`+strings.Repeat("0", 64)+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "0", "-yes"); code != 1 || !strings.Contains(errs, "seal") {
+		t.Errorf("a position that does not verify: %d %q", code, errs)
+	}
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := runCmd("prune", "-dir", dir, "-key-file", keyFile, "-keep", "0", "-yes"); code != 0 || !strings.Contains(out, "removed") {
+		t.Errorf("no forwarding configured: %d %q %q", code, out, errs)
 	}
 }

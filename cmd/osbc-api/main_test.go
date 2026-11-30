@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -356,5 +358,164 @@ func TestACommandThatCannotBeRecordedChangesNothing(t *testing.T) {
 	}
 	if code, out, _ := e.run("", "user", "list"); code != 0 || strings.Contains(out, "bad") {
 		t.Errorf("%d %q", code, out)
+	}
+}
+
+// collect starts a TLS collector that reads octet-counted syslog frames and returns what it received.
+func collect(t *testing.T, certFile, keyFile string) (addr string, messages func() []string) {
+	t.Helper()
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var got []string
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				for {
+					lenText, err := br.ReadString(' ')
+					if err != nil {
+						return
+					}
+					n, err := strconv.Atoi(strings.TrimSuffix(lenText, " "))
+					if err != nil || n < 1 || n > 1<<20 {
+						return
+					}
+					buf := make([]byte, n)
+					if _, err := io.ReadFull(br, buf); err != nil {
+						return
+					}
+					mu.Lock()
+					got = append(got, string(buf))
+					mu.Unlock()
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
+	e := newEnv(t)
+	if code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatalf("%s", errs)
+	}
+	cert, keyf, pool := selfSigned(t)
+	collector, messages := collect(t, cert, keyf)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out, errb := &safeBuf{}, &safeBuf{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8",
+			"-config-dir", filepath.Join(e.state, "config"), "-root", filepath.Join(e.state, "root"),
+			"-syslog-addr", collector, "-syslog-ca", cert}, strings.NewReader(""), out, errb)
+	}()
+	var addr string
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
+			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
+			break
+		}
+	}
+	if addr == "" {
+		cancel()
+		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
+	}
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	post := func(path, token string, body any) map[string]any {
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequestWithContext(context.Background(), "POST", "https://"+addr+path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return m
+	}
+	m := post("/v1/login", "", map[string]string{"username": "alice", "password": pw1})
+	tok := post("/v1/password", m["token"].(string), map[string]string{"old_password": pw1, "new_password": "a much better password"})["token"].(string)
+	want := func(sub string) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			for _, msg := range messages() {
+				if strings.Contains(msg, sub) {
+					return
+				}
+			}
+		}
+		t.Fatalf("no message with %q reached the collector: %v", sub, messages())
+	}
+	want("service.start")
+	want("password.change")
+	req, _ := http.NewRequestWithContext(context.Background(), "GET", "https://"+addr+"/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	var fw map[string]any
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		_ = resp.Body.Close()
+		if f, ok := st["audit_forward"].(map[string]any); ok && f["acked"] != nil && f["acked"].(float64) >= 2 && f["failing"] != true {
+			fw = f
+			break
+		}
+	}
+	if fw == nil {
+		t.Errorf("the status does not show forwarding at work")
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit %d: %s", code, errb.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the service did not stop")
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "forward.state")); err != nil {
+		t.Errorf("the position that was sent is not kept: %v", err)
+	}
+	want("service.stop") // the last records of a run are sent in the final pass, after the stop record was written
+}
+
+func TestServeRefusesAnIncompleteForwardingSetup(t *testing.T) {
+	e := newEnv(t)
+	cert, keyf, _ := selfSigned(t)
+	base := []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8"}
+	for name, extra := range map[string][]string{
+		"a key without a certificate":   {"-syslog-addr", "127.0.0.1:6514", "-syslog-key", keyf},
+		"an address that is no address": {"-syslog-addr", "collector"},
+		"a CA without a collector":      {"-syslog-ca", cert},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(context.Background(), append(append([]string(nil), base...), extra...), strings.NewReader(""), &out, &errb); code == 0 {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

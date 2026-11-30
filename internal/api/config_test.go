@@ -394,3 +394,21 @@ func TestAnAuditVerifyFailureDoesNotShowThePathsOfTheServer(t *testing.T) {
 		t.Errorf("the answer names the server's audit directory: %s", r.body)
 	}
 }
+
+func TestTheStatusShowsTheAuditForwardingWhenItIsConfigured(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	vera := h.login("vera")
+	if got := h.do("GET", "/v1/status", vera, nil).json(t); got["audit_forward"] != nil {
+		t.Errorf("forwarding is not configured: %v", got)
+	}
+	h.srv.deps.AuditForward = func() ForwardStatus {
+		return ForwardStatus{Acked: 40, Head: 42, Connected: true, Error: "connecting to the collector: dial tcp 192.0.2.9:6514: connect: connection refused"}
+	}
+	got := h.do("GET", "/v1/status", vera, nil).json(t)["audit_forward"].(map[string]any)
+	if got["acked"] != float64(40) || got["head"] != float64(42) || got["connected"] != true || got["failing"] != true {
+		t.Errorf("%v", got)
+	}
+	if _, leaked := got["error"]; leaked {
+		t.Error("the text of a network error goes to readers of the status")
+	}
+}

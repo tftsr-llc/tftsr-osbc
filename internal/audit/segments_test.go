@@ -4,6 +4,7 @@ package audit
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -599,5 +600,192 @@ func TestARotationFindsItsOwnLinkAlreadyInPlace(t *testing.T) {
 	appendN(t, l, 1)
 	if res, err := Verify(dir, key()); err != nil || res.Records != 3 {
 		t.Errorf("%+v %v", res, err)
+	}
+}
+
+// ---- reading the records after a given one (the forwarder's way in) -------------------------------
+
+func TestRecordsAfterReadsInOrderAcrossSegmentsAndChecksTheChain(t *testing.T) {
+	l, _ := smallLog(t, 50)
+	all, err := l.RecordsAfter(0, "", 1000)
+	if err != nil || len(all) != 50 || all[0].Seq != 1 || all[49].Seq != 50 {
+		t.Fatalf("%d %v", len(all), err)
+	}
+	got, err := l.RecordsAfter(17, all[16].MAC, 10)
+	if err != nil || len(got) != 10 || got[0].Seq != 18 || got[9].Seq != 27 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, err := l.RecordsAfter(50, all[49].MAC, 10); err != nil || len(got) != 0 {
+		t.Errorf("nothing after the last: %v %v", got, err)
+	}
+	if _, err := l.RecordsAfter(17, all[3].MAC, 10); err == nil {
+		t.Error("a record that does not follow the one the caller had acknowledged was returned")
+	}
+	if _, err := l.RecordsAfter(51, "", 10); err == nil {
+		t.Error("a position past the end of the log was accepted")
+	}
+	if _, err := l.RecordsAfter(0, "", 0); err == nil {
+		t.Error("a batch of nothing")
+	}
+}
+
+func TestRecordsAfterNamesWhatAPruneRemoved(t *testing.T) {
+	l, dir := smallLog(t, 60)
+	_ = l.Close()
+	if _, err := Prune(dir, key(), 1); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := Open(dir, key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l2.Close() }()
+	_, err = l2.RecordsAfter(2, strings.Repeat("a", 64), 10)
+	var pe *PrunedError
+	if !errors.As(err, &pe) || pe.First <= 3 {
+		t.Fatalf("%v", err)
+	}
+	got, err := l2.RecordsAfter(pe.First-1, pe.PrevMAC, 5)
+	if err != nil || len(got) != 5 || got[0].Seq != pe.First {
+		t.Errorf("starting at the oldest record that is left: %v %v", got, err)
+	}
+}
+
+func TestRecordsAfterNeverReturnsATamperedRecord(t *testing.T) {
+	l, dir := smallLog(t, 30)
+	segs := segmentFiles(t, dir)
+	p := filepath.Join(dir, segs[0].Name)
+	b, _ := os.ReadFile(p)                                                                                                  //nolint:gosec // test path
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), "config.edit.2", "config.edit.Y", 1)), 0o600); err != nil { //nolint:gosec // test path
+		t.Fatal(err)
+	}
+	if _, err := l.RecordsAfter(0, "", 100); err == nil {
+		t.Error("a changed record was handed out")
+	}
+}
+
+func TestChangedSignalsEveryAppend(t *testing.T) {
+	l, _ := open(t)
+	select {
+	case <-l.Changed():
+		t.Fatal("a signal before any record")
+	default:
+	}
+	appendN(t, l, 3)
+	select {
+	case <-l.Changed():
+	case <-time.After(time.Second):
+		t.Fatal("no signal after records")
+	}
+	select {
+	case <-l.Changed():
+		t.Error("one signal covers the records written since the last one")
+	default:
+	}
+}
+
+// ---- the forwarding review's findings -------------------------------------------------------------
+
+func TestRecordsAfterNeedsTheMACOfTheRecordItFollowsAndChecksIt(t *testing.T) {
+	l, _ := smallLog(t, 40)
+	all, _ := l.RecordsAfter(0, "", 1000)
+	if _, err := l.RecordsAfter(10, "", 5); err == nil {
+		t.Error("a position past the start without the MAC of its record: the first record would follow nothing")
+	}
+	if _, err := l.RecordsAfter(0, all[0].MAC, 5); err == nil {
+		t.Error("position 0 takes no MAC")
+	}
+	if _, err := l.RecordsAfter(40, all[38].MAC, 5); err == nil {
+		t.Error("at the end of the log the MAC given was not compared with the newest record's")
+	}
+	if got, err := l.RecordsAfter(40, all[39].MAC, 5); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestRecordsAfterChecksTheMACAtThePrunedBaseToo(t *testing.T) {
+	l, dir := smallLog(t, 60)
+	_ = l.Close()
+	if _, err := Prune(dir, key(), 1); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := Open(dir, key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l2.Close() }()
+	var pe *PrunedError
+	if _, err := l2.RecordsAfter(1, strings.Repeat("a", 64), 5); !errors.As(err, &pe) {
+		t.Fatal(err)
+	}
+	if _, err := l2.RecordsAfter(pe.First-1, strings.Repeat("e", 64), 5); err == nil {
+		t.Error("a MAC that is not the base's was accepted at the base")
+	}
+	if got, err := l2.RecordsAfter(pe.First-1, pe.PrevMAC, 5); err != nil || len(got) != 5 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestRecordsAfterRefusesASealedSegmentThatEndsInHalfARecord(t *testing.T) {
+	l, dir := smallLog(t, 30)
+	segs := segmentFiles(t, dir)
+	f, err := os.OpenFile(filepath.Join(dir, segs[0].Name), os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // test path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"seq":`); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := l.RecordsAfter(0, "", 1000); err == nil {
+		t.Error("records after a cut-short segment were handed out as if nothing were missing")
+	}
+}
+
+func TestSequentialBatchesReuseTheirPlaceInsteadOfScanningAgain(t *testing.T) {
+	l, _ := smallLog(t, 200)
+	var prev string
+	var after uint64
+	n := 0
+	for {
+		got, err := l.RecordsAfter(after, prev, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		for _, r := range got {
+			if r.Seq != after+1 {
+				t.Fatalf("record %d after %d", r.Seq, after)
+			}
+			after, prev = r.Seq, r.MAC
+			n++
+		}
+	}
+	if n != 200 {
+		t.Errorf("%d records", n)
+	}
+	if l.tailReuse < 20 {
+		t.Errorf("only %d of the batches continued where the one before ended", l.tailReuse)
+	}
+	// a record written meanwhile is found too, in the active file
+	appendN(t, l, 2)
+	got, err := l.RecordsAfter(after, prev, 7)
+	if err != nil || len(got) != 2 || got[0].Seq != 201 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestSignSealsDataWithTheLogKeyAndALabel(t *testing.T) {
+	l, _ := open(t)
+	a := l.Sign("forward", "5", "abc")
+	if a == "" || a != l.Sign("forward", "5", "abc") {
+		t.Error("not stable")
+	}
+	for name, other := range map[string]string{"label": l.Sign("other", "5", "abc"), "part": l.Sign("forward", "6", "abc"), "split": l.Sign("forward", "5a", "bc")} {
+		if other == a {
+			t.Errorf("a different %s gives the same seal", name)
+		}
 	}
 }
