@@ -25,7 +25,7 @@ Status key: [ ] not started, [~] in progress, [x] done. Update this file in ever
 - [ ] Sign our RPMs. (The Kamailio repo is already pinned with gpgcheck and repo_gpgcheck, and its key fingerprint is verified at build time.)
 - [x] `osbc-render` (`cmd/osbc-render`, `internal/deploy`): strict config parse, render, atomic install of the generated files. Open: a VM role / package that runs it at boot and on change, with `kamailio -c` and a reload.
 - [ ] Config engine and API v1 (trunks, routes, manipulation); OpenAPI spec
-- [ ] CLI core (`osbc-cli`)
+- [x] CLI core (`osbc-cli`, 2026-11-30, [CLI.md](CLI.md)). Open: tab completion and history, a command tree generated from the OpenAPI document, `show version` with the AGPL section 13 source link.
 - [ ] **ACTION ITEM (own PR + security review): configuration export and import.** One versioned JSON document (the same one `osbc-render` consumes, with a `version` field and migrations for older ones) that the API, CLI (`copy`/`write`, batch mode) and GUI can export and import, so a configuration can be backed up, moved to another SBC, cloned for a lab, diffed, and carried across an upgrade.
   - Export: the whole configuration or chosen sections; secrets (TLS keys, API tokens, license files, Vault or HA credentials) are excluded by default and only included in a passphrase-encrypted bundle; host-bound items (the license, host ID, interface addresses) are marked so they are not blindly copied to another host.
   - Import: strict parse (the `config.Parse` rules), full validation, a dry run that shows a diff against the running configuration, atomic apply with an automatic rollback if `kamailio -c` or the reload fails, an audit log entry, and a clear refusal for a newer document than this build understands.
