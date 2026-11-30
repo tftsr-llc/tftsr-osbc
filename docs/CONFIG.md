@@ -142,3 +142,13 @@ whatever script sits at that path: deploy the config and the script together and
 host names in `o=` user names and other free-text identifiers pass through, as do non-dotted IPv4 spellings
 (`3325256711`, `0xc6.0x33.0x64.7`) inside free text; `s=` lines may contain a dotted quad (a version number is
 legal there).
+
+## Exporting and importing a configuration
+
+`config export` (CLI) and `GET /v1/config/export` (API) write the configuration, or chosen sections of it, as a versioned document; `config import`
+and `POST /v1/config/import` load one into the candidate ([API.md](API.md#export-and-import), [CLI.md](CLI.md)). The document is the configuration inside an
+envelope (`format`, `version`, `exported_at`, `sections`, `host_bound`, `config`); `osbc-render` and the configuration store keep reading the bare
+configuration. The current document version is 1. A document of an older version is migrated on import (a golden document of every released version, made from a configuration that uses every
+section, must keep importing); a document of a newer version is refused. Every section a document lists has an entry, an empty one written out. The configuration never contains key material (only paths under `/etc/osbc/tls`), so a
+document holds no secret; the private keys, API tokens and the license file are not part of it and are moved by hand until an encrypted bundle exists.
+The sections `listen` and `rtpengine` are host-bound and are not taken by an import unless asked.

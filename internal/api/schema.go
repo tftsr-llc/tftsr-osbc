@@ -5,6 +5,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
@@ -12,7 +13,11 @@ import (
 	"time"
 )
 
-var timeType = reflect.TypeOf(time.Time{})
+var (
+	timeType = reflect.TypeOf(time.Time{})
+	// rawType is a JSON value kept as it came (a document inside a request): any JSON, not the base64 string its byte slice type suggests.
+	rawType = reflect.TypeOf(json.RawMessage{})
+)
 
 // schemaOf returns the JSON Schema of the Go value's type, with every struct type put in comps (the document's components/schemas) and
 // referred to by $ref. A nil value has no schema. Field names and "omitempty" follow encoding/json, and a struct refuses unknown
@@ -30,6 +35,9 @@ func typeSchema(t reflect.Type, comps map[string]any) any {
 	}
 	if t == timeType {
 		return map[string]any{"type": "string", "format": "date-time"}
+	}
+	if t == rawType {
+		return map[string]any{}
 	}
 	switch t.Kind() {
 	case reflect.String:

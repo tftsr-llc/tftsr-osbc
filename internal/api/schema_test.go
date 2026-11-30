@@ -126,3 +126,19 @@ func TestANilBodyHasNoSchemaAndAScalarIsInline(t *testing.T) {
 		t.Errorf("%v", s)
 	}
 }
+
+func TestARawJSONValueIsFreeFormAndNotAString(t *testing.T) {
+	type body struct {
+		Doc json.RawMessage `json:"doc"`
+	}
+	comps := map[string]any{}
+	schemaOf(body{}, comps)
+	for _, c := range comps {
+		props := c.(map[string]any)["properties"].(map[string]any)
+		if d, _ := props["doc"].(map[string]any); len(d) != 0 {
+			t.Fatalf("a raw JSON value must have an empty (any) schema, got %v", d)
+		}
+		return
+	}
+	t.Fatal("no component")
+}

@@ -523,17 +523,30 @@ func (s *Store) RevertError() error {
 // SetCandidate replaces the candidate with c, which must pass the configuration's own validation and be small enough to be read back
 // from the store, if baseRev is the candidate's current revision (ErrConflict otherwise). It returns the new revision.
 func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, error) {
-	if err := c.Validate(); err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	if n := len(canonical(c)); n > maxCanonical {
-		return 0, fmt.Errorf("%w: the document is too large once stored (%d bytes, the limit is %d)", ErrInvalid, n, maxCanonical)
+	if err := s.checkCandidate(c); err != nil {
+		return 0, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if baseRev != s.st.CandRev {
 		return 0, ErrConflict
 	}
+	return s.setLocked(actor, c)
+}
+
+// checkCandidate is what a configuration must pass to be a candidate.
+func (s *Store) checkCandidate(c config.Config) error {
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if n := len(canonical(c)); n > maxCanonical {
+		return fmt.Errorf("%w: the document is too large once stored (%d bytes, the limit is %d)", ErrInvalid, n, maxCanonical)
+	}
+	return nil
+}
+
+// setLocked stores c as the candidate (s.mu held, c checked) and returns the new revision.
+func (s *Store) setLocked(actor string, c config.Config) (int, error) {
 	d, err := s.writeDoc(c)
 	if err != nil {
 		return 0, err
@@ -548,6 +561,63 @@ func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, e
 	s.sweepLocked()
 	_ = actor
 	return s.st.CandRev, nil
+}
+
+// ImportOutcome is what Import made: the configuration, the revision and whether it was stored, and the change it makes against the
+// running configuration as a unified diff.
+type ImportOutcome struct {
+	Config   config.Config
+	Revision int
+	Stored   bool
+	Diff     string
+}
+
+// Import builds a configuration from the one it is based on and, if store is set, makes it the candidate. merge gets the base (the
+// candidate while there is one, else the running configuration, else the empty one) and returns the result; it runs under the store's lock, so
+// the base it saw is the one the result replaces: nothing can change the candidate or what runs between the two. With store, baseRev must be
+// the candidate's revision (ErrConflict otherwise, before merge runs). An error of merge is returned as it is; a result that fails the
+// candidate's checks is ErrInvalid. merge must not call the store, and should do only what is bounded: it runs under the lock (a caller
+// decodes a document before, outside it). The diff is made after the lock is let go.
+func (s *Store) Import(actor string, baseRev int, store bool, merge func(base config.Config) (config.Config, error)) (ImportOutcome, error) {
+	out, old, err := s.importLocked(actor, baseRev, store, merge)
+	if err != nil {
+		return ImportOutcome{}, err
+	}
+	out.Diff = unifiedDiff(string(old), string(canonical(out.Config)))
+	return out, nil
+}
+
+// importLocked is the part of Import that holds the lock, which is let go by a defer: a panic in merge must not leave the store locked
+// (the automatic revert of an unconfirmed commit needs it). It returns the running configuration's text for the diff.
+func (s *Store) importLocked(actor string, baseRev int, store bool, merge func(base config.Config) (config.Config, error)) (ImportOutcome, []byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if store && baseRev != s.st.CandRev {
+		return ImportOutcome{}, nil, ErrConflict
+	}
+	var base config.Config
+	switch {
+	case s.cand != nil:
+		base = *s.cand
+	case s.run != nil:
+		base = *s.run
+	}
+	c, err := merge(base)
+	if err == nil {
+		err = s.checkCandidate(c)
+	}
+	if err != nil {
+		return ImportOutcome{}, nil, err
+	}
+	out := ImportOutcome{Config: c}
+	if store {
+		rev, err := s.setLocked(actor, c)
+		if err != nil {
+			return ImportOutcome{}, nil, err
+		}
+		out.Revision, out.Stored = rev, true
+	}
+	return out, s.runningText(), nil
 }
 
 // DiscardCandidate drops the candidate (if baseRev is its revision).
@@ -573,18 +643,24 @@ func (s *Store) DiscardCandidate(actor string, baseRev int) error {
 }
 
 // Diff shows what a commit would change: the candidate against the running configuration, as a unified diff of their canonical forms
-// (nothing at all when they are the same).
+// (nothing at all when they are the same). The comparison is made after the store's lock is let go.
 func (s *Store) Diff() (string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.cand == nil {
+		s.mu.Unlock()
 		return "", ErrNoCandidate
 	}
-	var old []byte
-	if s.run != nil {
-		old = canonical(*s.run)
+	old, next := s.runningText(), canonical(*s.cand)
+	s.mu.Unlock()
+	return unifiedDiff(string(old), string(next)), nil
+}
+
+// runningText is the canonical form of the running configuration, nil when there is none (s.mu held).
+func (s *Store) runningText() []byte {
+	if s.run == nil {
+		return nil
 	}
-	return unifiedDiff(string(old), string(canonical(*s.cand))), nil
+	return canonical(*s.run)
 }
 
 // ---- committing ----------------------------------------------------------------------------------

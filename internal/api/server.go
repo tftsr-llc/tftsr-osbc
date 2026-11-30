@@ -31,7 +31,10 @@ const (
 	loginSource, loginGlobal  = 10, 40  // failed logins
 	authedActor, authedGlobal = 30, 120 // refusals and failures of authenticated callers
 	readsActor, readsGlobal   = 60, 240 // audited reads that succeeded (listings of users, tokens, the audit log)
-	maxBudgetKeys             = 4096
+	// exports of the configuration are audited too, in a budget of their own: a role that may only read the configuration must not be able to use
+	// up the one the administrators' listings are recorded in.
+	exportsActor, exportsGlobal = 60, 240
+	maxBudgetKeys               = 4096
 	// verifyEvery is the least time between two verifications of the audit log, which reads all of it.
 	verifyEvery = 5 * time.Second
 	// listEvery is the least time between two reads of the audit log's records (each one verifies the whole log).
@@ -71,6 +74,8 @@ type Route struct {
 	Status      int             // the success status, 200 when zero
 	Audited     bool            // every call, success or failure, is an audit record
 	Handler     Handler
+	// MaxBody, when set, is the largest request body the route takes, in place of maxBody (the import of a document that may be larger).
+	MaxBody int64
 	// CheckBody, when set, looks at the raw body before it is decoded (a check the decoder cannot make, such as a key given twice).
 	CheckBody func(raw []byte) error
 	// LongRunning gives the response a longer write deadline (longRunningWrite): the handler may take minutes (a commit checks and restarts a service).
@@ -220,6 +225,7 @@ type Server struct {
 	logins   budget // failed logins
 	authed   budget // refusals and failures of authenticated callers
 	reads    budget // audited reads that succeeded
+	exports  budget // audited exports of the configuration that succeeded
 	lastCall map[string]time.Time
 }
 
@@ -239,7 +245,7 @@ func New(d Deps) (*Server, error) {
 	}
 	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{},
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
-		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal)}
+		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
 	s.routes = append(s.baseRoutes(), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
@@ -429,7 +435,7 @@ func (s *Server) writeSummary(sm *summary) {
 func (s *Server) Flush() {
 	s.mu.Lock()
 	var out []*summary
-	for _, b := range []*budget{&s.pre, &s.logins, &s.authed, &s.reads} {
+	for _, b := range []*budget{&s.pre, &s.logins, &s.authed, &s.reads, &s.exports} {
 		if sm := b.take(); sm != nil {
 			out = append(out, sm)
 		}
@@ -572,11 +578,15 @@ func decode(w http.ResponseWriter, r *http.Request, rt Route) (any, *Error) {
 	if !contentTypeIsJSON(r) {
 		return nil, errf(http.StatusUnsupportedMediaType, "unsupported_media_type", "the body must be application/json")
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	limit := int64(maxBody)
+	if rt.MaxBody > 0 {
+		limit = rt.MaxBody
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			return nil, errf(http.StatusRequestEntityTooLarge, "too_large", "the body is larger than %d bytes", maxBody)
+			return nil, errf(http.StatusRequestEntityTooLarge, "too_large", "the body is larger than %d bytes", limit)
 		}
 		return nil, errf(http.StatusBadRequest, "invalid", "the body could not be read")
 	}
@@ -678,7 +688,8 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 }
 
 // record writes the audit record of a call. why is the reason of a refusal or failure. Failures and refusals are written within a
-// budget (a failed login, one of an authenticated caller); successes always are.
+// budget (a failed login, one of an authenticated caller); a successful read is written within the budget of reads, or of exports for the
+// export of the configuration; every other success always is.
 func (s *Server) record(c *Call, rt Route, result, why string) error {
 	switch {
 	case result != audit.ResultOK && rt.OperationID == "login":
@@ -687,6 +698,10 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		}
 	case result != audit.ResultOK:
 		if !s.admit(&s.authed, nonEmpty(c.actor, c.Source)) {
+			return nil
+		}
+	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
+		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
 	case rt.Method == http.MethodGet:

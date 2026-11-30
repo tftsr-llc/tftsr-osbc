@@ -135,6 +135,28 @@ process owns the directory).
 - **Rollback.** `POST /v1/config/rollback {version}` makes an earlier version the running configuration again, as a new version; the
   candidate is left alone.
 - **History.** `GET /v1/config/versions`: number, time, who, note and digest of each, with the commit that waits for its confirmation.
+- **Export and import.** The exchange document (`internal/configdoc`) is `{"format":"osbc-config","version":1,"exported_at":...,"sections":[...],
+  "host_bound":[...],"config":{...}}`: the configuration, or the chosen sections of it, in an envelope that carries a version. Every section
+  the document lists has an entry in `config`; an empty one is written out (`"emergency": null`, `"tls_contexts": []`), so a trimmed or
+  truncated document cannot silently empty a section (an entry that is missing is refused). The configuration holds paths to key files and no
+  key material, so an export holds no secret (a test fails when a field whose name could hold one is added without a review).
+  `GET /v1/config/export` gives the running configuration as a document (`?source=candidate` the candidate; `?sections=trunks,routes` only those
+  sections, `listen rtpengine trunks routes timers security tls_contexts emergency`; any other query is refused) and is an audit record
+  (`config.export`: who, `source`, `sections`; never the configuration), recorded within a budget of its own (see the audit budgets below). `POST /v1/config/import {revision, document, dry_run,
+  include_host_bound}` reads a document strictly (an unknown or repeated key, a wrong type in any section it carries, a `host_bound` that is not
+  what its sections imply, a section it does not know, a version newer than the build reads, a result that fails validation, a document over the
+  limit of 2 MiB (the request body may be up to 4 KiB larger, for its own fields) are all refused with the reason, and nothing changes), merges the sections the document names into the stored
+  candidate (the running configuration when there is none; the sections it does not name are kept), and answers `applied`, `skipped`,
+  `cleared` (applied sections that had content and that the document empties), `changed` and the `diff` against the running configuration.
+  The base is read and the result written under one lock, so the result is built on what it replaces. Without `dry_run` the result
+  becomes the candidate (`revision` must be the candidate's current one, as for an edit; 409 otherwise); **it never commits**, so the commit,
+  commit-confirm and rollback described above are the way to make it live and to get back. The API does not require a dry run first; the
+  interactive CLI does one. The host-bound sections (`listen`, `rtpengine`: the addresses and sockets of one host) are left alone, and listed
+  in `skipped`, unless `include_host_bound` is set, so a configuration cloned for another SBC does not take over the first one's addresses; a
+  document whose every section is left alone is refused (400), so no candidate is written for nothing. Documents of an older version are
+  migrated on import; a document of a newer one is refused with a request to upgrade first. Importing is a `config.edit` operation and
+  audited (`config.import`: who, `dry_run`, the sections `applied`, `skipped` and `cleared`, the first 12 digits of the result's digest,
+  `changed_lines`, the new `revision`; never the document).
 - **Audit.** Every edit, discard, commit, confirmation and rollback is a record: who, the digest (first 12 hex digits, `doc`, `before`,
   `after`), the revision, the version, the number of lines the commit changed, and the result (a failed commit is a record with its reason).
 
@@ -160,8 +182,8 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
-| `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions` | `config.read` | the running configuration, the candidate and its revision, the diff, the history |
-| `PUT /v1/config/candidate`, `DELETE /v1/config/candidate` | `config.edit` | |
+| `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions`, `GET /v1/config/export` | `config.read` | the running configuration, the candidate and its revision, the diff, the history, the configuration as an exchange document |
+| `PUT /v1/config/candidate`, `DELETE /v1/config/candidate`, `POST /v1/config/import` | `config.edit` | an import only loads the candidate |
 | `POST /v1/config/commit`, `POST /v1/config/confirm`, `POST /v1/config/rollback` | `config.commit` | |
 
 Every call that changes something is refused with 503 while the audit log cannot take a record (nothing is changed that cannot be
@@ -169,7 +191,7 @@ recorded), and answers 500 `audit_failed` if the record cannot be written after 
 failures are recorded within budgets a minute, one per kind, each with a limit per source (or per actor) and a global one, so that one
 caller cannot hide another's records behind its own flood: requests refused before authentication (a source outside the access list, an
 invalid token) 10 per source and 40 in all; failed logins 10 per source and 40 in all; refusals and failures of authenticated callers 30 per
-actor and 120 in all; audited reads that succeeded (listing users, tokens, the audit log) 60 per actor and 240 in all. What is left out is
+actor and 120 in all; audited reads that succeeded (listing users, tokens, the audit log) 60 per actor and 240 in all; exports of the configuration, which any role that reads the configuration may make, are recorded in a budget of their own (60 per actor and 240 in all a minute), so they cannot use up the one the listings above are recorded in. What is left out is
 counted and written as one `access.denied.suppressed` record (with its `kind` and the loudest `top` source or actor), when the next
 minute starts, every minute, and when the service stops. A logout by an API token changes nothing and is not recorded. Every record of an
 authenticated call says which credential made it (`via`: `session` or `api`) and, for an API token, which one (`tid`), so an API token

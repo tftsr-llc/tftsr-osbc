@@ -59,7 +59,7 @@ type command struct {
 // a typo or a wrong recall from the history must not drop calls on an emergency system.
 var destructiveCommands = map[string]bool{
 	"commit": true, "rollback": true, "discard": true, "load running": true,
-	"user delete": true, "user role": true, "user reset": true, "token revoke": true,
+	"config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true,
 }
 
 func (c command) destructive() bool { return destructiveCommands[strings.Join(c.words, " ")] }
@@ -132,6 +132,8 @@ func (s *Shell) commands() []command {
 		{[]string{"user", "delete"}, "NAME", "remove a user", (*Shell).userDelete},
 		{[]string{"token", "create"}, "NAME ROLE HOURS", "make an API token (shown once)", (*Shell).tokenCreate},
 		{[]string{"token", "revoke"}, "ID", "end an API token", (*Shell).tokenRevoke},
+		{[]string{"config", "export"}, "FILE|- [running|candidate] [SECTIONS]", "write the configuration to a new file as a versioned document (SECTIONS: trunks,routes ...)", (*Shell).cmdExport},
+		{[]string{"config", "import"}, "FILE [dry-run] [host-bound]", "load a document into the candidate (dry-run only shows the change; host-bound also takes listen and rtpengine)", (*Shell).cmdImport},
 		{[]string{"configure"}, "", "edit the candidate configuration", (*Shell).cmdConfigure},
 		{[]string{"exit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }},
 		{[]string{"quit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }},
@@ -391,6 +393,8 @@ func consequence(c command) string {
 		return "restarts the signalling service and drops the calls in progress"
 	case "discard", "load running":
 		return "drops the edits"
+	case "config import":
+		return "replaces what the document names in the stored candidate"
 	}
 	return "changes who can get in"
 }

@@ -31,7 +31,7 @@ osbc# login alice                (asks for the password without showing it)
 - `-json` makes `show` print the API's answers as JSON. Words may be shortened while they are not ambiguous (`sh st` is `show status`); `?`
   or `help` lists the commands, `show config ?` those under `show config`. Everything the server sends is cleaned of control characters
   before it is printed (JSON output shows them as \\uXXXX), so it cannot move the cursor or forge a line. Commands that restart the signalling
-  service, drop data or change who can get in (`commit`, `rollback`, `discard`, `load running`, `user role|reset|delete`, `token revoke`) must be
+  service, drop data or change who can get in (`commit`, `rollback`, `discard`, `load running`, `config import`, `user role|reset|delete`, `token revoke`) must be
   typed in full, and at a terminal `commit` and `rollback` show the change and the price and ask for `yes`. Ctrl-C cancels the command that is
   running, not the shell; a line over 64 KiB is refused.
 
@@ -43,6 +43,8 @@ osbc# login alice                (asks for the password without showing it)
 | `show config running [PATH]` | the configuration that runs, or a part of it | `config.read` |
 | `show config candidate [PATH]` | the stored candidate | `config.read` |
 | `show config diff` / `show config versions` | what a commit would change / the history, with a commit that waits for confirmation | `config.read` |
+| `config export FILE\|- [running\|candidate] [SECTIONS]` | write the configuration (or `SECTIONS`, a comma list such as `trunks,routes`) as a versioned document to a **new** file of mode 0600 (never over an existing file, and the file itself is never a link; `-` prints it); the file is made only after the server has answered | `config.read` |
+| `config import FILE [dry-run] [host-bound]` | load a document into the candidate and show the change against the running configuration; `dry-run` stores nothing; the host-bound sections `listen` and `rtpengine` are left alone unless `host-bound` is given; sections the document leaves empty that have content now are named (`empties:`). The file must be a regular file (not a link) of at most 2 MiB. At a terminal it shows the change and asks for `yes` first, and says so if what is stored differs from what was shown. It never commits: `configure`, `diff`, `commit` follow. Must be typed in full; not available in the configuration mode | `config.edit` |
 | `show users` / `show tokens` | the users and the API tokens | `users.manage` |
 | `show audit [COUNT]` / `show audit verify` | the newest audit records / check the whole log | `audit.read` |
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |

@@ -841,3 +841,86 @@ func TestACommitThatFailedForCertainStillClearsItsIntent(t *testing.T) {
 		t.Errorf("a refused commit does not block the next one: %v", err)
 	}
 }
+
+func TestImportMergesOnTheBaseItReadsUnderTheLock(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	fa.err = nil
+	var saw []config.Config
+	merge := func(port int) func(config.Config) (config.Config, error) {
+		return func(base config.Config) (config.Config, error) {
+			saw = append(saw, base)
+			return cfg(port), nil
+		}
+	}
+	// nothing running, no candidate: the base is the empty configuration
+	out, err := s.Import("alice", 0, true, merge(5060))
+	if err != nil || !out.Stored || out.Revision != 1 || len(saw) != 1 || saw[0].Trunks != nil {
+		t.Fatalf("%+v %v %v", out, err, saw)
+	}
+	// a candidate is the base while there is one
+	if _, err := s.Import("alice", 1, false, merge(5099)); err != nil || saw[1].Trunks[0].Port != 5060 {
+		t.Fatalf("%v %+v", err, saw)
+	}
+	if c, rev, _ := s.Candidate(); rev != 1 || c.Trunks[0].Port != 5060 {
+		t.Fatal("a dry run stored something")
+	}
+	// after a commit the candidate is gone and the running configuration is the base, whatever the revision the caller read
+	if _, err := s.Commit("alice", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Import("alice", 1, true, merge(5070)); err != nil || saw[2].Trunks[0].Port != 5060 {
+		t.Fatalf("%v %+v", err, saw)
+	}
+}
+
+func TestImportRefusesAStaleRevisionBeforeMergingAndPassesTheMergeErrorOn(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	fa.err = nil
+	called := false
+	if _, err := s.Import("alice", 7, true, func(config.Config) (config.Config, error) { called = true; return cfg(5060), nil }); !errors.Is(err, ErrConflict) || called {
+		t.Fatalf("%v (merge called: %v)", err, called)
+	}
+	boom := errors.New("the merge says no")
+	if _, err := s.Import("alice", 0, true, func(config.Config) (config.Config, error) { return config.Config{}, boom }); !errors.Is(err, boom) {
+		t.Fatalf("%v", err)
+	}
+	bad := cfg(5060)
+	bad.Routes[0].Trunk = "nobody"
+	if _, err := s.Import("alice", 0, true, func(config.Config) (config.Config, error) { return bad, nil }); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("%v", err)
+	}
+	if _, _, ok := s.Candidate(); ok || s.CandidateRevision() != 0 {
+		t.Error("a refused import stored something")
+	}
+}
+
+func TestImportShowsTheChangeAgainstTheRunningConfiguration(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	fa.err = nil
+	mustCommit(t, s, 5060)
+	out, err := s.Import("alice", s.CandidateRevision(), false, func(config.Config) (config.Config, error) { return cfg(5099), nil })
+	if err != nil || !strings.Contains(out.Diff, `+      "port": 5099`) || out.Stored {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+func TestAPanicInTheMergeLeavesTheStoreUsable(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	fa.err = nil
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = s.Import("alice", 0, true, func(config.Config) (config.Config, error) { panic("the merge failed") })
+	}()
+	done := make(chan struct{})
+	go func() {
+		s.Candidate()
+		s.Versions()
+		_, _ = s.Import("alice", 0, false, func(config.Config) (config.Config, error) { return cfg(5060), nil })
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the store's lock is still held after a panic in the merge")
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -76,6 +77,32 @@ type VersionsResponse struct {
 	RevertError string             `json:"revert_error,omitempty"`
 }
 
+// ImportRequest loads a configuration document (see internal/configdoc) into the candidate, or with DryRun only shows what that would
+// change. Revision is the candidate's revision as read last (0 for the first edit) and is not used by a dry run. A document that names only
+// some sections replaces those and leaves the others as the stored candidate (or the running configuration, with no candidate) has them;
+// the host-bound sections (listen, rtpengine) are left alone unless IncludeHostBound is set.
+type ImportRequest struct {
+	Revision         int             `json:"revision"`
+	Document         json.RawMessage `json:"document"`
+	DryRun           bool            `json:"dry_run,omitempty"`
+	IncludeHostBound bool            `json:"include_host_bound,omitempty"`
+}
+
+// ImportResponse says what an import took, what it left alone, and what it changes against the running configuration. Stored is true when
+// the candidate was replaced (Revision is then its new revision); nothing is running until a commit.
+type ImportResponse struct {
+	Applied  []string `json:"applied"`
+	Skipped  []string `json:"skipped"`
+	Cleared  []string `json:"cleared"` // applied sections that were not empty and that the document empties
+	Changed  bool     `json:"changed"`
+	Diff     string   `json:"diff"`
+	Stored   bool     `json:"stored"`
+	Revision int      `json:"revision,omitempty"`
+}
+
+// importEnvelope is the room an import request has for its own fields around the document.
+const importEnvelope = 4096
+
 const maxMessage = 1500
 
 // cleanMessage makes the text of an error fit an answer: valid text, controls other than a newline or tab replaced, cut at a character.
@@ -122,6 +149,10 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Audited: true, Handler: h.confirm},
 		{Method: http.MethodPost, Path: "/v1/config/rollback", OperationID: "config.rollback", Summary: "Make an earlier version the running configuration again",
 			Auth: AuthPermission, Permission: auth.PermConfigCommit, Request: RollbackRequest{}, Response: CommitResponse{}, Audited: true, LongRunning: true, Handler: h.rollback},
+		{Method: http.MethodGet, Path: "/v1/config/export", OperationID: "config.export", Summary: "The running configuration (query source=candidate for the candidate) as a versioned document, whole or chosen sections (query sections=trunks,routes)",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: configdoc.Document{}, Audited: true, Handler: h.export},
+		{Method: http.MethodPost, Path: "/v1/config/import", OperationID: "config.import", Summary: "Load an exported document into the candidate (or with dry_run only show what it would change); a commit makes it live",
+			Auth: AuthPermission, Permission: auth.PermConfigEdit, Request: ImportRequest{}, Response: ImportResponse{}, Audited: true, Handler: h.importDoc, CheckBody: config.CheckKeys, MaxBody: configdoc.MaxBytes + importEnvelope},
 		{Method: http.MethodGet, Path: "/v1/config/versions", OperationID: "config.versions", Summary: "The history of the running configuration, newest first",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: VersionsResponse{}, Handler: h.versions},
 	}
@@ -156,6 +187,106 @@ func (h *configHandlers) setCandidate(c *Call) (any, error) {
 	}
 	c.Note("revision", strconv.Itoa(rev))
 	return RevisionResponse{Revision: rev}, nil
+}
+
+// export gives the running configuration, or the candidate, as a document.
+func (h *configHandlers) export(c *Call) (any, error) {
+	q := c.R.URL.Query()
+	for k, v := range q {
+		if (k != "source" && k != "sections") || len(v) != 1 {
+			return nil, errf(http.StatusBadRequest, "invalid", "the query takes source=running|candidate and sections=a,b once each")
+		}
+	}
+	source := q.Get("source")
+	var cfg config.Config
+	switch source {
+	case "", "running":
+		run, ok := h.cs.Running()
+		if !ok {
+			return nil, errf(http.StatusNotFound, "no_running_config", "no configuration has been committed yet")
+		}
+		cfg = run
+	case "candidate":
+		cand, _, ok := h.cs.Candidate()
+		if !ok {
+			return nil, errf(http.StatusNotFound, "no_candidate", "there is no candidate configuration")
+		}
+		cfg = cand
+	default:
+		return nil, errf(http.StatusBadRequest, "invalid", "source is running or candidate")
+	}
+	var sections []string
+	if _, ok := q["sections"]; ok {
+		if q.Get("sections") == "" {
+			return nil, errf(http.StatusBadRequest, "invalid", "sections names at least one section")
+		}
+		sections = strings.Split(q.Get("sections"), ",")
+	}
+	d, err := configdoc.Build(cfg, sections, c.srv.deps.Now())
+	if err != nil {
+		return nil, errf(http.StatusBadRequest, "invalid", "%s", cleanMessage(err.Error(), maxMessage))
+	}
+	if source == "" {
+		source = "running"
+	}
+	c.Target(source)
+	c.Note("source", source)
+	c.Note("sections", strings.Join(d.Sections, ","))
+	return d, nil
+}
+
+// importDoc reads a document against the stored candidate (the running configuration when there is none), shows the change and, unless it is
+// a dry run, stores the result as the candidate. The store reads the base and writes the result under one lock, so the result is built on
+// what it replaces. It never commits.
+func (h *configHandlers) importDoc(c *Call) (any, error) {
+	req := c.Body.(*ImportRequest)
+	c.Target("candidate")
+	c.Note("dry_run", strconv.FormatBool(req.DryRun))
+	if len(req.Document) == 0 {
+		return nil, errf(http.StatusBadRequest, "invalid", "the request needs the document")
+	}
+	// the document is read and checked on its own before the store's lock is taken; only the merge with the base runs under it
+	doc, err := configdoc.Decode(req.Document)
+	if err != nil {
+		return nil, errf(http.StatusBadRequest, "invalid", "%s", cleanMessage(err.Error(), maxMessage))
+	}
+	var res configdoc.Result
+	out, err := h.cs.Import(c.P.Name, req.Revision, !req.DryRun, func(base config.Config) (config.Config, error) {
+		r, err := doc.Merge(base, configdoc.ImportOptions{IncludeHostBound: req.IncludeHostBound})
+		if err != nil {
+			return config.Config{}, errf(http.StatusBadRequest, "invalid", "%s", cleanMessage(err.Error(), maxMessage))
+		}
+		if len(r.Applied) == 0 {
+			return config.Config{}, errf(http.StatusBadRequest, "invalid", "the document takes nothing: every section it names is host-bound (%s) and is left alone unless include_host_bound is set", strings.Join(r.Skipped, ", "))
+		}
+		res = r
+		return r.Config, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp := ImportResponse{Applied: nonNil(res.Applied), Skipped: nonNil(res.Skipped), Cleared: nonNil(res.Cleared), Changed: out.Diff != "", Diff: out.Diff}
+	c.Note("doc", short(cfgstore.Digest(out.Config)))
+	c.Note("applied", strings.Join(resp.Applied, ","))
+	if len(resp.Skipped) > 0 {
+		c.Note("skipped", strings.Join(resp.Skipped, ","))
+	}
+	if len(resp.Cleared) > 0 {
+		c.Note("cleared", strings.Join(resp.Cleared, ","))
+	}
+	c.Note("changed_lines", strconv.Itoa(changedLines(out.Diff)))
+	if out.Stored {
+		c.Note("revision", strconv.Itoa(out.Revision))
+		resp.Stored, resp.Revision = true, out.Revision
+	}
+	return resp, nil
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func (h *configHandlers) discard(c *Call) (any, error) {

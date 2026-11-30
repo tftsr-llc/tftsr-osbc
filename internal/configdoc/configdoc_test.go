@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package configdoc
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+)
+
+// update rewrites the golden document: only for a deliberate, reviewed change that comes with a new version and a migration.
+var update = flag.Bool("update", false, "rewrite testdata/v1_full.json")
+
+var fixedNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+func sample() config.Config {
+	return config.Config{
+		Listen:    config.Listen{Address: "192.0.2.10", UDPPort: 5060, TCPPort: 5060},
+		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
+		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}},
+		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
+		Timers:    config.Timers{RingSeconds: 120, MaxCallSeconds: 7200},
+	}
+}
+
+// full sets every field of the configuration (TestTheFullSampleSetsEveryField keeps it so), so that the golden document and the round trip
+// cover each JSON name: renaming one would otherwise refuse the backups that carry it.
+func full() config.Config {
+	c := sample()
+	c.Listen.TLSPort = 5061
+	c.Listen.TLSContext = "main"
+	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional"}}
+	c.Trunks = []config.Trunk{
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", MaxCalls: 50, EmergencyReserved: 5, Redirects: "pass", Sources: []string{"203.0.113.7"},
+			Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060}}},
+		{Name: "psap-1", Host: "psap1.example.net", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
+	}
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
+	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
+	return c
+}
+
+func allFeatures() license.Entitlements {
+	return license.Entitlements{Version: 1, Edition: "test", HostID: license.AnyHost, MaxSessions: 1000, Perpetual: true,
+		Features: []license.Feature{license.FeatureCore, license.FeatureTLS, license.FeatureNENA, license.FeatureHA}}
+}
+
+func mustExport(t *testing.T, c config.Config, sections []string) []byte {
+	t.Helper()
+	raw, err := Export(c, sections, fixedNow)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	return raw
+}
+
+type exported struct {
+	Format     string                     `json:"format"`
+	Version    int                        `json:"version"`
+	ExportedAt string                     `json:"exported_at"`
+	Sections   []string                   `json:"sections"`
+	HostBound  []string                   `json:"host_bound"`
+	Config     map[string]json.RawMessage `json:"config"`
+}
+
+func decode(t *testing.T, raw []byte) exported {
+	t.Helper()
+	var e exported
+	if err := json.Unmarshal(raw, &e); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, raw)
+	}
+	return e
+}
+
+func TestExportWholeConfigurationHasTheEnvelope(t *testing.T) {
+	e := decode(t, mustExport(t, sample(), nil))
+	if e.Format != "osbc-config" || e.Version != 1 {
+		t.Fatalf("format %q version %d", e.Format, e.Version)
+	}
+	if ts, err := time.Parse(time.RFC3339, e.ExportedAt); err != nil || !ts.Equal(fixedNow) || !strings.HasSuffix(e.ExportedAt, "Z") {
+		t.Fatalf("exported_at %q is not the UTC time given", e.ExportedAt)
+	}
+	if !reflect.DeepEqual(e.Sections, Sections) || len(Sections) == 0 {
+		t.Fatalf("sections %v, want all %v", e.Sections, Sections)
+	}
+	if !reflect.DeepEqual(e.HostBound, []string{"listen", "rtpengine"}) {
+		t.Fatalf("host_bound %v", e.HostBound)
+	}
+	for _, k := range []string{"listen", "rtpengine", "trunks", "routes", "timers"} {
+		if _, ok := e.Config[k]; !ok {
+			t.Errorf("config lacks %q", k)
+		}
+	}
+}
+
+func TestExportChosenSectionsOnly(t *testing.T) {
+	e := decode(t, mustExport(t, sample(), []string{"routes", "trunks"}))
+	if !reflect.DeepEqual(e.Sections, []string{"trunks", "routes"}) { // always in the canonical order
+		t.Fatalf("sections %v", e.Sections)
+	}
+	if len(e.Config) != 2 || e.Config["trunks"] == nil || e.Config["routes"] == nil {
+		t.Fatalf("config has %v", e.Config)
+	}
+	if len(e.HostBound) != 0 {
+		t.Fatalf("a document without host-bound sections lists %v", e.HostBound)
+	}
+}
+
+func TestExportRefusesUnknownOrRepeatedSections(t *testing.T) {
+	for _, s := range [][]string{{"nope"}, {"trunks", "trunks"}, {""}, {"Trunks"}} {
+		if _, err := Export(sample(), s, fixedNow); err == nil {
+			t.Errorf("Export(%q) was accepted", s)
+		}
+	}
+}
+
+func TestExportIsDeterministic(t *testing.T) {
+	if a, b := mustExport(t, sample(), nil), mustExport(t, sample(), nil); !bytes.Equal(a, b) {
+		t.Fatal("two exports of the same configuration differ")
+	}
+}
+
+func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
+	c := full()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("the full sample is not valid: %v", err)
+	}
+	want, err := render.KamailioFor(c, allFeatures())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(mustExport(t, c, nil), config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if !reflect.DeepEqual(res.Config, c) {
+		t.Fatalf("the imported configuration differs:\n%+v\n%+v", res.Config, c)
+	}
+	got, err := render.KamailioFor(res.Config, allFeatures())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatal("the imported configuration renders differently")
+	}
+	if res.FromVersion != 1 {
+		t.Fatalf("FromVersion %d", res.FromVersion)
+	}
+}
+
+func TestImportDoesNotTakeHostBoundSectionsUnlessAsked(t *testing.T) {
+	other := sample()
+	other.Listen.Address = "192.0.2.99"
+	other.RTPEngine.MediaAddresses = []string{"192.0.2.99"}
+	doc := mustExport(t, sample(), nil)
+
+	res, err := Import(doc, other, ImportOptions{})
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if res.Config.Listen.Address != "192.0.2.99" || res.Config.RTPEngine.MediaAddresses[0] != "192.0.2.99" {
+		t.Fatalf("host-bound sections were taken: %+v %+v", res.Config.Listen, res.Config.RTPEngine)
+	}
+	if !reflect.DeepEqual(res.Skipped, []string{"listen", "rtpengine"}) {
+		t.Fatalf("Skipped %v", res.Skipped)
+	}
+	if res.Config.Timers.RingSeconds != 120 {
+		t.Fatal("the other sections were not taken")
+	}
+
+	res, err = Import(doc, other, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.Listen.Address != "192.0.2.10" || len(res.Skipped) != 0 {
+		t.Fatalf("with host-bound: %v %+v skipped %v", err, res.Config.Listen, res.Skipped)
+	}
+}
+
+func TestImportOnAnEmptyHostWithoutHostBoundSaysSo(t *testing.T) {
+	_, err := Import(mustExport(t, sample(), nil), config.Config{}, ImportOptions{})
+	if err == nil || !strings.Contains(err.Error(), "host-bound") {
+		t.Fatalf("got %v, want a refusal that names the host-bound sections", err)
+	}
+}
+
+func TestPartialImportKeepsTheOtherSections(t *testing.T) {
+	base := sample()
+	src := sample()
+	src.Timers = config.Timers{RingSeconds: 60, MaxCallSeconds: 3600}
+	src.Trunks[0].Host = "203.0.113.77"
+	res, err := Import(mustExport(t, src, []string{"timers"}), base, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Config.Timers.RingSeconds != 60 || res.Config.Trunks[0].Host != "203.0.113.5" {
+		t.Fatalf("got %+v", res.Config)
+	}
+	if !reflect.DeepEqual(res.Applied, []string{"timers"}) {
+		t.Fatalf("Applied %v", res.Applied)
+	}
+}
+
+func TestImportNeverChangesTheBase(t *testing.T) {
+	base := sample()
+	src := sample()
+	src.Trunks = append(src.Trunks, config.Trunk{Name: "carrier-b", Host: "203.0.113.6", Port: 5060, Transport: "udp"})
+	src.Routes = append(src.Routes, config.Route{Name: "ca", Prefix: "1604", Trunk: "carrier-b"})
+	if _, err := Import(mustExport(t, src, nil), base, ImportOptions{IncludeHostBound: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(base, sample()) {
+		t.Fatal("Import changed the base configuration")
+	}
+}
+
+func TestImportRefusesAnInvalidConfigurationAndChangesNothing(t *testing.T) {
+	src := sample()
+	src.Routes[0].Trunk = "no-such-trunk"
+	base := sample()
+	if _, err := Import(mustExport(t, src, nil), base, ImportOptions{IncludeHostBound: true}); err == nil {
+		t.Fatal("a configuration that fails validation was imported")
+	}
+	if !reflect.DeepEqual(base, sample()) {
+		t.Fatal("base changed")
+	}
+}
+
+func TestImportRefusesPathLikeValues(t *testing.T) {
+	doc := mustExport(t, sample(), nil)
+	for _, bad := range []string{"../../etc/shadow", "/etc/passwd", "a\x00b", "a/../b"} {
+		hostile := bytes.ReplaceAll(doc, []byte(`"carrier-a"`), []byte(`"`+jsonEscape(bad)+`"`))
+		if _, err := Import(hostile, config.Config{}, ImportOptions{IncludeHostBound: true}); err == nil {
+			t.Errorf("trunk name %q was imported", bad)
+		}
+	}
+}
+
+func jsonEscape(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
+}
+
+func TestImportRefusesWhatIsNotOurDocument(t *testing.T) {
+	good := string(mustExport(t, sample(), nil))
+	mut := func(from, to string) string {
+		if !strings.Contains(good, from) {
+			t.Fatalf("test bug: %q not in the document", from)
+		}
+		return strings.Replace(good, from, to, 1)
+	}
+	cases := map[string]string{
+		"wrong format":         mut(`"osbc-config"`, `"other"`),
+		"no format":            mut(`"format": "osbc-config",`, ``),
+		"newer version":        mut(`"version": 1`, `"version": 2`),
+		"version zero":         mut(`"version": 1`, `"version": 0`),
+		"negative version":     mut(`"version": 1`, `"version": -1`),
+		"string version":       mut(`"version": 1`, `"version": "1"`),
+		"fractional version":   mut(`"version": 1`, `"version": 1.5`),
+		"huge version":         mut(`"version": 1`, `"version": 99999999999999999999`),
+		"no version":           mut(`"version": 1,`, ``),
+		"unknown exported key": mut(`"format"`, `"extra": 1, "format"`),
+		"duplicate exported":   mut(`"format": "osbc-config"`, `"format": "osbc-config", "format": "osbc-config"`),
+		"folded duplicate":     mut(`"format": "osbc-config"`, `"format": "osbc-config", "FORMAT": "osbc-config"`),
+		"unknown config key":   mut(`"timers": {`, `"surprise": 1, "timers": {`),
+		"duplicate config key": mut(`"timers": {`, `"timers": {}, "timers": {`),
+		"sections not a list":  mut(`"sections": [`, `"sections": "x", "z": [`),
+		"unknown section":      mut(`"sections": [`, `"sections": ["bogus", `),
+		"repeated section":     mut(`"sections": [`, `"sections": ["trunks", `),
+		"null":                 `null`,
+		"array":                `[]`,
+		"string":               `"x"`,
+		"empty":                ``,
+		"two documents":        good + good,
+		"trailing garbage":     good + `x`,
+		"config is a list":     mut(`"config": {`, `"config": [{`),
+	}
+	for name, doc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Import([]byte(doc), config.Config{}, ImportOptions{IncludeHostBound: true}); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+func TestImportRefusesAConfigKeyOutsideTheListedSections(t *testing.T) {
+	doc := string(mustExport(t, sample(), []string{"timers"}))
+	doc = strings.Replace(doc, `"timers": {`, `"routes": [], "timers": {`, 1)
+	if _, err := Import([]byte(doc), sample(), ImportOptions{}); err == nil {
+		t.Fatal("a config key that the sections list does not name was accepted")
+	}
+}
+
+func TestNewerVersionMessageSaysWhatToDo(t *testing.T) {
+	doc := strings.Replace(string(mustExport(t, sample(), nil)), `"version": 1`, `"version": 7`, 1)
+	_, err := Import([]byte(doc), config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err == nil || !strings.Contains(err.Error(), "newer") || !strings.Contains(err.Error(), "7") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImportRefusesAHugeDocumentBySize(t *testing.T) {
+	good := mustExport(t, sample(), nil)
+	pad := bytes.Repeat([]byte(" "), MaxBytes) // white space: the document is otherwise valid
+	_, err := Import(append(append([]byte{}, good...), pad...), sample(), ImportOptions{IncludeHostBound: true})
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Import(append(append([]byte{}, good...), pad[:MaxBytes-len(good)]...), sample(), ImportOptions{IncludeHostBound: true}); err != nil {
+		t.Fatalf("a valid document of exactly the largest size was refused: %v", err)
+	}
+}
+
+func TestImportRefusesDeepNestingBySayingSo(t *testing.T) {
+	deep := strings.Repeat(`{"a":`, 200) + `1` + strings.Repeat(`}`, 200)
+	doc := `{"format":"osbc-config","version":1,"sections":["timers"],"config":{"timers":` + deep + `}}`
+	if _, err := Import([]byte(doc), sample(), ImportOptions{}); err == nil || !strings.Contains(err.Error(), "deeply") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestMigrationsRunInOrderFromTheDocumentsVersion(t *testing.T) {
+	oldCurrent, oldMig := current, migrations
+	t.Cleanup(func() { current, migrations = oldCurrent, oldMig })
+	current = 3
+	var order []int
+	migrations = map[int]migration{
+		1: func(d *doc) error { // 1 -> 2: the section "ring" became "timers"
+			order = append(order, 1)
+			if v, ok := d.Config["ring"]; ok {
+				d.Config["timers"] = v
+				delete(d.Config, "ring")
+				for i, s := range d.Sections {
+					if s == "ring" {
+						d.Sections[i] = "timers"
+					}
+				}
+			}
+			return nil
+		},
+		2: func(d *doc) error { order = append(order, 2); return nil },
+	}
+	old := `{"format":"osbc-config","version":1,"sections":["ring"],"config":{"ring":{"ring_seconds":45,"max_call_seconds":3600}}}`
+	res, err := Import([]byte(old), sample(), ImportOptions{})
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if !reflect.DeepEqual(order, []int{1, 2}) || res.FromVersion != 1 || res.Config.Timers.RingSeconds != 45 {
+		t.Fatalf("order %v from %d config %+v", order, res.FromVersion, res.Config.Timers)
+	}
+	if _, err := Import([]byte(strings.Replace(old, `"version":1`, `"version":2`, 1)), sample(), ImportOptions{}); err == nil {
+		t.Fatal("a version-2 document with the old section name was accepted") // only the 2 -> 3 migration runs: "ring" is unknown
+	}
+}
+
+func TestAMissingMigrationIsRefusedNotSkipped(t *testing.T) {
+	oldCurrent, oldMig := current, migrations
+	t.Cleanup(func() { current, migrations = oldCurrent, oldMig })
+	current = 2
+	migrations = map[int]migration{}
+	doc := `{"format":"osbc-config","version":1,"sections":[],"config":{}}`
+	if _, err := Import([]byte(doc), sample(), ImportOptions{}); err == nil {
+		t.Fatal("a document with no migration path was accepted")
+	}
+}
+
+func TestGoldenDocumentsOfEveryReleasedVersionStillImport(t *testing.T) {
+	files, _ := filepath.Glob("testdata/v*.json")
+	if len(files) == 0 {
+		t.Fatal("no golden documents")
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f) //nolint:gosec // test path
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true}); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+}
+
+func TestVersion1FormatIsPinned(t *testing.T) {
+	want, err := os.ReadFile("testdata/v1_full.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustExport(t, full(), nil)
+	if *update {
+		if err := os.WriteFile("testdata/v1_full.json", got, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want = got
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the version 1 export changed; that needs a new document version and a migration, not an edit of the golden file:\n%s", got)
+	}
+	res, err := Import(want, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || !reflect.DeepEqual(res.Config, full()) {
+		t.Fatalf("golden import: %v", err)
+	}
+}
+
+// reviewedFileFields are the fields whose names look like they could hold a secret and that hold a file name instead: each is checked against
+// the one shape a certificate, key or CA file reference may take (internal/config/tls.go) and never holds key material.
+var reviewedFileFields = map[string]bool{
+	"Config.TLSContexts.CertificateFile": true,
+	"Config.TLSContexts.PrivateKeyFile":  true,
+}
+
+// A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that
+// could hold one is added to the configuration without a decision about the export.
+func TestNoConfigurationFieldCanHoldASecret(t *testing.T) {
+	secretish := regexp.MustCompile(`(?i)pass|secret|token|credential|psk|private|key|auth|pin|ha1|digest|hash|bearer|cookie|community|licen|api|cert|pem|salt|seed|sign|cipher|vault|ldap|oidc|radius|snmp|webhook|url`)
+	used := map[string]bool{}
+	var walk func(t reflect.Type, path string)
+	seen := map[reflect.Type]bool{}
+	walk = func(rt reflect.Type, path string) {
+		for rt.Kind() == reflect.Pointer || rt.Kind() == reflect.Slice || rt.Kind() == reflect.Map {
+			rt = rt.Elem()
+		}
+		if rt.Kind() != reflect.Struct || seen[rt] {
+			return
+		}
+		seen[rt] = true
+		for i := 0; i < rt.NumField(); i++ {
+			f := rt.Field(i)
+			name := strings.Split(f.Tag.Get("json"), ",")[0]
+			if name == "-" {
+				t.Errorf("%s.%s is hidden from JSON: a field the export cannot see is a field the import cannot restore", path, f.Name)
+			}
+			full := path + "." + f.Name
+			if secretish.MatchString(name) {
+				if !reviewedFileFields[full] {
+					t.Errorf("%s (%q) may hold a secret: decide how the export treats it (docs/CONFIG.md), then add it to reviewedFileFields", full, name)
+				}
+				used[full] = true
+			}
+			walk(f.Type, full)
+		}
+	}
+	walk(reflect.TypeOf(config.Config{}), "Config")
+	for f := range reviewedFileFields {
+		if !used[f] {
+			t.Errorf("%s is in reviewedFileFields but no such field looks secret-like any more: remove it", f)
+		}
+	}
+}
+
+func TestExportOfAFullConfigurationHoldsNoKeyMaterial(t *testing.T) {
+	raw := string(mustExport(t, sample(), nil))
+	for _, s := range []string{"BEGIN ", "PRIVATE KEY", "password", "secret"} {
+		if strings.Contains(raw, s) {
+			t.Errorf("the export contains %q", s)
+		}
+	}
+}
+
+func TestSectionsCoverEveryConfigField(t *testing.T) {
+	var names []string
+	rt := reflect.TypeOf(config.Config{})
+	for i := 0; i < rt.NumField(); i++ {
+		names = append(names, strings.Split(rt.Field(i).Tag.Get("json"), ",")[0])
+	}
+	if !reflect.DeepEqual(names, Sections) {
+		t.Fatalf("Sections %v must name every top-level field of config.Config in order %v: a field outside it would be lost by an export", Sections, names)
+	}
+}
+
+func TestExportNamesEverySectionItListsEvenWhenEmpty(t *testing.T) {
+	e := decode(t, mustExport(t, sample(), nil))
+	for _, k := range Sections {
+		if _, ok := e.Config[k]; !ok {
+			t.Errorf("section %q is listed but has no entry in config: an import could not tell empty from lost", k)
+		}
+	}
+	if string(e.Config["emergency"]) != "null" || string(e.Config["tls_contexts"]) != "[]" {
+		t.Errorf("emergency %s, tls_contexts %s", e.Config["emergency"], e.Config["tls_contexts"])
+	}
+}
+
+func TestImportRefusesANamedSectionThatIsMissingFromConfig(t *testing.T) {
+	for name, doc := range map[string]string{
+		"all missing":    `{"format":"osbc-config","version":1,"sections":["trunks","routes","emergency"],"config":{}}`,
+		"one missing":    `{"format":"osbc-config","version":1,"sections":["trunks","routes"],"config":{"trunks":[]}}`,
+		"null object":    `{"format":"osbc-config","version":1,"sections":["timers"],"config":{"timers":null}}`,
+		"null listen":    `{"format":"osbc-config","version":1,"sections":["listen"],"config":{"listen":null}}`,
+		"null security":  `{"format":"osbc-config","version":1,"sections":["security"],"config":{"security":null}}`,
+		"null rtpengine": `{"format":"osbc-config","version":1,"sections":["rtpengine"],"config":{"rtpengine":null}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Import([]byte(doc), full(), ImportOptions{IncludeHostBound: true})
+			if err == nil || (!strings.Contains(err.Error(), "missing") && !strings.Contains(err.Error(), "null")) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestImportReportsTheSectionsItEmpties(t *testing.T) {
+	src := full()
+	src.Emergency = nil
+	src.TLSContexts = nil
+	src.Listen.TLSPort, src.Listen.TLSContext = 0, ""
+	src.Trunks = src.Trunks[:1]
+	src.Routes = src.Routes[:1]
+	res, err := Import(mustExport(t, src, []string{"emergency", "tls_contexts", "timers"}), full(), ImportOptions{})
+	if err == nil {
+		t.Fatalf("dropping the TLS contexts while the listener and a trunk use them must not validate: %+v", res.Config.TLSContexts)
+	}
+	base := full()
+	base.Trunks[0].EmergencyReserved = 0 // a trunk that reserves capacity for emergency calls needs the class
+	res, err = Import(mustExport(t, src, []string{"emergency"}), base, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Cleared, []string{"emergency"}) || res.Config.Emergency != nil {
+		t.Fatalf("Cleared %v emergency %v", res.Cleared, res.Config.Emergency)
+	}
+	res, err = Import(mustExport(t, sample(), []string{"emergency"}), sample(), ImportOptions{})
+	if err != nil || len(res.Cleared) != 0 {
+		t.Fatalf("a section that was empty and stays empty is not cleared: %v %v", err, res.Cleared)
+	}
+}
+
+func TestASkippedSectionIsStillTypeChecked(t *testing.T) {
+	good := string(mustExport(t, sample(), nil))
+	doc := strings.Replace(good, `"listen": {`, `"listen": 42, "x": {`, 1)
+	if _, err := Import([]byte(doc), sample(), ImportOptions{}); err == nil {
+		t.Fatal("a wrong type in a host-bound section that is left alone was accepted")
+	}
+	doc = strings.Replace(good, `"tcp_port": 5060`, `"tcp_port": "5060"`, 1)
+	if _, err := Import([]byte(doc), sample(), ImportOptions{}); err == nil {
+		t.Fatal("a string for a port in a skipped section was accepted")
+	}
+}
+
+func TestHostBoundInTheDocumentMustBeWhatTheSectionsImply(t *testing.T) {
+	good := string(mustExport(t, sample(), nil))
+	for name, repl := range map[string]string{
+		"duplicate": `"host_bound": ["listen", "listen"]`,
+		"unknown":   `"host_bound": ["listen", "rtpengine", "bogus"]`,
+		"not bound": `"host_bound": ["trunks"]`,
+		"missing":   `"host_bound": ["listen"]`,
+		"empty":     `"host_bound": []`,
+	} {
+		doc := regexp.MustCompile(`"host_bound": \[[^\]]*\]`).ReplaceAllString(good, repl)
+		if doc == good {
+			t.Fatal("test bug")
+		}
+		if _, err := Import([]byte(doc), sample(), ImportOptions{IncludeHostBound: true}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// a document that does not carry the field is fine
+	doc := regexp.MustCompile(`(?s)"host_bound": \[[^\]]*\],\s*`).ReplaceAllString(good, "")
+	if _, err := Import([]byte(doc), sample(), ImportOptions{IncludeHostBound: true}); err != nil {
+		t.Errorf("without host_bound: %v", err)
+	}
+}
+
+func TestTheFullSampleSetsEveryField(t *testing.T) {
+	seen, set := map[string]bool{}, map[string]bool{}
+	var walk func(v reflect.Value, path string)
+	walk = func(v reflect.Value, path string) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			seen[path] = true
+			if !v.IsNil() {
+				set[path] = true
+				walk(v.Elem(), path)
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				walk(v.Field(i), path+"."+v.Type().Field(i).Name)
+			}
+		case reflect.Slice:
+			seen[path] = true
+			for i := 0; i < v.Len(); i++ { // the elements share the path: a field counts when one element sets it
+				set[path] = true
+				walk(v.Index(i), path)
+			}
+		default:
+			seen[path] = true
+			if !v.IsZero() {
+				set[path] = true
+			}
+		}
+	}
+	walk(reflect.ValueOf(full()), "Config")
+	for p := range seen {
+		if !set[p] {
+			t.Errorf("%s is not set in full(): set it, so that the golden document carries its name", p)
+		}
+	}
+}
+
+func TestDecodeAndMergeAreImportInTwoSteps(t *testing.T) {
+	doc := mustExport(t, full(), nil)
+	p, err := Decode(doc)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	base := sample()
+	got, err := p.Merge(base, ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	want, err := Import(doc, base, ImportOptions{IncludeHostBound: true})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Import: %v\n%+v\n%+v", err, got, want)
+	}
+	// one decoded document can be merged on any number of bases
+	if _, err := p.Merge(config.Config{}, ImportOptions{IncludeHostBound: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode([]byte(`{"format":"x"}`)); err == nil {
+		t.Fatal("a document that is not ours was decoded")
+	}
+}

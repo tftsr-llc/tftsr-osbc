@@ -1,0 +1,110 @@
+{
+  "format": "osbc-config",
+  "version": 1,
+  "exported_at": "2026-11-30T12:00:00Z",
+  "sections": [
+    "listen",
+    "rtpengine",
+    "trunks",
+    "routes",
+    "timers",
+    "security",
+    "tls_contexts",
+    "emergency"
+  ],
+  "host_bound": [
+    "listen",
+    "rtpengine"
+  ],
+  "config": {
+    "emergency": {
+      "numbers": [
+        "911"
+      ],
+      "max_invite_per_sec": 100,
+      "max_invite_per_source_per_sec": 10,
+      "trusted_from": "trunks_and_allowed"
+    },
+    "listen": {
+      "address": "192.0.2.10",
+      "udp_port": 5060,
+      "tcp_port": 5060,
+      "tls_port": 5061,
+      "tls_context": "main"
+    },
+    "routes": [
+      {
+        "name": "us",
+        "prefix": "1",
+        "trunk": "carrier-a"
+      },
+      {
+        "name": "psap",
+        "prefix": "911",
+        "trunk": "psap-1"
+      }
+    ],
+    "rtpengine": {
+      "socket": "udp:127.0.0.1:22222",
+      "media_addresses": [
+        "127.0.0.1"
+      ]
+    },
+    "security": {
+      "allowed_sources": [
+        "198.51.100.0/24"
+      ],
+      "limits": {
+        "unknown_invite_per_sec": 5,
+        "trusted_invite_per_sec": 50,
+        "global_invite_per_sec": 200,
+        "ban_seconds": 60,
+        "tcp_per_source": 20,
+        "shared_memory_mb": 64
+      }
+    },
+    "timers": {
+      "ring_seconds": 120,
+      "max_call_seconds": 7200
+    },
+    "tls_contexts": [
+      {
+        "name": "main",
+        "certificate_file": "/etc/osbc/tls/sbc.crt",
+        "private_key_file": "/etc/osbc/tls/sbc.key",
+        "ca_file": "/etc/osbc/tls/ca.pem",
+        "min_version": "1.2",
+        "verify_client": "optional"
+      }
+    ],
+    "trunks": [
+      {
+        "name": "carrier-a",
+        "host": "203.0.113.5",
+        "port": 5060,
+        "transport": "udp",
+        "sources": [
+          "203.0.113.7"
+        ],
+        "alternates": [
+          {
+            "host": "203.0.113.6",
+            "port": 5060
+          }
+        ],
+        "max_calls": 50,
+        "emergency_reserved": 5,
+        "redirects": "pass"
+      },
+      {
+        "name": "psap-1",
+        "host": "psap1.example.net",
+        "port": 5061,
+        "transport": "tls",
+        "tls_context": "main",
+        "tls_server_name": "psap1.example.net",
+        "media_security": "required"
+      }
+    ]
+  }
+}
