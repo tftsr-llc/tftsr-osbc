@@ -622,7 +622,7 @@ func TestAPasswordIsNotAskedOnSomethingThatIsNotATerminal(t *testing.T) {
 		t.Error("/dev/null is not a terminal")
 	}
 	var w bytes.Buffer
-	if _, err := ReadPassword(f, &w, "Password: "); err == nil {
+	if _, err := ReadPassword(f, bufio.NewReader(f), &w, "Password: "); err == nil {
 		t.Error("a password was read where there is no terminal to switch the echo off on")
 	}
 }

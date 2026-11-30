@@ -21,9 +21,13 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cli"
 )
 
+// endsTheProcess are the signals that end osbc-cli, with the exit status of a process they end (128 and the number of the signal). Ctrl-C is
+// not one: it interrupts the running command, and at the prompt it clears the line.
+var endsTheProcess = map[os.Signal]int{syscall.SIGTERM: 143, syscall.SIGHUP: 129, syscall.SIGQUIT: 131}
+
 func main() {
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, cli.IsTerminal(os.Stdin), sigs))
 }
 
@@ -38,6 +42,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	sessionPath := fs.String("session", "", "where login keeps the session (default ~/.config/osbc-cli/session)")
 	asJSON := fs.Bool("json", false, "show prints what the API answered, as JSON")
 	script := fs.String("f", "", "run the commands in this file (- is standard input); the first failure ends the run")
+	noHistory := fs.Bool("no-history", false, "do not keep the commands typed at the prompt (also OSBC_NO_HISTORY=1); by default they are kept in osbc-cli/history in the user configuration directory")
 	pwStdin := fs.Bool("password-stdin", false, "read a password from a line of standard input when a command asks for one (only with a command or -f FILE, where standard input is free)")
 	fs.Usage = func() {
 		out(stderr, "usage: osbc-cli [-server URL] [-ca FILE] [-token-file FILE] [-json] [-f FILE | COMMAND...]")
@@ -99,7 +104,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	s := &cli.Shell{Client: client, Out: stdout, Err: stderr, In: in, JSON: *asJSON, Server: *server, SessionPath: sp}
 	switch {
 	case terminal:
-		s.Password = func(prompt string) (string, error) { return cli.ReadPassword(os.Stdin, stderr, prompt) }
+		// the password is read from the shell's own reader, with the terminal's echo off: what was typed ahead (the password, pasted after
+		// the command) is there, and is not run as a command
+		s.Password = func(prompt string) (string, error) { return cli.ReadPassword(os.Stdin, in, stderr, prompt) }
 	case *pwStdin:
 		s.Password = func(string) (string, error) {
 			line, err := cli.ReadLine(in)
@@ -116,8 +123,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if sigs != nil {
 		go func() {
 			for sig := range sigs {
-				if sig == syscall.SIGTERM {
-					os.Exit(143)
+				if code, ends := endsTheProcess[sig]; ends {
+					time.AfterFunc(500*time.Millisecond, func() { os.Exit(code) }) // whatever blocks the restore (a stopped terminal) does not hold the exit
+					cli.RestoreTerminal()                                          // os.Exit skips the deferred calls that put the terminal back
+					os.Exit(code)
 				}
 				if !s.Interrupt() { // Ctrl-C at the prompt: nothing is running, the shell goes on
 					out(stderr, "^C (exit leaves)")
@@ -150,8 +159,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	}
 	s.Interactive = terminal
+	if f, ok := stdin.(*os.File); ok && terminal {
+		s.Editor = lineEditor(f, in, stdout, stderr, s, *noHistory || getenv("OSBC_NO_HISTORY") != "")
+		s.FlushInput = func() { cli.FlushInput(f) }
+	}
 	if terminal {
-		out(stdout, "osbc-cli: ? lists the commands; exit leaves.")
+		out(stdout, "osbc-cli: ? lists the commands, Tab completes, the arrows recall; exit leaves.")
 	}
 	if err := s.Run(ctx, !terminal); err != nil {
 		return 1
@@ -171,4 +184,25 @@ func pickToken(file, env string, sess *cli.Session, server string) (string, erro
 		return sess.Token, nil
 	}
 	return "", nil
+}
+
+// lineEditor is the editor of a terminal: editing keys, completion of the shell's commands and, unless the user said no, a history kept in a
+// private file of their own. A history file that cannot be trusted is said, and the history is then kept in memory only.
+func lineEditor(f *os.File, in *bufio.Reader, stdout, stderr io.Writer, s *cli.Shell, noHistory bool) *cli.Editor {
+	path := ""
+	if !noHistory {
+		path = cli.DefaultHistoryFile()
+	}
+	h, err := cli.LoadHistory(path, 1000)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-cli: the history is not kept:", err)
+		h, _ = cli.LoadHistory("", 1000)
+	}
+	return &cli.Editor{
+		In: in, Out: stdout, History: h, Complete: s.Complete,
+		Width:   func() int { return cli.TerminalWidth(f) },
+		Raw:     func() (func(), error) { return cli.RawMode(f) },
+		Flush:   func() { cli.FlushInput(f) },
+		Pending: func() int { return cli.PendingInput(f) },
+	}
 }

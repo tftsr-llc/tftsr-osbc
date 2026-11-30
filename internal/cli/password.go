@@ -16,18 +16,21 @@ import (
 // ReadPassword asks for a password on the terminal f without showing it: the prompt goes to w, and the line break the user typed is written
 // back, as echo would have. If the process is stopped by a signal while it waits (Ctrl-C, hang-up, termination), the terminal is put back
 // before the signal takes its course: no shell is left that does not show what is typed.
-func ReadPassword(f *os.File, w io.Writer, prompt string) (string, error) {
-	restore, err := echoOff(f)
+//
+// The line is read from r, the one reader of the terminal that the whole shell uses: a reader of its own would leave what was typed or pasted
+// after the command (the password, typed ahead) in the shell's buffer, to be run as a command and kept in the history.
+func ReadPassword(f *os.File, r *bufio.Reader, w io.Writer, prompt string) (string, error) {
+	back, err := takeTerminal(func() (func(), error) { return echoOff(f) }, nil) // a handler that ends the process puts it back through RestoreTerminal
 	if err != nil {
 		return "", err
 	}
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	signal.Notify(sig, syscall.SIGINT) // the others end the process in main, which puts the terminal back through RestoreTerminal
 	done := make(chan struct{})
 	go func() {
 		select {
 		case s := <-sig:
-			restore()
+			back()
 			_, _ = fmt.Fprintln(w)
 			signal.Reset(s.(syscall.Signal))
 			_ = syscall.Kill(os.Getpid(), s.(syscall.Signal)) // now with the default action
@@ -37,11 +40,12 @@ func ReadPassword(f *os.File, w io.Writer, prompt string) (string, error) {
 	defer func() {
 		close(done)
 		signal.Stop(sig)
-		restore()
+		back() // first: an exit that is restoring waits for this one to finish, and one that comes after finds it done
+		clearTerminal()
 		_, _ = fmt.Fprintln(w)
 	}()
 	_, _ = fmt.Fprint(w, prompt)
-	line, err := ReadLine(bufio.NewReader(f))
+	line, err := ReadLine(r)
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", err
 	}

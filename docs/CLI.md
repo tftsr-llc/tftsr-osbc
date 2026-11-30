@@ -90,5 +90,65 @@ commit confirm 120
 A save while someone else changed the candidate is refused (`conflict`); leave and `configure` again to read it. If a commit is refused (the
 check of Kamailio, a feature the license does not carry) the reason is shown and the candidate stays.
 
-Not done yet: tab completion and command history in the interactive shell (needs a line editor, which this repository does not
-depend on), and a command tree generated from the OpenAPI document.
+## Line editing, completion and history (at a terminal)
+
+At a terminal the shell has its own line editor (`internal/cli`, no dependency). Keys: the left and right arrows, Home and End (also Ctrl-A and
+Ctrl-E), Backspace, Delete (also Ctrl-D on a non-empty line), Ctrl-K (delete to the end), Ctrl-U (delete to the start), Ctrl-W (delete a word),
+Up and Down (also Ctrl-P and Ctrl-N) through the history, Ctrl-D on an empty line ends the shell, and **Tab** to complete. **Ctrl-C clears the
+line** and shows a new prompt: nothing that was typed is run by the Enter that follows. (While a line is edited the terminal's own signal keys are
+off; Ctrl-Z and Ctrl-\ do nothing. A command runs with the terminal back in its normal mode, so Ctrl-C interrupts it as always.) A line longer than
+the terminal scrolls sideways. A line over 64 KiB is refused as a whole, never run in part. A lone Escape key does not swallow the next key. If the
+terminal cannot be put in the editor's mode, plain lines are read and the shell says so once.
+
+**What is typed or pasted is never sent back to the terminal as it came.** The editor writes only its own sequences (erase to the end of the line,
+cursor right, and the switches of bracketed paste and focus reports). A control character, an escape sequence it does not know (operating-system commands and the
+like are read to their end and dropped), and every character that is invisible, changes the direction of the text, combines with the one before
+it, takes two columns or is a space other than the plain one is dropped: so a paste cannot move the cursor, forge a line, hide text or put the display
+out of step with the line. The characters kept are ASCII, the Latin, Greek and Cyrillic letters, and the punctuation, currency signs, arrows and mathematical operators of one column; everything else (wide and fullwidth characters, emoji, right-to-left scripts, which a terminal may show in another order than the line is in, combining and invisible characters, other spaces, code points that are not assigned) is refused. A line that is wider than the terminal scrolls, with a `<` in front when text is hidden on the left and a `>` behind when it is hidden on the right, so that nothing is hidden without a mark. While a line is edited the terminal's own extensions (Ctrl-V, Ctrl-O, flow control with Ctrl-S) and focus reports are off. The terminal is put back when the
+shell ends or is ended by `SIGTERM`, `SIGHUP` or `SIGQUIT` (the exit is forced after half a second even if the terminal does not take the
+restore, for instance because its output is stopped); a process killed by `SIGKILL` cannot put anything back, and `reset` does.
+
+**Pastes.** (A paste made while a command is running is not marked by the terminal, because the terminal is then back in its normal mode: its lines are typed-ahead input, as in any shell.) Where the terminal supports *bracketed paste* (almost every one), what lies between its marks is text and nothing else: no key in
+it is acted on, only the **first line** of it is kept (at its first line break the rest is dropped and the bell rings once, so a password pasted
+after a command, `login admin` and the password on the next line, never reaches the command line), and the line waits for your own Enter, so you
+see what you are about to run. **Use a terminal that also strips escape sequences and control characters from pastes** (xterm, kitty, iTerm2,
+VTE-based terminals and most others do): then nothing hostile can be in a paste at all. For one that does not, a hostile text can hold the end mark,
+a control code or an escape sequence itself, and time cannot tell a slow paste from a person, so the editor takes these as **proof that the paste
+is hostile**: a control code (Ctrl-C included, whoever pressed it), an escape sequence, or an end mark with no paste open, and any byte but Enter less than
+0.1 s behind a paste's end mark (a terminal sends nothing there; a person is slower; an Enter there, as a paste-and-Enter macro or a fast key sends it, is only refused with the bell). It then drops the line, flushes the terminal's input queue,
+tells you (without a word of what was pasted) and **throws away everything that arrives until the input has been quiet for a second**. Leaving a
+paste that never ends is the same: press Ctrl-C, wait a second. If the rest of a hostile paste comes after a stall of a second or more, it is no
+longer thrown away, but it cannot run anything on its own: **on a line that holds pasted text, or in which a key was ignored or an escape key came in a burst (a line that held a
+hostile paste is one), an Enter that arrives in a burst (less than 0.1 s after the editor was ready for it) is not honoured**: the bell rings, and you press Enter
+yourself, after a pause, and see what runs. **What remains** (a terminal that does not strip escapes, and an attacker who also controls a delivery
+stall of 0.1 s or more between the bytes being read, placed exactly before the Enter): the lines of such a paste, each placed after a stall, are shown on your command line and could be run by an Enter that
+looks like yours; that is why you should use a terminal that strips them. Where bracketed paste is not supported nothing marks a paste, and the same
+timing is all there is, a best effort: keys that follow the one before in under 0.1 s (a person's keys do not, except a key held down; a fast typist
+or a slow link can bunch them) are ignored if they are the control keys Ctrl-A, B, D, E, F, K, N, P, U, W or Tab (the bell says so: press the key again); a burst that holds an arrow,
+Home, End or Delete acts but makes the line untrusted (so does anything that follows a control or escape key at once, and a line that starts with what a
+previous line of the same burst left behind: **the lines of a multi-line paste after the first** are untrusted, whatever the terminal, when they are already queued when the line before them ends, or arrive less than 0.1 s after the prompt is ready (what arrives after a longer gap, a network stall for one, is taken as typing and can be run by its own Enter, as the first line can; a paste without bracketed paste is as exposed as ever): so is what is queued while the first prompt is drawn; typed-ahead input behind a line that ended in a burst or was untrusted, or that is queued when a line ends, needs one Enter after a pause; so does a new line after Ctrl-C on a line that was untrusted), so an Enter in the same burst is not honoured; and a paste that ends in a line break ends the line, as in any shell without
+bracketed paste, so on such a terminal paste with care. A terminal whose Enter key sends carriage return and line feed (the terminal driver turns each into an Enter) is not supported: the second Enter counts as a line queued behind the first, so each line needs a second Enter after a pause. What was typed ahead or pasted after a command is **never** the answer to a question the
+command then asks: the `yes` of `commit`, `rollback`, `config import` and the like is read only after what had already arrived is thrown away (it is
+typed with the terminal's echo on), and the password of `login` is read from the same reader as the commands, so a password typed ahead goes to the
+password prompt, not to the shell, the screen or the history.
+
+**Completion** offers the next word of a command (words may be shortened before it: `sh co ru<Tab>` is `show config running`), the roles after
+`user create NAME`, `user role NAME` and `token create NAME`, `confirm` after `commit`, `dry-run` and `host-bound` after `config import FILE`, `running`,
+`candidate` and the sections (a comma list goes on from its last section) after `config export FILE`, and, in the configuration mode, the path
+of `show`, `set`, `unset` and `append`: the keys of the document being edited (a dot after one that holds an object, a bracket after a list),
+and inside a bracket the indexes and the names (`trunks[name=carrier-a]`). One candidate is put in; several are extended to what they share, and
+when there is nothing more to add they are listed (at most 200, with the rest counted). A name that cannot be typed (control or invisible
+characters, which could come from the server's document) is never offered.
+
+**History** is kept in `osbc-cli/history` in the user's configuration directory (`~/.config` on Linux, `~/Library/Application Support` on
+macOS): mode 0600 in a directory that others cannot write, the last 1000 lines. The file and the directory are checked when it is read and at every
+write: it is refused (and the history kept in memory only, with a message) if it is a link, not a regular file, owned by another user or readable
+by others, or if the directory is writable by group or others. A line is kept only if it is plain text typed by a person of at most 4096 bytes; a
+line that starts with a space, an empty one and a repeat of the last are not kept; lines of the file that are not plain text are skipped when it is
+read, and only the end of a file over 4 MiB is read. **A line that may hold a secret is not kept**: `login`, `password`, `user create` and
+`user reset` (they ask for a password), and any other line that has pass (password, passphrase, passwd), pwd, pin, secret, token, key, psk,
+credential, private or auth in it (except `show`, `token` and `help` lines). That list is a best effort, not a promise: **the sure way to keep a
+line out of the history is to start it with a space.** Everything else you type is kept. `-no-history` (or `OSBC_NO_HISTORY` set to any non-empty
+value) keeps nothing in a file.
+
+Not done yet: a command tree generated from the OpenAPI document.

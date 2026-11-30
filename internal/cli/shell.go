@@ -28,6 +28,11 @@ type Shell struct {
 	Out, Err    io.Writer
 	In          *bufio.Reader // the lines of a script or of the terminal; Run reads them
 	Interactive bool
+	// FlushInput throws away what the terminal has received and nobody has read (typed ahead or pasted); set with the Editor.
+	FlushInput func()
+	// Editor, when set, reads the commands at a terminal (editing keys, history, completion) and draws the prompt itself; without it the shell
+	// prints the prompt and reads plain lines.
+	Editor      LineReader
 	JSON        bool // show prints the answers of the API as JSON
 	Server      string
 	SessionPath string // where login keeps the token; empty keeps nothing
@@ -81,9 +86,18 @@ func (s *Shell) outln(a ...any)               { _, _ = fmt.Fprintln(s.Out, a...)
 // Safe is safe for the caller that prints an error (the command line); safe removes what could move the cursor or forge a line on the terminal from a text the server sent.
 func Safe(v any) string { return safe(v) }
 
-// invisible says whether r is a character that shows nothing but changes what a text means or looks like: the zero-width characters, the
-// left-to-right and right-to-left marks, the Arabic letter mark and the byte order mark.
-func invisible(r rune) bool { return (r >= 0x200b && r <= 0x200f) || r == 0x061c || r == 0xfeff }
+// invisible says whether r is a character that shows nothing but changes what a text means or looks like: every format character (the zero-width
+// characters, the left-to-right and right-to-left marks, the Arabic letter mark, the soft hyphen, the word joiner, the tag characters, the byte
+// order mark), the grapheme joiner, the fillers and the variation selectors.
+func invisible(r rune) bool {
+	switch {
+	case unicode.Is(unicode.Cf, r): // format characters: zero-width, marks, bidi controls, soft hyphen, word joiner, tags, BOM, ...
+		return true
+	case r == 0x034f, r == 0x115f, r == 0x1160, r == 0x3164, r == 0xffa0: // the grapheme joiner and the fillers that show nothing
+		return true
+	}
+	return (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef) // variation selectors
+}
 
 func safe(v any) string {
 	str := fmt.Sprint(v)
@@ -242,10 +256,16 @@ func (s *Shell) Exec(parent context.Context, line string) error {
 // returned (a script must not go on after a failure).
 func (s *Shell) Run(ctx context.Context, stopOnError bool) error {
 	for {
-		if s.Interactive {
-			_, _ = fmt.Fprint(s.Out, s.Prompt())
+		var line string
+		var err error
+		if s.Interactive && s.Editor != nil {
+			line, err = s.Editor.ReadLine(s.Prompt())
+		} else {
+			if s.Interactive {
+				_, _ = fmt.Fprint(s.Out, s.Prompt())
+			}
+			line, err = ReadLine(s.In)
 		}
-		line, err := ReadLine(s.In)
 		if errors.Is(err, ErrLineTooLong) {
 			_, _ = fmt.Fprintln(s.Err, "error:", err)
 			if stopOnError {
@@ -437,6 +457,16 @@ func ReadLine(r *bufio.Reader) (string, error) {
 func (s *Shell) confirm(question string) error {
 	if !s.Interactive {
 		return nil
+	}
+	if s.Editor != nil {
+		// what was typed ahead, or pasted after the command, was not typed in answer to this question: it is thrown away, and the answer is
+		// typed with the terminal's echo on, where it can be seen
+		if s.In != nil {
+			_, _ = s.In.Discard(s.In.Buffered())
+		}
+		if s.FlushInput != nil {
+			s.FlushInput()
+		}
 	}
 	_, _ = fmt.Fprint(s.Out, question+" Type yes to go on: ")
 	line, err := ReadLine(s.In)
