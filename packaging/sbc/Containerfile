@@ -12,13 +12,25 @@ COPY cmd ./cmd
 COPY internal ./internal
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 # Where the source of this build is offered (AGPL-3.0-only, section 13). An unmodified build leaves it empty and offers the public repository;
-# a MODIFIED build must give the location of its own source (docs/CODE-LICENSING.md section 8). The linker ignores a -X it cannot place, so
-# the build proves the value by asking the binary.
+# a MODIFIED build must give the location of its own source (docs/CODE-LICENSING.md section 8).
+# The version and the release date: a perpetual license is judged against them (docs/LICENSE-V2.md), so a RELEASE build (OSBC_RELEASE=1) cannot
+# be made without them, and a build from the source tree (neither given) is not judged, which `osbc-license show` says.
+# The linker ignores a -X it cannot place, so the build proves every value by asking the binary.
 ARG OSBC_SOURCE_URL=
+ARG OSBC_VERSION=
+ARG OSBC_RELEASE_DATE=
+ARG OSBC_RELEASE=
 RUN set -eu; flags="-s -w"; \
+    if [ -n "$OSBC_RELEASE" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "OSBC_RELEASE is 1 for a release build, or not set" >&2; exit 1; fi; \
+    if [ "$OSBC_RELEASE" = 1 ] && { [ -z "$OSBC_VERSION" ] || [ -z "$OSBC_RELEASE_DATE" ]; }; then echo "a release build needs OSBC_VERSION and OSBC_RELEASE_DATE" >&2; exit 1; fi; \
     if [ -n "$OSBC_SOURCE_URL" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.SourceURL=$OSBC_SOURCE_URL"; fi; \
+    if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \
+    if [ -n "$OSBC_RELEASE_DATE" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.ReleaseDate=$OSBC_RELEASE_DATE"; fi; \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli; \
-    if [ -n "$OSBC_SOURCE_URL" ]; then /out/osbc-api version | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi
+    built=$(/out/osbc-api version); \
+    if [ -n "$OSBC_SOURCE_URL" ]; then echo "$built" | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi; \
+    if [ -n "$OSBC_VERSION" ]; then echo "$built" | grep -qxF "osbc-api $OSBC_VERSION" || { echo "the build does not carry the version $OSBC_VERSION" >&2; exit 1; }; fi; \
+    if [ -n "$OSBC_RELEASE_DATE" ]; then echo "$built" | grep -qxF "released: $OSBC_RELEASE_DATE" || { echo "the build does not carry the release date $OSBC_RELEASE_DATE" >&2; exit 1; }; fi
 
 FROM ${KAMAILIO_IMAGE}
 

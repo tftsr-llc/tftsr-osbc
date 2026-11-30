@@ -13,6 +13,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // Request and response bodies.
@@ -138,10 +139,13 @@ type SourceResponse struct {
 type LicenseResponse struct {
 	State       string     `json:"state"`
 	Edition     string     `json:"edition"`
-	MaxSessions int        `json:"max_sessions"`
+	MaxSessions int        `json:"max_sessions"` // 0 when Unlimited
+	Unlimited   bool       `json:"unlimited,omitempty"`
 	Expires     *time.Time `json:"expires,omitempty"`
 	GraceEnds   *time.Time `json:"grace_ends,omitempty"`
-	Notice      string     `json:"notice,omitempty"`
+	// UpdatesUntil is the end of the updates and support a perpetual license includes.
+	UpdatesUntil *time.Time `json:"updates_until,omitempty"`
+	Notice       string     `json:"notice,omitempty"`
 }
 
 // ForwardResponse is the forwarding's state: the newest record sent, the newest record there is, and whether it is failing.
@@ -289,7 +293,11 @@ func (s *Server) status(*Call) (any, error) {
 }
 
 func licenseResponse(l LicenseStatus) *LicenseResponse {
-	r := &LicenseResponse{State: l.State, Edition: l.Edition, MaxSessions: l.MaxSessions}
+	r := &LicenseResponse{State: l.State, Edition: l.Edition, MaxSessions: l.MaxSessions, Unlimited: l.Unlimited}
+	if !l.UpdatesUntil.IsZero() {
+		u := l.UpdatesUntil.UTC()
+		r.UpdatesUntil = &u
+	}
 	if !l.Expires.IsZero() {
 		e := l.Expires.UTC()
 		r.Expires = &e
@@ -300,6 +308,9 @@ func licenseResponse(l LicenseStatus) *LicenseResponse {
 	}
 	if l.State == "grace" || l.State == "expired" {
 		r.Notice = "the license has expired: the system is not operating under a valid license"
+	}
+	if n := license.V2Notice(license.State(l.State), l.UpdatesUntil, l.GraceEnds); n != "" {
+		r.Notice = n
 	}
 	return r
 }

@@ -141,6 +141,42 @@ func TestUsage(t *testing.T) {
 		t.Errorf("version with an invalid offer: %d %q %q", code, out, errs)
 	}
 	buildinfo.SourceURL = old
+	// the version and the release date are printed (the image build proves them from this output), and a malformed pair fails
+	oldV, oldD := buildinfo.Version, buildinfo.ReleaseDate
+	t.Cleanup(func() { buildinfo.Version, buildinfo.ReleaseDate = oldV, oldD })
+	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3", "2026-12-01"
+	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "released: 2026-12-01\n") {
+		t.Errorf("version of a release build: %d %q", code, out)
+	}
+	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3-rc1", "2026-12-01"
+	if code, out, errs := e.run("", "version"); code == 0 || strings.Contains(out, "1.2.3-rc1") || !strings.Contains(errs, "version") {
+		t.Errorf("version of a malformed build: %d %q %q", code, out, errs)
+	}
+	// a release date in the future is a typo that would keep a build that is not covered inside its grace period for years
+	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3", time.Now().UTC().AddDate(40, 0, 0).Format("2006-01-02")
+	if code, out, errs := e.run("", "version"); code == 0 || strings.Contains(out, "released:") || !strings.Contains(errs, "future") {
+		t.Errorf("version with a release date in the future: %d %q %q", code, out, errs)
+	}
+	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3", time.Now().UTC().Format("2006-01-02")
+	if code, _, errs := e.run("", "version"); code != 0 {
+		t.Errorf("a build released today: %d %q", code, errs)
+	}
+	// the limit is two days ahead of the clock: other time zones are allowed, the next year (the likely typo) is not
+	for days, ok := range map[int]bool{1: true, 2: true, 3: false, 30: false, 400: false} {
+		buildinfo.Version, buildinfo.ReleaseDate = "1.2.3", time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02")
+		code, out, errs := e.run("", "version")
+		if ok && code != 0 || !ok && (code == 0 || !strings.Contains(errs, "future") || strings.Contains(out, "released:")) {
+			t.Errorf("a release date %d days ahead: %d %q %q", days, code, out, errs)
+		}
+	}
+	buildinfo.Version, buildinfo.ReleaseDate = "1.2.3", time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02")
+	if code, _, _ := e.run("", "version"); code == 0 {
+		t.Error("a release date a year ahead (2027 for 2026) was accepted")
+	}
+	buildinfo.Version, buildinfo.ReleaseDate = oldV, oldD
+	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "released: (development build") {
+		t.Errorf("a development build says so: %d %q", code, out)
+	}
 	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "osbc-api") || !strings.Contains(out, buildinfo.SourceURL) || !strings.Contains(out, buildinfo.SPDX) {
 		t.Errorf("version: %d %q", code, out)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -47,7 +48,8 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 			out(stderr, "osbc-license: no current license state is published (run as root, or start osbc-license-publish.service):", err)
 			return 1
 		}
-		printState(stdout, p.State, p.Edition, p.MaxSessions, nil, p.Expires, p.GraceEnds)
+		printState(stdout, p, nil)
+		printBuild(stdout, buildinfo.Version, buildinfo.ReleaseDate)
 		return 0
 	}
 	if (args[0] == "host-id" || args[0] == "publish") && euid != 0 {
@@ -87,26 +89,52 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	for i, f := range e.Features {
 		fl[i] = string(f)
 	}
-	printState(stdout, st.State, e.Edition, e.MaxSessions, fl, st.Expires, st.GraceEnds)
+	printState(stdout, license.PublishedOf(st, now()), fl)
+	printBuild(stdout, buildinfo.Version, buildinfo.ReleaseDate)
 	return 0
 }
 
 // printState writes the state in the form operators and scripts read; features are known only to a root that read the file itself.
-func printState(w io.Writer, state license.State, edition string, sessions int, features []string, expires, graceEnds time.Time) {
+func printState(w io.Writer, p license.Published, features []string) {
 	out := func(a ...any) { _, _ = fmt.Fprintln(w, a...) }
-	out("state:", state)
-	out("edition:", edition)
-	out("sessions:", sessions)
+	out("state:", p.State)
+	out("edition:", p.Edition)
+	if p.Unlimited {
+		out("sessions: unlimited")
+	} else {
+		out("sessions:", p.MaxSessions)
+	}
 	if features != nil {
 		out("features:", strings.Join(features, ","))
 	}
-	if !expires.IsZero() {
-		out("expires:", expires.UTC().Format(time.RFC3339))
+	if !p.Expires.IsZero() {
+		out("expires:", p.Expires.UTC().Format(time.RFC3339))
 	}
-	if !graceEnds.IsZero() {
-		out("grace ends:", graceEnds.UTC().Format(time.RFC3339))
+	if !p.GraceEnds.IsZero() {
+		out("grace ends:", p.GraceEnds.UTC().Format(time.RFC3339))
 	}
-	if state == license.StateGrace || state == license.StateExpired {
+	if !p.UpdatesUntil.IsZero() {
+		out("updates until:", p.UpdatesUntil.UTC().Format(time.RFC3339))
+	}
+	if p.State == license.StateGrace || p.State == license.StateExpired {
 		out("NOTICE: this license has expired; the system is not operating under a valid license")
+	}
+	if n := license.V2Notice(p.State, p.UpdatesUntil, p.GraceEnds); n != "" {
+		out("NOTICE:", n)
+	}
+}
+
+// printBuild says which build this is: a perpetual license is judged against the build's version and release date. A build from the source
+// tree has neither, so its period is not checked, which an operator must be able to see; a build with only one of them, or with a value that
+// is not valid, is refused by that judgement, which must be visible too.
+func printBuild(w io.Writer, version, released string) {
+	b, err := license.BuildFrom(version, released)
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(w, "build: invalid version or release date (%s): a perpetual license is refused\n", err)
+	case b == (license.Build{}):
+		_, _ = fmt.Fprintln(w, "build: development build (not released: the period of a perpetual license is not checked)")
+	default:
+		_, _ = fmt.Fprintf(w, "build: %s, released %s\n", version, released)
 	}
 }

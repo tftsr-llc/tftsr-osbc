@@ -76,6 +76,10 @@ type Entitlements struct {
 	IssuedAt    time.Time `json:"issued_at"`
 	Perpetual   bool      `json:"perpetual"`
 	Expires     time.Time `json:"expires"` // zero iff Perpetual
+
+	// Set by a v2 license only; not part of the v1 wire format.
+	Unlimited     bool  `json:"-"` // sessions are unlimited (MaxSessions is then UnlimitedSessions, so a limiter never refuses)
+	SIPRECStreams Limit `json:"-"` // the SIPREC streams the license allows
 }
 
 // Free returns the built-in community entitlements (no license file).
@@ -140,27 +144,42 @@ func Verify(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Entitlem
 	return withFree(e), nil
 }
 
-// open checks the shape and the signature of a license and decodes it. It checks nothing about time, the host
-// or the content: those are the callers' policy.
-func open(pub ed25519.PublicKey, blob, hostID string) (Entitlements, error) {
-	var zero Entitlements
+// split checks the shape of a license blob and returns the signed payload and the signature, without trusting either yet.
+func split(pub ed25519.PublicKey, blob, hostID string) (payload, sig []byte, err error) {
 	blob = strings.TrimSpace(blob)
 	if len(blob) > maxBlobBytes || len(pub) != ed25519.PublicKeySize || hostID == "" ||
 		hostID != NormalizeHostID(hostID) {
-		return zero, invalid("input")
+		return nil, nil, invalid("input")
 	}
 	p, s, ok := strings.Cut(blob, ".")
 	// Go's base64 decoder silently skips CR/LF even in Strict mode; reject them
 	// so each license has exactly one textual form.
 	if !ok || strings.Contains(s, ".") || strings.ContainsAny(blob, "\r\n") {
-		return zero, invalid("malformed")
+		return nil, nil, invalid("malformed")
 	}
 	enc := base64.RawURLEncoding.Strict()
 	raw, err1 := enc.DecodeString(p)
-	sig, err2 := enc.DecodeString(s)
-	if err1 != nil || err2 != nil || len(sig) != ed25519.SignatureSize ||
-		!ed25519.Verify(pub, append([]byte(domain), raw...), sig) {
-		return zero, invalid("bad signature")
+	sg, err2 := enc.DecodeString(s)
+	if err1 != nil || err2 != nil || len(sg) != ed25519.SignatureSize {
+		return nil, nil, invalid("bad signature")
+	}
+	return raw, sg, nil
+}
+
+// signedBy says whether sig is pub's signature of payload under the signature domain dom.
+func signedBy(pub ed25519.PublicKey, dom string, payload, sig []byte) bool {
+	return ed25519.Verify(pub, append([]byte(dom), payload...), sig)
+}
+
+// open checks the shape and the signature of a v1 license and decodes it. It checks nothing about time, the host
+// or the content: those are the callers' policy.
+func open(pub ed25519.PublicKey, blob, hostID string) (Entitlements, error) {
+	raw, sig, err := split(pub, blob, hostID)
+	if err != nil || !signedBy(pub, domain, raw, sig) {
+		if err == nil {
+			err = invalid("bad signature")
+		}
+		return Entitlements{}, err
 	}
 	return decodeStrict(raw)
 }
@@ -202,6 +221,16 @@ const (
 	StateActive  State = "active"  // valid
 	StateGrace   State = "grace"   // expired, still fully working until GraceEnds; notify
 	StateExpired State = "expired" // grace period over: the free tier applies
+	// StateSupportEnded is a perpetual license whose included updates and support have ended (updates_until has passed): every feature keeps
+	// working, nothing is taken away from a running install; only a newer build than updates_until is refused (by the upgrade tool).
+	StateSupportEnded State = "support_ended"
+	// StateBuildGrace is a perpetual license on a build outside its period (released after updates_until, or of a higher major than the
+	// license covers): fully working for GracePeriod after the build's RELEASE date (so reinstalling never restarts it), loud notices, then the
+	// free tier.
+	StateBuildGrace State = "build_grace"
+	// StateBuildNotCovered is the end of StateBuildGrace: the perpetual license is still valid, but this build is not covered by it (a later
+	// major, or released after the end of its updates), so the free tier applies. The cure is to install a covered build, not to renew.
+	StateBuildNotCovered State = "build_not_covered"
 )
 
 // Status is the result of Evaluate.
@@ -210,16 +239,48 @@ type Status struct {
 	Entitlements Entitlements // what the host may do now (Free() once expired)
 	Expires      time.Time    // when the license expired or will expire (zero if perpetual)
 	GraceEnds    time.Time    // end of the grace period (zero while active)
+	// UpdatesUntil is the end of the updates and support a perpetual v2 license includes (zero for any other license).
+	UpdatesUntil time.Time
 }
 
 // Evaluate is Verify with the grace period: a license that has expired less than GracePeriod ago still carries
 // all its features and capacity (StateGrace), and one that expired longer ago yields the free tier
 // (StateExpired). A bad signature, another host's license or a license that is not yet valid is still an error.
+// It reads v1 and v2 licenses and judges a perpetual v2 license against this build (CurrentBuild).
 func Evaluate(pub ed25519.PublicKey, blob, hostID string, now time.Time) (Status, error) {
-	e, err := open(pub, blob, hostID)
+	return evaluateWith(pub, blob, hostID, now, CurrentBuild)
+}
+
+// EvaluateBuild is Evaluate for a given build (the one a test or an installer asks about).
+func EvaluateBuild(pub ed25519.PublicKey, blob, hostID string, now time.Time, b Build) (Status, error) {
+	return evaluateWith(pub, blob, hostID, now, func() (Build, error) { return b, nil })
+}
+
+// evaluateWith dispatches on the signature domain that verifies. The build is asked for only when a license needs it (a perpetual v2 license),
+// so a malformed build (a typo in the release pipeline) cannot take down licenses that do not depend on it.
+func evaluateWith(pub ed25519.PublicKey, blob, hostID string, now time.Time, build func() (Build, error)) (Status, error) {
+	raw, sig, err := split(pub, blob, hostID)
 	if err != nil {
 		return Status{}, err
 	}
+	switch {
+	case signedBy(pub, domain, raw, sig):
+		e, err := decodeStrict(raw)
+		if err != nil {
+			return Status{}, err
+		}
+		return evaluateV1(e, hostID, now)
+	case signedBy(pub, domainV2, raw, sig):
+		e, err := decodeStrictV2(raw)
+		if err != nil {
+			return Status{}, err
+		}
+		return evaluateV2(e, hostID, now, build)
+	}
+	return Status{}, invalid("bad signature")
+}
+
+func evaluateV1(e Entitlements, hostID string, now time.Time) (Status, error) {
 	if err := checkBinding(e, hostID, now); err != nil {
 		return Status{}, err
 	}

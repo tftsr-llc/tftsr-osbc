@@ -208,3 +208,18 @@ func TestAHostileServerCannotSpoofTheSourceOfferInJSONEither(t *testing.T) {
 		t.Errorf("a valid offer is passed on: %q", out)
 	}
 }
+
+func TestShowStatusSaysUnlimitedAndTheEndOfUpdates(t *testing.T) {
+	s, out := hostile(t, `{"version":"1","time":"2026-11-30T12:00:00Z","source":{"license":"AGPL-3.0-only","url":"https://git.example.org/x"},`+
+		`"license":{"state":"support_ended","edition":"psap","max_sessions":0,"unlimited":true,"updates_until":"2027-05-01T00:00:00Z","notice":"the system keeps working"}}`)
+	run(t, s, "show status")
+	got := out.String()
+	for _, want := range []string{"unlimited sessions", "updates until 2027-05-01", "NOTICE: the system keeps working"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "0 sessions") {
+		t.Errorf("an unlimited license is not shown as 0 sessions: %q", got)
+	}
+}

@@ -251,3 +251,66 @@ func TestThePublishedStateCarriesWhatTheRootHelperKnowsAndIsReadBackStrictly(t *
 		t.Error("a state file that others can write")
 	}
 }
+
+func TestThePublishedStateCarriesTheV2StatesTheUnlimitedFlagAndTheEndOfUpdates(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "status.json")
+	until := now.Add(100 * 24 * time.Hour)
+	ent := Entitlements{Version: 2, Edition: EditionPSAP, Unlimited: true, MaxSessions: UnlimitedSessions, Perpetual: true}
+	for _, state := range []State{StateSupportEnded, StateBuildGrace, StateBuildNotCovered} {
+		st := Status{State: state, Entitlements: ent, GraceEnds: now.Add(24 * time.Hour), UpdatesUntil: until}
+		if err := Publish(file, st, now); err != nil {
+			t.Fatal(err)
+		}
+		p, err := ReadPublished(file, now)
+		if err != nil {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if p.State != state || !p.Unlimited || p.MaxSessions != 0 || !p.UpdatesUntil.Equal(until) || p.Edition != EditionPSAP {
+			t.Errorf("%s: %+v", state, p)
+		}
+	}
+	// a limited license publishes its number and no unlimited flag
+	if err := Publish(file, Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 200}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.Unlimited || p.MaxSessions != 200 || !p.UpdatesUntil.IsZero() {
+		t.Errorf("%+v %v", p, err)
+	}
+	// a state this build does not know is still refused
+	if err := os.WriteFile(file, []byte(`{"state":"vip","edition":"x","max_sessions":1,"checked":"`+now.Format(time.RFC3339)+`"}`), 0o644); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(file, now); err == nil {
+		t.Error("an unknown state was read")
+	}
+}
+
+func TestAPublishedStateThatContradictsItselfIsNotBelieved(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	at := now.Format(time.RFC3339)
+	for name, body := range map[string]string{
+		"unlimited with a number":  `{"state":"active","edition":"psap","max_sessions":500,"unlimited":true,"checked":"` + at + `"}`,
+		"negative sessions":        `{"state":"active","edition":"business","max_sessions":-1,"checked":"` + at + `"}`,
+		"huge sessions":            `{"state":"active","edition":"business","max_sessions":99999999,"checked":"` + at + `"}`,
+		"an unknown edition":       `{"state":"active","edition":"vip\u001b[31m","max_sessions":5,"checked":"` + at + `"}`,
+		"updates on the free tier": `{"state":"free","edition":"community","max_sessions":5,"updates_until":"2027-01-01T00:00:00Z","checked":"` + at + `"}`,
+		"updates on a grace state": `{"state":"grace","edition":"business","max_sessions":5,"updates_until":"2027-01-01T00:00:00Z","checked":"` + at + `"}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+	for _, ed := range []string{"business", "psap", "evaluation", "lab", "enterprise", "community"} {
+		body := `{"state":"active","edition":"` + ed + `","max_sessions":5,"checked":"` + at + `"}`
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err != nil {
+			t.Errorf("%s: %v", ed, err)
+		}
+	}
+}

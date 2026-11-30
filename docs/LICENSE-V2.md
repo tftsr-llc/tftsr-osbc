@@ -1,4 +1,6 @@
-# License v2 (design)
+# License v2 (design, entitlements implemented)
+
+**Implemented (2026-11-30, slice 1, `internal/license/v2.go`):** the v2 entitlements and their rules, `SignV2`, the states `support_ended`, `build_grace` and `build_not_covered`, `unlimited`, `host_ids` pairs, the editions `business`, `psap`, `evaluation` and `lab`, the build's major and release date, `osbc-license-sign sign2`, and the notices in the helper's journal, `osbc-license show` and the status. **The build's major and release date reach the binary only when the release pipeline sets them**: `docker build --build-arg OSBC_VERSION=1.2.3 --build-arg OSBC_RELEASE_DATE=2026-12-01 --build-arg OSBC_RELEASE=1` (a release build, `OSBC_RELEASE=1`, fails without both; the build then asks the built `osbc-api version` and fails unless it says them, because the linker ignores a `-X` it cannot place), and `make release-check VERSION=1.2.3 RELEASE_DATE=2026-12-01` (the hygiene check, the production-key check, and the same proof for a binary built with those values). A build from the source tree has neither: it is **not judged** against a perpetual license, and says so (`osbc-license show`, `osbc-api version`). **Not yet:** the key chain (issuer certificates, revocation list, `kid`, `issuer_chain`), the attestation record, the install-time check of the upgrade tool, the clock-rollback defence and the daily re-evaluation, enforcement of "sessions counted once for the active node" for an HA pair (no session limiter is wired into the runtime yet; a pair license gives each node the whole cap), the license server. Until the chain exists a v2 license is signed by the vendor key itself, so the rule "a perpetual license only from the root-controlled issuer" is met by there being only one issuer.
 
 Status: design, written after the owner's pricing and licensing decisions of 2026-11-28 ([LICENSING.md](LICENSING.md),
 [PRICING.md](PRICING.md)). The v1 format and `internal/license` stay valid; v2 adds what the products
@@ -36,9 +38,9 @@ Rules: a license with `host_id` `*` can be neither perpetual nor `unlimited`; a 
 
 Rules carried over from v1 and the review rounds: canonical encoding, unknown fields refused, closed sets for editions and
 features, evaluation at most 30 days and never perpetual and bound to one host, a grace period only for expired
-subscriptions (not evaluation, not perpetual).
+subscriptions (not evaluation, not perpetual); the one grace a perpetual license has is `build_grace`, for a build outside its period (below).
 
-**States** (`license.Evaluate` extended): `active`; `grace` (expired subscription, 90 days, fully working, loud notices); `expired` (free tier);
+**States** (`license.Evaluate` extended): `active`; `grace` (expired subscription, 90 days, fully working, loud notices); `expired` (free tier); `build_grace` (a perpetual license on a build outside its period: fully working until 90 days after that build's release date, loud notices) and `build_not_covered` (the end of that grace: the license is valid, the free tier applies, the notice says to install a covered build);
 `support_ended` (a perpetual license whose `updates_until` has passed: **a running install never loses a feature because of it**. The check is made when a newer build is *installed* (the ISO upgrade tool refuses a build released after `updates_until` unless a support contract is on file, and says why); builds already installed keep working).
 
 ## Key chain (delegated issuing)
@@ -59,6 +61,13 @@ subscriptions (not evaluation, not perpetual).
 3. Editions `psap` and `business`; the `rural` and `nonprofit` attestation record.
 4. The notices (alarm, banners, status field) from LICENSING.md; a daily re-evaluation; the clock-rollback defence.
 5. The license server (private repo): issuing, the hosted service, the fleet-management side ([FLEET-MANAGEMENT.md](FLEET-MANAGEMENT.md)).
+
+## How slice 1 reads a v2 license
+
+- The signature domain is `TFTSR-OSBC-LICENSE-v2` (v1 keeps `...-v1`), so a v1 verifier never reads a v2 file and a v1 payload never passes as v2; `Evaluate` tries both and reads the one that verifies. `Verify` stays the v1 call.
+- `limits.sessions` and `limits.siprec_streams` are a whole number of at most a million, or exactly `"unlimited"` (psap only, and never for `host_id` `*`). An unlimited license has `MaxSessions` of `license.UnlimitedSessions` (2^30), so a limiter never refuses a call, and `Unlimited` set for display.
+- A perpetual license names `major` (at least 1) and `updates_until`; a subscription has neither. A **build outside the period** (a major higher than the license covers, or released after `updates_until`) keeps every feature for 90 days after the **build's release date** (`build_grace`; reinstalling never restarts it), then the free tier with the state `build_not_covered` (the license is still valid and the notice says so and names `updates_until`: the cure is a covered build, not a renewal); a build with no release date has no such period. Inside the period, after `updates_until`, the state is `support_ended` and nothing stops. A development build (no version, no date) is not judged; a build whose version or release date is malformed makes `Evaluate` fail for a **perpetual** v2 license (the host falls to the free tier and the journal says why), never pass; licenses that do not depend on the build (v1, v2 subscriptions) are not touched by it. An absent `limits.siprec_streams` means the license carries no stream allowance; nothing enforces the number yet.
+- Evaluation: at most 30 days, one host, never perpetual, no grace. Lab: two sessions, every feature, one host, at most a year, never perpetual, no grace. The v1 edition `enterprise` stays valid for v1 files only.
 
 ## Open questions
 

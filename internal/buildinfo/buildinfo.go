@@ -29,6 +29,11 @@ const SPDX = "AGPL-3.0-only"
 // Version is the version of this build, set at link time (-X ...buildinfo.Version=1.2.3); a build from the source tree says dev.
 var Version = "dev"
 
+// ReleaseDate is the day this build was released (YYYY-MM-DD), set at link time together with Version by the release pipeline
+// (-X ...buildinfo.ReleaseDate=2026-12-01). A perpetual license covers the builds released up to its updates_until date
+// (internal/license), so a release build must carry it; a build from the source tree says nothing and is not judged.
+var ReleaseDate = ""
+
 // SourceURL is where the corresponding source of this build is offered (see the package comment). The default is the public repository of
 // the module; a test keeps it equal to the module path.
 var SourceURL = "https://github.com/tftsr-llc/tftsr-osbc"

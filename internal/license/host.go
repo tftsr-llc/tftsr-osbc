@@ -158,21 +158,36 @@ const PublishMaxAge = 2 * time.Hour
 type Published struct {
 	State       State     `json:"state"`
 	Edition     string    `json:"edition"`
-	MaxSessions int       `json:"max_sessions"`
+	MaxSessions int       `json:"max_sessions"` // 0 when Unlimited
 	Expires     time.Time `json:"expires,omitzero"`
 	GraceEnds   time.Time `json:"grace_ends,omitzero"`
 	Checked     time.Time `json:"checked"`
+	// Unlimited says the sessions are unlimited (a psap license); UpdatesUntil is the end of the updates a perpetual license includes.
+	Unlimited    bool      `json:"unlimited,omitempty"`
+	UpdatesUntil time.Time `json:"updates_until,omitzero"`
 }
 
-// Publish writes the state to path (0644, atomically).
-func Publish(path string, st Status, now time.Time) error {
+// PublishedOf is the state to publish for st, checked at now.
+func PublishedOf(st Status, now time.Time) Published {
 	p := Published{State: st.State, Edition: st.Entitlements.Edition, MaxSessions: st.Entitlements.MaxSessions, Checked: now.UTC()}
+	if st.Entitlements.Unlimited {
+		p.Unlimited, p.MaxSessions = true, 0
+	}
 	if !st.Expires.IsZero() {
 		p.Expires = st.Expires.UTC()
 	}
 	if !st.GraceEnds.IsZero() {
 		p.GraceEnds = st.GraceEnds.UTC()
 	}
+	if !st.UpdatesUntil.IsZero() {
+		p.UpdatesUntil = st.UpdatesUntil.UTC()
+	}
+	return p
+}
+
+// Publish writes the state to path (0644, atomically).
+func Publish(path string, st Status, now time.Time) error {
+	p := PublishedOf(st, now)
 	b, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -223,12 +238,34 @@ func ReadPublished(path string, now time.Time) (Published, error) {
 		return Published{}, errors.New("data after the document")
 	}
 	switch p.State {
-	case StateFree, StateActive, StateGrace, StateExpired:
+	case StateFree, StateActive, StateGrace, StateExpired, StateSupportEnded, StateBuildGrace, StateBuildNotCovered:
 	default:
 		return Published{}, errors.New("not a license state")
+	}
+	if err := p.consistent(); err != nil {
+		return Published{}, err
 	}
 	if p.Checked.IsZero() || now.Sub(p.Checked) > PublishMaxAge || p.Checked.Sub(now) > time.Hour {
 		return Published{}, errors.New("the published state is stale")
 	}
 	return p, nil
+}
+
+// knownEditions are the editions a published state may carry: it is printed on terminals and shown in the status, so it is a closed set.
+var knownEditions = map[string]bool{EditionBusiness: true, EditionPSAP: true, EditionEvaluation: true, EditionLab: true, EditionEnterprise: true, "community": true}
+
+// consistent refuses a published state that contradicts itself. The file is trusted for who wrote it, but what it says goes to operators'
+// screens and to the status, so it is held to the shapes Publish writes.
+func (p Published) consistent() error {
+	switch {
+	case !knownEditions[p.Edition]:
+		return errors.New("not an edition")
+	case p.MaxSessions < 0 || p.MaxSessions > maxLimit:
+		return errors.New("sessions out of range")
+	case p.Unlimited && p.MaxSessions != 0:
+		return errors.New("unlimited sessions with a number")
+	case !p.UpdatesUntil.IsZero() && p.State != StateActive && p.State != StateSupportEnded && p.State != StateBuildGrace && p.State != StateBuildNotCovered:
+		return errors.New("an end of updates in a state that has none")
+	}
+	return nil
 }

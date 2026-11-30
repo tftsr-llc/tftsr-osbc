@@ -179,7 +179,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/login` | nothing | `{username, password}` gives `{token, expires, role, must_change_password}`; audited |
 | `POST /v1/logout`, `GET /v1/me` | a token | `me` says who the token is and its permissions |
 | `POST /v1/password` | a session token (also while the password must be changed) | `{old_password, new_password}` gives a new session; ends the user's other sessions and API tokens |
-| `GET /v1/status` | `status.read` | version and time, the host license (`license`, when known), audit forwarding and rotation, and `source` (`source.license` `AGPL-3.0-only` and `source.url`, as `GET /v1/source` gives it) |
+| `GET /v1/status` | `status.read` | version and time, the host license (`license`, when known: `state` free, active, grace, expired, support_ended, build_grace or build_not_covered, `edition`, `max_sessions` or `unlimited`, dates, `updates_until` and a `notice` for the states that need one), audit forwarding and rotation, and `source` (`source.license` `AGPL-3.0-only` and `source.url`, as `GET /v1/source` gives it) |
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

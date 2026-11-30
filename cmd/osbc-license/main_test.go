@@ -129,3 +129,58 @@ func TestPublishWritesTheStateTheServiceReadsAndSaysWhatItDid(t *testing.T) {
 		t.Errorf("a refused license must be published as free: %+v %v", p, err)
 	}
 }
+
+func TestShowSaysUnlimitedAndTheEndOfUpdatesAndTheNoticesOfTheV2States(t *testing.T) {
+	until := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	printState(&b, license.Published{State: license.StateBuildGrace, Edition: "psap", Unlimited: true, GraceEnds: until.Add(-24 * time.Hour), UpdatesUntil: until}, nil)
+	got := b.String()
+	for _, want := range []string{"state: build_grace", "sessions: unlimited", "updates until: 2027-05-01T00:00:00Z", "NOTICE:", "outside"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not in %q", want, got)
+		}
+	}
+	b.Reset()
+	printState(&b, license.Published{State: license.StateBuildNotCovered, Edition: "psap", UpdatesUntil: until}, nil)
+	if got := b.String(); !strings.Contains(got, "NOTICE:") || !strings.Contains(got, "not covered") || strings.Contains(got, "has expired") {
+		t.Errorf("a build that is not covered is not an expired license: %q", got)
+	}
+	b.Reset()
+	printState(&b, license.Published{State: license.StateSupportEnded, Edition: "psap", Unlimited: true, UpdatesUntil: until}, nil)
+	if !strings.Contains(b.String(), "NOTICE:") || !strings.Contains(b.String(), "keeps working") {
+		t.Errorf("%q", b.String())
+	}
+	b.Reset()
+	printState(&b, license.Published{State: license.StateActive, Edition: "business", MaxSessions: 200}, []string{"core", "ha"})
+	if strings.Contains(b.String(), "NOTICE") || !strings.Contains(b.String(), "sessions: 200") || !strings.Contains(b.String(), "features: core,ha") {
+		t.Errorf("%q", b.String())
+	}
+}
+
+func TestShowSaysWhichBuildItIs(t *testing.T) {
+	var b strings.Builder
+	printBuild(&b, "1.2.3", "2026-12-01")
+	if b.String() != "build: 1.2.3, released 2026-12-01\n" {
+		t.Errorf("%q", b.String())
+	}
+	b.Reset()
+	printBuild(&b, "dev", "")
+	if !strings.Contains(b.String(), "development build") || !strings.Contains(b.String(), "not checked") {
+		t.Errorf("a development build says that a perpetual license's period is not checked: %q", b.String())
+	}
+}
+
+func TestShowDoesNotCallAnInvalidBuildADevelopmentBuild(t *testing.T) {
+	var one strings.Builder
+	printBuild(&one, "1.2.3", "")
+	if !strings.Contains(one.String(), "needs a release date") {
+		t.Errorf("the reason is said: %q", one.String())
+	}
+	for _, c := range [][2]string{{"1.2.3", ""}, {"dev", "2026-12-01"}, {"1.2.3-rc1", "2026-12-01"}, {"1.2.3", "2026-13-01"}} {
+		var b strings.Builder
+		printBuild(&b, c[0], c[1])
+		if !strings.Contains(b.String(), "invalid") || !strings.Contains(b.String(), "perpetual license is refused") || strings.Contains(b.String(), "development build") {
+			t.Errorf("%q %q: %q", c[0], c[1], b.String())
+		}
+	}
+}

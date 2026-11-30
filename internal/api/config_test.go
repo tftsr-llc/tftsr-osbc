@@ -434,4 +434,30 @@ func TestTheStatusShowsTheLicenseStateWhenItIsKnown(t *testing.T) {
 	if got := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any); got["notice"] != nil {
 		t.Errorf("an active license has no notice: %v", got)
 	}
+	// a perpetual license of the psap edition: unlimited, and what the other v2 states say
+	until := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "build_grace", Edition: "psap", Unlimited: true, GraceEnds: exp, UpdatesUntil: until}
+	}
+	got = h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	if got["unlimited"] != true || got["max_sessions"] != float64(0) || got["updates_until"] == nil || got["grace_ends"] == nil {
+		t.Errorf("%v", got)
+	}
+	if n, _ := got["notice"].(string); !strings.Contains(n, "outside") || !strings.Contains(n, "license covers") {
+		t.Errorf("a build outside the license's period is said loudly: %v", got)
+	}
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "build_not_covered", Edition: "community", MaxSessions: 5, UpdatesUntil: until}
+	}
+	got = h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	if n, _ := got["notice"].(string); !strings.Contains(n, "not covered") || !strings.Contains(n, "2027-05-01") || strings.Contains(n, "expired") {
+		t.Errorf("a build that is not covered is not an expired license, and the notice names the date: %v", got)
+	}
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "support_ended", Edition: "psap", Unlimited: true, UpdatesUntil: until}
+	}
+	got = h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	if n, _ := got["notice"].(string); !strings.Contains(n, "support") || !strings.Contains(n, "keeps working") {
+		t.Errorf("the end of support is said, with the reassurance that nothing stops: %v", got)
+	}
 }

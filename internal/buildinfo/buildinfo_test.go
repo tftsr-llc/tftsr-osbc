@@ -83,3 +83,37 @@ func TestTheImageBuildCanSetAndProveTheSourceOffer(t *testing.T) {
 		}
 	}
 }
+
+// A perpetual license is judged against the build's major and release date, so the image must be able to carry both and must prove that
+// they took effect (the linker ignores a -X it cannot place), and a release build must not be possible without them.
+func TestTheImageBuildCarriesAndProvesTheVersionAndTheReleaseDate(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := string(b)
+	for _, want := range []string{
+		"ARG OSBC_VERSION", "ARG OSBC_RELEASE_DATE", "ARG OSBC_RELEASE=", "internal/buildinfo.Version=", "internal/buildinfo.ReleaseDate=",
+		`grep -qxF "osbc-api $OSBC_VERSION"`, `grep -qxF "released: $OSBC_RELEASE_DATE"`, `"$OSBC_RELEASE" = 1`, `"$OSBC_RELEASE" != 1`,
+	} {
+		if !strings.Contains(cf, want) {
+			t.Errorf("packaging/sbc/Containerfile lacks %q", want)
+		}
+	}
+}
+
+func TestReleaseCheckBuildsWithTheVersionAndProvesIt(t *testing.T) {
+	b, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(b)
+	if n := strings.Count(mk, "\nrelease-check:"); n != 1 {
+		t.Errorf("release-check is defined %d times: a second definition replaces the first one's commands", n)
+	}
+	for _, want := range []string{"VERSION", "RELEASE_DATE", "internal/buildinfo", "-X $(BUILDINFO).Version=$(VERSION)", "-X $(BUILDINFO).ReleaseDate=$(RELEASE_DATE)", "osbc-api version", "OSBC_RELEASE=1 go test"} {
+		if !strings.Contains(mk, want) {
+			t.Errorf("the Makefile lacks %q", want)
+		}
+	}
+}

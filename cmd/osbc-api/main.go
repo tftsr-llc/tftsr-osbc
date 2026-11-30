@@ -73,7 +73,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			out(stderr, "osbc-api: this build does not offer its source (AGPL-3.0-only, section 13):", err.Error())
 			return 1
 		}
+		b, err := license.CurrentBuild()
+		if err != nil {
+			out(stderr, "osbc-api: this build's version and release date are not valid:", err.Error())
+			return 1
+		}
+		// a release date more than two days ahead of the clock is a typo that would keep a build the license does not cover inside its grace period
+		// for years (two days of slack: other time zones). A date in the past cannot be told from a rebuild of an old release.
+		if !b.Released.IsZero() && b.Released.After(time.Now().UTC().AddDate(0, 0, 2)) {
+			out(stderr, "osbc-api: the release date", buildinfo.ReleaseDate, "is in the future: a release build carries the day it was released")
+			return 1
+		}
 		out(stdout, "osbc-api", version)
+		if buildinfo.ReleaseDate == "" {
+			out(stdout, "released: (development build: the period of a perpetual license is not checked)")
+		} else {
+			out(stdout, "released:", buildinfo.ReleaseDate)
+		}
 		out(stdout, "license:", buildinfo.SPDX)
 		out(stdout, "source code:", buildinfo.SourceURL)
 		return 0
@@ -472,6 +488,6 @@ func publishedLicense(file string) func() api.LicenseStatus {
 		if err != nil {
 			return api.LicenseStatus{State: "unknown"}
 		}
-		return api.LicenseStatus{State: string(p.State), Edition: p.Edition, MaxSessions: p.MaxSessions, Expires: p.Expires, GraceEnds: p.GraceEnds}
+		return api.LicenseStatus{State: string(p.State), Edition: p.Edition, MaxSessions: p.MaxSessions, Unlimited: p.Unlimited, Expires: p.Expires, GraceEnds: p.GraceEnds, UpdatesUntil: p.UpdatesUntil}
 	}
 }

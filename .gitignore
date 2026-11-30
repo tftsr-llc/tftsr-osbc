@@ -6,3 +6,4 @@ kamailio-run-*/
 osbc-root-*/
 osbc-deploy-*/
 osbc-systemd-*/
+/osbc-api

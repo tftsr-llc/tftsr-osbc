@@ -187,7 +187,14 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 	}
 	s.outf("version: %s\ntime: %s\n", safe(st.Version), ts(st.Time))
 	if l := st.License; l != nil {
-		s.outf("license: %s, %s, %d sessions", safe(l.State), safe(l.Edition), l.MaxSessions)
+		if l.Unlimited {
+			s.outf("license: %s, %s, unlimited sessions", safe(l.State), safe(l.Edition))
+		} else {
+			s.outf("license: %s, %s, %d sessions", safe(l.State), safe(l.Edition), l.MaxSessions)
+		}
+		if l.UpdatesUntil != nil {
+			s.outf(", updates until %s", ts(*l.UpdatesUntil))
+		}
 		if l.Expires != nil {
 			s.outf(", expires %s", ts(*l.Expires))
 		}

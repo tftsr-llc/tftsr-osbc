@@ -78,3 +78,94 @@ func TestTheSeedMustBePrivateAndWellFormedAndTheArgumentsComplete(t *testing.T) 
 		t.Errorf("a 90 day trial: %d", code)
 	}
 }
+
+func TestSign2IssuesAV2LicenseOfEveryShape(t *testing.T) {
+	seed := seedFile(t, 0o600)
+	_, pubHex, _ := runCmd("pubkey", "-seed", seed)
+	pub, _ := hex.DecodeString(strings.TrimSpace(pubHex))
+	at := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
+	host := "ABCDEF0123456789ABCDEF0123456789"
+	norm := "abcdef0123456789abcdef0123456789"
+	other := "00112233445566778899aabbccddeeff"
+
+	// a PSAP: unlimited, perpetual, major 1, updates for 365 days
+	code, blob, errs := runCmd("sign2", "-seed", seed, "-id", "psap-1", "-edition", "psap", "-host", host, "-unlimited", "-features", "core,nena,ha", "-perpetual", "-major", "1", "-updates-days", "365")
+	if code != 0 {
+		t.Fatalf("%s", errs)
+	}
+	st, err := license.EvaluateBuild(ed25519.PublicKey(pub), strings.TrimSpace(blob), norm, at, license.Build{})
+	if err != nil || st.State != license.StateActive || !st.Entitlements.Unlimited || !st.UpdatesUntil.Equal(time.Date(2027, 6, 1, 12, 0, 0, 0, time.UTC)) {
+		t.Errorf("%+v %v", st, err)
+	}
+	// a business subscription of an HA pair with SIPREC streams
+	code, blob, errs = runCmd("sign2", "-seed", seed, "-id", "biz-1", "-edition", "business", "-hosts", host+","+other, "-sessions", "300", "-siprec-streams", "40",
+		"-features", "core,ha,siprec", "-days", "365")
+	if code != 0 {
+		t.Fatalf("%s", errs)
+	}
+	for _, h := range []string{norm, other} {
+		st, err = license.EvaluateBuild(ed25519.PublicKey(pub), strings.TrimSpace(blob), h, at, license.Build{})
+		if err != nil || st.Entitlements.MaxSessions != 300 || st.Entitlements.SIPRECStreams.N != 40 {
+			t.Errorf("%s: %+v %v", h, st, err)
+		}
+	}
+	// a lab license (all features, two sessions, one host)
+	code, blob, errs = runCmd("sign2", "-seed", seed, "-id", "lab-1", "-edition", "lab", "-host", host, "-sessions", "2", "-days", "200",
+		"-features", "core,tls,nena,ha,transcoding,siprec,lost,clustering,webrtc")
+	if code != 0 {
+		t.Fatalf("%s", errs)
+	}
+	if st, err = license.EvaluateBuild(ed25519.PublicKey(pub), strings.TrimSpace(blob), norm, at, license.Build{}); err != nil || st.Entitlements.MaxSessions != 2 {
+		t.Errorf("%+v %v", st, err)
+	}
+}
+
+func TestSign2RefusesWhatTheIssuanceRulesRefuseAndBadUsage(t *testing.T) {
+	seed := seedFile(t, 0o600)
+	host := "abcdef0123456789abcdef0123456789"
+	base := []string{"sign2", "-seed", seed, "-id", "x", "-host", host}
+	for name, args := range map[string][]string{
+		"unlimited business":        append(append([]string{}, base...), "-edition", "business", "-unlimited", "-days", "30"),
+		"perpetual without a major": append(append([]string{}, base...), "-edition", "psap", "-sessions", "50", "-perpetual", "-updates-days", "365"),
+		"perpetual without updates": append(append([]string{}, base...), "-edition", "psap", "-sessions", "50", "-perpetual", "-major", "1"),
+		"unknown edition":           append(append([]string{}, base...), "-edition", "premium", "-sessions", "50", "-days", "30"),
+		"a lab with five sessions":  append(append([]string{}, base...), "-edition", "lab", "-sessions", "5", "-days", "30"),
+		"a pair with one host":      {"sign2", "-seed", seed, "-id", "x", "-hosts", host, "-edition", "business", "-sessions", "50", "-days", "30"},
+	} {
+		if code, out, _ := runCmd(args...); code != 1 || out != "" {
+			t.Errorf("%s: %d %q", name, code, out)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no period":                   append(append([]string{}, base...), "-edition", "business", "-sessions", "50"),
+		"both a period and perpetual": append(append([]string{}, base...), "-edition", "business", "-sessions", "50", "-days", "30", "-perpetual", "-major", "1", "-updates-days", "30"),
+		"no host":                     {"sign2", "-seed", seed, "-id", "x", "-edition", "business", "-sessions", "50", "-days", "30"},
+		"host and hosts":              append(append([]string{}, base...), "-hosts", "a,b", "-edition", "business", "-sessions", "50", "-days", "30"),
+		"sessions and unlimited":      append(append([]string{}, base...), "-edition", "psap", "-sessions", "50", "-unlimited", "-days", "30"),
+		"no sessions":                 append(append([]string{}, base...), "-edition", "business", "-days", "30"),
+		"stray argument":              append(append([]string{}, base...), "-edition", "business", "-sessions", "50", "-days", "30", "extra"),
+	} {
+		if code, out, _ := runCmd(args...); code != 2 || out != "" {
+			t.Errorf("%s: %d %q", name, code, out)
+		}
+	}
+}
+
+func TestSign2RefusesAPeriodThatWouldOverflowOrBeAbsurd(t *testing.T) {
+	seed := seedFile(t, 0o600)
+	host := "abcdef0123456789abcdef0123456789"
+	for name, args := range map[string][]string{
+		"days over ten years":    {"sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-days", "3661"},
+		"days that wrap":         {"sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-days", "213504"},
+		"updates over ten years": {"sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-perpetual", "-major", "1", "-updates-days", "3661"},
+		"updates that wrap":      {"sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-perpetual", "-major", "1", "-updates-days", "213504"},
+		"a negative number":      {"sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-days", "-5"},
+	} {
+		if code, out, _ := runCmd(args...); code != 2 || out != "" {
+			t.Errorf("%s: %d %q", name, code, out)
+		}
+	}
+	if code, _, errs := runCmd("sign2", "-seed", seed, "-id", "x", "-host", host, "-edition", "business", "-sessions", "50", "-days", "3660"); code != 0 {
+		t.Errorf("ten years is allowed: %d %s", code, errs)
+	}
+}

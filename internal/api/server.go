@@ -154,13 +154,15 @@ type Deps struct {
 	License func() LicenseStatus
 }
 
-// LicenseStatus is the host's license as the status route shows it. State is free, active, grace or expired.
+// LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace or build_not_covered.
 type LicenseStatus struct {
-	State       string
-	Edition     string
-	MaxSessions int
-	Expires     time.Time
-	GraceEnds   time.Time
+	State        string
+	Edition      string
+	MaxSessions  int
+	Unlimited    bool
+	Expires      time.Time
+	GraceEnds    time.Time
+	UpdatesUntil time.Time
 }
 
 // ForwardStatus is what the status route says about the forwarding of the audit log. Error is the forwarder's own text and stays out of the

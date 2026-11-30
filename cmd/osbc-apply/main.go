@@ -149,6 +149,9 @@ func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, err
 		if st.State == license.StateGrace || st.State == license.StateExpired {
 			_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE: the license has expired ("+string(st.State)+"); the system is not operating under a valid license")
 		}
+		if n := license.V2Notice(st.State, st.UpdatesUntil, st.GraceEnds); n != "" {
+			_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE ("+string(st.State)+"):", n)
+		}
 		return st.Entitlements
 	}
 }

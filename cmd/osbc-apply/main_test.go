@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
@@ -267,5 +268,60 @@ func TestTheHelperRendersWithTheEntitlementsOfTheHostsLicense(t *testing.T) {
 	none := entitlements(file, pub, func() (string, error) { return "", errors.New("no machine id") }, time.Now, &logged)
 	if e := none(); e.Has(license.FeatureNENA) || !strings.Contains(logged.String(), "no machine id") {
 		t.Errorf("%+v %q", e, logged.String())
+	}
+}
+
+func TestTheJournalSaysWhenALicenseIsOutsideItsPeriodOrItsSupportHasEnded(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	host := "0123456789abcdef0123456789abcdef"
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	until := now.Add(-24 * time.Hour)
+	blob, err := license.SignV2(priv, license.EntitlementsV2{Version: 2, ID: "p", Edition: license.EditionPSAP, HostID: host,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, Limits: license.Limits{Sessions: license.Unlimited},
+		IssuedAt: now.Add(-400 * 24 * time.Hour), Perpetual: true, Major: 1, UpdatesUntil: &until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "license.lic")
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged)
+	e := get()
+	if !e.Has(license.FeatureNENA) || !e.Unlimited {
+		t.Fatalf("a perpetual license after the end of its updates keeps every feature: %+v", e)
+	}
+	if !strings.Contains(logged.String(), "NOTICE") || !strings.Contains(logged.String(), "support_ended") {
+		t.Errorf("the journal does not say the support has ended: %q", logged.String())
+	}
+}
+
+func TestTheJournalSaysWhenABuildIsNotCoveredByAValidLicense(t *testing.T) {
+	oldV, oldD := buildinfo.Version, buildinfo.ReleaseDate
+	t.Cleanup(func() { buildinfo.Version, buildinfo.ReleaseDate = oldV, oldD })
+	buildinfo.Version, buildinfo.ReleaseDate = "2.0.0", "2026-03-01" // a build of a later major than the license covers
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	host := "0123456789abcdef0123456789abcdef"
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC) // more than 90 days after the build's release
+	until := now.Add(300 * 24 * time.Hour)
+	blob, err := license.SignV2(priv, license.EntitlementsV2{Version: 2, ID: "p", Edition: license.EditionPSAP, HostID: host,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, Limits: license.Limits{Sessions: license.Unlimited},
+		IssuedAt: now.Add(-100 * 24 * time.Hour), Perpetual: true, Major: 1, UpdatesUntil: &until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "license.lic")
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged)
+	if e := get(); e.Has(license.FeatureNENA) || e.MaxSessions != license.FreeSessions {
+		t.Errorf("a build the license does not cover gets the free tier: %+v", e)
+	}
+	got := logged.String()
+	if !strings.Contains(got, "build_not_covered") || !strings.Contains(got, "not covered") || strings.Contains(got, "has expired") {
+		t.Errorf("the journal must say the build is not covered, not that the license expired: %q", got)
 	}
 }
