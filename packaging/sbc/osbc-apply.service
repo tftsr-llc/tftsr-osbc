@@ -1,0 +1,48 @@
+# Installed as /usr/lib/systemd/system/osbc-apply.service. The root helper of the management plane: it takes the request the
+# unprivileged service left in /var/spool/osbc-apply, renders and installs the configuration from it, checks it with Kamailio, restarts
+# Kamailio and writes the answer back (internal/applyspool). Started by osbc-apply.path when a request appears; it is never enabled
+# by itself.
+[Unit]
+Description=OSBC apply helper (installs the configuration the management service asks for)
+
+[Service]
+Type=oneshot
+SupplementaryGroups=osbc
+# the time of the last apply (the limit on how often the signalling service is restarted) is kept here
+StateDirectory=osbc-apply
+StateDirectoryMode=0700
+ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
+# the check (30 s) and two restarts (90 s each), with margin
+TimeoutStartSec=420
+UMask=0022
+
+# What it needs is to write /etc/kamailio and /etc/sysconfig, run kamailio -c and ask systemd to restart a service. It is root because
+# those files belong to root; nothing else is reachable.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/kamailio /etc/sysconfig /var/spool/osbc-apply
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native

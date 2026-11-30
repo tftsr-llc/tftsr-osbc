@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
@@ -37,6 +38,7 @@ var version = "dev"
 const (
 	defaultStateDir  = "/var/lib/osbc"
 	defaultConfigDir = "/var/lib/osbc/config"
+	defaultSpoolDir  = "/var/spool/osbc-apply"
 	drainTime        = 30 * time.Second
 	flushTime        = 10 * time.Second
 )
@@ -160,7 +162,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	state := fs.String("state-dir", defaultStateDir, "the directory of the user store and the audit log")
 	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
 	cfgDir := fs.String("config-dir", defaultConfigDir, "the directory of the configuration store (running, candidate, history)")
-	root := fs.String("root", "/", "the directory the generated configuration is installed under (/ on the SBC)")
+	root := fs.String("root", "", "single-process mode: install the generated configuration under this directory from this process (it must then run as root; for tests and development)")
+	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
 	sysCA := fs.String("syslog-ca", "", "the CAs that sign the collector's certificate (PEM; the system's by default)")
@@ -195,7 +198,18 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer st.close()
-	cs, err := cfgstore.Open(*cfgDir, cfgstore.NewSystemApplier(*root))
+	var applier cfgstore.Applier
+	if *root != "" {
+		applier = cfgstore.NewSystemApplier(*root)
+	} else {
+		client := &applyspool.Client{Dir: *spoolDir}
+		if err := client.Check(); err != nil {
+			out(stderr, "osbc-api:", err)
+			return 1
+		}
+		applier = client
+	}
+	cs, err := cfgstore.Open(*cfgDir, applier)
 	if err != nil {
 		out(stderr, "osbc-api:", holdHint(err))
 		return 1

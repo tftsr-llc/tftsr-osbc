@@ -35,7 +35,7 @@ import (
 // Where the service keeps the log and the key (the installer creates both, 0700 and 0600).
 const (
 	DefaultDir     = "/var/lib/osbc/audit"
-	DefaultKeyFile = "/etc/osbc/audit.key"
+	DefaultKeyFile = "/var/lib/osbc/audit.key"
 )
 
 // File names under the audit directory.

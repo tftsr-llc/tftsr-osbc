@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-apply is the root helper of the management service: it takes the requests the unprivileged service writes into its spool
+// directory and makes the configurations in them live (render, install, check, restart), writing the answer back. A systemd path unit
+// starts it when a request appears. See internal/applyspool for what it trusts and why.
+//
+// Every request is a line in the journal with the digest of its configuration and the outcome, written by a process the service cannot
+// influence (journald stamps the unit): a record of what was applied that the service, which writes the audit log, cannot forge. Applying
+// is limited to one request every -min-interval, so that a service that is taken over cannot keep the signalling service restarting.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// spoolFaultDelay is how long the helper waits before it fails on a fault of the spool: the path unit starts it again at once for as long as
+// a request is there, and a helper that fails at once would hit the start limit and stop the whole apply path.
+var spoolFaultDelay = 30 * time.Second
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root string) applyspool.Applier { return cfgstore.NewSystemApplier(root) }))
+}
+
+// limiter refuses an apply that comes sooner than min after the one before (also a failed one: it restarted the service too). The time is
+// kept in a file of the helper's own directory, because the helper is started anew for every request.
+type limiter struct {
+	inner applyspool.Applier
+	file  string
+	min   time.Duration
+	now   func() time.Time
+}
+
+func (l *limiter) Apply(c config.Config) error {
+	if l.min > 0 {
+		if b, err := os.ReadFile(l.file); err == nil { //nolint:gosec // the helper's own state directory
+			if last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); err == nil {
+				if wait := l.min - l.now().Sub(last); wait > 0 {
+					return fmt.Errorf("configurations are applied at most one every %s (the last was %s ago): try again in %s",
+						l.min, l.now().Sub(last).Round(time.Second), wait.Round(time.Second))
+				}
+			}
+		}
+	}
+	err := l.inner.Apply(c)
+	if l.min > 0 {
+		_ = os.WriteFile(l.file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+	}
+	return err
+}
+
+// run returns the exit status: 0 done (also when there was nothing to do, when a configuration was refused or a request was not honest:
+// those are answers to the service and lines in the journal, not failures of the helper), 1 the spool could not be used, 2 bad usage.
+func run(args []string, stdout, stderr io.Writer, newApplier func(root string) applyspool.Applier) int {
+	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	usage := func() int {
+		out(stderr, "usage: osbc-apply run -spool DIR -owner USER [-root DIR] [-state-dir DIR] [-min-interval DURATION]")
+		return 2
+	}
+	if len(args) == 0 || args[0] != "run" {
+		return usage()
+	}
+	fs := flag.NewFlagSet("osbc-apply run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	spool := fs.String("spool", "", "the spool directory of the service")
+	owner := fs.String("owner", "", "the user the service runs as")
+	root := fs.String("root", "/", "the directory the configuration is installed under (/ on the SBC)")
+	stateDir := fs.String("state-dir", "/var/lib/osbc-apply", "the helper's own directory (the time of the last apply)")
+	minInterval := fs.Duration("min-interval", 10*time.Second, "the least time between two applies (0 switches the limit off)")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *spool == "" || *owner == "" || *minInterval < 0 {
+		return usage()
+	}
+	u, err := user.Lookup(*owner)
+	if err != nil {
+		out(stderr, "osbc-apply: no such user:", *owner)
+		return 2
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		out(stderr, "osbc-apply: the user id of", *owner, "is not a number")
+		return 2
+	}
+	ap := &limiter{inner: newApplier(*root), file: filepath.Join(*stateDir, "last-apply"), min: *minInterval, now: time.Now}
+	handled := 0
+	for {
+		res, err := applyspool.Handle(*spool, ap, uid)
+		switch {
+		case errors.Is(err, applyspool.ErrNoRequest):
+			if handled == 0 {
+				out(stdout, "osbc-apply: nothing to do")
+			}
+			return 0
+		case errors.Is(err, applyspool.ErrSpool):
+			out(stderr, "osbc-apply:", err)
+			time.Sleep(spoolFaultDelay)
+			return 1
+		case err != nil && res.ID == "":
+			out(stderr, "osbc-apply: refused request:", err)
+			handled++
+			continue
+		case err != nil:
+			out(stderr, "osbc-apply: request", res.ID, "could not be answered:", err)
+			return 1
+		}
+		handled++
+		if res.OK {
+			out(stdout, "osbc-apply: request", res.ID, "config", res.Digest, "applied")
+		} else {
+			out(stdout, "osbc-apply: request", res.ID, "config", res.Digest, "refused:", res.Error)
+		}
+	}
+}

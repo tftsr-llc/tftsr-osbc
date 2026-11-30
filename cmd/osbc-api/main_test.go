@@ -26,7 +26,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 const pw1 = "an initial password!"
@@ -517,5 +519,122 @@ func TestServeRefusesAnIncompleteForwardingSetup(t *testing.T) {
 		if code := run(context.Background(), append(append([]string(nil), base...), extra...), strings.NewReader(""), &out, &errb); code == 0 {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+type recordedApplier struct {
+	mu   sync.Mutex
+	seen []config.Config
+}
+
+func (r *recordedApplier) Apply(c config.Config) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen = append(r.seen, c)
+	return nil
+}
+
+func TestServeAsAnUnprivilegedServiceAppliesThroughTheSpool(t *testing.T) {
+	e := newEnv(t)
+	if code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "alice", "-role", "admin"); code != 0 {
+		t.Fatalf("%s", errs)
+	}
+	spool := filepath.Join(t.TempDir(), "spool")
+	if err := os.Mkdir(spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cert, keyf, pool := selfSigned(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	helper := &recordedApplier{}
+	go func() { // the root helper: here the same user, with a recording applier
+		for ctx.Err() == nil {
+			_, _ = applyspool.Handle(spool, helper, os.Geteuid())
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	out, errb := &safeBuf{}, &safeBuf{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8",
+			"-config-dir", filepath.Join(e.state, "config"), "-apply-spool", spool}, strings.NewReader(""), out, errb)
+	}()
+	var addr string
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
+			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
+			break
+		}
+	}
+	if addr == "" {
+		cancel()
+		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
+	}
+	cl := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	call := func(method, path, token string, body any) (int, map[string]any) {
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(context.Background(), method, "https://"+addr+path, rd)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+	_, m := call("POST", "/v1/login", "", map[string]string{"username": "alice", "password": pw1})
+	_, m = call("POST", "/v1/password", m["token"].(string), map[string]string{"old_password": pw1, "new_password": "a much better password"})
+	tok := m["token"].(string)
+	cfgDoc := map[string]any{
+		"listen":    map[string]any{"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
+		"rtpengine": map[string]any{"socket": "udp:127.0.0.1:22222", "media_addresses": []string{"127.0.0.1"}},
+		"trunks":    []map[string]any{{"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp"}},
+		"routes":    []map[string]any{{"name": "us", "prefix": "1", "trunk": "carrier-a"}},
+	}
+	if st, m := call("PUT", "/v1/config/candidate", tok, map[string]any{"revision": 0, "config": cfgDoc}); st != 200 {
+		t.Fatalf("candidate: %d %v", st, m)
+	}
+	if st, m := call("POST", "/v1/config/commit", tok, map[string]any{"revision": 1}); st != 200 {
+		t.Fatalf("commit through the spool: %d %v", st, m)
+	}
+	helper.mu.Lock()
+	n := len(helper.seen)
+	helper.mu.Unlock()
+	if n != 1 || helper.seen[0].Trunks[0].Name != "carrier-a" {
+		t.Errorf("the helper applied %d configurations: %+v", n, helper.seen)
+	}
+	if st, m := call("GET", "/v1/config", tok, nil); st != 200 || m["version"] != float64(1) {
+		t.Errorf("running: %d %v", st, m)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the service did not stop")
+	}
+}
+
+func TestServeRefusesASpoolItCannotUse(t *testing.T) {
+	e := newEnv(t)
+	cert, keyf, _ := selfSigned(t)
+	base := []string{"serve", "-state-dir", e.state, "-audit-key-file", e.key, "-cert", cert, "-key", keyf, "-listen", "127.0.0.1:0", "-allow", "127.0.0.0/8",
+		"-config-dir", filepath.Join(e.state, "config")}
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), append(append([]string(nil), base...), "-apply-spool", filepath.Join(t.TempDir(), "none")), strings.NewReader(""), &out, &errb); code == 0 {
+		t.Error("a spool that does not exist was accepted")
+	}
+	if !strings.Contains(errb.String(), "spool") {
+		t.Errorf("%q", errb.String())
 	}
 }

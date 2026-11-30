@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-apply.path and enabled with `systemctl enable --now osbc-apply.path`: starts osbc-apply.service
+# whenever the management service has left a request. The helper removes the request before it acts on it, so this does not loop.
+[Unit]
+Description=OSBC apply helper: a request from the management service is waiting
+
+[Path]
+PathExists=/var/spool/osbc-apply/request.json
+Unit=osbc-apply.service
+
+[Install]
+WantedBy=multi-user.target

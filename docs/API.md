@@ -121,7 +121,7 @@ process owns the directory).
 - **Diff.** `GET /v1/config/diff` is a unified diff of the canonical forms of the candidate and the running configuration (empty when they
   are the same).
 - **Commit.** `POST /v1/config/commit {revision, confirm_seconds?}` makes the candidate live through the applier and records a version.
-  The applier renders the files (a configuration that needs a license the host lacks is refused, 402 `not_licensed`), installs them all
+  The applier (the root helper osbc-apply, asked through the spool; the service itself has no privileges) renders the files (a configuration that needs a license the host lacks is refused, 402 `not_licensed`), installs them all
   or nothing, runs `kamailio -c`, and **restarts** the signalling service, because Kamailio does not reload its script: **calls in
   progress are dropped**. If the check or the restart fails, the previous files are put back and the service restarted on them, the answer
   is 422 `apply_failed` with the command's output, and the candidate stays for another try. A configuration that changes no file restarts
@@ -189,7 +189,7 @@ spelling, nor a name). On a stop the service waits up to 30 s for the requests s
 
 `osbc-api serve -listen ADDRESS:PORT -cert FILE -key FILE -allow NET[,NET...]` (HTTPS only, TLS 1.2 or newer, the key file mode 0600 or
 0640 owned by the service; `-listen` names one address, never a wildcard; `-allow` is required, the management plane answers nobody by
-default). State is under `/var/lib/osbc` (`auth/auth.json`, `audit/`), the audit key in `/etc/osbc/audit.key` (`osbc-audit keygen`). The configuration store is in `/var/lib/osbc/config` (`-config-dir`), and the generated files are installed under `-root` (`/` on the SBC).
+default). State is under `/var/lib/osbc` (`auth/auth.json`, `audit/`), the audit key in `/var/lib/osbc/audit.key` (`osbc-audit keygen`). The configuration store is in `/var/lib/osbc/config` (`-config-dir`), and a commit is applied by the root helper `osbc-apply` through the spool `-apply-spool` (`/var/spool/osbc-apply`); `-root DIR` applies in the service's own process instead (development).
 The first administrator and a reset for one who is locked out are made on the host, with the service stopped (the stores belong to one
 process at a time), the password on standard input:
 

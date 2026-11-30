@@ -788,3 +788,56 @@ func TestARevertIsReportedToTheNotifier(t *testing.T) {
 		t.Errorf("%+v", events)
 	}
 }
+
+type uncertainErr struct{}
+
+func (uncertainErr) Error() string   { return "the helper took the request but did not answer" }
+func (uncertainErr) Uncertain() bool { return true }
+
+func TestACommitWhoseOutcomeIsUnknownIsNotRecordedAsFailedAndIsSettledByTheNextTick(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	mustCommit(t, s, 5060)
+	var events []Event
+	s.SetNotify(func(e Event) { events = append(events, e) })
+	rev := mustCandidate(t, s, 5099)
+	fa.mu.Lock()
+	fa.err, fa.failing = uncertainErr{}, 1
+	fa.mu.Unlock()
+	if _, err := s.Commit("alice", rev, 0); err == nil || !errors.Is(err, ErrApply) {
+		t.Fatalf("%v", err)
+	}
+	// the SBC may be running either configuration: nothing else is committed until that is settled
+	if _, err := s.Commit("alice", rev, 0); !errors.Is(err, ErrPending) {
+		t.Errorf("a commit while the outcome of the last is not known: %v", err)
+	}
+	if _, err := s.Rollback("alice", 1); !errors.Is(err, ErrPending) {
+		t.Errorf("a rollback: %v", err)
+	}
+	before := fa.count()
+	if !s.Tick() {
+		t.Fatal("the unknown outcome was not settled")
+	}
+	if fa.count() != before+1 || fa.last().Trunks[0].Port != 5060 {
+		t.Errorf("the services were not put back on the recorded configuration: %d applies, port %d", fa.count()-before, fa.last().Trunks[0].Port)
+	}
+	if len(events) != 1 || events[0].Kind != "commit.interrupted" {
+		t.Errorf("%+v", events)
+	}
+	if _, err := s.Commit("alice", rev, 0); err != nil {
+		t.Errorf("after it was settled: %v", err)
+	}
+}
+
+func TestACommitThatFailedForCertainStillClearsItsIntent(t *testing.T) {
+	s, fa, _, _ := newStore(t)
+	rev := mustCandidate(t, s, 5060)
+	fa.mu.Lock()
+	fa.err, fa.failing = errors.New("the check refused it"), 1
+	fa.mu.Unlock()
+	if _, err := s.Commit("alice", rev, 0); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := s.Commit("alice", rev, 0); err != nil {
+		t.Errorf("a refused commit does not block the next one: %v", err)
+	}
+}

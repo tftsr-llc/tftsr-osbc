@@ -1,31 +1,30 @@
 # Installed as /usr/lib/systemd/system/osbc-api.service. The management plane (docs/API.md).
 #
-# It runs as root because a commit installs the generated files under /etc/kamailio and /etc/sysconfig and restarts the signalling
-# service. The sandbox keeps a bug in it from reaching most things, but a root process that can talk to systemd can still start any
-# unit: the real fix is an unprivileged API with a small root helper (roadmap).
-# Arguments come from /etc/osbc/osbc-api.conf (OSBC_API_ARGS=-listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...]); there is
+# It runs as the unprivileged user osbc with no capabilities and no way to change anything outside its own state: a commit does not
+# install files itself, it leaves a request in /var/spool/osbc-apply, and the root helper osbc-apply (osbc-apply.path starts it) renders
+# and installs the configuration from that request. A service that is taken over can at most ask for a valid configuration.
+# Arguments come from /etc/osbc-api/osbc-api.conf (OSBC_API_ARGS=-listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...]); there is
 # no shell, systemd splits the value on white space.
 [Unit]
 Description=OSBC management plane (HTTPS API)
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/etc/osbc/osbc-api.conf
+ConditionPathExists=/etc/osbc-api/osbc-api.conf
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/osbc/osbc-api.conf
-# The audit key (/etc/osbc/audit.key) is made by `osbc-audit keygen` before the first user is created (docs/OPERATIONS.md): the host
-# commands that create users need it, and the sandbox below keeps this service from creating files in /etc/osbc.
+User=osbc
+Group=osbc
+EnvironmentFile=/etc/osbc-api/osbc-api.conf
 ExecStart=/usr/sbin/osbc-api serve $OSBC_API_ARGS
 Restart=on-failure
 # exit status 2 is a mistake in the arguments or the files: restarting cannot cure it
 RestartPreventExitStatus=2
 RestartSec=5
-# A change being applied (check, restart) must be recorded before the process goes: osbc-api waits for it, up to 6 minutes.
+# A change being applied (the helper's check and restart) must be recorded before the process goes: osbc-api waits for it, up to 6 minutes.
 TimeoutStopSec=400
 UMask=0077
 
-# Nothing here needs a capability: the stores and the installed files belong to root, and systemd authorizes `systemctl restart` by uid.
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
@@ -40,7 +39,7 @@ RestrictNamespaces=yes
 RemoveIPC=yes
 PrivateIPC=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/osbc /etc/kamailio /etc/sysconfig
+ReadWritePaths=/var/lib/osbc /var/spool/osbc-apply
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

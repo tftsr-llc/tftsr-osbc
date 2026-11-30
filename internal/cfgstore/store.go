@@ -596,6 +596,14 @@ func (s *Store) apply(c config.Config) error {
 	return nil
 }
 
+// uncertain says whether an applier's error means that it is not known whether the configuration went live (the helper took the request
+// and did not answer): the commit is then neither recorded nor cleared, and the next Tick settles it as it settles a change that an
+// earlier run did not finish.
+func uncertain(err error) bool {
+	var u interface{ Uncertain() bool }
+	return errors.As(err, &u) && u.Uncertain()
+}
+
 // recordLocked makes digest the running configuration as a new version. The caller holds s.mu.
 func (s *Store) recordLocked(actor, note, digest string, c config.Config) Version {
 	v := Version{N: s.st.Next, Time: s.now().UTC(), Actor: actor, Note: note, Digest: digest}
@@ -662,6 +670,10 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
+		if uncertain(err) {
+			s.applying = "" // the intent stays in the saved state, and with it the documents it names
+			return Version{}, err
+		}
 		s.failedLocked()
 		return Version{}, err
 	}
@@ -858,6 +870,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
+		if uncertain(err) {
+			s.applying = ""
+			return Version{}, err
+		}
 		s.failedLocked()
 		return Version{}, err
 	}

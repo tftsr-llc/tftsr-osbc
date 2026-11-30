@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package applyspool is how the management service, which runs without privileges, asks for a configuration to be made live without
+// being able to make anything live itself. The service writes a request (a configuration document and a random id) into a spool
+// directory it owns; a small helper that runs as root (cmd/osbc-apply, started by a systemd path unit) takes the request, parses the
+// document again with the strict reader, renders and installs the Kamailio files, runs the check, restarts the service, and writes
+// the answer next to the request for the service to read. The helper never installs anything the renderer would not produce from a
+// valid configuration, so a service that is taken over can at most make the SBC run a valid configuration, which an administrator
+// can do anyway; it cannot write other files, run commands or reach systemd.
+//
+// The spool directory belongs to the service user (mode 2770, the helper runs in its group and has no capability), so everything in it is untrusted by the helper: it is opened as a root
+// (os.Root: no name inside it can lead out of it), a request must be a regular file of the service user's, not writable by others, of
+// a bounded size, and is removed before it is acted on, so that a request is never run twice.
+package applyspool
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+const (
+	// RequestFile is the one place the service puts a request.
+	RequestFile = "request.json"
+	// MaxRequest bounds a request: a configuration is at most config.MaxConfigBytes, in a small envelope.
+	MaxRequest   = config.MaxConfigBytes + 4096
+	resultPrefix = "result-"
+	maxResult    = 64 << 10
+	sweepAge     = time.Hour
+	// DefaultTimeout is how long the service waits for the answer. It is longer than the helper's own limit (osbc-apply.service:
+	// TimeoutStartSec=420), so that a helper that is slow answers before the service gives up on it.
+	DefaultTimeout = 8 * time.Minute
+)
+
+// ErrNoRequest is what Handle returns when there is nothing to do. ErrSpool marks a fault of the spool itself (its directory is not what
+// it must be, a file cannot be taken): not the fault of one request, so a helper that meets it must not just try again at once.
+var (
+	ErrNoRequest = errors.New("applyspool: no request")
+	ErrSpool     = errors.New("applyspool: the spool is not usable")
+)
+
+// TimeoutError is the service's error when the helper did not answer in time. Uncertain says whether the helper had already taken the
+// request: then the configuration may still go live, and the store must not record the commit as failed.
+type TimeoutError struct {
+	After time.Duration
+	Taken bool
+}
+
+func (e *TimeoutError) Error() string {
+	if e.Taken {
+		return fmt.Sprintf("applyspool: the helper took the request but did not answer within %s: the configuration may still be applied", e.After)
+	}
+	return fmt.Sprintf("applyspool: the helper did not answer within %s (is osbc-apply.path active?)", e.After)
+}
+
+// Uncertain is true when the outcome of the request is not known.
+func (e *TimeoutError) Uncertain() bool { return e.Taken }
+
+// Applier is the root helper's side: what makes a configuration live (cfgstore.SystemApplier).
+type Applier interface {
+	Apply(config.Config) error
+}
+
+// Request is the document the service writes.
+type Request struct {
+	ID     string          `json:"id"`
+	Config json.RawMessage `json:"config"`
+}
+
+// Result is the answer.
+type Result struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Digest names the configuration (the first 16 hex digits of the SHA-256 of its canonical form), for the helper's journal: a record
+	// of what was applied that the service, which writes the audit log, cannot forge.
+	Digest string `json:"digest,omitempty"`
+}
+
+var idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func newID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ---- the service's side --------------------------------------------------------------------------
+
+// Client is the cfgstore.Applier of the unprivileged service: it asks the helper and waits for the answer.
+type Client struct {
+	Dir     string
+	Timeout time.Duration // DefaultTimeout when zero
+	Poll    time.Duration // 200 ms when zero
+}
+
+// Apply writes a request for c and waits for the answer. It returns the helper's error as it was given, or an error that says the helper did not
+// answer; in that case the request is withdrawn if the helper has not taken it, so it is not applied after the service has given up on it.
+func (c *Client) Apply(cfg config.Config) error {
+	timeout, poll := c.Timeout, c.Poll
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if poll <= 0 {
+		poll = 200 * time.Millisecond
+	}
+	id, err := newID()
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	doc, err := json.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	body, err := json.Marshal(Request{ID: id, Config: doc})
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	if len(body) > MaxRequest {
+		return fmt.Errorf("applyspool: the configuration is too large to apply (%d bytes)", len(body))
+	}
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return fmt.Errorf("applyspool: the spool: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	tmp := ".req-" + id
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) // the helper reads it through the group
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	if err = f.Chmod(0o640); err == nil { // whatever the umask of the service: the helper reads it through the group
+		_, err = f.Write(body)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, RequestFile)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	name := resultPrefix + id + ".json"
+	deadline := time.Now().Add(timeout)
+	for {
+		res, ok, err := readResult(root, name, id)
+		if err != nil {
+			return err
+		}
+		if ok {
+			_ = root.Remove(name)
+			if !res.OK {
+				return errors.New(res.Error)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return &TimeoutError{After: timeout, Taken: !withdraw(root, id)}
+		}
+		time.Sleep(poll)
+	}
+}
+
+// Check says whether the spool directory is one the service can use safely: a real directory of the user the service runs as, closed to others.
+func (c *Client) Check() error {
+	fi, err := os.Lstat(c.Dir)
+	if err != nil {
+		return fmt.Errorf("applyspool: the spool directory: %w", err)
+	}
+	if !fi.IsDir() || !ownedBy(fi, os.Geteuid()) || fi.Mode().Perm()&0o007 != 0 {
+		return fmt.Errorf("applyspool: %s must be a real directory owned by the service user that others cannot reach (mode 2770: the helper joins its group)", c.Dir)
+	}
+	return nil
+}
+
+// readResult reads the answer if it is there.
+func readResult(root *os.Root, name, id string) (Result, bool, error) {
+	f, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Result{}, false, nil
+	}
+	if err != nil {
+		return Result{}, false, fmt.Errorf("applyspool: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxResult+1))
+	if err != nil || len(b) > maxResult {
+		return Result{}, false, errors.New("applyspool: the answer cannot be read or is too large")
+	}
+	var res Result
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&res); err != nil || res.ID != id {
+		return Result{}, false, errors.New("applyspool: the answer is not the answer to this request")
+	}
+	return res, true, nil
+}
+
+// withdraw removes the request if it is ours and the helper has not taken it; it returns whether it did.
+func withdraw(root *os.Root, id string) bool {
+	f, err := root.Open(RequestFile)
+	if err != nil {
+		return false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxRequest+1))
+	_ = f.Close()
+	if err == nil && bytes.Contains(b, []byte(`"id":"`+id+`"`)) {
+		return root.Remove(RequestFile) == nil
+	}
+	return false
+}
+
+// ---- the helper's side ---------------------------------------------------------------------------
+
+// Handle takes the request in the spool directory dir, if there is one, and acts on it with ap. owner is the user id of the service: the
+// directory and the request must be its own. It returns the answer it gave (the id, whether the configuration is live, the error if not); ErrNoRequest when there is no request. A request that
+// is not honest (a link, another owner, too large, not the document we expect) is removed and is an error; if its id can be read, the
+// answer says why.
+func Handle(dir string, ap Applier, owner int) (Result, error) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrSpool, err)
+	}
+	if !fi.IsDir() || !ownedBy(fi, owner) || fi.Mode().Perm()&0o007 != 0 {
+		return Result{}, fmt.Errorf("%w: %s must be a directory of the service user that others cannot reach", ErrSpool, dir)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrSpool, err)
+	}
+	defer func() { _ = root.Close() }()
+	sweep(root)
+	// the request is taken out of the name the path unit watches before anything is read from it: a helper that is killed while it reads
+	// does not find it again, and a file that is not a request cannot keep starting the helper
+	id, err := newID()
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrSpool, err)
+	}
+	taken := ".taken-" + id
+	if err := root.Rename(RequestFile, taken); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Result{}, ErrNoRequest
+		}
+		return Result{}, fmt.Errorf("%w: %w", ErrSpool, err)
+	}
+	defer func() { _ = root.Remove(taken) }()
+	body, err := readRequest(root, taken, owner)
+	if err != nil {
+		return Result{}, err
+	}
+	var req Request
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return Result{}, fmt.Errorf("applyspool: the request is not valid: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Result{}, errors.New("applyspool: the request has data after its document")
+	}
+	if !idRE.MatchString(req.ID) {
+		return Result{}, errors.New("applyspool: the request has no valid id")
+	}
+	cfg, perr := config.Parse(bytes.NewReader(req.Config))
+	res := Result{ID: req.ID}
+	var aerr error
+	if perr == nil {
+		if canon, err := json.Marshal(cfg); err == nil {
+			sum := sha256.Sum256(canon)
+			res.Digest = hex.EncodeToString(sum[:])[:16]
+		}
+		aerr = ap.Apply(cfg)
+	} else {
+		aerr = perr
+	}
+	res.OK = aerr == nil
+	if aerr != nil {
+		res.Error = clip(aerr.Error())
+	}
+	if err := writeResult(root, res); err != nil {
+		return res, err
+	}
+	if perr != nil {
+		return res, fmt.Errorf("applyspool: the configuration in the request is not valid: %w", perr)
+	}
+	return res, nil
+}
+
+// readRequest reads the request (already moved to its private name) after checking the file that is read: a regular file of the service
+// user's, not writable by others. It is opened without blocking, so that a FIFO is refused and not waited for.
+func readRequest(root *os.Root, name string, owner int) ([]byte, error) {
+	li, err := root.Lstat(name)
+	if err != nil {
+		return nil, fmt.Errorf("applyspool: %w", err)
+	}
+	if !li.Mode().IsRegular() {
+		return nil, errors.New("applyspool: the request is not a regular file")
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("applyspool: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !os.SameFile(fi, li) || !fi.Mode().IsRegular() {
+		return nil, errors.New("applyspool: the request changed while it was opened")
+	}
+	if !ownedBy(fi, owner) || fi.Mode().Perm()&0o022 != 0 {
+		return nil, errors.New("applyspool: the request is not the service user's, or others can write it")
+	}
+	if fi.Size() > MaxRequest {
+		return nil, fmt.Errorf("applyspool: the request is larger than %d bytes", MaxRequest)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxRequest+1))
+	if err != nil || len(b) > MaxRequest {
+		return nil, errors.New("applyspool: the request cannot be read or is too large")
+	}
+	return b, nil
+}
+
+// writeResult writes the answer for the service to read: a temporary file made here and renamed. The helper needs no capability to hand it
+// over: the spool directory is setgid, so the file is in the service's group, and mode 0640 lets the service read it.
+func writeResult(root *os.Root, res Result) error {
+	b, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	tmp := ".res-" + res.ID
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	if err = f.Chmod(0o640); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, resultPrefix+res.ID+".json")
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	return nil
+}
+
+// sweep removes answers nobody collected and temporary files a crash left.
+func sweep(root *os.Root) {
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	ents, err := d.ReadDir(-1)
+	_ = d.Close()
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasPrefix(n, resultPrefix) && !strings.HasPrefix(n, ".res-") && !strings.HasPrefix(n, ".req-") && !strings.HasPrefix(n, ".taken-") {
+			continue
+		}
+		fi, err := root.Lstat(n)
+		if err == nil && !fi.IsDir() && time.Since(fi.ModTime()) > sweepAge { // whatever it is (a FIFO too): it is ours to remove
+			_ = root.Remove(n)
+		}
+	}
+}
+
+func ownedBy(fi os.FileInfo, uid int) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
+}
+
+// clip keeps an error text to a size that fits an answer and a line of the journal.
+func clip(s string) string {
+	if len(s) > 4000 {
+		return strings.ToValidUTF8(s[:4000], "?")
+	}
+	return s
+}

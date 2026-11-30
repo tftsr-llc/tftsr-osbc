@@ -2,28 +2,42 @@
 
 To be written alongside the implementation (install, upgrade, HA, backup, troubleshooting).
 
-## The management service (osbc-api)
+## The management service (osbc-api) and its root helper (osbc-apply)
 
-The image ships `osbc-api`, `osbc-audit` and `osbc-render` in `/usr/sbin`, the unit `osbc-api.service` and `/usr/lib/tmpfiles.d/osbc.conf`
-(`/etc/osbc` 0750 root:kamailio, `/var/lib/osbc` and its `audit` and `config` directories 0700 root). Setting it up, as root:
+The image ships `osbc-api`, `osbc-apply`, `osbc-audit` and `osbc-render` in `/usr/sbin`, the units `osbc-api.service`, `osbc-apply.service`
+and `osbc-apply.path`, the user `osbc` and `/usr/lib/tmpfiles.d/osbc.conf` (`/etc/osbc` 0710 root:kamailio, `/var/lib/osbc` and its `audit` and
+`config` directories 0700 osbc, `/etc/osbc-api` 0750 root:osbc for the service's configuration, certificate and key, the spool
+`/var/spool/osbc-apply` 2770 osbc; the user osbc has the fixed id 250). The management service runs as **osbc, with no capabilities**;
+it cannot install files, run commands or reach systemd. A configuration commit leaves a request in the spool; the helper `osbc-apply`
+(started as root by `osbc-apply.path` when a request appears, in the group osbc, with no capabilities either) parses the configuration
+again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio and writes the answer back.
+A service that is taken over can at most ask for a valid configuration, which an administrator can do anyway; the helper applies at most one
+request every 10 s (`-min-interval`, the time of the last is in `/var/lib/osbc-apply`), so it cannot be used to keep Kamailio restarting
+in a loop, and every request is a line in the journal with the digest of its configuration and the outcome, written by a process the
+service cannot influence: compare it with the audit log (`journalctl -u osbc-apply`). Setting it up, as root:
 
 1. `systemd-tmpfiles --create` (the directories).
-2. Put the server certificate and key where you like (the key 0600) and write `/etc/osbc/osbc-api.conf`:
-   `OSBC_API_ARGS=-listen 192.0.2.10:8443 -cert /etc/osbc/api.crt -key /etc/osbc/api.key -allow 192.0.2.0/24`. Create the file and the key
-   with `install -m 0600 -o root -g root` and keep them out of `/etc/osbc/tls`: the signalling service's group can read that directory,
-   and the API refuses a key that is readable by any group.
+2. Put the server certificate and key where you like, **owned by osbc**, the key mode 0600 (`install -m 0600 -o osbc -g osbc`; not in
+   `/etc/osbc/tls`, which the signalling service's group can read) in `/etc/osbc-api`, and write `/etc/osbc-api/osbc-api.conf`:
+   `OSBC_API_ARGS=-listen 192.0.2.10:8443 -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow 192.0.2.0/24`.
    `-listen` must be an address of this host, and `-allow` lists who may connect (everyone else is dropped at accept).
-3. `osbc-audit keygen` makes the key that signs the audit log (`/etc/osbc/audit.key`, never overwritten; the service's sandbox cannot make it), then
-   `osbc-api user create -name NAME -role admin` reads the first administrator's password from standard input. These host commands
-   need the service stopped (they own the stores while they run).
-4. `systemctl enable --now osbc-api`. The unit starts only once `/etc/osbc/osbc-api.conf` exists, and does not restart after a mistake in its arguments or files (exit status 2).
+3. As the service user, `runuser -u osbc -- osbc-audit keygen` makes the key that signs the audit log (`/var/lib/osbc/audit.key`, never
+   overwritten), then `runuser -u osbc -- osbc-api user create -name NAME -role admin` reads the first administrator's password from
+   standard input. The stores belong to osbc, so the host commands (`osbc-api user ...`, `osbc-audit ...`) are run as osbc; they need the
+   service stopped (they own the stores while they run).
+4. `systemctl enable --now osbc-apply.path osbc-api`. The service starts only once `/etc/osbc-api/osbc-api.conf` exists and does not restart
+   after a mistake in its arguments or files (exit status 2). If `osbc-apply.path` is not active a commit times out after 5 minutes
+   ("the helper did not answer").
 
-The service runs as root, because a commit installs files under `/etc/kamailio` and `/etc/sysconfig` and restarts Kamailio, inside a
-sandbox: read-only file system except `/var/lib/osbc`, `/etc/kamailio` and `/etc/sysconfig`, no home directories, a private `/tmp` and
-`/dev`, no kernel tunables or modules, no writable-executable memory, only unix, IP and netlink sockets, no capabilities at all, a system call filter, no new privileges. A root process that can talk to systemd can still start any unit, so this limits a bug's reach but is not containment: the unprivileged API with a root helper (roadmap) is.
-`TestTheManagementServiceRunsUnderSystemdFromTheImage` boots the image with systemd and proves it: the service answers over TLS, the
-state is private, the audit key survives a restart, a configuration commit goes through the real check and restart of Kamailio, and the
-audit log verifies. Stopping the service waits for a change being applied (up to 6 minutes).
+Both units run in a sandbox (read-only file system except what each needs, no home directories, a private `/tmp` and `/dev`, no kernel
+tunables or modules, no writable-executable memory, a system call filter, no capabilities, no new privileges). The helper may write
+`/etc/kamailio`, `/etc/sysconfig` and the spool; the service only `/var/lib/osbc` and the spool.
+`TestTheManagementServiceRunsUnderSystemdFromTheImage` boots the image with systemd and proves it: the service runs as osbc with no
+capabilities, answers over TLS, its state is private, its audit key survives a restart, a commit goes through the spool to the helper
+(started by the path unit) and the real check and restart of Kamailio, the audit log verifies, and the service user can neither write the
+Kamailio configuration nor restart a service. Stopping the service waits for a change being applied (up to 6 minutes).
+
+For development and tests `osbc-api serve -root DIR` applies in the service's own process (it must then run as root).
 
 ## The audit log: segments, retention, pruning
 
@@ -38,7 +52,7 @@ the prune removed (the base). Take a new anchor after each prune.
 
 ## Forwarding the audit log to a collector
 
-Add to `OSBC_API_ARGS` in `/etc/osbc/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc/collector-ca.pem`
+Add to `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc-api/collector-ca.pem`
 (and `-syslog-cert FILE -syslog-key FILE` for a collector that asks for a client certificate; the key mode 0600, owned by root, outside
 `/etc/osbc/tls`). The collector's certificate must be valid for the name in the address (or `-syslog-server-name`); there is no way to
 switch the check off. Restart the service. `GET /v1/status` shows `audit_forward`: `failing` means the collector cannot be reached or
