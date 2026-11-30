@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// ---- session -------------------------------------------------------------------------------------
+
+func (s *Shell) cmdLogin(ctx context.Context, args []string, _ string) error {
+	if len(args) > 1 {
+		return errors.New("usage: login [USER]")
+	}
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	if name == "" {
+		return errors.New("usage: login USER")
+	}
+	pw, err := s.Password("Password: ")
+	if err != nil {
+		return err
+	}
+	var res api.LoginResponse
+	c := *s.Client
+	c.Token = ""
+	if err := c.Do(ctx, "POST", "/v1/login", api.LoginRequest{Username: name, Password: pw}, &res, nil); err != nil {
+		return err
+	}
+	return s.keep(res.Token, res.Expires, string(res.Role), res.MustChangePassword)
+}
+
+// keep makes the token the client's and saves it in the session file. role is empty when it is not news (after a password change).
+func (s *Shell) keep(token string, expires time.Time, role string, must bool) error {
+	s.Client.Token = token
+	if s.SessionPath != "" {
+		if err := SaveSession(s.SessionPath, Session{Server: s.Server, Token: token, Expires: expires}); err != nil {
+			return fmt.Errorf("logged in, but the session could not be kept: %w", err)
+		}
+	}
+	if role != "" {
+		s.outf("logged in (role %s)\n", safe(role))
+	} else {
+		s.outln("password changed")
+	}
+	if must {
+		s.outln("You must change your password before you can do anything else: run `password`.")
+	}
+	return nil
+}
+
+// roleOf is a role as typed: the server decides whether it is one.
+func roleOf(s string) auth.Role { return auth.Role(strings.ToLower(s)) }
+
+func (s *Shell) cmdLogout(ctx context.Context, args []string, _ string) error {
+	if len(args) != 0 {
+		return errors.New("usage: logout")
+	}
+	var err error
+	if s.Client.Token != "" {
+		err = s.Client.Do(ctx, "POST", "/v1/logout", nil, nil, nil)
+	}
+	s.Client.Token = ""
+	if s.SessionPath != "" {
+		if cerr := ClearSession(s.SessionPath); cerr != nil && err == nil {
+			err = cerr
+		}
+	}
+	if err == nil {
+		s.outln("logged out")
+	}
+	return err
+}
+
+func (s *Shell) cmdPassword(ctx context.Context, args []string, _ string) error {
+	if len(args) != 0 {
+		return errors.New("usage: password")
+	}
+	oldPW, err := s.Password("Current password: ")
+	if err != nil {
+		return err
+	}
+	newPW, err := s.readPasswordTwice("New password: ")
+	if err != nil {
+		return err
+	}
+	var res api.PasswordResponse
+	if err := s.Client.Do(ctx, "POST", "/v1/password", api.PasswordRequest{OldPassword: oldPW, NewPassword: newPW}, &res, nil); err != nil {
+		return err
+	}
+	// the change ended every session of the user, and this answer carries the one that replaces them
+	return s.keep(res.Token, res.Expires, "", false)
+}
+
+// ---- show ----------------------------------------------------------------------------------------
+
+func (s *Shell) showWhoami(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show whoami"); err != nil {
+		return err
+	}
+	var me api.MeResponse
+	raw, err := s.get(ctx, "/v1/me", &me)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	perms := make([]string, len(me.Permissions))
+	for i, p := range me.Permissions {
+		perms[i] = string(p)
+	}
+	s.outf("name: %s\nkind: %s\nrole: %s\npermissions: %s\n", safe(me.Name), safe(me.Kind), safe(me.Role), safe(strings.Join(perms, ", ")))
+	if me.MustChangePassword {
+		s.outln("NOTICE: you must change your password (run `password`)")
+	}
+	return nil
+}
+
+func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show status"); err != nil {
+		return err
+	}
+	var st api.StatusResponse
+	raw, err := s.get(ctx, "/v1/status", &st)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	s.outf("version: %s\ntime: %s\n", safe(st.Version), ts(st.Time))
+	if l := st.License; l != nil {
+		s.outf("license: %s, %s, %d sessions", safe(l.State), safe(l.Edition), l.MaxSessions)
+		if l.Expires != nil {
+			s.outf(", expires %s", ts(*l.Expires))
+		}
+		if l.GraceEnds != nil {
+			s.outf(", grace ends %s", ts(*l.GraceEnds))
+		}
+		s.outln()
+		if l.Notice != "" {
+			s.outln("NOTICE:", safe(l.Notice))
+		}
+	}
+	if f := st.AuditForward; f != nil {
+		s.outf("audit forwarding: sent up to %d of %d, connected %t, failing %t\n", f.Acked, f.Head, f.Connected, f.Failing)
+	}
+	if st.AuditRotationFailing {
+		s.outln("NOTICE: the audit log cannot rotate: free disk space")
+	}
+	return nil
+}
+
+// part prints the whole document or the value at a path.
+func (s *Shell) part(doc map[string]any, args []string) error {
+	if len(args) > 1 {
+		return errors.New("usage: ... [PATH]")
+	}
+	if len(args) == 0 {
+		s.printJSON(doc)
+		return nil
+	}
+	v, err := Get(doc, args[0])
+	if err != nil {
+		return err
+	}
+	s.printJSON(v)
+	return nil
+}
+
+func (s *Shell) showRunning(ctx context.Context, args []string, _ string) error {
+	var res struct {
+		Version int            `json:"version"`
+		Digest  string         `json:"digest"`
+		Config  map[string]any `json:"config"`
+	}
+	raw, err := s.get(ctx, "/v1/config", nil)
+	if err != nil {
+		return err
+	}
+	doc, err := decodeEnvelope(raw, &res)
+	if err != nil {
+		return err
+	}
+	if s.JSON && len(args) == 0 {
+		s.printRaw(raw)
+		return nil
+	}
+	s.outf("# version %d, digest %s\n", res.Version, safe(short(res.Digest)))
+	return s.part(doc, args)
+}
+
+// decodeEnvelope decodes an answer that holds a configuration under "config", keeping numbers exactly, and returns that document.
+func decodeEnvelope(raw []byte, into any) (map[string]any, error) {
+	top, err := DecodeDoc(raw)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(raw, into)
+	doc, ok := top["config"].(map[string]any)
+	if !ok {
+		return map[string]any{}, nil
+	}
+	return doc, nil
+}
+
+func short(d string) string {
+	if len(d) > 12 {
+		return d[:12]
+	}
+	return d
+}
+
+func (s *Shell) showCandidate(ctx context.Context, args []string, _ string) error {
+	var res struct {
+		Revision int  `json:"revision"`
+		Present  bool `json:"present"`
+	}
+	raw, err := s.get(ctx, "/v1/config/candidate", nil)
+	if err != nil {
+		return err
+	}
+	doc, err := decodeEnvelope(raw, &res)
+	if err != nil {
+		return err
+	}
+	if s.JSON && len(args) == 0 {
+		s.printRaw(raw)
+		return nil
+	}
+	if !res.Present {
+		s.outf("no candidate (revision %d)\n", res.Revision)
+		return nil
+	}
+	s.outf("# candidate, revision %d\n", res.Revision)
+	return s.part(doc, args)
+}
+
+func (s *Shell) showDiff(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show config diff"); err != nil {
+		return err
+	}
+	var d struct {
+		Changed bool   `json:"changed"`
+		Diff    string `json:"diff"`
+	}
+	raw, err := s.get(ctx, "/v1/config/diff", &d)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	if !d.Changed {
+		s.outln("no changes: the candidate is the running configuration")
+		return nil
+	}
+	s.outln(safeLines(d.Diff))
+	return nil
+}
+
+// safeLines is safe() for text of several lines.
+func safeLines(t string) string {
+	lines := strings.Split(strings.TrimRight(t, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = safe(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Shell) showVersions(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "versions"); err != nil {
+		return err
+	}
+	var v api.VersionsResponse
+	raw, err := s.get(ctx, "/v1/config/versions", &v)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "VERSION\tTIME\tBY\tDIGEST\tNOTE")
+	for _, x := range v.Versions {
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", x.N, ts(x.Time), safe(x.Actor), safe(short(x.Digest)), safe(x.Note))
+	}
+	_ = w.Flush()
+	if v.Pending != nil {
+		s.outf("NOTICE: version %d waits for its confirmation until %s: run `confirm` (configure mode) or it reverts\n", v.Pending.Version, ts(v.Pending.Deadline))
+	}
+	if v.RevertError != "" {
+		s.outln("NOTICE:", safe(v.RevertError))
+	}
+	return nil
+}
+
+func (s *Shell) showUsers(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show users"); err != nil {
+		return err
+	}
+	var u api.UsersResponse
+	raw, err := s.get(ctx, "/v1/users", &u)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NAME\tROLE\tMUST CHANGE PASSWORD\tCREATED")
+	for _, x := range u.Users {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\n", safe(x.Name), safe(x.Role), x.MustChange, ts(x.Created))
+	}
+	return w.Flush()
+}
+
+func (s *Shell) showTokens(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show tokens"); err != nil {
+		return err
+	}
+	var t api.TokensResponse
+	raw, err := s.get(ctx, "/v1/tokens", &t)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "ID\tNAME\tOWNER\tROLE\tEXPIRES")
+	for _, x := range t.Tokens {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", safe(x.ID), safe(x.Name), safe(x.Owner), safe(x.Role), ts(x.Expires))
+	}
+	return w.Flush()
+}
+
+func (s *Shell) showAudit(ctx context.Context, args []string, _ string) error {
+	n := 20
+	if len(args) > 1 {
+		return errors.New("usage: show audit [COUNT]")
+	}
+	if len(args) == 1 {
+		var err error
+		if n, err = parseInt(args[0], 1, 1000, "COUNT"); err != nil {
+			return err
+		}
+	}
+	var a api.AuditResponse
+	raw, err := s.get(ctx, fmt.Sprintf("/v1/audit?limit=%d", n), &a)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "SEQ\tTIME\tACTOR\tACTION\tTARGET\tRESULT")
+	for _, r := range a.Records {
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", r.Seq, ts(r.Time), safe(r.Actor), safe(r.Action), safe(r.Target), safe(r.Result))
+	}
+	return w.Flush()
+}
+
+func (s *Shell) showAuditVerify(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show audit verify"); err != nil {
+		return err
+	}
+	var v api.AuditVerifyResponse
+	raw, err := s.get(ctx, "/v1/audit/verify", &v)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+	} else if v.OK {
+		s.outf("the audit log verifies: %d records, last %d\n", v.Records, v.LastSeq)
+	} else {
+		s.outf("THE AUDIT LOG DOES NOT VERIFY: %s\n", safe(v.Error))
+	}
+	if !v.OK {
+		return errors.New("the audit log does not verify")
+	}
+	return nil
+}
+
+// ---- users and tokens ----------------------------------------------------------------------------
+
+func (s *Shell) userCreate(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 2, "user create NAME ROLE"); err != nil {
+		return err
+	}
+	pw, err := s.readPasswordTwice("First password for " + args[0] + ": ")
+	if err != nil {
+		return err
+	}
+	if err := s.Client.Do(ctx, "POST", "/v1/users", api.UserCreateRequest{Name: args[0], Role: roleOf(args[1]), Password: pw}, nil, nil); err != nil {
+		return err
+	}
+	s.outf("user %s made; they must change the password at the first login\n", safe(args[0]))
+	return nil
+}
+
+func (s *Shell) userRole(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 2, "user role NAME ROLE"); err != nil {
+		return err
+	}
+	if err := checkName(args[0]); err != nil {
+		return err
+	}
+	return s.Client.Do(ctx, "PATCH", "/v1/users/"+seg(args[0]), api.UserPatchRequest{Role: roleOf(args[1])}, nil, nil)
+}
+
+func (s *Shell) userReset(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 1, "user reset NAME"); err != nil {
+		return err
+	}
+	if err := checkName(args[0]); err != nil {
+		return err
+	}
+	pw, err := s.readPasswordTwice("New first password for " + args[0] + ": ")
+	if err != nil {
+		return err
+	}
+	return s.Client.Do(ctx, "POST", "/v1/users/"+seg(args[0])+"/reset", api.UserResetRequest{Password: pw}, nil, nil)
+}
+
+func (s *Shell) userDelete(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 1, "user delete NAME"); err != nil {
+		return err
+	}
+	if err := checkName(args[0]); err != nil {
+		return err
+	}
+	return s.Client.Do(ctx, "DELETE", "/v1/users/"+seg(args[0]), nil, nil, nil)
+}
+
+func (s *Shell) tokenCreate(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 3, "token create NAME ROLE HOURS"); err != nil {
+		return err
+	}
+	h, err := parseInt(args[2], 1, 24*365, "HOURS")
+	if err != nil {
+		return err
+	}
+	var res api.TokenCreatedResponse
+	if err := s.Client.Do(ctx, "POST", "/v1/tokens", api.TokenCreateRequest{Name: args[0], Role: roleOf(args[1]), TTLHours: h}, &res, nil); err != nil {
+		return err
+	}
+	if err := checkToken(res.Token); err != nil {
+		return fmt.Errorf("the server sent a token this client will not print: %w", err)
+	}
+	s.outf("token %s (expires %s), shown once:\n%s\n", safe(res.Info.ID), ts(res.Info.Expires), res.Token)
+	return nil
+}
+
+func (s *Shell) tokenRevoke(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 1, "token revoke ID"); err != nil {
+		return err
+	}
+	if err := checkName(args[0]); err != nil {
+		return err
+	}
+	return s.Client.Do(ctx, "DELETE", "/v1/tokens/"+seg(args[0]), nil, nil, nil)
+}
+
+// seg is a name as one segment of a path, escaped once. The caller has checked it with checkName.
+func seg(name string) string { return url.PathEscape(name) }
+
+// checkName refuses what is not a name before it goes into a path.
+func checkName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("%q is not a name", name)
+	}
+	return nil
+}
+
+// checkToken accepts only what a token is made of, so that nothing else can reach the terminal through it.
+func checkToken(t string) error {
+	if t == "" || len(t) > 512 {
+		return errors.New("empty or too long")
+	}
+	for _, r := range t {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("._~-+/=", r) {
+			return errors.New("it holds a character a token does not")
+		}
+	}
+	return nil
+}

@@ -11,7 +11,7 @@ COPY go.mod go.sum* ./
 COPY cmd ./cmd
 COPY internal ./internal
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli
 
 FROM ${KAMAILIO_IMAGE}
 
@@ -59,15 +59,15 @@ RUN install -d -m 0710 -o root -g kamailio /etc/osbc && install -d -m 0750 -o ro
 # The management plane: the tools, its unit and its directories. The unit starts only once /etc/osbc-api/osbc-api.conf exists. It is enabled by the operator (systemctl enable --now osbc-api) after the certificate,
 # the first administrator (osbc-api user create) and that file are in place. The user osbc has the fixed id 250 (the low end of the
 # system range, away from where packages are given theirs), so that the state it owns keeps its owner across image upgrades.
-COPY --from=tools /out/osbc-render /out/osbc-audit /out/osbc-api /out/osbc-apply /out/osbc-license /usr/sbin/
+COPY --from=tools /out/osbc-render /out/osbc-audit /out/osbc-api /out/osbc-apply /out/osbc-license /out/osbc-cli /usr/sbin/
 COPY packaging/sbc/osbc-api.service packaging/sbc/osbc-apply.service packaging/sbc/osbc-apply.path packaging/sbc/osbc-license-publish.service packaging/sbc/osbc-license-publish.path packaging/sbc/osbc-license-publish.timer /usr/lib/systemd/system/
 COPY packaging/sbc/osbc-tmpfiles.conf /usr/lib/tmpfiles.d/osbc.conf
 RUN set -eu; \
     groupadd --system --gid 250 osbc; \
     useradd --system --uid 250 --gid 250 --no-create-home --home-dir /var/lib/osbc --shell /usr/sbin/nologin osbc; \
-    chown root:root /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/sbin/osbc-apply /usr/sbin/osbc-license /usr/lib/tmpfiles.d/osbc.conf; \
+    chown root:root /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/sbin/osbc-apply /usr/sbin/osbc-license /usr/sbin/osbc-cli /usr/lib/tmpfiles.d/osbc.conf; \
     chown root:root /usr/lib/systemd/system/osbc-api.service /usr/lib/systemd/system/osbc-apply.service /usr/lib/systemd/system/osbc-apply.path /usr/lib/systemd/system/osbc-license-publish.service /usr/lib/systemd/system/osbc-license-publish.path /usr/lib/systemd/system/osbc-license-publish.timer; \
-    chmod 0755 /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/sbin/osbc-apply /usr/sbin/osbc-license; \
+    chmod 0755 /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/sbin/osbc-apply /usr/sbin/osbc-license /usr/sbin/osbc-cli; \
     chmod 0644 /usr/lib/tmpfiles.d/osbc.conf /usr/lib/systemd/system/osbc-api.service /usr/lib/systemd/system/osbc-apply.service /usr/lib/systemd/system/osbc-apply.path /usr/lib/systemd/system/osbc-license-publish.service /usr/lib/systemd/system/osbc-license-publish.path /usr/lib/systemd/system/osbc-license-publish.timer; \
     systemctl enable osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer
 
