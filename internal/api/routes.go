@@ -12,6 +12,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 )
 
 // Request and response bodies.
@@ -116,6 +117,20 @@ type StatusResponse struct {
 	AuditForward *ForwardResponse `json:"audit_forward,omitempty"`
 	// License is present when the service knows where the host's license stands.
 	License *LicenseResponse `json:"license,omitempty"`
+	// Source is where the corresponding source of this build is offered (AGPL-3.0-only, section 13).
+	Source SourceResponse `json:"source"`
+}
+
+// AboutResponse is what anybody who can reach the service is told: the version and the offer of the source.
+type AboutResponse struct {
+	Version string         `json:"version"`
+	Source  SourceResponse `json:"source"`
+}
+
+// SourceResponse is the offer of the source: the license of the program and where its source is.
+type SourceResponse struct {
+	License string `json:"license"`
+	URL     string `json:"url"`
 }
 
 // LicenseResponse is the license state. Notice is set while the license has expired: the system is then not operating under a valid
@@ -155,6 +170,10 @@ func (s *Server) baseRoutes() []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/openapi.json", OperationID: "openapi", Summary: "The OpenAPI 3.1 document of this API", Auth: AuthNone,
 			Handler: func(*Call) (any, error) { return rawJSON(s.doc), nil }},
+		{Method: http.MethodGet, Path: "/v1/source", OperationID: "source", Summary: "The version and where the source of this build is offered (AGPL-3.0-only, section 13); no login",
+			Auth: AuthNone, Response: AboutResponse{}, Handler: func(*Call) (any, error) {
+				return AboutResponse{Version: s.deps.Version, Source: SourceResponse{License: buildinfo.SPDX, URL: s.sourceURL()}}, nil
+			}},
 		{Method: http.MethodPost, Path: "/v1/login", OperationID: "login", Summary: "Log in with a user name and password and get a session token",
 			Auth: AuthNone, Request: LoginRequest{}, Response: LoginResponse{}, Audited: true, Handler: s.login},
 		{Method: http.MethodPost, Path: "/v1/logout", OperationID: "logout", Summary: "End the session of the token", Auth: AuthToken, Audited: true, Handler: s.logout},
@@ -257,7 +276,8 @@ func (s *Server) changePassword(c *Call) (any, error) {
 }
 
 func (s *Server) status(*Call) (any, error) {
-	out := StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC(), AuditRotationFailing: s.deps.Audit.RotateError() != nil}
+	out := StatusResponse{Version: s.deps.Version, Time: s.deps.Now().UTC(), AuditRotationFailing: s.deps.Audit.RotateError() != nil,
+		Source: SourceResponse{License: buildinfo.SPDX, URL: s.sourceURL()}}
 	if s.deps.AuditForward != nil {
 		f := s.deps.AuditForward()
 		out.AuditForward = &ForwardResponse{Acked: f.Acked, Head: f.Head, Connected: f.Connected, Failing: f.Error != ""}

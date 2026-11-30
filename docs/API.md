@@ -174,11 +174,12 @@ gives each role exactly the permissions it names, and the document and the table
 
 | Route | Needs | |
 | --- | --- | --- |
-| `GET /v1/openapi.json` | nothing | the document |
+| `GET /v1/openapi.json` | nothing | the document; its `externalDocs.url` is the offer of the source |
+| `GET /v1/source` | nothing | the server's version and the offer of its source (`source.license`, `source.url`; AGPL-3.0-only, section 13): every user is offered it, whatever the role, a forced password change or no login at all |
 | `POST /v1/login` | nothing | `{username, password}` gives `{token, expires, role, must_change_password}`; audited |
 | `POST /v1/logout`, `GET /v1/me` | a token | `me` says who the token is and its permissions |
 | `POST /v1/password` | a session token (also while the password must be changed) | `{old_password, new_password}` gives a new session; ends the user's other sessions and API tokens |
-| `GET /v1/status` | `status.read` | version and time |
+| `GET /v1/status` | `status.read` | version and time, the host license (`license`, when known), audit forwarding and rotation, and `source` (`source.license` `AGPL-3.0-only` and `source.url`, as `GET /v1/source` gives it) |
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

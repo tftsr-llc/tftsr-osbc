@@ -11,7 +11,14 @@ COPY go.mod go.sum* ./
 COPY cmd ./cmd
 COPY internal ./internal
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli
+# Where the source of this build is offered (AGPL-3.0-only, section 13). An unmodified build leaves it empty and offers the public repository;
+# a MODIFIED build must give the location of its own source (docs/CODE-LICENSING.md section 8). The linker ignores a -X it cannot place, so
+# the build proves the value by asking the binary.
+ARG OSBC_SOURCE_URL=
+RUN set -eu; flags="-s -w"; \
+    if [ -n "$OSBC_SOURCE_URL" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.SourceURL=$OSBC_SOURCE_URL"; fi; \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli; \
+    if [ -n "$OSBC_SOURCE_URL" ]; then /out/osbc-api version | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi
 
 FROM ${KAMAILIO_IMAGE}
 

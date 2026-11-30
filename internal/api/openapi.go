@@ -15,7 +15,7 @@ var pathParam = regexp.MustCompile(`\{([a-z_]+)\}`)
 
 // openAPI builds the OpenAPI 3.1 document from the route table: nothing in it is written by hand, so a route and its description cannot
 // drift apart. Every struct's schema refuses unknown properties, as the request decoder does.
-func openAPI(routes []Route, version string) ([]byte, error) {
+func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 	comps := map[string]any{}
 	errRef := schemaOf(ErrorBody{}, comps)
 	paths := map[string]map[string]any{}
@@ -89,7 +89,9 @@ func openAPI(routes []Route, version string) ([]byte, error) {
 	doc := map[string]any{
 		"openapi": "3.1.0",
 		"info":    map[string]any{"title": "OSBC management API", "version": version, "license": map[string]any{"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only"}},
-		"paths":   paths,
+		// AGPL-3.0-only section 13: the offer reaches everybody who can read the document, which needs no login
+		"externalDocs": map[string]any{"description": "Source code of this build (AGPL-3.0-only, section 13)", "url": sourceURL},
+		"paths":        paths,
 		"components": map[string]any{
 			"schemas":         comps,
 			"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}},

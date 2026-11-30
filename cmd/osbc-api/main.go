@@ -29,12 +29,13 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
-// version is set at build time (-ldflags "-X main.version=...").
-var version = "dev"
+// version is the version of this build: buildinfo.Version, set at link time.
+var version = buildinfo.Version
 
 const (
 	defaultStateDir  = "/var/lib/osbc"
@@ -68,7 +69,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if len(args) != 1 {
 			return usage()
 		}
+		if err := buildinfo.CheckSource(buildinfo.SourceURL); err != nil {
+			out(stderr, "osbc-api: this build does not offer its source (AGPL-3.0-only, section 13):", err.Error())
+			return 1
+		}
 		out(stdout, "osbc-api", version)
+		out(stdout, "license:", buildinfo.SPDX)
+		out(stdout, "source code:", buildinfo.SourceURL)
 		return 0
 	case "serve":
 		return serve(ctx, args[1:], stdout, stderr, usage)

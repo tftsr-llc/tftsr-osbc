@@ -81,10 +81,14 @@ func (s *Shell) outln(a ...any)               { _, _ = fmt.Fprintln(s.Out, a...)
 // Safe is safe for the caller that prints an error (the command line); safe removes what could move the cursor or forge a line on the terminal from a text the server sent.
 func Safe(v any) string { return safe(v) }
 
+// invisible says whether r is a character that shows nothing but changes what a text means or looks like: the zero-width characters, the
+// left-to-right and right-to-left marks, the Arabic letter mark and the byte order mark.
+func invisible(r rune) bool { return (r >= 0x200b && r <= 0x200f) || r == 0x061c || r == 0xfeff }
+
 func safe(v any) string {
 	str := fmt.Sprint(v)
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == ' ' || r == ' ' || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || invisible(r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			return '?'
 		}
 		return r
@@ -117,6 +121,7 @@ func (s *Shell) commands() []command {
 		{[]string{"logout"}, "", "end the session", (*Shell).cmdLogout},
 		{[]string{"password"}, "", "change your password", (*Shell).cmdPassword},
 		{[]string{"show", "whoami"}, "", "who you are and what you may do", (*Shell).showWhoami},
+		{[]string{"show", "version"}, "", "the versions of this client and of the server, and where their source is offered (AGPL-3.0-only); needs no login", (*Shell).showVersion},
 		{[]string{"show", "status"}, "", "version, time, license, audit forwarding", (*Shell).showStatus},
 		{[]string{"show", "config", "running"}, "[PATH]", "the configuration that runs, or a part of it", (*Shell).showRunning},
 		{[]string{"show", "config", "candidate"}, "[PATH]", "the stored candidate, or a part of it", (*Shell).showCandidate},
@@ -334,7 +339,7 @@ func (s *Shell) printJSON(v any) {
 func escapeControls(t string) string {
 	var b strings.Builder
 	for _, r := range t {
-		if r != '\n' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)) {
+		if r != '\n' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || invisible(r) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)) {
 			fmt.Fprintf(&b, "\\u%04x", r)
 			continue
 		}

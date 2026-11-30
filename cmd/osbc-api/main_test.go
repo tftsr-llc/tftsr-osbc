@@ -28,6 +28,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
@@ -132,7 +133,15 @@ func TestUsage(t *testing.T) {
 			t.Errorf("%v: exit %d", args, code)
 		}
 	}
-	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "osbc-api") {
+	// a build whose offer of the source is not valid says so and fails (this test must not run in parallel: it sets a global)
+	old := buildinfo.SourceURL
+	t.Cleanup(func() { buildinfo.SourceURL = old })
+	buildinfo.SourceURL = "http://example.org/not-https"
+	if code, out, errs := e.run("", "version"); code == 0 || strings.Contains(out, "example.org") || !strings.Contains(errs, "source") {
+		t.Errorf("version with an invalid offer: %d %q %q", code, out, errs)
+	}
+	buildinfo.SourceURL = old
+	if code, out, _ := e.run("", "version"); code != 0 || !strings.Contains(out, "osbc-api") || !strings.Contains(out, buildinfo.SourceURL) || !strings.Contains(out, buildinfo.SPDX) {
 		t.Errorf("version: %d %q", code, out)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 )
 
 // ---- session -------------------------------------------------------------------------------------
@@ -128,6 +129,47 @@ func (s *Shell) showWhoami(ctx context.Context, args []string, _ string) error {
 		s.outln("NOTICE: you must change your password (run `password`)")
 	}
 	return nil
+}
+
+// showVersion tells what is running and where the source of it is offered (AGPL-3.0-only, section 13). What this client offers is printed
+// first; the server's part comes from a route that needs no login, so every user gets it, and fails the command when it cannot be had. A
+// source URL from the server is shown only when it is a valid offer: it is text from a machine that may not be ours.
+func (s *Shell) showVersion(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "show version"); err != nil {
+		return err
+	}
+	var about api.AboutResponse
+	_, err := s.get(ctx, "/v1/source", &about)
+	if s.JSON {
+		out := map[string]any{"client": map[string]string{"version": buildinfo.Version, "license": buildinfo.SPDX, "url": buildinfo.SourceURL}}
+		if err == nil {
+			// built from what was decoded, not passed through: the URL is there only when it is a valid offer
+			var url any
+			if buildinfo.CheckSource(about.Source.URL) == nil {
+				url = about.Source.URL
+			}
+			out["server"] = map[string]any{"version": about.Version, "source": map[string]any{"license": about.Source.License, "url": url}}
+		}
+		s.printJSON(out)
+		return err
+	}
+	s.outf("osbc-cli %s: %s; source code: %s\n", safe(buildinfo.Version), buildinfo.SPDX, safe(buildinfo.SourceURL))
+	if err != nil {
+		return err
+	}
+	s.outf("server version: %s; %s; source code: %s\n", safe(about.Version), safe(about.Source.License), offered(about.Source.URL))
+	return nil
+}
+
+// offered is the source URL a server gave, as it may be printed.
+func offered(u string) string {
+	switch {
+	case u == "":
+		return "(not reported)"
+	case buildinfo.CheckSource(u) != nil:
+		return "(the server sent no valid source URL)"
+	}
+	return u
 }
 
 func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {

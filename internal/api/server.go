@@ -19,6 +19,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 )
 
 const (
@@ -46,7 +47,7 @@ type AuthMode int
 
 // The authentication modes.
 const (
-	// AuthNone is for the routes anybody may call (login, the OpenAPI document).
+	// AuthNone is for the routes anybody may call (login, the OpenAPI document, the offer of the source).
 	AuthNone AuthMode = iota
 	// AuthToken is for a valid token, even of a user who still has to change the password (the change itself, logout, who am I).
 	AuthToken
@@ -141,8 +142,10 @@ type Deps struct {
 	// must not be empty.
 	Allow   []netip.Prefix
 	Version string
-	Logf    func(format string, args ...any)
-	Now     func() time.Time
+	// SourceURL is where the source of this build is offered (AGPL-3.0-only, section 13); empty means buildinfo.SourceURL.
+	SourceURL string
+	Logf      func(format string, args ...any)
+	Now       func() time.Time
 	// Extra routes (the configuration's) are added to the table.
 	Extra []Route
 	// AuditForward, when set, says how the forwarding of the audit log to a collector is doing (shown by the status route).
@@ -229,8 +232,15 @@ type Server struct {
 	lastCall map[string]time.Time
 }
 
-// New builds the server: the routes, the mux and the OpenAPI document.
+// New builds the server: the routes, the mux and the OpenAPI document. It fails when the build does not offer its source (AGPL-3.0-only,
+// section 13): Deps.SourceURL, or buildinfo.SourceURL when that is empty, must pass buildinfo.CheckSource.
 func New(d Deps) (*Server, error) {
+	if d.SourceURL == "" {
+		d.SourceURL = buildinfo.SourceURL
+	}
+	if err := buildinfo.CheckSource(d.SourceURL); err != nil {
+		return nil, fmt.Errorf("api: this build does not offer its source (AGPL-3.0-only, section 13): %w; set buildinfo.SourceURL at link time", err)
+	}
 	if d.Auth == nil || d.Audit == nil || d.AuditDir == "" || len(d.AuditKey) < audit.MinKeyLen {
 		return nil, errors.New("api: the server needs the user store and the audit log (with its directory and key)")
 	}
@@ -259,13 +269,16 @@ func New(d Deps) (*Server, error) {
 		seen[key], seen[rt.OperationID] = true, true
 		s.mux.HandleFunc(key, s.wrap(rt))
 	}
-	doc, err := openAPI(s.routes, d.Version)
+	doc, err := openAPI(s.routes, d.Version, d.SourceURL)
 	if err != nil {
 		return nil, err
 	}
 	s.doc = doc
 	return s, nil
 }
+
+// sourceURL is where this server offers its source.
+func (s *Server) sourceURL() string { return s.deps.SourceURL }
 
 func checkRoute(rt Route) error {
 	switch {
