@@ -6,11 +6,17 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // TestTheManagementServiceRunsUnderSystemdFromTheImage starts the image with systemd as PID 1 and checks what the shipped units, tmpfiles
@@ -65,6 +71,7 @@ cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:12
 code=$(api -X POST https://$ip:8443/v1/config/commit -H "Authorization: Bearer $t" -d '{"revision":1}')
 [ "$code" = 200 ] || { echo "commit: $code"; cat /tmp/body; journalctl -u osbc-api --no-pager | tail -n 20; exit 1; }
 echo "commit-through-systemd"
+(umask 077; echo "$t" > /tmp/token)
 i=0; until systemctl is-active --quiet kamailio; do i=$((i+1)); [ $i -le 20 ] || { systemctl status kamailio --no-pager | tail; exit 1; }; sleep 1; done
 echo "kamailio-restarted"
 [ "$(api https://$ip:8443/v1/audit/verify -H "Authorization: Bearer $t")" = 200 ] && grep -q '"ok":true' /tmp/body && echo "audit-verifies"
@@ -83,9 +90,87 @@ systemctl show osbc-api -p ActiveState -p NoNewPrivileges -p ProtectSystem -p Pr
 	if err != nil {
 		t.Fatalf("starting the management service under systemd failed: %v", err)
 	}
+	t.Run("license", func(t *testing.T) { licensePhase(t, ctx, name) })
 	for _, want := range []string{"api-answers", "state-private", "key-kept", "commit-through-systemd", "kamailio-restarted", "audit-verifies", "state-writable", "sandbox-ok", "runs-as-osbc", "no-systemd-for-the-service-user", "helper-applied", "CapEff: 0000000000000000", "CapBnd: 0000000000000000", "ActiveState=active", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "ProtectHome=yes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+// licensePhase checks what a license does on the running image: without one a configuration that uses a paid feature is refused with 402
+// and the status says free; with a license for this host (signed with the development key, when its seed is on this machine) the same
+// commit goes through and the status says active.
+func licensePhase(t *testing.T, ctx context.Context, name string) {
+	t.Helper()
+	sh := func(stdin, script string) (string, error) {
+		cmd := exec.CommandContext(ctx, "docker", "exec", "-i", name, "sh", "-c", script) //nolint:gosec // constants
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	const prelude = `set -u
+ip=$(hostname -i | cut -d' ' -f1)
+t=$(cat /tmp/token)
+api() { curl -s --cacert /etc/osbc-api/api.crt -o /tmp/body -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer $t" "$@"; }
+cfg='{"listen":{"address":"'$ip'","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["127.0.0.1"]},"trunks":[{"name":"carrier-a","host":"203.0.113.5","port":5060,"transport":"udp"}],"routes":[{"name":"us","prefix":"1","trunk":"carrier-a"}],"emergency":{"numbers":["911"]}}'
+`
+	time.Sleep(11 * time.Second) // the helper applies at most one configuration every 10 s, and one was applied just before
+	out, err := sh("", prelude+`
+[ "$(api -X PUT https://$ip:8443/v1/config/candidate -d '{"revision":1,"config":'"$cfg"'}')" = 200 ]
+echo "commit-unlicensed: $(api -X POST https://$ip:8443/v1/config/commit -d '{"revision":2}')"
+cat /tmp/body; echo
+api https://$ip:8443/v1/status >/dev/null; cat /tmp/body; echo`)
+	t.Logf("without a license:\n%s", out)
+	if err != nil || !strings.Contains(out, "commit-unlicensed: 402") || !strings.Contains(out, `"not_licensed"`) || !strings.Contains(out, `"state":"free"`) {
+		t.Fatalf("a paid feature without a license must be refused with 402 and the status must say free: %v", err)
+	}
+	home, herr := os.UserHomeDir()
+	if herr != nil {
+		t.Skip("no home directory: the development signing key cannot be found")
+	}
+	seed, serr := os.ReadFile(filepath.Join(home, ".config", "osbc", "dev-license-signing.seed")) //nolint:gosec // the developer's own key file
+	if serr != nil {
+		t.Skip("the development license signing seed is not on this machine: the licensed half is not run")
+	}
+	raw, derr := hex.DecodeString(strings.TrimSpace(string(seed)))
+	if derr != nil || len(raw) != ed25519.SeedSize {
+		t.Fatalf("the development seed is not a seed")
+	}
+	hostID, err := sh("", "osbc-license host-id")
+	if err != nil {
+		t.Fatalf("%v %s", err, hostID)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	blob, err := license.Sign(ed25519.NewKeyFromSeed(raw), license.Entitlements{Version: 1, ID: "itest", Edition: license.EditionEnterprise,
+		HostID: license.NormalizeHostID(hostID), MaxSessions: 250, Features: []license.Feature{license.FeatureCore, license.FeatureNENA},
+		IssuedAt: now.Add(-time.Hour), Expires: now.Add(24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := sh(blob+"\n", "cat > /etc/osbc-license/license.lic && chmod 0644 /etc/osbc-license/license.lic && systemctl start osbc-license-publish.service && osbc-license show"); err != nil || !strings.Contains(out, "state: active") {
+		t.Fatalf("the license is not accepted on the host: %v\n%s", err, out)
+	}
+	// the helper limits applies to one in 10 s: wait out the commit of the first phase
+	time.Sleep(11 * time.Second)
+	out, err = sh("", prelude+`
+echo "commit-licensed: $(api -X POST https://$ip:8443/v1/config/commit -d '{"revision":2}')"
+cat /tmp/body; echo
+api https://$ip:8443/v1/status >/dev/null; cat /tmp/body; echo
+grep -c 'emergency' /etc/kamailio/routes.cfg /etc/kamailio/kamailio.cfg | head -2`)
+	t.Logf("with a license:\n%s", out)
+	if err != nil || !strings.Contains(out, "commit-licensed: 200") || !strings.Contains(out, `"state":"active"`) || !strings.Contains(out, `"max_sessions":250`) {
+		t.Fatalf("with a license for this host the commit must go through: %v", err)
+	}
+}
+
+// TestTheImageCarriesNoMachineID: the license is bound to the host id, which comes from the machine id. An image that carries one makes every
+// SBC built from it the same host, so one license would work on all of them.
+func TestTheImageCarriesNoMachineID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "osbc-sbc:dev", "sh", "-c", "test -e /etc/machine-id && ! test -s /etc/machine-id && echo empty").CombinedOutput() //nolint:gosec // constants
+	if err != nil || !strings.Contains(string(out), "empty") {
+		t.Fatalf("/etc/machine-id of the image is not empty: %v %s", err, out)
 	}
 }

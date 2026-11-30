@@ -50,6 +50,11 @@ oldest segments away (they stay verifiable together with the log: keep the key),
 An anchor (`osbc-audit head`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
 the prune removed (the base). Take a new anchor after each prune.
 
+## The host's license
+
+See [LICENSING.md](LICENSING.md): `osbc-license host-id` for the license server, the file in `/etc/osbc-license/license.lic`, `osbc-license show`,
+and `journalctl -u osbc-apply` for why a license was refused.
+
 ## Forwarding the audit log to a collector
 
 Add to `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc-api/collector-ca.pem`

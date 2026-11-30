@@ -142,6 +142,17 @@ type Deps struct {
 	Extra []Route
 	// AuditForward, when set, says how the forwarding of the audit log to a collector is doing (shown by the status route).
 	AuditForward func() ForwardStatus
+	// License, when set, says where the host's license stands (shown by the status route).
+	License func() LicenseStatus
+}
+
+// LicenseStatus is the host's license as the status route shows it. State is free, active, grace or expired.
+type LicenseStatus struct {
+	State       string
+	Edition     string
+	MaxSessions int
+	Expires     time.Time
+	GraceEnds   time.Time
 }
 
 // ForwardStatus is what the status route says about the forwarding of the audit log. Error is the forwarder's own text and stays out of the

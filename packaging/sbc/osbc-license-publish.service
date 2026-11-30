@@ -1,0 +1,37 @@
+# Installed as /usr/lib/systemd/system/osbc-license-publish.service. Works out the state of the host's license as root (the hardware id the
+# license is bound to is readable by root only) and writes it to /run/osbc-license/status.json for the management service and
+# `osbc-license show`. Run at boot, when the license file changes (osbc-license-publish.path) and every hour (osbc-license-publish.timer),
+# so that an expiry and the end of the grace period show up.
+[Unit]
+Description=OSBC license state (published for the management service)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-license publish
+RuntimeDirectory=osbc-license
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -30,6 +30,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").
@@ -152,6 +153,7 @@ func parseAllow(s string) ([]netip.Prefix, error) {
 }
 
 func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage func() int) int {
+	_ = license.VendorKey() // a build with a bad vendor key stops here, not at the first request that asks about the license
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	fs := flag.NewFlagSet("osbc-api serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -163,6 +165,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	keyPath := fs.String("audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
 	cfgDir := fs.String("config-dir", defaultConfigDir, "the directory of the configuration store (running, candidate, history)")
 	root := fs.String("root", "", "single-process mode: install the generated configuration under this directory from this process (it must then run as root; for tests and development)")
+	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
@@ -227,7 +230,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd),
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), License: publishedLicense(*licenseStatus),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -450,5 +453,18 @@ func forwardStatus(f *auditfwd.Forwarder) func() api.ForwardStatus {
 	return func() api.ForwardStatus {
 		s := f.Status()
 		return api.ForwardStatus{Acked: s.Acked, Head: s.Head, Connected: s.Connected, Error: s.LastError}
+	}
+}
+
+// publishedLicense reads the license state that the root publisher (osbc-license publish) wrote. The service cannot derive the host id
+// (the hardware id is readable by root only), so it could not tell which license is for this host. A state that is missing or stale is
+// "unknown": the status then says that, and not a state that may no longer be true.
+func publishedLicense(file string) func() api.LicenseStatus {
+	return func() api.LicenseStatus {
+		p, err := license.ReadPublished(file, time.Now())
+		if err != nil {
+			return api.LicenseStatus{State: "unknown"}
+		}
+		return api.LicenseStatus{State: string(p.State), Edition: p.Edition, MaxSessions: p.MaxSessions, Expires: p.Expires, GraceEnds: p.GraceEnds}
 	}
 }

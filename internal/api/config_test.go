@@ -412,3 +412,26 @@ func TestTheStatusShowsTheAuditForwardingWhenItIsConfigured(t *testing.T) {
 		t.Error("the text of a network error goes to readers of the status")
 	}
 }
+
+func TestTheStatusShowsTheLicenseStateWhenItIsKnown(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	vera := h.login("vera")
+	if got := h.do("GET", "/v1/status", vera, nil).json(t); got["license"] != nil {
+		t.Errorf("no license source is configured: %v", got)
+	}
+	exp := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "grace", Edition: "enterprise", MaxSessions: 300, Expires: exp, GraceEnds: exp.Add(90 * 24 * time.Hour)}
+	}
+	got := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	if got["state"] != "grace" || got["edition"] != "enterprise" || got["max_sessions"] != float64(300) || got["expires"] == nil || got["grace_ends"] == nil {
+		t.Errorf("%v", got)
+	}
+	if got["notice"] == nil || !strings.Contains(got["notice"].(string), "not operating under a valid license") {
+		t.Errorf("an expired license is said loudly in the status: %v", got)
+	}
+	h.srv.deps.License = func() LicenseStatus { return LicenseStatus{State: "active", Edition: "enterprise", MaxSessions: 300} }
+	if got := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any); got["notice"] != nil {
+		t.Errorf("an active license has no notice: %v", got)
+	}
+}

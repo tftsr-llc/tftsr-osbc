@@ -10,6 +10,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // spoolFaultDelay is how long the helper waits before it fails on a fault of the spool: the path unit starts it again at once for as long as
@@ -31,7 +33,12 @@ import (
 var spoolFaultDelay = 30 * time.Second
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root string) applyspool.Applier { return cfgstore.NewSystemApplier(root) }))
+	_ = license.VendorKey() // a build with a bad vendor key stops here
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root, licenseFile string, log io.Writer) applyspool.Applier {
+		ap := cfgstore.NewSystemApplier(root)
+		ap.Entitlements = entitlements(licenseFile, license.VendorKey(), license.HostID, time.Now, log)
+		return ap
+	}))
 }
 
 // limiter refuses an apply that comes sooner than min after the one before (also a failed one: it restarted the service too). The time is
@@ -63,10 +70,10 @@ func (l *limiter) Apply(c config.Config) error {
 
 // run returns the exit status: 0 done (also when there was nothing to do, when a configuration was refused or a request was not honest:
 // those are answers to the service and lines in the journal, not failures of the helper), 1 the spool could not be used, 2 bad usage.
-func run(args []string, stdout, stderr io.Writer, newApplier func(root string) applyspool.Applier) int {
+func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseFile string, log io.Writer) applyspool.Applier) int {
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	usage := func() int {
-		out(stderr, "usage: osbc-apply run -spool DIR -owner USER [-root DIR] [-state-dir DIR] [-min-interval DURATION]")
+		out(stderr, "usage: osbc-apply run -spool DIR -owner USER [-root DIR] [-state-dir DIR] [-min-interval DURATION] [-license-file FILE]")
 		return 2
 	}
 	if len(args) == 0 || args[0] != "run" {
@@ -77,6 +84,7 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root string) a
 	spool := fs.String("spool", "", "the spool directory of the service")
 	owner := fs.String("owner", "", "the user the service runs as")
 	root := fs.String("root", "/", "the directory the configuration is installed under (/ on the SBC)")
+	licenseFile := fs.String("license-file", license.DefaultFile, "the host's license file")
 	stateDir := fs.String("state-dir", "/var/lib/osbc-apply", "the helper's own directory (the time of the last apply)")
 	minInterval := fs.Duration("min-interval", 10*time.Second, "the least time between two applies (0 switches the limit off)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *spool == "" || *owner == "" || *minInterval < 0 {
@@ -92,7 +100,7 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root string) a
 		out(stderr, "osbc-apply: the user id of", *owner, "is not a number")
 		return 2
 	}
-	ap := &limiter{inner: newApplier(*root), file: filepath.Join(*stateDir, "last-apply"), min: *minInterval, now: time.Now}
+	ap := &limiter{inner: newApplier(*root, *licenseFile, stderr), file: filepath.Join(*stateDir, "last-apply"), min: *minInterval, now: time.Now}
 	handled := 0
 	for {
 		res, err := applyspool.Handle(*spool, ap, uid)
@@ -120,5 +128,27 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root string) a
 		} else {
 			out(stdout, "osbc-apply: request", res.ID, "config", res.Digest, "refused:", res.Error)
 		}
+	}
+}
+
+// entitlements gives the applier what the host's license allows, read afresh at every apply, so that a license installed (or one that
+// expired) takes effect at the next commit. A license that is refused, or a machine that has no id to bind it to, is the free tier, and the
+// journal says why: the SBC must go on rendering, and the reason is for the operator, not for SIP peers.
+func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, error), now func() time.Time, log io.Writer) func() license.Entitlements {
+	return func() license.Entitlements {
+		id, err := hostID()
+		if err != nil {
+			_, _ = fmt.Fprintln(log, "osbc-apply: no host id, rendering for the free tier:", err)
+			return license.Free()
+		}
+		st, err := license.LoadFile(file, pub, id, now())
+		if err != nil {
+			_, _ = fmt.Fprintln(log, "osbc-apply: the license was refused, rendering for the free tier:", err)
+			return license.Free()
+		}
+		if st.State == license.StateGrace || st.State == license.StateExpired {
+			_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE: the license has expired ("+string(st.State)+"); the system is not operating under a valid license")
+		}
+		return st.Entitlements
 	}
 }

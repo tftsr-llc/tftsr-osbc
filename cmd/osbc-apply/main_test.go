@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 type fake struct {
@@ -55,7 +59,7 @@ func spool(t *testing.T) string {
 
 func runCmd(f *fake, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, func(string) applyspool.Applier { return f })
+	code := run(args, &out, &errb, func(string, string, io.Writer) applyspool.Applier { return f })
 	return code, out.String(), errb.String()
 }
 
@@ -227,5 +231,41 @@ func TestTheJournalNamesTheConfigurationThatWasApplied(t *testing.T) {
 	}
 	if !strings.Contains(out, "config ") || !strings.Contains(out, "applied") {
 		t.Errorf("%q", out)
+	}
+}
+
+func TestTheHelperRendersWithTheEntitlementsOfTheHostsLicense(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	file := filepath.Join(t.TempDir(), "license.lic")
+	var logged strings.Builder
+	get := entitlements(file, pub, func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }, func() time.Time { return now }, &logged)
+	if e := get(); e.Has(license.FeatureNENA) || e.MaxSessions != license.FreeSessions {
+		t.Errorf("no license file: %+v", e)
+	}
+	blob, err := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: "0123456789abcdef0123456789abcdef", MaxSessions: 300,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: now.Add(-time.Hour), Expires: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	if e := get(); !e.Has(license.FeatureNENA) || e.MaxSessions != 300 {
+		t.Errorf("a license installed after the helper was written is read at the next apply: %+v", e)
+	}
+	// a license of another host: the free tier, and the journal says why
+	other := entitlements(file, pub, func() (string, error) { return "ffffffffffffffffffffffffffffffff", nil }, func() time.Time { return now }, &logged)
+	if e := other(); e.Has(license.FeatureNENA) {
+		t.Error("another host's license was honoured")
+	}
+	if !strings.Contains(logged.String(), "free tier") {
+		t.Errorf("the refusal is not in the journal: %q", logged.String())
+	}
+	// no host id (no machine id): the free tier, said
+	logged.Reset()
+	none := entitlements(file, pub, func() (string, error) { return "", errors.New("no machine id") }, time.Now, &logged)
+	if e := none(); e.Has(license.FeatureNENA) || !strings.Contains(logged.String(), "no machine id") {
+		t.Errorf("%+v %q", e, logged.String())
 	}
 }

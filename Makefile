@@ -35,3 +35,7 @@ bom:
 # Fails while any draft, placeholder or internal address is left in the legal documents: run before publishing.
 release-check:
 	OSBC_RELEASE=1 go test -count=1 ./internal/hygiene
+
+# Fails while internal/license/vendor.pub is the development key: run it in the release pipeline, after the production key is in place.
+release-check:
+	go test -count=1 -tags release -run TestReleaseBuildsDoNotTrustTheDevelopmentKey ./internal/license

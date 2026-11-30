@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 const (
@@ -88,7 +89,17 @@ type Result struct {
 	// Digest names the configuration (the first 16 hex digits of the SHA-256 of its canonical form), for the helper's journal: a record
 	// of what was applied that the service, which writes the audit log, cannot forge.
 	Digest string `json:"digest,omitempty"`
+	// NotLicensed is set when the configuration was refused because it uses a feature the host's license does not carry: the service tells
+	// that apart from other refusals (402, not 422).
+	NotLicensed bool `json:"not_licensed,omitempty"`
 }
+
+// notLicensedError is the error of a refusal for want of a license, as it comes back through the spool: the helper's text, and
+// errors.Is(err, render.ErrNotLicensed).
+type notLicensedError struct{ text string }
+
+func (e *notLicensedError) Error() string        { return e.text }
+func (e *notLicensedError) Is(target error) bool { return target == render.ErrNotLicensed }
 
 var idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -170,6 +181,9 @@ func (c *Client) Apply(cfg config.Config) error {
 		if ok {
 			_ = root.Remove(name)
 			if !res.OK {
+				if res.NotLicensed {
+					return &notLicensedError{text: res.Error}
+				}
 				return errors.New(res.Error)
 			}
 			return nil
@@ -295,6 +309,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	res.OK = aerr == nil
 	if aerr != nil {
 		res.Error = clip(aerr.Error())
+		res.NotLicensed = errors.Is(aerr, render.ErrNotLicensed)
 	}
 	if err := writeResult(root, res); err != nil {
 		return res, err

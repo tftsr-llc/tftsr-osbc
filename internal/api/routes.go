@@ -114,6 +114,19 @@ type StatusResponse struct {
 	AuditRotationFailing bool `json:"audit_rotation_failing,omitempty"`
 	// AuditForward is present when audit records are forwarded to a collector.
 	AuditForward *ForwardResponse `json:"audit_forward,omitempty"`
+	// License is present when the service knows where the host's license stands.
+	License *LicenseResponse `json:"license,omitempty"`
+}
+
+// LicenseResponse is the license state. Notice is set while the license has expired: the system is then not operating under a valid
+// license and the operator must be told in every place that looks (docs/LICENSING.md).
+type LicenseResponse struct {
+	State       string     `json:"state"`
+	Edition     string     `json:"edition"`
+	MaxSessions int        `json:"max_sessions"`
+	Expires     *time.Time `json:"expires,omitempty"`
+	GraceEnds   *time.Time `json:"grace_ends,omitempty"`
+	Notice      string     `json:"notice,omitempty"`
 }
 
 // ForwardResponse is the forwarding's state: the newest record sent, the newest record there is, and whether it is failing.
@@ -249,7 +262,26 @@ func (s *Server) status(*Call) (any, error) {
 		f := s.deps.AuditForward()
 		out.AuditForward = &ForwardResponse{Acked: f.Acked, Head: f.Head, Connected: f.Connected, Failing: f.Error != ""}
 	}
+	if s.deps.License != nil {
+		out.License = licenseResponse(s.deps.License())
+	}
 	return out, nil
+}
+
+func licenseResponse(l LicenseStatus) *LicenseResponse {
+	r := &LicenseResponse{State: l.State, Edition: l.Edition, MaxSessions: l.MaxSessions}
+	if !l.Expires.IsZero() {
+		e := l.Expires.UTC()
+		r.Expires = &e
+	}
+	if !l.GraceEnds.IsZero() {
+		g := l.GraceEnds.UTC()
+		r.GraceEnds = &g
+	}
+	if l.State == "grace" || l.State == "expired" {
+		r.Notice = "the license has expired: the system is not operating under a valid license"
+	}
+	return r
 }
 
 // ---- users and tokens ----------------------------------------------------------------------------

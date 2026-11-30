@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 func cfg(port int) config.Config {
@@ -414,5 +416,22 @@ func TestATimeoutAfterTheHelperTookTheRequestIsUncertainAndOneBeforeIsNot(t *tes
 	}
 	if DefaultTimeout < 7*time.Minute+30*time.Second {
 		t.Errorf("the client gives up before the helper's own limit (7 minutes): %s", DefaultTimeout)
+	}
+}
+
+func TestAConfigurationThatNeedsALicenseIsStillNotLicensedWhenTheAnswerComesBack(t *testing.T) {
+	dir := newSpool(t)
+	ap := &fakeApplier{err: fmt.Errorf("%w: the emergency class needs the %q feature", render.ErrNotLicensed, "nena")}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: 10 * time.Second, Poll: 5 * time.Millisecond}
+	err := c.Apply(cfg(5060))
+	if !errors.Is(err, render.ErrNotLicensed) || !strings.Contains(err.Error(), "emergency class") {
+		t.Errorf("the API answers 402 for it, by the sentinel: %v", err)
+	}
+	ap.err = errors.New("the kamailio check refused the configuration")
+	if err := c.Apply(cfg(5060)); errors.Is(err, render.ErrNotLicensed) {
+		t.Errorf("an ordinary refusal is not a license problem: %v", err)
 	}
 }

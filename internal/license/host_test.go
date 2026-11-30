@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package license
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTheVendorKeyIsAValidEd25519PublicKeyCompiledIn(t *testing.T) {
+	k := VendorKey()
+	if len(k) != ed25519.PublicKeySize {
+		t.Fatalf("the embedded vendor key is %d bytes", len(k))
+	}
+	if VendorKey() == nil || &VendorKey()[0] == &k[0] {
+		t.Error("the key is handed out as a shared slice: a caller could change it for every other")
+	}
+}
+
+func TestHostIDIsStableDerivedFromSeveralSourcesAndNeverTheRawMachineID(t *testing.T) {
+	files := map[string]string{"/etc/machine-id": "0123456789abcdef0123456789abcdef\n", "/sys/class/dmi/id/product_uuid": "AAAA-BBBB\n"}
+	read := func(p string) ([]byte, error) {
+		if v, ok := files[p]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	a, err := hostIDFrom(read)
+	if err != nil || len(a) != 32 || a != NormalizeHostID(a) {
+		t.Fatalf("%q %v", a, err)
+	}
+	if strings.Contains(a, "0123456789abcdef") {
+		t.Error("the machine id is in the host id as it is")
+	}
+	if b, _ := hostIDFrom(read); b != a {
+		t.Error("not stable")
+	}
+	files["/sys/class/dmi/id/product_uuid"] = "CCCC"
+	if c, _ := hostIDFrom(read); c == a {
+		t.Error("a change of the hardware identity does not change the host id")
+	}
+	delete(files, "/sys/class/dmi/id/product_uuid")
+	if d, err := hostIDFrom(read); err != nil || d == "" || d == a {
+		t.Errorf("without the hardware id only the machine id counts: %q %v", d, err)
+	}
+	delete(files, "/etc/machine-id")
+	if _, err := hostIDFrom(read); err == nil {
+		t.Error("no source at all gave a host id")
+	}
+	files["/etc/machine-id"] = "\n"
+	if _, err := hostIDFrom(read); err == nil {
+		t.Error("an empty machine id gave a host id")
+	}
+}
+
+func signed(t *testing.T, e Entitlements) (blob string, pub ed25519.PublicKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err = Sign(priv, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blob, pub
+}
+
+func ent(host string, expires time.Time) Entitlements {
+	return Entitlements{Version: currentVersion, ID: "lic-1", Edition: EditionEnterprise, HostID: host, MaxSessions: 200,
+		Features: []Feature{FeatureCore, FeatureHA, FeatureNENA}, IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Expires: expires}
+}
+
+func TestLoadFileGivesTheFreeTierWithoutAFileAndTheEntitlementsWithAGoodOne(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "license.lic")
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	st, err := LoadFile(p, nil, "host", now)
+	if err != nil || st.State != StateFree || st.Entitlements.MaxSessions != FreeSessions {
+		t.Fatalf("no file: %+v %v", st, err)
+	}
+	blob, pub := signed(t, ent("host1", now.Add(24*time.Hour)))
+	if err := os.WriteFile(p, []byte(blob+"\n"), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	st, err = LoadFile(p, pub, "host1", now)
+	if err != nil || st.State != StateActive || !st.Entitlements.Has(FeatureHA) || st.Entitlements.MaxSessions != 200 {
+		t.Fatalf("a good license: %+v %v", st, err)
+	}
+	st, _ = LoadFile(p, pub, "host1", now.Add(48*time.Hour))
+	if st.State != StateGrace || !st.Entitlements.Has(FeatureHA) {
+		t.Errorf("an expired license is in grace and still works: %+v", st)
+	}
+	st, _ = LoadFile(p, pub, "host1", now.Add(48*time.Hour+GracePeriod))
+	if st.State != StateExpired || st.Entitlements.Has(FeatureHA) || st.Entitlements.MaxSessions != FreeSessions {
+		t.Errorf("past the grace period the free tier applies: %+v", st)
+	}
+}
+
+func TestLoadFileRefusesWhatIsNotAnHonestLicenseAndSaysSoWithTheFreeTier(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "license.lic")
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	blob, pub := signed(t, ent("host1", now.Add(time.Hour)))
+	if err := os.WriteFile(p, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	other, _, _ := ed25519.GenerateKey(rand.Reader)
+	for name, c := range map[string]struct {
+		pub  ed25519.PublicKey
+		host string
+	}{"another key": {other, "host1"}, "another host": {pub, "host2"}} {
+		st, err := LoadFile(p, c.pub, c.host, now)
+		if !errors.Is(err, ErrInvalid) || st.State != StateFree || st.Entitlements.Has(FeatureHA) {
+			t.Errorf("%s: %+v %v", name, st, err)
+		}
+	}
+	// a license of another host is refused with the free tier: the reason is for the log, not for the peer
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", maxFile+1)), 0o644); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if st, err := LoadFile(p, pub, "host1", now); err == nil || st.State != StateFree {
+		t.Errorf("a file over the limit: %+v %v", st, err)
+	}
+	link := filepath.Join(dir, "link.lic")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := LoadFile(link, pub, "host1", now); err == nil || st.State != StateFree {
+		t.Errorf("a link: %+v %v", st, err)
+	}
+	if st, err := LoadFile(dir, pub, "host1", now); err == nil || st.State != StateFree {
+		t.Errorf("a directory: %+v %v", st, err)
+	}
+}
+
+// ---- the review's findings -------------------------------------------------------------------------
+
+func TestSysfsFilesAreReadEvenThoughTheyReportASizeOf4096(t *testing.T) {
+	p := "/sys/class/net/lo/address" // a pseudo file: st_size is 4096, the content a few bytes
+	fi, err := os.Stat(p)
+	if err != nil || fi.Size() <= 256 {
+		t.Skip("no sysfs file with a misleading size here")
+	}
+	b, err := readSmall(p, 256)
+	if err != nil || len(b) == 0 || len(b) > 256 {
+		t.Errorf("a size-bounded reader that trusts st_size skips every sysfs file: %q %v", b, err)
+	}
+}
+
+func TestAnIdentitySourceThatCannotBeReadIsNotTheSameAsOneThatIsNotThere(t *testing.T) {
+	files := map[string]string{"/etc/machine-id": "0123456789abcdef0123456789abcdef\n"}
+	read := func(p string) ([]byte, error) {
+		if p == productUUIDFile {
+			return nil, os.ErrPermission
+		}
+		if v, ok := files[p]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if _, err := hostIDFrom(read); err == nil {
+		t.Error("a hardware id that exists and cannot be read was left out: the id would differ between users and could be forged by being unreadable")
+	}
+	read2 := func(p string) ([]byte, error) {
+		if p == productUUIDFile {
+			return nil, os.ErrNotExist
+		}
+		return []byte(files["/etc/machine-id"]), nil
+	}
+	if id, err := hostIDFrom(read2); err != nil || id == "" {
+		t.Errorf("a machine without a DMI uuid (a container, some hosts): %q %v", id, err)
+	}
+}
+
+func TestALicenseFileOrItsDirectoryThatOthersCanWriteIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "license.lic")
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	blob, pub := signed(t, ent("host1", now.Add(time.Hour)))
+	if err := os.WriteFile(p, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	if st, err := LoadFile(p, pub, "host1", now); err != nil || st.State != StateActive {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if err := os.Chmod(p, 0o664); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if st, err := LoadFile(p, pub, "host1", now); err == nil || st.State != StateFree {
+		t.Errorf("a license the group can write: %+v %v", st, err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if st, err := LoadFile(p, pub, "host1", now); err == nil || st.State != StateFree {
+		t.Errorf("a license in a directory others can write: %+v %v", st, err)
+	}
+}
+
+func TestThePublishedStateCarriesWhatTheRootHelperKnowsAndIsReadBackStrictly(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "status.json")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(48 * time.Hour)
+	st := Status{State: StateGrace, Entitlements: Entitlements{Edition: EditionEnterprise, MaxSessions: 250}, Expires: exp, GraceEnds: exp.Add(GracePeriod)}
+	if err := Publish(out, st, now); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	got, err := ReadPublished(out, now.Add(time.Minute))
+	if err != nil || got.State != StateGrace || got.Edition != EditionEnterprise || got.MaxSessions != 250 || !got.Expires.Equal(exp) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := ReadPublished(out, now.Add(3*PublishMaxAge)); err == nil {
+		t.Error("a state nobody has refreshed for a long time was believed")
+	}
+	if _, err := ReadPublished(filepath.Join(dir, "none.json"), now); err == nil {
+		t.Error("a missing state")
+	}
+	if err := os.WriteFile(out, []byte(`{"state":"active","surprise":1}`), 0o644); err != nil { //nolint:gosec // not secret
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(out, now); err == nil {
+		t.Error("a state with an unknown field")
+	}
+	if err := os.WriteFile(out, []byte(`{"state":"platinum","checked":"2026-06-01T12:00:00Z"}`), 0o644); err != nil { //nolint:gosec // not secret
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(out, now); err == nil {
+		t.Error("a state that is not one of ours")
+	}
+	if err := os.WriteFile(out, []byte(`{"state":"active","checked":"2026-06-01T12:00:00Z"}`), 0o666); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o666); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(out, now); err == nil {
+		t.Error("a state file that others can write")
+	}
+}

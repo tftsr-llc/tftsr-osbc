@@ -1,0 +1,10 @@
+# Installed as /usr/lib/systemd/system/osbc-license-publish.path: publishes the license state again when the license file is written.
+[Unit]
+Description=OSBC license file changed
+
+[Path]
+PathChanged=/etc/osbc-license/license.lic
+Unit=osbc-license-publish.service
+
+[Install]
+WantedBy=multi-user.target

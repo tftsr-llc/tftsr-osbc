@@ -27,6 +27,26 @@ License file format: `base64url(JSON)`, a dot, then `base64url(Ed25519 signature
 embedded public key and optionally bound to a host ID. A separate license-server image issues and renews files.
 Implementation: `internal/license`. Air-gapped (ESInet) deployments never need to reach a server.
 
+## Installing and reading a license on the SBC
+
+The license file is `/etc/osbc-license/license.lic` (signed, not secret; write it as root, mode 0644). The vendor public key is compiled into
+the binaries (`internal/license/vendor.pub`, 64 hexadecimal digits; **the file in the repository is a development key, replace it with the
+production license server's public key before a release**: no code changes). `osbc-license host-id` (as root: the DMI uuid is readable by root only, and the id must be the one the services use) prints the host ID to give
+the license server: a hash of `/etc/machine-id` and, where the machine has a DMI product uuid, that uuid, so neither is exposed. An uuid that
+exists and cannot be read is an error, never left out. The image carries an empty `/etc/machine-id` (systemd makes one at the first boot), or every SBC
+built from it would be the same host; a copy of an installed disk to another virtual machine has another DMI uuid. `osbc-license show` verifies the file and prints the state, edition, sessions, features
+and dates (and the expiry notice in grace); an ordinary user sees the published state. The file and its directory must belong to root and not be
+writable by others, or the file is refused. `osbc-license publish` (root; `osbc-license-publish.service`, run at boot, when the file changes and
+hourly) writes the state to `/run/osbc-license/status.json` for the management service, which cannot work out the host id itself; a state not
+refreshed for two hours is shown as `unknown`. `make release-check` fails while `vendor.pub` is the development key: run it in the release pipeline. Every commit reads the file afresh (the root helper renders with what the license allows: a
+configuration that uses a paid feature the license does not carry is refused with 402 `not_licensed`), so a new license takes effect at the
+next commit; a refused file (another issuer, another host, a bad signature) is the free tier, with the reason in the journal
+(`journalctl -u osbc-apply`). `GET /v1/status` shows `license` (`state` free, active, grace, expired or unknown, `edition`, `max_sessions`, dates and,
+while expired, a `notice`). Not done yet: the alarms, banners and the clock-rollback defence listed above; the license server; enforcing
+the session cap at run time in the signalling path.
+
+Development licenses are signed with `osbc-license-sign` (not in the image; the seed file stays on the developer's machine, mode 0600).
+
 ## Source code license
 
 The source code of OSBC is **AGPL-3.0-only**, with a CLA, and stays fully open source, including the 911 features (owner decision, 2026-11-28; no outside counsel, by the owner's decision). The license check in this document is a compliance feature, not copy protection: a build without it is allowed by the AGPL (and must then publish its changes if run as a service, and cannot use the name). What a subscription buys is support, signed official builds and updates, certification evidence and a valid license key. The license server is a separate private repository and is not part of this one. See [CODE-LICENSING.md](CODE-LICENSING.md) for the options considered, [../THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md) for the bill of materials and [../TRADEMARKS.md](../TRADEMARKS.md).
