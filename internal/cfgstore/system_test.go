@@ -188,3 +188,257 @@ func TestCommandOutputOfBothStreamsIsCollectedWithoutARace(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// The media relay reads its interfaces when it starts, so a change of media address restarts it, before Kamailio (which probes the relay
+// as it starts); a change that leaves the relay's file alone restarts Kamailio only.
+func TestAChangeOfMediaAddressRestartsTheRelayBeforeKamailio(t *testing.T) {
+	a, st, root := newApplier(t)
+	var order []string
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartMedia = func(context.Context) error { order = append(order, "rtpengine"); return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "rtpengine,kamailio" {
+		t.Fatalf("first apply restarted %s", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); !strings.Contains(string(b), "\ninterface = 127.0.0.1\n") { //nolint:gosec // test path
+		t.Errorf("the relay's configuration is not installed:\n%s", b)
+	}
+	order = nil
+	if err := a.Apply(cfg(5099)); err != nil { // a trunk port only
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "kamailio" {
+		t.Errorf("a change that leaves the relay's file alone restarted %s", got)
+	}
+	order = nil
+	c := cfg(5099)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "rtpengine,kamailio" {
+		t.Errorf("a new media address restarted %s", got)
+	}
+}
+
+func TestARelayThatDoesNotRestartTakesTheNewFilesBackOut(t *testing.T) {
+	a, _, root := newApplier(t)
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")) //nolint:gosec // test path
+	calls := 0
+	a.RestartMedia = func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return errors.New("bad interface")
+		}
+		return nil
+	}
+	c := cfg(5060)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	err := a.Apply(c)
+	if err == nil || !strings.Contains(err.Error(), "bad interface") {
+		t.Fatalf("%v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")) //nolint:gosec // test path
+	if string(after) != string(before) {
+		t.Error("the new relay configuration stayed after the relay failed to start")
+	}
+	if calls != 2 {
+		t.Errorf("the relay was restarted %d times, want 2 (the failure, then back on the old file)", calls)
+	}
+}
+
+func TestTheDefaultRelayRestartIsAFixedArgumentList(t *testing.T) {
+	if got := strings.Join(restartMediaCommand, " "); got != "/usr/bin/systemctl restart rtpengine" {
+		t.Errorf("%s", got)
+	}
+}
+
+// Kamailio starts against the relay, so a relay that is down when it is changed back up (an earlier apply left it down) is restarted although
+// its file did not change.
+func TestARelayFoundDownIsRestartedEvenIfItsFileIsUnchanged(t *testing.T) {
+	a, st, _ := newApplier(t)
+	var order []string
+	down := false
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartMedia = func(context.Context) error { order = append(order, "rtpengine"); return nil }
+	a.MediaDown = func(context.Context) bool { return down }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	order, down = nil, true
+	if err := a.Apply(cfg(5099)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "rtpengine,kamailio" {
+		t.Errorf("a relay found down was not restarted: %s", got)
+	}
+	order, down = nil, false
+	if err := a.Apply(cfg(5100)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "kamailio" {
+		t.Errorf("a relay that runs was restarted: %s", got)
+	}
+}
+
+// The relay starts on the new file, Kamailio does not: everything goes back, and both are restarted on the old files, relay first.
+func TestKamailioFailingAfterTheRelayStartedRestartsBothOnTheOldFiles(t *testing.T) {
+	a, st, root := newApplier(t)
+	var order []string
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartMedia = func(context.Context) error { order = append(order, "rtpengine"); return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")) //nolint:gosec // test path
+	order = nil
+	st.restartErrs = []error{errors.New("kamailio would not start")}
+	c := cfg(5060)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	if err := a.Apply(c); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := strings.Join(order, ","); got != "rtpengine,kamailio,rtpengine,kamailio" {
+		t.Errorf("restarts: %s", got)
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); string(after) != string(before) { //nolint:gosec // test path
+		t.Error("the relay's file was not put back")
+	}
+}
+
+// Kamailio fails on the new files and the relay will not start on the old one: Kamailio must still be tried again on its old files.
+func TestARelayThatWillNotComeBackDoesNotKeepKamailioDown(t *testing.T) {
+	a, st, _ := newApplier(t)
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	media := 0
+	a.RestartMedia = func(context.Context) error {
+		media++
+		if media == 2 {
+			return errors.New("cannot bind")
+		}
+		return nil
+	}
+	st.restartErrs = []error{errors.New("kamailio would not start")}
+	before := st.restarts
+	c := cfg(5060)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	err := a.Apply(c)
+	if err == nil || !strings.Contains(err.Error(), "cannot bind") || !strings.Contains(err.Error(), "kamailio would not start") {
+		t.Fatalf("%v", err)
+	}
+	if media != 2 || st.restarts-before != 2 {
+		t.Errorf("relay restarts %d (want 2); kamailio restarts %d (want 2: the failure, and again on the old files)", media, st.restarts-before)
+	}
+}
+
+// A relay that will not start on the new file, and Kamailio never restarted: the old files go back and Kamailio is left alone.
+func TestAFailedRelayLeavesKamailioRunning(t *testing.T) {
+	a, st, _ := newApplier(t)
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	a.RestartMedia = func(context.Context) error { return errors.New("bad interface") }
+	before := st.restarts
+	c := cfg(5060)
+	c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "192.0.2.77"}
+	if err := a.Apply(c); err == nil {
+		t.Fatal("want an error")
+	}
+	if st.restarts != before {
+		t.Errorf("kamailio was restarted %d times although it never ran on the new files", st.restarts-before)
+	}
+}
+
+// An identical configuration applied while the relay is down changes no file, and still brings the relay up.
+func TestAnIdenticalApplyBringsUpARelayThatIsDown(t *testing.T) {
+	a, _, _ := newApplier(t)
+	restarted, down := 0, false
+	a.RestartMedia = func(context.Context) error { restarted++; return nil }
+	a.MediaDown = func(context.Context) bool { return down }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	restarted, down = 0, true
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if restarted != 1 {
+		t.Errorf("the relay was restarted %d times, want 1", restarted)
+	}
+}
+
+// A relay that is down and will not start does not stop an unrelated change (a trunk) from going in.
+func TestABrokenRelayDoesNotBlockAnUnrelatedChange(t *testing.T) {
+	a, st, root := newApplier(t)
+	a.RestartMedia = func(context.Context) error { return nil }
+	a.MediaDown = func(context.Context) bool { return true }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	a.RestartMedia = func(context.Context) error { return errors.New("port range in use") }
+	before := st.restarts
+	if err := a.Apply(cfg(5099)); err != nil {
+		t.Fatalf("a trunk change was refused because the relay is down: %v", err)
+	}
+	if st.restarts != before+1 || !strings.Contains(installedRoutes(t, root), "203.0.113.5:5099") {
+		t.Error("the change did not go in")
+	}
+}
+
+// With no local relay (a remote one) there is no relay file, so nothing is restarted for it.
+func TestARemoteRelayIsNeverRestarted(t *testing.T) {
+	a, _, root := newApplier(t)
+	a.RestartMedia = func(context.Context) error { t.Error("the relay was restarted"); return nil }
+	a.MediaDown = func(context.Context) bool { return true }
+	c := cfg(5060)
+	c.RTPEngine.Socket = "udp:media.example.com:22222"
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); err == nil {
+		t.Error("a relay file was installed for a remote relay")
+	}
+}
+
+// An identical apply with a remote relay never asks about, or restarts, the relay.
+func TestAnIdenticalApplyWithARemoteRelayDoesNotTouchTheRelay(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.RestartMedia = func(context.Context) error { t.Error("the relay was restarted"); return nil }
+	a.MediaDown = func(context.Context) bool { t.Error("the relay was asked about"); return true }
+	c := cfg(5060)
+	c.RTPEngine.Socket = "udp:media.example.com:22222"
+	for i := 0; i < 2; i++ {
+		if err := a.Apply(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A relay brought up because it was down (its file unchanged) is not restarted a second time when Kamailio then fails.
+func TestARelayBroughtUpIsNotRestartedAgainInTheRollback(t *testing.T) {
+	a, st, _ := newApplier(t)
+	media, down := 0, false
+	a.RestartMedia = func(context.Context) error { media++; return nil }
+	a.MediaDown = func(context.Context) bool { return down }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	media, down = 0, true
+	st.restartErrs = []error{errors.New("kamailio would not start")}
+	if err := a.Apply(cfg(5099)); err == nil {
+		t.Fatal("want an error")
+	}
+	if media != 1 {
+		t.Errorf("the relay was restarted %d times, want 1", media)
+	}
+}

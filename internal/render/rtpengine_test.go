@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// The template is the packaged file: a change to one without the other fails here.
+func TestTheRTPEngineTemplateIsThePackagedFile(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/rtpengine/rtpengine.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != rtpengineTemplate {
+		t.Fatal("internal/render/rtpengine_template.go differs from packaging/rtpengine/rtpengine.conf: copy the file into the constant")
+	}
+	if strings.Count(rtpengineTemplate, rtpengineInterfacePlaceholder) != 1 {
+		t.Fatal("the packaged file must hold the interface placeholder line exactly once")
+	}
+}
+
+// The media relay advertises the addresses the configuration names, and nothing else (they are what every SDP is checked against). They are
+// on ONE line: the daemon keeps only the last of several "interface" lines.
+func TestTheRelayIsConfiguredWithTheMediaAddresses(t *testing.T) {
+	c := base()
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.10", "2001:db8::10", "192.0.2.11"}
+	got := mustRender(t, c)["rtpengine.conf"]
+	if strings.Count(got, "\ninterface = ") != 1 || !strings.Contains(got, "\ninterface = 192.0.2.10;2001:db8::10;192.0.2.11\n") {
+		t.Errorf("want one interface line holding every address:\n%s", got)
+	}
+	if strings.Contains(got, "interface = 127.0.0.1") {
+		t.Error("the placeholder interface is still there")
+	}
+	if !strings.Contains(got, "timeout = 3600") || !strings.Contains(got, "silent-timeout = 3600") {
+		t.Error("the fixed settings of the packaged file must stay")
+	}
+}
+
+// The ng port is the one of the configured socket, which is the one Kamailio is told.
+func TestTheRelayListensOnThePortOfTheSocket(t *testing.T) {
+	c := base()
+	c.RTPEngine.Socket = "udp:127.0.0.1:2223"
+	f := mustRender(t, c)
+	if !strings.Contains(f["rtpengine.conf"], "\nlisten-ng = 127.0.0.1:2223\n") || strings.Contains(f["rtpengine.conf"], "listen-ng = 127.0.0.1:22222") {
+		t.Errorf("listen-ng:\n%s", f["rtpengine.conf"])
+	}
+	if !strings.Contains(f["kamailio.cfg"], "udp:127.0.0.1:2223") {
+		t.Error("Kamailio must be told the same socket")
+	}
+}
+
+// A relay on another host is configured where it runs: nothing is written here for it.
+func TestARemoteRelayHasNoLocalConfiguration(t *testing.T) {
+	for _, sock := range []string{"udp:media.example.com:22222", "udp:192.0.2.50:22222"} {
+		c := base()
+		c.RTPEngine.Socket = sock
+		if _, ok := mustRender(t, c)["rtpengine.conf"]; ok {
+			t.Errorf("%s: a local relay file was rendered", sock)
+		}
+		if LocalRelay(c) {
+			t.Errorf("%s is not a local relay", sock)
+		}
+	}
+	for sock, want := range map[string]bool{"udp:localhost:22222": true, "udp:127.0.0.2:22222": true, "udp:127.0.0.1:22222": true, "udp:10.0.0.1:22222": false} {
+		c := base()
+		c.RTPEngine.Socket = sock
+		if LocalRelay(c) != want {
+			t.Errorf("%s: LocalRelay = %v", sock, !want)
+		}
+	}
+	for _, sock := range []string{"udp:localhost:2225", "udp:LOCALHOST:2225"} {
+		c := base()
+		c.RTPEngine.Socket = sock
+		if !LocalRelay(c) || !strings.Contains(mustRender(t, c)["rtpengine.conf"], "\nlisten-ng = 127.0.0.1:2225\n") {
+			t.Errorf("%s is the local relay, listening on 127.0.0.1", sock)
+		}
+	}
+	c := base()
+	c.RTPEngine.Socket = "udp:127.0.0.2:2224"
+	if !strings.Contains(mustRender(t, c)["rtpengine.conf"], "\nlisten-ng = 127.0.0.2:2224\n") {
+		t.Error("the relay must listen where the socket says")
+	}
+	if !LocalRelay(base()) {
+		t.Error("the default socket is a local relay")
+	}
+}
+
+func TestInstallPathOfTheRelayConfig(t *testing.T) {
+	if RTPEngineConfPath != "/etc/rtpengine/rtpengine.conf" {
+		t.Error(RTPEngineConfPath)
+	}
+}

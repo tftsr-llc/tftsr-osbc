@@ -86,6 +86,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	for _, n := range changed {
 		out(stdout, "installed", n)
+		if n == "rtpengine.conf" {
+			out(stdout, "note: the media relay reads its interfaces when it starts: restart rtpengine to use the new ones")
+		}
 	}
 	return 0
 }

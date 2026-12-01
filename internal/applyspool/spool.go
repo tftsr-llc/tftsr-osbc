@@ -42,8 +42,8 @@ const (
 	maxResult    = 64 << 10
 	sweepAge     = time.Hour
 	// DefaultTimeout is how long the service waits for the answer. It is longer than the helper's own limit (osbc-apply.service:
-	// TimeoutStartSec=420), so that a helper that is slow answers before the service gives up on it.
-	DefaultTimeout = 8 * time.Minute
+	// TimeoutStartSec=600), so that a helper that is slow answers before the service gives up on it.
+	DefaultTimeout = 11 * time.Minute
 )
 
 // ErrNoRequest is what Handle returns when there is nothing to do. ErrSpool marks a fault of the spool itself (its directory is not what

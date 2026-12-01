@@ -7,6 +7,8 @@ package render
 import (
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -178,5 +180,29 @@ func TestTheMostRoutesAllowedStartAndRoute(t *testing.T) {
 	want := fmt.Sprintf("900000=A 9000001234=A %s=A +%s1234=A %s=404 %s1234=404 9=404", last, last, past, past)
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// The media relay runs on the file the renderer produced, and it uses every address on its one interface line: with an IPv4 and an IPv6
+// address an IPv4 call is anchored on the IPv4 one (a relay that kept only the last address would answer with the IPv6 one, and the
+// SBC's check of the SDP would refuse it).
+func TestTheRelayRunsOnTheRenderedConfiguration(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) { c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "::1"} }, nil)
+	b, err := os.ReadFile(filepath.Join(s.dir, "rtpengine.conf"))
+	if err != nil || !strings.Contains(string(b), "\ninterface = 127.0.0.1;::1\n") {
+		t.Fatalf("the relay's configuration lacks the interfaces (%v):\n%s", err, b)
+	}
+	if got := s.probe("normal-call"); got != "OK" {
+		t.Errorf("a call through the relay: %s", got)
+	}
+}
+
+// Mutation: with the addresses on separate lines the daemon keeps only the last, and the probe notices.
+func TestTheProbeSeesARelayThatKeepsOnlyTheLastAddress(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) { c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "::1"} }, func(f Files) {
+		f["rtpengine.conf"] = strings.Replace(f["rtpengine.conf"], "interface = 127.0.0.1;::1\n", "interface = 127.0.0.1\ninterface = ::1\n", 1)
+	})
+	if got := s.probe("normal-call"); got == "OK" {
+		t.Error("a relay that keeps only the last address anchored an IPv4 call")
 	}
 }

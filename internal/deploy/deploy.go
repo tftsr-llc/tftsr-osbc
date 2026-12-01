@@ -25,6 +25,7 @@ import (
 type target struct {
 	path     string
 	optional bool // absent from the file set when the configuration does not need it
+	keep     bool // a file of a package: when the file set lacks it, it is left as it is, never removed
 }
 
 // targets maps a generated file name to its installed location. Every file is world readable and owned by
@@ -39,6 +40,7 @@ var targets = map[string]target{
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
+	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true}, // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }
 
 // maxInstalled bounds how much of an installed file Installed reads.
@@ -214,6 +216,9 @@ func Install(root string, files render.Files) ([]string, error) {
 
 	swept := map[string]bool{}
 	for _, name := range order() {
+		if _, ok := files[name]; !ok && targets[name].keep {
+			continue // a file of another package that this file set leaves alone: its directory need not exist (a remote relay)
+		}
 		dir := filepath.Dir(targets[name].path)
 		if swept[dir] {
 			continue
@@ -231,6 +236,9 @@ func Install(root string, files render.Files) ([]string, error) {
 	for _, name := range order() {
 		dest := filepath.Join(root, targets[name].path)
 		content, ok := files[name]
+		if !ok && targets[name].keep {
+			continue
+		}
 		if !ok { // an optional file the configuration no longer needs
 			fi, err := os.Lstat(dest)
 			switch {

@@ -224,6 +224,9 @@ func TestInstallPathsMatchThePathsTheConfigurationNames(t *testing.T) {
 	if "/"+targets["routes.dbtext"].path != render.RoutesTablePath {
 		t.Errorf("route table installs at %s but kamailio.cfg reads %s", targets["routes.dbtext"].path, render.RoutesTablePath)
 	}
+	if "/"+targets["rtpengine.conf"].path != render.RTPEngineConfPath {
+		t.Errorf("relay config installs at %s but the service reads %s", targets["rtpengine.conf"].path, render.RTPEngineConfPath)
+	}
 	if "/"+targets["osbc-dns.sh"].path != render.DNSScriptPath {
 		t.Errorf("resolver installs at %s but kamailio.cfg runs %s", targets["osbc-dns.sh"].path, render.DNSScriptPath)
 	}
@@ -772,5 +775,33 @@ func TestTheRouteTableIsInstalledRemovedAndRestored(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Dir(p)); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Errorf("the restored directory has mode %v (%v), want 0755: Kamailio runs unprivileged", fi.Mode().Perm(), err)
+	}
+}
+
+// With a remote relay the file set has no rtpengine.conf: the relay package's file is left as it is, not removed.
+func TestAPackagesRelayFileIsNotRemovedWhenTheFileSetLacksIt(t *testing.T) {
+	root := t.TempDir()
+	f := files()
+	f["rtpengine.conf"] = "rendered\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	delete(f, "rtpengine.conf")
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, filepath.Join(root, "etc/rtpengine/rtpengine.conf")) != "rendered\n" {
+		t.Error("the relay's file was removed or changed")
+	}
+}
+
+// A file set without the relay's file (a remote relay) must not need, or create, /etc/rtpengine: a host without the relay package has none.
+func TestWithoutTheRelayFileTheRelayDirectoryIsNotCreated(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/rtpengine")); err == nil {
+		t.Error("etc/rtpengine was created although the file set has no relay file")
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -21,12 +23,21 @@ const (
 	checkTimeout   = 30 * time.Second
 	restartTimeout = 90 * time.Second
 	maxOutput      = 2048
+	// mediaProbeTimeout bounds the question whether the relay runs.
+	mediaProbeTimeout = 10 * time.Second
 )
 
 // restartCommand is how the SBC makes Kamailio read a new configuration. Kamailio does not reload its script while it runs, so this
 // restarts the service: calls in progress are dropped. A change that must not cost calls waits for the high-availability roadmap items
 // (a rolling change of the standby first).
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
+
+// restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
+// are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
+var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
+
+// mediaActiveCommand succeeds when the media relay is running.
+var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
 // checkCommand is Kamailio's own syntax check of the installed configuration.
 func checkCommand(root string) []string {
@@ -42,14 +53,21 @@ type SystemApplier struct {
 	Entitlements func() license.Entitlements
 	Check        func(context.Context) error
 	Restart      func(context.Context) error
+	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
+	// (MediaDown). Nil does nothing.
+	RestartMedia func(context.Context) error
+	// MediaDown says whether the media relay is not running. Nil means it is running.
+	MediaDown func(context.Context) bool
 }
 
 // NewSystemApplier is a SystemApplier with the real commands.
 func NewSystemApplier(root string) *SystemApplier {
 	return &SystemApplier{
-		Root:    root,
-		Check:   func(ctx context.Context) error { return run(ctx, checkCommand(root)) },
-		Restart: func(ctx context.Context) error { return run(ctx, restartCommand) },
+		Root:         root,
+		Check:        func(ctx context.Context) error { return run(ctx, checkCommand(root)) },
+		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
+		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
+		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 	}
 }
 
@@ -107,7 +125,24 @@ func (a *SystemApplier) Apply(c config.Config) error {
 	if err != nil {
 		return err
 	}
+	localRelay := a.RestartMedia != nil && render.LocalRelay(c) // a relay on another host is not ours to restart
+	relayDown := func() bool {
+		if !localRelay || a.MediaDown == nil {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), mediaProbeTimeout)
+		defer cancel()
+		return a.MediaDown(ctx)
+	}
 	if len(changed) == 0 {
+		// Nothing to install. A relay that an earlier apply left down is still brought up (Kamailio would probe a relay that is not there).
+		if relayDown() {
+			ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+			defer cancel()
+			if err := a.RestartMedia(ctx); err != nil {
+				return fmt.Errorf("the media relay is not running and did not restart: %w", err)
+			}
+		}
 		return nil
 	}
 	undo := func(why error) error {
@@ -122,17 +157,58 @@ func (a *SystemApplier) Apply(c config.Config) error {
 	if cerr != nil {
 		return undo(fmt.Errorf("the kamailio check refused the configuration: %w", cerr))
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), restartTimeout)
-	rerr := a.Restart(ctx)
-	cancel()
+	// The relay is restarted when its file changed, or when it is not running (an earlier apply may have left it down, and Kamailio
+	// would then start against a relay that is not there).
+	media := localRelay && slices.Contains(changed, "rtpengine.conf")
+	// A relay found down while its file is unchanged is tried, but it does not hold up the change: the operator must still be able to fix
+	// the signalling while the media is broken (the failure is logged; the relay was down before this change too).
+	mediaDownOnly := false
+	if localRelay && !media && relayDown() {
+		media, mediaDownOnly = true, true
+	}
+	restartMedia := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		defer cancel()
+		if err := a.RestartMedia(ctx); err != nil {
+			return fmt.Errorf("the media relay did not restart: %w", err)
+		}
+		return nil
+	}
+	restartKamailio := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		defer cancel()
+		return a.Restart(ctx)
+	}
+	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.
+	var rerr error
+	kamailioTried := false
+	if media {
+		if rerr = restartMedia(); rerr != nil && mediaDownOnly {
+			fmt.Fprintln(os.Stderr, "osbc-apply:", rerr, "(the relay was down before this change; the change goes on)")
+			rerr, media = nil, false
+		}
+	}
+	if rerr == nil {
+		kamailioTried = true
+		rerr = restartKamailio()
+	}
 	if rerr != nil {
-		err := undo(fmt.Errorf("the service did not restart on the new configuration: %w", rerr))
-		{ // bring the service back on what it ran before
-			ctx, cancel = context.WithTimeout(context.Background(), restartTimeout)
-			if r2 := a.Restart(ctx); r2 != nil {
-				err = fmt.Errorf("%w; and it did not restart on the previous files either: %w", err, r2)
+		err := undo(fmt.Errorf("the services did not restart on the new configuration: %w", rerr))
+		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
+		// cannot keep Kamailio (the signalling) down too.
+		var errs []error
+		if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
+			if e := restartMedia(); e != nil {
+				errs = append(errs, e)
 			}
-			cancel()
+		}
+		if kamailioTried { // never restarted on the way forward: it still runs what it ran
+			if e := restartKamailio(); e != nil {
+				errs = append(errs, e)
+			}
+		}
+		if len(errs) > 0 {
+			err = fmt.Errorf("%w; and they did not restart on the previous files either: %w", err, errors.Join(errs...))
 		}
 		return err
 	}

@@ -21,8 +21,9 @@ Restart=on-failure
 # exit status 2 is a mistake in the arguments or the files: restarting cannot cure it
 RestartPreventExitStatus=2
 RestartSec=5
-# A change being applied (the helper's check and restart) must be recorded before the process goes: osbc-api waits for it, up to 6 minutes.
-TimeoutStopSec=400
+# A change being applied (the helper's check and restart) must be recorded before the process goes: osbc-api waits for it, up to 11.5 minutes
+# (the helper may take 600 s and the service waits 11 minutes for it), after the drain and the flushes of its own.
+TimeoutStopSec=840
 UMask=0077
 
 CapabilityBoundingSet=

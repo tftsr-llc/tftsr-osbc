@@ -20,7 +20,7 @@ import (
 
 const (
 	maxResponse    = 8 << 20
-	requestTimeout = 6 * time.Minute // a commit applies through the helper: check and restart
+	requestTimeout = 13 * time.Minute // a commit applies through the helper (up to 600 s) and the service waits up to 11 minutes for it
 )
 
 // APIError is an answer of the API that is not a success.

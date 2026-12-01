@@ -130,7 +130,8 @@ func (s *sbc) exec(args ...string) (string, error) {
 // (the default keeps a deleted session for 30 s).
 func (s *sbc) startRTPEngine() {
 	s.t.Helper()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/etc/rtpengine/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
+	// the relay runs on the configuration the renderer produced (its interface lines come from media_addresses), as on an SBC
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "rtpengine", "--config-file=/work/rtpengine.conf", "--delete-delay=0", "--foreground", "--log-stderr"); err != nil {
 		s.t.Fatalf("starting rtpengine: %v\n%s", err, out)
 	}
 }
@@ -320,6 +321,9 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 	if _, ok := files["tls.cfg"]; ok {
 		files["tls.cfg"] = strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/")
 	}
+	// the fixtures' default media addresses include one that is no address of the container (fd00:77::5, there for the SDP checks):
+	// the relay could not bind it, so it is left out of the relay's file here; a test that names real addresses keeps them all
+	files["rtpengine.conf"] = strings.ReplaceAll(files["rtpengine.conf"], "interface = 127.0.0.1;fd00:77::5\n", "interface = 127.0.0.1\n")
 	// the route table is a file of a text database, in a directory of its own
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "text://"+RoutesDBDir, "text:///work/dbtext")
 	if tbl, ok := files["routes.dbtext"]; ok {

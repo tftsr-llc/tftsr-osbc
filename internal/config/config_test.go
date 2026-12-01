@@ -229,6 +229,10 @@ func TestMediaAddressesAreRequiredAndValidated(t *testing.T) {
 		"duplicate":    {"192.0.2.1", "192.0.2.1"},
 		"too many":     {"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6", "192.0.2.7", "192.0.2.8", "192.0.2.9"},
 		"v4-mapped":    {"::ffff:192.0.2.1"},
+		"zone id":      {"fe80::1%eth0"},
+		"separator":    {"192.0.2.1;192.0.2.2"},
+		"newline":      {"192.0.2.1\ninterface = 10.0.0.1"},
+		"name syntax":  {"pub/192.0.2.1!198.51.100.1"},
 	}
 	for name, addrs := range cases {
 		c := valid()

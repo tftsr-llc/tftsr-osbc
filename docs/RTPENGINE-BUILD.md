@@ -175,5 +175,5 @@ commands were not exercised.
    the service configuration.
 4. Sign the RPMs and publish them to the internal repository; the current
    packages are unsigned.
-5. Review `/etc/sysconfig/rtpengine` for the SBC deployment, and have the config
-   engine render the real `interface` into `rtpengine.conf`.
+5. Review `/etc/sysconfig/rtpengine` for the SBC deployment (the config engine renders the `interface` line of `rtpengine.conf` from
+   `media_addresses` and restarts the relay when they change).

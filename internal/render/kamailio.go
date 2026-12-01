@@ -1516,6 +1516,9 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	if d.Failover {
 		files["dispatcher.list"] = dispatcherList(c)
 	}
+	if LocalRelay(c) {
+		files["rtpengine.conf"] = rtpengineConf(c)
+	}
 	if d.Routes {
 		files["routes.dbtext"] = routesTable(c)
 	}

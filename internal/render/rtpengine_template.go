@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+// rtpengineTemplate is packaging/rtpengine/rtpengine.conf (a test keeps the two equal).
+const rtpengineTemplate = `# /etc/rtpengine/rtpengine.conf -- SBC-specific RTPEngine configuration.
+#
+# This replaces upstream's example file. The SBC config engine renders this
+# file from the configuration (the interface line, marked CONFIG-ENGINE below,
+# and the ng port) every time a configuration is applied, so a local edit does
+# not last: change the configuration, not this file.
+[rtpengine]
+
+# Userspace forwarding only. The kernel module (nft_rtpengine) is not
+# packaged yet; table=-1 stops the daemon from trying to create nftables
+# rules. When the kernel module is built, set a real table number and restore
+# CAP_NET_ADMIN in the systemd drop-in (AF_NETLINK is already allowed) (see
+# docs/RTPENGINE-BUILD.md).
+table = -1
+
+# CONFIG-ENGINE: replaced with the media addresses of the configuration
+# (rtpengine.media_addresses), all on ONE line separated by ";" (the daemon
+# keeps only the last of several "interface" lines). Syntax:
+#   interface = <ip>[;<ip>...]
+#   interface = <name>/<local-ip>!<advertised-ip>;<name2>/...
+# 127.0.0.1 is a safe loopback default so the daemon can start unconfigured;
+# it will not relay real media until rendered.
+interface = 127.0.0.1
+
+# CONFIG-ENGINE: the port of rtpengine.socket (udp:127.0.0.1:<port>, default
+# 22222), which is the one in modparam("rtpengine", "rtpengine_sock", ...).
+# Loopback only; the ng protocol has no authentication.
+listen-ng = 127.0.0.1:22222
+
+# CLI (listen-cli), HTTP/WS/Prometheus (listen-http, listen-https) and the
+# TCP/UDP ng listeners are not set, so they are disabled.
+
+# Relay RTP port range (open these in the firewall).
+port-min = 30000
+port-max = 39999
+
+# Seconds without media before a call leg is torn down (no RTP at all), and
+# before a leg with only silence/hold is torn down. One hour on purpose: an
+# answered emergency call can legitimately carry no RTP for minutes (inactive
+# hold, silence with no comfort noise, an open line), and the default 60 s
+# deleted the session while the call stayed up. A call that really ends is
+# released by its BYE or failure; a lost BYE holds its ports for up to an hour.
+timeout = 3600
+silent-timeout = 3600
+
+# DSCP EF for media.
+tos = 184
+
+# No transcoding (compiled out), no recording, no Redis, no templates.
+`
