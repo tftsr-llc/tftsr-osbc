@@ -19,7 +19,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
-// update rewrites the golden document: only for a deliberate, reviewed change that comes with a new version and a migration.
+// update rewrites the golden document: only for a deliberate, reviewed change that comes with a new version and a migration. (While version 1 is not
+// released, an optional field that is added with omitempty is the exception: every document made before it still imports unchanged.)
 var update = flag.Bool("update", false, "rewrite testdata/v1_full.json")
 
 var fixedNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -42,7 +43,7 @@ func full() config.Config {
 	c.Listen.TLSContext = "main"
 	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional"}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", MaxCalls: 50, EmergencyReserved: 5, Redirects: "pass", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", MaxCalls: 50, EmergencyReserved: 5, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
 			Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060}}},
 		{Name: "psap-1", Host: "psap1.example.net", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
 	}

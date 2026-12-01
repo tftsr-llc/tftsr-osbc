@@ -2147,6 +2147,10 @@ func main() {
 		res = e.failover()
 	case "cac":
 		res = e.cac()
+	case "cps":
+		res = e.cps()
+	case "cps-replay":
+		res = e.cpsReplay()
 	case "redirect":
 		res = e.redirect()
 	case "redirect-reinvite":

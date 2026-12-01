@@ -85,6 +85,95 @@ func capCheck(c config.Config, t config.Trunk) string {
 	return b.String()
 }
 
+// Rate limit: a trunk may limit the rate of new calls (max_cps, with a burst). A token bucket per trunk: the tokens in the cps table, under that
+// entry's lock, and the second they were last counted in the cpsts table, read and written only while that lock is held. It is refilled by the seconds that went by (the clock of the host is
+// read in whole seconds, so a run of calls across a second boundary can take up to the burst plus one second's refill) and holds at most the
+// burst; a call takes one token, and is refused with 503, counted as cps_refused, when there is none. A call refused by the cap does not take a
+// token (the cap is checked first); a retransmission is not judged again; an emergency call is not judged at all. The bucket starts full.
+
+// cpsTrunks returns the trunks with max_cps, in name order.
+func cpsTrunks(c config.Config) []config.Trunk {
+	var out []config.Trunk
+	for _, t := range sortedTrunks(c) {
+		if t.MaxCPS > 0 {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// cpsIndex numbers a rate-limited trunk's bucket (the table's key names allow letters, digits and "_" only, and a trunk name may hold "-").
+func cpsIndex(c config.Config, t config.Trunk) int {
+	for i, x := range cpsTrunks(c) {
+		if x.Name == t.Name {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// cpsCheck is the statements, in a rate-limited trunk's route, that refuse a call when the trunk's bucket is empty.
+func cpsCheck(c config.Config, t config.Trunk) string {
+	n := cpsIndex(c, t)
+	if t.MaxCPS <= 0 || n == 0 {
+		return ""
+	}
+	burst := t.Burst()
+	tok, ts := fmt.Sprintf("cps=>tok_%d", n), fmt.Sprintf("cpsts=>ts_%d", n)
+	var b strings.Builder
+	b.WriteString("\t\tif ($var(retx) != 1) {\n")
+	in := "\t\t\t"
+	if c.Emergency != nil {
+		b.WriteString("\t\t\tif (!isflagset(2)) {\n")
+		in = "\t\t\t\t"
+	}
+	w := func(format string, args ...any) { fmt.Fprintf(&b, in+format+"\n", args...) }
+	w(`sht_lock("%s");`, tok)
+	w("$var(cpsnow) = $TS;") // not $Ts: that one is cached from the first time the message was looked at, before the lock; the bucket must see the time as it takes the lock
+	// A missing entry is told from the entry itself: read into a variable it would be 0, not null.
+	w("if ($sht(%s) == $null) {", tok)
+	w("\t$var(cpstok) = %d;", burst)
+	w("} else {")
+	w("\t$var(cpstok) = $sht(%s);", tok)
+	w("\t$var(cpsel) = $var(cpsnow) - $sht(%s);", ts)
+	w("\tif ($var(cpsel) < 0) {")
+	w("\t\t$var(cpsel) = 0;")
+	w("\t}")
+	// A second brings at least one token, so the burst's number of seconds fills the bucket whatever the rate; capping the time first keeps the
+	// product below 2^31 even where the script's integers are 32 bits wide (the bounds of max_cps and cps_burst are chosen for it).
+	w("\tif ($var(cpsel) > %d) {", burst)
+	w("\t\t$var(cpsel) = %d;", burst)
+	w("\t}")
+	w("\t$var(cpstok) = $var(cpstok) + $var(cpsel) * %d;", t.MaxCPS)
+	w("\tif ($var(cpstok) > %d) {", burst)
+	w("\t\t$var(cpstok) = %d;", burst)
+	w("\t}")
+	w("}")
+	w("$var(cpsok) = 0;")
+	w("if ($var(cpstok) >= 1) {")
+	w("\t$var(cpstok) = $var(cpstok) - 1;")
+	w("\t$var(cpsok) = 1;")
+	w("}")
+	w("$sht(%s) = $var(cpstok);", tok)
+	w("$sht(%s) = $var(cpsnow);", ts)
+	w(`sht_unlock("%s");`, tok)
+	w("if ($var(cpsok) == 0) {")
+	w("\t$var(sk) = \"cps_refused\";")
+	w("\troute(STAT_INC);")
+	w("\troute(LOG_OK);")
+	w("\tif ($var(logok) == 1) {")
+	w("\t\txlog(\"L_WARN\", \"trunk %s: call refused, the rate limit (%d calls a second, burst %d) is reached\\n\");", t.Name, t.MaxCPS, burst)
+	w("\t}")
+	w("\tsl_send_reply(\"503\", \"Service Unavailable\");")
+	w("\texit;")
+	w("}")
+	if c.Emergency != nil {
+		b.WriteString("\t\t\t}\n")
+	}
+	b.WriteString("\t\t}\n")
+	return b.String()
+}
+
 // blockRedirects is the condition under which a 3xx is refused, in a route where the call's trunk is $dlg_var(trunk_id), or "" when
 // every trunk passes redirects. It fails closed: with no passing trunk it is "1" (no test on the trunk, so a missing value cannot let
 // a 3xx through); otherwise it names the trunks that pass and refuses everything else.

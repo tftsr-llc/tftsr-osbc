@@ -94,6 +94,8 @@
         ],
         "max_calls": 50,
         "emergency_reserved": 5,
+        "max_cps": 20,
+        "cps_burst": 40,
         "redirects": "pass"
       },
       {

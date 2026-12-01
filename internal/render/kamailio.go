@@ -157,7 +157,14 @@ modparam("htable", "htable", "tlsflight=>size=6;autoexpire=3;")
 # Addresses written in the configuration that may mark a call as an emergency call (never a resolved name).
 modparam("htable", "htable", "emergsrc=>size=10;")
 {{- end}}
-{{- if or .Emergency .TLSTrunks .CAC}}
+{{- if .CPS}}
+# Rate limits: the tokens of each rate-limited trunk's bucket, kept for the life of the process.
+modparam("htable", "htable", "cps=>size=6;")
+# The second each bucket was last counted. Never locked by the script (the lock is on the tokens entry, and every access to the bucket takes it
+# first), so no worker holds one slot while it waits for another and the locks of many buckets cannot form a cycle.
+modparam("htable", "htable", "cpsts=>size=6;")
+{{- end}}
+{{- if or .Emergency .TLSTrunks .CAC .CPS}}
 # The counters the API will read (kept for the life of the process, not expired).
 modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
@@ -227,6 +234,11 @@ modparam("rtpengine", "rtpengine_retr", 2)
 # resolved by a timer process; no packet ever waits for a lookup.
 route[FLOOD] {
 	$var(counted) = 0;
+{{- if or .CAC .CPS}}
+	# A script variable keeps its value from one message to the next in a worker: the mark of a retransmission is reset for every message, or one
+	# replayed INVITE would switch the call limits off in that worker for good.
+	$var(retx) = 0;
+{{- end}}
 	if ($sht(ban=>$si) != $null) {
 		# An address can become trusted after it was banned (its name resolved a moment too late): release it.
 		route(SRC_TRUSTED);
@@ -277,7 +289,7 @@ route[FLOOD] {
 	# No transaction yet while the media relay is still working on it: the call slot already holds this branch.
 	$var(fk) = $(ci{s.md5}) + "-" + $(ft{s.md5});
 	if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {
-{{- if .CAC}}
+{{- if or .CAC .CPS}}
 		$var(retx) = 1;
 {{- end}}
 		return;
@@ -481,7 +493,7 @@ route[ALT_RURI] {
 }
 
 {{- end}}
-{{- if or .Emergency .TLSTrunks .CAC}}
+{{- if or .Emergency .TLSTrunks .CAC .CPS}}
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
 	sht_lock("stats=>$var(sk)");
@@ -1406,6 +1418,7 @@ type mainData struct {
 	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
 	Failover           bool   // a trunk has alternate addresses: the dispatcher module
 	CAC                bool   // a trunk has max_calls
+	CPS                bool   // a trunk has max_cps
 	CapProfiles        string // the dialog profiles of the capped trunks
 	CapSet             string // the statements that put a call in its trunk's profile
 	BlockRedirects     string // the condition that names the trunks whose 3xx answers are refused
@@ -1467,6 +1480,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0
+	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
@@ -1523,6 +1537,7 @@ func routes(c config.Config) string {
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
 		b.WriteString(capCheck(c, t))
+		b.WriteString(cpsCheck(c, t))
 		b.WriteString(tlsGate(t))
 		b.WriteString(tlsSelection(t))
 		if f := mediaFlags(t); f != "" {

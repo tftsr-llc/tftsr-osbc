@@ -155,6 +155,14 @@ type Trunk struct {
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
+	// MaxCPS limits the rate of new calls to this trunk, in calls a second (a token bucket refilled this many tokens a second, judged
+	// in whole seconds); 0 is no limit. A call over the limit is refused with 503 before anything is sent to the trunk, and counted.
+	// Emergency calls are never refused by it. It is separate from the flood limits (security.limits), which count requests from
+	// a source, and from MaxCalls, which counts calls held at once.
+	MaxCPS int `json:"max_cps,omitempty"`
+	// CPSBurst is the size of the bucket: how many calls may arrive at once after a quiet time. 0 means MaxCPS; it may not be less
+	// than MaxCPS, and it needs MaxCPS.
+	CPSBurst int `json:"cps_burst,omitempty"`
 	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
 	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
 	Redirects string `json:"redirects,omitempty"`
@@ -176,6 +184,20 @@ func (t Trunk) RedirectPolicy() string {
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
 const MaxCallsLimit = 100000
+
+// The bounds of Trunk.MaxCPS and Trunk.CPSBurst.
+const (
+	MaxCPSLimit      = 10000
+	MaxCPSBurstLimit = 100000
+)
+
+// Burst is the size of the trunk's call bucket: CPSBurst, or MaxCPS when none is set.
+func (t Trunk) Burst() int {
+	if t.CPSBurst > 0 {
+		return t.CPSBurst
+	}
+	return t.MaxCPS
+}
 
 // Alternate is a backup address of a trunk.
 type Alternate struct {
@@ -410,6 +432,14 @@ func (t Trunk) validate() error {
 		return bad("trunk %q max_calls must be 0 (no cap) to %d", t.Name, MaxCallsLimit)
 	case t.EmergencyReserved < 0 || t.EmergencyReserved > t.MaxCalls:
 		return bad("trunk %q emergency_reserved must be 0 to max_calls (and needs max_calls)", t.Name)
+	case t.MaxCPS < 0 || t.MaxCPS > MaxCPSLimit:
+		return bad("trunk %q max_cps must be 0 (no limit) to %d", t.Name, MaxCPSLimit)
+	case t.CPSBurst != 0 && t.MaxCPS == 0:
+		return bad("trunk %q cps_burst needs max_cps", t.Name)
+	case t.CPSBurst < 0 || t.CPSBurst > MaxCPSBurstLimit:
+		return bad("trunk %q cps_burst must be 0 (the rate) to %d", t.Name, MaxCPSBurstLimit)
+	case t.CPSBurst != 0 && t.CPSBurst < t.MaxCPS:
+		return bad("trunk %q cps_burst must be at least max_cps (a bucket smaller than the rate would cap the rate)", t.Name)
 	}
 	seen := map[string]bool{}
 	for _, src := range t.Sources {
