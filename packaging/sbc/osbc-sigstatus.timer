@@ -1,0 +1,13 @@
+# Installed as /usr/lib/systemd/system/osbc-sigstatus.timer: the state of the signalling service is published every 30 s; the management service
+# takes a status older than two minutes for no status at all (and alarms on that).
+[Unit]
+Description=OSBC signalling and media relay state, every 30 seconds
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=osbc-sigstatus.service
+
+[Install]
+WantedBy=timers.target

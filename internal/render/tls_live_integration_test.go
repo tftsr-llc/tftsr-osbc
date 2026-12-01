@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // listenerConfig adds a TLS listener that demands a client certificate signed by the test root.
@@ -108,6 +109,10 @@ func TestACallIsNotSentToATLSTrunkWhoseCertificateNamesAnotherServer(t *testing.
 	// the refusal is counted, readable with kamcmd (an operator watching for a trunk that stopped being callable)
 	if out := s.kamcmd("htable.get", "stats", "tls_gate_refused"); !strings.Contains(out, "value: 1") {
 		t.Errorf("the refusal was not counted: %q", out)
+	}
+	// and the helper that publishes the counters reads the signalling service's own output
+	if got, err := sigstatus.ParseDump([]byte(s.kamcmd("htable.dump", "stats"))); err != nil || got["tls_gate_refused"] != 1 {
+		t.Errorf("the published counters: %v %v", got, err)
 	}
 }
 

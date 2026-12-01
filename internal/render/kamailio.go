@@ -105,6 +105,8 @@ modparam("tls", "xavp_cfg", "tls")
 modparam("rr", "enable_full_lr", 1)
 modparam("rr", "append_fromtag", 0)
 modparam("ctl", "binrpc", "unix:/run/kamailio/kamailio_ctl")
+# the group of the signalling service may use the socket (osbc-sigstatus, which only reads, is in it); nobody else
+modparam("ctl", "mode", 0660)
 # Do not fingerprint Kamailio through the 100 Trying reason phrase.
 modparam("tm", "auto_inv_100_reason", "Trying")
 

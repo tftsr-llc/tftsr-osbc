@@ -62,6 +62,12 @@ var Catalogue = []Def{
 	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},
 	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
 	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},
+	{"signalling.down", Critical, "The signalling service is not running"},
+	{"signalling.restarting", Critical, "The signalling service keeps restarting"},
+	{"media.relay.down", Critical, "The media relay is not running"},
+	{"signalling.counters.unknown", Major, "The signalling service is running but its counters cannot be read, so refused emergency calls and TLS trunks are not watched"},
+	{"signalling.status.unknown", Major, "The state of the signalling service is not known: its status is missing or out of date"},
+	{"emergency.refused", Critical, "An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate)"},
 	{"alarm.delivery.failing", Major, "Alarms cannot be delivered to a destination"},
 }
 

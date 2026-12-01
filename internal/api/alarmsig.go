@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+)
+
+// The alarms of the signalling service and the media relay, from the status osbc-sigstatus publishes.
+const (
+	restartWindow = 10 * time.Minute // restarts counted
+	restartLimit  = 3                // this many in the window is a restart loop
+	emergencyHold = 10 * time.Minute // an emergency refusal keeps its alarm this long
+	tlsMissingFor = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+)
+
+// signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
+// they say is not known, and an alarm that was raised stays until a current status says it is over.
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown"}
+
+// emergencyCounters are the counters of emergency calls the signalling service refused.
+var emergencyCounters = []string{"cac_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
+
+// stampRe is the time that the detail of the emergency alarm ends with.
+var stampRe = regexp.MustCompile(`( \(\d\d:\d\d:\d\dZ\))+$`)
+
+// sigTracker remembers what the alarms need beyond one status: restarts over time, the emergency counters, how long a TLS trunk has had no
+// verified address.
+type sigTracker struct {
+	mu          sync.Mutex
+	restarts    int
+	haveRest    bool
+	restartAt   []time.Time
+	emerg       map[string]int64
+	emergAt     time.Time
+	emergDetail string
+	missingFrom map[string]time.Time
+	seeded      bool
+}
+
+// seed gives the tracker what it cannot know after the service restarted: the alarms the engine kept. An emergency refusal is held for another
+// full hold, a TLS trunk that was alarmed stays alarmed until a verified address shows, and a restart loop stays until the window has passed.
+func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seeded {
+		return
+	}
+	t.seeded = true
+	for _, a := range active {
+		switch a.ID {
+		case "emergency.refused":
+			t.emergAt, t.emergDetail = now, stampRe.ReplaceAllString(a.Detail, "")
+		case "trunk.tls":
+			if t.missingFrom == nil {
+				t.missingFrom = map[string]time.Time{}
+			}
+			t.missingFrom[a.Key] = now.Add(-tlsMissingFor)
+		case "signalling.restarting":
+			for i := 0; i < restartLimit; i++ {
+				t.restartAt = append(t.restartAt, now)
+			}
+		}
+	}
+}
+
+// conditions are the alarms that are true for the status, and the ids that status can speak for: with no current status only the alarm
+// about that is managed, so the alarms that were raised stay as they were. A table that could not be read speaks for nothing: its alarms
+// stay too, and an alarm says it cannot be read.
+func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, tlsTrunks []string) (conds []alarm.Condition, managed []string) {
+	if err != nil {
+		detail := "no current status is published (" + errClass(err) + ")"
+		return []alarm.Condition{{ID: "signalling.status.unknown", Detail: detail}}, []string{"signalling.status.unknown"}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused"}
+	if !st.Kamailio.Present || !st.Kamailio.Active {
+		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
+	}
+	// a restart loop: the count of restarts systemd made rose, several times in a few minutes
+	if t.haveRest && st.Kamailio.Restarts > t.restarts {
+		for i := 0; i < st.Kamailio.Restarts-t.restarts && i < restartLimit; i++ {
+			t.restartAt = append(t.restartAt, now)
+		}
+	}
+	t.restarts, t.haveRest = st.Kamailio.Restarts, true
+	keep := t.restartAt[:0]
+	for _, at := range t.restartAt {
+		if now.Sub(at) < restartWindow {
+			keep = append(keep, at)
+		}
+	}
+	t.restartAt = keep
+	if len(t.restartAt) >= restartLimit {
+		conds = append(conds, alarm.Condition{ID: "signalling.restarting", Detail: fmt.Sprintf("%d restarts in %s", len(t.restartAt), restartWindow)})
+	}
+	if st.Relay.Present && !st.Relay.Active {
+		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
+	}
+	if st.Kamailio.Active && !st.CountersOK {
+		conds = append(conds, alarm.Condition{ID: "signalling.counters.unknown", Detail: "the control socket gave no counters"})
+	}
+	if st.CountersOK {
+		t.noteEmergency(now, st)
+	}
+	if !t.emergAt.IsZero() && now.Sub(t.emergAt) < emergencyHold {
+		conds = append(conds, alarm.Condition{ID: "emergency.refused", Detail: t.emergDetail + " (" + t.emergAt.UTC().Format("15:04:05Z") + ")"})
+	}
+	if st.TLSKnown || len(tlsTrunks) == 0 {
+		managed = append(managed, "trunk.tls")
+		conds = append(conds, t.tls(now, st, tlsTrunks)...)
+	}
+	return conds, managed
+}
+
+// errClass says in a word what kind of failure a status that could not be used was.
+func errClass(err error) string {
+	switch {
+	case errors.Is(err, sigstatus.ErrStale):
+		return "older than " + sigstatus.MaxAge.String()
+	case errors.Is(err, os.ErrNotExist):
+		return "no file"
+	}
+	return "the file is not usable"
+}
+
+// noteEmergency records a rise of an emergency counter. A counter that fell is the signalling service restarting (the table is in memory): its
+// new value is all refusals since, so it counts in full. The first look only sets the baseline.
+func (t *sigTracker) noteEmergency(now time.Time, st sigstatus.Status) {
+	cur := map[string]int64{}
+	var rose []string
+	for _, n := range emergencyCounters {
+		v := st.Counters[n]
+		cur[n] = v
+		prev, ok := t.emerg[n]
+		if t.emerg == nil || !ok {
+			continue
+		}
+		switch {
+		case v > prev:
+			rose = append(rose, fmt.Sprintf("%s +%d", n, v-prev))
+		case v < prev && v > 0:
+			rose = append(rose, fmt.Sprintf("%s +%d", n, v))
+		}
+	}
+	t.emerg = cur
+	if len(rose) > 0 {
+		t.emergAt, t.emergDetail = now, strings.Join(rose, ", ")
+	}
+}
+
+// tls raises trunk.tls for each TLS trunk of the configuration that has had no verified address for tlsMissingFor.
+func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []alarm.Condition {
+	if t.missingFrom == nil {
+		t.missingFrom = map[string]time.Time{}
+	}
+	ok := map[string]bool{}
+	for _, k := range st.TLSOK {
+		name, _, _ := strings.Cut(k, "|")
+		ok[name] = true
+	}
+	var out []alarm.Condition
+	seen := map[string]bool{}
+	sorted := append([]string(nil), trunks...)
+	sort.Strings(sorted)
+	for _, name := range sorted {
+		seen[name] = true
+		if ok[name] {
+			delete(t.missingFrom, name)
+			continue
+		}
+		from, had := t.missingFrom[name]
+		if !had {
+			t.missingFrom[name], from = now, now
+		}
+		if now.Sub(from) >= tlsMissingFor {
+			out = append(out, alarm.Condition{ID: "trunk.tls", Key: name, Detail: "no address has a verified certificate that names the trunk"})
+		}
+	}
+	for name := range t.missingFrom {
+		if !seen[name] {
+			delete(t.missingFrom, name)
+		}
+	}
+	return out
+}

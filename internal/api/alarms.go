@@ -152,5 +152,18 @@ func (s *Server) SyncAlarms() error {
 		v := s.deps.AuditForward()
 		f = &v
 	}
-	return s.deps.Alarms.Sync(alarmManaged, AlarmConditions(l, f, s.deps.Audit.RotateError() != nil))
+	conds := AlarmConditions(l, f, s.deps.Audit.RotateError() != nil)
+	managed := append([]string(nil), alarmManaged...)
+	if s.deps.Signalling != nil {
+		st, err := s.deps.Signalling()
+		var trunks []string
+		if s.deps.TLSTrunks != nil {
+			trunks = s.deps.TLSTrunks()
+		}
+		s.sig.seed(s.deps.Now(), s.deps.Alarms.Active())
+		sc, ids := s.sig.conditions(s.deps.Now(), st, err, trunks)
+		conds = append(conds, sc...)
+		managed = append(managed, ids...)
+	}
+	return s.deps.Alarms.Sync(managed, conds)
 }

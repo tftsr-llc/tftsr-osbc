@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 const (
@@ -154,6 +155,10 @@ type Deps struct {
 	AuditForward func() ForwardStatus
 	// License, when set, says where the host's license stands (shown by the status route).
 	License func() LicenseStatus
+	// Signalling, when set, gives the published state of the signalling service and the media relay (osbc-sigstatus); an error says there is
+	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
+	Signalling func() (sigstatus.Status, error)
+	TLSTrunks  func() []string
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
@@ -264,6 +269,7 @@ type Server struct {
 	exports  budget // audited exports of the configuration that succeeded
 	lastCall map[string]time.Time
 	writes   map[string]*bucket // the changes each authenticated caller may still make
+	sig      sigTracker
 }
 
 // A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that

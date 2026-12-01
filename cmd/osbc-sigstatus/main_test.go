@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+)
+
+func fake(name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	switch {
+	case strings.HasPrefix(key, "systemctl show kamailio"):
+		return []byte("LoadState=loaded\nActiveState=active\nNRestarts=0\n"), nil
+	case strings.HasPrefix(key, "systemctl show rtpengine"):
+		return []byte("LoadState=not-found\nActiveState=inactive\nNRestarts=0\n"), nil
+	case strings.HasPrefix(key, "kamcmd"):
+		return []byte(""), nil
+	}
+	return nil, errors.New("unexpected " + key)
+}
+
+func TestPublishRefusesRootAndWritesTheStatus(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "status.json")
+	var so, se bytes.Buffer
+	now := func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	if code := run([]string{"publish", "-out", out}, &so, &se, fake, now, 0); code != 1 || !strings.Contains(se.String(), "not run as root") {
+		t.Errorf("as root: %d %q", code, se.String())
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("root published")
+	}
+	so.Reset()
+	if code := run([]string{"publish", "-out", out}, &so, &se, fake, now, 1000); code != 0 || !strings.Contains(so.String(), "kamailio=active relay=absent") {
+		t.Fatalf("as its user: %d %q %q", code, so.String(), se.String())
+	}
+	st, err := sigstatus.Read(out, now())
+	if err != nil || !st.Kamailio.Active || st.Relay.Present {
+		t.Errorf("%v %+v", err, st)
+	}
+	for _, bad := range [][]string{nil, {"show"}, {"publish", "extra"}, {"publish", "-x"}} {
+		if code := run(bad, &so, &se, fake, now, 1000); code != 2 {
+			t.Errorf("%v: %d", bad, code)
+		}
+	}
+}
+
+func TestOnlyTheKnownProgramsAreRun(t *testing.T) {
+	if _, err := execRun("sh", "-c", "echo hi"); err == nil {
+		t.Error("a program that is not one of ours was run")
+	}
+	var l limited
+	big := make([]byte, maxOutput+1)
+	if _, err := l.Write(big); err != nil || !l.over {
+		t.Errorf("output over the limit is not noticed: %v %v", err, l.over)
+	}
+}
+
+func unitLines(t *testing.T, rel string) map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", rel)) //nolint:gosec // a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			out[l] = true
+		}
+	}
+	return out
+}
+
+// The helper runs as root, so its unit gives it nothing it does not need: no capabilities, no network, nothing writable but its own directory.
+func TestTheShippedUnitIsAsNarrowAsTheHelperIs(t *testing.T) {
+	svc := unitLines(t, "packaging/sbc/osbc-sigstatus.service")
+	for _, want := range []string{"ExecStart=/usr/sbin/osbc-sigstatus publish", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "IPAddressDeny=any", "ProtectSystem=strict", "User=osbc-sigstatus", "SupplementaryGroups=kamailio", "ReadWritePaths=/run/osbc-sigstatus",
+		"RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=yes", "PrivateDevices=yes", "TimeoutStartSec=30"} {
+		if !svc[want] {
+			t.Errorf("osbc-sigstatus.service lacks %q", want)
+		}
+	}
+	for l := range svc {
+		if strings.HasPrefix(l, "AmbientCapabilities=") && l != "AmbientCapabilities=" || strings.HasPrefix(l, "ReadWritePaths=") && l != "ReadWritePaths=/run/osbc-sigstatus" || l == "DynamicUser=yes" {
+			t.Errorf("the unit grants more than it needs: %s", l)
+		}
+	}
+	if svc["WantedBy=multi-user.target"] || svc["[Install]"] {
+		t.Error("the service is enabled by itself: only the timer starts it")
+	}
+	timer := unitLines(t, "packaging/sbc/osbc-sigstatus.timer")
+	if !timer["OnUnitActiveSec=30s"] || !timer["Unit=osbc-sigstatus.service"] {
+		t.Errorf("%v", timer)
+	}
+	// the published status is taken for current for two minutes: the timer must be well inside that
+	if sigstatus.MaxAge < 3*30*time.Second {
+		t.Errorf("MaxAge %s is not at least three runs of the timer", sigstatus.MaxAge)
+	}
+}
+
+func TestTheImageShipsAndEnablesTheHelper(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "Containerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := string(b)
+	for _, want := range []string{"./cmd/osbc-sigstatus", "/out/osbc-sigstatus", "osbc-sigstatus.service", "osbc-sigstatus.timer", "systemctl enable", "osbc-license-clock-ack.path osbc-sigstatus.timer"} {
+		if !strings.Contains(cf, want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+}
+
+// The directory of the status and the control socket must be reachable by the people who need them: the group of the signalling service enters
+// /run/kamailio (the package makes it 0700), and the management service reads /run/osbc-sigstatus, which belongs to the helper's own user.
+func TestTheDirectoriesCanBeReachedByWhoNeedsThem(t *testing.T) {
+	kt := unitLines(t, "packaging/sbc/kamailio-tmpfiles.conf")
+	for _, x := range []string{"x /run/kamailio/kamailio_ctl", "x /run/kamailio/kamailio.pid", "x /run/kamailio/kamailio_rpc.fifo", "x /run/kamailio/kamailio_rpc.sock"} {
+		if !kt[x] {
+			t.Errorf("the package's exclusion %q is lost", x)
+		}
+	}
+	if !kt["d /run/kamailio 0750 kamailio kamailio 7d"] {
+		t.Errorf("/run/kamailio: %v", kt)
+	}
+	ot := unitLines(t, "packaging/sbc/osbc-tmpfiles.conf")
+	if !ot["d /run/osbc-sigstatus 0755 osbc-sigstatus osbc-sigstatus -"] {
+		t.Errorf("/run/osbc-sigstatus: %v", ot)
+	}
+	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "Containerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"useradd --system --uid 251 --gid 251 --groups kamailio", "COPY packaging/sbc/kamailio-tmpfiles.conf /etc/tmpfiles.d/kamailio.conf"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+}

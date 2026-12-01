@@ -17,9 +17,15 @@ unknown or damaged file stops the service from starting instead of being ignored
   alarm; `[osbc@32473 seq id key severity state detail]`) to the collector given by `osbc-api serve -syslog-addr` (the same one as the audit log,
   with the same certificate rules; there is no plaintext and no way to switch the certificate check off). Without a collector the events are
   dropped as they are made and the alarms are still kept and shown. A channel that cannot deliver raises `alarm.delivery.failing`.
-- **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows.
-  **Not built yet:** the alarms of the signalling service (the TLS probe, the media relay, shared memory), webhook, SNMP and OTLP channels, the
-  dead-man heartbeat, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
+- **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
+  alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
+  asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
+  three restarts in ten minutes (`signalling.restarting`), the media relay down when it runs on this host (`media.relay.down`), a TLS trunk
+  with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
+  while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
+  is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
+  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, webhook, SNMP and OTLP channels, the dead-man heartbeat towards
+  a collector, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue
 
@@ -35,4 +41,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
+| `signalling.down` | critical | The signalling service is not running |
+| `signalling.restarting` | critical | The signalling service keeps restarting |
+| `media.relay.down` | critical | The media relay is not running |
+| `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused emergency calls and TLS trunks are not watched |
+| `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
+| `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `alarm.delivery.failing` | major | Alarms cannot be delivered to a destination |

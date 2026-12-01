@@ -33,6 +33,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // version is the version of this build: buildinfo.Version, set at link time.
@@ -195,6 +196,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
+	sigFile := fs.String("sigstatus-file", sigstatus.DefaultFile, "the state of the signalling service and the media relay, published by osbc-sigstatus (alarms are raised from it)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
 	sysCA := fs.String("syslog-ca", "", "the CAs that sign the collector's certificate (PEM; the system's by default)")
@@ -289,7 +291,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		alarm.Run(actx, eng, alarmSink, "syslog", 5*time.Second)
 	}()
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, TLSTrunks: tlsTrunkNames(cs), License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -558,3 +560,20 @@ func clockAcker(dir string) func(by string) error {
 type discardSink struct{}
 
 func (discardSink) Send(context.Context, alarm.Event) error { return nil }
+
+// tlsTrunkNames names the TLS trunks of the running configuration (none while there is no running configuration).
+func tlsTrunkNames(cs *cfgstore.Store) func() []string {
+	return func() []string {
+		c, ok := cs.Running()
+		if !ok {
+			return nil
+		}
+		var out []string
+		for _, t := range c.Trunks {
+			if t.Transport == "tls" {
+				out = append(out, t.Name)
+			}
+		}
+		return out
+	}
+}

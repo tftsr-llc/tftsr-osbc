@@ -1,0 +1,51 @@
+# Installed as /usr/lib/systemd/system/osbc-sigstatus.service. Asks systemd and the signalling service's control socket how the signalling
+# service and the media relay are doing and publishes the answers to /run/osbc-sigstatus/status.json for the management service, which turns
+# them into alarms. It only reads. Run every 30 s by osbc-sigstatus.timer.
+#
+# It does not run as root: the control socket belongs to the signalling service's user (mode 0660, group kamailio) and the program on the other
+# end of it is the signalling service, which handles traffic from outside. It runs as the user osbc-sigstatus, in the group kamailio; `systemctl
+# show` works for anyone. (A DynamicUser would put its directory under the private /run/private, which the management service cannot reach.)
+# What the group kamailio gives it is the whole control socket, not a reading of it: anyone in the group could set an entry of the tables there
+# (a TLS trunk marked as verified), and can read the private keys of the TLS contexts. That is why the group has one member besides the signalling
+# service, a user that has no shell and no network and runs this one program: "only reads" is a property of the program, not of the privilege.
+
+[Unit]
+Description=OSBC signalling and media relay state (published for the management service)
+# started by the timer only (it is not enabled by itself: at boot it would run beside the signalling service that is still starting and publish
+# "down" for a moment); and after the services it looks at, when both are started together
+After=kamailio.service rtpengine.service
+
+[Service]
+Type=oneshot
+User=osbc-sigstatus
+Group=osbc-sigstatus
+SupplementaryGroups=kamailio
+TimeoutStartSec=30
+ExecStart=/usr/sbin/osbc-sigstatus publish
+# the directory is made by tmpfiles (osbc.conf) and belongs to the user: a unit that is done takes its RuntimeDirectory with it
+ReadWritePaths=/run/osbc-sigstatus
+UMask=0022
+
+# what it needs: run systemctl (the bus is a Unix socket) and kamcmd (the control socket is a Unix socket). Nothing else.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
