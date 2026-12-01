@@ -818,6 +818,7 @@ route[ENDCALL] {
 	# do not pass through route[RELAY].
 	if ($dlg_var(media) == "1") {
 		rtpengine_delete();
+		$dlg_var(media_end) = "1";
 	}
 {{- if .TLSTrunks}}
 	route(TLSCTX);
@@ -1456,7 +1457,14 @@ event_route[dialog:start] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
-	# Backstop for every dialog that ends without a BYE or a failure route (timeouts).
+	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
+	# session once more: harmless), the cap on the length of the call, the lack of an ACK, an end ordered by the dialog module. A restart that
+	# kept no dialog is not one of them. An early-offer session is released under the tag of the offer, unless route[ENDCALL] did it (it ends the
+	# dialog itself, and marks it). The relay's own timeouts are as long as the longest call, so without this a call that ended by a timer
+	# would hold its ports that long.
+	if ($dlg_var(media) == "1" && $dlg_var(media_end) == $null) {
+		rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg(from_tag)");
+	}
 	if ($dlg_var(media) == "2" && $dlg_var(m_tag) != $null) {
 		rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg_var(m_tag)");
 	}

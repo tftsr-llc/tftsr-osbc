@@ -4,6 +4,7 @@ package render
 
 import (
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -15,7 +16,10 @@ const RTPEngineConfPath = "/etc/rtpengine/rtpengine.conf"
 const (
 	rtpengineInterfacePlaceholder = "interface = 127.0.0.1\n"
 	rtpengineListenPlaceholder    = "listen-ng = 127.0.0.1:22222\n"
-	localRelayHost                = "127.0.0.1"
+	rtpengineTimeoutPlaceholder   = "timeout = 3600\nsilent-timeout = 3600\n"
+	// the longest wait the SBC itself allows before the ACK of an answered call, in seconds
+	ackWaitSeconds = 160
+	localRelayHost = "127.0.0.1"
 )
 
 // relayHost is the host of the ng socket.
@@ -48,5 +52,14 @@ func rtpengineConf(c config.Config) string {
 		host = localRelayHost // the daemon is told an address
 	}
 	s := strings.Replace(rtpengineTemplate, rtpengineInterfacePlaceholder, "interface = "+strings.Join(c.RTPEngine.MediaAddresses, ";")+"\n", 1)
-	return strings.Replace(s, rtpengineListenPlaceholder, "listen-ng = "+host+":"+port+"\n", 1)
+	s = strings.Replace(s, rtpengineListenPlaceholder, "listen-ng = "+host+":"+port+"\n", 1)
+	// The relay cannot take a timeout per call, so none of its idle timeouts is shorter than the longest call the SBC allows (and 5 minutes
+	// more): a call that goes quiet, an emergency call above all, keeps its media session until it ends. They measure the time since the last
+	// packet, though, and say nothing about how long a session lives: a session nothing released (a restart of the signalling service lost
+	// its dialog) is held for a whole idle timeout after its last packet. So there is also a hard limit on the life of a session, counted
+	// from its creation, that is above anything the SBC lets a call do (ringing, the wait for the ACK, the cap on the answered call, and the
+	// 5 minutes). A relay on another host keeps the settings of its own package.
+	secs := strconv.Itoa(c.Timers.MaxCall() + 300)
+	final := strconv.Itoa(c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300)
+	return strings.Replace(s, rtpengineTimeoutPlaceholder, "timeout = "+secs+"\nsilent-timeout = "+secs+"\nfinal-timeout = "+final+"\n", 1)
 }

@@ -4,6 +4,7 @@ package render
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -34,8 +35,8 @@ func TestTheRelayIsConfiguredWithTheMediaAddresses(t *testing.T) {
 	if strings.Contains(got, "interface = 127.0.0.1") {
 		t.Error("the placeholder interface is still there")
 	}
-	if !strings.Contains(got, "timeout = 3600") || !strings.Contains(got, "silent-timeout = 3600") {
-		t.Error("the fixed settings of the packaged file must stay")
+	if !strings.Contains(got, "\ntimeout = 43500\n") || !strings.Contains(got, "\nsilent-timeout = 43500\n") || !strings.Contains(got, "\nfinal-timeout = 43960\n") {
+		t.Error("the relay's timeouts must follow the longest call the SBC allows (12 h by default, and 5 minutes more) and its sessions have a hard limit above it")
 	}
 }
 
@@ -91,5 +92,46 @@ func TestARemoteRelayHasNoLocalConfiguration(t *testing.T) {
 func TestInstallPathOfTheRelayConfig(t *testing.T) {
 	if RTPEngineConfPath != "/etc/rtpengine/rtpengine.conf" {
 		t.Error(RTPEngineConfPath)
+	}
+}
+
+// An emergency call is never cut because it went quiet (NENA-STA-020: a silent call is interrogated by the call taker, it is not released
+// by the network). The relay cannot be told a timeout per call, so its timeouts are never shorter than the longest call the SBC allows:
+// the call ends by a BYE, or by the cap on its length, and the relay then lets the session go.
+func TestTheRelayNeverEndsAQuietCallBeforeTheCapOnItsLength(t *testing.T) {
+	for _, secs := range []int{0, 3600, 7200, 172800} {
+		c := base()
+		c.Timers.MaxCallSeconds = secs
+		want := c.Timers.MaxCall() + 300
+		got := mustRender(t, c)["rtpengine.conf"]
+		final := c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300
+		if line := "\nfinal-timeout = " + strconv.Itoa(final) + "\n"; !strings.Contains(got, line) || strings.Count(got, "\nfinal-timeout = ") != 1 {
+			t.Errorf("max_call_seconds %d: want %q in\n%s", secs, strings.TrimSpace(line), got)
+		}
+		for _, key := range []string{"timeout", "silent-timeout"} {
+			line := "\n" + key + " = " + strconv.Itoa(want) + "\n"
+			if !strings.Contains(got, line) {
+				t.Errorf("max_call_seconds %d: want %q in\n%s", secs, strings.TrimSpace(line), got)
+			}
+			if strings.Count(got, "\n"+key+" = ") != 1 {
+				t.Errorf("%s is set more than once", key)
+			}
+		}
+	}
+}
+
+// A session that nothing released (an early-offer call that ended by a timer, not by a BYE) is released when its dialog ends. A call that
+// route[ENDCALL] ends has already been released and marked.
+func TestAnEarlyOfferSessionIsReleasedWhenItsDialogEndsUnlessABYEDidIt(t *testing.T) {
+	k := mustRender(t, base())["kamailio.cfg"]
+	end := between(k, "event_route[dialog:end] {", "\n}\n")
+	for _, want := range []string{`$dlg_var(media) == "1" && $dlg_var(media_end) == $null`, `rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg(from_tag)");`} {
+		if !strings.Contains(end, want) {
+			t.Errorf("the end of a dialog lacks %q:\n%s", want, end)
+		}
+	}
+	// route[ENDCALL] ends the dialog itself, after it deleted the session: it marks the dialog so that the end does not delete again
+	if n := strings.Count(k, `$dlg_var(media_end) = "1";`); n != 1 || !strings.Contains(between(k, "route[ENDCALL] {", "dlg_bye"), `$dlg_var(media_end) = "1";`) {
+		t.Errorf("only route[ENDCALL] marks the dialog (%d marks)", n)
 	}
 }

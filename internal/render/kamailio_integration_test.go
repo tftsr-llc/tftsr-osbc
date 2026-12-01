@@ -1507,17 +1507,35 @@ func TestProbeDetectsControlByteInFromDisplayName(t *testing.T) {
 	}
 }
 
-func TestRtpengineSilentTimeoutDoesNotEndAnsweredCalls(t *testing.T) {
+// The packaged file is what a relay on another host gets: its silence timeouts stay far above a normal pause (the 60 s default deleted the
+// session of an answered call with no RTP, an inactive hold or an open line). The rendered values for a relay on this host are tested in
+// rtpengine_test.go.
+func TestThePackagedRelayFileKeepsLongSilenceTimeouts(t *testing.T) {
 	b, err := os.ReadFile("../../packaging/rtpengine/rtpengine.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An answered call with no RTP for 60 s (inactive hold, silence with no comfort noise, an open
-	// line) used to lose its media for good. The relay's timers must be far above a normal pause.
 	for _, want := range []string{"timeout = 3600", "silent-timeout = 3600"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("rtpengine.conf must contain %q", want)
 		}
+	}
+}
+
+// A call whose dialog is ended from the inside (the cap on its length, a missing ACK) never meets the script's BYE handling: the end of the
+// dialog releases the media session of an early-offer call, or it would stay in the relay for as long as the relay's timeouts, which are as
+// long as the longest call.
+func TestTheEndOfADialogReleasesTheMediaOfAnEarlyOfferCall(t *testing.T) {
+	s := startSBC(t, nil)
+	if got := s.probe("dialog-end-media"); got != "before=calls=1 after=calls=0" && got != "before=1 after=0" {
+		t.Errorf("the media of a call whose dialog was ended is still in the relay: %q", got)
+	}
+	// without the release the session stays
+	weak := startSBC(t, func(f Files) {
+		weaken(t, f, `if ($dlg_var(media) == "1" && $dlg_var(media_end) == $null) {`, `if (false) {`)
+	})
+	if got := weak.probe("dialog-end-media"); strings.HasSuffix(got, "after=calls=0") || strings.HasSuffix(got, "after=0") || strings.HasPrefix(got, "FAIL") {
+		t.Errorf("the probe cannot tell a released session from one that stays: %q", got)
 	}
 }
 

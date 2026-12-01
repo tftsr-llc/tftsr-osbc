@@ -66,6 +66,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -2179,6 +2180,8 @@ func main() {
 		res = e.reinviteRejectBody("491 Request Pending", "text/plain", "try again later")
 	case "lateoffer-retransmit":
 		res = e.lateOfferRetransmit()
+	case "dialog-end-media":
+		res = e.dialogEndMedia()
 	case "lateoffer-call-bye-caller":
 		res = e.lateOfferCall("caller")
 	case "lateoffer-call-bye-trunk":
@@ -2527,4 +2530,36 @@ func (e *env) emergency(v string) string {
 	}
 	busy, retry := countBusy(from, "em")
 	return fmt.Sprintf("busy=%d retryafter=%v", busy, retry)
+}
+
+// dialogEndMedia: an answered early-offer call whose dialog is ended from the inside (the cap on its length, a missing ACK: here the dialog
+// module is told to end it) never passes the script's BYE handling, so the end of the dialog has to release its media session.
+func (e *env) dialogEndMedia() string {
+	_, _, ok := e.establish("de1")
+	if !ok {
+		return "FAIL establish"
+	}
+	before := ngCount()
+	out, err := exec.CommandContext(context.Background(), "kamcmd", "dlg.list").Output() //nolint:gosec // the probe's own container, a fixed program
+	if err != nil {
+		return "FAIL dlg.list: " + err.Error()
+	}
+	var entry, id string
+	for _, l := range strings.Split(string(out), "\n") {
+		l = strings.TrimSpace(l)
+		if v, ok := strings.CutPrefix(l, "h_entry: "); ok && entry == "" {
+			entry = v
+		}
+		if v, ok := strings.CutPrefix(l, "h_id: "); ok && id == "" {
+			id = v
+		}
+	}
+	if entry == "" || id == "" {
+		return "FAIL no dialog in " + strings.ReplaceAll(string(out), "\n", " ")
+	}
+	if o, err := exec.CommandContext(context.Background(), "kamcmd", "dlg.end_dlg", entry, id).CombinedOutput(); err != nil { //nolint:gosec // fixed program, numbers read from its own output
+		return "FAIL end_dlg: " + string(o)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	return fmt.Sprintf("before=%s after=%s", before, ngCount())
 }

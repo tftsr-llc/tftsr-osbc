@@ -54,3 +54,19 @@ Rendering has no clock. Render with `license.Evaluate(...).Entitlements`, never 
 ## Not in this slice
 
 Preemption, reserved CAC capacity, DSCP marking, LoST routing, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is detected as a marker, but the call's routing still needs a route for it (the relay refuses a Request-URI that is not the SBC's own address); that belongs to the routing work.
+
+## Silent and open-line calls
+
+A silent call, an answered call with no voice and no background noise, is not a dead call. NENA-STA-020.2-2026 (9-1-1 call processing) has the
+call taker interrogate every silent call (TTY/TDD first, then text or real-time text where the agency has them) and leaves what follows to the
+PSAP's own policy. The SBC therefore **never releases an emergency call because the media went quiet**. The signalling ends it (a BYE from
+either side) or, at the last, the cap on its length (`timers.max_call_seconds`, 12 h by default).
+
+The media relay cannot be given a timeout for one call, and it removes a call only when none of its streams has had a packet for its `timeout`
+(its `silent-timeout` for streams on hold or inactive). Silence on both sides, a muted call taker with a caller whose phone sends nothing, or a
+hold, is what the relay's own default of 60 s cut. The SBC renders both timeouts as the longest call it allows plus five minutes, so the relay
+never drops the session of a call that is still up, and a hard `final-timeout` above anything a call can do bounds a session nothing released. A relay
+on another host is configured where it runs: set the same values there (the packaged file keeps one hour).
+
+Not built yet: an alarm after a period without media on an emergency call (a broken path, not a silent caller), and an optional inactivity
+release for calls that are not emergency calls ([ROADMAP.md](ROADMAP.md)).
