@@ -172,6 +172,8 @@ type Published struct {
 	UpdatesUntil time.Time `json:"updates_until,omitzero"`
 	// Clock is what the clock-rollback guard says; absent while the clock is fine and was never acknowledged.
 	Clock *PublishedClock `json:"clock,omitempty"`
+	// TimeSources is what the check of the time configuration says; absent when it is fine, or when the license does not depend on the clock.
+	TimeSources *PublishedTimeSources `json:"time_sources,omitempty"`
 }
 
 // PublishedClock is the guard's verdict as the status shows it.
@@ -318,6 +320,14 @@ func PublishWithClock(path string, st Status, now time.Time, rep ClockReport) er
 	return publishFile(path, PublishedWithClock(st, now, rep))
 }
 
+// PublishFull is PublishWithClock with what the check of the time sources says. st is the status as the license made it (the check is for a license
+// that depends on the clock), and the clock's report is the one ClockFor marked.
+func PublishFull(path string, st Status, now time.Time, rep ClockReport, ts TimeSources) error {
+	p := PublishedWithClock(WithClock(st, rep), now, rep)
+	p.TimeSources = PublishedTimeSourcesOf(st, ts)
+	return publishFile(path, p)
+}
+
 func publishFile(path string, p Published) error {
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -398,7 +408,47 @@ func (p Published) consistent() error {
 	case !p.UpdatesUntil.IsZero() && p.State != StateActive && p.State != StateSupportEnded && p.State != StateBuildGrace && p.State != StateBuildNotCovered && p.State != StateClockLocked:
 		return errors.New("an end of updates in a state that has none")
 	}
-	return p.consistentClock()
+	if err := p.consistentClock(); err != nil {
+		return err
+	}
+	return p.consistentTimeSources()
+}
+
+// consistentTimeSources holds the time sources part to the shapes PublishFull writes: a closed set of states, only the directives the check can name.
+func (p Published) consistentTimeSources() error {
+	c := p.TimeSources
+	if c == nil {
+		return nil
+	}
+	switch c.State {
+	case TimeSourcesUnexpected:
+		if len(c.Offending) == 0 {
+			return errors.New("an unexpected time source that is not named")
+		}
+	case TimeSourcesMissing, TimeSourcesNotChecked:
+		if len(c.Offending) != 0 {
+			return errors.New("directives named for a state that has none")
+		}
+	default:
+		return errors.New("not a time sources state")
+	}
+	if len(c.Offending) > maxOffending {
+		return errors.New("too many directives named")
+	}
+	if p.State == StateFree || p.State == StateSupportEnded || p.State == StateBuildNotCovered {
+		return errors.New("time sources for a license that the clock decides nothing of")
+	}
+	seen := map[string]bool{}
+	for _, o := range c.Offending {
+		if seen[o] {
+			return errors.New("a directive named twice")
+		}
+		seen[o] = true
+		if o != "server" && o != "pool" && !otherSourceDirectives[o] {
+			return errors.New("not a directive the check names")
+		}
+	}
+	return nil
 }
 
 // consistentClock holds the clock part to the shapes PublishWithClock writes: a closed set of modes, a short printable name, a lock exactly when the

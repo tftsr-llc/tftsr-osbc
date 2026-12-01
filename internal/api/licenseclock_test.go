@@ -192,3 +192,32 @@ func TestTheStatusSaysWhenTheLicenseDoesNotDependOnTheClock(t *testing.T) {
 		t.Errorf("the notice must not threaten a lock: %q", n)
 	}
 }
+
+func TestTheStatusShowsTheTimeSourcesWhenTheyAreWrong(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	vera := h.login("vera")
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "active", Edition: "business", MaxSessions: 200, TimeSources: &TimeSourcesStatus{State: "unexpected", Offending: []string{"server", "peer"}}}
+	}
+	lic := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	ts, _ := lic["time_sources"].(map[string]any)
+	if ts["state"] != "unexpected" || len(ts["offending"].([]any)) != 2 {
+		t.Fatalf("%v", lic)
+	}
+	n, _ := lic["notice"].(string)
+	if !strings.Contains(n, "time.google.com") || !strings.Contains(n, "server, peer") {
+		t.Errorf("%q", n)
+	}
+	// with a clock notice too, both are there
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "active", Edition: "business", MaxSessions: 200, Clock: rollback(), TimeSources: &TimeSourcesStatus{State: "missing"}}
+	}
+	n, _ = h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)["notice"].(string)
+	if !strings.Contains(n, "ack-clock") || !strings.Contains(n, "no time source") {
+		t.Errorf("%q", n)
+	}
+	h.srv.deps.License = func() LicenseStatus { return LicenseStatus{State: "active", Edition: "business", MaxSessions: 200} }
+	if lic := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any); lic["time_sources"] != nil {
+		t.Errorf("%v", lic)
+	}
+}

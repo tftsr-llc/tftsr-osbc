@@ -168,6 +168,15 @@ type LicenseStatus struct {
 	UpdatesUntil time.Time
 	// Clock is what the clock-rollback guard says; nil while the clock is fine and was never acknowledged.
 	Clock *ClockStatus
+	// TimeSources is what the check of the time configuration says; nil when it is fine, or when the license does not depend on the clock.
+	TimeSources *TimeSourcesStatus
+}
+
+// TimeSourcesStatus is the check of the time sources as the status route shows it: State is unexpected (a source that is not allowed, or a way to get
+// one, named in Offending), missing or not_checked.
+type TimeSourcesStatus struct {
+	State     string
+	Offending []string
 }
 
 // ClockStatus is the guard's verdict as the status route shows it. Mode is ok, rollback or locked.

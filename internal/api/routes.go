@@ -148,6 +148,15 @@ type LicenseResponse struct {
 	Notice       string     `json:"notice,omitempty"`
 	// Clock is what the clock-rollback guard says; absent while the clock is fine and was never acknowledged.
 	Clock *ClockResponse `json:"clock,omitempty"`
+	// TimeSources says what is wrong with the time configuration of a subscription host (state unexpected, missing or not_checked; offending names the
+	// directives); absent when it is fine.
+	TimeSources *TimeSourcesResponse `json:"time_sources,omitempty"`
+}
+
+// TimeSourcesResponse is the check of the time sources.
+type TimeSourcesResponse struct {
+	State     string   `json:"state"`
+	Offending []string `json:"offending,omitempty"`
 }
 
 // ClockResponse is the guard's verdict: mode is ok, rollback (the licensed features keep working until grace_ends) or locked (the free tier applies).
@@ -336,6 +345,15 @@ func licenseResponse(l LicenseStatus) *LicenseResponse {
 	}
 	if n := license.V2Notice(license.State(l.State), l.UpdatesUntil, l.GraceEnds); n != "" {
 		r.Notice = n
+	}
+	if t := l.TimeSources; t != nil {
+		r.TimeSources = &TimeSourcesResponse{State: t.State, Offending: append([]string(nil), t.Offending...)}
+		if n := license.TimeSourcesNotice(&license.PublishedTimeSources{State: t.State, Offending: t.Offending}); n != "" {
+			if r.Notice != "" {
+				r.Notice += " "
+			}
+			r.Notice += n
+		}
 	}
 	if c := l.Clock; c != nil {
 		r.Clock = clockResponse(c)

@@ -147,3 +147,31 @@ func TestShowStatusSaysWhenTheLicenseDoesNotDependOnTheClock(t *testing.T) {
 		t.Errorf("%s", out)
 	}
 }
+
+func TestShowStatusSaysTheTimeSourcesAreWrong(t *testing.T) {
+	e := newEnvWith(t, func(d *api.Deps) {
+		d.License = func() api.LicenseStatus {
+			return api.LicenseStatus{State: "active", Edition: "business", MaxSessions: 200, TimeSources: &api.TimeSourcesStatus{State: "unexpected", Offending: []string{"server", "pe\x1b[2Jer"}}}
+		}
+	})
+	e.user("vera", auth.RoleViewer)
+	s, out, _ := e.loggedIn("vera")
+	run(t, s, "show status")
+	if !strings.Contains(out.String(), "time sources: unexpected (server,") || !strings.Contains(out.String(), "NOTICE:") || strings.Contains(out.String(), "\x1b") {
+		t.Errorf("%q", out.String())
+	}
+}
+
+func TestShowStatusDoesNotPrintEmptyBracketsForTimeSources(t *testing.T) {
+	e := newEnvWith(t, func(d *api.Deps) {
+		d.License = func() api.LicenseStatus {
+			return api.LicenseStatus{State: "active", Edition: "business", MaxSessions: 200, TimeSources: &api.TimeSourcesStatus{State: "missing"}}
+		}
+	})
+	e.user("vera", auth.RoleViewer)
+	s, out, _ := e.loggedIn("vera")
+	run(t, s, "show status")
+	if !strings.Contains(out.String(), "time sources: missing\n") || strings.Contains(out.String(), "()") {
+		t.Errorf("%q", out.String())
+	}
+}

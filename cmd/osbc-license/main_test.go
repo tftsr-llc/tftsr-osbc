@@ -187,7 +187,8 @@ func TestShowDoesNotCallAnInvalidBuildADevelopmentBuild(t *testing.T) {
 
 // clockRig makes the guard of the command use a boot, an uptime and an NTP state the test moves.
 type clockRig struct {
-	perpetual bool // the license is perpetual
+	perpetual bool   // the license is perpetual
+	chrony    string // the chrony configuration the publisher reads
 	lastFile  string
 	lastPub   ed25519.PublicKey
 	up        time.Duration
@@ -230,7 +231,7 @@ func (r *clockRig) publish(t *testing.T, at time.Time, elapsed time.Duration) (i
 		t.Fatal(err)
 	}
 	r.lastFile, r.lastPub = file, pub
-	code, _, errs := runCmd(host, pub, at, "publish", "-file", file, "-out", out, "-clock-dir", r.clock, "-ack-dir", r.ack)
+	code, _, errs := runCmd(host, pub, at, "publish", "-file", file, "-out", out, "-clock-dir", r.clock, "-ack-dir", r.ack, "-chrony-conf", r.chronyConf(t))
 	p, err := license.ReadPublished(out, at)
 	if err != nil {
 		t.Fatalf("%v (%s)", err, errs)
@@ -422,5 +423,81 @@ func TestShowAsRootSaysALockedClockLocksNothingForAPerpetualLicense(t *testing.T
 	code, out, _ = runCmd(host, r2.lastPub, t0, "show", "-file", r2.lastFile, "-clock-dir", r2.clock)
 	if code != 0 || !strings.Contains(out, "state: clock_locked") {
 		t.Errorf("%d %q", code, out)
+	}
+}
+
+func (r *clockRig) chronyConf(t *testing.T) string {
+	t.Helper()
+	if r.chrony == "-" { // no configuration at all
+		return filepath.Join(t.TempDir(), "none.conf")
+	}
+	body := r.chrony
+	if body == "" { // the file that ships
+		b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "chrony.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = string(b)
+	}
+	p := filepath.Join(t.TempDir(), "chrony.conf")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestPublishingChecksTheTimeSourcesOfASubscriptionHostAndOnlyTellsIt(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r := newClockRig(t)
+	if code, errs, p := r.publish(t, t0, 0); code != 0 || p.TimeSources != nil || strings.Contains(errs, "time configuration") {
+		t.Fatalf("the shipped configuration: %d %+v %q", code, p, errs)
+	}
+	r.chrony = "server ntp.example.net iburst\nserver time.google.com\npeer 192.0.2.7\n"
+	code, errs, p := r.publish(t, t0, time.Minute)
+	if code != 0 || p.State != license.StateActive || p.MaxSessions != 300 || p.TimeSources == nil || p.TimeSources.State != "unexpected" || strings.Join(p.TimeSources.Offending, ",") != "server,peer" {
+		t.Fatalf("a source that is not allowed is told, and nothing is switched off: %d %+v", code, p)
+	}
+	if !strings.Contains(errs, "time configuration") || strings.Contains(errs, "ntp.example.net") {
+		t.Errorf("the journal says it, without what the file author wrote: %q", errs)
+	}
+	r.chrony = "-"
+	if _, _, p := r.publish(t, t0, time.Minute); p.TimeSources == nil || p.TimeSources.State != "not_checked" {
+		t.Errorf("%+v", p)
+	}
+	// a perpetual license does not depend on the clock: nothing to say
+	r2 := newClockRig(t)
+	r2.perpetual = true
+	r2.chrony = "server ntp.example.net\n"
+	if _, errs, p := r2.publish(t, t0, 0); p.TimeSources != nil || strings.Contains(errs, "time configuration") {
+		t.Errorf("%+v %q", p, errs)
+	}
+}
+
+func TestShowSaysTheTimeSourcesAreWrong(t *testing.T) {
+	var b strings.Builder
+	printState(&b, license.Published{State: license.StateActive, Edition: "business", MaxSessions: 5, TimeSources: &license.PublishedTimeSources{State: "unexpected", Offending: []string{"server", "pool"}}}, nil)
+	if !strings.Contains(b.String(), "time sources: unexpected (server, pool)") || !strings.Contains(b.String(), "NOTICE:") || !strings.Contains(b.String(), "time.google.com") {
+		t.Errorf("%s", b.String())
+	}
+}
+
+// A term license whose clock lock has taken its features away is still told about its time sources: it is the license as it was made that decides.
+func TestALockedTermLicenseIsStillToldItsTimeSourcesAreWrong(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r := newClockRig(t)
+	r.chrony = "server ntp.example.net\n"
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.publish(t, t0, time.Minute)
+	_, errs, p := r.publish(t, t0, 31*24*time.Hour)
+	if p.State != license.StateClockLocked || p.TimeSources == nil || !strings.Contains(errs, "time configuration") {
+		t.Errorf("%+v %q", p, errs)
+	}
+}
+
+func TestShowDoesNotPrintEmptyBrackets(t *testing.T) {
+	var b strings.Builder
+	printState(&b, license.Published{State: license.StateActive, Edition: "business", MaxSessions: 5, TimeSources: &license.PublishedTimeSources{State: "missing"}}, nil)
+	if !strings.Contains(b.String(), "time sources: missing\n") || strings.Contains(b.String(), "()") {
+		t.Errorf("%q", b.String())
 	}
 }

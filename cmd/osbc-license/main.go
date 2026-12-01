@@ -48,8 +48,8 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	usage := func() int {
 		out(stderr, "usage: osbc-license host-id")
-		out(stderr, "       osbc-license show [-file FILE]")
-		out(stderr, "       osbc-license publish [-file FILE] [-out FILE] [-clock-dir DIR] [-ack-dir DIR] [-ack-owner USER]   (root: writes the state the services show)")
+		out(stderr, "       osbc-license show [-file FILE] [-chrony-conf FILE]")
+		out(stderr, "       osbc-license publish [-file FILE] [-out FILE] [-clock-dir DIR] [-ack-dir DIR] [-ack-owner USER] [-chrony-conf FILE]   (root: writes the state the services show)")
 		return 2
 	}
 	if len(args) == 0 || (args[0] != "host-id" && args[0] != "show" && args[0] != "publish") {
@@ -61,6 +61,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	outFile := fs.String("out", license.DefaultStatusFile, "publish: where the state is written, and where show (as an ordinary user) reads it")
 	clockDir := fs.String("clock-dir", license.DefaultClockDir, "where the clock-rollback guard keeps its state (root only)")
 	ackDir := fs.String("ack-dir", license.DefaultAckDir, "publish: where a request to acknowledge a clock rollback is left by the management service")
+	chronyConf := fs.String("chrony-conf", "/etc/chrony.conf", "the chrony configuration whose time sources are checked (a subscription license requires two)")
 	ackOwner := fs.String("ack-owner", "osbc", "publish: the user whose request to acknowledge a clock rollback is taken (root's always is)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage()
@@ -93,10 +94,15 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	guard := newGuard(*clockDir)
 	if args[0] == "publish" {
 		// the clock is looked at first: a request to acknowledge a rollback is taken once the rollback is known
+		stOrig := st
 		rep, cerr := watchClock(guard, st, now(), *ackDir, *ackOwner, stderr)
 		st = license.WithClock(st, rep)
 		// a refused license is published as the free tier it is, and the failure is reported
-		if perr := license.PublishWithClock(*outFile, st, now(), rep); perr != nil {
+		ts := license.CheckTimeSources(*chronyConf)
+		if n := license.TimeSourcesNotice(license.PublishedTimeSourcesOf(stOrig, ts)); n != "" { // the license as it was made decides, not the one a lock made
+			out(stderr, "osbc-license: time configuration:", n)
+		}
+		if perr := license.PublishFull(*outFile, stOrig, now(), rep, ts); perr != nil {
 			out(stderr, "osbc-license:", perr)
 			return 1
 		}
@@ -110,6 +116,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		out(stdout, "published", st.State)
 		return 0
 	}
+	stOrig := st
 	rep := license.ClockFor(st, guard.Check(now())) // show only looks: the keeper of the state is the publisher
 	st = license.WithClock(st, rep)
 	if err != nil {
@@ -122,7 +129,9 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	for i, f := range e.Features {
 		fl[i] = string(f)
 	}
-	printState(stdout, license.PublishedWithClock(st, now(), rep), fl)
+	published := license.PublishedWithClock(st, now(), rep)
+	published.TimeSources = license.PublishedTimeSourcesOf(stOrig, license.CheckTimeSources(*chronyConf))
+	printState(stdout, published, fl)
 	printBuild(stdout, buildinfo.Version, buildinfo.ReleaseDate)
 	return 0
 }
@@ -154,6 +163,16 @@ func printState(w io.Writer, p license.Published, features []string) {
 	}
 	if n := license.V2Notice(p.State, p.UpdatesUntil, p.GraceEnds); n != "" {
 		out("NOTICE:", n)
+	}
+	if t := p.TimeSources; t != nil {
+		if len(t.Offending) > 0 {
+			out("time sources:", t.State, "("+strings.Join(t.Offending, ", ")+")")
+		} else {
+			out("time sources:", t.State)
+		}
+		if n := license.TimeSourcesNotice(t); n != "" {
+			out("NOTICE:", n)
+		}
 	}
 	if p.Clock != nil {
 		out("clock:", p.Clock.Mode)

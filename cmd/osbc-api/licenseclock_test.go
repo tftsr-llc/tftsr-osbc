@@ -60,3 +60,15 @@ func TestAPublishedClockThatLocksNothingIsShownAsSuch(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestPublishedTimeSourcesAreShownByTheStatus(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	st := license.Status{State: license.StateActive, Entitlements: license.Entitlements{Edition: license.EditionBusiness, MaxSessions: 200}}
+	if err := license.PublishFull(file, st, time.Now(), license.ClockReport{Mode: license.ClockOK}, license.TimeSources{State: license.TimeSourcesUnexpected, Offending: []string{"server"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := publishedLicense(file)()
+	if got.TimeSources == nil || got.TimeSources.State != "unexpected" || len(got.TimeSources.Offending) != 1 {
+		t.Errorf("%+v", got)
+	}
+}

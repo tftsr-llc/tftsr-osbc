@@ -493,6 +493,9 @@ func publishedLicense(file string) func() api.LicenseStatus {
 		if c := p.Clock; c != nil {
 			l.Clock = &api.ClockStatus{Mode: string(c.Mode), Since: c.Since, GraceEnds: c.GraceEnds, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, NoLock: c.NoLock, AckedAt: c.AckedAt, AckedBy: c.AckedBy}
 		}
+		if t := p.TimeSources; t != nil {
+			l.TimeSources = &api.TimeSourcesStatus{State: t.State, Offending: t.Offending}
+		}
 		return l
 	}
 }

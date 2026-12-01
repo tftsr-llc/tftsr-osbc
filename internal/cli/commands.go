@@ -229,6 +229,17 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 			}
 			s.outln()
 		}
+		if t := l.TimeSources; t != nil {
+			names := make([]string, len(t.Offending))
+			for i, o := range t.Offending {
+				names[i] = safe(o)
+			}
+			if len(names) > 0 {
+				s.outf("time sources: %s (%s)\n", safe(t.State), strings.Join(names, ", "))
+			} else {
+				s.outf("time sources: %s\n", safe(t.State))
+			}
+		}
 		if l.Notice != "" {
 			s.outln("NOTICE:", safe(l.Notice))
 		}

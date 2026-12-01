@@ -617,3 +617,81 @@ func TestAPublishedNoLockForALicenseTheClockDecidesIsNotBelieved(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestThePublishedStateCarriesTheTimeSourcesAndIsReadBackStrictly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	term := Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 5}}
+	if err := PublishFull(file, term, now, ClockReport{Mode: ClockOK}, TimeSources{State: TimeSourcesUnexpected, Offending: []string{"server", "pool"}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ReadPublished(file, now)
+	if err != nil || p.TimeSources == nil || p.TimeSources.State != TimeSourcesUnexpected || strings.Join(p.TimeSources.Offending, ",") != "server,pool" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// nothing wrong: nothing published
+	if err := PublishFull(file, term, now, ClockReport{Mode: ClockOK}, TimeSources{State: TimeSourcesOK}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.TimeSources != nil {
+		t.Errorf("%+v %v", p, err)
+	}
+	// and both the clock and the time sources can be there
+	if err := PublishFull(file, term, now, ClockReport{Mode: ClockRollback, Behind: 3 * 24 * time.Hour}, TimeSources{State: TimeSourcesMissing}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.Clock == nil || p.TimeSources == nil || p.TimeSources.State != TimeSourcesMissing {
+		t.Errorf("%+v %v", p, err)
+	}
+	at := now.Format(time.RFC3339)
+	head := `{"state":"active","edition":"business","max_sessions":5,"checked":"` + at + `","time_sources":`
+	for name, body := range map[string]string{
+		"an unknown state":            head + `{"state":"fine"}}`,
+		"an ok state":                 head + `{"state":"ok"}}`,
+		"an empty state":              head + `{"state":""}}`,
+		"a directive that is not one": head + `{"state":"unexpected","offending":["evil"]}}`,
+		"an escape in a name":         head + `{"state":"unexpected","offending":["server\u001b[2J"]}}`,
+		"nine names":                  head + `{"state":"unexpected","offending":["server","pool","peer","refclock","sourcedir","confdir","include","local","server"]}}`,
+		"names without the state":     head + `{"state":"missing","offending":["server"]}}`,
+		"an unknown field":            head + `{"state":"missing","x":1}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+}
+
+// Time sources are not believed for a license the clock decides nothing of, or with a directive named twice (each rule is the only one that rejects its row).
+func TestThePublishedTimeSourcesAreHeldToTheLicenseAndToUniqueNames(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	at := now.Format(time.RFC3339)
+	until := now.Add(100 * 24 * time.Hour).Format(time.RFC3339)
+	for name, body := range map[string]string{
+		"free":              `{"state":"free","edition":"community","max_sessions":5,"checked":"` + at + `","time_sources":{"state":"missing"}}`,
+		"support ended":     `{"state":"support_ended","edition":"psap","max_sessions":0,"unlimited":true,"updates_until":"` + until + `","checked":"` + at + `","time_sources":{"state":"missing"}}`,
+		"build not covered": `{"state":"build_not_covered","edition":"community","max_sessions":5,"updates_until":"` + until + `","checked":"` + at + `","time_sources":{"state":"not_checked"}}`,
+		"a name twice":      `{"state":"active","edition":"business","max_sessions":5,"checked":"` + at + `","time_sources":{"state":"unexpected","offending":["server","server"]}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+	// the same shapes with what the rules ask for are believed
+	for name, body := range map[string]string{
+		"two different names":     `{"state":"active","edition":"business","max_sessions":5,"checked":"` + at + `","time_sources":{"state":"unexpected","offending":["server","pool"]}}`,
+		"a term license in grace": `{"state":"grace","edition":"business","max_sessions":5,"expires":"2026-05-01T00:00:00Z","grace_ends":"2027-01-01T00:00:00Z","checked":"` + at + `","time_sources":{"state":"missing"}}`,
+		"a locked term license":   `{"state":"clock_locked","edition":"community","max_sessions":5,"checked":"` + at + `","clock":{"mode":"locked"},"time_sources":{"state":"missing"}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
