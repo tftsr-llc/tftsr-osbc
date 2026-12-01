@@ -352,3 +352,72 @@ func TestTheCallersByeReachesATLSTrunk(t *testing.T) {
 	s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
 	mustContain(t, s.probe("tls-media:rtp:srtp:-:bye"), "bye_to_trunk=true")
 }
+
+// tlsAltConfig is the TLS trunk reached at two addresses: the SBC's own host at 5071 and 5072 (two stubs of the probe), with the server
+// name every address's certificate must name.
+func tlsAltConfig(serverName string) func(*config.Config) {
+	return func(c *config.Config) {
+		trunkConfig(serverName)(c)
+		c.Trunks[0].Alternates = []config.Alternate{{Host: c.Listen.Address, Port: 5072}}
+	}
+}
+
+// Each address of a TLS trunk has its own certificate check: the primary's certificate names another server, so the call goes to the
+// alternate alone; once the primary shows the right certificate it is called first, and its 503 hands the call to the alternate.
+func TestEachAddressOfATLSTrunkIsCheckedByItsOwnCertificate(t *testing.T) {
+	s := startSBCPrepared(t, tlsAltConfig("pbx.test"), nil, prepPKI(t))
+	got := s.probe("tls-alt")
+	for _, want := range []string{"c1=alt ", "caller1=SIP/2.0_500", "c2=pri>alt ", "caller2=SIP/2.0_500", "c3=pri>alt ", "caller3=SIP/2.0_500"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in %q", want, got)
+		}
+	}
+}
+
+// With no address showing a certificate that names the trunk nobody is called and the caller is refused.
+func TestNoCallGoesToATLSTrunkWhenNoAddressNamesIt(t *testing.T) {
+	s := startSBCPrepared(t, tlsAltConfig("other.test"), nil, prepPKI(t))
+	got := s.probe("tls-alt-none")
+	if !strings.Contains(got, "c1=nobody") || !strings.Contains(got, "caller1=SIP/2.0_503") {
+		t.Errorf("a call was sent to a trunk none of whose addresses names it, or the caller was not refused: %q", got)
+	}
+}
+
+func TestARenderedTLSConfigurationWithAlternatesPassesKamailioCheck(t *testing.T) {
+	out := checkWithKamailio(t, mustRender(t, tlsAlternates()))
+	if !strings.Contains(out, "config file ok") {
+		t.Fatalf("unexpected kamailio output:\n%s", out)
+	}
+}
+
+// The gate on the address chosen is a second line of defence behind the dispatcher's state: with the state of an address whose
+// certificate does not name the trunk forced to "up", the call is still not sent there (it goes to the next address that has a verified
+// certificate); with the check gone too, it would be sent to the wrong one.
+func TestTheGateOnTheAddressChosenStopsACallTheDispatcherWouldSend(t *testing.T) {
+	forceUp := func(f Files) {
+		// the state a probe's failed check sets (not the one the call path sets for an address with no entry)
+		const failed = "\t\t\t$sht(tlsok=>$var(tk)) = $null;\n\t\t\t$var(dsst) = \"i\";\n"
+		if !strings.Contains(f["routes.cfg"], failed) {
+			t.Fatal("the state set for a failed check is not in the template; update this test")
+		}
+		f["routes.cfg"] = strings.Replace(f["routes.cfg"], failed, strings.Replace(failed, `"i"`, `"a"`, 1), 1)
+	}
+	s := startSBCPrepared(t, tlsAltConfig("pbx.test"), forceUp, prepPKI(t))
+	// the primary is chosen first, has no entry, is put out of service and the call goes to the alternate: nothing is sent to the primary
+	if got := s.probe("tls-alt"); !strings.Contains(got, "c1=alt ") {
+		t.Errorf("with the dispatcher wrong, the call went to the address whose certificate names another server: %q", got)
+	}
+
+	noGate := func(f Files) {
+		forceUp(f)
+		const gate = "if ($sht(tlsok=>$var(tlskey)) != $null) {"
+		if !strings.Contains(f["routes.cfg"], gate) {
+			t.Fatal("the gate is not in the template; update this test")
+		}
+		f["routes.cfg"] = strings.Replace(f["routes.cfg"], gate, "if (true) {", 1)
+	}
+	s2 := startSBCPrepared(t, tlsAltConfig("pbx.test"), noGate, prepPKI(t))
+	if got := s2.probe("tls-alt"); !strings.Contains(got, "c1=pri") {
+		t.Errorf("the probe did not see the call go to the address with the wrong certificate once the gate was gone: %q", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -40,14 +41,79 @@ func tlsTrunks(c config.Config) []config.Trunk {
 // tlsGate is the statement in a TLS trunk's route that refuses the call unless the trunk's certificate has been seen to
 // name it. Nothing is sent to the trunk before that.
 func tlsGate(t config.Trunk) string {
-	if t.Transport != "tls" {
-		return ""
+	if t.Transport != "tls" || len(t.Alternates) > 0 {
+		return "" // a trunk with alternates is checked per address, once the dispatcher has chosen one (tlsAddrGate)
 	}
 	return fmt.Sprintf("\t\tif ($sht(tlsok=>%s) == $null) {\n"+
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_WARN\", \"trunk %s: no verified certificate naming it yet, call refused\\n\");\n\t\t\t}\n"+
 		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
 		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+
 		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n", t.Name, t.Name)
+}
+
+// tlsAltTrunks returns the TLS trunks with alternate addresses in name order: each of their addresses has its own entry in tlsok, named
+// "<trunk>|<host>:<port>" (the address as the dispatcher list writes it), set by that address's own probe.
+func tlsAltTrunks(c config.Config) []config.Trunk {
+	var out []config.Trunk
+	for _, t := range tlsTrunks(c) {
+		if len(t.Alternates) > 0 {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// addresses returns the host:port of the trunk's own address and of each alternate, in the order of the dispatcher list.
+func addresses(t config.Trunk) []string {
+	out := []string{hostPort(t)}
+	for _, a := range t.Alternates {
+		out = append(out, net.JoinHostPort(config.CanonicalHost(a.Host), strconv.Itoa(a.Port)))
+	}
+	return out
+}
+
+// tlsAltLoop is the statements that walk the dispatcher's addresses from the one chosen until one has shown a certificate naming the
+// trunk (an entry in tlsok), taking each one that has not out of service (the dispatcher and the probe's record can disagree for a
+// while: an entry expires 30 s after the last good probe, the state only changes when a probe answer or its timeout arrives). $var(tlsgo)
+// is 1 when an address was found and $var(tlskey) is its entry; at most 8 are looked at.
+func tlsAltLoop(name string, set int, indent string) string {
+	var b strings.Builder
+	w := func(format string, args ...any) { fmt.Fprintf(&b, indent+format+"\n", args...) }
+	w("$var(tlsn) = 0;")
+	w("$var(tlsgo) = 0;")
+	w("while ($var(tlsn) < 8) {")
+	w("\t$var(tlskey) = \"%s|\" + $dd + \":\" + $dp;", name)
+	w("\tif ($sht(tlsok=>$var(tlskey)) != $null) {")
+	w("\t\t$var(tlsgo) = 1;")
+	w("\t\tbreak;")
+	w("\t}")
+	w("\t$var(dsg) = \"%d\";", set)
+	w("\t$var(dsu) = \"sip:\" + $dd + \":\" + $dp + \";transport=tls\";")
+	w("\t$var(dsst) = \"i\";")
+	w("\troute(DSSET);")
+	w("\tif (!ds_next_dst()) {")
+	w("\t\tbreak;")
+	w("\t}")
+	w("\t$var(tlsn) = $var(tlsn) + 1;")
+	w("}")
+	return b.String()
+}
+
+// tlsAddrGate is the statements, in the route of a TLS trunk with alternates and after the dispatcher chose the address, that send the
+// call only to an address that has shown a certificate naming the trunk: one that has not is taken out of service and the next is
+// looked at; with none left the call is refused. The address is the one the Request-URI then names.
+func tlsAddrGate(t config.Trunk, set int) string {
+	if t.Transport != "tls" || len(t.Alternates) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(tlsAltLoop(t.Name, set, "\t\t"))
+	fmt.Fprintf(&b, "\t\tif ($var(tlsgo) != 1) {\n"+
+		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_WARN\", \"trunk %s: no address has a verified certificate naming the trunk, call refused\\n\");\n\t\t\t}\n"+
+		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
+		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+
+		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n\t\troute(ALT_RURI);\n", t.Name)
+	return b.String()
 }
 
 // certNames returns what a certificate may carry to name the trunk: its host name and, for a name of several labels, the
@@ -93,17 +159,42 @@ func tlsProbeRoutes(c config.Config) string {
 	var b strings.Builder
 	b.WriteString("\n# Pre-flight to every TLS trunk (see the comment in tls_probe.go; run every 2 s by the rtimer module): a trunk whose last probe is older than 10 s\n# gets an OPTIONS over a connection set up like a call's.\nroute[TLSPROBE] {\n")
 	for _, t := range ts {
+		if len(t.Alternates) > 0 {
+			continue // probed address by address below
+		}
 		uri := fmt.Sprintf("sip:%s;transport=tls", hostPort(t))
 		fmt.Fprintf(&b, "\tif ($sht(tlsprobed=>%s) == $null && $sht(tlsflight=>%s) == $null) {\n\t\t$sht(tlsflight=>%s) = 1;\n", t.Name, t.Name, t.Name)
 		b.WriteString(tlsSelection(t))
 		fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)
 		fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n\t\t$xavp(tls) = $null;\n\t}\n", t.Name)
 	}
+	for _, t := range tlsAltTrunks(c) {
+		set := failoverSet(c, t.Name)
+		for _, hp := range addresses(t) {
+			uri := fmt.Sprintf("sip:%s;transport=tls", hp)
+			key := t.Name + "|" + hp
+			fmt.Fprintf(&b, "\t$var(tk) = \"%s\";\n\tif ($sht(tlsprobed=>$var(tk)) == $null && $sht(tlsflight=>$var(tk)) == $null) {\n\t\t$sht(tlsflight=>$var(tk)) = 1;\n", key)
+			b.WriteString(tlsSelection(t))
+			fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)
+			fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"tlsa|%s|%d|%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n\t\t$xavp(tls) = $null;\n\t}\n", t.Name, set, hp)
+		}
+	}
 	b.WriteString("}\n")
 
 	b.WriteString("\n# The probe's answer, or the lack of one (408): the entry is set only for a verified certificate that names the trunk.\nevent_route[uac:reply] {\n\t$var(tn) = \"\";\n")
 	b.WriteString(failoverReplyHook(c))
+	if len(tlsAltTrunks(c)) > 0 {
+		// An address of a trunk with alternates: "tlsa|<trunk>|<set>|<host:port>". The certificate it showed sets its entry in tlsok and
+		// its state in the dispatcher together, so a call is only sent where the certificate was seen to name the trunk.
+		b.WriteString("\tif ($(uac_req(evparam){s.substr,0,5}) == \"tlsa|\") {\n\t\t$var(tn) = $(uac_req(evparam){s.select,1,|});\n\t\t$var(dsg) = $(uac_req(evparam){s.select,2,|});\n\t\t$var(dsh) = $(uac_req(evparam){s.select,3,|});\n")
+		b.WriteString("\t\t$var(tk) = $var(tn) + \"|\" + $var(dsh);\n\t\t$var(dsu) = \"sip:\" + $var(dsh) + \";transport=tls\";\n\t\troute(TLSNAME);\n\t\t$sht(tlsflight=>$var(tk)) = $null;\n")
+		b.WriteString("\t\tif ($var(nameok) == 1) {\n\t\t\t$sht(tlsok=>$var(tk)) = 1;\n\t\t\t$sht(tlsprobed=>$var(tk)) = 1;\n\t\t\t$var(dsst) = \"a\";\n\t\t} else {\n\t\t\t$sht(tlsok=>$var(tk)) = $null;\n\t\t\t$var(dsst) = \"i\";\n")
+		b.WriteString("\t\t\txlog(\"L_WARN\", \"trunk $var(tn): its certificate is not verified or does not name it, or it did not answer, at $var(dsh)\\n\");\n\t\t}\n\t\troute(DSSET);\n\t\treturn;\n\t}\n")
+	}
 	for _, t := range ts {
+		if len(t.Alternates) > 0 {
+			continue
+		}
 		fmt.Fprintf(&b, "\tif ($uac_req(evparam) == \"%s\") {\n\t\t$var(tn) = \"%s\";\n\t}\n", t.Name, t.Name)
 	}
 	b.WriteString("\tif ($var(tn) == \"\") {\n\t\treturn;\n\t}\n\troute(TLSNAME);\n")
@@ -134,10 +225,38 @@ func tlsProbeRoutes(c config.Config) string {
 		conds[i] = fmt.Sprintf("$dlg_var(trunk_id) == \"%s\"", t.Name)
 	}
 	fmt.Fprintf(&b, "\tif (!(%s)) {\n\t\treturn;\n\t}\n", strings.Join(conds, " || "))
+	// The entry the call went through: the trunk's, or for a trunk with alternates the address's (kept in the dialog when the call was sent).
+	b.WriteString("\t$var(tn) = $dlg_var(trunk_id);\n\t$var(tk) = $var(tn);\n")
+	alts := tlsAltTrunks(c)
+	for _, t := range alts {
+		// the entry of the address the answer came from (a late answer of an address the call has left must not end the one it went on to)
+		fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n\t\tif ($si =~ \":\") {\n\t\t\t$var(tk) = \"%s|[\" + $si + \"]:\" + $sp;\n\t\t} else {\n\t\t\t$var(tk) = \"%s|\" + $si + \":\" + $sp;\n\t\t}\n\t}\n", t.Name, t.Name, t.Name)
+	}
 	// An answer to a call sent over TLS that arrives any other way is not from the connection that was checked.
-	b.WriteString("\tif ($pr != \"tls\") {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$dlg_var(trunk_id)) = $null;\n\t\treturn;\n\t}\n")
-	b.WriteString("\t$var(tn) = $dlg_var(trunk_id);\n\troute(TLSNAME);\n\tif ($var(nameok) != 1) {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$var(tn)) = $null;\n")
+	b.WriteString("\tif ($pr != \"tls\") {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$var(tk)) = $null;\n")
+	if len(alts) > 0 {
+		b.WriteString("\t\troute(TLSALTDOWN);\n")
+	}
+	b.WriteString("\t\treturn;\n\t}\n")
+	b.WriteString("\troute(TLSNAME);\n\tif ($var(nameok) != 1) {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$var(tk)) = $null;\n")
+	if len(alts) > 0 {
+		b.WriteString("\t\troute(TLSALTDOWN);\n")
+	}
 	b.WriteString("\t\troute(LOG_OK_R);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_ERR\", \"reply from $si: the certificate does not name trunk $var(tn), its media is refused\\n\");\n\t\t}\n\t}\n}\n")
+	if len(alts) > 0 {
+		// The address a call went to showed another certificate on the answer: it leaves service until a probe passes again.
+		b.WriteString("\n# $var(tn) is the trunk and $var(tk) the entry (\"<trunk>|<host>:<port>\") of the address a call went to: take the address out of service.\nroute[TLSALTDOWN] {\n")
+		for _, t := range alts {
+			fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n\t\t$var(dsg) = \"%d\";\n\t\t$var(dsu) = \"sip:\" + $(var(tk){s.select,1,|}) + \";transport=tls\";\n\t\t$var(dsst) = \"i\";\n\t\troute(DSSET);\n\t}\n", t.Name, failoverSet(c, t.Name))
+		}
+		b.WriteString("}\n")
+		// In the failure route, after the dispatcher chose the next address.
+		b.WriteString("\n# After ds_next_dst in the failure route: the next address must have shown a certificate naming the trunk too; one that has not is taken\n# out of service and the one after it is looked at ($var(tlsfail) = 1: none is left, so the call is not sent anywhere).\nroute[TLSALTNEXT] {\n\t$var(tlsfail) = 0;\n")
+		for _, t := range alts {
+			fmt.Fprintf(&b, "\tif ($dlg_var(trunk_id) == \"%s\") {\n%s\t\tif ($var(tlsgo) != 1) {\n\t\t\t$var(tlsfail) = 1;\n\t\t}\n\t}\n", t.Name, tlsAltLoop(t.Name, failoverSet(c, t.Name), "\t\t"))
+		}
+		b.WriteString("}\n")
+	}
 	return b.String()
 }
 

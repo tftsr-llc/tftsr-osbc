@@ -102,6 +102,7 @@ func writeTestPKI(t *testing.T, dir, ip string) {
 	root.issue(t, tdir, "server", "sbc.test", x509.ExtKeyUsageServerAuth, []string{"sbc.test"}, ip)
 	root.issue(t, tdir, "client", "a client", x509.ExtKeyUsageClientAuth, nil)
 	root.issue(t, tdir, "trunk", "pbx.test", x509.ExtKeyUsageServerAuth, []string{"pbx.test"}, ip)
+	root.issue(t, tdir, "other-trunk", "other.test", x509.ExtKeyUsageServerAuth, []string{"other.test"}, ip)
 	// a wildcard certificate, as a carrier may hold, and a certificate that has no DNS name (only a common name)
 	root.issue(t, tdir, "wild-trunk", "wild", x509.ExtKeyUsageServerAuth, []string{"*.pbx.test"}, ip)
 	root.issue(t, tdir, "sbc-client", "osbc-sbc", x509.ExtKeyUsageClientAuth, nil)

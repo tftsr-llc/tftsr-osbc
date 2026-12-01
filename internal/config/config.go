@@ -460,8 +460,8 @@ func (t Trunk) validateAlternates() error {
 		return nil
 	}
 	switch {
-	case t.Transport == "tls":
-		return bad("trunk %q: alternates are not supported on a TLS trunk yet (each address needs its own certificate check)", t.Name)
+	case t.Transport == "tls" && t.TLSName() == "":
+		return bad("trunk %q: alternates on a TLS trunk need tls_server_name, a host name that the certificate of every address names (each address is probed and its certificate checked against it)", t.Name)
 	case len(t.Alternates) > MaxAlternates:
 		return bad("trunk %q has more than %d alternates", t.Name, MaxAlternates)
 	case net.ParseIP(t.Host) == nil:

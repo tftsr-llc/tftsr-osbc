@@ -2222,6 +2222,10 @@ func main() {
 		res = e.tlsConnLimit()
 	case "tls-trunk":
 		res = e.tlsTrunk("trunk")
+	case "tls-alt":
+		res = e.tlsAlt()
+	case "tls-alt-none":
+		res = e.tlsAltNone()
 	case "tls-trunk-untrusted":
 		res = e.tlsTrunk("untrusted-trunk")
 	case "tls-trunk-wild":

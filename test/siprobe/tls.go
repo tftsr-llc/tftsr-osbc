@@ -102,10 +102,29 @@ type trunkSrv struct {
 	probed chan struct{} // closed when the first OPTIONS has been answered
 	once   sync.Once
 	shakes chan string // one entry per accepted connection: the outcome of its handshake
+	mu     sync.Mutex
+	conns  []net.Conn
+}
+
+// shutdown stops the stub for good: the listener and every connection it accepted (the SBC keeps its connection to a trunk open, so a
+// stub that only stopped listening would go on answering on it).
+func (s *trunkSrv) shutdown() {
+	_ = s.ln.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.conns {
+		_ = c.Close()
+	}
+	s.conns = nil
 }
 
 func (e *env) newTrunk(cfg *tls.Config, onMsg func(conn *tls.Conn, msg string)) (*trunkSrv, error) {
-	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsTrunkPort)))
+	return e.newTrunkOn(tlsTrunkPort, cfg, onMsg)
+}
+
+// newTrunkOn is newTrunk on a port of its own: the TLS trunk with alternates has one stub for each address.
+func (e *env) newTrunkOn(port int, cfg *tls.Config, onMsg func(conn *tls.Conn, msg string)) (*trunkSrv, error) {
+	addr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(e.ip, fmt.Sprint(port)))
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +147,9 @@ func (e *env) newTrunk(cfg *tls.Config, onMsg func(conn *tls.Conn, msg string)) 
 }
 
 func (s *trunkSrv) serve(e *env, raw net.Conn, base *tls.Config, onMsg func(conn *tls.Conn, msg string)) {
+	s.mu.Lock()
+	s.conns = append(s.conns, raw)
+	s.mu.Unlock()
 	var sni string
 	cfg := base.Clone()
 	cfg.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {

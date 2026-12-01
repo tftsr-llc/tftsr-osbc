@@ -1397,6 +1397,11 @@ failure_route[MEDIA_FAIL] {
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
 	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"))) {
 		if (ds_next_dst()) {
+{{- if .TLSAlt}}
+			route(TLSALTNEXT);
+			# An address that has not shown a certificate naming the trunk gets no call: the cleanup below ends this one.
+			if ($var(tlsfail) != 1) {
+{{- end}}
 			route(ALT_RURI);
 			$dlg_var(to_trunk) = $du;
 			route(LOG_OK_R);
@@ -1409,6 +1414,9 @@ failure_route[MEDIA_FAIL] {
 				exit;
 			}
 			# the new branch could not be sent: the cleanup below frees the call slot and the media session
+{{- if .TLSAlt}}
+			}
+{{- end}}
 		}
 	}
 {{- end}}
@@ -1467,6 +1475,7 @@ type mainData struct {
 	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
 	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
 	Failover           bool   // a trunk has alternate addresses: the dispatcher module
+	TLSAlt             bool   // a TLS trunk has alternate addresses: each address has its own certificate check
 	CAC                bool   // a trunk has max_calls
 	CPS                bool   // a trunk has max_cps
 	CapProfiles        string // the dialog profiles of the capped trunks
@@ -1531,6 +1540,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	}
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
+	d.TLSAlt = len(tlsAltTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.CPS = len(cpsTrunks(c)) > 0
@@ -1627,6 +1637,7 @@ func routes(c config.Config) string {
 		}
 		if set := failoverSet(c, t.Name); set > 0 {
 			b.WriteString(failoverSelect(set, t.Name))
+			b.WriteString(tlsAddrGate(t, set))
 			b.WriteString("\t\treturn;\n\t}\n")
 			continue
 		}

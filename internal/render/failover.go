@@ -15,7 +15,8 @@ import (
 // A trunk with alternate addresses is a Kamailio dispatcher set: the list file names the addresses in priority order, the module
 // pings each one with an OPTIONS and marks one down after two misses, and a call goes to the first address that is up.
 // An address that answers a call with 408 or 503, or not at all, hands the call to the next one (failure_route[MEDIA_FAIL]).
-// Only UDP and TCP trunks with IP addresses for now: a TLS trunk's certificate has to be checked per address.
+// A TLS trunk's addresses are in the set too, but out of service until the TLS probe (tls_probe.go) has seen a certificate that
+// names the trunk on that address: the script sets their state, the plain OPTIONS probe below does not touch them.
 
 // DispatcherListPath is where the generated address list is installed.
 const DispatcherListPath = "/etc/kamailio/dispatcher.list"
@@ -51,8 +52,12 @@ func dispatcherList(c config.Config) string {
 		for _, a := range t.Alternates {
 			addrs = append(addrs, net.JoinHostPort(config.CanonicalHost(a.Host), strconv.Itoa(a.Port)))
 		}
+		flags := 8 // probed by the script
+		if t.Transport == "tls" {
+			flags = 1 // out of service until a probe has verified the certificate on the address
+		}
 		for k, a := range addrs {
-			fmt.Fprintf(&b, "%d sip:%s;transport=%s 8 %d\n", i+1, a, t.Transport, 100-k)
+			fmt.Fprintf(&b, "%d sip:%s;transport=%s %d %d\n", i+1, a, t.Transport, flags, 100-k)
 		}
 	}
 	return b.String()
@@ -89,6 +94,9 @@ func failoverProbeRoutes(c config.Config, tlsToo bool) string {
 	var b strings.Builder
 	b.WriteString("\n# Every 5 s (the rtimer module): an OPTIONS to each address of a trunk with alternates. An address whose previous probe was\n# still unanswered at this tick has missed it (the transaction's own timeout is far longer than a tick).\nroute[DSPROBE] {\n")
 	for i, t := range ts {
+		if t.Transport == "tls" {
+			continue // its probe is the TLS probe, which needs the trunk's client profile and checks the certificate
+		}
 		addrs := []string{net.JoinHostPort(config.CanonicalHost(t.Host), strconv.Itoa(t.Port))}
 		for _, a := range t.Alternates {
 			addrs = append(addrs, net.JoinHostPort(config.CanonicalHost(a.Host), strconv.Itoa(a.Port)))
@@ -102,7 +110,7 @@ func failoverProbeRoutes(c config.Config, tlsToo bool) string {
 			fmt.Fprintf(&b, "\t$uac_req(callid) = \"dsprobe.\" + $TS + \".%d.%d\";\n\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t$uac_req(evparam) = \"%s\";\n\t$uac_req(evroute) = 1;\n\tuac_req_send();\n", i, k, key)
 		}
 	}
-	b.WriteString("}\n")
+	b.WriteString("\treturn;\n}\n") // a route with no statement (every address is a TLS one) does not parse
 	// Any answer shows the address is alive, even an error (a carrier may refuse an OPTIONS from an unknown sender); only the
 	// local 408 of a probe nobody answered is not one, and it is ignored (the tick counts the miss).
 	b.WriteString("\n# The answer to an address probe: $uac_req(evparam) is ds|<set>|<uri>.\nroute[DSREPLY] {\n")
@@ -114,7 +122,7 @@ func failoverProbeRoutes(c config.Config, tlsToo bool) string {
 	b.WriteString("\tif ($var(dsn) >= 2) {\n\t\tif ($sht(dsdown=>$var(dsk)) == $null) {\n\t\t\txlog(\"L_WARN\", \"trunk address $var(dsu) is down: its OPTIONS probe was not answered twice\\n\");\n\t\t}\n\t\t$sht(dsdown=>$var(dsk)) = 1;\n\t\t$var(dsst) = \"i\";\n\t\troute(DSSET);\n\t}\n}\n")
 	// The module has no script function for this; its RPC does it (jsonrpc_exec runs it inside the process). The values written
 	// are the state letter and the group and address of the probe, nothing a remote party chose.
-	b.WriteString("\n# $var(dsst) = a or i for the address $var(dsu) of set $var(dsg).\nroute[DSSET] {\n\t$var(dsj) = \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"dispatcher.set_state\\\",\\\"params\\\":[\\\"\" + $var(dsst) + \"\\\",\\\"\" + $var(dsg) + \"\\\",\\\"\" + $var(dsu) + \"\\\"],\\\"id\\\":1}\";\n\tjsonrpc_exec(\"$var(dsj)\");\n}\n")
+	b.WriteString("\n# $var(dsst) = a or i for the address $var(dsu) of set $var(dsg).\nroute[DSSET] {\n\t$var(dsj) = \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"dispatcher.set_state\\\",\\\"params\\\":[\\\"\" + $var(dsst) + \"\\\",\" + $var(dsg) + \",\\\"\" + $var(dsu) + \"\\\"],\\\"id\\\":1}\";\n\tjsonrpc_exec(\"$var(dsj)\");\n}\n")
 	if !tlsToo {
 		b.WriteString("\n# The probes' answers.\nevent_route[uac:reply] {\n\tif ($(uac_req(evparam){s.substr,0,3}) == \"ds|\") {\n\t\troute(DSREPLY);\n\t}\n}\n")
 	}
