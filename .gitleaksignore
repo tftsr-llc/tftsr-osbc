@@ -1,4 +1,4 @@
-# The one historic finding: a fake key in a test of the TLS model (merged as da0fc68), a fixture that made sure a key pasted into a field is refused. Later commits build it at run time.
-da0fc681f2254802284cfb6e833208341c2b6380:internal/config/tls_test.go:private-key:138
-# The development PUBLIC license key in a release-guard test (merged as 6fa176b, then replaced by its SHA-256): a public key is meant to be public, and the private seed is not in this repository.
-6fa176b64f4d263d70114cae99809d3033fb52e8:internal/license/release_test.go:generic-api-key:13
+# The one historic finding: a fake key in a test of the TLS model (commit 73cfcc4 since the history was rewritten on 2026-12-01), a fixture that made sure a key pasted into a field is refused. Later commits build it at run time.
+73cfcc439006be5a9762ccdd5d28e95477336346:internal/config/tls_test.go:private-key:138
+# The development PUBLIC license key in a release-guard test (commit 8753e5e since the history was rewritten on 2026-12-01, then replaced by its SHA-256): a public key is meant to be public, and the private seed is not in this repository.
+8753e5effdca723d5d3005227f57b7227014a460:internal/license/release_test.go:generic-api-key:13
