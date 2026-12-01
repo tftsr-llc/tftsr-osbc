@@ -85,7 +85,7 @@ func TestARetransmissionIsNotRefusedByTheCapAndTheRefusalLogIsBudgeted(t *testin
 	if !strings.Contains(block, "$var(retx) != 1") {
 		t.Errorf("the cap is checked for a retransmission:\n%s", block)
 	}
-	if !strings.Contains(block, "route(LOG_OK);") || !strings.Contains(block, "$var(logok) == 1") {
+	if !strings.Contains(block, "route(LOG_OK_T);") || !strings.Contains(block, "$var(logok) == 1") {
 		t.Errorf("the refusal's log line is not budgeted:\n%s", block)
 	}
 	if !strings.Contains(f["kamailio.cfg"], "$var(retx) = 1;") {

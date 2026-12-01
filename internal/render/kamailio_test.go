@@ -1683,3 +1683,52 @@ func TestTheMarkerRouteNeverReadsTheParsedRequestURI(t *testing.T) {
 		}
 	}
 }
+
+// Every log line a peer can make the SBC write goes through a log budget: a trunk that sends garbage replies, or a caller that sends
+// malformed requests, must not fill the log. Both generated scripts are read (kamailio.cfg and routes.cfg), for a plain, a failover,
+// an emergency and a TLS configuration. The line before the log line must open the budget's guard. The exceptions name why the line is
+// bounded some other way.
+func TestEveryLogLineIsBudgetedOrBoundedAnotherWay(t *testing.T) {
+	exempt := map[string]string{
+		"log lines suppressed":            "the budget's own summary, once a second at most",
+		"no trusted host name resolved":   "written by the timer, not on a peer's account",
+		"could not be sent, the trunk's":  "needs a failed t_reply (memory exhaustion), at most once per call",
+		"its certificate is not verified": "written by the probe timer, once per probe",
+		"is up again":                     "once per change of an address's state",
+		"is down: its OPTIONS probe":      "once per change of an address's state",
+	}
+	tlsAlt := withTLS()
+	tlsAlt.Trunks[0].Alternates = []config.Alternate{{Host: "203.0.113.6", Port: 5060}}
+	limited := withCap()
+	limited.Trunks[0].MaxCPS, limited.Trunks[0].CPSBurst = 2, 3
+	configs := map[string]config.Config{"plain": base(), "failover": withAlternates(), "emergency": emergencyConfig(), "tls": tlsAlt, "limits": limited}
+	for name, c := range configs {
+		f := renderEmergency(t, c)
+		for _, file := range []string{"kamailio.cfg", "routes.cfg"} {
+			lines := strings.Split(f[file], "\n")
+			for i, l := range lines {
+				if !strings.Contains(l, "xlog(") || strings.HasPrefix(strings.TrimSpace(l), "#") {
+					continue
+				}
+				skip := false
+				for e := range exempt {
+					skip = skip || strings.Contains(l, e)
+				}
+				if !skip && (i < 2 || strings.TrimSpace(lines[i-1]) != "if ($var(logok) == 1) {" || !strings.HasPrefix(strings.TrimSpace(lines[i-2]), "route(LOG_OK")) {
+					t.Errorf("%s %s: line %d is not directly under a log budget call and its guard: %s", name, file, i+1, strings.TrimSpace(l))
+				}
+			}
+		}
+	}
+}
+
+// The egress script (JavaScript) logs through its own per-worker limit: it never calls KSR.warn or KSR.err except from warn().
+func TestTheEgressScriptLogsOnlyThroughItsLimit(t *testing.T) {
+	js := mustRender(t, base())["osbc-egress.js"]
+	if js == "" {
+		t.Skip("no egress script is rendered for this configuration")
+	}
+	if strings.Count(js, "KSR.warn(") != 1 || strings.Contains(js, "KSR.err(") || strings.Contains(js, "KSR.info(") {
+		t.Errorf("the egress script writes log lines outside warn():\n%s", js)
+	}
+}

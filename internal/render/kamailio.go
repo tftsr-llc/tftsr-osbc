@@ -442,8 +442,7 @@ route[COUNT] {
 }
 
 # route[LOG_OK] sets $var(logok) = 1 for at most 20 warnings a second, so traffic from outside cannot fill the log.
-# route[LOG_OK_T] is the same with a budget of its own, for the refusals of trusted sources (an emergency call that
-# was turned away must be logged even while strangers use up the first budget). When a second ends with lines
+# route[LOG_OK_T] is the same with a budget of its own, for the refusals of trusted sources (a trusted source's call turned away must be logged even while strangers use up the first budget). When a second ends with lines
 # left out, the first line of the next second says how many.
 route[LOG_OK] {
 	$var(lp) = "l";
@@ -452,6 +451,12 @@ route[LOG_OK] {
 
 route[LOG_OK_T] {
 	$var(lp) = "lt";
+	route(LOG_BUDGET);
+}
+
+# route[LOG_OK_R]: the budget of the lines a reply from a trunk causes, so a trunk that misbehaves cannot hide the refusals of trusted sources.
+route[LOG_OK_R] {
+	$var(lp) = "lr";
 	route(LOG_BUDGET);
 }
 
@@ -807,7 +812,10 @@ route[INDIALOG_PEER] {
 
 # Ends a call whose first answer was refused, on both legs, and releases its media session.
 route[ENDCALL] {
-	xlog("L_WARN", "call $ci: its answer was refused, ending it\n");
+	route(LOG_OK_R);
+	if ($var(logok) == 1) {
+		xlog("L_WARN", "call $ci: its answer was refused, ending it\n");
+	}
 	# An early-offer session is released here (the dialog end releases a late-offer one); BYEs from the dialog module
 	# do not pass through route[RELAY].
 	if ($dlg_var(media) == "1") {
@@ -1019,7 +1027,10 @@ route[RELAY] {
 			jsdt_run("osbc_srtp");
 			if ($var(srtpok) != 1) {
 				$var(egress) = 1;
-				xlog("L_WARN", "SDP from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+				route(LOG_OK);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "SDP from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+				}
 			}
 		}
 		if ($var(egress) == 0) {
@@ -1075,7 +1086,10 @@ route[RELAY] {
 				# A hang-up whose body is not SDP must still reach the other leg, or it stays up (and holds a call
 				# slot) until its timers end it: it goes on without the body it should not have carried. (A BYE
 				# that carries an SDP is refused above: that is a protocol violation, not a hang-up.)
-				xlog("L_WARN", "body of a $rm from $si refused: the $rm goes on without it\n");
+				route(LOG_OK);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "body of a $rm from $si refused: the $rm goes on without it\n");
+				}
 				# (set_body with an empty text changes nothing: a single blank line replaces the body)
 				set_body("\r\n", "text/plain");
 			} else {
@@ -1135,13 +1149,19 @@ reply_route {
 	# for byte, SDP and all, unanchored. Requests are protected by sanity_check; a reply is not. Drop it (the
 	# trunk's retransmissions time out and the caller gets a 408: fail closed).
 	if ($rb == $null) {
-		xlog("L_WARN", "unparseable reply from $si dropped\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "unparseable reply from $si dropped\n");
+		}
 		drop;
 	}
 	# Two Content-Length headers on ANY reply, with or without a body: Kamailio uses the first and a
 	# downstream parser that takes the last reads, over TCP, the next bytes (the anchored 200, say) as body.
 	if ($(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null) {
-		xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		}
 		drop;
 	}
 	if (!t_check_trans()) {
@@ -1227,7 +1247,10 @@ onreply_route[MEDIA_REPLY] {
 	# ambiguous and the media session unusable; refuse to forward it.
 	if ($ft == $tt) {
 		$var(ok) = 0;
-		xlog("L_WARN", "reply with To-tag equal to From-tag from $si refused\n");
+		route(LOG_OK_R);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply with To-tag equal to From-tag from $si refused\n");
+		}
 		if (status =~ "^1") {
 			drop;
 		}
@@ -1237,7 +1260,10 @@ onreply_route[MEDIA_REPLY] {
 	} else if ($var(multisdp) == 1) {
 		# More than one SDP part: only the first would be anchored. Refuse the reply like an unusable one.
 		$var(ok) = 0;
-		xlog("L_WARN", "reply from $si with several SDP parts refused\n");
+		route(LOG_OK_R);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with several SDP parts refused\n");
+		}
 		if (status =~ "^1") {
 			drop;
 		}
@@ -1266,7 +1292,10 @@ onreply_route[MEDIA_REPLY] {
 				jsdt_run("osbc_srtp");
 				if ($var(srtpok) != 1) {
 					$var(egress) = 1;
-					xlog("L_WARN", "answer from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+					route(LOG_OK_R);
+					if ($var(logok) == 1) {
+						xlog("L_WARN", "answer from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+					}
 				}
 			}
 			if ($var(egress) == 0) {
@@ -1281,7 +1310,10 @@ onreply_route[MEDIA_REPLY] {
 			}
 			if ($var(mediaok) != 1) {
 				$var(ok) = 0;
-				xlog("L_ERR", "media relay failed, or the SDP still names another media address, on a reply from $si\n");
+				route(LOG_OK_R);
+				if ($var(logok) == 1) {
+					xlog("L_ERR", "media relay failed, or the SDP still names another media address, on a reply from $si\n");
+				}
 				# A late-offer first INVITE: this very reply created the session (even a refused offer
 				# leaves a call object), and nothing else will delete it.
 				if (is_method("INVITE") && $cs == $dlg_var(init_cseq) && $dlg_var(media) == $null) {
@@ -1313,7 +1345,10 @@ onreply_route[MEDIA_REPLY] {
 		route(NONSDP_CHECK);
 		if ($var(egress) == 1) {
 			$var(ok) = 0;
-			xlog("L_WARN", "reply body from $si refused: it names a media address\n");
+			route(LOG_OK_R);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "reply body from $si refused: it names a media address\n");
+			}
 			if (status =~ "^1") {
 				drop;
 			}
@@ -1368,7 +1403,10 @@ failure_route[MEDIA_FAIL] {
 		if (ds_next_dst()) {
 			route(ALT_RURI);
 			$dlg_var(to_trunk) = $du;
-			xlog("L_WARN", "call $ci: the trunk's address failed, trying $du\n");
+			route(LOG_OK_R);
+			if ($var(logok) == 1) {
+				xlog("L_WARN", "call $ci: the trunk's address failed, trying $du\n");
+			}
 			t_set_fr(0, 3000);
 			t_on_failure("MEDIA_FAIL");
 			if (t_relay()) {
@@ -1390,7 +1428,7 @@ failure_route[MEDIA_FAIL] {
 	# A 3xx answer from a trunk that does not pass redirects: the caller is told 502, and never sees the Contact the trunk chose.
 	# (In a failure route $si is the source of the original request: the reply's is $T_rpl($si).)
 	if (t_check_status("3[0-9][0-9]") && ({{.BlockRedirects}})) {
-		route(LOG_OK);
+		route(LOG_OK_R);
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "call $ci: redirect from $T_rpl($si) refused, the policy of trunk $dlg_var(trunk_id) is block\n");
 		}

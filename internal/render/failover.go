@@ -63,7 +63,7 @@ func dispatcherList(c config.Config) string {
 func failoverSelect(set int, name string) string {
 	return fmt.Sprintf("\t\t$var(failover) = 1;\n"+
 		"\t\tif (!ds_select_dst(\"%d\", \"8\")) {\n"+
-		"\t\t\txlog(\"L_ERR\", \"trunk %s: no address is up, call refused\\n\");\n"+
+		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_ERR\", \"trunk %s: no address is up, call refused\\n\");\n\t\t\t}\n"+
 		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"+
 		"\t\troute(ALT_RURI);\n", set, name)
 }

@@ -71,7 +71,7 @@ func capCheck(c config.Config, t config.Trunk) string {
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
 	fmt.Fprintf(&b, "\t\tif (get_profile_size(\"%s\", \"$var(capn)\")) {\n", capProfile(c, t))
 	refuse := func(indent, counter string) string {
-		return fmt.Sprintf("%s$var(sk) = \"%s\";\n%sroute(STAT_INC);\n%sroute(LOG_OK);\n%sif ($var(logok) == 1) {\n%s\txlog(\"L_WARN\", \"trunk %s: call refused, $var(capn) calls are held (cap %d)\\n\");\n%s}\n%ssl_send_reply(\"503\", \"Service Unavailable\");\n%sexit;\n",
+		return fmt.Sprintf("%s$var(sk) = \"%s\";\n%sroute(STAT_INC);\n%sroute(LOG_OK_T);\n%sif ($var(logok) == 1) {\n%s\txlog(\"L_WARN\", \"trunk %s: call refused, $var(capn) calls are held (cap %d)\\n\");\n%s}\n%ssl_send_reply(\"503\", \"Service Unavailable\");\n%sexit;\n",
 			indent, counter, indent, indent, indent, indent, t.Name, t.MaxCalls, indent, indent, indent)
 	}
 	if c.Emergency != nil {
@@ -160,7 +160,7 @@ func cpsCheck(c config.Config, t config.Trunk) string {
 	w("if ($var(cpsok) == 0) {")
 	w("\t$var(sk) = \"cps_refused\";")
 	w("\troute(STAT_INC);")
-	w("\troute(LOG_OK);")
+	w("\troute(LOG_OK_T);")
 	w("\tif ($var(logok) == 1) {")
 	w("\t\txlog(\"L_WARN\", \"trunk %s: call refused, the rate limit (%d calls a second, burst %d) is reached\\n\");", t.Name, t.MaxCPS, burst)
 	w("\t}")

@@ -2228,7 +2228,10 @@ func TestAReplyKamailioCannotParseIsDroppedNotRelayedRaw(t *testing.T) {
 	}
 	s := startSBC(t, func(f Files) {
 		weaken(t, f, `if ($rb == $null) {
-		xlog("L_WARN", "unparseable reply from $si dropped\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "unparseable reply from $si dropped\n");
+		}
 		drop;
 	}`, `if (false) {
 		drop;
@@ -2296,7 +2299,10 @@ func TestATwoContentLengthReplyWithoutABodyIsDropped(t *testing.T) {
 	}
 	s2 := startSBC(t, func(f Files) {
 		weaken(t, f, `	if ($(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null) {
-		xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		}
 		drop;
 	}`, `	if (false) {
 		drop;
@@ -2475,7 +2481,10 @@ func TestASecondContentLengthInCompactFormDropsTheReply(t *testing.T) {
 	}
 	s2 := startSBC(t, func(f Files) {
 		weaken(t, f, `	if ($(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null) {
-		xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with two Content-Length headers dropped\n");
+		}
 		drop;
 	}`, `	if (false) {
 		drop;

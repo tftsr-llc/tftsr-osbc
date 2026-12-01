@@ -30,7 +30,7 @@ func TestARateLimitedTrunkRefusesACallWhenItsBucketIsEmptyBeforeAnythingIsSent(t
 		"$var(cpstok) >= 1",         // a call takes one
 		`$var(sk) = "cps_refused";`, // counted
 		"$var(retx) != 1",           // a retransmission is not judged again
-		"route(LOG_OK);",            // the log line has the shared budget
+		"route(LOG_OK_T);",          // the log line has the budget of trusted sources
 		`sl_send_reply("503"`,
 		`sht_unlock("cps=>tok_1");`,
 	} {

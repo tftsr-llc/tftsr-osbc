@@ -235,8 +235,18 @@ function addrs(line, skip4) {
 
 function allowed(x) { return x.v === 4 ? ADV4[x.a] === true : ADV6[x.a] === true; }
 
+// A peer decides how many of these lines are written, so each worker writes at most LOGMAX a second (a second's lines
+// beyond that are dropped without a count).
+var LOGMAX = 5, logSec = -1, logN = 0;
+function warn(msg) {
+  var s = KSR.pv.get("$Ts");
+  if (s !== logSec) { logSec = s; logN = 0; }
+  logN++;
+  if (logN <= LOGMAX) { KSR.warn(msg); }
+}
+
 function refuse(why, line) {
-  KSR.warn("osbc-egress: " + why + ": " + line.substring(0, 200) + "\n");
+  warn("osbc-egress: " + why + ": " + line.substring(0, 200) + "\n");
   return 1;
 }
 
@@ -365,21 +375,21 @@ function srtpOK(body) {
 
 function osbc_srtp() {
   var ok = 0;
-  try { ok = srtpOK(KSR.pv.get("$rb")); } catch (e) { KSR.warn("osbc-egress: " + e + "\n"); }
+  try { ok = srtpOK(KSR.pv.get("$rb")); } catch (e) { warn("osbc-egress: " + e + "\n"); }
   KSR.pv.seti("$var(srtpok)", ok);
   return 1;
 }
 
 function osbc_pre() {
   var bad = 1;
-  try { bad = scan("pre"); } catch (e) { KSR.warn("osbc-egress: " + e + "\n"); }
+  try { bad = scan("pre"); } catch (e) { warn("osbc-egress: " + e + "\n"); }
   KSR.pv.seti("$var(egress)", bad);
   return 1;
 }
 
 function osbc_post() {
   var bad = 1;
-  try { bad = scan("post"); } catch (e) { KSR.warn("osbc-egress: " + e + "\n"); }
+  try { bad = scan("post"); } catch (e) { warn("osbc-egress: " + e + "\n"); }
   KSR.pv.seti("$var(egress)", bad);
   return 1;
 }

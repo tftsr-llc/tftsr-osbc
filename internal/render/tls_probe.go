@@ -44,7 +44,7 @@ func tlsGate(t config.Trunk) string {
 		return ""
 	}
 	return fmt.Sprintf("\t\tif ($sht(tlsok=>%s) == $null) {\n"+
-		"\t\t\txlog(\"L_WARN\", \"trunk %s: no verified certificate naming it yet, call refused\\n\");\n"+
+		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_WARN\", \"trunk %s: no verified certificate naming it yet, call refused\\n\");\n\t\t\t}\n"+
 		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
 		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+
 		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n", t.Name, t.Name)
@@ -137,7 +137,7 @@ func tlsProbeRoutes(c config.Config) string {
 	// An answer to a call sent over TLS that arrives any other way is not from the connection that was checked.
 	b.WriteString("\tif ($pr != \"tls\") {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$dlg_var(trunk_id)) = $null;\n\t\treturn;\n\t}\n")
 	b.WriteString("\t$var(tn) = $dlg_var(trunk_id);\n\troute(TLSNAME);\n\tif ($var(nameok) != 1) {\n\t\t$var(tlsbad) = 1;\n\t\t$sht(tlsok=>$var(tn)) = $null;\n")
-	b.WriteString("\t\txlog(\"L_ERR\", \"reply from $si: the certificate does not name trunk $var(tn), its media is refused\\n\");\n\t}\n}\n")
+	b.WriteString("\t\troute(LOG_OK_R);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_ERR\", \"reply from $si: the certificate does not name trunk $var(tn), its media is refused\\n\");\n\t\t}\n\t}\n}\n")
 	return b.String()
 }
 
