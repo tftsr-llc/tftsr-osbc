@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
@@ -256,8 +257,39 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 			return 2
 		}
 	}
+	// The alarms are kept in the state directory. They go to the same collector as the audit log when there is one (RFC 5424 over TLS);
+	// without one nothing is delivered and the events are dropped as they are made, so the queue does not fill.
+	eng, err := alarm.New(filepath.Join(*state, "alarms.json"), nil)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	var alarmSink alarm.Sink = discardSink{}
+	if *sysAddr != "" {
+		sl, err := alarm.NewSyslog(alarm.SyslogConfig{Addr: *sysAddr, ServerName: *sysName, CAFile: *sysCA, CertFile: *sysCert, KeyFile: *sysKey})
+		if err != nil {
+			out(stderr, "osbc-api:", err)
+			return 2
+		}
+		alarmSink = sl
+		defer sl.Close() // runs after the delivery goroutine has stopped (below), so it is not closed under a write
+	}
+	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
+	actx, acancel := context.WithCancel(context.WithoutCancel(ctx))
+	alarmDone := make(chan struct{})
+	defer func() {
+		select { // the delivery goroutine has stopped before the connection is closed
+		case <-alarmDone:
+		case <-time.After(30 * time.Second):
+		}
+	}()
+	defer acancel()
+	go func() {
+		defer close(alarmDone)
+		alarm.Run(actx, eng, alarmSink, "syslog", 5*time.Second)
+	}()
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -317,6 +349,20 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		forwarding = fwd.Run(fctx)
 	}
 	ticking = cs.Run(ctx, time.Second) // reverts a commit that was not confirmed in time, also at the start
+	go func() {                        // the alarms that follow the license and the audit log
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			if err := srv.SyncAlarms(); err != nil {
+				out(stderr, "osbc-api: alarms:", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
 	out(stdout, "listening on", ln.Addr().String())
 	// connections from outside the access list are closed at accept, before any handshake
 	if err := api.Serve(ctx, api.NewListener(ln, prefixes, 0), api.NewHTTPServer(srv, cert, nil)); err != nil {
@@ -507,3 +553,8 @@ func publishedLicense(file string) func() api.LicenseStatus {
 func clockAcker(dir string) func(by string) error {
 	return func(by string) error { return license.WriteAckRequest(dir, by, time.Now()) }
 }
+
+// discardSink takes every event: with no collector there is nowhere to deliver to, and the alarms are still kept and shown.
+type discardSink struct{}
+
+func (discardSink) Send(context.Context, alarm.Event) error { return nil }

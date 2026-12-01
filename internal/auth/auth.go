@@ -39,13 +39,15 @@ const (
 	PermAuditRead    Permission = "audit.read"
 	// PermLicenseManage is what an administrator may do about the license (acknowledging a clock rollback).
 	PermLicenseManage Permission = "license.manage"
+	// PermAlarmAck is what an operator may do about an alarm: say that they have seen it.
+	PermAlarmAck Permission = "alarms.ack"
 )
 
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer:   {PermStatusRead: true, PermConfigRead: true},
-	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true},
+	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true},
 	RoleAuditor: {PermAuditRead: true},
 }
 

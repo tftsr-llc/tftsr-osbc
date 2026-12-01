@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
@@ -153,6 +154,8 @@ type Deps struct {
 	AuditForward func() ForwardStatus
 	// License, when set, says where the host's license stands (shown by the status route).
 	License func() LicenseStatus
+	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
+	Alarms *alarm.Engine
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
 	// process: the request is carried out within a minute or so).
 	AckClock func(by string) error
@@ -338,7 +341,7 @@ func New(d Deps) (*Server, error) {
 	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{},
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
-	s.routes = append(s.baseRoutes(), d.Extra...)
+	s.routes = append(append(s.baseRoutes(), s.alarmRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

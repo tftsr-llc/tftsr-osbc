@@ -187,6 +187,9 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 		return nil
 	}
 	s.outf("version: %s\ntime: %s\n", safe(st.Version), ts(st.Time))
+	if a := st.Alarms; a != nil {
+		s.outf("alarms: %d critical, %d major, %d minor, %d warning, %d info; %d not acknowledged (show alarms)\n", a.Critical, a.Major, a.Minor, a.Warning, a.Info, a.Unacknowledged)
+	}
 	if l := st.License; l != nil {
 		if l.Unlimited {
 			s.outf("license: %s, %s, unlimited sessions", safe(l.State), safe(l.Edition))
@@ -610,4 +613,74 @@ func checkToken(t string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Shell) showAlarms(ctx context.Context, args []string, _ string) error {
+	n := 5
+	if len(args) > 1 {
+		return errors.New("usage: show alarms [HISTORY]")
+	}
+	if len(args) == 1 {
+		var err error
+		if n, err = parseInt(args[0], 0, 500, "HISTORY"); err != nil {
+			return err
+		}
+	}
+	var a api.AlarmsResponse
+	raw, err := s.get(ctx, fmt.Sprintf("/v1/alarms?history=%d", n), &a)
+	if err != nil {
+		return err
+	}
+	if s.JSON {
+		s.printRaw(raw)
+		return nil
+	}
+	if len(a.Active) == 0 {
+		s.outln("no active alarms")
+	} else {
+		w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "NUMBER\tSEVERITY\tALARM\tSINCE\tACK\tDETAIL")
+		for _, x := range a.Active {
+			ack := "-"
+			if x.Acked {
+				ack = safe(x.AckedBy)
+			}
+			id := x.ID
+			if x.Key != "" {
+				id += " " + x.Key
+			}
+			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", x.Seq, safe(x.Severity), safe(id), ts(x.Raised), ack, safe(x.Detail))
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	if len(a.History) > 0 {
+		s.outln("cleared:")
+		w := tabwriter.NewWriter(s.Out, 0, 4, 2, ' ', 0)
+		for _, x := range a.History {
+			cleared := time.Time{}
+			if x.Cleared != nil {
+				cleared = *x.Cleared
+			}
+			id := x.ID
+			if x.Key != "" {
+				id += " " + x.Key
+			}
+			_, _ = fmt.Fprintf(w, "  %d\t%s\t%s\t%s to %s\n", x.Seq, safe(x.Severity), safe(id), ts(x.Raised), ts(cleared))
+		}
+		return w.Flush()
+	}
+	return nil
+}
+
+func (s *Shell) alarmAck(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 1, "alarm ack NUMBER"); err != nil {
+		return err
+	}
+	n, err := parseInt(args[0], 1, 1<<31-1, "NUMBER")
+	if err != nil {
+		return err
+	}
+	return s.Client.Do(ctx, "POST", fmt.Sprintf("/v1/alarms/%d/ack", n), nil, nil, nil)
 }

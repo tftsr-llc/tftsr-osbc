@@ -52,6 +52,12 @@ type harness struct {
 
 func newHarness(t *testing.T, extra ...Route) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil, extra...)
+}
+
+// newHarnessWith is newHarness with a change to the server's dependencies.
+func newHarnessWith(t *testing.T, mod func(*Deps), extra ...Route) *harness {
+	t.Helper()
 	base := t.TempDir()
 	store, err := auth.NewStoreCost(filepath.Join(base, "auth", "auth.json"), 1000)
 	if err != nil {
@@ -66,8 +72,12 @@ func newHarness(t *testing.T, extra ...Route) *harness {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	clk := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
-	srv, err := New(Deps{Auth: store, Audit: log, AuditDir: dir, AuditKey: key, Version: "test", Now: clk.now, Extra: extra,
-		Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("10.0.0.0/8")}})
+	deps := Deps{Auth: store, Audit: log, AuditDir: dir, AuditKey: key, Version: "test", Now: clk.now, Extra: extra,
+		Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("10.0.0.0/8")}}
+	if mod != nil {
+		mod(&deps)
+	}
+	srv, err := New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}

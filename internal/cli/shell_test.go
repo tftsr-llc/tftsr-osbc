@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
@@ -795,4 +796,37 @@ func TestInterruptCancelsTheRunningCommandAndTheShellGoesOn(t *testing.T) {
 	if err := s.Exec(context.Background(), "show whoami"); err != nil {
 		t.Errorf("the shell must go on after an interrupt: %v", err)
 	}
+}
+
+func TestAlarmsAreShownAndAcknowledged(t *testing.T) {
+	eng, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnvWith(t, func(d *api.Deps) { d.Alarms = eng })
+	e.user("alice", auth.RoleAdmin)
+	e.user("vera", auth.RoleViewer)
+	_ = eng.Raise("license.grace", "", "ends 2027-03-01")
+	_ = eng.Raise("trunk.tls", "pbx", "no verified certificate")
+	_ = eng.Raise("audit.forward.failing", "", "")
+	_ = eng.Clear("audit.forward.failing", "")
+
+	s, out, _ := e.loggedIn("alice")
+	run(t, s, "show alarms", "show status")
+	for _, want := range []string{"license.grace", "critical", "trunk.tls pbx", "ends 2027-03-01", "cleared:", "audit.forward.failing", "alarms: 1 critical, 1 major", "2 not acknowledged"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	out.Reset()
+	run(t, s, "alarm ack 1", "show alarms")
+	if !strings.Contains(out.String(), "alice") {
+		t.Errorf("the acknowledgement is not shown:\n%s", out)
+	}
+	for _, bad := range []string{"alarm ack", "alarm ack x", "alarm ack 0", "alarm ack 99", "show alarms 1 2", "show alarms 501"} {
+		fails(t, s, bad, "")
+	}
+	v, _, _ := e.loggedIn("vera")
+	fails(t, v, "alarm ack 2", "forbidden")
+	run(t, v, "show alarms")
 }

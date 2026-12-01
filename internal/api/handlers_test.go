@@ -152,7 +152,7 @@ func TestMeSaysWhoAndWhat(t *testing.T) {
 	r := h.do("GET", "/v1/me", h.login("oscar"), nil)
 	j := r.json(t)
 	perms, _ := j["permissions"].([]any)
-	if r.status != 200 || j["name"] != "oscar" || j["role"] != "operator" || j["kind"] != "session" || len(perms) != 3 || perms[0] != "config.edit" {
+	if r.status != 200 || j["name"] != "oscar" || j["role"] != "operator" || j["kind"] != "session" || len(perms) != 4 || perms[0] != "alarms.ack" {
 		t.Errorf("%d %s", r.status, r.body)
 	}
 }

@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// AlarmsResponse is the alarms: those active now (the most severe first) and the newest that were cleared.
+type AlarmsResponse struct {
+	Active  []alarm.Alarm `json:"active"`
+	History []alarm.Alarm `json:"history"`
+	// Dropped is how many events for the delivery channels were dropped because their queue was full.
+	Dropped uint64 `json:"dropped_events,omitempty"`
+}
+
+// AlarmSummary is the count of active alarms by severity, in the status.
+type AlarmSummary struct {
+	Critical int `json:"critical"`
+	Major    int `json:"major"`
+	Minor    int `json:"minor"`
+	Warning  int `json:"warning"`
+	Info     int `json:"info"`
+	// Unacknowledged counts the active alarms nobody has acknowledged.
+	Unacknowledged int `json:"unacknowledged"`
+}
+
+func summarize(active []alarm.Alarm) *AlarmSummary {
+	s := &AlarmSummary{}
+	for _, a := range active {
+		switch a.Severity {
+		case alarm.Critical:
+			s.Critical++
+		case alarm.Major:
+			s.Major++
+		case alarm.Minor:
+			s.Minor++
+		case alarm.Warning:
+			s.Warning++
+		case alarm.Info:
+			s.Info++
+		}
+		if !a.Acked {
+			s.Unacknowledged++
+		}
+	}
+	return s
+}
+
+func (s *Server) alarmRoutes() []Route {
+	return []Route{
+		{Method: http.MethodGet, Path: "/v1/alarms", OperationID: "alarms.list", Summary: "The active alarms and the newest cleared ones (query: history, 0 to 500, default 20)",
+			Auth: AuthPermission, Permission: auth.PermStatusRead, Response: AlarmsResponse{}, Handler: s.alarmList},
+		{Method: http.MethodPost, Path: "/v1/alarms/{seq}/ack", OperationID: "alarms.ack", Summary: "Say that you have seen an active alarm (it stays active until its condition goes)",
+			Auth: AuthPermission, Permission: auth.PermAlarmAck, Audited: true, Handler: s.alarmAck},
+	}
+}
+
+func (s *Server) alarmList(c *Call) (any, error) {
+	if s.deps.Alarms == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this service keeps no alarms")
+	}
+	n := 20
+	if v := c.R.URL.Query().Get("history"); v != "" {
+		k, err := strconv.Atoi(v)
+		if err != nil || k < 0 || k > alarm.MaxHistory {
+			return nil, errf(http.StatusBadRequest, "invalid", "history is 0 to %d", alarm.MaxHistory)
+		}
+		n = k
+	}
+	return AlarmsResponse{Active: s.deps.Alarms.Active(), History: s.deps.Alarms.History(n), Dropped: s.deps.Alarms.Dropped()}, nil
+}
+
+func (s *Server) alarmAck(c *Call) (any, error) {
+	if s.deps.Alarms == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this service keeps no alarms")
+	}
+	seq, err := strconv.ParseUint(c.R.PathValue("seq"), 10, 64)
+	if err != nil {
+		return nil, errf(http.StatusBadRequest, "invalid", "an alarm is named by its number")
+	}
+	c.Target(fmt.Sprintf("alarm:%d", seq))
+	switch err := s.deps.Alarms.Ack(seq, c.P.Name); {
+	case err == nil:
+		return nil, nil
+	case errors.Is(err, alarm.ErrNotActive):
+		return nil, errf(http.StatusNotFound, "not_found", "there is no active alarm %d", seq)
+	default:
+		s.deps.Logf("api: acknowledging an alarm: %v", err)
+		return nil, errf(http.StatusInternalServerError, "alarm_state_unwritable", "the acknowledgement could not be kept")
+	}
+}
+
+// alarmManaged are the alarms the service itself decides from what it knows (the license, the audit log): it raises them while the
+// condition is true and clears them when it is not. Others (the probes of the signalling service) are raised by their own sources.
+var alarmManaged = []string{"license.grace", "license.expired", "license.support_ended", "license.build_grace", "license.build_not_covered",
+	"license.clock", "license.time_sources", "audit.forward.failing", "audit.rotation.failing"}
+
+// AlarmConditions are the alarms that are true for what the service knows now. A nil license or forwarding status is nothing known.
+func AlarmConditions(l *LicenseStatus, f *ForwardStatus, rotationFailing bool) []alarm.Condition {
+	var out []alarm.Condition
+	add := func(id, detail string) { out = append(out, alarm.Condition{ID: id, Detail: detail}) }
+	if l != nil {
+		switch l.State {
+		case "grace":
+			add("license.grace", "the grace period ends "+l.GraceEnds.UTC().Format("2006-01-02"))
+		case "expired":
+			add("license.expired", "")
+		case "support_ended":
+			add("license.support_ended", "")
+		case "build_grace":
+			add("license.build_grace", "the grace period ends "+l.GraceEnds.UTC().Format("2006-01-02"))
+		case "build_not_covered":
+			add("license.build_not_covered", "")
+		case "clock_locked":
+			add("license.clock", "the license clock guard is locked")
+		}
+		if l.Clock != nil && l.Clock.Mode != "ok" && l.State != "clock_locked" {
+			add("license.clock", "the clock was found to have gone back ("+strconv.FormatInt(l.Clock.BehindSeconds, 10)+" s)")
+		}
+		if t := l.TimeSources; t != nil && (t.State == "unexpected" || t.State == "missing") {
+			add("license.time_sources", "time sources: "+t.State)
+		}
+	}
+	if f != nil && f.Error != "" {
+		add("audit.forward.failing", "")
+	}
+	if rotationFailing {
+		add("audit.rotation.failing", "")
+	}
+	return out
+}
+
+// SyncAlarms raises and clears the alarms the service decides itself, from the license and the audit log as the status route shows them.
+func (s *Server) SyncAlarms() error {
+	if s.deps.Alarms == nil {
+		return nil
+	}
+	var l *LicenseStatus
+	if s.deps.License != nil {
+		v := s.deps.License()
+		l = &v
+	}
+	var f *ForwardStatus
+	if s.deps.AuditForward != nil {
+		v := s.deps.AuditForward()
+		f = &v
+	}
+	return s.deps.Alarms.Sync(alarmManaged, AlarmConditions(l, f, s.deps.Audit.RotateError() != nil))
+}

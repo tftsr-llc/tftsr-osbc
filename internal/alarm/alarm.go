@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package alarm is the persistent alarm engine of the management plane: a closed catalogue of alarms, raised and cleared by the
+// conditions the services see, kept on disk across restarts (an alarm that vanishes with a restart hides the very thing a restart may
+// have caused), acknowledged by a named user, and handed to the delivery channels as events that are kept until a channel has taken them.
+package alarm
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Severity of an alarm. The order is the order of importance.
+type Severity string
+
+// The severities.
+const (
+	Critical Severity = "critical"
+	Major    Severity = "major"
+	Minor    Severity = "minor"
+	Warning  Severity = "warning"
+	Info     Severity = "info"
+)
+
+// Bounds. A flood of conditions can fill none of them: what does not fit is refused with an error the caller logs.
+const (
+	MaxActive  = 500
+	MaxHistory = 500
+	MaxPending = 1000
+	MaxDetail  = 512
+	MaxKey     = 64
+	// Repeat is how often a critical alarm that is still active is delivered again.
+	Repeat = 24 * time.Hour
+)
+
+// Def is one alarm of the catalogue.
+type Def struct {
+	ID       string
+	Severity Severity
+	Title    string
+}
+
+// Catalogue is the closed set of alarms this build can raise. docs/ALARMS.md lists it, and a test keeps the two together.
+var Catalogue = []Def{
+	{"license.grace", Critical, "The license has expired: the system is in its grace period and is not operating under a valid license"},
+	{"license.expired", Critical, "The license and its grace period have ended: 911 features and Enterprise capacity are off"},
+	{"license.support_ended", Major, "Updates are no longer covered by the license"},
+	{"license.build_grace", Major, "This build is not covered by the license and runs in its grace period"},
+	{"license.build_not_covered", Critical, "This build is not covered by the license"},
+	{"license.clock", Critical, "The system clock was found to have gone back, or the license clock guard is locked"},
+	{"license.time_sources", Major, "The host's time sources are not the ones a subscription license requires"},
+	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},
+	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
+	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},
+	{"alarm.delivery.failing", Major, "Alarms cannot be delivered to a destination"},
+}
+
+// Lookup returns the catalogue entry of an id.
+func Lookup(id string) (Def, bool) {
+	for _, d := range Catalogue {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return Def{}, false
+}
+
+// Alarm is one alarm that was raised. Active alarms have no Cleared time.
+type Alarm struct {
+	Seq      uint64     `json:"seq"`
+	ID       string     `json:"id"`
+	Key      string     `json:"key,omitempty"`
+	Severity Severity   `json:"severity"`
+	Title    string     `json:"title"`
+	Detail   string     `json:"detail,omitempty"`
+	Raised   time.Time  `json:"raised"`
+	Updated  time.Time  `json:"updated"`
+	Sent     time.Time  `json:"sent"` // when the alarm was last handed to the channels (raised or repeated)
+	Acked    bool       `json:"acked,omitempty"`
+	AckedBy  string     `json:"acked_by,omitempty"`
+	AckedAt  *time.Time `json:"acked_at,omitempty"`
+	Cleared  *time.Time `json:"cleared,omitempty"`
+}
+
+// Event is what the delivery channels are given: an alarm was raised, repeated, acknowledged or cleared.
+type Event struct {
+	Seq   uint64    `json:"seq"`  // the event's number: a channel says up to which it has taken them
+	Kind  string    `json:"kind"` // raised, repeated, acked, cleared
+	Time  time.Time `json:"time"`
+	Alarm Alarm     `json:"alarm"`
+}
+
+// Condition is a thing that is true now: an alarm that should be active.
+type Condition struct {
+	ID     string
+	Key    string
+	Detail string
+}
+
+type file struct {
+	Version int     `json:"version"`
+	Next    uint64  `json:"next"`
+	NextEv  uint64  `json:"next_event"`
+	Active  []Alarm `json:"active"`
+	History []Alarm `json:"history"`
+	Pending []Event `json:"pending"`
+	Dropped uint64  `json:"dropped"`
+}
+
+// Engine holds the alarms. It is safe for concurrent use.
+type Engine struct {
+	path string
+	now  func() time.Time
+
+	mu   sync.Mutex
+	f    file
+	logf func(format string, args ...any)
+}
+
+var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
+
+// New opens the state file (made, mode 0600, when there is none). A file that cannot be read, is of another version, names an alarm that
+// is not in the catalogue, or can be read by others is refused: the engine does not start from a state it cannot trust.
+func New(path string, now func() time.Time) (*Engine, error) {
+	if now == nil {
+		now = time.Now
+	}
+	e := &Engine{path: path, now: now, f: file{Version: 1, Next: 1, NextEv: 1}}
+	b, err := readState(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return e, nil
+	case err != nil:
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&e.f); err != nil {
+		return nil, fmt.Errorf("alarm: the state file is damaged: %w", err)
+	}
+	if e.f.Version != 1 {
+		return nil, fmt.Errorf("alarm: the state file is of version %d, this build reads 1", e.f.Version)
+	}
+	if e.f.Next == 0 {
+		e.f.Next = 1
+	}
+	if e.f.NextEv == 0 {
+		e.f.NextEv = 1
+	}
+	for _, list := range [][]Alarm{e.f.Active, e.f.History} {
+		for i := range list {
+			a := &list[i]
+			d, ok := Lookup(a.ID)
+			if !ok || !keyRe.MatchString(a.Key) {
+				return nil, fmt.Errorf("alarm: the state file names an alarm this build does not know (%q)", a.ID)
+			}
+			a.Severity, a.Title = d.Severity, d.Title // what this build says, not what the file says
+			a.Detail, a.AckedBy = clean(a.Detail), clean(a.AckedBy)
+			if a.Seq >= e.f.Next {
+				e.f.Next = a.Seq + 1
+			}
+		}
+	}
+	if len(e.f.Active) > MaxActive || len(e.f.History) > MaxHistory || len(e.f.Pending) > MaxPending {
+		return nil, errors.New("alarm: the state file holds more than the bounds allow")
+	}
+	var lastEv uint64
+	for i := range e.f.Pending {
+		ev := &e.f.Pending[i]
+		if ev.Seq == 0 || ev.Seq <= lastEv {
+			return nil, errors.New("alarm: the events in the state file are not numbered in increasing order")
+		}
+		lastEv = ev.Seq
+		switch ev.Kind {
+		case "raised", "repeated", "acked", "cleared":
+		default:
+			return nil, fmt.Errorf("alarm: the state file holds an event of kind %q", ev.Kind)
+		}
+		d, ok := Lookup(ev.Alarm.ID)
+		if !ok || !keyRe.MatchString(ev.Alarm.Key) {
+			return nil, fmt.Errorf("alarm: the state file holds an event for an alarm this build does not know (%q)", ev.Alarm.ID)
+		}
+		ev.Alarm.Severity, ev.Alarm.Title = d.Severity, d.Title
+		ev.Alarm.Detail, ev.Alarm.AckedBy = clean(ev.Alarm.Detail), clean(ev.Alarm.AckedBy)
+		if ev.Seq >= e.f.NextEv {
+			e.f.NextEv = ev.Seq + 1
+		}
+	}
+	return e, nil
+}
+
+// readState reads the state file through one open descriptor that is not a link, and checks that very file: regular, readable by its owner
+// only, of a sane size.
+func readState(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) //nolint:gosec // the engine's own state file, checked below
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("alarm: %s must be a regular file readable only by its owner", filepath.Base(path))
+	}
+	if fi.Size() > 8<<20 {
+		return nil, errors.New("alarm: the state file is too large")
+	}
+	return io.ReadAll(io.LimitReader(f, 8<<20+1))
+}
+
+// save writes the state: a temporary file in the same directory, synced, then renamed over the old one. The caller holds e.mu.
+func (e *Engine) save() error {
+	b, err := json.Marshal(e.f)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(e.path), ".alarms-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := tmp.Write(b); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, e.path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	// the rename itself is made durable: without this a power loss can bring the old state back (an acknowledgement lost, a cleared alarm active)
+	d, err := os.Open(filepath.Dir(e.path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Sync(); err != nil {
+		// the new state is the file on disk now: it is not "not kept". Only the durability of the rename is in doubt, and that is said.
+		if e.logf != nil {
+			e.logf("alarm: the directory of the state file could not be synced: %v", err)
+		}
+	}
+	return nil
+}
+
+// clean makes a detail one line of printable text of at most MaxDetail bytes.
+func clean(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0xfffd:
+			// dropped
+		default:
+			b.WriteRune(r)
+		}
+		if b.Len() >= MaxDetail {
+			break
+		}
+	}
+	out := b.String()
+	if len(out) > MaxDetail {
+		out = strings.ToValidUTF8(out[:MaxDetail], "")
+	}
+	return out
+}
+
+func (e *Engine) find(id, key string) int {
+	for i, a := range e.f.Active {
+		if a.ID == id && a.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// queue adds an event for the channels. The oldest is dropped (and counted) when the queue is full. The caller holds e.mu.
+func (e *Engine) queue(kind string, a Alarm) {
+	if len(e.f.Pending) >= MaxPending {
+		e.f.Pending = e.f.Pending[1:]
+		e.f.Dropped++
+	}
+	e.f.Pending = append(e.f.Pending, Event{Seq: e.f.NextEv, Kind: kind, Time: e.now().UTC(), Alarm: a})
+	e.f.NextEv++
+}
+
+// snapshot copies the state, and commit saves it or, when the save fails, puts the copy back: a change that could not be kept is not
+// shown, queued or reported as done.
+func (e *Engine) snapshot() file {
+	s := e.f
+	s.Active = append([]Alarm(nil), s.Active...)
+	s.History = append([]Alarm(nil), s.History...)
+	s.Pending = append([]Event(nil), s.Pending...)
+	return s
+}
+
+func (e *Engine) commit(prev file) error {
+	if err := e.save(); err != nil {
+		e.f = prev
+		return fmt.Errorf("alarm: the state could not be kept: %w", err)
+	}
+	return nil
+}
+
+// Raise makes the alarm active, or shows it was seen again (its detail and update time change; nothing is delivered). A new alarm is
+// queued for the channels.
+func (e *Engine) Raise(id, key, detail string) error {
+	d, ok := Lookup(id)
+	if !ok {
+		return fmt.Errorf("alarm: %q is not in the catalogue", id)
+	}
+	if !keyRe.MatchString(key) {
+		return fmt.Errorf("alarm: %q is not a valid key (at most %d of letters, digits and _ . : | [ ] -)", key, MaxKey)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.now().UTC()
+	detail = clean(detail)
+	if i := e.find(id, key); i >= 0 {
+		// seen again: the time is kept in memory; the file is written only when the detail changed (an alarm seen every 30 s must not wear the disk)
+		e.f.Active[i].Updated = now
+		if e.f.Active[i].Detail == detail {
+			return nil
+		}
+		prev := e.snapshot()
+		e.f.Active[i].Detail = detail
+		return e.commit(prev)
+	}
+	if len(e.f.Active) >= MaxActive {
+		return fmt.Errorf("alarm: %d alarms are active, no more can be raised", MaxActive)
+	}
+	prev := e.snapshot()
+	a := Alarm{Seq: e.f.Next, ID: id, Key: key, Severity: d.Severity, Title: d.Title, Detail: detail, Raised: now, Updated: now, Sent: now}
+	e.f.Next++
+	e.f.Active = append(e.f.Active, a)
+	e.queue("raised", a)
+	return e.commit(prev)
+}
+
+// Clear ends an active alarm and keeps it in the history. An alarm that is not active is nothing to clear.
+func (e *Engine) Clear(id, key string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i := e.find(id, key)
+	if i < 0 {
+		return nil
+	}
+	prev := e.snapshot()
+	now := e.now().UTC()
+	a := e.f.Active[i]
+	a.Cleared = &now
+	a.Updated = now
+	e.f.Active = append(e.f.Active[:i], e.f.Active[i+1:]...)
+	e.f.History = append(e.f.History, a)
+	if len(e.f.History) > MaxHistory {
+		e.f.History = e.f.History[len(e.f.History)-MaxHistory:]
+	}
+	e.queue("cleared", a)
+	return e.commit(prev)
+}
+
+// Sync makes the active alarms of the managed ids the ones of conds: those are raised (or seen again), the others of the managed ids are
+// cleared. An alarm of another id is not touched, so a source owns the ids it names. A condition that cannot be raised does not stop
+// the others; the errors are joined.
+func (e *Engine) Sync(managed []string, conds []Condition) error {
+	var errs []error
+	want := map[[2]string]bool{}
+	for _, c := range conds {
+		want[[2]string{c.ID, c.Key}] = true
+		if err := e.Raise(c.ID, c.Key, c.Detail); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	own := map[string]bool{}
+	for _, id := range managed {
+		own[id] = true
+	}
+	for _, a := range e.Active() {
+		if own[a.ID] && !want[[2]string{a.ID, a.Key}] {
+			if err := e.Clear(a.ID, a.Key); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ErrNotActive says an alarm is not active: it was never raised, or it has cleared.
+var ErrNotActive = errors.New("alarm: no such active alarm")
+
+// Ack records that a user has seen an active alarm. The alarm stays active until its condition goes. A second acknowledgement of an alarm
+// that is acknowledged changes nothing and queues nothing (it must not be a way to fill the queue of events).
+func (e *Engine) Ack(seq uint64, by string) error {
+	if strings.TrimSpace(by) == "" {
+		return errors.New("alarm: an acknowledgement names who made it")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range e.f.Active {
+		if e.f.Active[i].Seq != seq {
+			continue
+		}
+		if e.f.Active[i].Acked {
+			return nil
+		}
+		prev := e.snapshot()
+		now := e.now().UTC()
+		a := &e.f.Active[i]
+		a.Acked, a.AckedBy, a.AckedAt, a.Updated = true, clean(by), &now, now
+		e.queue("acked", *a)
+		return e.commit(prev)
+	}
+	return ErrNotActive
+}
+
+// Tick queues the repeat of every critical alarm that is still active and was last delivered a day ago or more.
+func (e *Engine) Tick() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.now().UTC()
+	changed := false
+	prev := e.snapshot()
+	for i := range e.f.Active {
+		a := &e.f.Active[i]
+		if a.Severity == Critical && now.Sub(a.Sent) >= Repeat {
+			a.Sent = now
+			e.queue("repeated", *a)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return e.commit(prev)
+}
+
+// Active returns the active alarms, the most severe first and the oldest first within a severity.
+func (e *Engine) Active() []Alarm {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := append([]Alarm(nil), e.f.Active...)
+	rank := map[Severity]int{Critical: 0, Major: 1, Minor: 2, Warning: 3, Info: 4}
+	sort.SliceStable(out, func(i, j int) bool {
+		if rank[out[i].Severity] != rank[out[j].Severity] {
+			return rank[out[i].Severity] < rank[out[j].Severity]
+		}
+		return out[i].Seq < out[j].Seq
+	})
+	return out
+}
+
+// History returns the newest n cleared alarms, newest first.
+func (e *Engine) History(n int) []Alarm {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h := e.f.History
+	if n < len(h) {
+		h = h[len(h)-n:]
+	}
+	out := make([]Alarm, len(h))
+	for i, a := range h {
+		out[len(h)-1-i] = a
+	}
+	return out
+}
+
+// Pending returns the events no channel has taken yet, oldest first.
+func (e *Engine) Pending() []Event {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Event(nil), e.f.Pending...)
+}
+
+// Done drops the events up to and including the number seq: a channel has taken them. The events are gone from memory even when the state
+// cannot be written (they are then delivered again after a restart: at least once, not again on every cycle); the failure is reported.
+func (e *Engine) Done(seq uint64) {
+	e.mu.Lock()
+	n := 0
+	for n < len(e.f.Pending) && e.f.Pending[n].Seq <= seq {
+		n++
+	}
+	if n == 0 {
+		e.mu.Unlock()
+		return
+	}
+	e.f.Pending = e.f.Pending[n:]
+	err := e.save()
+	e.mu.Unlock()
+	if err != nil {
+		e.report("alarm: the state could not be kept after delivering events: %v", err)
+	}
+}
+
+// SetLogf says where the engine's channel runner reports what it could not do.
+func (e *Engine) SetLogf(f func(format string, args ...any)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.logf = f
+}
+
+func (e *Engine) report(format string, args ...any) {
+	e.mu.Lock()
+	f := e.logf
+	e.mu.Unlock()
+	if f != nil {
+		f(format, args...)
+	}
+}
+
+// Dropped is how many events were dropped because the queue was full.
+func (e *Engine) Dropped() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.f.Dropped
+}

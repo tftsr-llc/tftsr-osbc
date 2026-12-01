@@ -31,7 +31,7 @@ func TestCompletingCommandWords(t *testing.T) {
 	}{
 		"a word":                       {"he", 0, []string{"help"}},
 		"the second word":              {"show c", 5, []string{"config"}},
-		"every second word":            {"show ", 5, []string{"audit", "config", "status", "tokens", "users", "version", "whoami"}},
+		"every second word":            {"show ", 5, []string{"alarms", "audit", "config", "status", "tokens", "users", "version", "whoami"}},
 		"the third word":               {"show config ", 12, []string{"candidate", "diff", "running", "versions"}},
 		"an abbreviation before":       {"sh config r", 10, []string{"running"}},
 		"abbreviations all the way":    {"sh co ru", 6, []string{"running"}},

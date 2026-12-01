@@ -118,6 +118,8 @@ type StatusResponse struct {
 	AuditForward *ForwardResponse `json:"audit_forward,omitempty"`
 	// License is present when the service knows where the host's license stands.
 	License *LicenseResponse `json:"license,omitempty"`
+	// Alarms counts the active alarms by severity; present when the service keeps alarms.
+	Alarms *AlarmSummary `json:"alarms,omitempty"`
 	// Source is where the corresponding source of this build is offered (AGPL-3.0-only, section 13).
 	Source SourceResponse `json:"source"`
 }
@@ -322,6 +324,9 @@ func (s *Server) status(*Call) (any, error) {
 	}
 	if s.deps.License != nil {
 		out.License = licenseResponse(s.deps.License())
+	}
+	if s.deps.Alarms != nil {
+		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
 	return out, nil
 }
