@@ -7,7 +7,7 @@ To be written alongside the implementation (install, upgrade, HA, backup, troubl
 The image ships `osbc-api`, `osbc-apply`, `osbc-audit` and `osbc-render` in `/usr/sbin`, the units `osbc-api.service`, `osbc-apply.service`
 and `osbc-apply.path`, the user `osbc` and `/usr/lib/tmpfiles.d/osbc.conf` (`/etc/osbc` 0710 root:kamailio, `/var/lib/osbc` and its `audit` and
 `config` directories 0700 osbc, `/etc/osbc-api` 0750 root:osbc for the service's configuration, certificate and key, the spool
-`/var/spool/osbc-apply` 2770 osbc; the user osbc has the fixed id 250). The management service runs as **osbc, with no capabilities**;
+`/var/spool/osbc-apply` 2770 osbc, `/var/lib/osbc-license` 0700 root (the clock guard), `/var/spool/osbc-license` 2770 osbc (requests to acknowledge a clock rollback); the user osbc has the fixed id 250). The management service runs as **osbc, with no capabilities**;
 it cannot install files, run commands or reach systemd. A configuration commit leaves a request in the spool; the helper `osbc-apply`
 (started as root by `osbc-apply.path` when a request appears, in the group osbc, with no capabilities either) parses the configuration
 again with the strict reader, renders and installs the Kamailio files, runs `kamailio -c`, restarts Kamailio and writes the answer back.

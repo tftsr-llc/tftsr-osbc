@@ -59,7 +59,7 @@ subscriptions (not evaluation, not perpetual); the one grace a perpetual license
 1. v2 entitlements and `Evaluate` states (`unlimited`, `perpetual`, `major`, `updates_until`), with the build date and major compiled in.
 2. The key ring and issuer certificates in the verifier; revocation list; fuzz targets for the chain.
 3. Editions `psap` and `business`; the `rural` and `nonprofit` attestation record.
-4. The notices (alarm, banners, status field) from LICENSING.md; a daily re-evaluation; the clock-rollback defence.
+4. The notices (alarm, banners, status field) from LICENSING.md; a daily re-evaluation (the publisher runs every five minutes); the clock-rollback defence is done (2026-12-01, see [LICENSING.md](LICENSING.md#clock-rollback)).
 5. The license server (private repo): issuing, the hosted service, the fleet-management side ([FLEET-MANAGEMENT.md](FLEET-MANAGEMENT.md)).
 
 ## How slice 1 reads a v2 license

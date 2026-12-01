@@ -231,6 +231,9 @@ const (
 	// StateBuildNotCovered is the end of StateBuildGrace: the perpetual license is still valid, but this build is not covered by it (a later
 	// major, or released after the end of its updates), so the free tier applies. The cure is to install a covered build, not to renew.
 	StateBuildNotCovered State = "build_not_covered"
+	// StateClockLocked is a license whose clock was found behind the highest time the host has seen, and nobody put it right within ClockGrace:
+	// the free tier applies until the clock is right (time synchronisation) or an administrator acknowledges the rollback.
+	StateClockLocked State = "clock_locked"
 )
 
 // Status is the result of Evaluate.

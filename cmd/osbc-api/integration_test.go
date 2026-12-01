@@ -174,3 +174,108 @@ func TestTheImageCarriesNoMachineID(t *testing.T) {
 		t.Fatalf("/etc/machine-id of the image is not empty: %v %s", err, out)
 	}
 }
+
+// TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken starts the image with systemd and checks what the shipped units do for the clock-rollback
+// guard: the publisher, sandboxed as it ships, makes its private state, asks the kernel about the clock (the adjtimex call must pass the system call
+// filter), finds a rollback in a state that was planted ahead of the clock, and takes the request that the service's user leaves in the spool
+// (through the path unit), recording who asked.
+func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	name := fmt.Sprintf("osbc-clock-systemd-%d", time.Now().UnixNano())
+	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
+		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
+	ex := func(script string) (string, error) {
+		out, err := exec.CommandContext(ctx, "docker", "exec", name, "sh", "-c", script).CombinedOutput() //nolint:gosec // constants
+		return string(out), err
+	}
+	if out, err := ex(`i=0; until systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do i=$((i+1)); [ $i -le 60 ] || { systemctl is-system-running; exit 1; }; sleep 1; done`); err != nil {
+		t.Skipf("systemd did not come up in the container: %v\n%s", err, out)
+	}
+	out, err := ex(`set -eu
+systemd-tmpfiles --create
+systemctl start osbc-license-publish.service
+test "$(stat -c %a /var/lib/osbc-license /var/lib/osbc-license/clock.key /var/lib/osbc-license/clock.state /var/spool/osbc-license | tr '\n' ' ')" = "700 600 600 2770 " && echo "state-private"
+grep -q '"state":"free"' /run/osbc-license/status.json && ! grep -q '"clock"' /run/osbc-license/status.json && echo "fine-clock-says-nothing"`)
+	t.Logf("first run:\n%s", out)
+	// ProtectClock=yes would deny adjtimex whatever the system call filter says (a separate filter for the clock calls), and the helper could then never
+	// see that the clock is synchronised
+	for _, unit := range []string{"osbc-apply.service", "osbc-license-publish.service"} {
+		if out, err := ex(`systemctl show -p ProtectClock ` + unit); err != nil || strings.TrimSpace(out) != "ProtectClock=no" {
+			t.Fatalf("%s must not protect the clock: %q %v", unit, out, err)
+		}
+	}
+	if out, err := ex(`systemctl show -p ProcSubset osbc-apply.service`); err != nil || strings.TrimSpace(out) != "ProcSubset=all" {
+		t.Fatalf("the helper that renders the configuration reads the uptime and the boot id from /proc for the clock guard: %q %v", out, err)
+	}
+	if err != nil || !strings.Contains(out, "state-private") || !strings.Contains(out, "fine-clock-says-nothing") {
+		t.Fatalf("the publisher must make the guard's state privately and publish a fine clock: %v", err)
+	}
+	// plant a state whose mark is 60 days ahead of the container's clock (made with the same code, under a key of our own, then given to the container)
+	dir := t.TempDir()
+	g := &license.ClockGuard{Dir: dir, Synced: func() bool { return false }}
+	if _, err := g.Observe(time.Now().Add(60 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"clock.key", "clock.state"} {
+		if out, err := exec.CommandContext(ctx, "docker", "cp", filepath.Join(dir, f), name+":/var/lib/osbc-license/"+f).CombinedOutput(); err != nil { //nolint:gosec // constants
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	out, err = ex(`set -eu
+chown root:root /var/lib/osbc-license/clock.key /var/lib/osbc-license/clock.state
+chmod 0600 /var/lib/osbc-license/clock.key /var/lib/osbc-license/clock.state
+systemctl start osbc-license-publish.service
+cat /run/osbc-license/status.json; echo`)
+	t.Logf("with a planted mark:\n%s", out)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(out, `"mode":"rollback"`) {
+		// the kernel of this Docker does not call the clock synchronised: a rollback, which keeps the features
+		out, err = ex(`set -eu
+systemctl enable --now osbc-license-clock-ack.path
+runuser -u osbc -- sh -c 'umask 007; printf "{\"by\":\"alice\",\"at\":\"%s\"}\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /var/spool/osbc-license/ack-clock.json'
+i=0; until grep -q '"acked_by":"alice"' /run/osbc-license/status.json; do i=$((i+1)); [ $i -le 30 ] || { journalctl -u osbc-license-publish --no-pager | tail -n 20; ls -l /var/spool/osbc-license; echo "not taken"; exit 1; }; sleep 1; done
+test ! -e /var/spool/osbc-license/ack-clock.json && echo "request-taken"
+grep -q '"mode":"ok"' /run/osbc-license/status.json && echo "clock-ok-after-ack"
+journalctl -u osbc-license-publish --no-pager | grep -c "acknowledged by alice"`)
+		t.Logf("acknowledged:\n%s", out)
+		if err != nil || !strings.Contains(out, "request-taken") || !strings.Contains(out, "clock-ok-after-ack") {
+			t.Fatalf("the path unit must start the publisher, which takes the request of the service's user: %v", err)
+		}
+		return
+	}
+	// a synchronised clock is trusted: the mark was ahead, and is brought back; the request of the service's user is still taken (and refused: there
+	// is nothing to acknowledge), which shows that the path unit, the group and the spool directory work
+	if strings.Contains(out, `"clock"`) {
+		t.Fatalf("a synchronised clock behind the mark is a correction, not a rollback")
+	}
+	out, err = ex(`set -eu
+systemctl enable --now osbc-license-clock-ack.path
+runuser -u osbc -- sh -c 'umask 007; printf "{\"by\":\"alice\",\"at\":\"%s\"}\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /var/spool/osbc-license/ack-clock.json'
+i=0; until journalctl -u osbc-license-publish --no-pager | grep -q "nothing to acknowledge"; do i=$((i+1)); [ $i -le 30 ] || { journalctl -u osbc-license-publish --no-pager | tail -n 20; ls -l /var/spool/osbc-license; echo "not taken"; exit 1; }; sleep 1; done
+test ! -e /var/spool/osbc-license/ack-clock.json && echo "request-taken"`)
+	t.Logf("a request with nothing to acknowledge:\n%s", out)
+	if err != nil || !strings.Contains(out, "request-taken") {
+		t.Fatalf("the path unit must start the publisher, which takes the request of the service's user: %v", err)
+	}
+	// the service's user cannot make systemd give up on the path units by writing requests as fast as it can (a start limit would leave the license file
+	// unwatched and the acknowledgements stale)
+	out, err = ex(`set -eu
+for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	runuser -u osbc -- sh -c 'umask 007; printf "{\"by\":\"alice\",\"at\":\"%s\"}\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /var/spool/osbc-license/t.$$ && mv /var/spool/osbc-license/t.$$ /var/spool/osbc-license/ack-clock.json'
+	sleep 0.4
+done
+sleep 3
+systemctl is-active osbc-license-clock-ack.path osbc-license-publish.path | tr '\n' ' '
+systemctl show osbc-license-publish.service -p Result | tr '\n' ' '`)
+	t.Logf("a burst of requests:\n%s", out)
+	if err != nil || strings.Count(out, "active") < 2 || strings.Contains(out, "inactive") || strings.Contains(out, "failed") || strings.Contains(out, "start-limit") {
+		t.Fatalf("the path units must stay active under a burst of requests: %v", err)
+	}
+	t.Log("the kernel of this Docker says the clock is synchronised: the mark was corrected (the rollback half is not run)")
+}

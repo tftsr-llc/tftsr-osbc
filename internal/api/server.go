@@ -152,9 +152,12 @@ type Deps struct {
 	AuditForward func() ForwardStatus
 	// License, when set, says where the host's license stands (shown by the status route).
 	License func() LicenseStatus
+	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
+	// process: the request is carried out within a minute or so).
+	AckClock func(by string) error
 }
 
-// LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace or build_not_covered.
+// LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked.
 type LicenseStatus struct {
 	State        string
 	Edition      string
@@ -163,6 +166,20 @@ type LicenseStatus struct {
 	Expires      time.Time
 	GraceEnds    time.Time
 	UpdatesUntil time.Time
+	// Clock is what the clock-rollback guard says; nil while the clock is fine and was never acknowledged.
+	Clock *ClockStatus
+}
+
+// ClockStatus is the guard's verdict as the status route shows it. Mode is ok, rollback or locked.
+type ClockStatus struct {
+	Mode             string
+	Since            time.Time
+	GraceEnds        time.Time
+	BehindSeconds    int64
+	GraceUsedSeconds int64
+	Tampered         bool
+	AckedAt          time.Time
+	AckedBy          string
 }
 
 // ForwardStatus is what the status route says about the forwarding of the audit log. Error is the forwarder's own text and stays out of the

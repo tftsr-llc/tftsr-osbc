@@ -63,7 +63,10 @@ type env struct {
 	client func(token string) *Client
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with a say in the server's dependencies (the license, for one).
+func newEnvWith(t *testing.T, more func(*api.Deps)) *env {
 	t.Helper()
 	base := t.TempDir()
 	store, err := auth.NewStoreCost(filepath.Join(base, "auth", "auth.json"), 1000)
@@ -84,8 +87,12 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
-	srv, err := api.New(api.Deps{Auth: store, Audit: log, AuditDir: adir, AuditKey: key, Version: "test", Extra: api.ConfigRoutes(cs),
-		Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	deps := api.Deps{Auth: store, Audit: log, AuditDir: adir, AuditKey: key, Version: "test", Extra: api.ConfigRoutes(cs),
+		Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+	if more != nil {
+		more(&deps)
+	}
+	srv, err := api.New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}

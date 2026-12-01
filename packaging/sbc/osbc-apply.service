@@ -21,12 +21,14 @@ UMask=0022
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
-SystemCallFilter=@system-service
+# adjtimex: asks the kernel whether the clock is synchronised (the license clock guard; it only reads)
+SystemCallFilter=@system-service adjtimex
 SystemCallErrorNumber=EPERM
 IPAddressDeny=any
 ProtectProc=invisible
-ProcSubset=pid
-ProtectClock=yes
+# (no ProcSubset=pid: the license clock guard reads /proc/uptime and the boot id under /proc/sys)
+# (no ProtectClock=yes: it denies adjtimex whatever SystemCallFilter says, even the read of the synchronised flag that the clock guard needs; the empty
+# CapabilityBoundingSet already removes CAP_SYS_TIME and PrivateDevices hides the RTC)
 ProtectHostname=yes
 ProtectKernelLogs=yes
 RestrictNamespaces=yes

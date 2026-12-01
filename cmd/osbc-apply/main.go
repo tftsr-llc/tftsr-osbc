@@ -36,7 +36,7 @@ func main() {
 	_ = license.VendorKey() // a build with a bad vendor key stops here
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root, licenseFile string, log io.Writer) applyspool.Applier {
 		ap := cfgstore.NewSystemApplier(root)
-		ap.Entitlements = entitlements(licenseFile, license.VendorKey(), license.HostID, time.Now, log)
+		ap.Entitlements = entitlements(licenseFile, license.VendorKey(), license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
 		return ap
 	}))
 }
@@ -134,7 +134,7 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseF
 // entitlements gives the applier what the host's license allows, read afresh at every apply, so that a license installed (or one that
 // expired) takes effect at the next commit. A license that is refused, or a machine that has no id to bind it to, is the free tier, and the
 // journal says why: the SBC must go on rendering, and the reason is for the operator, not for SIP peers.
-func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, error), now func() time.Time, log io.Writer) func() license.Entitlements {
+func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, error), now func() time.Time, log io.Writer, clock func(time.Time) license.ClockReport) func() license.Entitlements {
 	return func() license.Entitlements {
 		id, err := hostID()
 		if err != nil {
@@ -151,6 +151,16 @@ func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, err
 		}
 		if n := license.V2Notice(st.State, st.UpdatesUntil, st.GraceEnds); n != "" {
 			_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE ("+string(st.State)+"):", n)
+		}
+		if clock != nil {
+			rep := clock(now())
+			if n := license.ClockNotice(license.PublishedClockOf(rep)); n != "" {
+				_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE (clock):", n)
+			}
+			if rep.Mode == license.ClockLocked {
+				_, _ = fmt.Fprintln(log, "osbc-apply: the clock was behind the highest time this host has seen for longer than the grace period, rendering for the free tier")
+				return license.Free()
+			}
 		}
 		return st.Entitlements
 	}

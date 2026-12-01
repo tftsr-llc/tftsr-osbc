@@ -1,22 +1,37 @@
 # Installed as /usr/lib/systemd/system/osbc-license-publish.service. Works out the state of the host's license as root (the hardware id the
 # license is bound to is readable by root only) and writes it to /run/osbc-license/status.json for the management service and
-# `osbc-license show`. Run at boot, when the license file changes (osbc-license-publish.path) and every hour (osbc-license-publish.timer),
+# `osbc-license show`. Run at boot, when the license file changes (osbc-license-publish.path) and every five minutes (osbc-license-publish.timer),
 # so that an expiry and the end of the grace period show up.
 [Unit]
 Description=OSBC license state (published for the management service)
+# after the time is synchronised where the host has a time source: the clock is judged by what the kernel then says (chrony-wait, where it is enabled,
+# makes the target wait for it)
+After=time-sync.target
+# the run is cheap and idempotent, and two path units start it: a member of the group osbc can write requests into the spool as fast as it likes, and
+# must not be able to make systemd give up on both path units (start-limit-hit) and leave the license file unwatched
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# a request that is not what it should be (a pipe put in its place) must not hold the run for ever
+TimeoutStartSec=2min
 ExecStart=/usr/sbin/osbc-license publish
 RuntimeDirectory=osbc-license
 RuntimeDirectoryMode=0755
+# the clock-rollback guard keeps its key and state here (root only; it must survive a reboot), and takes the requests of the management service
+# (a member of the group osbc writes them, and root without capabilities can read and remove them only as a member of that group)
+StateDirectory=osbc-license
+StateDirectoryMode=0700
+ReadWritePaths=-/var/spool/osbc-license
+SupplementaryGroups=osbc
 RuntimeDirectoryPreserve=yes
 UMask=0022
 
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
-SystemCallFilter=@system-service
+# adjtimex: asks the kernel whether the clock is synchronised (it only reads; setting the clock takes a capability this unit does not have)
+SystemCallFilter=@system-service adjtimex
 SystemCallErrorNumber=EPERM
 IPAddressDeny=any
 ProtectSystem=strict

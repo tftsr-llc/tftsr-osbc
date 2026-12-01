@@ -80,10 +80,10 @@ func TestEachRoleHasExactlyItsPermissions(t *testing.T) {
 	want := map[Role][]Permission{
 		RoleViewer:   {PermStatusRead, PermConfigRead},
 		RoleOperator: {PermStatusRead, PermConfigRead, PermConfigEdit},
-		RoleAdmin:    {PermStatusRead, PermConfigRead, PermConfigEdit, PermConfigCommit, PermUsersManage, PermAuditRead},
+		RoleAdmin:    {PermStatusRead, PermConfigRead, PermConfigEdit, PermConfigCommit, PermUsersManage, PermAuditRead, PermLicenseManage},
 		RoleAuditor:  {PermAuditRead},
 	}
-	all := []Permission{PermStatusRead, PermConfigRead, PermConfigEdit, PermConfigCommit, PermUsersManage, PermAuditRead}
+	all := []Permission{PermStatusRead, PermConfigRead, PermConfigEdit, PermConfigCommit, PermUsersManage, PermAuditRead, PermLicenseManage}
 	for role, perms := range want {
 		for _, p := range all {
 			has := false

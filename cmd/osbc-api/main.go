@@ -189,6 +189,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	cfgDir := fs.String("config-dir", defaultConfigDir, "the directory of the configuration store (running, candidate, history)")
 	root := fs.String("root", "", "single-process mode: install the generated configuration under this directory from this process (it must then run as root; for tests and development)")
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
+	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
@@ -253,7 +254,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), License: publishedLicense(*licenseStatus),
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -488,6 +489,15 @@ func publishedLicense(file string) func() api.LicenseStatus {
 		if err != nil {
 			return api.LicenseStatus{State: "unknown"}
 		}
-		return api.LicenseStatus{State: string(p.State), Edition: p.Edition, MaxSessions: p.MaxSessions, Unlimited: p.Unlimited, Expires: p.Expires, GraceEnds: p.GraceEnds, UpdatesUntil: p.UpdatesUntil}
+		l := api.LicenseStatus{State: string(p.State), Edition: p.Edition, MaxSessions: p.MaxSessions, Unlimited: p.Unlimited, Expires: p.Expires, GraceEnds: p.GraceEnds, UpdatesUntil: p.UpdatesUntil}
+		if c := p.Clock; c != nil {
+			l.Clock = &api.ClockStatus{Mode: string(c.Mode), Since: c.Since, GraceEnds: c.GraceEnds, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, AckedAt: c.AckedAt, AckedBy: c.AckedBy}
+		}
+		return l
 	}
+}
+
+// clockAcker leaves a request to acknowledge a clock rollback for the root helper that keeps the guard (this service cannot write its state).
+func clockAcker(dir string) func(by string) error {
+	return func(by string) error { return license.WriteAckRequest(dir, by, time.Now()) }
 }

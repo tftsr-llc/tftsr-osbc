@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,10 @@ const (
 	DefaultFile = "/etc/osbc-license/license.lic"
 	// DefaultStatusFile is where the root publisher writes the license state for the services that cannot work it out.
 	DefaultStatusFile = "/run/osbc-license/status.json"
+	// DefaultClockDir is where the clock-rollback guard keeps its key and state (root only; it must survive a reboot, so it is not under /run).
+	DefaultClockDir = "/var/lib/osbc-license"
+	// DefaultAckDir is where the management service leaves a request to acknowledge a clock rollback for the publisher to take.
+	DefaultAckDir = "/var/spool/osbc-license"
 	// StateFree is the state of a host with no license file, or with one that was refused: the free tier applies.
 	StateFree State = "free"
 )
@@ -150,8 +155,8 @@ func trustedOwner(fi os.FileInfo) bool {
 }
 
 // PublishMaxAge is how old a published state may be before ReadPublished stops believing it: the publisher runs at boot, when the license
-// file changes and every hour.
-const PublishMaxAge = 2 * time.Hour
+// file changes and every five minutes.
+const PublishMaxAge = 20 * time.Minute
 
 // Published is the license state as the root helper's publisher wrote it for the services that cannot work it out (the unprivileged service
 // cannot read the hardware id, so it cannot tell which host a license is for).
@@ -165,6 +170,108 @@ type Published struct {
 	// Unlimited says the sessions are unlimited (a psap license); UpdatesUntil is the end of the updates a perpetual license includes.
 	Unlimited    bool      `json:"unlimited,omitempty"`
 	UpdatesUntil time.Time `json:"updates_until,omitzero"`
+	// Clock is what the clock-rollback guard says; absent while the clock is fine and was never acknowledged.
+	Clock *PublishedClock `json:"clock,omitempty"`
+}
+
+// PublishedClock is the guard's verdict as the status shows it.
+type PublishedClock struct {
+	Mode          ClockMode `json:"mode"`
+	Since         time.Time `json:"since,omitzero"`
+	GraceEnds     time.Time `json:"grace_ends,omitzero"`
+	BehindSeconds int64     `json:"behind_seconds,omitempty"`
+	// GraceUsedSeconds is how much of the grace earlier rollbacks used; it stays used until a synchronised look or an acknowledgement.
+	GraceUsedSeconds int64     `json:"grace_used_seconds,omitempty"`
+	Tampered         bool      `json:"tampered,omitempty"`
+	AckedAt          time.Time `json:"acked_at,omitzero"`
+	AckedBy          string    `json:"acked_by,omitempty"`
+}
+
+// WithClock is st as the clock allows it: a lock takes the licensed features away (the free tier, with the license's own dates still shown); a
+// rollback that is still in its grace, and a clock that is fine, change nothing.
+func WithClock(st Status, rep ClockReport) Status {
+	if rep.Mode != ClockLocked {
+		return st
+	}
+	st.State, st.Entitlements = StateClockLocked, Free()
+	return st
+}
+
+// PublishedWithClock is PublishedOf with what the clock guard says.
+func PublishedWithClock(st Status, now time.Time, rep ClockReport) Published {
+	p := PublishedOf(st, now)
+	p.Clock = PublishedClockOf(rep)
+	return p
+}
+
+// PublishedClockOf is the guard's report as the published state carries it: nil for a clock that is fine and was never acknowledged.
+func PublishedClockOf(rep ClockReport) *PublishedClock {
+	if rep.Mode == ClockOK && rep.AckedAt.IsZero() && rep.Used <= 0 {
+		return nil
+	}
+	c := &PublishedClock{Mode: rep.Mode, Tampered: rep.Tampered, AckedBy: rep.AckedBy}
+	if rep.Used > 0 {
+		c.GraceUsedSeconds = int64(rep.Used / time.Second)
+	}
+	if !rep.Since.IsZero() {
+		c.Since = rep.Since.UTC()
+	}
+	if !rep.GraceEnds.IsZero() {
+		c.GraceEnds = rep.GraceEnds.UTC()
+	}
+	if !rep.AckedAt.IsZero() {
+		c.AckedAt = rep.AckedAt.UTC()
+	}
+	if rep.Behind > 0 {
+		c.BehindSeconds = int64(rep.Behind / time.Second)
+	}
+	return c
+}
+
+// DaysPhrase says a span in whole days, or "less than a day".
+func DaysPhrase(d time.Duration) string {
+	if n := int64(d / (24 * time.Hour)); n > 0 {
+		return strconv.FormatInt(n, 10) + " days"
+	}
+	return "less than a day"
+}
+
+// ClockNotice is what to tell an operator about the clock; empty when the clock is fine.
+func ClockNotice(c *PublishedClock) string {
+	if c == nil {
+		return ""
+	}
+	if c.Mode == ClockOK {
+		if c.GraceUsedSeconds <= 0 {
+			return ""
+		}
+		used := "less than a day"
+		if d := c.GraceUsedSeconds / 86400; d > 0 {
+			used = strconv.FormatInt(d, 10)
+		}
+		return "the system clock was wrong before: " + used + " of the " + strconv.Itoa(int(ClockGrace/(24*time.Hour))) +
+			" days of the clock grace are used, and a clock that goes wrong again has that much less. Check time synchronisation, or an administrator can clear it with the ack-clock command."
+	}
+	day := func(t time.Time) string { return t.UTC().Format("2006-01-02") }
+	how := " Fix the clock (time synchronisation) or, if it is right now, an administrator can acknowledge it with the ack-clock command."
+	behind := ""
+	if c.BehindSeconds > 0 {
+		behind = "the system clock is " + DaysPhrase(time.Duration(c.BehindSeconds)*time.Second) + " behind the highest time this host has seen"
+	}
+	if c.Tampered {
+		behind = "the record of the highest time this host has seen was missing or damaged"
+	}
+	if behind == "" {
+		behind = "the system clock was behind the highest time this host has seen"
+	}
+	if c.Mode == ClockLocked {
+		return behind + ": the grace period is over, so the free tier applies." + how
+	}
+	end := ""
+	if !c.GraceEnds.IsZero() {
+		end = " until " + day(c.GraceEnds)
+	}
+	return behind + ": the system goes on with every feature" + end + ", and then falls back to the free tier." + how
 }
 
 // PublishedOf is the state to publish for st, checked at now.
@@ -187,7 +294,15 @@ func PublishedOf(st Status, now time.Time) Published {
 
 // Publish writes the state to path (0644, atomically).
 func Publish(path string, st Status, now time.Time) error {
-	p := PublishedOf(st, now)
+	return publishFile(path, PublishedOf(st, now))
+}
+
+// PublishWithClock is Publish with what the clock guard says.
+func PublishWithClock(path string, st Status, now time.Time, rep ClockReport) error {
+	return publishFile(path, PublishedWithClock(st, now, rep))
+}
+
+func publishFile(path string, p Published) error {
 	b, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -238,7 +353,7 @@ func ReadPublished(path string, now time.Time) (Published, error) {
 		return Published{}, errors.New("data after the document")
 	}
 	switch p.State {
-	case StateFree, StateActive, StateGrace, StateExpired, StateSupportEnded, StateBuildGrace, StateBuildNotCovered:
+	case StateFree, StateActive, StateGrace, StateExpired, StateSupportEnded, StateBuildGrace, StateBuildNotCovered, StateClockLocked:
 	default:
 		return Published{}, errors.New("not a license state")
 	}
@@ -264,8 +379,33 @@ func (p Published) consistent() error {
 		return errors.New("sessions out of range")
 	case p.Unlimited && p.MaxSessions != 0:
 		return errors.New("unlimited sessions with a number")
-	case !p.UpdatesUntil.IsZero() && p.State != StateActive && p.State != StateSupportEnded && p.State != StateBuildGrace && p.State != StateBuildNotCovered:
+	case !p.UpdatesUntil.IsZero() && p.State != StateActive && p.State != StateSupportEnded && p.State != StateBuildGrace && p.State != StateBuildNotCovered && p.State != StateClockLocked:
 		return errors.New("an end of updates in a state that has none")
+	}
+	return p.consistentClock()
+}
+
+// consistentClock holds the clock part to the shapes PublishWithClock writes: a closed set of modes, a short printable name, a lock exactly when the
+// state is the lock.
+func (p Published) consistentClock() error {
+	c := p.Clock
+	if c == nil {
+		if p.State == StateClockLocked {
+			return errors.New("a clock lock without the clock")
+		}
+		return nil
+	}
+	switch {
+	case c.Mode != ClockOK && c.Mode != ClockRollback && c.Mode != ClockLocked:
+		return errors.New("not a clock mode")
+	case (c.Mode == ClockLocked) != (p.State == StateClockLocked):
+		return errors.New("the clock lock and the license state disagree")
+	case c.GraceUsedSeconds < 0 || c.GraceUsedSeconds > 1<<40:
+		return errors.New("a grace used by a wrong amount")
+	case c.BehindSeconds < 0 || (c.Mode == ClockOK && c.BehindSeconds != 0):
+		return errors.New("a clock that is behind by a wrong amount")
+	case len(c.AckedBy) > maxAckedBy || printableName(c.AckedBy) != c.AckedBy:
+		return errors.New("a name that is not a short printable one")
 	}
 	return nil
 }

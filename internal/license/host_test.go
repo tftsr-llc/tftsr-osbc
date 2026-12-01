@@ -314,3 +314,180 @@ func TestAPublishedStateThatContradictsItselfIsNotBelieved(t *testing.T) {
 		}
 	}
 }
+
+func TestAClockLockTakesTheLicensedFeaturesAwayAndARollbackDoesNot(t *testing.T) {
+	st := Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 200}, Expires: now.Add(24 * time.Hour)}
+	if got := WithClock(st, ClockReport{Mode: ClockOK}); got.State != StateActive || got.Entitlements.MaxSessions != 200 {
+		t.Errorf("ok: %+v", got)
+	}
+	if got := WithClock(st, ClockReport{Mode: ClockRollback, Behind: 40 * 24 * time.Hour}); got.State != StateActive || got.Entitlements.MaxSessions != 200 {
+		t.Errorf("a rollback in its grace changes nothing: %+v", got)
+	}
+	got := WithClock(st, ClockReport{Mode: ClockLocked})
+	if got.State != StateClockLocked || got.Entitlements.MaxSessions != Free().MaxSessions || got.Entitlements.Edition != Free().Edition || got.Entitlements.Has(FeatureNENA) {
+		t.Errorf("locked: %+v", got)
+	}
+	if !got.Expires.Equal(st.Expires) {
+		t.Errorf("the expiry of the license is still shown: %+v", got)
+	}
+}
+
+func TestThePublishedStateCarriesTheClockAndIsReadBackStrictly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	st := Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 200}}
+	rep := ClockReport{Mode: ClockRollback, Behind: 40 * 24 * time.Hour, Since: now.Add(-time.Hour), GraceEnds: now.Add(29 * 24 * time.Hour), Tampered: true,
+		AckedAt: now.Add(-100 * 24 * time.Hour), AckedBy: "alice"}
+	if err := PublishWithClock(file, st, now, rep); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ReadPublished(file, now)
+	if err != nil || p.Clock == nil || p.Clock.Mode != ClockRollback || p.Clock.BehindSeconds != 40*24*3600 || !p.Clock.Tampered || p.Clock.AckedBy != "alice" ||
+		!p.Clock.GraceEnds.Equal(rep.GraceEnds) || !p.Clock.Since.Equal(rep.Since) || !p.Clock.AckedAt.Equal(rep.AckedAt) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// a fine clock says nothing, unless it was acknowledged once
+	if err := PublishWithClock(file, st, now, ClockReport{Mode: ClockOK}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.Clock != nil {
+		t.Errorf("%+v %v", p, err)
+	}
+	if err := PublishWithClock(file, st, now, ClockReport{Mode: ClockOK, AckedAt: now, AckedBy: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.Clock == nil || p.Clock.Mode != ClockOK || p.Clock.AckedBy != "bob" {
+		t.Errorf("%+v %v", p, err)
+	}
+	// a lock is published as the state it is
+	if err := PublishWithClock(file, WithClock(st, ClockReport{Mode: ClockLocked}), now, ClockReport{Mode: ClockLocked}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.State != StateClockLocked || p.Clock == nil || p.Clock.Mode != ClockLocked || p.MaxSessions != Free().MaxSessions {
+		t.Errorf("%+v %v", p, err)
+	}
+	// Publish without a clock is as it was
+	if err := Publish(file, st, now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.Clock != nil || p.State != StateActive {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+func TestAPublishedClockThatContradictsItselfIsNotBelieved(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	at := now.Format(time.RFC3339)
+	head := func(state string) string {
+		return `{"state":"` + state + `","edition":"community","max_sessions":5,"checked":"` + at + `","clock":`
+	}
+	for name, body := range map[string]string{
+		"a lock in an active license":   head("active") + `{"mode":"locked"}}`,
+		"a locked state without a lock": head("clock_locked") + `{"mode":"rollback"}}`,
+		"a locked state with no clock":  `{"state":"clock_locked","edition":"community","max_sessions":5,"checked":"` + at + `"}`,
+		"an unknown mode":               head("active") + `{"mode":"panic"}}`,
+		"an empty mode":                 head("active") + `{"mode":""}}`,
+		"an escape in the name":         head("active") + `{"mode":"ok","acked_by":"a\u001b[2Jb"}}`,
+		"a long name":                   head("active") + `{"mode":"ok","acked_by":"` + strings.Repeat("a", 65) + `"}}`,
+		"behind a negative time":        head("active") + `{"mode":"rollback","behind_seconds":-5}}`,
+		"an unknown field":              head("active") + `{"mode":"ok","x":1}}`,
+		"behind in a fine clock":        head("active") + `{"mode":"ok","behind_seconds":5}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+}
+
+func TestTheClockNoticeSaysWhatIsWrongHowLongItWorksAndHowToFixIt(t *testing.T) {
+	roll := ClockNotice(&PublishedClock{Mode: ClockRollback, BehindSeconds: 40*24*3600 + 3600, GraceEnds: time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)})
+	for _, want := range []string{"40 days", "2027-01-05", "time synchronisation", "ack-clock", "every feature"} {
+		if !strings.Contains(roll, want) {
+			t.Errorf("the rollback notice lacks %q: %s", want, roll)
+		}
+	}
+	lock := ClockNotice(&PublishedClock{Mode: ClockLocked, BehindSeconds: 3 * 24 * 3600})
+	for _, want := range []string{"free tier", "ack-clock", "time synchronisation"} {
+		if !strings.Contains(lock, want) {
+			t.Errorf("the lock notice lacks %q: %s", want, lock)
+		}
+	}
+	tamper := ClockNotice(&PublishedClock{Mode: ClockRollback, Tampered: true, GraceEnds: time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)})
+	if !strings.Contains(tamper, "record") || strings.Contains(tamper, "behind") {
+		t.Errorf("a tamper has no time to say it is behind: %s", tamper)
+	}
+	if ClockNotice(nil) != "" || ClockNotice(&PublishedClock{Mode: ClockOK}) != "" {
+		t.Error("a fine clock has no notice")
+	}
+}
+
+func TestALockedPerpetualLicenseStillShowsItsEndOfUpdates(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	until := now.Add(100 * 24 * time.Hour)
+	st := Status{State: StateSupportEnded, Entitlements: Entitlements{Version: 2, Edition: EditionPSAP, Unlimited: true, MaxSessions: UnlimitedSessions, Perpetual: true}, UpdatesUntil: until}
+	rep := ClockReport{Mode: ClockLocked}
+	if err := PublishWithClock(file, WithClock(st, rep), now, rep); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPublished(file, now); err != nil || p.State != StateClockLocked || !p.UpdatesUntil.Equal(until) || p.Unlimited {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+func TestAFineClockWithAGraceUsedIsPublishedAndSaysSo(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	st := Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 200}}
+	if err := PublishWithClock(file, st, now, ClockReport{Mode: ClockOK, Used: 10 * 24 * time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ReadPublished(file, now)
+	if err != nil || p.Clock == nil || p.Clock.Mode != ClockOK || p.Clock.GraceUsedSeconds != 10*24*3600 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	n := ClockNotice(p.Clock)
+	for _, want := range []string{"10 of the 30 days", "ack-clock"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("lacks %q: %s", want, n)
+		}
+	}
+	if err := os.WriteFile(file, []byte(`{"state":"active","edition":"business","max_sessions":5,"checked":"`+now.Format(time.RFC3339)+`","clock":{"mode":"ok","grace_used_seconds":-1}}`), 0o644); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(file, now); err == nil {
+		t.Error("a negative grace used was believed")
+	}
+}
+
+func TestTheClockNoticeNeverStartsWithAColonAndSaysLessThanADay(t *testing.T) {
+	n := ClockNotice(&PublishedClock{Mode: ClockRollback, GraceEnds: time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)})
+	if strings.HasPrefix(n, ":") || !strings.Contains(n, "behind the highest time") {
+		t.Errorf("%q", n)
+	}
+	n = ClockNotice(&PublishedClock{Mode: ClockLocked})
+	if strings.HasPrefix(n, ":") {
+		t.Errorf("%q", n)
+	}
+	n = ClockNotice(&PublishedClock{Mode: ClockOK, GraceUsedSeconds: 3600})
+	if strings.Contains(n, "0 of the") || !strings.Contains(n, "less than a day") {
+		t.Errorf("%q", n)
+	}
+}
+
+func TestAPublishedStateIsBelievedForTwentyMinutesAndNotLonger(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	if err := Publish(file, Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 5}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(file, now.Add(19*time.Minute)); err != nil {
+		t.Errorf("19 minutes: %v", err)
+	}
+	if _, err := ReadPublished(file, now.Add(21*time.Minute)); err == nil {
+		t.Error("21 minutes: a state that three looks have not refreshed was believed")
+	}
+	// the publisher runs every five minutes: the limit must leave room for a few missed runs and not for hours
+	if PublishMaxAge < 3*5*time.Minute || PublishMaxAge > 30*time.Minute {
+		t.Errorf("%v", PublishMaxAge)
+	}
+}

@@ -1,10 +1,10 @@
 # Installed as /usr/lib/systemd/system/osbc-license-publish.timer: an expiry and the end of the grace period happen without a file change.
 [Unit]
-Description=OSBC license state, every hour
+Description=OSBC license state, every five minutes
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=1h
+OnUnitActiveSec=5min
 Unit=osbc-license-publish.service
 
 [Install]

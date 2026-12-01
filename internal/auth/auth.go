@@ -37,13 +37,15 @@ const (
 	PermConfigCommit Permission = "config.commit"
 	PermUsersManage  Permission = "users.manage"
 	PermAuditRead    Permission = "audit.read"
+	// PermLicenseManage is what an administrator may do about the license (acknowledging a clock rollback).
+	PermLicenseManage Permission = "license.manage"
 )
 
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer:   {PermStatusRead: true, PermConfigRead: true},
 	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true},
 	RoleAuditor: {PermAuditRead: true},
 }
 

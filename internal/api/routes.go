@@ -146,6 +146,26 @@ type LicenseResponse struct {
 	// UpdatesUntil is the end of the updates and support a perpetual license includes.
 	UpdatesUntil *time.Time `json:"updates_until,omitempty"`
 	Notice       string     `json:"notice,omitempty"`
+	// Clock is what the clock-rollback guard says; absent while the clock is fine and was never acknowledged.
+	Clock *ClockResponse `json:"clock,omitempty"`
+}
+
+// ClockResponse is the guard's verdict: mode is ok, rollback (the licensed features keep working until grace_ends) or locked (the free tier applies).
+type ClockResponse struct {
+	Mode          string     `json:"mode"`
+	Since         *time.Time `json:"since,omitempty"`
+	GraceEnds     *time.Time `json:"grace_ends,omitempty"`
+	BehindSeconds int64      `json:"behind_seconds,omitempty"`
+	// GraceUsedSeconds is how much of the grace earlier rollbacks used (it stays used until the clock is synchronised or an administrator acknowledges).
+	GraceUsedSeconds int64      `json:"grace_used_seconds,omitempty"`
+	Tampered         bool       `json:"tampered,omitempty"`
+	AckedAt          *time.Time `json:"acked_at,omitempty"`
+	AckedBy          string     `json:"acked_by,omitempty"`
+}
+
+// ClockAckResponse says the acknowledgement was asked for; the helper that keeps the guard carries it out within a minute or so, and the status shows it.
+type ClockAckResponse struct {
+	Requested bool `json:"requested"`
 }
 
 // ForwardResponse is the forwarding's state: the newest record sent, the newest record there is, and whether it is failing.
@@ -196,6 +216,8 @@ func (s *Server) baseRoutes() []Route {
 			Auth: AuthPermission, Permission: auth.PermUsersManage, Request: UserResetRequest{}, Audited: true, Handler: s.userReset},
 		{Method: http.MethodDelete, Path: "/v1/users/{name}", OperationID: "users.delete", Summary: "Delete a user",
 			Auth: AuthPermission, Permission: auth.PermUsersManage, Audited: true, Handler: s.userDelete},
+		{Method: http.MethodPost, Path: "/v1/license/clock/ack", OperationID: "license.clock.ack", Summary: "Say that the system clock is right after a rollback was found (or a lock, a damaged record of the time, or a grace that was used): clears them",
+			Auth: AuthPermission, Permission: auth.PermLicenseManage, Response: ClockAckResponse{}, Status: http.StatusAccepted, Audited: true, Handler: s.clockAck},
 		{Method: http.MethodGet, Path: "/v1/tokens", OperationID: "tokens.list", Summary: "List the API tokens (never their values)",
 			Auth: AuthPermission, Permission: auth.PermUsersManage, Response: TokensResponse{}, Audited: true, Handler: s.tokensList},
 		{Method: http.MethodPost, Path: "/v1/tokens", OperationID: "tokens.create", Summary: "Issue an API token (shown once)",
@@ -312,7 +334,64 @@ func licenseResponse(l LicenseStatus) *LicenseResponse {
 	if n := license.V2Notice(license.State(l.State), l.UpdatesUntil, l.GraceEnds); n != "" {
 		r.Notice = n
 	}
+	if c := l.Clock; c != nil {
+		r.Clock = clockResponse(c)
+		if n := license.ClockNotice(clockPublished(c)); n != "" {
+			if r.Notice != "" {
+				r.Notice += " "
+			}
+			r.Notice += n
+		}
+	}
 	return r
+}
+
+func clockResponse(c *ClockStatus) *ClockResponse {
+	r := &ClockResponse{Mode: c.Mode, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, AckedBy: c.AckedBy}
+	for _, f := range []struct {
+		from time.Time
+		to   **time.Time
+	}{{c.Since, &r.Since}, {c.GraceEnds, &r.GraceEnds}, {c.AckedAt, &r.AckedAt}} {
+		if !f.from.IsZero() {
+			t := f.from.UTC()
+			*f.to = &t
+		}
+	}
+	return r
+}
+
+func clockPublished(c *ClockStatus) *license.PublishedClock {
+	return &license.PublishedClock{Mode: license.ClockMode(c.Mode), Since: c.Since, GraceEnds: c.GraceEnds, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered}
+}
+
+// clockAckEvery is how often an acknowledgement may be asked for: the helper takes a minute or so to carry one out.
+const clockAckEvery = 30 * time.Second
+
+// clockAck asks for the clock-rollback guard to be told that the clock is right. The helper that keeps the guard does it (this service cannot write
+// its state); the request is refused when the status shows nothing to acknowledge, so that it cannot be used to move the mark at will.
+func (s *Server) clockAck(c *Call) (any, error) {
+	if s.deps.License == nil || s.deps.AckClock == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this host does not keep a license clock guard")
+	}
+	l := s.deps.License()
+	if l.State == "unknown" {
+		return nil, errf(http.StatusServiceUnavailable, "license_state_unknown", "the license state is not known yet: try again in a few minutes")
+	}
+	if l.Clock == nil || (l.Clock.Mode == string(license.ClockOK) && l.Clock.GraceUsedSeconds == 0) {
+		return nil, errf(http.StatusConflict, "nothing_to_acknowledge", "the clock is fine and no grace is used: there is nothing to acknowledge")
+	}
+	c.Target("license.clock")
+	c.Note("mode", l.Clock.Mode)
+	c.Note("behind_seconds", strconv.FormatInt(l.Clock.BehindSeconds, 10))
+	if s.tooSoon("license.clock.ack", clockAckEvery) {
+		e := errf(http.StatusTooManyRequests, "too_soon", "an acknowledgement was asked for a moment ago, wait %s", clockAckEvery)
+		e.RetryAfter = int(clockAckEvery / time.Second)
+		return nil, e
+	}
+	if err := s.deps.AckClock(c.P.Name); err != nil {
+		return nil, errf(http.StatusInternalServerError, "failed", "the acknowledgement could not be asked for")
+	}
+	return ClockAckResponse{Requested: true}, nil
 }
 
 // ---- users and tokens ----------------------------------------------------------------------------

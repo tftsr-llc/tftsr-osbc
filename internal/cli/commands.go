@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // ---- session -------------------------------------------------------------------------------------
@@ -202,6 +203,29 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 			s.outf(", grace ends %s", ts(*l.GraceEnds))
 		}
 		s.outln()
+		if c := l.Clock; c != nil {
+			s.outf("clock: %s", safe(c.Mode))
+			if c.BehindSeconds > 0 {
+				s.outf(", %s behind the highest time seen", license.DaysPhrase(time.Duration(c.BehindSeconds)*time.Second))
+			}
+			if c.GraceUsedSeconds > 0 {
+				if d := c.GraceUsedSeconds / 86400; d > 0 {
+					s.outf(", %d days of the grace used", d)
+				} else {
+					s.outf(", less than a day of the grace used")
+				}
+			}
+			if c.Tampered {
+				s.outf(", the record of the time was damaged")
+			}
+			if c.GraceEnds != nil {
+				s.outf(", grace ends %s", ts(*c.GraceEnds))
+			}
+			if c.AckedAt != nil {
+				s.outf(", acknowledged %s by %s", ts(*c.AckedAt), safe(c.AckedBy))
+			}
+			s.outln()
+		}
 		if l.Notice != "" {
 			s.outln("NOTICE:", safe(l.Notice))
 		}
@@ -531,6 +555,23 @@ func (s *Shell) tokenRevoke(ctx context.Context, args []string, _ string) error 
 		return err
 	}
 	return s.Client.Do(ctx, "DELETE", "/v1/tokens/"+seg(args[0]), nil, nil, nil)
+}
+
+// licenseAckClock says that the system clock is right after the guard found it behind the highest time it had seen. It asks first at a terminal:
+// it makes the clock the new reference, so a clock that is wrong stays wrong from then on.
+func (s *Shell) licenseAckClock(ctx context.Context, args []string, _ string) error {
+	if err := usage(args, 0, "license ack-clock"); err != nil {
+		return err
+	}
+	if err := s.confirm("This says the SBC's clock is right and ends the clock warning (or the free-tier lock): check the clock first."); err != nil {
+		return err
+	}
+	var res api.ClockAckResponse
+	if err := s.Client.Do(ctx, "POST", "/v1/license/clock/ack", nil, &res, nil); err != nil {
+		return err
+	}
+	s.outln("asked: the license state is refreshed within a minute; look at show status")
+	return nil
 }
 
 // seg is a name as one segment of a path, escaped once. The caller has checked it with checkName.

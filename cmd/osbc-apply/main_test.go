@@ -240,7 +240,7 @@ func TestTheHelperRendersWithTheEntitlementsOfTheHostsLicense(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	file := filepath.Join(t.TempDir(), "license.lic")
 	var logged strings.Builder
-	get := entitlements(file, pub, func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }, func() time.Time { return now }, &logged)
+	get := entitlements(file, pub, func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }, func() time.Time { return now }, &logged, nil)
 	if e := get(); e.Has(license.FeatureNENA) || e.MaxSessions != license.FreeSessions {
 		t.Errorf("no license file: %+v", e)
 	}
@@ -256,7 +256,7 @@ func TestTheHelperRendersWithTheEntitlementsOfTheHostsLicense(t *testing.T) {
 		t.Errorf("a license installed after the helper was written is read at the next apply: %+v", e)
 	}
 	// a license of another host: the free tier, and the journal says why
-	other := entitlements(file, pub, func() (string, error) { return "ffffffffffffffffffffffffffffffff", nil }, func() time.Time { return now }, &logged)
+	other := entitlements(file, pub, func() (string, error) { return "ffffffffffffffffffffffffffffffff", nil }, func() time.Time { return now }, &logged, nil)
 	if e := other(); e.Has(license.FeatureNENA) {
 		t.Error("another host's license was honoured")
 	}
@@ -265,7 +265,7 @@ func TestTheHelperRendersWithTheEntitlementsOfTheHostsLicense(t *testing.T) {
 	}
 	// no host id (no machine id): the free tier, said
 	logged.Reset()
-	none := entitlements(file, pub, func() (string, error) { return "", errors.New("no machine id") }, time.Now, &logged)
+	none := entitlements(file, pub, func() (string, error) { return "", errors.New("no machine id") }, time.Now, &logged, nil)
 	if e := none(); e.Has(license.FeatureNENA) || !strings.Contains(logged.String(), "no machine id") {
 		t.Errorf("%+v %q", e, logged.String())
 	}
@@ -287,7 +287,7 @@ func TestTheJournalSaysWhenALicenseIsOutsideItsPeriodOrItsSupportHasEnded(t *tes
 		t.Fatal(err)
 	}
 	var logged strings.Builder
-	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged)
+	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged, nil)
 	e := get()
 	if !e.Has(license.FeatureNENA) || !e.Unlimited {
 		t.Fatalf("a perpetual license after the end of its updates keeps every feature: %+v", e)
@@ -316,12 +316,42 @@ func TestTheJournalSaysWhenABuildIsNotCoveredByAValidLicense(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logged strings.Builder
-	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged)
+	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged, nil)
 	if e := get(); e.Has(license.FeatureNENA) || e.MaxSessions != license.FreeSessions {
 		t.Errorf("a build the license does not cover gets the free tier: %+v", e)
 	}
 	got := logged.String()
 	if !strings.Contains(got, "build_not_covered") || !strings.Contains(got, "not covered") || strings.Contains(got, "has expired") {
 		t.Errorf("the journal must say the build is not covered, not that the license expired: %q", got)
+	}
+}
+
+func TestTheHelperHonoursAClockLockAndOnlyAnnouncesARollback(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	file := filepath.Join(t.TempDir(), "license.lic")
+	blob, _ := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: "0123456789abcdef0123456789abcdef", MaxSessions: 300,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: now.Add(-time.Hour), Expires: now.Add(time.Hour)})
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	mode := license.ClockOK
+	var logged strings.Builder
+	get := entitlements(file, pub, host, func() time.Time { return now }, &logged, func(time.Time) license.ClockReport {
+		return license.ClockReport{Mode: mode, Behind: 40 * 24 * time.Hour, GraceEnds: now.Add(24 * time.Hour)}
+	})
+	if e := get(); !e.Has(license.FeatureNENA) || e.MaxSessions != 300 {
+		t.Errorf("a fine clock: %+v", e)
+	}
+	mode = license.ClockRollback
+	logged.Reset()
+	if e := get(); !e.Has(license.FeatureNENA) || e.MaxSessions != 300 || !strings.Contains(logged.String(), "NOTICE") || !strings.Contains(logged.String(), "clock") {
+		t.Errorf("a rollback in its grace keeps the license and says so: %+v %q", e, logged.String())
+	}
+	mode = license.ClockLocked
+	logged.Reset()
+	if e := get(); e.Has(license.FeatureNENA) || e.MaxSessions != license.FreeSessions || !strings.Contains(logged.String(), "free tier") {
+		t.Errorf("a lock is the free tier and says so: %+v %q", e, logged.String())
 	}
 }

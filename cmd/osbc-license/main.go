@@ -6,16 +6,37 @@ package main
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/user"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
+
+// newGuard makes the clock guard that keeps its state in dir (a test replaces it).
+var newGuard = func(dir string) *license.ClockGuard {
+	return &license.ClockGuard{Dir: dir, Synced: license.DefaultSynced}
+}
+
+// ackOwnerIDs gives the user ids whose requests to acknowledge the clock are taken besides root's: the management service's user (a test replaces it).
+var ackOwnerIDs = func(name string) []int {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return nil
+	}
+	n, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return nil
+	}
+	return []int{n}
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, license.HostID, license.VendorKey, time.Now, os.Geteuid()))
@@ -28,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	usage := func() int {
 		out(stderr, "usage: osbc-license host-id")
 		out(stderr, "       osbc-license show [-file FILE]")
-		out(stderr, "       osbc-license publish [-file FILE] [-out FILE]   (root: writes the state the services show)")
+		out(stderr, "       osbc-license publish [-file FILE] [-out FILE] [-clock-dir DIR] [-ack-dir DIR] [-ack-owner USER]   (root: writes the state the services show)")
 		return 2
 	}
 	if len(args) == 0 || (args[0] != "host-id" && args[0] != "show" && args[0] != "publish") {
@@ -38,6 +59,9 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	fs.SetOutput(stderr)
 	file := fs.String("file", license.DefaultFile, "the license file")
 	outFile := fs.String("out", license.DefaultStatusFile, "publish: where the state is written, and where show (as an ordinary user) reads it")
+	clockDir := fs.String("clock-dir", license.DefaultClockDir, "where the clock-rollback guard keeps its state (root only)")
+	ackDir := fs.String("ack-dir", license.DefaultAckDir, "publish: where a request to acknowledge a clock rollback is left by the management service")
+	ackOwner := fs.String("ack-owner", "osbc", "publish: the user whose request to acknowledge a clock rollback is taken (root's always is)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage()
 	}
@@ -66,9 +90,13 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		return 0
 	}
 	st, err := license.LoadFile(*file, pub(), id, now())
+	guard := newGuard(*clockDir)
 	if args[0] == "publish" {
+		// the clock is looked at first: a request to acknowledge a rollback is taken once the rollback is known
+		rep, cerr := watchClock(guard, now(), *ackDir, *ackOwner, stderr)
+		st = license.WithClock(st, rep)
 		// a refused license is published as the free tier it is, and the failure is reported
-		if perr := license.Publish(*outFile, st, now()); perr != nil {
+		if perr := license.PublishWithClock(*outFile, st, now(), rep); perr != nil {
 			out(stderr, "osbc-license:", perr)
 			return 1
 		}
@@ -76,9 +104,14 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 			out(stderr, "osbc-license: the license was refused, published as free:", err)
 			return 1
 		}
+		if cerr != nil {
+			return 1
+		}
 		out(stdout, "published", st.State)
 		return 0
 	}
+	rep := guard.Check(now()) // show only looks: the keeper of the state is the publisher
+	st = license.WithClock(st, rep)
 	if err != nil {
 		out(stdout, "state: free (the license file was refused)")
 		out(stderr, "osbc-license:", err)
@@ -89,7 +122,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	for i, f := range e.Features {
 		fl[i] = string(f)
 	}
-	printState(stdout, license.PublishedOf(st, now()), fl)
+	printState(stdout, license.PublishedWithClock(st, now(), rep), fl)
 	printBuild(stdout, buildinfo.Version, buildinfo.ReleaseDate)
 	return 0
 }
@@ -122,6 +155,57 @@ func printState(w io.Writer, p license.Published, features []string) {
 	if n := license.V2Notice(p.State, p.UpdatesUntil, p.GraceEnds); n != "" {
 		out("NOTICE:", n)
 	}
+	if p.Clock != nil {
+		out("clock:", p.Clock.Mode)
+		if !p.Clock.AckedAt.IsZero() {
+			out("clock acknowledged:", p.Clock.AckedAt.UTC().Format(time.RFC3339), "by", p.Clock.AckedBy)
+		}
+		if n := license.ClockNotice(p.Clock); n != "" {
+			out("NOTICE:", n)
+		}
+	}
+}
+
+// watchClock looks at the clock for the publisher and takes a request to acknowledge a rollback. It never stops the publishing: a guard that cannot
+// work (a missing or unsafe directory) is reported and the license is published as it is, since a fault of the guard must not take a licensed
+// system down. The error says the guard failed.
+func watchClock(g *license.ClockGuard, now time.Time, ackDir, ackOwner string, stderr io.Writer) (license.ClockReport, error) {
+	out := func(a ...any) { _, _ = fmt.Fprintln(stderr, a...) }
+	rep, err := g.Observe(now)
+	if err != nil {
+		out("osbc-license: the clock guard cannot work, the license is published without it:", err)
+		// a request that stays would start this run again at once, for as long as the guard cannot work: it is dropped (the administrator asks again)
+		if by, ok, _ := license.TakeAckRequest(ackDir, now, ackOwnerIDs(ackOwner)...); ok {
+			out("osbc-license: the request of", by, "to acknowledge the clock was dropped: the guard cannot work")
+		}
+		return license.ClockReport{Mode: license.ClockOK}, err
+	}
+	by, ok, terr := license.TakeAckRequest(ackDir, now, ackOwnerIDs(ackOwner)...)
+	switch {
+	case terr != nil:
+		out("osbc-license: a request to acknowledge the clock was refused:", terr)
+	case ok:
+		ack, aerr := g.Ack(now, by)
+		switch {
+		case errors.Is(aerr, license.ErrNoRollback):
+			out("osbc-license: the clock was to be acknowledged by", by+", but there is nothing to acknowledge: the clock is fine")
+		case aerr != nil:
+			out("osbc-license: the clock acknowledgement failed:", aerr)
+		default:
+			out("osbc-license: the clock was acknowledged by", by)
+			rep = ack
+		}
+	}
+	switch {
+	case rep.Corrected && rep.Moved > 0:
+		out("osbc-license: clock: the clock is synchronised and was", license.DaysPhrase(rep.Moved), "behind the highest time seen: the mark was moved back to the clock")
+	case rep.Corrected:
+		out("osbc-license: clock: the clock caught up with the highest time seen: the rollback is over (the grace it used stays counted until the clock is synchronised or an administrator acknowledges)")
+	}
+	if n := license.ClockNotice(license.PublishedClockOf(rep)); n != "" {
+		out("osbc-license: clock:", n)
+	}
+	return rep, nil
 }
 
 // printBuild says which build this is: a perpetual license is judged against the build's version and release date. A build from the source

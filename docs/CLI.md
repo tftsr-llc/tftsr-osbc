@@ -31,7 +31,7 @@ osbc# login alice                (asks for the password without showing it)
 - `-json` makes `show` print the API's answers as JSON. Words may be shortened while they are not ambiguous (`sh st` is `show status`); `?`
   or `help` lists the commands, `show config ?` those under `show config`. Everything the server sends is cleaned of control characters
   before it is printed (JSON output shows them as \\uXXXX), so it cannot move the cursor or forge a line. Commands that restart the signalling
-  service, drop data or change who can get in (`commit`, `rollback`, `discard`, `load running`, `config import`, `user role|reset|delete`, `token revoke`) must be
+  service, drop data or change who can get in (`commit`, `rollback`, `discard`, `load running`, `config import`, `user role|reset|delete`, `token revoke`, `license ack-clock`) must be
   typed in full, and at a terminal `commit` and `rollback` show the change and the price and ask for `yes`. Ctrl-C cancels the command that is
   running, not the shell; a line over 64 KiB is refused.
 
@@ -70,6 +70,7 @@ reason), so the CLI needs no copy of the schema.
 | `commit [confirm SECONDS]` | make it live (stores first; needs `config.commit`). It restarts the signalling service and drops the calls in progress. With `confirm` (10 to 3600 s) it reverts by itself unless confirmed |
 | `confirm` | keep a commit that waits |
 | `rollback VERSION` | make an earlier version the running configuration again |
+| `license ack-clock` | say that the clock is right after a rollback was found (administrator; asks for `yes` at a terminal; typed in full) |
 | `discard`, `load running`, `versions`, `exit` / `end` | drop the candidate / start again from the running configuration / the history / leave |
 
 Paths: `listen.address`, `trunks[0].host`, `trunks[name=carrier-a].port` (the list element whose `name` is `carrier-a`),

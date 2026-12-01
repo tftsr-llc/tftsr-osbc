@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-license-clock-ack.path. An administrator asked, through the management service, for a clock rollback to be
+# acknowledged: the request is in the spool directory and the publisher (which keeps the clock guard's state, as root) takes it.
+[Unit]
+Description=OSBC license clock acknowledgement requested
+
+[Path]
+PathExists=/var/spool/osbc-license/ack-clock.json
+Unit=osbc-license-publish.service
+
+[Install]
+WantedBy=multi-user.target

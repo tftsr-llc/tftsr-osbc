@@ -102,7 +102,7 @@ func TestPublishWritesTheStateTheServiceReadsAndSaysWhatItDid(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	file, out := filepath.Join(dir, "license.lic"), filepath.Join(dir, "status.json")
-	if code, _, errs := runCmd(host, pub, now, "publish", "-file", file, "-out", out); code != 0 {
+	if code, _, errs := runCmd(host, pub, now, "publish", "-file", file, "-out", out, "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir()); code != 0 {
 		t.Fatalf("no license: %s", errs)
 	}
 	if p, err := license.ReadPublished(out, now); err != nil || p.State != license.StateFree || p.MaxSessions != license.FreeSessions {
@@ -113,7 +113,7 @@ func TestPublishWritesTheStateTheServiceReadsAndSaysWhatItDid(t *testing.T) {
 	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
 		t.Fatal(err)
 	}
-	if code, _, errs := runCmd(host, pub, now, "publish", "-file", file, "-out", out); code != 0 {
+	if code, _, errs := runCmd(host, pub, now, "publish", "-file", file, "-out", out, "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir()); code != 0 {
 		t.Fatalf("%s", errs)
 	}
 	if p, err := license.ReadPublished(out, now); err != nil || p.State != license.StateActive || p.MaxSessions != 300 {
@@ -121,7 +121,7 @@ func TestPublishWritesTheStateTheServiceReadsAndSaysWhatItDid(t *testing.T) {
 	}
 	// a refused license is published as free (the services must not show a license that does not count), and publishing says so
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
-	code, _, errs := runCmd(host, other, now, "publish", "-file", file, "-out", out)
+	code, _, errs := runCmd(host, other, now, "publish", "-file", file, "-out", out, "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir())
 	if code != 1 || errs == "" {
 		t.Errorf("%d %q", code, errs)
 	}
@@ -182,5 +182,194 @@ func TestShowDoesNotCallAnInvalidBuildADevelopmentBuild(t *testing.T) {
 		if !strings.Contains(b.String(), "invalid") || !strings.Contains(b.String(), "perpetual license is refused") || strings.Contains(b.String(), "development build") {
 			t.Errorf("%q %q: %q", c[0], c[1], b.String())
 		}
+	}
+}
+
+// clockRig makes the guard of the command use a boot, an uptime and an NTP state the test moves.
+type clockRig struct {
+	up     time.Duration
+	synced bool
+	clock  string
+	ack    string
+}
+
+func newClockRig(t *testing.T) *clockRig {
+	t.Helper()
+	r := &clockRig{clock: t.TempDir(), ack: t.TempDir()}
+	old := newGuard
+	newGuard = func(dir string) *license.ClockGuard {
+		g := old(dir)
+		g.Synced = func() bool { return r.synced }
+		g.Uptime = func() (string, time.Duration, error) { return "boot", r.up, nil }
+		return g
+	}
+	oldOwners := ackOwnerIDs
+	ackOwnerIDs = func(string) []int { return []int{os.Geteuid()} }
+	t.Cleanup(func() { newGuard, ackOwnerIDs = old, oldOwners })
+	return r
+}
+
+func (r *clockRig) publish(t *testing.T, at time.Time, elapsed time.Duration) (int, string, license.Published) {
+	t.Helper()
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	r.up += elapsed
+	dir := t.TempDir()
+	out := filepath.Join(dir, "status.json")
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	file := filepath.Join(dir, "license.lic")
+	blob, _ := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: "0123456789abcdef0123456789abcdef", MaxSessions: 300,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: at.Add(-1000 * 24 * time.Hour), Expires: at.Add(1000 * 24 * time.Hour)})
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	code, _, errs := runCmd(host, pub, at, "publish", "-file", file, "-out", out, "-clock-dir", r.clock, "-ack-dir", r.ack)
+	p, err := license.ReadPublished(out, at)
+	if err != nil {
+		t.Fatalf("%v (%s)", err, errs)
+	}
+	return code, errs, p
+}
+
+func TestPublishingWatchesTheClockAndAPublishedRollbackKeepsTheFeaturesInItsGrace(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if code, _, p := r.publish(t, t0.Add(60*24*time.Hour), 0); code != 0 || p.Clock != nil || p.State != license.StateActive {
+		t.Fatalf("%d %+v", code, p)
+	}
+	code, errs, p := r.publish(t, t0, time.Hour)
+	if code != 0 || p.State != license.StateActive || p.MaxSessions != 300 || p.Clock == nil || p.Clock.Mode != license.ClockRollback || p.Clock.BehindSeconds/3600 < 60*24 {
+		t.Fatalf("%d %+v", code, p)
+	}
+	if !strings.Contains(errs, "clock") {
+		t.Errorf("the rollback is said on the error output, for the journal: %q", errs)
+	}
+	// after the grace the free tier applies
+	_, _, p = r.publish(t, t0, 31*24*time.Hour)
+	if p.State != license.StateClockLocked || p.MaxSessions != license.FreeSessions || p.Clock == nil || p.Clock.Mode != license.ClockLocked {
+		t.Errorf("%+v", p)
+	}
+}
+
+func TestASynchronisedClockIsCorrectedNotLocked(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.synced = true
+	_, errs, p := r.publish(t, t0, time.Hour)
+	if p.Clock != nil || p.State != license.StateActive {
+		t.Errorf("%+v", p)
+	}
+	// a correction is never silent: the journal says how far the mark was moved back
+	if !strings.Contains(errs, "moved back") || !strings.Contains(errs, "60 days") {
+		t.Errorf("%q", errs)
+	}
+}
+
+func TestAnAcknowledgementRequestEndsTheRollbackAndIsRecorded(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.publish(t, t0, time.Hour)
+	if err := license.WriteAckRequest(r.ack, "alice", t0); err != nil {
+		t.Fatal(err)
+	}
+	code, errs, p := r.publish(t, t0, time.Minute)
+	if code != 0 || p.Clock == nil || p.Clock.Mode != license.ClockOK || p.Clock.AckedBy != "alice" || !strings.Contains(errs, "alice") {
+		t.Fatalf("%d %+v %q", code, p, errs)
+	}
+	if _, err := os.Stat(filepath.Join(r.ack, license.AckRequestFile)); err == nil {
+		t.Error("the request was not taken")
+	}
+	// a request when there is nothing to acknowledge is refused, said, and not kept
+	if err := license.WriteAckRequest(r.ack, "mallory", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	code, errs, p = r.publish(t, t0.Add(time.Hour), time.Hour)
+	if code != 0 || p.Clock == nil || p.Clock.AckedBy != "alice" || !strings.Contains(errs, "nothing to acknowledge") {
+		t.Errorf("%d %+v %q", code, p, errs)
+	}
+	if _, err := os.Stat(filepath.Join(r.ack, license.AckRequestFile)); err == nil {
+		t.Error("a refused request was kept")
+	}
+}
+
+func TestAnAcknowledgementEndsALockToo(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.publish(t, t0, time.Minute)
+	if _, _, p := r.publish(t, t0, 31*24*time.Hour); p.State != license.StateClockLocked {
+		t.Fatalf("%+v", p)
+	}
+	if err := license.WriteAckRequest(r.ack, "bob", t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, p := r.publish(t, t0, time.Minute); p.State != license.StateActive || p.MaxSessions != 300 {
+		t.Errorf("%+v", p)
+	}
+}
+
+func TestAGuardThatCannotWorkFailsOpenAndSaysSo(t *testing.T) {
+	r := newClockRig(t)
+	r.clock = filepath.Join(t.TempDir(), "missing")
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	code, errs, p := r.publish(t, t0, 0)
+	if code != 1 || !strings.Contains(errs, "clock") || p.State != license.StateActive || p.MaxSessions != 300 {
+		t.Errorf("%d %q %+v", code, errs, p)
+	}
+}
+
+func TestShowSaysWhatTheClockIsDoingAndHowToFixIt(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	_, _, p := r.publish(t, t0, time.Hour)
+	var b strings.Builder
+	printState(&b, p, nil)
+	for _, want := range []string{"clock: rollback", "NOTICE:", "60 days", "ack-clock"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("lacks %q: %s", want, b.String())
+		}
+	}
+}
+
+func TestTheEndOfARollbackBecauseTheClockCaughtUpIsSaid(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(10*24*time.Hour), 0)
+	r.publish(t, t0, time.Hour)
+	_, errs, p := r.publish(t, t0.Add(11*24*time.Hour), time.Hour)
+	if p.Clock != nil && p.Clock.Mode != license.ClockOK || !strings.Contains(errs, "caught up") {
+		t.Errorf("%+v %q", p, errs)
+	}
+}
+
+func TestARequestIsDroppedAndSaidWhenTheGuardCannotWork(t *testing.T) {
+	r := newClockRig(t)
+	r.clock = filepath.Join(t.TempDir(), "missing")
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if err := license.WriteAckRequest(r.ack, "alice", t0); err != nil {
+		t.Fatal(err)
+	}
+	code, errs, _ := r.publish(t, t0, 0)
+	if code != 1 || !strings.Contains(errs, "dropped") {
+		t.Errorf("%d %q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(r.ack, license.AckRequestFile)); err == nil {
+		t.Error("the request was kept: the path unit would start the publisher again and again")
+	}
+}
+
+func TestACorrectionOfLessThanADayIsSaidAsSuch(t *testing.T) {
+	r := newClockRig(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	// an unsynchronised clock 30 hours behind the mark is a rollback, 5 hours later (the mark has advanced) a synchronised look corrects it
+	r.publish(t, t0.Add(25*time.Hour), 0)
+	r.publish(t, t0, time.Minute)                 // 25 hours behind: a rollback
+	r.publish(t, t0.Add(20*time.Hour), time.Hour) // still about 6 hours behind the mark, unsynchronised: it lasts
+	r.synced = true
+	_, errs, _ := r.publish(t, t0.Add(20*time.Hour), time.Minute)
+	if strings.Contains(errs, "0 days") || !strings.Contains(errs, "moved back") {
+		t.Errorf("%q", errs)
 	}
 }

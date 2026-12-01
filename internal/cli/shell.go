@@ -64,7 +64,7 @@ type command struct {
 // a typo or a wrong recall from the history must not drop calls on an emergency system.
 var destructiveCommands = map[string]bool{
 	"commit": true, "rollback": true, "discard": true, "load running": true,
-	"config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true,
+	"config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true, "license ack-clock": true,
 }
 
 func (c command) destructive() bool { return destructiveCommands[strings.Join(c.words, " ")] }
@@ -151,6 +151,7 @@ func (s *Shell) commands() []command {
 		{[]string{"user", "delete"}, "NAME", "remove a user", (*Shell).userDelete},
 		{[]string{"token", "create"}, "NAME ROLE HOURS", "make an API token (shown once)", (*Shell).tokenCreate},
 		{[]string{"token", "revoke"}, "ID", "end an API token", (*Shell).tokenRevoke},
+		{[]string{"license", "ack-clock"}, "", "say that the system clock is right after a rollback was found (an administrator only; check the clock first)", (*Shell).licenseAckClock},
 		{[]string{"config", "export"}, "FILE|- [running|candidate] [SECTIONS]", "write the configuration to a new file as a versioned document (SECTIONS: trunks,routes ...)", (*Shell).cmdExport},
 		{[]string{"config", "import"}, "FILE [dry-run] [host-bound]", "load a document into the candidate (dry-run only shows the change; host-bound also takes listen and rtpengine)", (*Shell).cmdImport},
 		{[]string{"configure"}, "", "edit the candidate configuration", (*Shell).cmdConfigure},
