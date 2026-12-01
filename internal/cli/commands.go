@@ -218,6 +218,9 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 			if c.Tampered {
 				s.outf(", the record of the time was damaged")
 			}
+			if c.NoLock {
+				s.outf(", the clock decides no licensed feature here")
+			}
 			if c.GraceEnds != nil {
 				s.outf(", grace ends %s", ts(*c.GraceEnds))
 			}

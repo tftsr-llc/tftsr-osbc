@@ -133,3 +133,17 @@ func TestShowStatusSaysLessThanADayWhenTheClockIsLessThanADayBehind(t *testing.T
 		t.Errorf("%s", out)
 	}
 }
+
+func TestShowStatusSaysWhenTheLicenseDoesNotDependOnTheClock(t *testing.T) {
+	e := newEnvWith(t, func(d *api.Deps) {
+		d.License = func() api.LicenseStatus {
+			return api.LicenseStatus{State: "active", Edition: "psap", Unlimited: true, Clock: &api.ClockStatus{Mode: "rollback", BehindSeconds: 3 * 24 * 3600, NoLock: true}}
+		}
+	})
+	e.user("vera", auth.RoleViewer)
+	s, out, _ := e.loggedIn("vera")
+	run(t, s, "show status")
+	if !strings.Contains(out.String(), ", the clock decides no licensed feature here") || strings.Contains(out.String(), "free tier") {
+		t.Errorf("%s", out)
+	}
+}

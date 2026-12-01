@@ -54,6 +54,7 @@ RUN set -eux; \
     got="$(rpm -qp --qf '%{VERSION}' "$1")"; \
     [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
     dnf -y install "$1"; \
+    dnf -y install chrony; \
     dnf clean all; \
     rm -rf /tmp/rtpengine /var/cache/dnf; \
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
@@ -89,6 +90,12 @@ RUN set -eu; \
     chmod 0755 /usr/sbin/osbc-render /usr/sbin/osbc-audit /usr/sbin/osbc-api /usr/sbin/osbc-apply /usr/sbin/osbc-license /usr/sbin/osbc-cli; \
     chmod 0644 /usr/lib/tmpfiles.d/osbc.conf /usr/lib/systemd/system/osbc-api.service /usr/lib/systemd/system/osbc-apply.service /usr/lib/systemd/system/osbc-apply.path /usr/lib/systemd/system/osbc-license-publish.service /usr/lib/systemd/system/osbc-license-publish.path /usr/lib/systemd/system/osbc-license-publish.timer /usr/lib/systemd/system/osbc-license-clock-ack.path; \
     systemctl enable osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path
+
+# Time: chrony with the two sources a subscription license requires and no others (the file says why), started at boot. chrony-wait is NOT enabled: it waits
+# for synchronisation without a limit, and an SBC without a route to the Internet must still boot.
+COPY packaging/sbc/chrony.conf /etc/chrony.conf
+COPY packaging/sbc/chronyd-not-in-a-container.conf /etc/systemd/system/chronyd.service.d/10-osbc.conf
+RUN chown root:root /etc/chrony.conf /etc/systemd/system/chronyd.service.d/10-osbc.conf && chmod 0644 /etc/chrony.conf /etc/systemd/system/chronyd.service.d/10-osbc.conf && systemctl enable chronyd.service
 
 # The machine id identifies one installation (the license is bound to it): an image must not carry one, or every SBC made from it would
 # be the same host. Empty, systemd makes a new one at the first boot.

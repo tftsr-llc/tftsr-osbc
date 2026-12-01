@@ -178,6 +178,7 @@ type ClockStatus struct {
 	BehindSeconds    int64
 	GraceUsedSeconds int64
 	Tampered         bool
+	NoLock           bool // the clock decides no licensed feature on this host (a perpetual license, or nothing licensed to take): nothing is switched off
 	AckedAt          time.Time
 	AckedBy          string
 }

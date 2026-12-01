@@ -161,6 +161,9 @@ type ClockResponse struct {
 	Tampered         bool       `json:"tampered,omitempty"`
 	AckedAt          *time.Time `json:"acked_at,omitempty"`
 	AckedBy          string     `json:"acked_by,omitempty"`
+	// NoLock says the clock decides no licensed feature on this host (a perpetual license, or nothing licensed to take): the clock is wrong, but nothing is
+	// switched off.
+	NoLock bool `json:"no_lock,omitempty"`
 }
 
 // ClockAckResponse says the acknowledgement was asked for; the helper that keeps the guard carries it out within a minute or so, and the status shows it.
@@ -347,7 +350,7 @@ func licenseResponse(l LicenseStatus) *LicenseResponse {
 }
 
 func clockResponse(c *ClockStatus) *ClockResponse {
-	r := &ClockResponse{Mode: c.Mode, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, AckedBy: c.AckedBy}
+	r := &ClockResponse{Mode: c.Mode, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, NoLock: c.NoLock, AckedBy: c.AckedBy}
 	for _, f := range []struct {
 		from time.Time
 		to   **time.Time
@@ -361,7 +364,7 @@ func clockResponse(c *ClockStatus) *ClockResponse {
 }
 
 func clockPublished(c *ClockStatus) *license.PublishedClock {
-	return &license.PublishedClock{Mode: license.ClockMode(c.Mode), Since: c.Since, GraceEnds: c.GraceEnds, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered}
+	return &license.PublishedClock{Mode: license.ClockMode(c.Mode), Since: c.Since, GraceEnds: c.GraceEnds, BehindSeconds: c.BehindSeconds, GraceUsedSeconds: c.GraceUsedSeconds, Tampered: c.Tampered, NoLock: c.NoLock}
 }
 
 // clockAckEvery is how often an acknowledgement may be asked for: the helper takes a minute or so to carry one out.

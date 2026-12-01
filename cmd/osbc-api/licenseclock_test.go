@@ -46,3 +46,17 @@ func TestAnAcknowledgementIsLeftForTheHelperInTheSpoolDirectory(t *testing.T) {
 		t.Error("a spool directory that is not there")
 	}
 }
+
+func TestAPublishedClockThatLocksNothingIsShownAsSuch(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	now := time.Now()
+	st := license.Status{State: license.StateActive, Entitlements: license.Entitlements{Version: 2, Edition: license.EditionPSAP, Unlimited: true, MaxSessions: license.UnlimitedSessions, Perpetual: true}}
+	rep := license.ClockFor(st, license.ClockReport{Mode: license.ClockLocked, Behind: 40 * 24 * time.Hour})
+	if err := license.PublishWithClock(file, license.WithClock(st, rep), now, rep); err != nil {
+		t.Fatal(err)
+	}
+	got := publishedLicense(file)()
+	if got.State != "active" || got.Clock == nil || got.Clock.Mode != "locked" || !got.Clock.NoLock {
+		t.Errorf("%+v", got)
+	}
+}

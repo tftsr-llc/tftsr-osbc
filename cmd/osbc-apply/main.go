@@ -153,11 +153,11 @@ func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, err
 			_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE ("+string(st.State)+"):", n)
 		}
 		if clock != nil {
-			rep := clock(now())
+			rep := license.ClockFor(st, clock(now())) // before the lock: it is the license as it was made that says whether it depends on the clock
 			if n := license.ClockNotice(license.PublishedClockOf(rep)); n != "" {
 				_, _ = fmt.Fprintln(log, "osbc-apply: NOTICE (clock):", n)
 			}
-			if rep.Mode == license.ClockLocked {
+			if license.WithClock(st, rep).State == license.StateClockLocked {
 				_, _ = fmt.Fprintln(log, "osbc-apply: the clock was behind the highest time this host has seen for longer than the grace period, rendering for the free tier")
 				return license.Free()
 			}

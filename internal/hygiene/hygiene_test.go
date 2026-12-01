@@ -214,7 +214,7 @@ func TestEveryGoModuleIsListed(t *testing.T) {
 
 func TestTheImageBillOfMaterialsListsWhatWeShip(t *testing.T) {
 	bom := read(t, "docs/bom/osbc-sbc-image-rpms.tsv")
-	for _, pkg := range []string{"\nkamailio\t", "\nngcp-rtpengine\t", "\nrocky-release\t"} {
+	for _, pkg := range []string{"\nkamailio\t", "\nngcp-rtpengine\t", "\nrocky-release\t", "\nchrony\t"} {
 		if !strings.Contains(bom, pkg) {
 			t.Errorf("the image bill of materials lacks %q", strings.TrimSpace(pkg))
 		}

@@ -355,3 +355,29 @@ func TestTheHelperHonoursAClockLockAndOnlyAnnouncesARollback(t *testing.T) {
 		t.Errorf("a lock is the free tier and says so: %+v %q", e, logged.String())
 	}
 }
+
+func TestAPerpetualLicenseIsNotLockedByTheClock(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	host := "0123456789abcdef0123456789abcdef"
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	file := filepath.Join(t.TempDir(), "license.lic")
+	blob, err := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: host, MaxSessions: 300, Perpetual: true,
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: now.Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	locked := func(time.Time) license.ClockReport {
+		return license.ClockReport{Mode: license.ClockLocked, Behind: 40 * 24 * time.Hour}
+	}
+	get := entitlements(file, pub, func() (string, error) { return host, nil }, func() time.Time { return now }, &logged, locked)
+	if e := get(); !e.Has(license.FeatureNENA) || e.MaxSessions != 300 {
+		t.Errorf("a perpetual license is not switched off by the clock: %+v", e)
+	}
+	if strings.Contains(logged.String(), "free tier") || !strings.Contains(logged.String(), "decides no licensed feature") {
+		t.Errorf("%q", logged.String())
+	}
+}

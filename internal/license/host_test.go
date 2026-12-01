@@ -491,3 +491,129 @@ func TestAPublishedStateIsBelievedForTwentyMinutesAndNotLonger(t *testing.T) {
 		t.Errorf("%v", PublishMaxAge)
 	}
 }
+
+// A perpetual license does not depend on the clock (its covered builds never expire), so the clock guard never switches its features off; the states
+// that are judged by the clock (a term license, and a perpetual one in build_grace) still are.
+func TestOnlyALicenseThatDependsOnTheClockIsLocked(t *testing.T) {
+	term := Entitlements{Edition: EditionBusiness, MaxSessions: 200, Features: []Feature{FeatureCore, FeatureNENA}}
+	perp := Entitlements{Version: 2, Edition: EditionPSAP, Unlimited: true, MaxSessions: UnlimitedSessions, Perpetual: true, Features: []Feature{FeatureCore, FeatureNENA}}
+	locked := ClockReport{Mode: ClockLocked}
+	for name, c := range map[string]struct {
+		st   Status
+		lock bool
+	}{
+		"a term license":                      {Status{State: StateActive, Entitlements: term}, true},
+		"a term license in its grace":         {Status{State: StateGrace, Entitlements: term}, true},
+		"an expired term license":             {Status{State: StateExpired, Entitlements: Free()}, false}, // nothing licensed is left to take
+		"a perpetual license":                 {Status{State: StateActive, Entitlements: perp}, false},
+		"a perpetual license, support ended":  {Status{State: StateSupportEnded, Entitlements: perp}, false},
+		"a perpetual license, build not held": {Status{State: StateBuildNotCovered, Entitlements: Free()}, false},
+		"a perpetual license in build grace":  {Status{State: StateBuildGrace, Entitlements: perp}, true},
+		"no license":                          {Status{State: StateFree, Entitlements: Free()}, false},
+	} {
+		rep := ClockFor(c.st, locked)
+		got := WithClock(c.st, rep)
+		if (got.State == StateClockLocked) != c.lock {
+			t.Errorf("%s: locked = %v, want %v (%+v)", name, got.State == StateClockLocked, c.lock, got)
+		}
+		if !c.lock && (got.State != c.st.State || got.Entitlements.MaxSessions != c.st.Entitlements.MaxSessions || len(got.Entitlements.Features) != len(c.st.Entitlements.Features)) {
+			t.Errorf("%s: changed: %+v", name, got)
+		}
+		if rep.Exempt == c.lock {
+			t.Errorf("%s: exempt = %v", name, rep.Exempt)
+		}
+	}
+}
+
+func TestAPerpetualLicenseIsPublishedWithAClockThatLocksNothing(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	perp := Entitlements{Version: 2, Edition: EditionPSAP, Unlimited: true, MaxSessions: UnlimitedSessions, Perpetual: true}
+	st := Status{State: StateActive, Entitlements: perp}
+	for name, mode := range map[string]ClockMode{"a rollback": ClockRollback, "a lock": ClockLocked} {
+		rep := ClockFor(st, ClockReport{Mode: mode, Behind: 40 * 24 * time.Hour, GraceEnds: now.Add(24 * time.Hour)})
+		if err := PublishWithClock(file, WithClock(st, rep), now, rep); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		p, err := ReadPublished(file, now)
+		if err != nil || p.State != StateActive || !p.Unlimited || p.Clock == nil || !p.Clock.NoLock || p.Clock.Mode != mode {
+			t.Fatalf("%s: %+v %v", name, p, err)
+		}
+		n := ClockNotice(p.Clock)
+		if !strings.Contains(n, "decides no licensed feature") || strings.Contains(n, "free tier") || !strings.Contains(n, "ack-clock") {
+			t.Errorf("%s: the notice must not threaten a lock: %s", name, n)
+		}
+	}
+	// a fine clock with a grace used is nothing to say to a license that does not depend on the clock
+	if n := ClockNotice(&PublishedClock{Mode: ClockOK, GraceUsedSeconds: 3600, NoLock: true}); n != "" {
+		t.Errorf("%q", n)
+	}
+	// a state that says clock_locked cannot belong to a clock that locks nothing, and a lock without the state is believed only with no_lock
+	at := now.Format(time.RFC3339)
+	for name, body := range map[string]string{
+		"clock_locked with no_lock":      `{"state":"clock_locked","edition":"community","max_sessions":5,"checked":"` + at + `","clock":{"mode":"locked","no_lock":true}}`,
+		"locked mode with another state": `{"state":"active","edition":"psap","max_sessions":5,"checked":"` + at + `","clock":{"mode":"locked"}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+}
+
+// A license the clock cannot lock shows no end of a grace (nothing happens at that date), and says nothing of a used grace.
+func TestAnExemptClockShowsNoGraceEndAndNothingOfAUsedGrace(t *testing.T) {
+	perp := Status{State: StateActive, Entitlements: Entitlements{Version: 2, Edition: EditionPSAP, Unlimited: true, MaxSessions: UnlimitedSessions, Perpetual: true}}
+	c := PublishedClockOf(ClockFor(perp, ClockReport{Mode: ClockRollback, Behind: 3 * 24 * time.Hour, GraceEnds: now.Add(24 * time.Hour)}))
+	if c == nil || !c.NoLock || !c.GraceEnds.IsZero() {
+		t.Errorf("%+v", c)
+	}
+	if got := PublishedClockOf(ClockFor(perp, ClockReport{Mode: ClockOK, Used: time.Hour})); got != nil {
+		t.Errorf("a fine clock with a used grace, for a license the clock cannot lock: %+v", got)
+	}
+	// a term license keeps its grace end
+	term := Status{State: StateActive, Entitlements: Entitlements{Edition: EditionBusiness, MaxSessions: 5}}
+	if c := PublishedClockOf(ClockFor(term, ClockReport{Mode: ClockRollback, GraceEnds: now.Add(24 * time.Hour)})); c == nil || c.NoLock || c.GraceEnds.IsZero() {
+		t.Errorf("%+v", c)
+	}
+}
+
+// The words for a host where the clock decides nothing are the same whatever the reason: a perpetual license, no license, or features that are off already.
+func TestTheNoLockNoticeDoesNotClaimALicense(t *testing.T) {
+	for name, st := range map[string]Status{
+		"no license":       {State: StateFree, Entitlements: Free()},
+		"an expired term":  {State: StateExpired, Entitlements: Free()},
+		"a build not held": {State: StateBuildNotCovered, Entitlements: Free()},
+	} {
+		n := ClockNotice(PublishedClockOf(ClockFor(st, ClockReport{Mode: ClockLocked, Behind: 3 * 24 * time.Hour})))
+		if strings.Contains(n, "this license") || strings.Contains(n, "free tier") || !strings.Contains(n, "decides no licensed feature") {
+			t.Errorf("%s: %s", name, n)
+		}
+	}
+}
+
+func TestAPublishedNoLockForALicenseTheClockDecidesIsNotBelieved(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "status.json")
+	at := now.Format(time.RFC3339)
+	for name, body := range map[string]string{
+		"build_grace":     `{"state":"build_grace","edition":"psap","max_sessions":0,"unlimited":true,"checked":"` + at + `","clock":{"mode":"locked","no_lock":true}}`,
+		"an active term":  `{"state":"active","edition":"business","max_sessions":5,"expires":"2027-01-01T00:00:00Z","checked":"` + at + `","clock":{"mode":"locked","no_lock":true}}`,
+		"a term in grace": `{"state":"grace","edition":"business","max_sessions":5,"expires":"2026-05-01T00:00:00Z","grace_ends":"2027-01-01T00:00:00Z","checked":"` + at + `","clock":{"mode":"rollback","no_lock":true}}`,
+	} {
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil { //nolint:gosec // test
+			t.Fatal(err)
+		}
+		if _, err := ReadPublished(file, now); err == nil {
+			t.Errorf("%s: believed", name)
+		}
+	}
+	// the perpetual license it is written for is believed
+	ok := `{"state":"active","edition":"psap","max_sessions":0,"unlimited":true,"checked":"` + at + `","clock":{"mode":"locked","no_lock":true}}`
+	if err := os.WriteFile(file, []byte(ok), 0o644); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	if _, err := ReadPublished(file, now); err != nil {
+		t.Errorf("%v", err)
+	}
+}

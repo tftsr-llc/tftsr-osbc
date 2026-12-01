@@ -68,6 +68,9 @@ type ClockReport struct {
 	// the mark was moved back in the first case (zero otherwise).
 	Corrected bool
 	Moved     time.Duration
+	// Exempt says the clock decides no licensed feature on this host (a perpetual license, or nothing licensed to take; see ClockFor): whatever the guard finds, nothing is switched off. The guard does not set it;
+	// the caller who knows the license does.
+	Exempt bool
 	// Used is how much of the grace was used by rollbacks that are over (or, in a rollback, so far), and stays used until a synchronised look or an
 	// acknowledgement forgives it.
 	Used    time.Duration

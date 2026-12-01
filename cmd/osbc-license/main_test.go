@@ -187,10 +187,13 @@ func TestShowDoesNotCallAnInvalidBuildADevelopmentBuild(t *testing.T) {
 
 // clockRig makes the guard of the command use a boot, an uptime and an NTP state the test moves.
 type clockRig struct {
-	up     time.Duration
-	synced bool
-	clock  string
-	ack    string
+	perpetual bool // the license is perpetual
+	lastFile  string
+	lastPub   ed25519.PublicKey
+	up        time.Duration
+	synced    bool
+	clock     string
+	ack       string
 }
 
 func newClockRig(t *testing.T) *clockRig {
@@ -217,11 +220,16 @@ func (r *clockRig) publish(t *testing.T, at time.Time, elapsed time.Duration) (i
 	out := filepath.Join(dir, "status.json")
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	file := filepath.Join(dir, "license.lic")
+	expires := at.Add(1000 * 24 * time.Hour)
+	if r.perpetual {
+		expires = time.Time{} // a perpetual license has no expiry
+	}
 	blob, _ := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: "0123456789abcdef0123456789abcdef", MaxSessions: 300,
-		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: at.Add(-1000 * 24 * time.Hour), Expires: at.Add(1000 * 24 * time.Hour)})
+		Features: []license.Feature{license.FeatureCore, license.FeatureNENA}, IssuedAt: at.Add(-1000 * 24 * time.Hour), Expires: expires, Perpetual: r.perpetual})
 	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
 		t.Fatal(err)
 	}
+	r.lastFile, r.lastPub = file, pub
 	code, _, errs := runCmd(host, pub, at, "publish", "-file", file, "-out", out, "-clock-dir", r.clock, "-ack-dir", r.ack)
 	p, err := license.ReadPublished(out, at)
 	if err != nil {
@@ -371,5 +379,48 @@ func TestACorrectionOfLessThanADayIsSaidAsSuch(t *testing.T) {
 	_, errs, _ := r.publish(t, t0.Add(20*time.Hour), time.Minute)
 	if strings.Contains(errs, "0 days") || !strings.Contains(errs, "moved back") {
 		t.Errorf("%q", errs)
+	}
+}
+
+func TestAPerpetualLicenseKeepsItsFeaturesWhateverTheClockDoesAndSaysSo(t *testing.T) {
+	r := newClockRig(t)
+	r.perpetual = true
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.publish(t, t0, time.Minute)
+	code, errs, p := r.publish(t, t0, 31*24*time.Hour) // the grace of a term license would be over
+	if code != 0 || p.State != license.StateActive || p.MaxSessions != 300 || p.Clock == nil || p.Clock.Mode != license.ClockLocked || !p.Clock.NoLock {
+		t.Fatalf("%d %+v", code, p)
+	}
+	if !strings.Contains(errs, "decides no licensed feature") || strings.Contains(errs, "free tier") {
+		t.Errorf("%q", errs)
+	}
+	var b strings.Builder
+	printState(&b, p, nil)
+	if !strings.Contains(b.String(), "NOTICE:") || strings.Contains(b.String(), "free tier") {
+		t.Errorf("%s", b.String())
+	}
+}
+
+func TestShowAsRootSaysALockedClockLocksNothingForAPerpetualLicense(t *testing.T) {
+	r := newClockRig(t)
+	r.perpetual = true
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	r.publish(t, t0.Add(60*24*time.Hour), 0)
+	r.publish(t, t0, time.Minute)
+	r.publish(t, t0, 31*24*time.Hour) // the state on disk is a lock now
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	code, out, errs := runCmd(host, r.lastPub, t0, "show", "-file", r.lastFile, "-clock-dir", r.clock)
+	if code != 0 || !strings.Contains(out, "state: active") || strings.Contains(out, "clock_locked") || strings.Contains(out, "free tier") || !strings.Contains(out, "decides no licensed feature") || strings.Contains(out, "grace ends") {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+	// the same host with a term license is locked
+	r2 := newClockRig(t)
+	r2.publish(t, t0.Add(60*24*time.Hour), 0)
+	r2.publish(t, t0, time.Minute)
+	r2.publish(t, t0, 31*24*time.Hour)
+	code, out, _ = runCmd(host, r2.lastPub, t0, "show", "-file", r2.lastFile, "-clock-dir", r2.clock)
+	if code != 0 || !strings.Contains(out, "state: clock_locked") {
+		t.Errorf("%d %q", code, out)
 	}
 }

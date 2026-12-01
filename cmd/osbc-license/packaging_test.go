@@ -79,3 +79,77 @@ func TestTheSampleChronyConfigurationStepsAlways(t *testing.T) {
 		t.Error("makestep 1.0 3 only steps after boot and slews later")
 	}
 }
+
+// The image's chrony takes its time from the two sources a subscription license requires, and from nothing else.
+func TestTheImagesChronyConfigurationHasTheTwoRequiredSourcesAndNoOthers(t *testing.T) {
+	ls := lines(t, "packaging/sbc/chrony.conf")
+	for _, want := range []string{"server time.google.com iburst", "pool 2.rhel.pool.ntp.org iburst maxsources 3", "rtcsync", "makestep 1.0 -1", "port 0"} {
+		if !has(ls, want) {
+			t.Errorf("chrony.conf lacks %q", want)
+		}
+	}
+	servers := 0
+	for _, l := range ls {
+		f := strings.Fields(l)
+		switch f[0] {
+		case "server", "pool", "peer":
+			servers++
+			if (f[0] != "server" || f[1] != "time.google.com") && (f[0] != "pool" || f[1] != "2.rhel.pool.ntp.org") {
+				t.Errorf("a time source that is not one of the two: %q", l)
+			}
+		case "sourcedir", "confdir", "include", "keyfile", "ntsserverkey", "refclock", "allow", "dhcp":
+			t.Errorf("%q can bring in or serve a time source that is not one of the two", l)
+		}
+		if strings.HasPrefix(l, "makestep") && l != "makestep 1.0 -1" {
+			t.Errorf("%q", l)
+		}
+	}
+	if servers != 2 {
+		t.Errorf("%d source lines, want 2", servers)
+	}
+	cf := strings.Join(lines(t, "packaging/sbc/Containerfile"), "\n")
+	for _, want := range []string{"dnf -y install chrony;", "COPY packaging/sbc/chrony.conf /etc/chrony.conf", "systemctl enable chronyd.service"} {
+		if !strings.Contains(cf, want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+	if !has(lines(t, "packaging/sbc/chronyd-not-in-a-container.conf"), "ConditionVirtualization=!container") || !strings.Contains(cf, "chronyd.service.d/10-osbc.conf") {
+		t.Error("chronyd must not start in a container: it would try to set the clock of the host")
+	}
+	for _, l := range lines(t, "packaging/sbc/Containerfile") {
+		if strings.Contains(l, "enable") && strings.Contains(l, "chrony-wait") {
+			t.Errorf("chrony-wait waits without a limit: an SBC with no route to the Internet would not boot: %q", l)
+		}
+	}
+	// the package list the image records is made after chrony is installed
+	i, j := strings.Index(cf, "dnf -y install chrony;"), strings.Index(cf, "rpm -qa | sort > /etc/osbc-sbc-packages.txt")
+	if i < 0 || j < 0 || i > j {
+		t.Error("chrony must be installed before the package list is written")
+	}
+}
+
+// The sample in the licensing document is the file that ships.
+func TestTheSampleInTheDocumentIsTheFileThatShips(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "LICENSING.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	for _, l := range []string{"server time.google.com iburst", "pool 2.rhel.pool.ntp.org iburst maxsources 3", "rtcsync", "makestep 1.0 -1"} {
+		if !strings.Contains(doc, "\n"+l+"\n") || !has(lines(t, "packaging/sbc/chrony.conf"), l) {
+			t.Errorf("%q is not in both", l)
+		}
+	}
+}
+
+// The whole shipped file is what is expected: nothing else can be added to it unnoticed.
+func TestTheShippedChronyFileIsExactlyThis(t *testing.T) {
+	want := []string{
+		"server time.google.com iburst", "pool 2.rhel.pool.ntp.org iburst maxsources 3", "rtcsync", "makestep 1.0 -1",
+		"driftfile /var/lib/chrony/drift", "logdir /var/log/chrony", "port 0", "bindcmdaddress 127.0.0.1", "bindcmdaddress ::1",
+	}
+	got := lines(t, "packaging/sbc/chrony.conf")
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("the configuration is not the expected one:\n%s", strings.Join(got, "\n"))
+	}
+}

@@ -93,7 +93,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 	guard := newGuard(*clockDir)
 	if args[0] == "publish" {
 		// the clock is looked at first: a request to acknowledge a rollback is taken once the rollback is known
-		rep, cerr := watchClock(guard, now(), *ackDir, *ackOwner, stderr)
+		rep, cerr := watchClock(guard, st, now(), *ackDir, *ackOwner, stderr)
 		st = license.WithClock(st, rep)
 		// a refused license is published as the free tier it is, and the failure is reported
 		if perr := license.PublishWithClock(*outFile, st, now(), rep); perr != nil {
@@ -110,7 +110,7 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		out(stdout, "published", st.State)
 		return 0
 	}
-	rep := guard.Check(now()) // show only looks: the keeper of the state is the publisher
+	rep := license.ClockFor(st, guard.Check(now())) // show only looks: the keeper of the state is the publisher
 	st = license.WithClock(st, rep)
 	if err != nil {
 		out(stdout, "state: free (the license file was refused)")
@@ -169,7 +169,7 @@ func printState(w io.Writer, p license.Published, features []string) {
 // watchClock looks at the clock for the publisher and takes a request to acknowledge a rollback. It never stops the publishing: a guard that cannot
 // work (a missing or unsafe directory) is reported and the license is published as it is, since a fault of the guard must not take a licensed
 // system down. The error says the guard failed.
-func watchClock(g *license.ClockGuard, now time.Time, ackDir, ackOwner string, stderr io.Writer) (license.ClockReport, error) {
+func watchClock(g *license.ClockGuard, st license.Status, now time.Time, ackDir, ackOwner string, stderr io.Writer) (license.ClockReport, error) {
 	out := func(a ...any) { _, _ = fmt.Fprintln(stderr, a...) }
 	rep, err := g.Observe(now)
 	if err != nil {
@@ -202,6 +202,7 @@ func watchClock(g *license.ClockGuard, now time.Time, ackDir, ackOwner string, s
 	case rep.Corrected:
 		out("osbc-license: clock: the clock caught up with the highest time seen: the rollback is over (the grace it used stays counted until the clock is synchronised or an administrator acknowledges)")
 	}
+	rep = license.ClockFor(st, rep) // whether the license depends on the clock decides what the notice may say
 	if n := license.ClockNotice(license.PublishedClockOf(rep)); n != "" {
 		out("osbc-license: clock:", n)
 	}

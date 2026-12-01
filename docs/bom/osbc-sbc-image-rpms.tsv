@@ -10,6 +10,7 @@ binutils-gold	2.35.2-72.el9	aarch64	GPLv3+	Rocky Enterprise Software Foundation
 bzip2-libs	1.0.8-11.el9	aarch64	BSD	Rocky Enterprise Software Foundation
 c-ares	1.19.1-2.el9_4	aarch64	MIT	Rocky Enterprise Software Foundation
 ca-certificates	2026.2.92_v9.0.319-90.3.el9_8	noarch	MIT AND GPL-2.0-or-later	Rocky Enterprise Software Foundation
+chrony	4.8-1.el9	aarch64	GPLv2	Rocky Enterprise Software Foundation
 cjson	1.7.18-1.el9	aarch64	MIT	Fedora Project
 coreutils-single	8.32-43.el9	aarch64	GPLv3+	Rocky Enterprise Software Foundation
 cracklib	2.9.6-28.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
@@ -57,6 +58,7 @@ iputils	20210202-15.el9	aarch64	BSD and GPLv2+	Rocky Enterprise Software Foundat
 json-c	0.14-11.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 json-glib	1.6.6-1.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 kamailio	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
+kamailio-tls	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
 keyutils	1.6.3-1.el9	aarch64	GPLv2+ and LGPLv2+	Rocky Enterprise Software Foundation
 keyutils-libs	1.6.3-1.el9	aarch64	GPLv2+ and LGPLv2+	Rocky Enterprise Software Foundation
 kmod-libs	28-11.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
@@ -75,6 +77,7 @@ libcurl-minimal	7.76.1-43.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 libdb	5.3.28-57.el9_6	aarch64	BSD and LGPLv2 and Sleepycat and MIT	Rocky Enterprise Software Foundation
 libdnf	0.69.0-20.el9.rocky.0.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 libeconf	0.4.1-7.el9_8	aarch64	MIT	Rocky Enterprise Software Foundation
+libedit	3.1-39.20210216cvs.el9	aarch64	BSD	Rocky Enterprise Software Foundation
 libev	4.33-6.el9	aarch64	BSD or GPLv2+	Rocky Enterprise Software Foundation
 libevent	2.1.13-1.el9_8	aarch64	BSD and ISC	Rocky Enterprise Software Foundation
 libfdisk	2.37.4-28.el9_9.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
@@ -140,11 +143,9 @@ pcre2	10.40-7.el9_8	aarch64	BSD	Rocky Enterprise Software Foundation
 pcre2-syntax	10.40-7.el9_8	noarch	BSD	Rocky Enterprise Software Foundation
 perl-AutoLoader	5.74-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-B	1.80-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-base	2.27-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Carp	1.50-460.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Class-Struct	0.66-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Config-Tiny	2.27-1.el9	noarch	GPL+ or Artistic	Fedora Project
-perl-constant	1.33-461.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Data-Dumper	2.174-462.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Digest	1.19-4.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Digest-MD5	2.58-4.el9	aarch64	(GPL+ or Artistic) and RSA	Rocky Enterprise Software Foundation
@@ -154,48 +155,50 @@ perl-Exporter	5.74-461.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Fou
 perl-Fcntl	1.13-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-File-Basename	2.85-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-File-Path	2.18-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-File-stat	1.09-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-File-Temp	0.231.100-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-File-stat	1.09-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-FileHandle	2.03-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Getopt-Long	2.52-4.el9	noarch	GPLv2+ or Artistic	Rocky Enterprise Software Foundation
 perl-Getopt-Std	1.12-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-HTTP-Tiny	0.076-462.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-if	0.60.800-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-interpreter	5.32.1-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-IO	1.43-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-IO-Socket-IP	0.41-5.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-IO-Socket-SSL	2.073-2.el9	noarch	(GPL+ or Artistic) and MPLv2.0	Rocky Enterprise Software Foundation
 perl-IPC-Open3	1.21-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-libnet	3.13-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-libs	5.32.1-484.el9_8	aarch64	(GPL+ or Artistic) and BSD and HSRL and MIT and UCD and Public domain	Rocky Enterprise Software Foundation
 perl-MIME-Base64	3.16-4.el9	aarch64	(GPL+ or Artistic) and MIT	Rocky Enterprise Software Foundation
 perl-Mozilla-CA	20200520-6.el9	noarch	MPLv2.0	Rocky Enterprise Software Foundation
-perl-mro	1.23-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-NDBM_File	1.15-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Net-SSLeay	1.94-4.el9	aarch64	Artistic-2.0	Rocky Enterprise Software Foundation
-perl-overload	1.31-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-overloading	0.02-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-parent	0.238-460.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-POSIX	1.94-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-PathTools	3.78-461.el9	aarch64	(GPL+ or Artistic) and BSD	Rocky Enterprise Software Foundation
 perl-Pod-Escapes	1.07-460.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Pod-Perldoc	3.28.01-461.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Pod-Simple	3.42-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Pod-Usage	2.01-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-podlators	4.14-460.el9.0.1	noarch	(GPL+ or Artistic) and FSFAP	Rocky Enterprise Software Foundation
-perl-POSIX	1.94-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Scalar-List-Utils	1.56-462.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-SelectSaver	1.02-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Socket	2.031-4.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Storable	3.21-460.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-subs	1.03-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Symbol	1.08-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Term-ANSIColor	5.01-461.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Term-Cap	1.17-460.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Text-ParseWords	3.30-460.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-Text-Tabs+Wrap	2013.0523-460.el9.0.1	noarch	TTWL	Rocky Enterprise Software Foundation
 perl-Time-Local	1.300-7.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
-perl-Unicode-Normalize	1.27-461.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-URI	5.09-4.el9_9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-Unicode-Normalize	1.27-461.el9	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-base	2.27-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-constant	1.33-461.el9.0.1	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-if	0.60.800-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-interpreter	5.32.1-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-libnet	3.13-4.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-libs	5.32.1-484.el9_8	aarch64	(GPL+ or Artistic) and BSD and HSRL and MIT and UCD and Public domain	Rocky Enterprise Software Foundation
+perl-mro	1.23-484.el9_8	aarch64	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-overload	1.31-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-overloading	0.02-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-parent	0.238-460.el9	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
+perl-podlators	4.14-460.el9.0.1	noarch	(GPL+ or Artistic) and FSFAP	Rocky Enterprise Software Foundation
+perl-subs	1.03-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-vars	1.05-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 popt	1.18-8.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 python3	3.9.25-16.el9_9	aarch64	Python	Rocky Enterprise Software Foundation

@@ -176,3 +176,19 @@ func TestAnAcknowledgementWhenTheLicenseStateIsNotKnownIsNotCalledNothingToAckno
 		t.Errorf("%d %s %v", r.status, r.body, called)
 	}
 }
+
+func TestTheStatusSaysWhenTheLicenseDoesNotDependOnTheClock(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	vera := h.login("vera")
+	h.srv.deps.License = func() LicenseStatus {
+		return LicenseStatus{State: "active", Edition: "psap", Unlimited: true, Clock: &ClockStatus{Mode: "locked", BehindSeconds: 40 * 24 * 3600, NoLock: true}}
+	}
+	lic := h.do("GET", "/v1/status", vera, nil).json(t)["license"].(map[string]any)
+	if lic["clock"].(map[string]any)["no_lock"] != true {
+		t.Fatalf("%v", lic)
+	}
+	n, _ := lic["notice"].(string)
+	if !strings.Contains(n, "decides no licensed feature") || strings.Contains(n, "free tier") {
+		t.Errorf("the notice must not threaten a lock: %q", n)
+	}
+}

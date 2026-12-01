@@ -185,12 +185,25 @@ type PublishedClock struct {
 	Tampered         bool      `json:"tampered,omitempty"`
 	AckedAt          time.Time `json:"acked_at,omitzero"`
 	AckedBy          string    `json:"acked_by,omitempty"`
+	// NoLock says the clock decides no licensed feature on this host (a perpetual license, or nothing licensed to take): the clock is wrong, but nothing is
+	// switched off (see ClockFor).
+	NoLock bool `json:"no_lock,omitempty"`
+}
+
+// ClockFor marks rep as exempt when the clock decides no licensed feature of the status st: a perpetual license has no expiry for a clock to extend (its
+// covered builds work whatever the date), so the guard still tells the operator that the clock is wrong but never takes a feature away from it. The
+// same holds where there is nothing to take (no license, an expired one, a build the license does not cover: their entitlements are the free tier's). What is judged by
+// the clock stays guarded: a term license, and a perpetual one in build_grace (the days after a build's release date). No license at all has nothing to
+// take away. Call it with the status as the license made it, before WithClock.
+func ClockFor(st Status, rep ClockReport) ClockReport {
+	rep.Exempt = st.Entitlements.Perpetual && st.State != StateBuildGrace
+	return rep
 }
 
 // WithClock is st as the clock allows it: a lock takes the licensed features away (the free tier, with the license's own dates still shown); a
-// rollback that is still in its grace, and a clock that is fine, change nothing.
+// rollback that is still in its grace, a clock that is fine and a host where the clock decides no licensed feature (rep.Exempt, see ClockFor) change nothing.
 func WithClock(st Status, rep ClockReport) Status {
-	if rep.Mode != ClockLocked {
+	if rep.Mode != ClockLocked || rep.Exempt {
 		return st
 	}
 	st.State, st.Entitlements = StateClockLocked, Free()
@@ -206,17 +219,17 @@ func PublishedWithClock(st Status, now time.Time, rep ClockReport) Published {
 
 // PublishedClockOf is the guard's report as the published state carries it: nil for a clock that is fine and was never acknowledged.
 func PublishedClockOf(rep ClockReport) *PublishedClock {
-	if rep.Mode == ClockOK && rep.AckedAt.IsZero() && rep.Used <= 0 {
+	if rep.Mode == ClockOK && rep.AckedAt.IsZero() && (rep.Used <= 0 || rep.Exempt) {
 		return nil
 	}
-	c := &PublishedClock{Mode: rep.Mode, Tampered: rep.Tampered, AckedBy: rep.AckedBy}
+	c := &PublishedClock{Mode: rep.Mode, Tampered: rep.Tampered, AckedBy: rep.AckedBy, NoLock: rep.Exempt}
 	if rep.Used > 0 {
 		c.GraceUsedSeconds = int64(rep.Used / time.Second)
 	}
 	if !rep.Since.IsZero() {
 		c.Since = rep.Since.UTC()
 	}
-	if !rep.GraceEnds.IsZero() {
+	if !rep.GraceEnds.IsZero() && !rep.Exempt { // nothing happens at that date for a license the clock cannot lock
 		c.GraceEnds = rep.GraceEnds.UTC()
 	}
 	if !rep.AckedAt.IsZero() {
@@ -242,7 +255,7 @@ func ClockNotice(c *PublishedClock) string {
 		return ""
 	}
 	if c.Mode == ClockOK {
-		if c.GraceUsedSeconds <= 0 {
+		if c.GraceUsedSeconds <= 0 || c.NoLock {
 			return ""
 		}
 		used := "less than a day"
@@ -263,6 +276,9 @@ func ClockNotice(c *PublishedClock) string {
 	}
 	if behind == "" {
 		behind = "the system clock was behind the highest time this host has seen"
+	}
+	if c.NoLock {
+		return behind + ": the clock decides no licensed feature on this host, so nothing is switched off." + how
 	}
 	if c.Mode == ClockLocked {
 		return behind + ": the grace period is over, so the free tier applies." + how
@@ -398,7 +414,11 @@ func (p Published) consistentClock() error {
 	switch {
 	case c.Mode != ClockOK && c.Mode != ClockRollback && c.Mode != ClockLocked:
 		return errors.New("not a clock mode")
-	case (c.Mode == ClockLocked) != (p.State == StateClockLocked):
+	case c.NoLock && p.State == StateClockLocked:
+		return errors.New("a clock that decides no licensed feature is a lock")
+	case c.NoLock && (p.State == StateBuildGrace || ((p.State == StateActive || p.State == StateGrace) && !p.Expires.IsZero())):
+		return errors.New("no_lock for a license that the clock decides")
+	case !c.NoLock && (c.Mode == ClockLocked) != (p.State == StateClockLocked):
 		return errors.New("the clock lock and the license state disagree")
 	case c.GraceUsedSeconds < 0 || c.GraceUsedSeconds > 1<<40:
 		return errors.New("a grace used by a wrong amount")

@@ -201,6 +201,17 @@ systemctl start osbc-license-publish.service
 test "$(stat -c %a /var/lib/osbc-license /var/lib/osbc-license/clock.key /var/lib/osbc-license/clock.state /var/spool/osbc-license | tr '\n' ' ')" = "700 600 600 2770 " && echo "state-private"
 grep -q '"state":"free"' /run/osbc-license/status.json && ! grep -q '"clock"' /run/osbc-license/status.json && echo "fine-clock-says-nothing"`)
 	t.Logf("first run:\n%s", out)
+	// the time of the host: chrony takes the two required sources and no other, and starts at boot (chrony-wait, which waits without a limit, does not)
+	cout, cerr := ex(`chronyd -p | tr '\n' ';'; echo; systemctl is-enabled chronyd.service; systemctl is-enabled chrony-wait.service 2>&1 | head -1; systemctl is-active chronyd.service`)
+	if cerr != nil && !strings.Contains(cout, "enabled") {
+		t.Fatalf("%v %s", cerr, cout)
+	}
+	// the whole configuration chronyd reads, in the order of the file (chronyd -p prints every directive it parsed): the two sources and nothing else
+	// (chronyd is enabled and does not run here: this is a container, whose clock is the host's)
+	want := "server time.google.com iburst;pool 2.rhel.pool.ntp.org iburst maxsources 3;rtcsync;makestep 1.0 -1;driftfile /var/lib/chrony/drift;logdir /var/log/chrony;port 0;bindcmdaddress 127.0.0.1;bindcmdaddress ::1;\n"
+	if !strings.HasPrefix(cout, want) || !strings.HasSuffix(strings.TrimSpace(cout), "inactive") || strings.Count(cout, "enabled\n") != 1 {
+		t.Fatalf("the image's time configuration: %q", cout)
+	}
 	// ProtectClock=yes would deny adjtimex whatever the system call filter says (a separate filter for the clock calls), and the helper could then never
 	// see that the clock is synchronised
 	for _, unit := range []string{"osbc-apply.service", "osbc-license-publish.service"} {

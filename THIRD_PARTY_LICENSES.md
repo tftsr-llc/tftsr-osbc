@@ -26,13 +26,14 @@ one image (an "aggregate"), each under its own license.
 |---|---|---|---|
 | Kamailio (SIP server) | 6.1.5 | GPL-2.0-or-later per the upstream file headers checked (see the notes below; the RPM field declares the narrower `GPL-2.0`, which we also meet); the project's own statement is in [COPYING](https://github.com/kamailio/kamailio/blob/6.1/COPYING) | Project: https://www.kamailio.org, source: https://github.com/kamailio/kamailio (tag 6.1), and the source RPMs |
 | RTPEngine (media relay, userspace only) | mr26.3.1.5 | GPL-3.0-only | https://github.com/sipwise/rtpengine (we build an RPM from the pinned, hash-verified tag, unmodified) |
+| chrony (NTP client, installed in the image with a configuration of ours) | 4.8 | GPL-2.0-only | https://chrony-project.org (and the Rocky source RPM) |
 | Rocky Linux 9 base system | 9.9 | many (see the TSV: mostly GPL, LGPL, MIT, BSD) | https://rockylinux.org, https://download.rockylinux.org/pub/sources/9/ |
 | EPEL libraries for RTPEngine | hiredis (BSD), libwebsockets (as declared in the TSV: LGPLv2 and Public-Domain and BSD and MIT and Zlib), mosquitto (EPL-2.0) | as declared | Fedora EPEL source RPMs |
 | OpenSSL | 3.5.x | Apache-2.0 | Rocky |
 
 **Obligations, and where we stand (no image has been published yet, so none of this is claimed as done):**
 
-- *License texts.* Many packages in the image ship no license file (the base image sets `tsflags=nodocs`, and 91 of the 241 packages
+- *License texts.* Many packages in the image ship no license file (the base image sets `tsflags=nodocs`, and 98 of the 244 packages
   install no file under `/usr/share/licenses`; Kamailio and our RTPEngine RPM are among them). **Before the first image is published:** change the
   RTPEngine spec to `%license LICENSE`, add any other missing GPL texts to the image (Kamailio's, Duktape's and RTPEngine's are installed in `/usr/share/licenses/osbc/`), and add a build check that fails when a GPL
   package has an empty `rpm -qL`.
