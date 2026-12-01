@@ -16,7 +16,7 @@ Please include what you found, how to reproduce it (a configuration or a SIP tra
 ## What to expect
 
 - an acknowledgement within **5 business days**;
-- an assessment and, for a confirmed problem, a fix or a mitigation on a best-effort basis: this is an open-source project, there is no 24x7 support, and no service level is promised by this document (paid support terms are in `docs/PRICING.md`);
+- an assessment and, for a confirmed problem, a fix or a mitigation on a best-effort basis: this is an open-source project, there is no 24x7 support, and no service level is promised by this document (paid support terms are agreed with the owner and are not published here);
 - credit in the release notes if you want it. There is no bug bounty.
 
 Please give us a reasonable time to fix a problem before you publish it. We will not take legal action against research that is done in good faith, stays within your own systems or test setups, and does not harm anyone's calls or data.

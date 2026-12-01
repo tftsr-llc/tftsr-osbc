@@ -35,7 +35,7 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 - [Roadmap and milestone status](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
-- [Prices and terms](docs/PRICING.md), [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
+- [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
 - [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 

@@ -76,7 +76,7 @@ Two notice duties, checked in the `osbc-sbc:dev` image on 2026-11-28:
 ## 4. Documents and data
 
 The AudioCodes Mediant Software SBC User's Manual v7.6 was used as a **feature checklist only** (`docs/AUDIOCODES-GAP-ANALYSIS.md`);
-no text or code was copied. Public pricing and standards references are cited where used. RFC and NENA texts are not
+no text or code was copied. Public standards references are cited where used. RFC and NENA texts are not
 reproduced.
 
 ## 5. Keeping this file true

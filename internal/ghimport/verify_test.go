@@ -300,6 +300,9 @@ func TestEachRuleRefuses(t *testing.T) {
 		{"a go.work under internal", func(f *fake, _ *Policy) { f.changed = files("internal/x/go.work") }, "outside"},
 		{"the gate's own directory", func(f *fake, _ *Policy) { f.changed = files("internal/ghimport/x.go") }, "outside"},
 		{"the pricing document", func(f *fake, _ *Policy) { f.changed = files("docs/PRICING.md") }, "outside"},
+		{"another name for a price list", func(f *fake, _ *Policy) { f.changed = files("docs/prices.md") }, "outside"},
+		{"a price list in a directory", func(f *fake, _ *Policy) { f.changed = files("docs/pricing/tiers.md") }, "outside"},
+		{"a rate card by its price", func(f *fake, _ *Policy) { f.changed = files("docs/Price-List.md") }, "outside"},
 		{"the mirror policy", func(f *fake, _ *Policy) { f.changed = files("docs/PUBLIC-MIRROR.md") }, "outside"},
 		{"the licensing document", func(f *fake, _ *Policy) { f.changed = files("docs/LICENSING.md") }, "outside"},
 		// the other review survivors

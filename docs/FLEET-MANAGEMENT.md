@@ -55,7 +55,7 @@ hundreds of emergency call paths at once. Every rule below limits that blast rad
 
 MUST: the configuration export/import item (the bundle) comes first; then the managed-mode client with the scope limits and the kill switch; then the protocol
 specification and a test server in the open repo (for tests only); the real server follows in the private repository. SHOULD: staged rollout and drift detection.
-Pricing: the fleet-management uplift of the license server tiers ([PRICING.md](PRICING.md)).
+Pricing of the fleet-management uplift is the owner's and is not published in this repository.
 
 ## Licenses, revocations and the 911 features
 

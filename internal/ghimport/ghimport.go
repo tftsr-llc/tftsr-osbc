@@ -136,6 +136,7 @@ type Policy struct {
 	AllowPrefixes       []string // only paths under these (a directory ending in /, or a file) are imported as they are
 	DenyPrefixes        []string // ... except under these
 	DenyNames           []string // ... and except files with these names anywhere (lower case)
+	DenyNameParts       []string // ... and except paths that contain one of these (lower case): prices are internal, whatever the file is called
 	CodeExt             []string // under cmd/, internal/ and test/ only these extensions (lower case) are imported; testdata/ may hold anything but code
 	DocExt              []string // under docs/ only these
 	MaxCommits          int
@@ -167,6 +168,7 @@ func DefaultPolicy() Policy {
 			// policy, legal and pricing documents are the owner's words
 			"docs/licensing.md", "docs/code-licensing.md", "docs/license-v2.md", "docs/pricing.md", "docs/pricing-research.md", "docs/branding.md",
 			"docs/public-mirror.md", "docs/fleet-management.md", "docs/roadmap.md"},
+		DenyNameParts: []string{"pric"},
 		DenyNames: []string{"makefile", "gnumakefile", "go.mod", "go.sum", "go.work", "go.work.sum", "codeowners", "dockerfile", "containerfile",
 			"license", "notice", "claude.md", "agents.md"},
 		CodeExt:    []string{".go", ".md", ".txt", ".json", ".cfg", ".golden"},
@@ -237,6 +239,11 @@ func (p Policy) pathProblem(c Change) string {
 	for _, n := range p.DenyNames {
 		if base == n {
 			return "is outside the areas imported as they are (" + n + " decides what the checks or the build mean)"
+		}
+	}
+	for _, part := range p.DenyNameParts {
+		if strings.Contains(lower, part) {
+			return "is outside the areas imported as they are (a path that names prices: they are internal)"
 		}
 	}
 	for _, d := range p.DenyPrefixes {
