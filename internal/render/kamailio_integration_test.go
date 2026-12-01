@@ -320,6 +320,17 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 	if _, ok := files["tls.cfg"]; ok {
 		files["tls.cfg"] = strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/")
 	}
+	// the route table is a file of a text database, in a directory of its own
+	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "text://"+RoutesDBDir, "text:///work/dbtext")
+	if tbl, ok := files["routes.dbtext"]; ok {
+		delete(files, "routes.dbtext")
+		if err := os.MkdirAll(filepath.Join(dir, "dbtext"), 0o755); err != nil { //nolint:gosec // fixture read by a container
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "dbtext", RoutesDBTable), []byte(tbl), 0o644); err != nil { //nolint:gosec // fixture read by a container
+			t.Fatal(err)
+		}
+	}
 	for fname, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, fname), []byte(content), 0o644); err != nil { //nolint:gosec // fixture read by a container
 			t.Fatal(err)

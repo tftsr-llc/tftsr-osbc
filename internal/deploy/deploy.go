@@ -38,6 +38,7 @@ var targets = map[string]target{
 	"kamailio.sysconfig": {path: "etc/sysconfig/kamailio"},
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
+	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
 }
 
 // maxInstalled bounds how much of an installed file Installed reads.
@@ -108,8 +109,8 @@ func Restore(root string, snap render.Files) error {
 			continue
 		}
 		dest := filepath.Join(root, targets[name].path)
-		if err := os.MkdirAll(filepath.Dir(dest), dirMode); err != nil { //nolint:gosec // an install directory
-			note(fmt.Errorf("deploy: %w", err))
+		if _, err := ensureDirs(root, filepath.ToSlash(filepath.Dir(targets[name].path))); err != nil { // the mode does not depend on the umask
+			note(err)
 			continue
 		}
 		if same(dest, content) {

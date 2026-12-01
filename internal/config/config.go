@@ -23,7 +23,7 @@ import (
 // Limits.
 const (
 	MaxTrunks = 1000
-	MaxRoutes = 1000 // dispatch is a linear regex chain; move to mtree/dialplan before raising
+	MaxRoutes = 7000 // one row each in the route table; with the longest names and prefixes they take about 900 KiB of the 1 MiB a configuration document may be (MaxConfigBytes)
 )
 
 // ErrInvalid wraps every validation failure.

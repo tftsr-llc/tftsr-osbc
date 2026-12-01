@@ -19,9 +19,11 @@ The config engine renders `kamailio.cfg` from one JSON document. The renderer re
 | `tls_server_name` | The server name sent to the trunk (SNI); default the trunk's `host`; none is sent for an IP address (RFC 6066). Compared without regard to case. Names ending in `.invalid` are reserved. The trunk's certificate must name it (see TLS below). |
 | `media_security` | What the SBC offers this trunk for media. Left out: the offer passes as the caller sent it. `off`: plain RTP toward the trunk (an SRTP caller is decrypted). `required`: SRTP with SDES keys, only on a `tls` trunk; a plain caller is encrypted. See SRTP below. |
 
-## `routes[]` (max 1000)
+## `routes[]` (max 7000)
 
-Each route maps a destination pattern to a trunk. Patterns are validated and escaped by the renderer.
+Each route maps a number prefix (1 to 32 digits) to a trunk. The route of a call is the longest prefix the number starts with; the number is the user part of the Request-URI, with one optional leading `+` taken off, and it must then be all digits (anything else gets `404`). Prefixes are unique.
+
+The routes are not in the Kamailio script: they are a table file (`/etc/kamailio/dbtext/osbc_routes`, read by Kamailio's `htable` module through its text database when it starts), looked up once for each distinct prefix length in use, longest first. A call therefore costs at most that many lookups, however many routes there are, and the script is the same size for 3 routes and for 7000. (A route for each statement in the script was tried first: the script parser ran out of private memory at about 1300.) The limit of 7000 is what fits in the 1 MiB a configuration document may take with the longest names and prefixes; a change to the routes takes effect when Kamailio is restarted, as before.
 
 ## `timers`
 

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -144,9 +145,22 @@ func TestBoundaryValuesAccepted(t *testing.T) {
 	}
 }
 
-func TestMaxRoutesIsBounded(t *testing.T) {
-	if MaxRoutes > 1000 {
-		t.Fatalf("MaxRoutes=%d: linear regex dispatch does not scale past 1000; use mtree/dialplan first", MaxRoutes)
+// MaxRoutes routes written with the longest names, prefixes and trunk names a route may have must still fit in a configuration document,
+// with room left for everything else in it (the trunks, the security lists, the users).
+func TestMaxRoutesFitInAConfigurationDocument(t *testing.T) {
+	c := Config{}
+	for i := 0; i < MaxRoutes; i++ {
+		c.Routes = append(c.Routes, Route{Name: strings.Repeat("n", 32), Prefix: strings.Repeat("9", 32), Trunk: strings.Repeat("t", 32)})
+	}
+	raw, err := json.Marshal(c.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := MaxConfigBytes - 100<<10; len(raw) > limit {
+		t.Fatalf("%d routes take %d bytes, more than %d: lower MaxRoutes or raise every limit on a document's size together", MaxRoutes, len(raw), limit)
+	}
+	if MaxRoutes < 5000 {
+		t.Fatalf("MaxRoutes=%d: the route table was tried with thousands of routes", MaxRoutes)
 	}
 }
 

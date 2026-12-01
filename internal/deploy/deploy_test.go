@@ -221,6 +221,9 @@ func TestInstallPathsMatchThePathsTheConfigurationNames(t *testing.T) {
 	if "/"+targets["osbc-egress.js"].path != render.EgressJSPath {
 		t.Errorf("egress checker installs at %s but kamailio.cfg loads %s", targets["osbc-egress.js"].path, render.EgressJSPath)
 	}
+	if "/"+targets["routes.dbtext"].path != render.RoutesTablePath {
+		t.Errorf("route table installs at %s but kamailio.cfg reads %s", targets["routes.dbtext"].path, render.RoutesTablePath)
+	}
 	if "/"+targets["osbc-dns.sh"].path != render.DNSScriptPath {
 		t.Errorf("resolver installs at %s but kamailio.cfg runs %s", targets["osbc-dns.sh"].path, render.DNSScriptPath)
 	}
@@ -729,5 +732,45 @@ func TestSnapshotRefusesWhatARestoreCouldNotPutBack(t *testing.T) {
 	}
 	if _, err := Snapshot(root); err == nil {
 		t.Error("a snapshot was taken of a symlink in place of a generated file")
+	}
+}
+
+// The route table is installed in a directory of its own that Kamailio can read, removed when the routes go, and put back by Restore
+// with the same modes whatever the umask.
+func TestTheRouteTableIsInstalledRemovedAndRestored(t *testing.T) {
+	root := t.TempDir()
+	f := files()
+	f["routes.dbtext"] = "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n1:1:0:0:pbx:0\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/kamailio/dbtext/osbc_routes")
+	if read(t, p) != f["routes.dbtext"] {
+		t.Fatal("the route table is not where kamailio.cfg reads it")
+	}
+	snap, err := Snapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(f, "routes.dbtext")
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("the route table is still installed after the routes were removed")
+	}
+	if err := os.RemoveAll(filepath.Join(root, "etc/kamailio/dbtext")); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	if err := Restore(root, snap); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, p) != "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n1:1:0:0:pbx:0\n" {
+		t.Error("Restore did not put the route table back")
+	}
+	if fi, err := os.Stat(filepath.Dir(p)); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the restored directory has mode %v (%v), want 0755: Kamailio runs unprivileged", fi.Mode().Perm(), err)
 	}
 }

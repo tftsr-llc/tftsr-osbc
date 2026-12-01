@@ -53,12 +53,12 @@ func mustRender(t *testing.T, c config.Config) Files {
 
 func TestProducesAllFiles(t *testing.T) {
 	f := mustRender(t, base())
-	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh"} {
+	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh", "routes.dbtext"} {
 		if strings.TrimSpace(f[name]) == "" {
 			t.Errorf("%s is empty", name)
 		}
 	}
-	if len(f) != 5 { // base() has a host name trunk, so there is a resolver script
+	if len(f) != 6 { // base() has a host name trunk, so there is a resolver script, and routes, so a route table
 		t.Errorf("unexpected files: %v", keys(f))
 	}
 }
@@ -108,15 +108,6 @@ func TestListenAndRTPEngine(t *testing.T) {
 	}
 }
 
-func TestLongestPrefixFirst(t *testing.T) {
-	r := mustRender(t, base())["routes.cfg"]
-	i18 := strings.Index(r, `"^[+]?1800[0-9]*$"`)
-	i1 := strings.Index(r, `"^[+]?1[0-9]*$"`)
-	if i18 < 0 || i1 < 0 || i18 > i1 {
-		t.Fatalf("longest prefix must be tested first (1800 at %d, 1 at %d):\n%s", i18, i1, r)
-	}
-}
-
 func TestDestinations(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
 	for _, want := range []string{
@@ -140,7 +131,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\?[0-9]+\[0-9\]\*\$|sip:|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\[0-9\]\+\$|sip:|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])

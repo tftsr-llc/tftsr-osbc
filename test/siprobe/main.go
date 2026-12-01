@@ -2142,6 +2142,10 @@ func main() {
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
+	if list, ok := strings.CutPrefix(os.Args[2], "dial="); ok { // dial=<number>,<number>,...
+		fmt.Println("RESULT " + e.dial(strings.Split(list, ",")))
+		return
+	}
 	switch os.Args[2] {
 	case "failover":
 		res = e.failover()
