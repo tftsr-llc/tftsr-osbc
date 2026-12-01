@@ -260,6 +260,58 @@ type Server struct {
 	reads    budget // audited reads that succeeded
 	exports  budget // audited exports of the configuration that succeeded
 	lastCall map[string]time.Time
+	writes   map[string]*bucket // the changes each authenticated caller may still make
+}
+
+// A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that
+// manages an SBC needs, far less than a leaked token could do to the configuration, the users and the licence with a loop.
+const (
+	writeBurst  = 30
+	writeRefill = time.Second
+)
+
+// limitedWrite says whether the route counts against the caller's allowance of changes: a change by an authenticated caller. A logout only
+// ends the caller's own session, the revocation of a token must never be starved by the token being revoked, and a login has limits of its own.
+func limitedWrite(rt Route) bool {
+	return rt.Auth != AuthNone && rt.Method != http.MethodGet && rt.Method != http.MethodHead && rt.OperationID != "logout" && rt.OperationID != "tokens.revoke"
+}
+
+// writeKey names whose allowance a change spends: an API token has its own (a leaked token of a user must not use up what the user's
+// own session, or the user's other tokens, may do, above all the revocation of the leaked token), a session is the user's.
+func writeKey(p auth.Principal) string {
+	if p.Kind == "api" && p.TokenID != "" {
+		return "api:" + p.TokenID
+	}
+	return "user:" + p.Name
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// takeWrite spends one change of the caller's allowance. When there is none it answers how long until there is.
+func (s *Server) takeWrite(actor string) (time.Duration, bool) {
+	now := s.deps.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.writes[actor]
+	if b == nil {
+		b = &bucket{tokens: writeBurst, last: now}
+		s.writes[actor] = b
+	}
+	if el := now.Sub(b.last); el > 0 {
+		b.tokens += float64(el) / float64(writeRefill)
+		if b.tokens > writeBurst {
+			b.tokens = writeBurst
+		}
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return time.Duration((1 - b.tokens) * float64(writeRefill)), false
+	}
+	b.tokens--
+	return 0, true
 }
 
 // New builds the server: the routes, the mux and the OpenAPI document. It fails when the build does not offer its source (AGPL-3.0-only,
@@ -283,7 +335,7 @@ func New(d Deps) (*Server, error) {
 	if d.Now == nil {
 		d.Now = time.Now // with its monotonic reading: a wall clock that steps must not stretch or cut a window
 	}
-	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{},
+	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{},
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
 	s.routes = append(s.baseRoutes(), d.Extra...)
@@ -362,6 +414,7 @@ func headers(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	h.Set("Content-Type", "application/json; charset=utf-8")
 }
 
@@ -686,6 +739,14 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			if !p.Role.Has(rt.Permission) {
 				_ = s.record(c, rt, audit.ResultDenied, "missing permission "+string(rt.Permission))
 				writeError(w, errf(http.StatusForbidden, "forbidden", "this needs the %s permission", rt.Permission))
+				return
+			}
+		}
+		if limitedWrite(rt) {
+			if wait, ok := s.takeWrite(writeKey(c.P)); !ok {
+				_ = s.record(c, rt, audit.ResultDenied, "rate_limited")
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+				writeError(w, errf(http.StatusTooManyRequests, "rate_limited", "too many changes from this account, try again in a moment"))
 				return
 			}
 		}

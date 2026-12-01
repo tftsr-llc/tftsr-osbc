@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,7 +39,10 @@ type Embedded struct {
 func schemaJSON(t *testing.T, v any) map[string]any {
 	t.Helper()
 	comps := map[string]any{}
-	s := schemaOf(v, comps)
+	s, err := schemaOf(v, comps)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, err := json.Marshal(map[string]any{"schema": s, "components": comps})
 	if err != nil {
 		t.Fatal(err)
@@ -118,10 +122,14 @@ func TestSlicesMapsPointersAndNestedStructs(t *testing.T) {
 }
 
 func TestANilBodyHasNoSchemaAndAScalarIsInline(t *testing.T) {
-	if schemaOf(nil, map[string]any{}) != nil {
+	if s, err := schemaOf(nil, map[string]any{}); s != nil || err != nil {
 		t.Error("nil must give no schema")
 	}
-	s := schemaOf("", map[string]any{}).(map[string]any)
+	got, err := schemaOf("", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := got.(map[string]any)
 	if s["type"] != "string" {
 		t.Errorf("%v", s)
 	}
@@ -132,7 +140,9 @@ func TestARawJSONValueIsFreeFormAndNotAString(t *testing.T) {
 		Doc json.RawMessage `json:"doc"`
 	}
 	comps := map[string]any{}
-	schemaOf(body{}, comps)
+	if _, err := schemaOf(body{}, comps); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range comps {
 		props := c.(map[string]any)["properties"].(map[string]any)
 		if d, _ := props["doc"].(map[string]any); len(d) != 0 {
@@ -141,4 +151,17 @@ func TestARawJSONValueIsFreeFormAndNotAString(t *testing.T) {
 		return
 	}
 	t.Fatal("no component")
+}
+
+// A type the document cannot describe is an error when the server is built, not a crash.
+func TestATypeWithoutASchemaIsAnErrorNotAPanic(t *testing.T) {
+	type body struct {
+		F chan int `json:"f"`
+	}
+	if _, err := schemaOf(body{}, map[string]any{}); err == nil || !strings.Contains(err.Error(), "no schema for chan int") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := schemaOf(map[string]func(){}, map[string]any{}); err == nil {
+		t.Error("a map of functions has a schema")
+	}
 }

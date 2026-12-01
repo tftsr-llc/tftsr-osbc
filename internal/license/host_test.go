@@ -14,11 +14,15 @@ import (
 )
 
 func TestTheVendorKeyIsAValidEd25519PublicKeyCompiledIn(t *testing.T) {
-	k := VendorKey()
+	k, err := VendorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(k) != ed25519.PublicKeySize {
 		t.Fatalf("the embedded vendor key is %d bytes", len(k))
 	}
-	if VendorKey() == nil || &VendorKey()[0] == &k[0] {
+	k2, _ := VendorKey()
+	if k2 == nil || &k2[0] == &k[0] {
 		t.Error("the key is handed out as a shared slice: a caller could change it for every other")
 	}
 }
@@ -692,6 +696,19 @@ func TestThePublishedTimeSourcesAreHeldToTheLicenseAndToUniqueNames(t *testing.T
 		}
 		if _, err := ReadPublished(file, now); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A bad key is an error the program reports, not a panic.
+func TestABadVendorKeyIsAnErrorNotAPanic(t *testing.T) {
+	good := strings.Repeat("ab", ed25519.PublicKeySize)
+	if _, err := parseVendorKey(good + "\n"); err != nil {
+		t.Errorf("a good key: %v", err)
+	}
+	for _, bad := range []string{"", "zz", good[2:], good + "ab", "not hex at all"} {
+		if k, err := parseVendorKey(bad); err == nil || k != nil {
+			t.Errorf("%q gave a key", bad)
 		}
 	}
 }

@@ -689,3 +689,56 @@ func TestTheAnnotationScriptCapsWhatItPrints(t *testing.T) {
 		t.Error("the suite annotation was lost to the cap (a closed pipe stopped the script)")
 	}
 }
+
+// A release tag runs the release check (the development vendor key is refused there), pinned to the same image as ci.yml.
+func TestAReleaseTagRunsTheReleaseCheck(t *testing.T) {
+	wf, ci := []byte(read(t, ".gitea/workflows/release-check.yml")), []byte(read(t, ".gitea/workflows/ci.yml"))
+	for _, want := range []string{`- "v*"`, "make release-check VERSION=", "RELEASE_DATE=", "creatordate", "grep -qE"} {
+		if !strings.Contains(string(wf), want) {
+			t.Errorf("release-check.yml lacks %q", want)
+		}
+	}
+	image := regexp.MustCompile(`image: (golang:\S+@sha256:[0-9a-f]{64})`)
+	a, b := image.FindSubmatch(wf), image.FindSubmatch(ci)
+	if a == nil || b == nil || string(a[1]) != string(b[1]) {
+		t.Error("the release check does not run in the digest-pinned image of ci.yml")
+	}
+}
+
+// Every place that starts a program says, on the same line, why the call is safe (arguments are a list, never a shell string):
+// //nolint:gosec // <reason>. A new one without it fails here before it reaches the linter's allow list.
+func TestEveryProgramStartedHasItsReason(t *testing.T) {
+	call := regexp.MustCompile(`\bexec\.Command(Context)?\(`)
+	reason := regexp.MustCompile(`//nolint:gosec // \S`)
+	n := 0
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(p) //nolint:gosec // a path of this walk
+		if err != nil {
+			return err
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if call.MatchString(line) && !strings.HasPrefix(strings.TrimSpace(line), "//") {
+				n++
+				if !reason.MatchString(line) {
+					t.Errorf("%s:%d starts a program without //nolint:gosec // <reason>", p, i+1)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Error("the scan found no exec call: it looks in the wrong place")
+	}
+}

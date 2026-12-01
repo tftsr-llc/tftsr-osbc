@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	_ "embed" // the vendor public key
 	"encoding/hex"
+	"errors"
 	"strings"
 )
 
@@ -19,11 +20,14 @@ import (
 //go:embed vendor.pub
 var vendorKeyHex string
 
-// VendorKey returns a copy of the compiled-in vendor public key.
-func VendorKey() ed25519.PublicKey {
-	b, err := hex.DecodeString(strings.TrimSpace(vendorKeyHex))
+// VendorKey returns a copy of the compiled-in vendor public key, or an error when the build embeds something that is not one (a build with
+// a bad key must not run: every program that needs it asks at its start and stops).
+func VendorKey() (ed25519.PublicKey, error) { return parseVendorKey(vendorKeyHex) }
+
+func parseVendorKey(hexKey string) (ed25519.PublicKey, error) {
+	b, err := hex.DecodeString(strings.TrimSpace(hexKey))
 	if err != nil || len(b) != ed25519.PublicKeySize {
-		panic("license: vendor.pub is not an Ed25519 public key in hexadecimal") // a build with a bad key must not run
+		return nil, errors.New("license: vendor.pub is not an Ed25519 public key in hexadecimal")
 	}
-	return ed25519.PublicKey(b)
+	return ed25519.PublicKey(b), nil
 }

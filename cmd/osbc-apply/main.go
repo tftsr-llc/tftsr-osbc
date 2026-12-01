@@ -33,10 +33,14 @@ import (
 var spoolFaultDelay = 30 * time.Second
 
 func main() {
-	_ = license.VendorKey() // a build with a bad vendor key stops here
+	vendor, err := license.VendorKey() // a build with a bad vendor key stops here
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "osbc-apply:", err)
+		os.Exit(1)
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root, licenseFile string, log io.Writer) applyspool.Applier {
 		ap := cfgstore.NewSystemApplier(root)
-		ap.Entitlements = entitlements(licenseFile, license.VendorKey(), license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
+		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
 		return ap
 	}))
 }

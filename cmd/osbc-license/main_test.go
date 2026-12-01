@@ -22,7 +22,7 @@ func runCmd(host func() (string, error), pub ed25519.PublicKey, now time.Time, a
 
 func runAs(euid int, host func() (string, error), pub ed25519.PublicKey, now time.Time, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, host, func() ed25519.PublicKey { return pub }, func() time.Time { return now }, euid)
+	code := run(args, &out, &errb, host, func() (ed25519.PublicKey, error) { return pub, nil }, func() time.Time { return now }, euid)
 	return code, out.String(), errb.String()
 }
 
@@ -499,5 +499,18 @@ func TestShowDoesNotPrintEmptyBrackets(t *testing.T) {
 	printState(&b, license.Published{State: license.StateActive, Edition: "business", MaxSessions: 5, TimeSources: &license.PublishedTimeSources{State: "missing"}}, nil)
 	if !strings.Contains(b.String(), "time sources: missing\n") || strings.Contains(b.String(), "()") {
 		t.Errorf("%q", b.String())
+	}
+}
+
+// A build whose vendor key is damaged says so and stops; it does not panic.
+func TestADamagedVendorKeyStopsTheCommand(t *testing.T) {
+	var out, errb bytes.Buffer
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	bad := func() (ed25519.PublicKey, error) {
+		return nil, errors.New("license: vendor.pub is not an Ed25519 public key in hexadecimal")
+	}
+	code := run([]string{"show"}, &out, &errb, host, bad, time.Now, 0)
+	if code != 1 || !strings.Contains(errb.String(), "vendor.pub") {
+		t.Errorf("exit %d, stderr %q", code, errb.String())
 	}
 }

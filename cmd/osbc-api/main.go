@@ -176,8 +176,11 @@ func parseAllow(s string) ([]netip.Prefix, error) {
 }
 
 func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage func() int) int {
-	_ = license.VendorKey() // a build with a bad vendor key stops here, not at the first request that asks about the license
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	if _, err := license.VendorKey(); err != nil { // a build with a bad vendor key stops here, not at the first request that asks about the license
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
 	fs := flag.NewFlagSet("osbc-api serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", "", "the management address and port")

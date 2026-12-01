@@ -24,10 +24,6 @@ import (
 // Files maps a file name to its content.
 type Files map[string]string
 
-// ErrUnsupported is returned for valid configuration the renderer cannot yet
-// express (tracked in docs/ROADMAP.md).
-var ErrUnsupported = errors.New("render: not supported yet")
-
 // ErrNotLicensed is returned when the configuration uses a paid feature the license does not carry. The section
 // is never dropped silently.
 var ErrNotLicensed = errors.New("render: the configuration uses a feature that needs a license")

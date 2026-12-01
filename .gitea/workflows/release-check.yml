@@ -1,0 +1,47 @@
+name: release-check
+
+# A release tag (vX.Y.Z) is not accepted while internal/license/vendor.pub is still the development key, while the legal documents hold a
+# draft, or when a binary built with the tag's version and date does not say so (`make release-check`). Same checkout as ci.yml.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+    steps:
+      - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          set -eu
+          [ -n "${GITHUB_SHA:-}" ] || { echo "GITHUB_SHA is not set"; exit 1; }
+          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH"
+          git init -q
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "checked out the wrong commit"; exit 1; }
+          git fetch -q --depth=1 origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+      - name: Release check
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -eu
+          # only a plain version tag reaches the Makefile: a tag name may hold shell characters
+          printf '%s' "$GITHUB_REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "not a version tag: $GITHUB_REF_NAME"; exit 1; }
+          # the version is the tag without its v; the release date is the day the tag was made, not a date typed by hand
+          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_DATE="$(git for-each-ref --format='%(creatordate:short)' "refs/tags/${GITHUB_REF_NAME}")"
+          [ -n "$RELEASE_DATE" ] || { echo "the tag has no date"; exit 1; }
+          make release-check VERSION="$VERSION" RELEASE_DATE="$RELEASE_DATE"

@@ -220,7 +220,7 @@ func TestEveryResponseCarriesTheSecurityHeaders(t *testing.T) {
 	h := newHarness(t)
 	for _, r := range []resp{h.do("GET", "/v1/openapi.json", "", nil), h.do("GET", "/v1/status", "", nil), h.do("GET", "/nowhere", "", nil),
 		h.do("DELETE", "/v1/status", "", nil), h.req("GET", "/v1/status", "", "203.0.113.9:1", nil)} {
-		for k, want := range map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"} {
+		for k, want := range map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Strict-Transport-Security": "max-age=31536000; includeSubDomains"} {
 			if got := r.header.Get(k); got != want {
 				t.Errorf("%d: %s = %q", r.status, k, got)
 			}

@@ -44,7 +44,7 @@ func main() {
 
 // run returns 0 done (a host with no license is the free tier, not a failure), 1 the license was refused or the host id cannot be made,
 // 2 bad usage.
-func run(args []string, stdout, stderr io.Writer, hostID func() (string, error), pub func() ed25519.PublicKey, now func() time.Time, euid int) int {
+func run(args []string, stdout, stderr io.Writer, hostID func() (string, error), pub func() (ed25519.PublicKey, error), now func() time.Time, euid int) int {
 	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
 	usage := func() int {
 		out(stderr, "usage: osbc-license host-id")
@@ -90,7 +90,12 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		out(stdout, id)
 		return 0
 	}
-	st, err := license.LoadFile(*file, pub(), id, now())
+	vendor, kerr := pub()
+	if kerr != nil {
+		out(stderr, "osbc-license:", kerr)
+		return 1
+	}
+	st, err := license.LoadFile(*file, vendor, id, now())
 	guard := newGuard(*clockDir)
 	if args[0] == "publish" {
 		// the clock is looked at first: a request to acknowledge a rollback is taken once the rollback is known

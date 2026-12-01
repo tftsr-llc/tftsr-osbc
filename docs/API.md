@@ -166,9 +166,9 @@ Permissions: reading is `config.read` (viewer), editing `config.edit` (operator)
 ## Resources
 
 Errors are `{"error": {"code": "...", "message": "..."}}` with the status that fits (400 invalid, 401 unauthorized, 403 forbidden,
-404 not_found, 409 exists or last_admin, 413 too_large, 415 unsupported_media_type, 429 locked or too_soon, 503 audit_unavailable). A request
-body must be `application/json`, at most 1 MiB, one value, with no unknown field. Every response is `no-store`, `nosniff`, with a
-`default-src 'none'` content security policy. The routes are in one table in `internal/api/routes.go`; the OpenAPI document served at
+404 not_found, 409 exists or last_admin, 413 too_large, 415 unsupported_media_type, 429 locked, too_soon or rate_limited, 503 audit_unavailable). A request
+body must be `application/json`, at most 1 MiB, one value, with no unknown field. Every response is `no-store`, `nosniff`, `Strict-Transport-Security` (one year, subdomains too), with a
+`default-src 'none'` content security policy. **Changes are limited per credential**: each session (of an account) and each API token may make 30 changes (every request that is not a read, except a logout, the revocation of a token and the login, which has its own limits) at once and then one more every second; the next is refused with 429 `rate_limited` and `Retry-After`, and the refusal is audited (within the budget of refusals). Reads are not counted, and one credential's changes do not use up another's (a leaked API token cannot starve its owner's session or its own revocation). The routes are in one table in `internal/api/routes.go`; the OpenAPI document served at
 `/v1/openapi.json` is generated from it, and tests walk the table: every route that needs a token refuses an anonymous request, every route
 gives each role exactly the permissions it names, and the document and the table list the same operations.
 

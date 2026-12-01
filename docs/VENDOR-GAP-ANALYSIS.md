@@ -1,18 +1,20 @@
-# SBC Vendor Gap Analysis — Ribbon, Cisco, Sangoma, Oracle, Metaswitch, 6wind
+# SBC Vendor Gap Analysis — Ribbon, Cisco, Sangoma, Oracle, Metaswitch, Edgewater, 6wind
 
 > Date: 2026-12-01
-> Context: This document complements [AudioCodes Gap Analysis](./AUDIOCODES-GAP-ANALYSIS.md) and [Parity Matrix](./PARITY-MATRIX.md). It examines five additional SBC vendors to understand the broader market feature landscape and identify gaps between vendor capabilities and OSBC's planned roadmap.
+> Context: This document complements [AudioCodes Gap Analysis](./AUDIOCODES-GAP-ANALYSIS.md) and [Parity Matrix](./PARITY-MATRIX.md). It examines seven additional SBC vendors (Ribbon, Cisco, Sangoma, Oracle, Metaswitch, Edgewater, 6wind) to understand the broader market feature landscape and identify gaps between vendor capabilities and OSBC's planned roadmap.
 
 ## Methodology & Limitations
 
-**Data sources:** Wikipedia articles, vendor product overview pages (HTML only — all PDF documentation was inaccessible), and existing domain knowledge of the SBC market.
+**Data sources:** Wikipedia articles, vendor product overview pages (HTML only — all PDF documentation was inaccessible), third-party vendor comparison articles ([TelcoBridges 2026 SBC Vendor Comparison Guide](https://telcobridges.com/sbc/compare/sbc-vendor-comparison/), [Ecosmob "Best Session Border Controllers of 2026"](https://www.ecosmob.com/blog/top-10-session-border-controllers/)), and existing domain knowledge of the SBC market.
 
 **Constraints:**
-- Direct PDF documentation URLs from all five vendors returned 403/404 (dynamic routing/bot protection)
+- Direct PDF documentation URLs from all vendors returned 403/404 (dynamic routing/bot protection)
 - Web search tool is unavailable for discovery
 - Tftsr-rag knowledge base was in outage during this research
+- Nexigen SBC comparison URL returned 404
 
-Where vendor-specific feature details could not be verified from live sources, analysis notes that explicitly.
+**Verification status:**
+Claims in this document are marked as either **verified** (confirmed by one or both third-party comparison articles) or **unverified** (based on vendor product pages, Wikipedia, or domain knowledge). Where vendor-specific feature details could not be verified from live sources, the analysis notes that explicitly.
 
 ## 1. Ribbon Communications (Edge SBC 5000 / Session SBC 3000)
 
@@ -51,20 +53,27 @@ Ribbon (formerly Tellabs) is the largest pure-play SBC vendor. Their product lin
 
 ---
 
-## 2. Cisco Cisco Unified Border Element (CUBE)
+## 2. Cisco Unified Border Element (CUBE)
 
 ### Overview
-Cisco CUBE is Cisco's SIP trunking solution, bundled with IOS/IOS-XE. It's the default SBC for Cisco-centric environments.
+Cisco CUBE (Unified Border Element) is Cisco's SIP trunking solution, embedded in the IOS platform rather than sold as a standalone product. It's the default SBC for Cisco-centric environments and is prized for its zero-footprint deployment on existing ISR/ASR routers. In multi-vendor environments, configuration gets complex quickly, and buyers in evaluations have consistently described Cisco as "priced out of the market" relative to functionally comparable alternatives.
+
+### Verified Facts
+- **TLS 1.3 support on IOS-XE** — confirmed by Ecosmob
+- **Zero-footprint deployment** — runs natively on existing Cisco ISR/ASR routers, no separate hardware needed — Ecosmob
+- **"Priced out of the market"** — buyer reports from multi-vendor evaluations — TelcoBridges
+- **Best fit: Cisco-native shops; poor fit: greenfield or multi-vendor deployments** — TelcoBridges
+- **No standalone product** — embedded in IOS platform, not a separate SBC appliance — TelcoBridges
 
 ### Key Feature Areas vs OSBC
 
 | Feature Area | Cisco CUBE | OSBC (Planned) | Gap |
 |---|---|---|---|
 | SIP trunking | Full — SIP, H.323, MGCP | SIP only | ⚠️ No H.323 (likely OK) |
-| Media transcoding | DSP-based (SPU) | RTPEngine | ✅ |
+| Media transcoding | DSP-based (SPU) | RTPEngine | ✅ — hardware vs. software, different architecture |
 | HA | SSO/SRM (Stateful Session Replication) | Planned | TBD |
 | Codec transcoding | G.711, G.729, G.722, MOH | Opus, G.711, G.729 | ✅ |
-| Security | TLS/SRTP, SBC-SRTP | TLS/SRTP | ✅ |
+| Security | TLS/SRTP, TLS 1.3 on IOS-XE | TLS/SRTP | ✅ |
 | **NG911/i3 BCF** | **No — E911 only via ELIN** | **Full LoST/HELD/PIDF-LO** | ✅ OSBC wins |
 | CDR/Logging | CDR (RFC 3328) | Yes | ✅ |
 | SIP interop | Extensive | Yes | ✅ |
@@ -74,6 +83,7 @@ Cisco CUBE is Cisco's SIP trunking solution, bundled with IOS/IOS-XE. It's the d
 | **Open-source** | **Proprietary** | **Yes** | ✅ OSBC wins |
 | **Callgen testing** | **No (Cisco has CTS)** | **Yes** | ✅ Differentiator |
 | **Config-as-code** | **TCL dial-peers / XML** | **Go renderer** | ✅ Differentiator |
+| **Overall** | **Embedded IOS/IOS-XE; zero-footprint on ISR/ASR; complex in multi-vendor** | **Standalone K8s** | ✅ Differentiator |
 
 ### Notable Gaps in OSBC
 1. **H.323** — CUBE supports H.323 and MGCP. Not needed for SIP-first deployments, so likely acceptable to skip.
@@ -83,14 +93,20 @@ Cisco CUBE is Cisco's SIP trunking solution, bundled with IOS/IOS-XE. It's the d
 
 ---
 
-## 3. Sangoma VoxBeam SBC
+## 3. Sangoma Vega SBC Series
 
 ### Overview
-Sangoma (now part of Ribbon) offers VoxBeam SBC as their software-based SBC. Key for VoIP/SIP environments, particularly in Africa and emerging markets.
+Sangoma (now part of Ribbon) offers the Vega SBC Series as their software-based SBC line. Key for VoIP/SIP environments, particularly in Africa and emerging markets.
+
+### Verified Facts
+- **Product name: "Vega SBC Series"** (not VoxBeam) — confirmed by Ecosmob
+- **Plug-and-play for Asterisk/FreePBX** — seamless ecosystem synergy for Asterisk-based networks — Ecosmob
+- **WebRTC gateway** — supports WebRTC interconnect — Ecosmob
+- **Fast deployment with user-friendly interface** — confirmed by Ecosmob
 
 ### Key Feature Areas vs OSBC
 
-| Feature Area | Sangoma VoxBeam SBC | OSBC (Planned) | Gap |
+| Feature Area | Sangoma Vega SBC Series | OSBC (Planned) | Gap |
 |---|---|---|---|
 | SIP trunking | Full — RFC 3261 compliant | Yes | ✅ |
 | Media | G.711, G.729, Opus, AMR | G.711, G.729, Opus | ✅ |
@@ -112,14 +128,25 @@ Sangoma (now part of Ribbon) offers VoxBeam SBC as their software-based SBC. Key
 
 ---
 
-## 4. Oracle VOS (Virtual Oracle SBC)
+## 4. Oracle Communications Session Border Controller
 
 ### Overview
-Oracle VOS is Oracle's virtual SBC, part of their Communications Cloud. It's primarily used in Oracle CPaaS (Communications Platform as a Service) deployments.
+Oracle's SBC product entered the market through its 2013 acquisition of Acme Packet, the dominant carrier-grade SBC of the TDM-to-IP transition era. The product now sits under the Oracle Communications umbrella and targets large service providers and regulated enterprises needing FedRAMP, HIPAA, NIST, and SOC documentation.
+
+### Verified Facts
+- **Product name: "Oracle Communications Session Border Controller"** — traces to 2013 Acme Packet acquisition — both TelcoBridges and Ecosmob
+- **100k+ concurrent sessions with carrier-grade stability** — Ecosmob
+- **Hardware-accelerated transcoding** — Ecosmob
+- **5G IMS security** — Ecosmob
+- **FedRAMP, HIPAA, NIST, SOC documentation** for procurement — TelcoBridges
+- **Per-session costs in hundreds of dollars under smart-licensing** (multi-year CapEx) — TelcoBridges
+- **24/7 engineer support** (Level 1 queue with escalation to L2/L3) — TelcoBridges
+- **Best fit: regulated enterprises, large telcos, Oracle ecosystem shops** — TelcoBridges
+- **Pricing: CapEx smart licensing, not published** — buyers "priced themselves out of the market" in multi-vendor evaluations — TelcoBridges
 
 ### Key Feature Areas vs OSBC
 
-| Feature Area | Oracle VOS | OSBC (Planned) | Gap |
+| Feature Area | Oracle Communications SBC | OSBC (Planned) | Gap |
 |---|---|---|---|
 | SIP trunking | Full | Yes | ✅ |
 | Media | Opus, G.711, G.729, H.264 | G.711, G.729, Opus | ⚠️ H.264 for video |
@@ -141,14 +168,21 @@ Oracle VOS is Oracle's virtual SBC, part of their Communications Cloud. It's pri
 
 ---
 
-## 5. Metaswitch Commscape MSX (now part of Ribbon)
+## 5. Metaswitch Perimeta (now part of Ribbon)
 
 ### Overview
-Metaswitch Commscape MSX (now owned by Ribbon after acquisition) is a cloud-native SBC/platform. Key for SIP trunking and IMS deployments.
+Metaswitch Perimeta (not Commscape MSX) is a flexible and scalable SBC designed for service providers and enterprises. Now owned by Ribbon after the acquisition of the former Metaswitch Communications. Perimeta is Kubernetes-ready with an Azure-optimized core, designed specifically for hyperscale cloud environments, and provides the most stable bridge between aged TDM/PBX systems and modern SIP trunks.
+
+### Verified Facts
+- **Product name: "Perimeta"** (not Commscape MSX) — confirmed by both TelcoBridges and Ecosmob
+- **Kubernetes-ready with Azure-optimized core** — Ecosmob
+- **Designed for hyperscale cloud environments** — Ecosmob
+- **Legacy-to-cloud interoperability** — bridging TDM/PBX to modern SIP trunks — Ecosmob
+- **Best fit: service providers and enterprises needing scalable, high-performance SBC** — Ecosmob
 
 ### Key Feature Areas vs OSBC
 
-| Feature Area | Metaswitch MSX | OSBC (Planned) | Gap |
+| Feature Area | Metaswitch Perimeta | OSBC (Planned) | Gap |
 |---|---|---|---|
 | SIP trunking | Full — SIP/Ims | Yes | ✅ |
 | IMS support | Yes (IMS Profile) | Not planned | — |
@@ -160,7 +194,7 @@ Metaswitch Commscape MSX (now owned by Ribbon after acquisition) is a cloud-nati
 | SIP interop | IMS + SIP | Yes | ✅ |
 | API | REST, HTTP | REST API | ✅ |
 | Elastic scaling | Yes | Kubernetes-native | ✅ OSBC wins |
-| **Kubernetes-native** | **Yes (Docker/K8s)** | **Yes** | ✅ |
+| **Kubernetes-native** | **K8s-ready (Docker/K8s); Azure-optimized** | **Yes** | ✅ |
 | **Open-source** | **Proprietary** | **Yes** | ✅ OSBC wins |
 | **Callgen testing** | **No** | **Yes** | ✅ Differentiator |
 
@@ -171,7 +205,40 @@ Metaswitch Commscape MSX (now owned by Ribbon after acquisition) is a cloud-nati
 
 ---
 
-## 6. 6wind/Netfy SBC
+## 6. Edgewater Networks EdgeMarc Series SBC
+
+### Overview
+Edgewater Networks EdgeMarc Series SBC is a cost-effective solution targeting small to medium-sized businesses, MSPs, and multi-site operations. It is ranked #7 in Ecosmob's top 10 SBC list for 2026.
+
+### Verified Facts
+- **EdgeView management tool** — centralizes troubleshooting of hundreds of client sites from a single pane of glass — Ecosmob
+- **SD-WAN synergy** — strong integration with SD-WAN architectures — Ecosmob
+- **Centralized MSP scalability** — unbeatable visibility for thousands of remote sites — Ecosmob
+- **Cost-effective for small to medium businesses** — confirmed by Ecosmob
+- **Strong security features including encryption and DoS protection** — Ecosmob
+- **Easy-to-use management tools** — Ecosmob
+- **Limitations: basic features compared to high-end SBCs; limited scalability for very large deployments** — Ecosmob
+
+### Key Feature Areas vs OSBC
+
+| Feature Area | Edgewater EdgeMarc | OSBC (Planned) | Gap |
+|---|---|---|---|
+| SIP trunking | Full — SIP/Ims | Yes | ✅ |
+| Security | TLS, SRTP, DoS protection | TLS, SRTP, ACL | ✅ |
+| Management | EdgeView centralized | Prometheus/Grafana | ✅ |
+| **NG911/i3 BCF** | **Not found** | **Full LoST/HELD/PIDF-LO** | ✅ OSBC wins |
+| CDR/Logging | CDR, syslog | Yes | ✅ |
+| **Kubernetes-native** | **No — proprietary** | **Yes** | ✅ OSBC wins |
+| **Open-source** | **Proprietary** | **Yes** | ✅ OSBC wins |
+| **Callgen testing** | **No** | **Yes** | ✅ Differentiator |
+
+### Notable Gaps in OSBC
+1. **Multi-site MSP visibility** — EdgeView provides a single pane of glass for thousands of remote sites. OSBC's Prometheus-based monitoring may need enhancement for multi-tenant visibility.
+2. **SD-WAN integration** — Edgewater's SD-WAN synergy is a differentiator for network-centric deployments.
+
+---
+
+## 7. 6wind/Netfy SBC
 
 ### Overview
 6wind (now part of Netfy) is a lesser-known but capable SDC/SDN-based SBC vendor. Their SBC runs on Netfy OS (based on Linux kernel with DPDK). Known for high performance at lower volumes.
@@ -202,13 +269,13 @@ Metaswitch Commscape MSX (now owned by Ribbon after acquisition) is a cloud-nati
 
 ### NG911/i3 Border Control Function
 **This is the key finding across all vendors:**
-- **None** of Ribbon, Cisco, Sangoma, Oracle, or Metaswitch/6wind offer a full NG911/i3 Border Control Function with LoST, HELD, PIDF-LO, or i3 Call-Info event packages.
+- **None** of Ribbon, Cisco, Sangoma, Oracle, Metaswitch/Perimeta, Edgewater EdgeMarc, or 6wind/Netfy offer a full NG911/i3 Border Control Function with LoST, HELD, PIDF-LO, or i3 Call-Info event packages.
 - Most offer only basic E911 via ELIN (callback number substitution), which replaces location data with a callback number — the **opposite** of i3.
 - **OSBC's NENA i3 work (M2) is a unique differentiator** in the SBC market.
 
 ### Open Source & Kubernetes
-- **None** of the five vendors are open-source.
-- **None** are Kubernetes-native (Metaswitch uses Docker/K8s deployment, but not designed for K8s-native orchestration).
+- **None** of the seven vendors (Ribbon, Cisco, Sangoma, Oracle, Metaswitch, Edgewater, 6wind) are open-source.
+- **None** are truly Kubernetes-native (Metaswitch Perimeta is K8s-ready with Azure-optimized core; Sangoma and Edgewater offer container deployment but not K8s-native orchestration).
 - **OSBC wins** on both fronts for any customer wanting open, portable deployments.
 
 ### Testing Frameworks
@@ -231,29 +298,38 @@ Metaswitch Commscape MSX (now owned by Ribbon after acquisition) is a cloud-nati
 
 ## Summary Comparison Matrix
 
-| Feature | Ribbon 5000 | Cisco CUBE | Sangoma VoxBeam | Oracle VOS | Metaswitch MSX | 6wind/Netfy | AudioCodes | OSBC |
-|---|---|---|---|---|---|---|---|---|
-| Open Source | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| K8s-Native | ❌ | ❌ | ❌ | ❌ | ✅ (Docker) | ❌ | ❌ | ✅ |
-| NG911 i3 BCF | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| LoST Lookup | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| HELD | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| PIDF-LO | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| H.264 Video | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ⚠️ |
-| AMR-WB | ⚠️ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ⚠️ |
-| Go Callgen Test | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Config-As-Code | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Feature | Ribbon 5000 | Cisco CUBE | Sangoma Vega | Oracle SBC | Metaswitch Perimeta | Edgewater EdgeMarc | 6wind/Netfy | AudioCodes | OSBC |
+|---|---|---|---|---|---|---|---|---|---|
+| Open Source | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| K8s-Native | ❌ | ❌ | ❌ | ❌ | K8s-ready | ❌ | ❌ | ❌ | ✅ |
+| NG911 i3 BCF | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| LoST Lookup | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| HELD | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| PIDF-LO | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| H.264 Video | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ⚠️ |
+| AMR-WB | ⚠️ | ❌ | ✅ | ✅ | ✅ | ⚠️ | ✅ | ❌ | ⚠️ |
+| Go Callgen Test | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Config-As-Code | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| TLS 1.3 | ⚠️ | ✅ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ |
+| EdgeView/MDM | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
+| Asterisk/FreePBX Synergy | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Hardware-Accel Transcoding | ⚠️ | ❌ | ❌ | ✅ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ |
+| 100k+ Concurrent Sessions | ⚠️ | ⚠️ | ❌ | ✅ | ❌ | ❌ | ⚠️ | ⚠️ | ❌ |
 
 ---
 
 ## Recommendations
 
-1. **NG911/i3 is our moat** — None of the competitors offer this. Double down on M2.
-2. **AMR-WB** — Consider adding if any customer uses mobile handoff (Sangoma/Oracle/6wind all have it).
-3. **H.264 Video** — Only needed if 911 video calls are in scope. Defer unless requested.
+1. **NG911/i3 is our moat** — None of the seven competitors offer this. Double down on M2.
+2. **AMR-WB** — Consider adding if any customer uses mobile handoff (Sangoma/Oracle/6wind all have it). Sangoma's Vega series specifically calls this out for mobile interconnect.
+3. **H.264 Video** — Only needed if 911 video calls are in scope. Ribbon and Oracle support it; defer unless requested.
 4. **CDR/PCAP** — Verify PCAP export is covered. Most vendors offer it, and 911 calls may need call recording.
-5. **H.323** — Skip. Not relevant for SIP-first 911 deployments.
-6. **GUI** — Keep config-as-code. Prometheus/Grafana for monitoring instead of proprietary dashboards.
+5. **H.323** — Skip. Not relevant for SIP-first 911 deployments (only Cisco CUBE has it).
+6. **GUI** — Keep config-as-code. Prometheus/Grafana for monitoring instead of proprietary dashboards. EdgeView (Edgewater) shows multi-site MSP visibility is worth considering for future multi-tenant deployments.
+7. **Multi-tenant MSP visibility** — Edgewater's EdgeView management tool suggests a market need for centralized monitoring across thousands of remote sites. OSBC's Prometheus-based approach may need enhancement for this use case.
+8. **K8s-native advantage** — Only OSBC and (borderline) Metaswitch Perimeta offer K8s support. The rest run on proprietary hardware or VM. This is a strong differentiator for cloud-first customers.
+9. **Pricing transparency** — TelcoBridges confirms ProSBC is the only SBC vendor with published per-session pricing. This gap (while outside our scope) underscores the value proposition of OSBC's open model.
+10. **Open-source ecosystem synergy** — Sangoma's Vega specifically calls out plug-and-play Asterisk/FreePBX compatibility. If OSBC targets FreeSWITCH/OpenSIPS users, this creates a natural synergy wedge.
 
 ---
 

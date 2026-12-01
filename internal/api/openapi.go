@@ -17,7 +17,10 @@ var pathParam = regexp.MustCompile(`\{([a-z_]+)\}`)
 // drift apart. Every struct's schema refuses unknown properties, as the request decoder does.
 func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 	comps := map[string]any{}
-	errRef := schemaOf(ErrorBody{}, comps)
+	errRef, err := schemaOf(ErrorBody{}, comps)
+	if err != nil {
+		return nil, err
+	}
 	paths := map[string]map[string]any{}
 	for _, rt := range routes {
 		op := map[string]any{"operationId": rt.OperationID, "summary": rt.Summary}
@@ -46,7 +49,11 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 		}
 		success := map[string]any{"description": "Success"}
 		if rt.Response != nil {
-			success["content"] = map[string]any{"application/json": map[string]any{"schema": schemaOf(rt.Response, comps)}}
+			respSchema, err := schemaOf(rt.Response, comps)
+			if err != nil {
+				return nil, err
+			}
+			success["content"] = map[string]any{"application/json": map[string]any{"schema": respSchema}}
 		} else if rt.OperationID != "openapi" {
 			ok = http.StatusNoContent
 			success["description"] = "Success, no content"
@@ -55,7 +62,11 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 			success["content"] = map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object"}}}
 		}
 		if rt.Request != nil {
-			op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": schemaOf(rt.Request, comps)}}}
+			reqSchema, err := schemaOf(rt.Request, comps)
+			if err != nil {
+				return nil, err
+			}
+			op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": reqSchema}}}
 		}
 		responses[strconv.Itoa(ok)] = success
 		errs := []int{http.StatusForbidden}
@@ -70,6 +81,9 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 		}
 		if rt.Method != http.MethodGet {
 			errs = append(errs, http.StatusServiceUnavailable)
+			if limitedWrite(rt) {
+				errs = append(errs, http.StatusTooManyRequests)
+			}
 		}
 		for _, code := range errs {
 			responses[strconv.Itoa(code)] = map[string]any{"description": http.StatusText(code),
