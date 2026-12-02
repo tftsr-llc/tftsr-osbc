@@ -48,7 +48,9 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 			ok = http.StatusOK
 		}
 		success := map[string]any{"description": "Success"}
-		if rt.Response != nil {
+		if _, text := rt.Response.(Text); text {
+			success["content"] = map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}}
+		} else if rt.Response != nil {
 			respSchema, err := schemaOf(rt.Response, comps)
 			if err != nil {
 				return nil, err

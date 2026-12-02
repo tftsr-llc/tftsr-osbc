@@ -515,6 +515,13 @@ func (e *Engine) Pending() []Event {
 	return append([]Event(nil), e.f.Pending...)
 }
 
+// PendingCount is how many events are kept.
+func (e *Engine) PendingCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.f.Pending)
+}
+
 // Register says which channels take the events (by name): an event is kept until every one of them has taken it, and when there are none it is
 // dropped as it is made. A channel that was not registered before starts with the oldest event that is still kept, so it is not left without
 // the alarms that were raised just before it was set up; the cursor of one that is no longer registered is forgotten.

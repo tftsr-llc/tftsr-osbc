@@ -347,7 +347,7 @@ func New(d Deps) (*Server, error) {
 	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{},
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
-	s.routes = append(append(s.baseRoutes(), s.alarmRoutes()...), d.Extra...)
+	s.routes = append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -794,6 +794,12 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 		}
 		if res == nil {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if t, ok := res.(Text); ok {
+			w.Header().Set("Content-Type", t.ContentType)
+			w.WriteHeader(status)
+			_, _ = w.Write(t.Body)
 			return
 		}
 		writeJSON(w, status, res)

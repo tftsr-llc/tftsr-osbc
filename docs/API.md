@@ -183,6 +183,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/license/clock/ack` | `license.manage` (admin) | asks for a clock rollback (or a lock, or a grace that was used) to be acknowledged (202); 409 `nothing_to_acknowledge` when the clock is fine and no grace is used, 404 when the host has no guard, 503 `license_state_unknown` while the published license state is stale or missing, 429 within 30 s of the last request; audited with the mode and `behind_seconds`; carried out within a minute by the root publisher |
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
+| `GET /v1/metrics` | `status.read` | the state of the SBC as Prometheus metrics (text, not JSON); see [MONITORING.md](MONITORING.md) |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package api
+
+import (
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+)
+
+// Text is a response that is plain text, not JSON (the metrics): its own content type and the bytes as they are.
+type Text struct {
+	ContentType string
+	Body        []byte
+}
+
+// promContentType is the content type of the Prometheus text exposition format, version 0.0.4.
+const promContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+func (s *Server) metricsRoutes() []Route {
+	return []Route{
+		{Method: http.MethodGet, Path: "/v1/metrics", OperationID: "metrics", Summary: "The state of the SBC as Prometheus metrics (text exposition format 0.0.4); the same permission as the status",
+			Auth: AuthPermission, Permission: auth.PermStatusRead, Response: Text{}, Handler: s.metrics},
+	}
+}
+
+func (s *Server) metrics(*Call) (any, error) {
+	return Text{ContentType: promContentType, Body: []byte(s.renderMetrics(s.deps.Now()))}, nil
+}
+
+// prom writes the text exposition format: each family is declared once, with HELP and TYPE, before its samples.
+type prom struct {
+	b strings.Builder
+}
+
+func (p *prom) family(name, typ, help string) {
+	p.b.WriteString("# HELP " + name + " " + help + "\n# TYPE " + name + " " + typ + "\n")
+}
+
+// sample writes one series. labels are name/value pairs; the values are escaped as the format asks.
+func (p *prom) sample(name string, v int64, labels ...string) {
+	p.b.WriteString(name)
+	if len(labels) > 0 {
+		p.b.WriteByte('{')
+		for i := 0; i+1 < len(labels); i += 2 {
+			if i > 0 {
+				p.b.WriteByte(',')
+			}
+			p.b.WriteString(labels[i] + `="` + promEscape(labels[i+1]) + `"`)
+		}
+		p.b.WriteByte('}')
+	}
+	p.b.WriteString(" " + strconv.FormatInt(v, 10) + "\n")
+}
+
+func promEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
+}
+
+// u2i is a counter as a number the format can carry: one beyond what an int64 holds (never in practice) is shown as the largest.
+func u2i(v uint64) int64 {
+	if v > 1<<63-1 {
+		return 1<<63 - 1
+	}
+	return int64(v)
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// renderMetrics is the state of the SBC as the metrics of the exposition format. Only what the service knows is in it: a source that is not
+// there (no engine, no published status, a table that could not be read) leaves its metrics out instead of showing zeros.
+func (s *Server) renderMetrics(now time.Time) string {
+	var p prom
+	p.family("osbc_up", "gauge", "1 while the management service answers.")
+	p.sample("osbc_up", 1)
+	p.family("osbc_build_info", "gauge", "The version of the build.")
+	p.sample("osbc_build_info", 1, "version", s.deps.Version)
+
+	if s.deps.Alarms != nil {
+		active := s.deps.Alarms.Active()
+		sum := summarize(active)
+		p.family("osbc_alarms_active", "gauge", "Active alarms by severity.")
+		for _, sev := range []struct {
+			name string
+			n    int
+		}{{"critical", sum.Critical}, {"major", sum.Major}, {"minor", sum.Minor}, {"warning", sum.Warning}, {"info", sum.Info}} {
+			p.sample("osbc_alarms_active", int64(sev.n), "severity", sev.name)
+		}
+		p.family("osbc_alarms_unacknowledged", "gauge", "Active alarms nobody has acknowledged.")
+		p.sample("osbc_alarms_unacknowledged", int64(sum.Unacknowledged))
+		p.family("osbc_alarm_active", "gauge", "One series for each active alarm.")
+		for _, a := range active {
+			p.sample("osbc_alarm_active", 1, "id", a.ID, "key", a.Key, "severity", string(a.Severity))
+		}
+		p.family("osbc_alarm_events_pending", "gauge", "Alarm events kept for the delivery channels.")
+		p.sample("osbc_alarm_events_pending", int64(s.deps.Alarms.PendingCount()))
+		p.family("osbc_alarm_events_dropped_total", "counter", "Alarm events dropped because the queue was full (those the slowest channel lost).")
+		p.sample("osbc_alarm_events_dropped_total", u2i(s.deps.Alarms.Dropped()))
+	}
+
+	if s.deps.License != nil {
+		l := s.deps.License()
+		p.family("osbc_license_state", "gauge", "The state of the license (1 for the current state).")
+		p.sample("osbc_license_state", 1, "state", l.State)
+		p.family("osbc_license_sessions_max", "gauge", "Sessions the license allows (0 with unlimited sessions).")
+		p.sample("osbc_license_sessions_max", int64(l.MaxSessions))
+		p.family("osbc_license_sessions_unlimited", "gauge", "1 when the license allows unlimited sessions.")
+		p.sample("osbc_license_sessions_unlimited", b2i(l.Unlimited))
+		if !l.Expires.IsZero() {
+			p.family("osbc_license_expires_timestamp_seconds", "gauge", "When the license expires, in seconds since the epoch.")
+			p.sample("osbc_license_expires_timestamp_seconds", l.Expires.Unix())
+		}
+		if !l.GraceEnds.IsZero() {
+			p.family("osbc_license_grace_ends_timestamp_seconds", "gauge", "When the grace period of the license ends, in seconds since the epoch.")
+			p.sample("osbc_license_grace_ends_timestamp_seconds", l.GraceEnds.Unix())
+		}
+	}
+
+	if s.deps.AuditForward != nil {
+		f := s.deps.AuditForward()
+		p.family("osbc_audit_forward_acked", "gauge", "The newest audit record sent to the collector.")
+		p.sample("osbc_audit_forward_acked", u2i(f.Acked))
+		p.family("osbc_audit_forward_head", "gauge", "The newest audit record.")
+		p.sample("osbc_audit_forward_head", u2i(f.Head))
+		p.family("osbc_audit_forward_connected", "gauge", "1 while the connection to the collector is up.")
+		p.sample("osbc_audit_forward_connected", b2i(f.Connected))
+		p.family("osbc_audit_forward_failing", "gauge", "1 while forwarding the audit log fails.")
+		p.sample("osbc_audit_forward_failing", b2i(f.Error != ""))
+	}
+
+	if s.deps.Signalling != nil {
+		st, err := s.deps.Signalling()
+		p.family("osbc_signalling_status_available", "gauge", "1 while the state published for the signalling service and the media relay is current.")
+		p.sample("osbc_signalling_status_available", b2i(err == nil))
+		if err == nil {
+			p.family("osbc_signalling_status_age_seconds", "gauge", "The age of the published state.")
+			age := int64(now.Sub(st.Time) / time.Second)
+			if age < 0 {
+				age = 0
+			}
+			p.sample("osbc_signalling_status_age_seconds", age)
+			p.family("osbc_signalling_up", "gauge", "1 while the signalling service runs.")
+			p.sample("osbc_signalling_up", b2i(st.Kamailio.Present && st.Kamailio.Active))
+			p.family("osbc_signalling_restarts_total", "counter", "Restarts of the signalling service that systemd made.")
+			p.sample("osbc_signalling_restarts_total", int64(st.Kamailio.Restarts))
+			if st.Relay.Present {
+				p.family("osbc_media_relay_up", "gauge", "1 while the media relay of this host runs.")
+				p.sample("osbc_media_relay_up", b2i(st.Relay.Active))
+			}
+			p.family("osbc_signalling_counters_available", "gauge", "1 while the counters of the signalling service could be read.")
+			p.sample("osbc_signalling_counters_available", b2i(st.CountersOK))
+			if st.CountersOK {
+				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
+				kinds := make([]string, 0, len(st.Counters))
+				for k := range st.Counters {
+					kinds = append(kinds, k)
+				}
+				sort.Strings(kinds)
+				for _, k := range kinds {
+					p.sample("osbc_signalling_events_total", st.Counters[k], "kind", k)
+				}
+			}
+			if st.TLSKnown && s.deps.TLSTrunks != nil {
+				p.family("osbc_tls_trunk_addresses_verified", "gauge", "Addresses of a TLS trunk that showed a certificate naming the trunk.")
+				n := map[string]int64{}
+				for _, k := range st.TLSOK {
+					name, _, _ := strings.Cut(k, "|")
+					n[name]++
+				}
+				trunks := append([]string(nil), s.deps.TLSTrunks()...)
+				sort.Strings(trunks)
+				for _, t := range trunks {
+					p.sample("osbc_tls_trunk_addresses_verified", n[t], "trunk", t)
+				}
+			}
+		}
+	}
+	return p.b.String()
+}
