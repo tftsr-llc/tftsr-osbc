@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/snmpv3"
 )
 
 func snmpFiles(t *testing.T, dir string) (auth, priv string) {
@@ -208,5 +211,48 @@ func TestClipKeepsTheGoodPartOfInvalidUTF8(t *testing.T) {
 	got := clip255(in)
 	if !utf8.ValidString(got) || len(got) > 255 || !strings.HasPrefix(got, "ab\uFFFDcd") || len(got) < 250 {
 		t.Errorf("%d %q", len(got), got[:10])
+	}
+}
+
+func TestInformChannelsAreReadStrictly(t *testing.T) {
+	dir := t.TempDir()
+	ap, pp := snmpFiles(t, dir)
+	one := func(extra string) string {
+		return `{"channels":[{"name":"nms","type":"snmpv3","addr":"127.0.0.1:162","user":"osbc","auth":"sha256","auth_password_file":"` + ap + `","priv_password_file":"` + pp + `"` + extra + `}]}`
+	}
+	state := t.TempDir()
+	if _, err := LoadChannels(writeFile(t, dir, "ok.json", one(`,"notify":"inform"`)), "h", "v", state); err != nil {
+		t.Fatalf("an inform channel: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "snmpv3-nms.json")); err == nil {
+		t.Error("an inform channel keeps an engine state: the receiver is the authoritative engine")
+	}
+	if _, err := LoadChannels(writeFile(t, dir, "trap.json", one(`,"notify":"trap"`)), "h", "v", t.TempDir()); err != nil {
+		t.Errorf("an explicit trap channel: %v", err)
+	}
+	for name, extra := range map[string]string{
+		"an unknown notify": `,"notify":"poll"`,
+		"an engine id":      `,"notify":"inform","engine_id":"80007ed905010203040506"`,
+	} {
+		if _, err := LoadChannels(writeFile(t, dir, "bad.json", one(extra)), "h", "v", t.TempDir()); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, err := LoadChannels(writeFile(t, dir, "syslog.json", `{"channels":[{"name":"a","type":"syslog","addr":"h:514","notify":"inform"}]}`), "h", "v", t.TempDir()); err == nil {
+		t.Error("notify on a syslog channel was accepted")
+	}
+}
+
+func TestAnErrorStatusOfTheReceiverIsAnEventItRefused(t *testing.T) {
+	var rj *Rejected
+	if err := informError(&snmpv3.ResponseError{Status: 1}); !errors.As(err, &rj) || rj.Status != 1 {
+		t.Errorf("%v", err)
+	}
+	other := errors.New("no answer")
+	if err := informError(other); !errors.Is(err, other) || errors.As(err, &rj) {
+		t.Errorf("%v", err)
+	}
+	if informError(nil) != nil {
+		t.Error("nil")
 	}
 }

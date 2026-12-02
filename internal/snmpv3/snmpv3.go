@@ -143,9 +143,9 @@ func New(cfg Config) (*Sender, error) {
 	return s, nil
 }
 
-// localize is the password-to-key of RFC 3414 (A.2.1) with the hash of the protocol: one megabyte made of the password repeated is hashed, and
-// that key, the engine ID and that key again are hashed to the key of this engine.
-func localize(a Auth, password, engineID []byte) []byte {
+// masterKey is the first half of the password-to-key of RFC 3414 (A.2.1) with the hash of the protocol: one megabyte made of the password
+// repeated is hashed. It does not depend on an engine, so a client that talks to an engine it learns of later keeps it and not the password.
+func masterKey(a Auth, password []byte) []byte {
 	h := a.hash()()
 	const total = 1048576
 	// the password goes on repeating through the whole megabyte: the 64-octet blocks do not each begin with it
@@ -160,12 +160,26 @@ func localize(a Auth, password, engineID []byte) []byte {
 		}
 		h.Write(buf)
 	}
-	ku := h.Sum(nil)
-	h = a.hash()()
+	return h.Sum(nil)
+}
+
+// localizeFrom hashes the master key, the engine ID and the master key again: the key of that engine.
+func localizeFrom(a Auth, ku, engineID []byte) []byte {
+	h := a.hash()()
 	h.Write(ku)
 	h.Write(engineID)
 	h.Write(ku)
 	return h.Sum(nil)
+}
+
+func localize(a Auth, password, engineID []byte) []byte {
+	return localizeFrom(a, masterKey(a, password), engineID)
+}
+
+// ValidOID says whether s is an object identifier this package encodes.
+func ValidOID(s string) error {
+	_, err := encodeOID(s)
+	return err
 }
 
 // LocalizedKey is the key of a password for an engine (used by the tests that check the derivation against the standard's examples).
@@ -208,13 +222,8 @@ type VarBind struct {
 	Value Value
 }
 
-// Trap builds one SNMPv3 message holding an SNMPv2-Trap PDU: sysUpTime.0, snmpTrapOID.0 and the given bindings.
-func (s *Sender) Trap(now time.Time, trapOID string, binds []VarBind) ([]byte, error) {
-	all := []VarBind{
-		{OID: "1.3.6.1.2.1.1.3.0", Value: TimeTicks(centis(now.Sub(s.cfg.Start)))},
-		{OID: "1.3.6.1.6.3.1.1.4.1.0", Value: OID(trapOID)},
-	}
-	all = append(all, binds...)
+// encodeBinds encodes the variable bindings.
+func encodeBinds(all []VarBind) ([]byte, error) {
 	var vbs []byte
 	for _, b := range all {
 		o, err := encodeOID(b.OID)
@@ -228,6 +237,20 @@ func (s *Sender) Trap(now time.Time, trapOID string, binds []VarBind) ([]byte, e
 		}
 		vbs = append(vbs, tlv(0x30, append(tlv(0x06, o), b.Value.encode()...))...)
 	}
+	return vbs, nil
+}
+
+// Trap builds one SNMPv3 message holding an SNMPv2-Trap PDU: sysUpTime.0, snmpTrapOID.0 and the given bindings.
+func (s *Sender) Trap(now time.Time, trapOID string, binds []VarBind) ([]byte, error) {
+	all := []VarBind{
+		{OID: "1.3.6.1.2.1.1.3.0", Value: TimeTicks(centis(now.Sub(s.cfg.Start)))},
+		{OID: "1.3.6.1.6.3.1.1.4.1.0", Value: OID(trapOID)},
+	}
+	all = append(all, binds...)
+	vbs, err := encodeBinds(all)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	s.reqID = s.reqID%0x7fffffff + 1
 	s.msgID = s.msgID%0x7fffffff + 1
@@ -236,23 +259,57 @@ func (s *Sender) Trap(now time.Time, trapOID string, binds []VarBind) ([]byte, e
 	salt := s.salt
 	s.mu.Unlock()
 
-	pdu := tlv(0xa7, cat(integer(int64(reqID)), integer(0), integer(0), tlv(0x30, vbs)))
-	scoped := tlv(0x30, cat(tlv(0x04, s.cfg.EngineID), tlv(0x04, []byte(s.cfg.Context)), pdu))
-
 	engineTime := uint32(0)
 	if d := now.Sub(s.cfg.Start); d > 0 {
 		engineTime = uint32(d / time.Second & 0x7fffffff) // snmpEngineTime wraps at 2^31-1 (RFC 3414)
 	}
-	flags := byte(0x01) // authenticated, not reportable: a trap is not answered
+	return encodeMessage(msgParams{msgID: msgID, engineID: s.cfg.EngineID, boots: s.cfg.Boots, etime: engineTime, user: s.cfg.User, auth: s.cfg.Auth, authKey: s.authKey,
+		privKey: s.privKey, salt: salt, ctxEngine: s.cfg.EngineID, ctxName: s.cfg.Context,
+		pdu: tlv(0xa7, cat(integer(int64(reqID)), integer(0), integer(0), tlv(0x30, vbs)))}) // not reportable: a trap is not answered
+}
+
+// msgParams is everything of a message.
+type msgParams struct {
+	msgID      int32
+	reportable bool
+	engineID   []byte // the authoritative engine of the message
+	boots      uint32
+	etime      uint32
+	user       string
+	auth       Auth
+	authKey    []byte // none: not authenticated (only the discovery of an engine is)
+	privKey    []byte // none: not encrypted
+	salt       uint64
+	ctxEngine  []byte
+	ctxName    string
+	pdu        []byte
+}
+
+// encodeMessage builds the SNMPv3 message: the header, the user-based security parameters (with the HMAC over the whole message, computed with the
+// authentication parameter zeroed) and the scoped PDU, encrypted when there is a privacy key.
+func encodeMessage(p msgParams) ([]byte, error) {
+	scoped := tlv(0x30, cat(tlv(0x04, p.ctxEngine), tlv(0x04, []byte(p.ctxName)), p.pdu))
+	var flags byte
+	macLen := 0
+	if p.authKey != nil {
+		flags |= 0x01
+		macLen = p.auth.macLen()
+	}
+	if p.reportable {
+		flags |= 0x04
+	}
 	var msgData, privParams []byte
-	if s.cfg.Priv {
+	if p.privKey != nil {
+		if p.authKey == nil {
+			return nil, errors.New("snmpv3: encryption without authentication")
+		}
 		flags |= 0x02
-		privParams = beBytes64(salt)
+		privParams = beBytes64(p.salt)
 		iv := make([]byte, 16)
-		putBE32(iv[0:], s.cfg.Boots)
-		putBE32(iv[4:], engineTime)
+		putBE32(iv[0:], p.boots)
+		putBE32(iv[4:], p.etime)
 		copy(iv[8:], privParams)
-		enc, err := cfb128Encrypt(s.privKey, iv, scoped)
+		enc, err := cfb128Encrypt(p.privKey, iv, scoped)
 		if err != nil {
 			return nil, err
 		}
@@ -261,14 +318,16 @@ func (s *Sender) Trap(now time.Time, trapOID string, binds []VarBind) ([]byte, e
 		msgData = scoped
 	}
 	build := func(authParams []byte) []byte {
-		usm := tlv(0x30, cat(tlv(0x04, s.cfg.EngineID), integer(int64(s.cfg.Boots)), integer(int64(engineTime)), tlv(0x04, []byte(s.cfg.User)), tlv(0x04, authParams), tlv(0x04, privParams)))
-		global := tlv(0x30, cat(integer(int64(msgID)), integer(65507), tlv(0x04, []byte{flags}), integer(3)))
+		usm := tlv(0x30, cat(tlv(0x04, p.engineID), integer(int64(p.boots)), integer(int64(p.etime)), tlv(0x04, []byte(p.user)), tlv(0x04, authParams), tlv(0x04, privParams)))
+		global := tlv(0x30, cat(integer(int64(p.msgID)), integer(65507), tlv(0x04, []byte{flags}), integer(3)))
 		return tlv(0x30, cat(integer(3), global, tlv(0x04, usm), msgData))
 	}
-	zero := make([]byte, s.cfg.Auth.macLen())
-	m := hmac.New(s.cfg.Auth.hash(), s.authKey)
-	m.Write(build(zero))
-	return build(m.Sum(nil)[:s.cfg.Auth.macLen()]), nil
+	if p.authKey == nil {
+		return build(nil), nil
+	}
+	m := hmac.New(p.auth.hash(), p.authKey)
+	m.Write(build(make([]byte, macLen)))
+	return build(m.Sum(nil)[:macLen]), nil
 }
 
 // cfb128Encrypt is AES in cipher feedback mode with a 128-bit segment (RFC 3826). (The standard library's CFB is deprecated.)

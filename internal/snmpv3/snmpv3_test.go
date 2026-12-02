@@ -68,7 +68,7 @@ func asInt(t *testing.T, b []byte) (int64, []byte) {
 	return v, rest
 }
 
-func cfb128Decrypt(t *testing.T, key, iv, ct []byte) []byte {
+func testCFBDecrypt(t *testing.T, key, iv, ct []byte) []byte {
 	t.Helper()
 	blk, err := aes.NewCipher(key)
 	if err != nil {
@@ -143,7 +143,7 @@ func parse(t *testing.T, msg []byte, c Config, authKey, privKey []byte) parsed {
 		putBE32(iv[0:], uint32(p.boots&0xffffffff))
 		putBE32(iv[4:], uint32(p.etime&0xffffffff))
 		copy(iv[8:], p.priv)
-		p.scoped = cfb128Decrypt(t, privKey, iv, enc)
+		p.scoped = testCFBDecrypt(t, privKey, iv, enc)
 	} else {
 		p.scoped, _ = mustTLV(t, body, 0x30)
 		p.scoped = tlv(0x30, p.scoped)

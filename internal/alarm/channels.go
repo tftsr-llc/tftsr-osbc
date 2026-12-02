@@ -55,6 +55,7 @@ type ChannelConfig struct {
 	Bucket    string `json:"bucket,omitempty"`
 	TokenFile string `json:"token_file,omitempty"`
 	// snmpv3 (addr as for syslog): who sends, how it signs and hides what it sends
+	Notify           string `json:"notify,omitempty"` // trap (the default) or inform (the receiver confirms)
 	User             string `json:"user,omitempty"`
 	Auth             string `json:"auth,omitempty"` // sha1, sha224, sha256, sha384, sha512
 	AuthPasswordFile string `json:"auth_password_file,omitempty"`
@@ -198,6 +199,14 @@ func (c ChannelConfig) build(hostname, version, stateDir string) (Channel, error
 		default:
 			return Channel{}, errors.New("priv must be aes128 (the default) or none: authenticated without encryption")
 		}
+		inform := false
+		switch c.Notify {
+		case "", "trap":
+		case "inform":
+			inform = true
+		default:
+			return Channel{}, errors.New("notify must be trap (the default) or inform")
+		}
 		var id []byte
 		if c.EngineID != "" {
 			var err error
@@ -206,7 +215,7 @@ func (c ChannelConfig) build(hostname, version, stateDir string) (Channel, error
 			}
 		}
 		sn, err := NewSNMP(SNMPConfig{Addr: c.Addr, User: c.User, Auth: snmpv3.Auth(c.Auth), AuthPassFile: c.AuthPasswordFile, Priv: priv, PrivPassFile: c.PrivPasswordFile,
-			EngineID: id, Enterprise: c.Enterprise, Context: c.ContextName, StateFile: filepath.Join(stateDir, "snmpv3-"+c.Name+".json"), Name: c.Name}, hostname)
+			EngineID: id, Enterprise: c.Enterprise, Context: c.ContextName, Inform: inform, StateFile: filepath.Join(stateDir, "snmpv3-"+c.Name+".json"), Name: c.Name}, hostname)
 		if err != nil {
 			return Channel{}, err
 		}
@@ -253,7 +262,7 @@ func (c ChannelConfig) fieldsSet() []string {
 	for name, set := range map[string]bool{
 		"min_severity": c.MinSeverity != "", "addr": c.Addr != "", "server_name": c.ServerName != "", "ca_file": c.CAFile != "", "cert_file": c.CertFile != "", "key_file": c.KeyFile != "",
 		"url": c.URL != "", "secret_file": c.SecretFile != "", "bearer_file": c.BearerFile != "", "org": c.Org != "", "bucket": c.Bucket != "", "token_file": c.TokenFile != "",
-		"user": c.User != "", "auth": c.Auth != "", "auth_password_file": c.AuthPasswordFile != "", "priv": c.Priv != "", "priv_password_file": c.PrivPasswordFile != "",
+		"user": c.User != "", "notify": c.Notify != "", "auth": c.Auth != "", "auth_password_file": c.AuthPasswordFile != "", "priv": c.Priv != "", "priv_password_file": c.PrivPasswordFile != "",
 		"engine_id": c.EngineID != "", "enterprise": c.Enterprise != "", "context_name": c.ContextName != "", "metrics_every_seconds": c.MetricsEverySeconds != 0,
 	} {
 		if set {
@@ -273,7 +282,7 @@ var allowedFields = map[string][]string{
 	"webhook":  append([]string{"min_severity", "url", "secret_file", "bearer_file"}, tlsFields...),
 	"influxdb": append([]string{"min_severity", "url", "org", "bucket", "token_file", "metrics_every_seconds"}, tlsFields...),
 	"otlp":     append([]string{"min_severity", "url", "bearer_file", "metrics_every_seconds"}, tlsFields...),
-	"snmpv3":   {"min_severity", "addr", "user", "auth", "auth_password_file", "priv", "priv_password_file", "engine_id", "enterprise", "context_name"},
+	"snmpv3":   {"min_severity", "addr", "notify", "user", "auth", "auth_password_file", "priv", "priv_password_file", "engine_id", "enterprise", "context_name"},
 }
 
 func (c ChannelConfig) checkFields() error {

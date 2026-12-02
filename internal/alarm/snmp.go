@@ -36,6 +36,7 @@ type SNMPConfig struct {
 	Context      string
 	StateFile    string // the engine ID and the count of boots, kept across restarts
 	Name         string // the channel's name, for the messages
+	Inform       bool   // confirmed notifications (INFORM): the receiver is the authoritative engine, answers, and is learned by discovery
 }
 
 // SNMP is the channel to a trap receiver.
@@ -46,6 +47,7 @@ type SNMP struct {
 	host    string
 	engine  []byte
 	started time.Time
+	client  *snmpv3.Client // INFORM channels; the sender is for traps
 }
 
 // DefaultEnterprise is the OID under which the notifications are defined when none is configured: the enterprise number RFC 5612 reserves for
@@ -85,11 +87,27 @@ func NewSNMP(cfg SNMPConfig, hostname string) (*SNMP, error) {
 	if cfg.Enterprise == "" {
 		cfg.Enterprise = DefaultEnterprise
 	}
-	if cfg.StateFile == "" {
+	if !cfg.Inform && cfg.StateFile == "" {
 		return nil, errors.New("alarm: an SNMPv3 channel needs a state file")
 	}
 	if bytes.Equal(ap, pp) {
 		return nil, errors.New("alarm: the authentication and privacy passwords must differ (the privacy key would be the front of the authentication key)")
+	}
+	if cfg.Inform {
+		if err := snmpv3.ValidOID(cfg.Enterprise); err != nil {
+			return nil, fmt.Errorf("alarm: the enterprise OID: %w", err)
+		}
+		if len(cfg.EngineID) > 0 {
+			return nil, errors.New("alarm: engine_id is for traps: with inform the receiver's engine ID is learned from the receiver")
+		}
+		cl, err := snmpv3.NewClient(snmpv3.ClientConfig{User: cfg.User, Auth: cfg.Auth, AuthPass: ap, Priv: cfg.Priv, PrivPass: pp, Start: time.Now(), Context: cfg.Context})
+		if err != nil {
+			return nil, err
+		}
+		if hostname == "" {
+			hostname, _ = os.Hostname()
+		}
+		return &SNMP{addr: cfg.Addr, client: cl, ent: cfg.Enterprise, host: hostname, started: time.Now()}, nil
 	}
 	st, err := loadEngine(cfg.StateFile, cfg.EngineID, cfg.Enterprise)
 	if err != nil {
@@ -231,9 +249,9 @@ func writeFileAtomic(path string, b []byte) error {
 // The notifications and their objects, under <enterprise>.10 (docs/OSBC-ALARM-MIB.txt).
 var trapNumber = map[string]int{"raised": 1, "cleared": 2, "acked": 3, "repeated": 4}
 
-// Send builds the trap and writes it to the receiver. A trap is not acknowledged: a send that did not fail is a delivery as far as the SBC can
-// tell, and a trap lost on the way is lost (delivery over UDP, which SNMP notifications use, is at most once; an alarm that must not be missed
-// should also go to a channel with an acknowledgement).
+// Send sends the notification. A trap is not acknowledged: a send that did not fail is a delivery as far as the SBC can tell, and a trap lost on
+// the way is lost (delivery over UDP, which SNMP notifications use, is at most once; an alarm that must not be missed should also go to a channel
+// with an acknowledgement, or be sent as an INFORM). An INFORM is sent again until the receiver confirms it, and fails when it does not.
 func (s *SNMP) Send(ctx context.Context, ev Event) error {
 	n, ok := trapNumber[ev.Kind]
 	if !ok {
@@ -255,7 +273,11 @@ func (s *SNMP) Send(ctx context.Context, ev Event) error {
 		{OID: base + ".1.7", Value: snmpv3.String(clip255(s.host))},
 		{OID: base + ".1.8", Value: snmpv3.String(clip255(a.AckedBy))},
 	}
-	msg, err := s.sender.Trap(time.Now(), fmt.Sprintf("%s.0.%d", base, n), binds)
+	oid := fmt.Sprintf("%s.0.%d", base, n)
+	if s.client != nil {
+		return informError(s.client.Inform(ctx, s.addr, oid, binds))
+	}
+	msg, err := s.sender.Trap(time.Now(), oid, binds)
 	if err != nil {
 		return err
 	}
@@ -272,6 +294,16 @@ func (s *SNMP) Send(ctx context.Context, ev Event) error {
 		return fmt.Errorf("sending the trap: %w", err)
 	}
 	return nil
+}
+
+// informError says an error status in the receiver's answer is the receiver refusing this event (the same event would get the same answer), as a
+// webhook's 422 is; no answer, a report about the keys and the like say nothing about the event.
+func informError(err error) error {
+	var re *snmpv3.ResponseError
+	if errors.As(err, &re) {
+		return &Rejected{Who: "the trap receiver", Status: int(re.Status)}
+	}
+	return err
 }
 
 // clip255 cuts a text to the 255 octets of an SnmpAdminString, at a character boundary.

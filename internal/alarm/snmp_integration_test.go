@@ -49,10 +49,18 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 		}
 		fmt.Fprintf(&conf, "createUser -e 0x%s %s %s authpassword%s\nauthUser log %s\n", engine, c.user, c.snmpAuth, priv, c.user)
 	}
+	// the users of INFORMs: the receiver is the authoritative engine, so they are made without an engine ID (localized to the receiver's own)
+	for _, c := range combos {
+		priv := ""
+		if c.priv {
+			priv = " AES privpassword"
+		}
+		fmt.Fprintf(&conf, "createUser i-%s %s authpassword%s\nauthUser log i-%s\n", c.user, c.snmpAuth, priv, c.user)
+	}
 	_ = writeFile(t, dir, "snmptrapd.conf", conf.String())
 	name := fmt.Sprintf("osbc-snmptrapd-%d", time.Now().UnixNano())
 	run := exec.CommandContext(context.Background(), "docker", "run", "-d", "--rm", "--name", name, "-v", dir+":/conf:ro", //nolint:gosec // a test: docker with arguments the test made
-		"osbc-snmptrapd:test", "snmptrapd", "-f", "-Lo", "-n", "-c", "/conf/snmptrapd.conf", "udp:162")
+		"osbc-snmptrapd:test", "sh", "-c", "while true; do snmptrapd -f -Lo -n -p /tmp/trapd.pid -c /conf/snmptrapd.conf udp:162; sleep 1; done")
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Skipf("cannot start snmptrapd: %v %s", err, out)
 	}
@@ -69,14 +77,23 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 		t.Fatalf("building the sender: %v %s", err, out)
 	}
 	time.Sleep(3 * time.Second)
-	send := func(c combo, authFile, detail string) {
+	sendCmd := func(c combo, authFile, detail string, inform bool) ([]byte, error) {
 		t.Helper()
 		args := []string{"run", "--rm", "--network", "container:" + name, "-v", dir + ":/conf", "osbc-snmptrapd:test", "/conf/snmpsend", "-addr", "127.0.0.1:162", "-user", c.user, "-auth", c.auth,
-			"-auth-file", authFile, "-engine", engine, "-state", "/tmp/state.json", "-detail", detail}
+			"-auth-file", authFile, "-state", "/tmp/state.json", "-detail", detail}
+		if inform {
+			args = append(args, "-inform")
+		} else {
+			args = append(args, "-engine", engine)
+		}
 		if c.priv {
 			args = append(args, "-priv-file", "/conf/priv.pw")
 		}
-		if out, err := exec.CommandContext(context.Background(), "docker", args...).CombinedOutput(); err != nil { //nolint:gosec // a test: docker with arguments the test made
+		return exec.CommandContext(context.Background(), "docker", args...).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
+	}
+	send := func(c combo, authFile, detail string) {
+		t.Helper()
+		if out, err := sendCmd(c, authFile, detail, false); err != nil {
 			t.Fatalf("sending as %s: %v %s", c.user, err, out)
 		}
 	}
@@ -107,8 +124,57 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 			t.Errorf("snmptrapd's log lacks %q:\n%s", want, logs)
 		}
 	}
-	// a notification signed with the wrong password is not accepted
+	// INFORMs: the sender exits successfully only when snmptrapd has confirmed, so each is both confirmed and logged
+	for _, c := range combos {
+		ic := c
+		ic.user = "i-" + c.user
+		if out, err := sendCmd(ic, "/conf/auth.pw", "inform via "+c.user, true); err != nil {
+			t.Errorf("the inform of %s was not confirmed: %v %s", c.user, err, out)
+		}
+	}
+	// the receiver restarts between two INFORMs of one sender with encryption: the second is still confirmed (the sender learns the receiver again;
+	// the report of a new boot is not encrypted, whatever the INFORM was)
+	rc := combos[2]
+	rc.user = "i-" + rc.user
+	restart := exec.CommandContext(context.Background(), "docker", "run", "--rm", "--network", "container:"+name, "-v", dir+":/conf", "osbc-snmptrapd:test", "/conf/snmpsend", "-addr", "127.0.0.1:162", //nolint:gosec // a test: docker with arguments the test made
+		"-user", rc.user, "-auth", rc.auth, "-auth-file", "/conf/auth.pw", "-priv-file", "/conf/priv.pw", "-inform", "-count", "2", "-interval", "12s", "-detail", "across a restart")
+	var restartOut bytes.Buffer
+	restart.Stdout, restart.Stderr = &restartOut, &restartOut
+	if err := restart.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Second)
+	if out, err := exec.CommandContext(context.Background(), "docker", "exec", name, "sh", "-c", "kill -TERM $(cat /tmp/trapd.pid)").CombinedOutput(); err != nil { //nolint:gosec // a test: docker with arguments the test made
+		t.Fatalf("stopping snmptrapd (the container starts it again): %v %s", err, out)
+	}
+	if err := restart.Wait(); err != nil {
+		t.Errorf("the second inform across a restart was not confirmed: %v %s", err, restartOut.String())
+	}
+	// an INFORM with the wrong password is not confirmed (and says why)
 	_ = writeFile(t, dir, "wrong.pw", "wrongpassword\n")
+	wc := combos[2]
+	wc.user = "i-" + wc.user
+	if out, err := sendCmd(wc, "/conf/wrong.pw", "inform with the wrong password", true); err == nil {
+		t.Errorf("an inform with the wrong password was confirmed: %s", out)
+	} else if !strings.Contains(string(out), "usmStatsWrongDigests") {
+		t.Errorf("the failure does not say why: %s", out)
+	}
+	time.Sleep(2 * time.Second)
+	il, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
+	for _, c := range combos {
+		if !strings.Contains(string(il), "inform via "+c.user) {
+			t.Errorf("snmptrapd did not log the inform of %s", c.user)
+		}
+	}
+	for _, want := range []string{"across a restart #1", "across a restart #2"} {
+		if !strings.Contains(string(il), want) {
+			t.Errorf("snmptrapd did not log %q", want)
+		}
+	}
+	if strings.Contains(string(il), "inform with the wrong password") {
+		t.Error("an inform with the wrong password was logged")
+	}
+	// a notification signed with the wrong password is not accepted
 	send(combos[2], "/conf/wrong.pw", "via the wrong password")
 	time.Sleep(3 * time.Second)
 	out, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
