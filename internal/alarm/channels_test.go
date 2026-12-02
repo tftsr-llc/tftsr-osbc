@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -302,5 +304,196 @@ func TestAnOverflowWhileOneChannelLagsOnlyCostsTheLaggard(t *testing.T) {
 	}
 	if n := len(e.PendingFor("a")); n >= 100 {
 		t.Errorf("the channel that kept up has %d waiting", n)
+	}
+}
+
+func TestAnInfluxDBChannelIsReadStrictlyAndMayAskForMetrics(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewTLSServer(&hook{})
+	defer srv.Close()
+	ca := writePEM(t, dir, "ca.pem", srv)
+	tok := writeFile(t, dir, "tok", "influx-token\n")
+	one := func(extra string) string {
+		return `{"channels":[{"name":"tsdb","type":"influxdb","url":"` + srv.URL + `","org":"ops","bucket":"osbc","token_file":"` + tok + `","ca_file":"` + ca + `"` + extra + `}]}`
+	}
+	chans, err := LoadChannels(writeFile(t, dir, "ok.json", one(`,"metrics_every_seconds":30,"min_severity":"major"`)), "sbc1")
+	if err != nil || len(chans) != 1 || chans[0].Metrics == nil || chans[0].MetricsEvery != 30*time.Second {
+		t.Fatalf("%v %+v", err, chans)
+	}
+	plain, err := LoadChannels(writeFile(t, dir, "plain.json", one("")), "sbc1")
+	if err != nil || plain[0].Metrics != nil {
+		t.Fatalf("no metrics were asked for: %v %+v", err, plain)
+	}
+	for name, extra := range map[string]string{"too often": `,"metrics_every_seconds":5`, "too rarely": `,"metrics_every_seconds":4000`, "negative": `,"metrics_every_seconds":-1`, "a syslog field": `,"addr":"h:1"`, "a webhook field": `,"secret_file":"` + tok + `"`} {
+		if _, err := LoadChannels(writeFile(t, dir, "bad.json", one(extra)), "sbc1"); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	for name, body := range map[string]string{
+		"influx fields on a webhook": `{"channels":[{"name":"a","type":"webhook","url":"https://x/","org":"o"}]}`,
+		"influx fields on syslog":    `{"channels":[{"name":"a","type":"syslog","addr":"h:1","bucket":"b"}]}`,
+		"metrics on a webhook":       `{"channels":[{"name":"a","type":"webhook","url":"https://x/","metrics_every_seconds":30}]}`,
+	} {
+		if _, err := LoadChannels(writeFile(t, dir, "x.json", body), "sbc1"); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+// An event the server refuses for good (a point outside the retention of the bucket, a field of another type) would hold up every later event
+// of its channel if it were tried for ever: after three refusals of the same event in a row it is skipped, counted and reported. An error that
+// says nothing about the event (the server down, a bad token) never skips.
+type rejectSink struct {
+	mu     sync.Mutex
+	got    []uint64
+	reject map[uint64]int // event number: the status to refuse it with
+}
+
+func (r *rejectSink) Send(_ context.Context, ev Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st := r.reject[ev.Seq]; st != 0 {
+		if st == 400 || st == 413 || st == 422 {
+			return &Rejected{Who: "the server", Status: st}
+		}
+		return errors.New("the server answered 500")
+	}
+	r.got = append(r.got, ev.Seq)
+	return nil
+}
+
+func TestAnEventTheServerRefusesForGoodIsSkippedAfterThreeTries(t *testing.T) {
+	e, _, _ := newEngine(t)
+	e.Register("tsdb")
+	for _, k := range []string{"a", "b", "c"} {
+		_ = e.Raise("trunk.tls", k, "")
+	}
+	var logged []string
+	e.SetLogf(func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+	s := &rejectSink{reject: map[uint64]int{1: 422}}
+	d := &deliverer{e: e, s: s, name: "tsdb"}
+	for i := 1; i <= 2; i++ {
+		d.run(context.Background())
+		if len(s.got) != 0 || len(e.PendingFor("tsdb")) < 3 {
+			t.Fatalf("try %d: the event was skipped early: got %v, pending %d", i, s.got, len(e.PendingFor("tsdb")))
+		}
+	}
+	d.run(context.Background())
+	if len(s.got) < 2 || s.got[0] != 2 || s.got[1] != 3 { // the later events follow (and the alarm for the channel itself)
+		t.Fatalf("after the third refusal: %v", s.got)
+	}
+	if e.Rejected()["tsdb"] != 1 || len(logged) == 0 || !strings.Contains(strings.Join(logged, " "), "422") {
+		t.Errorf("the skip is not counted and reported: %v %v", e.Rejected(), logged)
+	}
+	// a server that is down is not a refusal of the event: nothing is skipped however long it lasts
+	e2, _, _ := newEngine(t)
+	e2.Register("tsdb")
+	_ = e2.Raise("trunk.tls", "a", "")
+	down := &rejectSink{reject: map[uint64]int{1: 500}}
+	d2 := &deliverer{e: e2, s: down, name: "tsdb"}
+	for i := 0; i < 10; i++ {
+		d2.run(context.Background())
+	}
+	if len(down.got) != 0 || e2.Rejected()["tsdb"] != 0 {
+		t.Errorf("an event was skipped for a server that was down")
+	}
+	// refusals of different events do not add up
+	e3, _, _ := newEngine(t)
+	e3.Register("tsdb")
+	_ = e3.Raise("trunk.tls", "a", "")
+	flip := &rejectSink{reject: map[uint64]int{1: 400}}
+	d3 := &deliverer{e: e3, s: flip, name: "tsdb"}
+	d3.run(context.Background())
+	d3.run(context.Background())
+	_ = e3.Raise("trunk.tls", "b", "")
+	flip.mu.Lock()
+	flip.reject = map[uint64]int{2: 400}
+	flip.mu.Unlock()
+	d3.run(context.Background())
+	if e3.Rejected()["tsdb"] != 0 {
+		t.Error("refusals of two different events were added up")
+	}
+}
+
+func TestTheStatusesThatMeanTheEventCanNeverBeWrittenAreRejections(t *testing.T) {
+	h := &hook{}
+	srv := httptest.NewTLSServer(h)
+	defer srv.Close()
+	dir := t.TempDir()
+	w, err := NewWebhook(WebhookConfig{URL: srv.URL, CAFile: writePEM(t, dir, "ca.pem", srv)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, rejected := range map[int]bool{400: true, 413: true, 422: true, 401: false, 403: false, 404: false, 429: false, 500: false, 503: false} {
+		h.mu.Lock()
+		h.code = code
+		h.mu.Unlock()
+		err := w.Send(context.Background(), sampleEvent())
+		var rj *Rejected
+		if errors.As(err, &rj) != rejected {
+			t.Errorf("%d: rejected=%v, err %v", code, errors.As(err, &rj), err)
+		}
+	}
+}
+
+// A server that refuses EVERY event is a fault of the channel (a field of another type in the bucket, a signature it does not accept), not of
+// one event: one event is skipped to try, then the queue is held, the alarm for the channel stays raised and nothing flaps.
+func TestAServerThatRefusesEverythingHoldsTheQueueAndTheAlarmStays(t *testing.T) {
+	e, _, _ := newEngine(t)
+	e.Register("tsdb")
+	for _, k := range []string{"a", "b", "c", "d"} {
+		_ = e.Raise("trunk.tls", k, "")
+	}
+	all := map[uint64]int{}
+	for i := uint64(1); i <= 200; i++ {
+		all[i] = 400
+	}
+	s := &rejectSink{reject: all}
+	d := &deliverer{e: e, s: s, name: "tsdb"}
+	for i := 0; i < 60; i++ { // five minutes of cycles
+		d.run(context.Background())
+	}
+	if e.Rejected()["tsdb"] != 1 {
+		t.Errorf("%d events were skipped: one is skipped to try, then the queue is held", e.Rejected()["tsdb"])
+	}
+	active := 0
+	for _, a := range e.Active() {
+		if a.ID == "alarm.delivery.failing" && a.Key == "tsdb" {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Errorf("the alarm for the channel is not raised (%d)", active)
+	}
+	if h := e.History(500); len(h) > 0 {
+		for _, a := range h {
+			if a.ID == "alarm.delivery.failing" {
+				t.Errorf("the alarm for the channel flapped: %+v", a)
+			}
+		}
+	}
+	if len(e.PendingFor("tsdb")) < 4 {
+		t.Errorf("the queue was not held: %d left", len(e.PendingFor("tsdb")))
+	}
+	// the server accepts again: the queue is delivered and the alarm ends
+	s.mu.Lock()
+	s.reject = nil
+	s.mu.Unlock()
+	d.run(context.Background())
+	d.run(context.Background())
+	if len(e.PendingFor("tsdb")) != 0 {
+		t.Errorf("left %d", len(e.PendingFor("tsdb")))
+	}
+	for _, a := range e.Active() {
+		if a.ID == "alarm.delivery.failing" && a.Key == "tsdb" {
+			t.Error("the alarm did not end when the channel worked again")
+		}
+	}
+}
+
+func TestARejectionNamesTheServer(t *testing.T) {
+	var rj *Rejected
+	if err := statusError("InfluxDB", 422); !errors.As(err, &rj) || !strings.Contains(err.Error(), "InfluxDB") || !strings.Contains(err.Error(), "422") {
+		t.Errorf("%v", err)
 	}
 }

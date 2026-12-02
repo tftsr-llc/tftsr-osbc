@@ -14,6 +14,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -681,5 +685,69 @@ func TestServeRefusesASpoolItCannotUse(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "spool") {
 		t.Errorf("%q", errb.String())
+	}
+}
+
+func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	fail := true
+	c := alarm.Channel{Name: "tsdb", MetricsEvery: 10 * time.Millisecond, Metrics: func(_ context.Context, b []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		bodies = append(bodies, string(b))
+		if fail {
+			return errors.New("down")
+		}
+		return nil
+	}}
+	eng, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src atomic.Pointer[func(string) []byte]
+	var logs []string
+	var lmu sync.Mutex
+	logf := func(f string, a ...any) { lmu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); lmu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); pushMetrics(ctx, eng, c, "sbc1", &src, logf) }()
+	time.Sleep(60 * time.Millisecond) // no source yet: nothing is written
+	mu.Lock()
+	if len(bodies) != 0 {
+		t.Errorf("written before there was a source: %v", bodies)
+	}
+	mu.Unlock()
+	f := func(host string) []byte { return []byte("osbc_up,host=" + host + " value=1i 1\n") }
+	src.Store(&f)
+	time.Sleep(120 * time.Millisecond)
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	<-done
+	// while the writes failed, the alarm for the channel's metrics was raised, and it ended with them
+	for _, a := range eng.Active() {
+		if a.ID == "alarm.delivery.failing" {
+			t.Errorf("the alarm for the failing metrics was not cleared: %+v", a)
+		}
+	}
+	var raised bool
+	for _, ev := range eng.Pending() {
+		raised = raised || (ev.Kind == "raised" && ev.Alarm.ID == "alarm.delivery.failing" && ev.Alarm.Key == "tsdb:metrics")
+	}
+	if !raised {
+		t.Error("the failing metrics raised no alarm")
+	}
+	lmu.Lock()
+	defer lmu.Unlock()
+	if len(logs) != 2 || !strings.Contains(logs[0], "down") || !strings.Contains(logs[1], "written again") {
+		t.Errorf("a failure and its end are reported once each: %v", logs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 3 || bodies[0] != "osbc_up,host=sbc1 value=1i 1\n" {
+		t.Errorf("%v", bodies)
 	}
 }

@@ -36,6 +36,7 @@ scrape_configs:
 | `osbc_alarm_active` | gauge | `id`, `key`, `severity` | one series for each active alarm ([ALARMS.md](ALARMS.md)) |
 | `osbc_alarm_events_pending` | gauge | | alarm events kept for the delivery channels |
 | `osbc_alarm_events_dropped_total` | counter | | events the slowest channel lost because the queue was full |
+| `osbc_alarm_events_rejected_total` | counter | `channel` | events a channel skipped because its server refused them for good (only once there was one) |
 | `osbc_license_state` | gauge | `state` | the state of the license (1 for the current one) |
 | `osbc_license_sessions_max` | gauge | | sessions the license allows (0 with unlimited) |
 | `osbc_license_sessions_unlimited` | gauge | | 1 with unlimited sessions |
@@ -53,6 +54,13 @@ scrape_configs:
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `cps_refused`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
+
+## InfluxDB
+
+An `influxdb` channel in the alarm channels file ([ALARMS.md](ALARMS.md)) writes the alarm events, and with `metrics_every_seconds` the metrics above,
+to an InfluxDB 2 server over HTTPS (the write API, a token read from a file, the server's certificate checked): the same metrics as points, one
+for each series, named as in the table, with their labels and `host` as tags and the number as the field `value`. Telegraf is not needed. Grafana
+can read the same data from InfluxDB (Flux: `from(bucket: "osbc") |> range(start: -6h) |> filter(fn: (r) => r._measurement == "osbc_alarms_active")`).
 
 ## Alert rules (examples)
 

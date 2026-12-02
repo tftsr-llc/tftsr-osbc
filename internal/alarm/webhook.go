@@ -84,16 +84,7 @@ func NewWebhook(cfg WebhookConfig) (*Webhook, error) {
 		}
 		w.bearer = string(b)
 	}
-	w.client = &http.Client{
-		Timeout: webhookTimeout,
-		Transport: &http.Transport{
-			Proxy:             nil, // an environment's proxy would see the alarms
-			TLSClientConfig:   t,
-			DisableKeepAlives: true,
-			ForceAttemptHTTP2: false,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	w.client = httpClient(t)
 	return w, nil
 }
 
@@ -187,7 +178,7 @@ func (w *Webhook) Send(ctx context.Context, ev Event) error {
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("the webhook answered %d", resp.StatusCode)
+		return statusError("the webhook", resp.StatusCode)
 	}
 	return nil
 }
@@ -199,4 +190,22 @@ func scrub(err error) error {
 		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
 	}
 	return err
+}
+
+// Rejected says the server refused the event itself (the request was malformed, too large, or could not be processed), so that trying the same
+// event again will get the same answer; any other failure (the server down, a bad credential, too many requests) says nothing about the event.
+type Rejected struct {
+	Who    string
+	Status int
+}
+
+func (r *Rejected) Error() string { return fmt.Sprintf("%s refused the event (%d)", r.Who, r.Status) }
+
+// statusError is the error for an answer that is not a 2xx.
+func statusError(who string, status int) error {
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return &Rejected{Who: who, Status: status}
+	}
+	return fmt.Errorf("%s answered %d", who, status)
 }

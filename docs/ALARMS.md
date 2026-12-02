@@ -15,7 +15,11 @@ unknown or damaged file stops the service from starting instead of being ignored
   it (each channel has its own place in the queue, so a slow or broken destination does not hold up another; at most 1000 events are kept, the
   oldest is dropped and counted when the queue is full, and a channel that is set up later starts with the oldest event that is still kept).
   A **critical** alarm that is still active is delivered again every 24 hours. A channel that cannot deliver raises `alarm.delivery.failing`
-  for its name. With no channel the events are dropped as they are made and the alarms are still kept and shown.
+  for its name. An event that a channel's server refuses **for good** (a webhook or InfluxDB answer of 400, 413 or 422: a point outside the retention
+  of the bucket, a field of another type) is tried three times and then skipped, counted (`osbc_alarm_events_rejected_total`) and reported in the
+  service's output, so that one event cannot hold up the later ones. Only one event is skipped at a time: when the next one is refused as well, the fault
+  is the channel's (a schema or a signature the server does not accept), the queue is held and `alarm.delivery.failing` stays raised until the server takes
+  an event; any other failure (the server down, a bad credential, 429, 5xx) is retried for ever. With no channel the events are dropped as they are made and the alarms are still kept and shown.
 - **Channels.** Set in the channels file (`osbc-api serve -alarm-channels FILE`, default `/etc/osbc-api/alarms.json`; absent means none; a plain
   file that others cannot write, at most 16 channels, an unknown field is an error). It holds no secret: keys and tokens are other files, mode
   0600. Every channel has a `name` (lower case, unique), a `type` and an optional `min_severity` (`critical`, `major`, `minor`, `warning`,
@@ -30,11 +34,15 @@ unknown or damaged file stops the service from starting instead of being ignored
   | `syslog` | `addr` (host:port), `server_name`, `ca_file`, `cert_file`, `key_file` | RFC 5424 in RFC 5425 frames over TLS 1.2 or later; application name `osbc-alarm`, facility local0, the severity of the alarm; `[osbc@32473 seq id key severity state detail]` |
   | `webhook` | `url` (https), `server_name`, `ca_file`, `cert_file`, `key_file`, `secret_file`, `bearer_file` | one POST of JSON per event (`{"version":1,"host":..,"kind":..,"time":..,"alarm":{..}}`); `X-OSBC-Signature: sha256=<hex HMAC-SHA256 of the body>` when there is a secret, `Authorization: Bearer` when there is a token; any answer but 2xx is a failure and the event is tried again; redirects are not followed and no proxy is used |
 
+  | `influxdb` | `url` (`https://host[:port]`), `org`, `bucket`, `token_file`, `server_name`, `ca_file`, `cert_file`, `key_file`, `metrics_every_seconds` | writes each event as a point of the measurement `osbc_alarm_event` (tags `host`, `id`, `kind`, `severity`; fields `seq`, `key`, `title`, `detail`, `acked_by`) to the write API of InfluxDB 2 (`Authorization: Token`, precision ns). With `metrics_every_seconds` (10 to 3600) it also writes the metrics of the SBC ([MONITORING.md](MONITORING.md)) every so often: one point per series, the metric's name as the measurement, its labels and `host` as tags, the number as the field `value`. A failed metrics write is reported once in the service's output when it starts and once when it ends; the alarm for a channel that cannot deliver is the events'. |
+
   ```json
   {"channels": [
     {"name": "ops", "type": "webhook", "url": "https://hooks.example.com/osbc", "ca_file": "/etc/osbc-api/hooks-ca.pem",
      "secret_file": "/etc/osbc-api/hooks.secret", "min_severity": "major"},
-    {"name": "siem", "type": "syslog", "addr": "siem.example.com:6514", "ca_file": "/etc/osbc-api/siem-ca.pem"}
+    {"name": "siem", "type": "syslog", "addr": "siem.example.com:6514", "ca_file": "/etc/osbc-api/siem-ca.pem"},
+    {"name": "tsdb", "type": "influxdb", "url": "https://influx.example.com:8086", "org": "ops", "bucket": "osbc",
+     "token_file": "/etc/osbc-api/influx.token", "ca_file": "/etc/osbc-api/influx-ca.pem", "metrics_every_seconds": 30}
   ]}
   ```
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
@@ -44,7 +52,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, SNMPv3, OTLP, InfluxDB, the dead-man heartbeat towards
+  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, SNMPv3, OTLP, the dead-man heartbeat towards
   a collector, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue

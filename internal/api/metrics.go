@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 )
 
@@ -29,32 +30,80 @@ func (s *Server) metricsRoutes() []Route {
 }
 
 func (s *Server) metrics(*Call) (any, error) {
-	return Text{ContentType: promContentType, Body: []byte(s.renderMetrics(s.deps.Now()))}, nil
+	return Text{ContentType: promContentType, Body: []byte(s.collectMetrics(s.deps.Now()).text())}, nil
 }
 
-// prom writes the text exposition format: each family is declared once, with HELP and TYPE, before its samples.
+// InfluxMetrics is the metrics as line protocol for the InfluxDB channels, tagged with the host's name.
+func (s *Server) InfluxMetrics(host string) []byte {
+	now := s.deps.Now()
+	return s.collectMetrics(now).influx(host, now)
+}
+
+// prom collects the metrics: families declared once with their samples, written as the text exposition format or as line protocol.
 type prom struct {
-	b strings.Builder
+	fams []*promFamily
+}
+
+type promFamily struct {
+	name, typ, help string
+	samples         []promSample
+}
+
+type promSample struct {
+	value  int64
+	labels []string // name/value pairs
 }
 
 func (p *prom) family(name, typ, help string) {
-	p.b.WriteString("# HELP " + name + " " + help + "\n# TYPE " + name + " " + typ + "\n")
+	p.fams = append(p.fams, &promFamily{name: name, typ: typ, help: help})
 }
 
-// sample writes one series. labels are name/value pairs; the values are escaped as the format asks.
+// sample adds one series to the family declared last. labels are name/value pairs.
 func (p *prom) sample(name string, v int64, labels ...string) {
-	p.b.WriteString(name)
-	if len(labels) > 0 {
-		p.b.WriteByte('{')
-		for i := 0; i+1 < len(labels); i += 2 {
-			if i > 0 {
-				p.b.WriteByte(',')
-			}
-			p.b.WriteString(labels[i] + `="` + promEscape(labels[i+1]) + `"`)
-		}
-		p.b.WriteByte('}')
+	f := p.fams[len(p.fams)-1]
+	if f.name != name {
+		panic("api: a sample of " + name + " in the family " + f.name) // a programming error, found by every test of the metrics
 	}
-	p.b.WriteString(" " + strconv.FormatInt(v, 10) + "\n")
+	f.samples = append(f.samples, promSample{value: v, labels: labels})
+}
+
+// text is the exposition format, version 0.0.4: each family with HELP and TYPE before its samples. Label values are escaped as the format asks.
+func (p *prom) text() string {
+	var b strings.Builder
+	for _, f := range p.fams {
+		b.WriteString("# HELP " + f.name + " " + f.help + "\n# TYPE " + f.name + " " + f.typ + "\n")
+		for _, sm := range f.samples {
+			b.WriteString(f.name)
+			if len(sm.labels) > 0 {
+				b.WriteByte('{')
+				for i := 0; i+1 < len(sm.labels); i += 2 {
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteString(sm.labels[i] + `="` + promEscape(sm.labels[i+1]) + `"`)
+				}
+				b.WriteByte('}')
+			}
+			b.WriteString(" " + strconv.FormatInt(sm.value, 10) + "\n")
+		}
+	}
+	return b.String()
+}
+
+// influx is the same metrics as line protocol: the metric's name is the measurement, its labels are tags, the number is the field "value".
+func (p *prom) influx(host string, t time.Time) []byte {
+	var out []byte
+	for _, f := range p.fams {
+		for _, sm := range f.samples {
+			tags := [][2]string{{"host", host}}
+			for i := 0; i+1 < len(sm.labels); i += 2 {
+				tags = append(tags, [2]string{sm.labels[i], sm.labels[i+1]})
+			}
+			out = append(out, alarm.InfluxLine(f.name, tags, []alarm.InfluxField{{Key: "value", Value: sm.value}}, t)...)
+			out = append(out, '\n')
+		}
+	}
+	return out
 }
 
 func promEscape(s string) string {
@@ -76,9 +125,9 @@ func b2i(b bool) int64 {
 	return 0
 }
 
-// renderMetrics is the state of the SBC as the metrics of the exposition format. Only what the service knows is in it: a source that is not
+// collectMetrics is the state of the SBC as the metrics of the exposition format. Only what the service knows is in it: a source that is not
 // there (no engine, no published status, a table that could not be read) leaves its metrics out instead of showing zeros.
-func (s *Server) renderMetrics(now time.Time) string {
+func (s *Server) collectMetrics(now time.Time) *prom {
 	var p prom
 	p.family("osbc_up", "gauge", "1 while the management service answers.")
 	p.sample("osbc_up", 1)
@@ -105,6 +154,17 @@ func (s *Server) renderMetrics(now time.Time) string {
 		p.sample("osbc_alarm_events_pending", int64(s.deps.Alarms.PendingCount()))
 		p.family("osbc_alarm_events_dropped_total", "counter", "Alarm events dropped because the queue was full (those the slowest channel lost).")
 		p.sample("osbc_alarm_events_dropped_total", u2i(s.deps.Alarms.Dropped()))
+		if rej := s.deps.Alarms.Rejected(); len(rej) > 0 {
+			p.family("osbc_alarm_events_rejected_total", "counter", "Alarm events a channel skipped because its server refused them for good (400, 413 or 422, three times), since the service started.")
+			chans := make([]string, 0, len(rej))
+			for c := range rej {
+				chans = append(chans, c)
+			}
+			sort.Strings(chans)
+			for _, c := range chans {
+				p.sample("osbc_alarm_events_rejected_total", u2i(rej[c]), "channel", c)
+			}
+		}
 	}
 
 	if s.deps.License != nil {
@@ -184,5 +244,5 @@ func (s *Server) renderMetrics(now time.Time) string {
 			}
 		}
 	}
-	return p.b.String()
+	return &p
 }

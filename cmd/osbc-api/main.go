@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -298,7 +299,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	actx, acancel := context.WithCancel(context.WithoutCancel(ctx))
 	var alarmWG sync.WaitGroup
-	alarmWG.Add(1 + len(channels)) // before the goroutine that waits for them is started
+	pushers := 0
+	for _, c := range channels {
+		if c.Metrics != nil {
+			pushers++
+		}
+	}
+	alarmWG.Add(1 + len(channels) + pushers) // before the goroutine that waits for them is started
 	alarmDone := make(chan struct{})
 	go func() { alarmWG.Wait(); close(alarmDone) }()
 	defer func() {
@@ -317,11 +324,18 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		defer alarmWG.Done()
 		alarm.RunRepeat(actx, eng, time.Minute)
 	}()
+	var metricsSource atomic.Pointer[func(host string) []byte] // set when the server exists
 	for _, c := range channels {
 		go func() {
 			defer alarmWG.Done()
 			alarm.Run(actx, eng, c.Sink, c.Name, 5*time.Second)
 		}()
+		if c.Metrics != nil {
+			go func() {
+				defer alarmWG.Done()
+				pushMetrics(actx, eng, c, host, &metricsSource, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
+			}()
+		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
 	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, TLSTrunks: tlsTrunkNames(cs), License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
@@ -330,6 +344,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
+	im := srv.InfluxMetrics
+	metricsSource.Store(&im)
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -603,5 +619,39 @@ func tlsTrunkNames(cs *cfgstore.Store) func() []string {
 			}
 		}
 		return out
+	}
+}
+
+// pushMetrics writes the metrics of the SBC to an InfluxDB channel every c.MetricsEvery until ctx ends. A failure is reported once, when it
+// starts, and once when it ends, and is an alarm (alarm.delivery.failing, for "<channel>:metrics") while it lasts.
+func pushMetrics(ctx context.Context, eng *alarm.Engine, c alarm.Channel, host string, src *atomic.Pointer[func(string) []byte], logf func(string, ...any)) {
+	t := time.NewTicker(c.MetricsEvery)
+	defer t.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		f := src.Load()
+		if f == nil {
+			continue
+		}
+		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := c.Metrics(wctx, (*f)(host))
+		cancel()
+		switch {
+		case err != nil && !failing && ctx.Err() == nil:
+			failing = true
+			logf("metrics to the channel %s: %v", c.Name, err)
+			if rerr := eng.Raise("alarm.delivery.failing", c.Name+":metrics", err.Error()); rerr != nil {
+				logf("the alarm for the metrics of the channel %s could not be raised: %v", c.Name, rerr)
+			}
+		case err == nil && failing:
+			failing = false
+			logf("metrics to the channel %s are written again", c.Name)
+			_ = eng.Clear("alarm.delivery.failing", c.Name+":metrics")
+		}
 	}
 }

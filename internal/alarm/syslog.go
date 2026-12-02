@@ -188,10 +188,31 @@ func (s *Syslog) Close() {
 // doneEvery is how many events are taken between two writes of the state: a crash repeats at most this many (delivery is at least once).
 const doneEvery = 50
 
+// rejectLimit is how many times in a row the same event is refused for good before it is skipped.
+const rejectLimit = 3
+
+// deliverer hands the events to one channel, and remembers which event the server keeps refusing.
+type deliverer struct {
+	e    *Engine
+	s    Sink
+	name string
+
+	rejSeq uint64
+	rejN   int
+	// skipped says an event was skipped and nothing has been taken since: a second refused event is then a fault of the channel and the queue is
+	// held (the alarm for the channel stays raised) instead of being skipped event by event.
+	skipped bool
+}
+
 // Deliver hands the pending events to the sink, oldest first, and stops at the first the sink does not take (it stays queued). It returns how
 // many were taken. A sink that fails raises the alarm "alarm.delivery.failing" for its name (the alarm is queued like any other and reaches
 // the sink when it works again); one that works clears it. A sink that fails because ctx ended is not a failing sink.
 func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
+	return (&deliverer{e: e, s: s, name: name}).run(ctx)
+}
+
+func (d *deliverer) run(ctx context.Context) int {
+	e, name := d.e, d.name
 	n := 0
 	for pass := 0; pass < 2; pass++ {
 		var last uint64
@@ -202,7 +223,7 @@ func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
 				return n
 			}
 			sctx, cancel := context.WithTimeout(ctx, sendTimeout+dialTimeout)
-			err := s.Send(sctx, ev)
+			err := d.s.Send(sctx, ev)
 			cancel()
 			if err != nil {
 				e.DoneFor(name, last)
@@ -211,8 +232,29 @@ func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
 						e.report("alarm: the channel %s fails (%v) and the alarm for it could not be raised: %v", name, err, rerr)
 					}
 				}
-				return n
+				var rj *Rejected
+				if !errors.As(err, &rj) {
+					d.rejSeq, d.rejN = 0, 0
+					return n
+				}
+				// the same event refused again and again holds up every later one: after rejectLimit tries it is skipped, counted and reported
+				if ev.Seq == d.rejSeq {
+					d.rejN++
+				} else {
+					d.rejSeq, d.rejN = ev.Seq, 1
+				}
+				if d.rejN < rejectLimit || d.skipped {
+					return n
+				}
+				d.skipped = true
+				e.NoteRejected(name)
+				e.report("alarm: the channel %s was refused event %d (%s, alarm %s) %d times (status %d) and skips it", name, ev.Seq, ev.Kind, ev.Alarm.ID, d.rejN, rj.Status)
+				d.rejSeq, d.rejN = 0, 0
+				last = ev.Seq
+				e.DoneFor(name, last)
+				continue
 			}
+			d.rejSeq, d.rejN, d.skipped = 0, 0, false
 			last = ev.Seq
 			n++
 			taken++
@@ -221,8 +263,9 @@ func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
 			}
 		}
 		e.DoneFor(name, last)
-		// the channel works: its failure alarm ends, and the clearing is delivered in the second pass
-		if !hasActive(e, "alarm.delivery.failing", name) {
+		// the channel works (something was taken: reaching the end of a pass in which every event was skipped says nothing): its failure
+		// alarm ends, and the clearing is delivered in the second pass
+		if taken == 0 || !hasActive(e, "alarm.delivery.failing", name) {
 			break
 		}
 		if err := e.Clear("alarm.delivery.failing", name); err != nil {
@@ -249,8 +292,9 @@ func Run(ctx context.Context, e *Engine, s Sink, name string, every time.Duratio
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
+	d := &deliverer{e: e, s: s, name: name}
 	for {
-		Deliver(ctx, e, s, name)
+		d.run(ctx)
 		select {
 		case <-ctx.Done():
 			return

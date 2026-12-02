@@ -11,12 +11,16 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"time"
 )
 
 // Channel is a destination of alarms by its name.
 type Channel struct {
 	Name string
 	Sink Sink
+	// Metrics, when set, takes the metrics of the SBC as line protocol every MetricsEvery (an InfluxDB channel that was asked to).
+	Metrics      func(ctx context.Context, body []byte) error
+	MetricsEvery time.Duration
 	// Close drops what the channel holds (a connection).
 	Close func()
 }
@@ -24,7 +28,7 @@ type Channel struct {
 // ChannelConfig is one entry of the channels file. The fields of a type are refused on another.
 type ChannelConfig struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // syslog, webhook
+	Type string `json:"type"` // syslog, webhook, influxdb
 	// MinSeverity is the least severe alarm the channel is given (critical, major, minor, warning or info; the default is info: all of them).
 	MinSeverity string `json:"min_severity,omitempty"`
 
@@ -39,6 +43,12 @@ type ChannelConfig struct {
 	URL        string `json:"url,omitempty"`
 	SecretFile string `json:"secret_file,omitempty"`
 	BearerFile string `json:"bearer_file,omitempty"`
+	// influxdb (url, ca_file and so on as for a webhook)
+	Org       string `json:"org,omitempty"`
+	Bucket    string `json:"bucket,omitempty"`
+	TokenFile string `json:"token_file,omitempty"`
+	// MetricsEverySeconds, for influxdb, writes the metrics of the SBC ([MONITORING.md]) too, this often (10 to 3600; 0 is not at all).
+	MetricsEverySeconds int `json:"metrics_every_seconds,omitempty"`
 }
 
 // ChannelsFile is the file that says where alarms go.
@@ -138,17 +148,37 @@ func (c ChannelConfig) build(hostname string) (Channel, error) {
 	var closer func()
 	switch c.Type {
 	case "syslog":
-		if c.URL != "" || c.SecretFile != "" || c.BearerFile != "" {
-			return Channel{}, errors.New("url, secret_file and bearer_file belong to a webhook")
+		if c.URL != "" || c.SecretFile != "" || c.BearerFile != "" || c.Org != "" || c.Bucket != "" || c.TokenFile != "" || c.MetricsEverySeconds != 0 {
+			return Channel{}, errors.New("url, secret_file, bearer_file, org, bucket, token_file and metrics_every_seconds belong to other channel types")
 		}
 		sl, err := NewSyslog(SyslogConfig{Addr: c.Addr, ServerName: c.ServerName, CAFile: c.CAFile, CertFile: c.CertFile, KeyFile: c.KeyFile, Hostname: hostname})
 		if err != nil {
 			return Channel{}, err
 		}
 		s, closer = sl, sl.Close
+	case "influxdb":
+		if c.Addr != "" || c.SecretFile != "" || c.BearerFile != "" {
+			return Channel{}, errors.New("addr, secret_file and bearer_file do not belong to influxdb")
+		}
+		if c.MetricsEverySeconds != 0 && (c.MetricsEverySeconds < 10 || c.MetricsEverySeconds > 3600) {
+			return Channel{}, errors.New("metrics_every_seconds is 0 (no metrics) or 10 to 3600")
+		}
+		in, err := NewInflux(InfluxConfig{URL: c.URL, Org: c.Org, Bucket: c.Bucket, TokenFile: c.TokenFile, ServerName: c.ServerName, CAFile: c.CAFile, CertFile: c.CertFile, KeyFile: c.KeyFile, Hostname: hostname})
+		if err != nil {
+			return Channel{}, err
+		}
+		s = in
+		if min != Info {
+			s = &filtered{inner: in, min: min}
+		}
+		ch := Channel{Name: c.Name, Sink: s}
+		if c.MetricsEverySeconds > 0 {
+			ch.Metrics, ch.MetricsEvery = in.WriteLines, time.Duration(c.MetricsEverySeconds)*time.Second
+		}
+		return ch, nil
 	case "webhook":
-		if c.Addr != "" {
-			return Channel{}, errors.New("addr belongs to syslog")
+		if c.Addr != "" || c.Org != "" || c.Bucket != "" || c.TokenFile != "" || c.MetricsEverySeconds != 0 {
+			return Channel{}, errors.New("addr, org, bucket, token_file and metrics_every_seconds belong to other channel types")
 		}
 		w, err := NewWebhook(WebhookConfig{URL: c.URL, ServerName: c.ServerName, CAFile: c.CAFile, CertFile: c.CertFile, KeyFile: c.KeyFile, SecretFile: c.SecretFile, BearerFile: c.BearerFile, Hostname: hostname})
 		if err != nil {
@@ -156,7 +186,7 @@ func (c ChannelConfig) build(hostname string) (Channel, error) {
 		}
 		s = w
 	default:
-		return Channel{}, fmt.Errorf("the type must be syslog or webhook, not %q", c.Type)
+		return Channel{}, fmt.Errorf("the type must be syslog, webhook or influxdb, not %q", c.Type)
 	}
 	if min != Info {
 		s = &filtered{inner: s, min: min}

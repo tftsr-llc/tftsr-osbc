@@ -130,10 +130,11 @@ type Engine struct {
 	path string
 	now  func() time.Time
 
-	mu    sync.Mutex
-	f     file
-	logf  func(format string, args ...any)
-	sinks []string // the channels that take the events: an event is kept until every one of them has taken it
+	mu       sync.Mutex
+	f        file
+	logf     func(format string, args ...any)
+	rejected map[string]uint64 // events skipped for good, by channel (since the service started)
+	sinks    []string          // the channels that take the events: an event is kept until every one of them has taken it
 }
 
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
@@ -612,6 +613,27 @@ func (e *Engine) trimAndSave() error {
 	}
 	e.f.Pending = e.f.Pending[n:]
 	return e.save()
+}
+
+// NoteRejected counts an event a channel skipped because the server refused it for good.
+func (e *Engine) NoteRejected(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rejected == nil {
+		e.rejected = map[string]uint64{}
+	}
+	e.rejected[name]++
+}
+
+// Rejected is how many events each channel has skipped since the service started.
+func (e *Engine) Rejected() map[string]uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]uint64, len(e.rejected))
+	for k, v := range e.rejected {
+		out[k] = v
+	}
+	return out
 }
 
 // SetLogf says where the engine's channel runner reports what it could not do.

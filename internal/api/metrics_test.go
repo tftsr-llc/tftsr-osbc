@@ -17,9 +17,9 @@ import (
 )
 
 var (
-	promName   = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
-	promSample = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})? (-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)$`)
-	promLabel  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*="([^"\\\n]|\\\\|\\"|\\n)*"$`)
+	promName     = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+	promSampleRe = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})? (-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)$`)
+	promLabel    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*="([^"\\\n]|\\\\|\\"|\\n)*"$`)
 )
 
 // parseProm is a strict reader of the text exposition format (0.0.4): every sample belongs to a family that was declared with HELP and TYPE
@@ -51,7 +51,7 @@ func parseProm(t *testing.T, text string) map[string]string {
 		case line == "" || strings.HasPrefix(line, "#"):
 			t.Errorf("unexpected line %q", line)
 		default:
-			m := promSample.FindStringSubmatch(line)
+			m := promSampleRe.FindStringSubmatch(line)
 			if m == nil {
 				t.Errorf("bad sample: %q", line)
 				continue
@@ -277,5 +277,35 @@ func TestTheExampleAlertForRefusedEmergencyCallsNamesTheRefusalCounters(t *testi
 	}
 	if strings.Contains(doc, `.*emergency.*`) {
 		t.Error("the alert matches emergency_admitted too, and pages on every emergency call that gets through")
+	}
+}
+
+// The metrics as line protocol: one point for each series, the metric's name as the measurement, its labels and the host as tags, the number as
+// the field "value", one timestamp.
+func TestTheMetricsAreAlsoLineProtocolForInfluxDB(t *testing.T) {
+	h, e, _ := metricsHarness(t)
+	_ = e.Raise("trunk.tls", "carrier", "")
+	lines := strings.Split(strings.TrimSuffix(string(h.srv.InfluxMetrics("sbc1")), "\n"), "\n")
+	line := regexp.MustCompile(`^[a-z_]+(,[a-z_]+=[^ ,=]+)* value=-?[0-9]+i [0-9]{19}$`)
+	seen := map[string]bool{}
+	stamps := map[string]bool{}
+	for _, l := range lines {
+		if !line.MatchString(l) {
+			t.Errorf("not a point: %q", l)
+		}
+		if seen[strings.Fields(l)[0]] {
+			t.Errorf("a series twice: %q", l)
+		}
+		seen[strings.Fields(l)[0]] = true
+		stamps[l[strings.LastIndex(l, " ")+1:]] = true
+		if !strings.Contains(strings.Fields(l)[0], ",host=sbc1") {
+			t.Errorf("a point without the host tag: %q", l)
+		}
+	}
+	if len(stamps) != 1 {
+		t.Errorf("%d timestamps", len(stamps))
+	}
+	if !seen[`osbc_alarm_active,host=sbc1,id=trunk.tls,key=carrier,severity=major`] {
+		t.Errorf("the alarm is not a point: %v", seen)
 	}
 }
