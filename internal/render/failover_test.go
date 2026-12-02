@@ -23,9 +23,9 @@ func TestAnAlternateAddressIsListedForTheDispatcherInOrder(t *testing.T) {
 		t.Fatal("no dispatcher.list for a trunk with alternates")
 	}
 	want := []string{
-		"1 sip:203.0.113.5:5060;transport=udp 8 100\n",
-		"1 sip:203.0.113.6:5060;transport=udp 8 99\n",
-		"1 sip:203.0.113.7:5062;transport=udp 8 98\n",
+		"1 sip:203.0.113.5:5060;transport=udp 8 100 rweight=1\n",
+		"1 sip:203.0.113.6:5060;transport=udp 8 99 rweight=1\n",
+		"1 sip:203.0.113.7:5062;transport=udp 8 98 rweight=1\n",
 	}
 	for _, w := range want {
 		if !strings.Contains(list, w) {
@@ -145,5 +145,53 @@ func TestAProbeWithoutAnAnswerByTheNextTickIsAMissAndAnyAnswerIsAlive(t *testing
 		if strings.Contains(inner, "DSSET") {
 			t.Errorf("set_state must not be gated by the table:\n%s", miss)
 		}
+	}
+}
+
+// The distribution of a trunk with alternates is the algorithm of its dispatcher call, and the weights are in the address list.
+func TestTheDistributionChoosesTheAlgorithmAndTheWeightsAreListed(t *testing.T) {
+	for dist, alg := range map[string]string{"": "8", "failover": "8", "round_robin": "4", "weighted": "11", "random": "6"} {
+		c := withAlternates()
+		c.Trunks[0].Distribution = dist
+		weights := []string{"1", "1", "1"}
+		if dist == "weighted" {
+			c.Trunks[0].Weight = 5
+			c.Trunks[0].Alternates[0].Weight = 100
+			c.Trunks[0].Alternates[1].Weight = 10
+			weights = []string{"5", "100", "10"}
+		}
+		f := mustRender(t, c)
+		if want := `ds_select_dst("1", "` + alg + `")`; !strings.Contains(f["routes.cfg"], want) {
+			t.Errorf("%q: the call lacks %s:\n%s", dist, want, f["routes.cfg"])
+		}
+		for i, want := range []string{"1 sip:203.0.113.5:5060;transport=udp 8 100 rweight=", "1 sip:203.0.113.6:5060;transport=udp 8 99 rweight=", "1 sip:203.0.113.7:5062;transport=udp 8 98 rweight="} {
+			if !strings.Contains(f["dispatcher.list"], want+weights[i]+"\n") {
+				t.Errorf("%q: the list lacks %q:\n%s", dist, want+weights[i], f["dispatcher.list"])
+			}
+		}
+	}
+}
+
+// An emergency call goes to the first address that is up whatever the trunk's distribution is: a PSAP's preferred path is not shared out by
+// weight or by chance. Other calls follow the distribution.
+func TestAnEmergencyCallKeepsToTheFirstAddressThatIsUp(t *testing.T) {
+	c := withAlternates()
+	c.Trunks[0].Distribution = "weighted"
+	c.Trunks[0].Weight = 3
+	c.Trunks[0].Alternates[0].Weight = 1
+	c.Trunks[0].Alternates[1].Weight = 1
+	blk := between(mustRender(t, c)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "return;")
+	for _, want := range []string{"if (isflagset(2) || $var(retx) == 1) {", `ds_select_dst("1", "8")`, `ds_select_dst("1", "11")`} {
+		if !strings.Contains(blk, want) {
+			t.Errorf("the trunk's block lacks %q:\n%s", want, blk)
+		}
+	}
+	if i, j := strings.Index(blk, `ds_select_dst("1", "8")`), strings.Index(blk, `ds_select_dst("1", "11")`); i < 0 || j < 0 || i > j {
+		t.Errorf("the emergency selection must come first:\n%s", blk)
+	}
+	// a trunk that already fails over has nothing to add
+	d := withAlternates()
+	if strings.Contains(between(mustRender(t, d)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "return;"), "$var(dsok)") {
+		t.Error("a trunk in failover mode selects twice for nothing")
 	}
 }

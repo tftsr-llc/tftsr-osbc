@@ -24,8 +24,8 @@ func tlsAlternates() config.Config {
 func TestTheAddressesOfATLSTrunkStartOutOfService(t *testing.T) {
 	list := mustRender(t, tlsAlternates())["dispatcher.list"]
 	for _, want := range []string{
-		"1 sip:203.0.113.20:5061;transport=tls 1 100\n",
-		"1 sip:203.0.113.21:5061;transport=tls 1 99\n",
+		"1 sip:203.0.113.20:5061;transport=tls 1 100 rweight=1\n",
+		"1 sip:203.0.113.21:5061;transport=tls 1 99 rweight=1\n",
 	} {
 		if !strings.Contains(list, want) {
 			t.Errorf("dispatcher.list lacks %q:\n%s", want, list)
@@ -131,7 +131,7 @@ func TestAnIPv6AddressOfATLSTrunkHasTheSameEntryEverywhere(t *testing.T) {
 		`"tlsa|pbx|1|[2001:db8::21]:5061"`,
 		`$var(tk) = "pbx|[" + $si + "]:" + $sp;`,
 		`$var(tlskey) = "pbx|" + $dd + ":" + $dp;`,
-		"1 sip:[2001:db8::21]:5061;transport=tls 1 99",
+		"1 sip:[2001:db8::21]:5061;transport=tls 1 99 rweight=1",
 	} {
 		if !strings.Contains(all+m["dispatcher.list"], want) {
 			t.Errorf("the script lacks %q", want)

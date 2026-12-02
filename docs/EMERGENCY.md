@@ -55,6 +55,10 @@ Rendering has no clock. Render with `license.Evaluate(...).Entitlements`, never 
 
 Preemption, reserved CAC capacity, DSCP marking, LoST routing, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is detected as a marker, but the call's routing still needs a route for it (the relay refuses a Request-URI that is not the SBC's own address); that belongs to the routing work.
 
+## Trunks with several addresses
+
+A trunk with alternates may spread calls over its addresses (`distribution`: round robin, weighted, random; [CONFIG.md](CONFIG.md)). An emergency call is never spread: it goes to the first address that is up, in the order written, whatever the distribution is, so a PSAP's preferred path keeps its emergency traffic. If that address refuses the call with 408 or 503, or does not answer, the call goes on to the next address that is up.
+
 ## Silent and open-line calls
 
 A silent call, an answered call with no voice and no background noise, is not a dead call. NENA-STA-020.2-2026 (9-1-1 call processing) has the

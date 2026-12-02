@@ -2180,6 +2180,10 @@ func main() {
 		res = e.reinviteRejectBody("491 Request Pending", "text/plain", "try again later")
 	case "lateoffer-retransmit":
 		res = e.lateOfferRetransmit()
+	case "distribution":
+		res = e.distribution(100, "15551234567")
+	case "distribution-911":
+		res = e.distribution(60, "911")
 	case "dialog-end-media":
 		res = e.dialogEndMedia()
 	case "lateoffer-call-bye-caller":

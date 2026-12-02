@@ -56,8 +56,12 @@ func dispatcherList(c config.Config) string {
 		if t.Transport == "tls" {
 			flags = 1 // out of service until a probe has verified the certificate on the address
 		}
+		weights := []int{config.WeightOf(t.Weight)}
+		for _, a := range t.Alternates {
+			weights = append(weights, config.WeightOf(a.Weight))
+		}
 		for k, a := range addrs {
-			fmt.Fprintf(&b, "%d sip:%s;transport=%s %d %d\n", i+1, a, t.Transport, flags, 100-k)
+			fmt.Fprintf(&b, "%d sip:%s;transport=%s %d %d rweight=%d\n", i+1, a, t.Transport, flags, 100-k, weights[k])
 		}
 	}
 	return b.String()
@@ -65,12 +69,33 @@ func dispatcherList(c config.Config) string {
 
 // failoverSelect is the statements, in a trunk's route, that pick its first address that is up. The Request-URI names the
 // address chosen (the trunk must see its own address).
-func failoverSelect(set int, name string) string {
-	return fmt.Sprintf("\t\t$var(failover) = 1;\n"+
-		"\t\tif (!ds_select_dst(\"%d\", \"8\")) {\n"+
+func failoverSelect(set int, t config.Trunk) string {
+	name := t.Name
+	alg := dispatcherAlgorithm(t)
+	pick := fmt.Sprintf("\t\t$var(failover) = 1;\n\t\tif (!ds_select_dst(\"%d\", \"%s\")) {\n", set, alg)
+	if alg != "8" {
+		// an emergency call is not shared out: the first address that is up (and a retransmission, which is absorbed later, does not take a turn
+		// of the round robin or of the weights)
+		pick = fmt.Sprintf("\t\t$var(failover) = 1;\n\t\t$var(dsok) = 0;\n\t\tif (isflagset(2) || $var(retx) == 1) {\n\t\t\tif (ds_select_dst(\"%d\", \"8\")) {\n\t\t\t\t$var(dsok) = 1;\n\t\t\t}\n\t\t} else if (ds_select_dst(\"%d\", \"%s\")) {\n\t\t\t$var(dsok) = 1;\n\t\t}\n\t\tif ($var(dsok) != 1) {\n", set, set, alg)
+	}
+	return pick + fmt.Sprintf(
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_ERR\", \"trunk %s: no address is up, call refused\\n\");\n\t\t\t}\n"+
-		"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"+
-		"\t\troute(ALT_RURI);\n", set, name)
+			"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"+
+			"\t\troute(ALT_RURI);\n", name)
+}
+
+// dispatcherAlgorithm is the algorithm number of ds_select_dst for the distribution of the trunk: 8 the first address that is up (the
+// order written), 4 round robin, 11 distribution by the relative weights (the "rweight" attribute of the list), 6 random.
+func dispatcherAlgorithm(t config.Trunk) string {
+	switch t.DistributionMode() {
+	case "round_robin":
+		return "4"
+	case "weighted":
+		return "11"
+	case "random":
+		return "6"
+	}
+	return "8"
 }
 
 // failoverReplyHook is what event_route[uac:reply] does first when a trunk has alternates: an answer (or the lack of one) to

@@ -16,14 +16,16 @@ const (
 	stubBusy
 	stubDead
 	stubRefusesOptions // answers a call, but its OPTIONS get a 404 (a carrier that does not take an OPTIONS from a stranger)
+	stubDecline        // answers every call with 486 at once, and counts it
 )
 
 const secondTrunkPort = trunkPort + 1
 
 type stub struct {
-	p    *peer
-	mode atomic.Int32
-	msgs chan string
+	p       *peer
+	mode    atomic.Int32
+	msgs    chan string
+	invites atomic.Int32 // the INVITEs it got (counted whatever the mode)
 }
 
 func (e *env) startStub(p *peer) *stub {
@@ -46,6 +48,16 @@ func (e *env) startStub(p *peer) *stub {
 				}
 				p.send(sbcPort, fixLength(strings.ReplaceAll(reply(m, status, "", false), "TRUNKIP", e.ip)))
 				continue
+			}
+			if strings.HasPrefix(m, "INVITE ") {
+				s.invites.Add(1)
+			}
+			if strings.HasPrefix(m, "INVITE ") && s.mode.Load() == stubDecline {
+				p.send(sbcPort, fixLength(reply(m, "486 Busy Here", "", false)))
+				continue
+			}
+			if s.mode.Load() == stubDecline {
+				continue // the ACKs of its 486s: nobody reads them, and a full channel would stop it answering the probes
 			}
 			if strings.HasPrefix(m, "INVITE ") && s.mode.Load() == stubBusy {
 				p.send(sbcPort, fixLength(reply(m, "503 Service Unavailable", "", false)))
@@ -174,4 +186,33 @@ func (e *env) failover() string {
 	time.Sleep(14 * time.Second) // two probes: an address that answers them with an error is alive
 	res = append(res, e.failoverCall("c5", pri, sec, false))
 	return strings.Join(res, " ")
+}
+
+// distribution places n calls to a trunk of two addresses that decline every call with 486 (nothing is held afterwards, and a 486 does not
+// hand the call to the other address) and says how many INVITEs each address got.
+func (e *env) distribution(n int, number string) string {
+	pri := e.startStub(e.trunk)
+	secPeer, err := listen(e.ip, e.ip, secondTrunkPort)
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	sec := e.startStub(secPeer)
+	pri.mode.Store(stubDecline)
+	sec.mode.Store(stubDecline)
+	time.Sleep(1500 * time.Millisecond) // both addresses answered their first probe
+	refused := 0
+	var other []string
+	for i := 0; i < n; i++ {
+		time.Sleep(40 * time.Millisecond) // 25 calls a second: under the limit of the SBC on INVITEs from one source
+		c := &call{id: fmt.Sprintf("dist%d", i), fromTag: fmt.Sprintf("fdist%d", i), ip: e.ip}
+		e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+		if got := e.caller.recvMatching(3*time.Second, func(m string) bool {
+			return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") && strings.Contains(m, "Call-ID: "+c.id+"@probe")
+		}); strings.HasPrefix(got, "SIP/2.0 486") {
+			refused++
+		} else {
+			other = append(other, fmt.Sprintf("%d:%s", i, strings.ReplaceAll(firstLine(got), " ", "_")))
+		}
+	}
+	return fmt.Sprintf("pri=%d sec=%d refused=%d other=%s", pri.invites.Load(), sec.invites.Load(), refused, strings.Join(other, ","))
 }

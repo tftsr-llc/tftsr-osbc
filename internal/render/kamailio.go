@@ -1646,7 +1646,7 @@ func routes(c config.Config) string {
 			fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
 		}
 		if set := failoverSet(c, t.Name); set > 0 {
-			b.WriteString(failoverSelect(set, t.Name))
+			b.WriteString(failoverSelect(set, t))
 			b.WriteString(tlsAddrGate(t, set))
 			b.WriteString("\t\treturn;\n\t}\n")
 			continue

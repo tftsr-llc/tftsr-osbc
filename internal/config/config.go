@@ -148,6 +148,14 @@ type Trunk struct {
 	// whose Host is an IP literal; an alternate is an IP literal too. A trunk with alternates is probed with an OPTIONS
 	// every 5 s and is marked down after 2 misses.
 	Alternates []Alternate `json:"alternates,omitempty"`
+	// Distribution says how calls are spread over the trunk's addresses (itself and its alternates): "failover" (the default: the first
+	// address that is up, the others in the order written), "round_robin" (each in turn), "weighted" (in proportion to the weights) or
+	// "random". Whatever the choice, an address that answers a call with 408 or 503, or not at all, hands the call to another one. Only
+	// for a trunk with alternates.
+	Distribution string `json:"distribution,omitempty"`
+	// Weight is the share of this address (the trunk's own host and port) in a weighted distribution, 1 to 100 (unset is 1). Only for a
+	// trunk with alternates.
+	Weight int `json:"weight,omitempty"`
 	// MaxCalls caps the calls (dialogs, from the INVITE to the end) the SBC holds to this trunk at once; 0 is no cap. A call over
 	// the cap is refused with 503 before anything is sent to the trunk, and counted. It is separate from the flood limits
 	// (security.limits), which count requests a second.
@@ -203,6 +211,27 @@ func (t Trunk) Burst() int {
 type Alternate struct {
 	Host string `json:"host"`
 	Port int    `json:"port"`
+	// Weight is this address's share in a weighted distribution, 1 to 100 (unset is 1).
+	Weight int `json:"weight,omitempty"`
+}
+
+// MaxWeight bounds the weight of an address.
+const MaxWeight = 100
+
+// WeightOf is the weight of an address: unset is 1.
+func WeightOf(w int) int {
+	if w == 0 {
+		return 1
+	}
+	return w
+}
+
+// DistributionMode is the trunk's distribution, with the default.
+func (t Trunk) DistributionMode() string {
+	if t.Distribution == "" {
+		return "failover"
+	}
+	return t.Distribution
 }
 
 // MaxSources bounds Trunk.Sources.
@@ -456,7 +485,21 @@ func (t Trunk) validate() error {
 }
 
 func (t Trunk) validateAlternates() error {
+	switch t.Distribution {
+	case "", "failover", "round_robin", "weighted", "random":
+	default:
+		return bad("trunk %q: distribution must be failover, round_robin, weighted or random", t.Name)
+	}
+	if t.Weight < 0 || t.Weight > MaxWeight {
+		return bad("trunk %q: weight must be 1 to %d", t.Name, MaxWeight)
+	}
+	if t.DistributionMode() != "weighted" && (t.Weight != 0 || t.anyAlternateWeight()) {
+		return bad("trunk %q: a weight counts only with distribution weighted", t.Name)
+	}
 	if len(t.Alternates) == 0 {
+		if t.Distribution != "" && t.Distribution != "failover" || t.Weight != 0 {
+			return bad("trunk %q: a distribution or a weight needs alternates (a trunk with one address has nothing to spread calls over)", t.Name)
+		}
 		return nil
 	}
 	switch {
@@ -475,13 +518,41 @@ func (t Trunk) validateAlternates() error {
 		if !validPort(a.Port) {
 			return bad("trunk %q alternate %q port is out of range", t.Name, a.Host)
 		}
+		if a.Weight < 0 || a.Weight > MaxWeight {
+			return bad("trunk %q alternate %q: weight must be 1 to %d", t.Name, a.Host, MaxWeight)
+		}
 		k := net.JoinHostPort(CanonicalHost(a.Host), strconv.Itoa(a.Port))
 		if seen[k] {
 			return bad("trunk %q lists %s twice (or an alternate equals the primary)", t.Name, k)
 		}
 		seen[k] = true
 	}
+	if t.DistributionMode() == "weighted" {
+		// The dispatcher gives each address a share of 100 slots, rounded down: an address whose weight is under a hundredth of the
+		// sum gets none and would never be sent a new call.
+		sum := WeightOf(t.Weight)
+		for _, a := range t.Alternates {
+			sum += WeightOf(a.Weight)
+		}
+		if WeightOf(t.Weight)*100 < sum {
+			return bad("trunk %q: the weight of its own address is under 1/100 of the sum of the weights, so it would never get a call: raise it, or lower the others", t.Name)
+		}
+		for _, a := range t.Alternates {
+			if WeightOf(a.Weight)*100 < sum {
+				return bad("trunk %q: the weight of alternate %q is under 1/100 of the sum of the weights, so it would never get a call: raise it, or lower the others", t.Name, a.Host)
+			}
+		}
+	}
 	return nil
+}
+
+func (t Trunk) anyAlternateWeight() bool {
+	for _, a := range t.Alternates {
+		if a.Weight != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (r Route) validate() error {
