@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,11 +41,12 @@ import (
 var version = buildinfo.Version
 
 const (
-	defaultStateDir  = "/var/lib/osbc"
-	defaultConfigDir = "/var/lib/osbc/config"
-	defaultSpoolDir  = "/var/spool/osbc-apply"
-	drainTime        = 30 * time.Second
-	flushTime        = 10 * time.Second
+	defaultStateDir      = "/var/lib/osbc"
+	defaultConfigDir     = "/var/lib/osbc/config"
+	defaultSpoolDir      = "/var/spool/osbc-apply"
+	defaultAlarmChannels = "/etc/osbc-api/alarms.json"
+	drainTime            = 30 * time.Second
+	flushTime            = 10 * time.Second
 )
 
 func main() {
@@ -196,6 +198,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
+	alarmFile := fs.String("alarm-channels", defaultAlarmChannels, "the file that says where alarms are delivered (syslog and webhook channels; none when the file is absent)")
 	sigFile := fs.String("sigstatus-file", sigstatus.DefaultFile, "the state of the signalling service and the media relay, published by osbc-sigstatus (alarms are raised from it)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
@@ -259,37 +262,67 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 			return 2
 		}
 	}
-	// The alarms are kept in the state directory. They go to the same collector as the audit log when there is one (RFC 5424 over TLS);
-	// without one nothing is delivered and the events are dropped as they are made, so the queue does not fill.
+	// The alarms are kept in the state directory. They go to the channels of the channels file (-alarm-channels) and, when there is a collector
+	// for the audit log (-syslog-addr), to it as well, as the channel "syslog" (RFC 5424 over TLS). With no channel nothing is delivered
+	// and the events are dropped as they are made, so the queue does not fill.
 	eng, err := alarm.New(filepath.Join(*state, "alarms.json"), nil)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
-	var alarmSink alarm.Sink = discardSink{}
+	host, _ := os.Hostname()
+	channels, err := alarm.LoadChannels(*alarmFile, host)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 2
+	}
 	if *sysAddr != "" {
+		for _, c := range channels {
+			if c.Name == "syslog" {
+				out(stderr, `osbc-api: the channels file names a channel "syslog", which is the name of the audit collector's channel (-syslog-addr)`)
+				return 2
+			}
+		}
 		sl, err := alarm.NewSyslog(alarm.SyslogConfig{Addr: *sysAddr, ServerName: *sysName, CAFile: *sysCA, CertFile: *sysCert, KeyFile: *sysKey})
 		if err != nil {
 			out(stderr, "osbc-api:", err)
 			return 2
 		}
-		alarmSink = sl
-		defer sl.Close() // runs after the delivery goroutine has stopped (below), so it is not closed under a write
+		channels = append(channels, alarm.Channel{Name: "syslog", Sink: sl, Close: sl.Close})
 	}
+	names := make([]string, len(channels))
+	for i, c := range channels {
+		names[i] = c.Name
+	}
+	eng.Register(names...)
 	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	actx, acancel := context.WithCancel(context.WithoutCancel(ctx))
+	var alarmWG sync.WaitGroup
+	alarmWG.Add(1 + len(channels)) // before the goroutine that waits for them is started
 	alarmDone := make(chan struct{})
+	go func() { alarmWG.Wait(); close(alarmDone) }()
 	defer func() {
-		select { // the delivery goroutine has stopped before the connection is closed
+		select { // the delivery goroutines have stopped before a connection is closed
 		case <-alarmDone:
 		case <-time.After(30 * time.Second):
+		}
+		for _, c := range channels {
+			if c.Close != nil {
+				c.Close()
+			}
 		}
 	}()
 	defer acancel()
 	go func() {
-		defer close(alarmDone)
-		alarm.Run(actx, eng, alarmSink, "syslog", 5*time.Second)
+		defer alarmWG.Done()
+		alarm.RunRepeat(actx, eng, time.Minute)
 	}()
+	for _, c := range channels {
+		go func() {
+			defer alarmWG.Done()
+			alarm.Run(actx, eng, c.Sink, c.Name, 5*time.Second)
+		}()
+	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
 	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, TLSTrunks: tlsTrunkNames(cs), License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir),
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
@@ -555,11 +588,6 @@ func publishedLicense(file string) func() api.LicenseStatus {
 func clockAcker(dir string) func(by string) error {
 	return func(by string) error { return license.WriteAckRequest(dir, by, time.Now()) }
 }
-
-// discardSink takes every event: with no collector there is nowhere to deliver to, and the alarms are still kept and shown.
-type discardSink struct{}
-
-func (discardSink) Send(context.Context, alarm.Event) error { return nil }
 
 // tlsTrunkNames names the TLS trunks of the running configuration (none while there is no running configuration).
 func tlsTrunkNames(cs *cfgstore.Store) func() []string {

@@ -218,6 +218,9 @@ func readSmall(path string) ([]byte, error) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("%s must not be writable by group or others (it decides whom the collector is taken for)", filepath.Base(path))
+	}
 	b, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
 	if err != nil || len(b) > 1<<20 {
 		return nil, fmt.Errorf("%s cannot be read or is too large", filepath.Base(path))

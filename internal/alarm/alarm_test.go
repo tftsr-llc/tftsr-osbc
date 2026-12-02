@@ -187,7 +187,7 @@ func TestACriticalAlarmIsRepeatedEveryDayUntilItIsCleared(t *testing.T) {
 	e, clk, _ := newEngine(t)
 	_ = e.Raise("license.grace", "", "")
 	_ = e.Raise("audit.forward.failing", "", "") // major: not repeated
-	e.Done(e.Pending()[len(e.Pending())-1].Seq)
+	e.DoneFor("", e.Pending()[len(e.Pending())-1].Seq)
 	clk.t = clk.t.Add(23 * time.Hour)
 	_ = e.Tick()
 	if len(e.Pending()) != 0 {
@@ -298,7 +298,7 @@ func TestADeliveryIsDroppedOnlyUpToWhatWasTaken(t *testing.T) {
 	if len(p) != MaxPending || e.Dropped() != 5 {
 		t.Fatalf("%d pending, %d dropped", len(p), e.Dropped())
 	}
-	e.Done(p[9].Seq) // takes ten
+	e.DoneFor("", p[9].Seq) // takes ten
 	if got := e.Pending(); len(got) != MaxPending-10 || got[0].Seq != p[10].Seq {
 		t.Errorf("%d pending, first %d", len(got), got[0].Seq)
 	}
@@ -306,7 +306,7 @@ func TestADeliveryIsDroppedOnlyUpToWhatWasTaken(t *testing.T) {
 	e.mu.Lock()
 	e.queue("raised", Alarm{ID: "license.grace"})
 	e.mu.Unlock()
-	e.Done(p[9].Seq)
+	e.DoneFor("", p[9].Seq)
 	if got := e.Pending(); got[0].Seq != p[10].Seq {
 		t.Errorf("a second Done of the same number took more: first %d", got[0].Seq)
 	}
@@ -412,6 +412,7 @@ func TestEventsAreNotSentAgainOnEveryCycleWhenTheStateCannotBeWritten(t *testing
 		_ = f.Close()
 		t.Skip("the directory can be written anyway")
 	}
+	e.Register("syslog")
 	var logged []string
 	e.SetLogf(func(f string, a ...any) { logged = append(logged, f) })
 	s := &recSink{}
@@ -428,11 +429,67 @@ func TestEventsAreNotSentAgainOnEveryCycleWhenTheStateCannotBeWritten(t *testing
 
 func TestNothingMoreIsSentOnceTheContextHasEnded(t *testing.T) {
 	e, _, _ := newEngine(t)
+	e.Register("syslog")
 	_ = e.Raise("license.grace", "", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s := &recSink{}
 	if n := Deliver(ctx, e, s, "syslog"); n != 0 || len(s.got) != 0 || len(e.Pending()) != 1 {
 		t.Errorf("sent %d, %d pending", len(s.got), len(e.Pending()))
+	}
+}
+
+// Every channel has its own place in the queue: an event is kept until all of them have taken it, a slow channel does not hold up another, a
+// channel that is set up later starts with what is still kept, and one that is taken away stops holding events.
+func TestEveryChannelHasItsOwnCursorAndAnEventIsKeptUntilAllTookIt(t *testing.T) {
+	e, _, dir := newEngine(t)
+	e.Register("a", "b")
+	_ = e.Raise("license.grace", "", "")
+	_ = e.Raise("license.expired", "", "")
+	if len(e.PendingFor("a")) != 2 || len(e.PendingFor("b")) != 2 {
+		t.Fatal("a channel was not given the events")
+	}
+	e.DoneFor("a", 2)
+	if len(e.PendingFor("a")) != 0 || len(e.PendingFor("b")) != 2 || len(e.Pending()) != 2 {
+		t.Errorf("a took them, b did not: a %d, b %d, kept %d", len(e.PendingFor("a")), len(e.PendingFor("b")), len(e.Pending()))
+	}
+	e.DoneFor("b", 1)
+	if len(e.Pending()) != 1 || e.Pending()[0].Seq != 2 {
+		t.Errorf("kept %+v", e.Pending())
+	}
+	// a channel that is set up now starts with what is kept
+	e.Register("a", "b", "c")
+	if got := e.PendingFor("c"); len(got) != 1 || got[0].Seq != 2 {
+		t.Errorf("the new channel: %+v", got)
+	}
+	// the cursors are kept across a restart
+	e2, err := New(filepath.Join(dir, "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Register("a", "b", "c")
+	if len(e2.PendingFor("a")) != 0 || len(e2.PendingFor("b")) != 1 || len(e2.PendingFor("c")) != 1 {
+		t.Errorf("after a restart: a %d b %d c %d", len(e2.PendingFor("a")), len(e2.PendingFor("b")), len(e2.PendingFor("c")))
+	}
+	// a channel that is taken away no longer holds the events
+	e2.Register("a")
+	if len(e2.Pending()) != 0 {
+		t.Errorf("kept %+v for nobody", e2.Pending())
+	}
+	// with no channel at all nothing is kept
+	e2.Register()
+	_ = e2.Raise("audit.forward.failing", "", "")
+	if len(e2.Pending()) != 0 {
+		t.Errorf("kept %+v with no channel", e2.Pending())
+	}
+}
+
+func TestACursorBeyondTheEventsIsRefused(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "alarms.json")
+	if err := os.WriteFile(p, []byte(`{"version":1,"next_event":3,"cursors":{"x":9}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(p, time.Now); err == nil {
+		t.Error("a cursor beyond the events was accepted")
 	}
 }

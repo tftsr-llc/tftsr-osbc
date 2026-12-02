@@ -114,13 +114,15 @@ type Condition struct {
 }
 
 type file struct {
-	Version int     `json:"version"`
-	Next    uint64  `json:"next"`
-	NextEv  uint64  `json:"next_event"`
-	Active  []Alarm `json:"active"`
-	History []Alarm `json:"history"`
-	Pending []Event `json:"pending"`
-	Dropped uint64  `json:"dropped"`
+	Version int    `json:"version"`
+	Next    uint64 `json:"next"`
+	NextEv  uint64 `json:"next_event"`
+	// Cursors is, for each channel, the number of the newest event it has taken.
+	Cursors map[string]uint64 `json:"cursors,omitempty"`
+	Active  []Alarm           `json:"active"`
+	History []Alarm           `json:"history"`
+	Pending []Event           `json:"pending"`
+	Dropped uint64            `json:"dropped"`
 }
 
 // Engine holds the alarms. It is safe for concurrent use.
@@ -128,9 +130,10 @@ type Engine struct {
 	path string
 	now  func() time.Time
 
-	mu   sync.Mutex
-	f    file
-	logf func(format string, args ...any)
+	mu    sync.Mutex
+	f     file
+	logf  func(format string, args ...any)
+	sinks []string // the channels that take the events: an event is kept until every one of them has taken it
 }
 
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
@@ -141,7 +144,7 @@ func New(path string, now func() time.Time) (*Engine, error) {
 	if now == nil {
 		now = time.Now
 	}
-	e := &Engine{path: path, now: now, f: file{Version: 1, Next: 1, NextEv: 1}}
+	e := &Engine{path: path, now: now, f: file{Version: 1, Next: 1, NextEv: 1}, sinks: []string{""}}
 	b, err := readState(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -181,6 +184,11 @@ func New(path string, now func() time.Time) (*Engine, error) {
 		return nil, errors.New("alarm: the state file holds more than the bounds allow")
 	}
 	var lastEv uint64
+	for name, c := range e.f.Cursors {
+		if c >= e.f.NextEv && c != 0 {
+			return nil, fmt.Errorf("alarm: the state file puts the channel %q beyond the events that exist", name)
+		}
+	}
 	for i := range e.f.Pending {
 		ev := &e.f.Pending[i]
 		if ev.Seq == 0 || ev.Seq <= lastEv {
@@ -312,8 +320,12 @@ func (e *Engine) queue(kind string, a Alarm) {
 		e.f.Pending = e.f.Pending[1:]
 		e.f.Dropped++
 	}
-	e.f.Pending = append(e.f.Pending, Event{Seq: e.f.NextEv, Kind: kind, Time: e.now().UTC(), Alarm: a})
+	seq := e.f.NextEv
 	e.f.NextEv++
+	if len(e.sinks) == 0 {
+		return // no channel takes events: none is kept
+	}
+	e.f.Pending = append(e.f.Pending, Event{Seq: seq, Kind: kind, Time: e.now().UTC(), Alarm: a})
 }
 
 // snapshot copies the state, and commit saves it or, when the save fails, puts the copy back: a change that could not be kept is not
@@ -496,31 +508,103 @@ func (e *Engine) History(n int) []Alarm {
 	return out
 }
 
-// Pending returns the events no channel has taken yet, oldest first.
+// Pending returns every event that is still kept (not yet taken by all the channels), oldest first.
 func (e *Engine) Pending() []Event {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]Event(nil), e.f.Pending...)
 }
 
-// Done drops the events up to and including the number seq: a channel has taken them. The events are gone from memory even when the state
-// cannot be written (they are then delivered again after a restart: at least once, not again on every cycle); the failure is reported.
-func (e *Engine) Done(seq uint64) {
+// Register says which channels take the events (by name): an event is kept until every one of them has taken it, and when there are none it is
+// dropped as it is made. A channel that was not registered before starts with the oldest event that is still kept, so it is not left without
+// the alarms that were raised just before it was set up; the cursor of one that is no longer registered is forgotten.
+func (e *Engine) Register(names ...string) {
 	e.mu.Lock()
-	n := 0
-	for n < len(e.f.Pending) && e.f.Pending[n].Seq <= seq {
-		n++
+	e.sinks = append([]string(nil), names...)
+	if e.f.Cursors == nil {
+		e.f.Cursors = map[string]uint64{}
 	}
-	if n == 0 {
+	keep := map[string]bool{}
+	for _, n := range names {
+		keep[n] = true
+		if _, ok := e.f.Cursors[n]; !ok {
+			start := e.f.NextEv - 1
+			if len(e.f.Pending) > 0 {
+				start = e.f.Pending[0].Seq - 1
+			}
+			e.f.Cursors[n] = start
+		}
+	}
+	for n := range e.f.Cursors {
+		if !keep[n] {
+			delete(e.f.Cursors, n)
+		}
+	}
+	err := e.trimAndSave()
+	e.mu.Unlock()
+	if err != nil {
+		e.report("alarm: the state could not be kept after registering the channels: %v", err)
+	}
+}
+
+// PendingFor returns the events the channel has not taken yet, oldest first.
+func (e *Engine) PendingFor(name string) []Event {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.cursor(name)
+	var out []Event
+	for _, ev := range e.f.Pending {
+		if ev.Seq > cur {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (e *Engine) cursor(name string) uint64 {
+	if c, ok := e.f.Cursors[name]; ok {
+		return c
+	}
+	return 0
+}
+
+// DoneFor says that the channel has taken the events up to and including the number seq. The events are gone from memory when every
+// channel has taken them, even if the state cannot be written (they are then delivered again after a restart: at least once, not again on
+// every cycle); the failure is reported.
+func (e *Engine) DoneFor(name string, seq uint64) {
+	e.mu.Lock()
+	if e.f.Cursors == nil {
+		e.f.Cursors = map[string]uint64{}
+	}
+	if seq <= e.f.Cursors[name] {
 		e.mu.Unlock()
 		return
 	}
-	e.f.Pending = e.f.Pending[n:]
-	err := e.save()
+	e.f.Cursors[name] = seq
+	err := e.trimAndSave()
 	e.mu.Unlock()
 	if err != nil {
 		e.report("alarm: the state could not be kept after delivering events: %v", err)
 	}
+}
+
+// trimAndSave drops the events every registered channel has taken, and saves. The caller holds e.mu.
+func (e *Engine) trimAndSave() error {
+	min := ^uint64(0)
+	for _, n := range e.sinks {
+		if c := e.cursor(n); c < min {
+			min = c
+		}
+	}
+	if len(e.sinks) == 0 {
+		min = e.f.NextEv - 1 // nobody takes events: none is kept
+	}
+	n := 0
+	for n < len(e.f.Pending) && e.f.Pending[n].Seq <= min {
+		n++
+	}
+	e.f.Pending = e.f.Pending[n:]
+	return e.save()
 }
 
 // SetLogf says where the engine's channel runner reports what it could not do.

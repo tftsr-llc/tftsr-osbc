@@ -220,6 +220,7 @@ func (r *recSink) Send(_ context.Context, ev Event) error {
 
 func TestTheRunnerDeliversInOrderKeepsWhatItCouldNotSendAndSaysSo(t *testing.T) {
 	e, clk, _ := newEngine(t)
+	e.Register("syslog")
 	s := &recSink{fail: true}
 	_ = e.Raise("license.grace", "", "")
 	_ = e.Raise("audit.forward.failing", "", "")

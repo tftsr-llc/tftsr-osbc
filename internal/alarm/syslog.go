@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -59,55 +58,36 @@ func NewSyslog(cfg SyslogConfig) (*Syslog, error) {
 	if cfg.Hostname == "" {
 		cfg.Hostname, _ = os.Hostname()
 	}
-	t := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.ServerName}
-	if t.ServerName == "" {
-		t.ServerName = host
-	}
-	if cfg.CAFile != "" {
-		b, err := readFile(cfg.CAFile, false)
-		if err != nil {
-			return nil, fmt.Errorf("alarm: the CA file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(b) {
-			return nil, errors.New("alarm: the CA file holds no certificate")
-		}
-		t.RootCAs = pool
-	}
-	if cfg.CertFile != "" || cfg.KeyFile != "" {
-		if cfg.CertFile == "" || cfg.KeyFile == "" {
-			return nil, errors.New("alarm: a client certificate needs both the certificate and the key")
-		}
-		certPEM, err := readFile(cfg.CertFile, false)
-		if err != nil {
-			return nil, fmt.Errorf("alarm: the client certificate: %w", err)
-		}
-		keyPEM, err := readFile(cfg.KeyFile, true)
-		if err != nil {
-			return nil, fmt.Errorf("alarm: the client key: %w", err)
-		}
-		c, err := tls.X509KeyPair(certPEM, keyPEM)
-		if err != nil {
-			return nil, fmt.Errorf("alarm: the client certificate and key do not make a pair: %w", err)
-		}
-		t.Certificates = []tls.Certificate{c}
+	t, err := tlsConfig(cfg.ServerName, host, cfg.CAFile, cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return nil, err
 	}
 	return &Syslog{cfg: cfg, tls: t}, nil
 }
 
-// readFile reads a certificate or key: a regular file of a sane size, and a key only when its owner alone can read it.
+// readFile reads a certificate, a key or a secret through one open descriptor that is not a link, and checks that very file: a regular file of a
+// sane size that group and others cannot write (what decides whom a channel trusts, or whom it signs as, is not for others to change), and, for
+// a private one, that nobody but its owner can read it.
 func readFile(path string, private bool) ([]byte, error) {
-	fi, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) //nolint:gosec // an operator-configured path, checked below
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > maxCertFile {
 		return nil, errors.New("not a regular file of a sane size")
 	}
-	if private && fi.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("a private key must not be readable by others")
+	if fi.Mode().Perm()&0o022 != 0 {
+		return nil, errors.New("the file must not be writable by group or others")
 	}
-	return os.ReadFile(path) //nolint:gosec // an operator-configured path, checked above
+	if private && fi.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("a private file must not be readable by group or others")
+	}
+	return io.ReadAll(io.LimitReader(f, maxCertFile+1))
 }
 
 // FormatSyslog is the RFC 5424 message of an event. A cleared alarm and an acknowledgement are informational; otherwise the alarm's
@@ -216,16 +196,16 @@ func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
 	for pass := 0; pass < 2; pass++ {
 		var last uint64
 		taken := 0
-		for _, ev := range e.Pending() {
+		for _, ev := range e.PendingFor(name) {
 			if ctx.Err() != nil { // stopping: nothing more is written to the collector
-				e.Done(last)
+				e.DoneFor(name, last)
 				return n
 			}
 			sctx, cancel := context.WithTimeout(ctx, sendTimeout+dialTimeout)
 			err := s.Send(sctx, ev)
 			cancel()
 			if err != nil {
-				e.Done(last)
+				e.DoneFor(name, last)
 				if ctx.Err() == nil {
 					if rerr := e.Raise("alarm.delivery.failing", name, err.Error()); rerr != nil {
 						e.report("alarm: the channel %s fails (%v) and the alarm for it could not be raised: %v", name, err, rerr)
@@ -237,10 +217,10 @@ func Deliver(ctx context.Context, e *Engine, s Sink, name string) int {
 			n++
 			taken++
 			if taken%doneEvery == 0 {
-				e.Done(last)
+				e.DoneFor(name, last)
 			}
 		}
-		e.Done(last)
+		e.DoneFor(name, last)
 		// the channel works: its failure alarm ends, and the clearing is delivered in the second pass
 		if !hasActive(e, "alarm.delivery.failing", name) {
 			break
@@ -262,7 +242,7 @@ func hasActive(e *Engine, id, key string) bool {
 	return false
 }
 
-// Run delivers every few seconds, and repeats the critical alarms that are a day old, until ctx ends.
+// Run delivers to one channel every few seconds until ctx ends.
 func Run(ctx context.Context, e *Engine, s Sink, name string, every time.Duration) {
 	if every <= 0 {
 		every = 5 * time.Second
@@ -270,8 +250,24 @@ func Run(ctx context.Context, e *Engine, s Sink, name string, every time.Duratio
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		_ = e.Tick()
 		Deliver(ctx, e, s, name)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// RunRepeat queues the day-old repeats of the critical alarms every so often until ctx ends (for all the channels at once).
+func RunRepeat(ctx context.Context, e *Engine, every time.Duration) {
+	if every <= 0 {
+		every = time.Minute
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		_ = e.Tick()
 		select {
 		case <-ctx.Done():
 			return

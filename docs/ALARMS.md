@@ -11,12 +11,32 @@ unknown or damaged file stops the service from starting instead of being ignored
 - **Acknowledgement.** An operator or administrator (`alarms.ack`) says they have seen an active alarm (`alarm ack NUMBER`, `POST
   /v1/alarms/{seq}/ack`); it is audited, shows who and when, and the alarm stays active until its condition goes.
 - **History.** The newest 500 cleared alarms are kept. At most 500 alarms can be active at once; another is refused with an error in the log.
-- **Delivery.** Every raise, repeat, acknowledgement and clear is an event, queued in the state file until a channel has taken it (at most 1000;
-  the oldest is dropped and counted when the queue is full). A **critical** alarm that is still active is delivered again every 24 hours.
-  The channel today is **syslog over TLS** (RFC 5424 in RFC 5425 frames, application name `osbc-alarm`, facility local0, the severity of the
-  alarm; `[osbc@32473 seq id key severity state detail]`) to the collector given by `osbc-api serve -syslog-addr` (the same one as the audit log,
-  with the same certificate rules; there is no plaintext and no way to switch the certificate check off). Without a collector the events are
-  dropped as they are made and the alarms are still kept and shown. A channel that cannot deliver raises `alarm.delivery.failing`.
+- **Delivery.** Every raise, repeat, acknowledgement and clear is an event, numbered and kept in the state file until **every channel** has taken
+  it (each channel has its own place in the queue, so a slow or broken destination does not hold up another; at most 1000 events are kept, the
+  oldest is dropped and counted when the queue is full, and a channel that is set up later starts with the oldest event that is still kept).
+  A **critical** alarm that is still active is delivered again every 24 hours. A channel that cannot deliver raises `alarm.delivery.failing`
+  for its name. With no channel the events are dropped as they are made and the alarms are still kept and shown.
+- **Channels.** Set in the channels file (`osbc-api serve -alarm-channels FILE`, default `/etc/osbc-api/alarms.json`; absent means none; a plain
+  file that others cannot write, at most 16 channels, an unknown field is an error). It holds no secret: keys and tokens are other files, mode
+  0600. Every channel has a `name` (lower case, unique), a `type` and an optional `min_severity` (`critical`, `major`, `minor`, `warning`,
+  `info`; the default is `info`: all alarms). The audit collector given by `-syslog-addr` is also a channel, named `syslog`. There is no plaintext
+  channel and no way to switch the certificate check off. Every file a channel reads (certificates, keys, secrets) must be a plain file, not a link, that group
+  and others cannot write, and keys and secrets must not be readable by them either. **A channel with a `min_severity` is only exercised when an event
+  at that level comes**: a broken endpoint is found when the first such alarm is delivered (the heartbeat, when it exists, will exercise every
+  channel). `dropped_events` counts the events the slowest channel lost, not events lost by all.
+
+  | `type` | Fields | What it does |
+  |---|---|---|
+  | `syslog` | `addr` (host:port), `server_name`, `ca_file`, `cert_file`, `key_file` | RFC 5424 in RFC 5425 frames over TLS 1.2 or later; application name `osbc-alarm`, facility local0, the severity of the alarm; `[osbc@32473 seq id key severity state detail]` |
+  | `webhook` | `url` (https), `server_name`, `ca_file`, `cert_file`, `key_file`, `secret_file`, `bearer_file` | one POST of JSON per event (`{"version":1,"host":..,"kind":..,"time":..,"alarm":{..}}`); `X-OSBC-Signature: sha256=<hex HMAC-SHA256 of the body>` when there is a secret, `Authorization: Bearer` when there is a token; any answer but 2xx is a failure and the event is tried again; redirects are not followed and no proxy is used |
+
+  ```json
+  {"channels": [
+    {"name": "ops", "type": "webhook", "url": "https://hooks.example.com/osbc", "ca_file": "/etc/osbc-api/hooks-ca.pem",
+     "secret_file": "/etc/osbc-api/hooks.secret", "min_severity": "major"},
+    {"name": "siem", "type": "syslog", "addr": "siem.example.com:6514", "ca_file": "/etc/osbc-api/siem-ca.pem"}
+  ]}
+  ```
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
   alarms of the signalling service and the media relay come from `osbc-sigstatus` (a helper run every 30 s by `osbc-sigstatus.timer` as a user of its own in the group of the signalling service, not as root; it
   asks systemd and the signalling service's control socket (mode 0660) and publishes `/run/osbc-sigstatus/status.json`): the service down (`signalling.down`),
@@ -24,7 +44,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, webhook, SNMP and OTLP channels, the dead-man heartbeat towards
+  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, SNMPv3, OTLP, Prometheus, InfluxDB and Grafana, the dead-man heartbeat towards
   a collector, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue

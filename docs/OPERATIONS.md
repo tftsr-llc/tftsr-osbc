@@ -58,8 +58,11 @@ and `journalctl -u osbc-apply` for why a license was refused.
 ## Forwarding the audit log to a collector
 
 Add to `OSBC_API_ARGS` in `/etc/osbc-api/osbc-api.conf`: `-syslog-addr collector.example.org:6514 -syslog-ca /etc/osbc-api/collector-ca.pem`
-(and `-syslog-cert FILE -syslog-key FILE` for a collector that asks for a client certificate; the key mode 0600, owned by root, outside
-`/etc/osbc/tls`). The collector's certificate must be valid for the name in the address (or `-syslog-server-name`); there is no way to
+(and `-syslog-cert FILE -syslog-key FILE` for a collector that asks for a client certificate; the key mode 0600, owned by the service user `osbc`, outside
+`/etc/osbc/tls`). Every file the forwarding and the alarm channels read (CA, certificate, key, secret) must be a plain file, **not a link** and **not writable by
+group or others** (a file that decides whom the collector is taken for must not be changed by others): to trust the system's CAs leave `-syslog-ca` out
+(`/etc/pki/tls/certs/ca-bundle.crt` is a link on RHEL: give the real file under `/etc/pki/ca-trust/extracted/pem/` if you want to name one). Where alarms go is
+set in `/etc/osbc-api/alarms.json` ([ALARMS.md](ALARMS.md)); the audit collector is also a channel, named `syslog`. The collector's certificate must be valid for the name in the address (or `-syslog-server-name`); there is no way to
 switch the check off. Restart the service. `GET /v1/status` shows `audit_forward`: `failing` means the collector cannot be reached or
 trusted, or the log did not verify; read the service's output (`journalctl -u osbc-api`) for the reason. If the position in
 `/var/lib/osbc/forward.state` is ahead of the log, someone rolled the log back or replaced it: run `osbc-audit verify` before you remove the
