@@ -27,8 +27,8 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 - **Source ACL and flood protection:** deny-by-default allow list, per-source and global INVITE limits with bans for unknown sources, 503 with Retry-After
   for trusted ones, and a budget on every log line a peer can cause ([CONFIG.md](docs/CONFIG.md#security-source-acl-and-flood-limits)).
 - **Network interface roles:** `interfaces[]` names the host's links (NIC, VLAN, bond) and their roles (management, service, HA); the listener and the media addresses must be on
-  the links that may carry them, and the SBC renders a firewall per role keyed on the interface a packet comes in on, so a scan of each link finds only that role's ports
-  ([NETWORK.md](docs/NETWORK.md)).
+  the links that may carry them, and the SBC renders a firewall per role keyed on the interface a packet comes in on, so a scan of each link finds only that role's ports; and the host's own network (bonds, VLANs, addresses, gateways, MTU) is configured from the model through
+  NetworkManager, with a way back when a change cuts the SBC off ([NETWORK.md](docs/NETWORK.md)).
 - **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
 **Management**
@@ -50,7 +50,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 **Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
 security-relevant scenarios.
 
-Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, the host's own network configured from the interface roles, several service links in the signaling, the HA link,
+Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, several service links in the signaling, the HA link,
 the in-place upgrade from a mounted ISO, the images (ISO, qcow2), the relay that cleans up media sessions after a restart, certificate expiry and CRL/OCSP handling, and the MSRP relay.
 
 ## Docs
@@ -60,7 +60,7 @@ the in-place upgrade from a mounted ISO, the images (ISO, qcow2), the relay that
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
 - [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
-- [Network interfaces and their roles](docs/NETWORK.md) (the model and the firewall are built; the host network is open)
+- [Network interfaces and their roles](docs/NETWORK.md) (the model, the firewall and the host network are built)
 - [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md)
 - [Testing](docs/TESTING.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work

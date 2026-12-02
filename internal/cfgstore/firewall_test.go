@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 )
 
 // netCfg is cfg() on a management link and a service link.
@@ -231,5 +232,130 @@ func TestTheHostIsOnlyAskedWhenTheRulesChange(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(f.log, ","), "host-check") {
 		t.Errorf("the host was asked: %v", f.log)
+	}
+}
+
+// fakeNet records what the applier asks of the host network.
+type fakeNet struct {
+	f                   *fw
+	applyErr, revertErr error
+	pendingTag          string
+	onApply             func([]config.Interface)
+	confirmed           []string
+	reverts             int
+}
+
+func (n *fakeNet) Apply(_ context.Context, links []config.Interface, tag string) (hostnet.Pending, error) {
+	n.f.note("net-apply")
+	if n.onApply != nil {
+		n.onApply(links)
+	}
+	if len(links) == 0 {
+		return hostnet.Pending{}, nil
+	}
+	if n.applyErr != nil {
+		return hostnet.Pending{}, n.applyErr
+	}
+	n.pendingTag = tag
+	return hostnet.Pending{Tag: tag}, nil
+}
+
+func (n *fakeNet) Confirm(_ context.Context, tag string) error {
+	n.confirmed = append(n.confirmed, tag)
+	return nil
+}
+
+func (n *fakeNet) Revert(context.Context) error {
+	n.f.note("net-revert")
+	n.reverts++
+	return n.revertErr
+}
+
+func TestTheHostNetworkIsMadeBeforeTheRulesAreChecked(t *testing.T) {
+	a, _, f := newFirewallApplier(t)
+	n := &fakeNet{f: f}
+	a.Network = n
+	if err := a.Apply(netCfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(f.log, ","), "net-apply,host-check,kamailio-check,nft-load,restart"; got != want {
+		t.Fatalf("order %s, want %s", got, want)
+	}
+	if n.pendingTag != Digest(netCfg(5060)) {
+		t.Errorf("the change is not tagged with the digest of its configuration: %q", n.pendingTag)
+	}
+}
+
+func TestAHostNetworkThatCannotBeMadeStopsTheApplyBeforeAnythingIsInstalled(t *testing.T) {
+	a, st, f := newFirewallApplier(t)
+	f.hostErr = nil
+	a.Network = &fakeNet{f: f, applyErr: errors.New("nmcli: no such device")}
+	if err := a.Apply(netCfg(5060)); err == nil || !strings.Contains(err.Error(), "no such device") {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Join(f.log, ",") != "net-apply" || st.checks != 0 {
+		t.Errorf("went on: %v", f.log)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "etc/kamailio/kamailio.cfg")); err == nil {
+		t.Error("files were installed")
+	}
+}
+
+func TestAFailureAfterTheNetworkWasMadeUndoesTheNetworkToo(t *testing.T) {
+	for name, set := range map[string]func(*fw, *steps){
+		"the rules do not load":      func(f *fw, _ *steps) { f.loadErr = errors.New("nft refused") },
+		"the services do not start":  func(_ *fw, st *steps) { st.restartErrs = []error{errors.New("kamailio did not start")} },
+		"kamailio refuses the files": func(_ *fw, st *steps) { st.checkErr = errors.New("kamailio -c: syntax error") },
+	} {
+		a, st, f := newFirewallApplier(t)
+		n := &fakeNet{f: f}
+		a.Network = n
+		set(f, st)
+		if err := a.Apply(netCfg(5060)); err == nil {
+			t.Fatalf("%s: taken for success", name)
+		}
+		if n.reverts != 1 {
+			t.Errorf("%s: the host network was not put back (%d reverts): %v", name, n.reverts, f.log)
+		}
+	}
+	// a host check that refuses the model undoes it too: the rules cannot be written for links the network step did not make
+	a, _, f := newFirewallApplier(t)
+	n := &fakeNet{f: f}
+	a.Network = n
+	f.hostErr = errors.New("the link eno2 is not on this host")
+	if err := a.Apply(netCfg(5060)); err == nil || n.reverts != 1 {
+		t.Errorf("%v, %d reverts", err, n.reverts)
+	}
+}
+
+func TestAConfigurationWithoutInterfacesIsStillGivenToTheHostNetworkSoAWaitingChangeIsUndone(t *testing.T) {
+	a, _, f := newFirewallApplier(t)
+	n := &fakeNet{f: f, onApply: func(links []config.Interface) {
+		if len(links) != 0 {
+			t.Errorf("links of a configuration that has none: %v", links)
+		}
+	}}
+	a.Network = n
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.log, ",") != "net-apply,kamailio-check,restart" {
+		t.Errorf("%v", f.log)
+	}
+	if n.reverts != 0 {
+		t.Errorf("%d reverts", n.reverts)
+	}
+}
+
+func TestTheConfirmationOfTheNetworkGoesToTheManager(t *testing.T) {
+	a, _, f := newFirewallApplier(t)
+	n := &fakeNet{f: f}
+	a.Network = n
+	if err := a.ConfirmNetwork("abc"); err != nil || len(n.confirmed) != 1 || n.confirmed[0] != "abc" {
+		t.Fatalf("%v %v", err, n.confirmed)
+	}
+	b := &SystemApplier{}
+	if err := b.ConfirmNetwork("abc"); err != nil {
+		t.Errorf("an applier with no host network has nothing to confirm: %v", err)
 	}
 }

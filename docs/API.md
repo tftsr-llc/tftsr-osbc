@@ -126,6 +126,7 @@ process owns the directory).
   progress are dropped**. If the check or the restart fails, the previous files are put back and the service restarted on them, the answer
   is 422 `apply_failed` with the command's output, and the candidate stays for another try. A configuration that changes no file restarts
   nothing. One commit at a time.
+- **A change of `interfaces`** (the links of the host and their roles, [NETWORK.md](NETWORK.md)) **is refused unless the commit has `confirm_seconds`** (422): it can cut the SBC off, and the confirmation also confirms the host's network, which is otherwise reverted by a timer outside the service and at boot. The first configuration, with nothing to go back to, is exempt.
 - **Commit with confirmation.** With `confirm_seconds` (10 to 3600) the commit goes back by itself, as a new version, unless
   `POST /v1/config/confirm` comes in time: for a change that could cut the operator off. It is kept across a restart of the API (a service
   that was down past the deadline reverts at its start), and a revert that fails is tried again every 30 s, three times at most: then it is given up, the SBC stays on what it runs, and the audit log says why (`config.revert.failed`, `config.revert.abandoned`; readers of the history see only that a revert failed, the command output is in the audit record). A confirmation that arrives while a change is being applied is refused (409 `busy`), never answered with a success that is not true.

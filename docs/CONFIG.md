@@ -93,7 +93,7 @@ Put the files in `/etc/osbc/tls` (the image creates it, mode 0750, owner root, g
 
 Optional. Without it `listen.address` and `rtpengine.media_addresses` are used as given. With it, every link has a kind (`ethernet`, `vlan`, `bond`) and, when it has
 an address, a role (`management`, `service`, `ha`), and the listener and the media addresses must be addresses of service links that may carry them. The fields,
-the rules, the firewall rendered from the roles and what is still to come (the host's network) are in [NETWORK.md](NETWORK.md). **The management link must name `allowed_sources`** (who may reach the API and SSH on it) with its `https_port` and `ssh_port`; with `interfaces`, the SBC writes `/etc/osbc-firewall/osbc.nft` and loads it with the configuration, and without `interfaces` it leaves the host's firewall alone. The section is host-bound in an export.
+the rules, the firewall rendered from the roles and what is still to come (the host's network) are in [NETWORK.md](NETWORK.md). **The management link must name `allowed_sources`** (who may reach the API and SSH on it) with its `https_port` and `ssh_port`; with `interfaces`, the SBC writes `/etc/osbc-firewall/osbc.nft` and loads it with the configuration, and without `interfaces` it leaves the host's firewall alone. With `interfaces` the SBC also configures the host's network from them (NetworkManager), and **a commit that changes `interfaces` must carry `confirm_seconds`** ([API.md](API.md)): the confirmation also confirms the network, and a change nobody confirms is undone. The section is host-bound in an export.
 
 ## SRTP (`media_security`)
 

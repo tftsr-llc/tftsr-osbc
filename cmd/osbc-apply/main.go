@@ -10,6 +10,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"flag"
@@ -25,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -40,9 +42,18 @@ func main() {
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(root, licenseFile string, log io.Writer) applyspool.Applier {
 		ap := cfgstore.NewSystemApplier(root)
+		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
 		return ap
 	}))
+}
+
+// ConfirmNetwork passes the confirmation of the host's network on to the applier: it is not an apply and is not limited like one.
+func (l *limiter) ConfirmNetwork(tag string) error {
+	if nc, ok := l.inner.(applyspool.NetworkConfirmer); ok {
+		return nc.ConfirmNetwork(tag)
+	}
+	return errors.New("this host does not manage its network")
 }
 
 // limiter refuses an apply that comes sooner than min after the one before (also a failed one: it restarted the service too). The time is
@@ -79,6 +90,9 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseF
 	usage := func() int {
 		out(stderr, "usage: osbc-apply run -spool DIR -owner USER [-root DIR] [-state-dir DIR] [-min-interval DURATION] [-license-file FILE]")
 		return 2
+	}
+	if len(args) > 0 && args[0] == "hostnet-revert" {
+		return hostnetRevert(args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "run" {
 		return usage()
@@ -133,6 +147,43 @@ func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseF
 			out(stdout, "osbc-apply: request", res.ID, "config", res.Digest, "refused:", res.Error)
 		}
 	}
+}
+
+// hostnetRevert undoes a change of the host's network that nobody confirmed. The timer that applying armed runs it, and so does the unit that runs
+// before NetworkManager at boot: a pending marker is a revert, whatever the clock says. With nothing pending it does nothing.
+func hostnetRevert(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("osbc-apply hostnet-revert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("root", "/", "the directory the keyfiles are under (/ on the SBC)")
+	state := fs.String("state-dir", hostnet.DefaultStateDir, "the directory of the record and the pending marker")
+	tag := fs.String("tag", "", "revert only the change with this tag (the timer was armed for it)")
+	boot := fs.Bool("boot", false, "put the files back and run no command (the unit that runs before NetworkManager)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-apply hostnet-revert [-root DIR] [-state-dir DIR] [-tag TAG] [-boot]")
+		return 2
+	}
+	m := hostnet.NewManager(*root, *state)
+	m.FilesOnly = *boot
+	pend, pending, err := m.Pending()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-apply:", err)
+		return 1
+	}
+	if !pending || (*tag != "" && pend.Tag != *tag) { // a timer armed for a change that was confirmed or replaced reverts nothing
+		_, _ = fmt.Fprintln(stdout, "osbc-apply: nothing pending")
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := m.RevertIf(ctx, pend.Tag); err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-apply:", err)
+		if !*boot { // the timer is a one-shot: a revert that did not complete is tried again soon (the boot unit is tried again by the next boot)
+			_ = m.ArmRetry(ctx, time.Minute, pend.Tag)
+		}
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, "osbc-apply: the change of the network that was not confirmed is reverted")
+	return 0
 }
 
 // entitlements gives the applier what the host's license allows, read afresh at every apply, so that a license installed (or one that

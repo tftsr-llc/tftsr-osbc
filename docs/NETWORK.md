@@ -18,7 +18,7 @@ This page is the design of the whole item and says which part is built.
 |---|---|---|
 | 1 | The model (`interfaces[]` in the configuration) with its validation, and the check that the addresses of the services are on the links that may carry them. | built |
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
-| 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | open |
+| 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
 | 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). | open |
 | 5 | The HA link in the keepalived and replication work (M4). | open |
 
@@ -112,10 +112,10 @@ runs has none either; the unit has `CAP_NET_ADMIN` and nothing else.
 the port `osbc-api` listens on, a `ssh_port` that is not sshd's; the same list must also hold the Prometheus scrapers of [MONITORING.md](MONITORING.md)). The model
 refuses what it can see (no sources, sources of a family the link has no address for) and the host check refuses a model the host does not have. For the rest,
 **commit a change of the interfaces with `confirm_seconds`** ([API.md](API.md)): if nobody can confirm, the stored configuration goes back by itself and its rules
-are loaded again. Slice 3 adds a revert that does not depend on the API.
+are loaded again. Slice 3 adds a revert that does not depend on the API, and makes the confirmation mandatory for a change of the interfaces.
 
-Known and accepted, to be closed by slice 3 (which makes the confirmation mandatory for a network change and ties it to the management link):
-- A commit without `confirm_seconds` is not refused by the server, and `https_port` is not compared with the port `osbc-api` really listens on (`-listen` in
+Known and accepted (slice 3 made the confirmation mandatory for a change of the interfaces):
+- `https_port` is not compared with the port `osbc-api` really listens on (`-listen` in
   `osbc-api.conf`) nor `allowed_sources` with the client that commits.
 - A session that was open before a commit and stays open (a browser's keep-alive) can still send the confirmation after a rule change cut every new connection;
   the CLI does not keep connections open. Confirm from a new connection.
@@ -134,46 +134,80 @@ the service link shows its SIP ports and the media range and nothing else, the m
 nothing, a connection the SBC starts itself gets its answer, ping is answered on every link, and with the table deleted the scan finds everything open again. The rules of
 a model with IPv6 are checked by nft (the lab's networks are IPv4).
 
-## Slice 3: the host's network
+## Slice 3: the host's network (built)
 
-**Decided: NetworkManager** (the default on Rocky Linux 9). The SBC writes a keyfile for each link, `osbc-<name>.nmconnection`, mode 0600, and applies it with
-`nmcli connection reload` and `nmcli connection up`. Written down from the security reviews of the model:
+**Decided: NetworkManager** (the default on Rocky Linux 9). The SBC writes a keyfile for each link, `osbc-<name>.nmconnection`, mode 0600, in
+`/etc/NetworkManager/system-connections` (`internal/hostnet`), and applies it with `nmcli connection reload` and `nmcli connection up`.
 
 - **What the keyfiles say is pinned, not left to NetworkManager's defaults.** Addresses are `manual` (no DHCP, no `auto`), `ignore-auto-routes` and `ignore-auto-dns`
   are on, IPv6 is `manual` when the link has an IPv6 address and `disabled` when it has none (so a router advertisement cannot give a service or HA link an address or a
   default route), and **every link has `never-default=yes` except the one that `default_route` names** (NetworkManager makes any connection with a gateway a
-  default-route candidate otherwise).
-- **Ownership is by record, not by name.** The root helper keeps a record of the connections it made (their UUIDs) and changes or removes only those; it is written
-  with fsync and an atomic rename, mode 0600, root only. A connection an administrator named `osbc-x` is never taken for the SBC's, and **a lost or damaged record is
-  never rebuilt by matching names**: the helper refuses to apply until the operator adopts the connections explicitly. The installer's own profile of a NIC (it
-  competes with ours on the same device) is set to autoconnect off, not deleted, when the SBC takes the device over.
-  - An **empty or absent `interfaces` means "leave the host alone"**: nothing is changed or removed, the SBC's connections stay as they are.
-  - A link taken out of a model that still has others: the SBC's connection for it is removed and the installer's profile of its device gets autoconnect back.
-  - A link added later under a name the host already has as a device the SBC does not own is refused.
-- **The root helper trusts nothing from the API process.** It validates the model again with the same validator, renders every keyfile and rule from parsed values
-  (`netip.Prefix.String()`, names that matched the pattern), never from raw strings, and checks the host: each ethernet link exists, is a physical NIC (not `lo`, a
-  bridge, a veth or a tunnel), and matches its MAC; a VLAN or bond name is not already a device the SBC does not own; a bond's members are free; no address collides
-  with another the host has. A model the host cannot take is refused with nothing changed.
-- **Every network change goes through commit-confirm**, whichever link it touches: a gateway or a default route on a service link, an MTU on a bond member or a prefix
-  that covers the operators' subnet can cut the management link off as well. (Per-link policy routing arrives with slice 4; until then the host has the one default route
-  per family that `default_route` names.)
-- **What "previous" is.** The way back restores everything together: the keyfiles, the autoconnect state of the installer's profiles, the ownership record, the
-  nftables ruleset of slice 2, and the SBC's own stored configuration (the network change is part of the configuration commit, which the store already reverts, so the
-  stored configuration never describes links the host no longer has).
-- **The way back survives a crash, a reboot and a dead helper.** Before anything is applied the helper writes the previous state and a **pending marker** (fsync, atomic
-  rename, root only) and arms a **transient systemd timer outside its own process** (`systemd-run --on-active=<timeout>`) that reverts; the confirmation cancels the
-  timer and removes the marker. A unit that runs before NetworkManager at boot reverts **whenever a pending marker is found, whatever the clock says** (the wall clock may
-  not be synchronised yet, and a reboot inside the window leaves no timer). The previous keyfiles are checked before they are restored.
-- **The confirmation must come over the management link.** Linux accepts a packet for the management address on any link, so a request to the management address proves
-  nothing alone, and Go's HTTP server does not tell the handler the interface a connection came in on. It is enforced below the application: an nftables rule on the
-  management API port accepts by ingress interface (`iifname`, slice 2) and the confirm route's listener is bound to the management link (`SO_BINDTODEVICE`). The confirm
-  carries the **generation number of that apply** (a stale or replayed one confirms nothing), needs the privilege that may commit, and comes from a source that is not
-  loopback. `arp_ignore=1`, `arp_announce=2` and strict reverse-path filtering narrow the weak-host behaviour on the service and HA links.
+  default-route candidate otherwise). A bond is written with its mode, its members as ports of it (`master=`), a VLAN with its tag and parent, the MTU and a NIC
+  pinned by its MAC. Everything is written from parsed values; a name or address that is not one is refused, never written.
+- **Ownership is by record, not by name.** The record (`/var/lib/osbc-hostnet/record.json`, written with fsync and an atomic rename, root only) names the connections
+  the SBC made (their UUIDs, which are derived from the link name, so the same link has the same UUID every time). Only those are changed or removed: **a keyfile an
+  administrator named `osbc-x` is never taken for the SBC's** and a keyfile that is there and not in the record is not overwritten (the apply is refused). **A
+  damaged record is never rebuilt by matching names**: every change is refused until the operator adopts the connections. An **empty model leaves the host alone**:
+  nothing is changed or removed.
+- **Every change of the network can be undone, outside the process that made it.** Before anything changes, the manager writes a **pending marker** (the previous
+  files and the previous record; fsync, atomic rename, root only) and arms a **transient systemd timer** (`systemd-run --on-active=3900s --unit=osbc-hostnet-revert`)
+  that runs `osbc-apply hostnet-revert`. If the timer cannot be armed nothing is changed. A command that fails undoes the change at once. The confirmation carries a
+  **tag, the digest of the configuration**, so a stale or replayed one confirms nothing; it removes the marker and stops the timer. At boot **`osbc-hostnet-boot.service`
+  runs before NetworkManager and reverts whenever a marker is found, whatever the clock says** (the wall clock may not be synchronised yet and a reboot inside the window
+  leaves no timer); it puts the files back and talks to nothing, and NetworkManager reads them when it starts. A new change while one waits first undoes it, so it goes on
+  from what was confirmed (this is what the revert of a commit that nobody confirmed does: it applies the previous configuration).
+- **The confirmation is the commit's.** The timer's 65 minutes are longer than the longest commit-confirm of the API (an hour): the change normally ends by that one
+  and the timer is the backstop for a service that is not there. **A commit that changes `interfaces` is refused unless it has `confirm_seconds`**; the API's confirm
+  then also confirms the network (through the spool, with the digest of the running configuration), and a commit that is reverted, a rollback and the recovery of an
+  interrupted change confirm the network of the configuration they go back to. The first configuration, which has nothing to go back to, is confirmed at once (the
+  first-boot setup has the console). An applier that does not manage the network (an `osbc-api -root` test run) never asks for this.
+- **The order of an apply.** The network first (so that the links the rules name are there), then the files and the rules of [slice 2](#slice-2-the-firewall-built),
+  then the services; whatever fails after the network was changed puts the network back. The firewall's host check runs after the network step and only when the rules change.
+- **A model the host cannot take changes nothing**: every ethernet link must be a NIC the host has (and have the hardware address the model pins), or the apply is
+  refused before anything is touched; the activation of a link that carries an address and fails undoes the whole change. A bond's member or a VLAN's parent that does
+  not come up (no carrier, the cable is out) does not fail it: the link with the addresses is what counts.
+- **The processes that change the network exclude each other.** The helper, the timer's unit and the boot unit are separate processes: each holds a lock on the state
+  directory for as long as it works, so a revert cannot run in the middle of a confirmation or of the next change.
+- **A confirmation is true or an error.** The record keeps the tag of the change the host has. A confirmation of the change that waits succeeds; of the one the host
+  has (confirmed before, or a configuration that left the network as it was) succeeds; **of one the host already reverted (the timer or a reboot got there first), or never
+  made, is refused**, and the commit that asked goes back by itself. The revert of a commit on a configuration with no interfaces undoes the change that waited too.
+- **The revert is complete whatever happened before it.** The marker names the links the change makes, so their keyfiles are removed even when the record was never
+  written; the marker and the record are checked like the record is before anything is written from them; the record is rewritten only when every file was put back; the
+  links come up bonds first, then NICs, then VLANs; the revert of a failed change has a context of its own; a revert that fails is tried again by a second timer. A
+  damaged marker is kept as `pending.json.damaged-<time>` and reported, so it blocks one change and not every change after it.
+- **A rollback to another network is not made at once**: a version whose interfaces differ from the running ones is put in the candidate and committed with a time to
+  confirm (the host may not fit it any more). The first configuration is applied and confirmed at once: it has nothing to go back to, and setting up a host from nothing is done at the console.
+- **The units are small.** The boot unit has no capability, no network and a system call filter; the revert the timer runs is sandboxed (`ProtectSystem=strict`, only the
+  two directories writable); `nmcli` runs with `LC_ALL=C` and a missing connection is recognised by its exit status, not its wording.
 
-Stable NIC names by MAC are handled by the installer (a udev link file written once); the SBC only checks the MAC at apply time.
+- **A timer is armed for one change.** It carries the tag (`hostnet-revert -tag T`) and reverts only that change, so one that fires late cannot undo a later one; every
+  change and confirmation stops the timers of the earlier ones, and a revert that fails arms a retry on a unit of its own. A pinned MAC is compared with the NIC's
+  **permanent** address (a member of a bond has the bond's address now). The NICs are checked for the links that change, so a revert is never refused for a NIC that went
+  away since. A revert ends when the files, the record and NetworkManager's reload are done: a link that does not activate again is a warning, not a marker that
+  blocks every later change.
 
-The live test creates the links in a privileged container (dummy interfaces for the NICs, a bond and a VLAN over them), applies a model, checks addresses, routes, the bond
-mode and the VLAN, then applies a model with a bad management address and sees it revert, also when the helper is killed before the deadline and when the host is restarted inside the window.
+Known and accepted in this slice:
+- **A commit without `confirm_seconds` that leaves `interfaces` alone is confirmed at once, even if the host's network changes with it** (the keyfiles are rewritten
+  because the rendering changed in an upgrade, or an administrator edited one of ours). After an upgrade of the SBC, commit once with `confirm_seconds`.
+- **A reboot inside the window** puts the keyfiles back at boot, but the rules of the firewall unit are those on disk and the API's pending commit stands until its
+  deadline (at most an hour); a confirmation of it is refused. If the rules name links the reverted network does not have, the host drops everything until the commit
+  reverts: boot once with `osbc.firewall=off`, or `nft delete table inet osbc`.
+- A damaged marker is moved aside and reported and blocks one change; the backstop for that change is gone. A bond whose members all fail with "no carrier" is not
+  detected as a dead bond by the change itself, only by the missing confirmation.
+- Records and markers of an earlier build of this branch (before `kind` was written) are read as damaged; nothing was released with them.
+
+Not done in this slice: another profile of the administrator or the installer that binds the same NIC under another file name is not detected (two profiles compete at boot by priority), the installer's own profile of a NIC (it competes with ours on the same device) is not set to autoconnect off, and `ssh_port` and `https_port`
+are still not compared with what sshd and `osbc-api` listen on. Stable NIC names by MAC are handled by the installer (a udev link file written once); the SBC only
+pins the MAC in the keyfile.
+
+**Tested.** Unit tests render every shape of model and exercise the manager with a fake `nmcli` (the order of the timer and the files, the confirmation and its tag,
+the revert, a failing command, the administrator's keyfile, a damaged or lost record, an empty model, an unchanged model, a change that supersedes a waiting one, the
+revert before NetworkManager runs). The live test (`make integration`, `internal/hostnet/lab_integration_test.go`) runs the real manager against **a real
+NetworkManager in a privileged container** with four NICs: it checks the addresses of a 802.3ad bond, a VLAN (tag, MTU, two IPv4 and an IPv6 address) and an HA NIC with
+no IPv6, that the default route is the service link's alone although the management link has a gateway, that the administrator's keyfile is untouched, a change that
+nobody confirms and is reverted (by the revert the timer runs, and by the boot revert with NetworkManager stopped and started again), and a model NetworkManager cannot
+activate, which is undone at once. (The container has no systemd, so the commands that arm and stop the timer are recorded instead of run, and the test plays the
+timer; `systemd-analyze verify` reads the units.)
 
 ## Slice 4 and 5
 

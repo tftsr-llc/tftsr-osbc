@@ -1,0 +1,45 @@
+# Installed as /usr/lib/systemd/system/osbc-hostnet-boot.service and enabled in the image. A change of the host's network that nobody confirmed
+# (a pending marker) is reverted at boot, before NetworkManager reads its keyfiles, whatever the clock says: the host may have rebooted inside the
+# window, and the wall clock may not be synchronised yet. With no marker the unit does not run (docs/NETWORK.md, slice 3).
+[Unit]
+Description=OSBC: revert a change of the network that was not confirmed
+DefaultDependencies=no
+Before=NetworkManager.service network-pre.target
+Wants=network-pre.target
+After=local-fs.target
+ConditionPathExists=/var/lib/osbc-hostnet/pending.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-apply hostnet-revert -boot
+# it writes the keyfiles and its own state directory, as their owner, and runs nothing else: no capability, no network, no other system call than a
+# service needs
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/etc/NetworkManager/system-connections /var/lib/osbc-hostnet
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=sysinit.target

@@ -26,7 +26,7 @@ sbc-image: kamailio-image rtpengine-rpm
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
-	go test -race -count=1 -timeout 90m -tags integration ./internal/render/... ./internal/alarm/...
+	go test -race -count=1 -timeout 90m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/...
 
 # Regenerates the image bill of materials (docs/bom) from the image: run after `make sbc-image`, review the diff.
 bom:

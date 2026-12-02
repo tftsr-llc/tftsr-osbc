@@ -77,9 +77,23 @@ type Applier interface {
 
 // Request is the document the service writes.
 type Request struct {
-	ID     string          `json:"id"`
-	Config json.RawMessage `json:"config"`
+	ID string `json:"id"`
+	// Op is empty for an apply of Config, or OpConfirmNetwork for the confirmation of the change of the host's network with the tag Tag (the
+	// digest of its configuration); the two never mix.
+	Op     string          `json:"op,omitempty"`
+	Tag    string          `json:"tag,omitempty"`
+	Config json.RawMessage `json:"config,omitempty"`
 }
+
+// OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
+const OpConfirmNetwork = "confirm-network"
+
+// NetworkConfirmer is what the helper's Applier offers when it manages the host's network (cfgstore.SystemApplier).
+type NetworkConfirmer interface {
+	ConfirmNetwork(tag string) error
+}
+
+var tagRE = regexp.MustCompile(`^[0-9a-f]{16,128}$`)
 
 // Result is the answer.
 type Result struct {
@@ -130,15 +144,32 @@ func (c *Client) Apply(cfg config.Config) error {
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
 	}
-	id, err := newID()
-	if err != nil {
-		return fmt.Errorf("applyspool: %w", err)
-	}
 	doc, err := json.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("applyspool: %w", err)
 	}
-	body, err := json.Marshal(Request{ID: id, Config: doc})
+	return c.do(Request{Config: doc}, timeout, poll)
+}
+
+// ConfirmNetwork asks the helper to confirm the change of the host's network that belongs to the configuration with this digest.
+func (c *Client) ConfirmNetwork(tag string) error {
+	timeout, poll := c.Timeout, c.Poll
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if poll <= 0 {
+		poll = 200 * time.Millisecond
+	}
+	return c.do(Request{Op: OpConfirmNetwork, Tag: tag}, timeout, poll)
+}
+
+func (c *Client) do(req Request, timeout, poll time.Duration) error {
+	id, err := newID()
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	req.ID = id
+	body, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("applyspool: %w", err)
 	}
@@ -294,6 +325,9 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
+	if req.Op != "" || req.Tag != "" {
+		return handleConfirm(root, ap, req)
+	}
 	cfg, perr := config.Parse(bytes.NewReader(req.Config))
 	res := Result{ID: req.ID}
 	var aerr error
@@ -316,6 +350,29 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	}
 	if perr != nil {
 		return res, fmt.Errorf("applyspool: the configuration in the request is not valid: %w", perr)
+	}
+	return res, nil
+}
+
+// handleConfirm answers the confirmation of the host's network. A request that mixes it with a configuration, or names another operation, is not
+// honest and is refused without being acted on.
+func handleConfirm(root *os.Root, ap Applier, req Request) (Result, error) {
+	if req.Op != OpConfirmNetwork || len(req.Config) != 0 || !tagRE.MatchString(req.Tag) {
+		return Result{}, errors.New("applyspool: the request is not a valid confirmation")
+	}
+	res := Result{ID: req.ID}
+	var err error
+	if nc, ok := ap.(NetworkConfirmer); ok {
+		err = nc.ConfirmNetwork(req.Tag)
+	} else {
+		err = errors.New("this host does not manage its network")
+	}
+	res.OK = err == nil
+	if err != nil {
+		res.Error = clip(err.Error())
+	}
+	if werr := writeResult(root, res); werr != nil {
+		return res, werr
 	}
 	return res, nil
 }

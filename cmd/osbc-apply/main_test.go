@@ -381,3 +381,101 @@ func TestAPerpetualLicenseIsNotLockedByTheClock(t *testing.T) {
 		t.Errorf("%q", logged.String())
 	}
 }
+
+func TestHostnetRevertWithNothingPendingDoesNothingAndSaysSo(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	var out, errb bytes.Buffer
+	if code := run([]string{"hostnet-revert", "-root", root, "-state-dir", state}, &out, &errb, nil); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "nothing pending") {
+		t.Errorf("%q", out.String())
+	}
+}
+
+func TestHostnetRevertThatCannotFinishFailsAndKeepsTheMarker(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	// a marker whose revert needs nmcli, which the test machine does not have: the run fails and the marker stays for the next boot
+	if err := os.WriteFile(filepath.Join(state, "pending.json"), []byte(`{"generation":1,"previous_files":{},"previous_record":{"generation":0,"links":{}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	var out, errb bytes.Buffer
+	if code := run([]string{"hostnet-revert", "-root", root, "-state-dir", state}, &out, &errb, nil); code != 1 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(state, "pending.json")); err != nil {
+		t.Errorf("the marker is gone although the revert did not complete: %v", err)
+	}
+}
+
+func TestHostnetRevertTakesNoOtherArguments(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"hostnet-revert", "x"}, &out, &errb, nil); code != 2 {
+		t.Errorf("%d", code)
+	}
+}
+
+type confirmer struct {
+	fake
+	tags []string
+}
+
+func (c *confirmer) ConfirmNetwork(tag string) error { c.tags = append(c.tags, tag); return nil }
+
+func TestTheRateLimitDoesNotHoldBackTheConfirmationOfTheNetwork(t *testing.T) {
+	inner := &confirmer{}
+	l := &limiter{inner: inner, file: filepath.Join(t.TempDir(), "last"), min: time.Hour, now: time.Now}
+	if err := l.Apply(cfg()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ConfirmNetwork("0123456789abcdef"); err != nil || len(inner.tags) != 1 {
+		t.Fatalf("%v %v: a confirmation right after an apply is the normal order", err, inner.tags)
+	}
+	if err := (&limiter{inner: &fake{}}).ConfirmNetwork("0123456789abcdef"); err == nil {
+		t.Error("an applier that cannot confirm was taken for one that did")
+	}
+}
+
+// The helper writes the keyfiles and its own state and talks to NetworkManager and systemd; the unit that reverts at boot is in the image.
+func TestThePackagingLetsTheHelperChangeTheHostNetworkAndRevertsAtBoot(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", p)) //nolint:gosec // fixed paths of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	apply := read("packaging/sbc/osbc-apply.service")
+	for _, want := range []string{"-/etc/NetworkManager/system-connections", "/var/lib/osbc-hostnet"} {
+		if !strings.Contains(apply, want) {
+			t.Errorf("osbc-apply.service cannot write %s", want)
+		}
+	}
+	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "\nd /var/lib/osbc-hostnet 0700 root root -\n") {
+		t.Error("the state directory of the host network is not made")
+	}
+	cf := read("packaging/sbc/Containerfile")
+	for _, want := range []string{"NetworkManager", "osbc-hostnet-boot.service"} {
+		if !strings.Contains(cf, want) {
+			t.Errorf("the image lacks %q", want)
+		}
+	}
+}
+
+func TestTheBootUnitRunsBeforeNetworkManagerWithNothingButTheFiles(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", "osbc-hostnet-boot.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := "\n" + string(b)
+	for _, want := range []string{
+		"\nBefore=NetworkManager.service network-pre.target\n", "\nConditionPathExists=/var/lib/osbc-hostnet/pending.json\n",
+		"\nExecStart=/usr/sbin/osbc-apply hostnet-revert -boot\n", "\nCapabilityBoundingSet=\n", "\nPrivateNetwork=yes\n", "\nNoNewPrivileges=yes\n",
+		"\nSystemCallFilter=@system-service\n", "\nReadWritePaths=-/etc/NetworkManager/system-connections /var/lib/osbc-hostnet\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("osbc-hostnet-boot.service lacks %q", strings.TrimSpace(want))
+		}
+	}
+}

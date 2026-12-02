@@ -17,6 +17,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -54,6 +55,15 @@ var (
 	firewallUnloadCommand = []string{"/usr/bin/systemctl", "stop", "osbc-firewall.service"}
 )
 
+// NetworkManager makes the host's network the model of the interfaces, with a way back (internal/hostnet).
+type NetworkManager interface {
+	// Apply makes the network the model. A change that is not the one the host has waits for its confirmation, tagged with the digest of the configuration.
+	Apply(ctx context.Context, links []config.Interface, tag string) (hostnet.Pending, error)
+	Confirm(ctx context.Context, tag string) error
+	// Revert undoes the change that waits for its confirmation.
+	Revert(ctx context.Context) error
+}
+
 // SystemApplier is the Applier of a real SBC: it renders the configuration, installs the files (all or nothing), runs Kamailio's check,
 // and restarts the service. If the check or the restart fails, the files that were installed before are put back (and the service
 // restarted on them), so that the SBC runs what it ran before. A configuration that changes no file does not restart anything.
@@ -71,6 +81,10 @@ type SystemApplier struct {
 	// FirewallHostCheck says whether the host can take the model of the interfaces (each link exists and has its addresses): rules written for a
 	// link the host does not have would drop everything. FirewallLoad checks and loads the installed rules, FirewallUnload removes our table. They
 	// run only for a configuration with interfaces (or one that had them): a configuration without leaves the host's firewall alone. Nil does nothing.
+	// Network is the host's network (nil leaves it alone). It is made first, so that the links the rules name are there, and put back when
+	// anything after it fails.
+	Network NetworkManager
+	// FirewallHostCheck says whether the host can take the model of the interfaces (each link exists and has its addresses): rules written for a
 	FirewallHostCheck func(config.Config) error
 	FirewallLoad      func(context.Context) error
 	FirewallUnload    func(context.Context) error
@@ -127,8 +141,32 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Apply makes c the configuration the SBC runs, or leaves it running what it ran.
+// Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
 func (a *SystemApplier) Apply(c config.Config) error {
+	netPending := false
+	err := a.apply(c, &netPending)
+	if err != nil && netPending {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		defer cancel()
+		if rerr := a.Network.Revert(ctx); rerr != nil {
+			err = fmt.Errorf("%w; and the host's network could not be put back: %w", err, rerr)
+		}
+	}
+	return err
+}
+
+// ConfirmNetwork confirms the change of the host's network that belongs to the configuration with this digest. An applier with no host network
+// has nothing to confirm.
+func (a *SystemApplier) ConfirmNetwork(tag string) error {
+	if a.Network == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+	defer cancel()
+	return a.Network.Confirm(ctx, tag)
+}
+
+func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
 	ent := license.Free()
 	if a.Entitlements != nil {
 		ent = a.Entitlements()
@@ -136,6 +174,17 @@ func (a *SystemApplier) Apply(c config.Config) error {
 	files, err := render.KamailioFor(c, ent)
 	if err != nil {
 		return err
+	}
+	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit
+	// that was made on a configuration with none), and with nothing waiting the host is left alone
+	if a.Network != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		p, err := a.Network.Apply(ctx, c.Interfaces, Digest(c))
+		cancel()
+		if err != nil {
+			return err
+		}
+		*netPending = p.Tag != ""
 	}
 	old, err := deploy.Snapshot(a.Root)
 	if err != nil {

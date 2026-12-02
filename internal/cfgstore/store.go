@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -673,6 +674,49 @@ func (s *Store) apply(c config.Config) error {
 	return nil
 }
 
+// networkConfirmer is what an applier that manages the host's network offers (cfgstore.SystemApplier through the spool).
+type networkConfirmer interface {
+	ConfirmNetwork(tag string) error
+}
+
+// confirmNetwork confirms the change of the host's network that belongs to c, if the applier manages the network and c has interfaces. The tag is
+// the digest of the configuration, so a confirmation of another configuration confirms nothing.
+func (s *Store) confirmNetwork(c config.Config) error {
+	nc, ok := s.applier.(networkConfirmer)
+	if !ok || len(c.Interfaces) == 0 {
+		return nil
+	}
+	return nc.ConfirmNetwork(Digest(c))
+}
+
+// unsettled is an error that says the change may or may not have taken: the configuration is live but its network was not confirmed. The next Tick
+// settles it as it settles any change that an earlier run did not finish.
+type unsettled struct{ err error }
+
+func (u *unsettled) Error() string   { return u.err.Error() }
+func (u *unsettled) Unwrap() error   { return u.err }
+func (u *unsettled) Uncertain() bool { return true }
+
+// applyConfirmed applies c and confirms its network at once: for a change that goes back to a configuration that was confirmed before (a revert, a
+// rollback, the recovery of an interrupted change), or that has nothing to go back to.
+func (s *Store) applyConfirmed(c config.Config) error {
+	if err := s.apply(c); err != nil {
+		return err
+	}
+	if err := s.confirmNetwork(c); err != nil {
+		return &unsettled{fmt.Errorf("%w: the configuration is live but its network was not confirmed: %w", ErrApply, err)}
+	}
+	return nil
+}
+
+// sameInterfaces says whether two configurations have the same network.
+func sameInterfaces(a, b config.Config) bool {
+	if len(a.Interfaces) == 0 && len(b.Interfaces) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a.Interfaces, b.Interfaces)
+}
+
 // uncertain says whether an applier's error means that it is not known whether the configuration went live (the helper took the request
 // and did not answer): the commit is then neither recorded nor cleared, and the next Tick settles it as it settles a change that an
 // earlier run did not finish.
@@ -703,6 +747,12 @@ func (s *Store) beginLocked(kind, digest, actor string) error {
 	return nil
 }
 
+// managesNetwork says whether the applier manages the host's network: only then is a change of the interfaces one that has to be confirmed.
+func (s *Store) managesNetwork() bool {
+	_, ok := s.applier.(networkConfirmer)
+	return ok
+}
+
 // failedLocked ends a change whose applier refused it: nothing changed. The caller holds s.mu.
 func (s *Store) failedLocked() {
 	s.st.Intent, s.applying = nil, ""
@@ -731,6 +781,9 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	case confirm > 0 && s.run == nil:
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a commit with a confirmation needs a running configuration to go back to", ErrInvalid)
+	case confirm == 0 && s.run != nil && s.managesNetwork() && !sameInterfaces(*s.cand, *s.run):
+		s.mu.Unlock()
+		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
 	}
 	cand, digest, previous := *s.cand, s.st.Candidate, s.st.Running
 	if err := s.beginLocked("commit", digest, actor); err != nil {
@@ -739,7 +792,13 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	}
 	s.mu.Unlock()
 
-	err := s.apply(cand)
+	// With a time to confirm, the network is confirmed by Confirm; without one the change has nothing to wait for.
+	var err error
+	if confirm > 0 {
+		err = s.apply(cand)
+	} else {
+		err = s.applyConfirmed(cand)
+	}
 	if err == nil && s.crashAfterApply {
 		return Version{}, errCrashed
 	}
@@ -779,10 +838,25 @@ func (s *Store) Confirm(actor string) error {
 	}
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.st.Pending == nil {
+		s.mu.Unlock()
 		return ErrNoPending
 	}
+	var run *config.Config
+	if s.run != nil {
+		c := *s.run
+		run = &c
+	}
+	s.mu.Unlock()
+	if run != nil {
+		// the host first, and without holding the lock of the store while the helper answers (a spool round trip may take minutes): a confirmation it
+		// refuses leaves the commit waiting, and the commit goes back at its deadline. Nothing else can change the state meanwhile: commitMu is held.
+		if err := s.confirmNetwork(*run); err != nil {
+			return fmt.Errorf("%w: the host did not confirm its network: %w", ErrApply, err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	prev := s.st.Pending
 	s.st.Pending = nil
 	if err := s.saveLocked(); err != nil {
@@ -823,7 +897,7 @@ func (s *Store) Tick() bool {
 
 	prev, err := s.readDoc(pc.Previous)
 	if err == nil {
-		err = s.apply(prev)
+		err = s.applyConfirmed(prev)
 	}
 	s.mu.Lock()
 	if s.st.Pending == nil || *s.st.Pending != pc { // changed while we were applying (nothing else can: commitMu is held)
@@ -879,7 +953,7 @@ func (s *Store) reconcile(in Intent) bool {
 	s.mu.Unlock()
 	var err error
 	if run != nil {
-		err = s.apply(*run)
+		err = s.applyConfirmed(*run)
 	}
 	s.mu.Lock()
 	if err != nil {
@@ -935,12 +1009,18 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		return Version{}, err
 	}
 	s.mu.Lock()
+	// a rollback is confirmed at once, because it goes back to a configuration that was confirmed; but the host may not fit it any more (a NIC was
+	// replaced, a subnet moved), so a rollback that changes the interfaces is not made this way
+	if s.run != nil && s.managesNetwork() && !sameInterfaces(c, *s.run) {
+		s.mu.Unlock()
+		return Version{}, fmt.Errorf("%w: that version has other interfaces than the running configuration: put it in the candidate and commit it with a time to confirm", ErrInvalid)
+	}
 	if err := s.beginLocked("rollback", digest, actor); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
 	}
 	s.mu.Unlock()
-	err = s.apply(c)
+	err = s.applyConfirmed(c)
 	if err == nil && s.crashAfterApply {
 		return Version{}, errCrashed
 	}

@@ -446,3 +446,67 @@ func TestAConfigurationThatNeedsALicenseIsStillNotLicensedWhenTheAnswerComesBack
 		t.Errorf("an ordinary refusal is not a license problem: %v", err)
 	}
 }
+
+type confirmingApplier struct {
+	fakeApplier
+	tags []string
+	cerr error
+}
+
+func (c *confirmingApplier) ConfirmNetwork(tag string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tags = append(c.tags, tag)
+	return c.cerr
+}
+
+func TestTheConfirmationOfTheNetworkGoesThroughTheSpoolWithItsTag(t *testing.T) {
+	dir := newSpool(t)
+	ap := &confirmingApplier{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: 5 * time.Second, Poll: 5 * time.Millisecond}
+	if err := c.ConfirmNetwork("0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.tags) != 1 || ap.tags[0] != "0123456789abcdef" || ap.n() != 0 {
+		t.Fatalf("tags %v, %d applies: a confirmation must not apply a configuration", ap.tags, ap.n())
+	}
+	ap.cerr = errors.New("no change with that tag is waiting")
+	if err := c.ConfirmNetwork("fedcba9876543210"); err == nil || !strings.Contains(err.Error(), "no change") {
+		t.Fatalf("a refusal of the helper is the error: %v", err)
+	}
+}
+
+func TestAHelperWithNoHostNetworkRefusesAConfirmation(t *testing.T) {
+	dir := newSpool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, &fakeApplier{})
+	c := &Client{Dir: dir, Timeout: 5 * time.Second, Poll: 5 * time.Millisecond}
+	if err := c.ConfirmNetwork("0123456789abcdef"); err == nil {
+		t.Fatal("a confirmation was taken for success by a helper that cannot confirm anything")
+	}
+}
+
+func TestARequestThatMixesAConfirmationWithAConfigurationIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"confirm with a configuration": `{"id":"` + strings.Repeat("a", 32) + `","op":"confirm-network","tag":"x","config":{}}`,
+		"apply with a tag":             `{"id":"` + strings.Repeat("a", 32) + `","tag":"x","config":{}}`,
+		"an unknown operation":         `{"id":"` + strings.Repeat("a", 32) + `","op":"reboot"}`,
+		"a tag that is not a digest":   `{"id":"` + strings.Repeat("a", 32) + `","op":"confirm-network","tag":"x y"}`,
+	} {
+		dir := newSpool(t)
+		if err := os.WriteFile(filepath.Join(dir, RequestFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ap := &confirmingApplier{}
+		if _, err := Handle(dir, ap, os.Geteuid()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if len(ap.tags) != 0 || ap.n() != 0 {
+			t.Errorf("%s: acted on it", name)
+		}
+	}
+}
