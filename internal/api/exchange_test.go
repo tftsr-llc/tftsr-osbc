@@ -145,7 +145,7 @@ func TestImportLeavesHostBoundSectionsAloneUnlessAsked(t *testing.T) {
 
 	r := h.do("POST", "/v1/config/import", op, ImportRequest{Document: b, DryRun: true})
 	m := r.json(t)
-	if r.status != 200 || strings.Contains(m["diff"].(string), "192.0.2.77") || len(m["skipped"].([]any)) != 2 {
+	if r.status != 200 || strings.Contains(m["diff"].(string), "192.0.2.77") || len(m["skipped"].([]any)) != 3 {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 	r = h.do("POST", "/v1/config/import", op, ImportRequest{Document: b, DryRun: true, IncludeHostBound: true})

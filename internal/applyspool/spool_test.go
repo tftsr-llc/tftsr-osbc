@@ -61,14 +61,25 @@ func newSpool(t *testing.T) string {
 // runHelper plays the part of the root helper: it handles requests as they appear, until the context ends.
 func runHelper(ctx context.Context, t *testing.T, dir string, ap Applier) {
 	t.Helper()
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for ctx.Err() == nil {
-			if _, err := Handle(dir, ap, os.Geteuid()); err != nil && !errors.Is(err, ErrNoRequest) {
+			if _, err := Handle(dir, ap, os.Geteuid()); err != nil && !errors.Is(err, ErrNoRequest) && ctx.Err() == nil {
 				t.Errorf("handle: %v", err)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
+	// the helper has stopped before the test's temporary directory is removed (cleanups run last in, first out, and the directory's was registered
+	// first): a pass that was still running when the test ended would find the spool gone and report it as a failure
+	t.Cleanup(func() {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the helper did not stop")
+		}
+	})
 }
 
 func TestAConfigurationGoesThroughTheSpoolAndTheAnswerComesBack(t *testing.T) {

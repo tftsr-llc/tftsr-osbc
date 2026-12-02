@@ -50,6 +50,8 @@ type Config struct {
 	Security  Security  `json:"security"`
 	// TLSContexts are the named certificate sets the TLS listener and the TLS trunks refer to (see tls.go).
 	TLSContexts []TLSContext `json:"tls_contexts,omitempty"`
+	// Interfaces are the host's network links and the role of each (interfaces.go). Absent: the addresses are used as given.
+	Interfaces []Interface `json:"interfaces,omitempty"`
 	// Emergency turns the emergency class on (a paid, licensed feature): see Emergency. Nil means off.
 	Emergency *Emergency `json:"emergency,omitempty"`
 }
@@ -315,6 +317,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.RTPEngine.validate(); err != nil {
+		return err
+	}
+	if err := c.validateInterfaces(); err != nil {
 		return err
 	}
 	if err := c.Timers.validate(); err != nil {

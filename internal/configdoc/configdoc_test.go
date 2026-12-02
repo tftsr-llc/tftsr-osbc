@@ -20,7 +20,8 @@ import (
 )
 
 // update rewrites the golden document: only for a deliberate, reviewed change that comes with a new version and a migration. (While version 1 is not
-// released, an optional field that is added with omitempty is the exception: every document made before it still imports unchanged.)
+// released, an optional field that is added with omitempty, or a new optional section, is the exception: every document made before it still imports
+// unchanged, though an older build refuses the new one's documents as having an unknown section.)
 var update = flag.Bool("update", false, "rewrite testdata/v1_full.json")
 
 var fixedNow = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -49,6 +50,14 @@ func full() config.Config {
 	}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
 	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
+	c.Interfaces = []config.Interface{
+		{Name: "eno1", Kind: "ethernet", MAC: "02:00:00:00:00:01"},
+		{Name: "eno2", Kind: "ethernet"},
+		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", DefaultRoute: true, MTU: 1500},
+		{Name: "eno3", Kind: "ethernet"},
+		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"}, Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", Gateway6: "fe80::1"},
+	}
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	return c
 }
@@ -96,7 +105,7 @@ func TestExportWholeConfigurationHasTheEnvelope(t *testing.T) {
 	if !reflect.DeepEqual(e.Sections, Sections) || len(Sections) == 0 {
 		t.Fatalf("sections %v, want all %v", e.Sections, Sections)
 	}
-	if !reflect.DeepEqual(e.HostBound, []string{"listen", "rtpengine"}) {
+	if !reflect.DeepEqual(e.HostBound, []string{"listen", "rtpengine", "interfaces"}) {
 		t.Fatalf("host_bound %v", e.HostBound)
 	}
 	for _, k := range []string{"listen", "rtpengine", "trunks", "routes", "timers"} {
@@ -174,7 +183,7 @@ func TestImportDoesNotTakeHostBoundSectionsUnlessAsked(t *testing.T) {
 	if res.Config.Listen.Address != "192.0.2.99" || res.Config.RTPEngine.MediaAddresses[0] != "192.0.2.99" {
 		t.Fatalf("host-bound sections were taken: %+v %+v", res.Config.Listen, res.Config.RTPEngine)
 	}
-	if !reflect.DeepEqual(res.Skipped, []string{"listen", "rtpengine"}) {
+	if !reflect.DeepEqual(res.Skipped, []string{"listen", "rtpengine", "interfaces"}) {
 		t.Fatalf("Skipped %v", res.Skipped)
 	}
 	if res.Config.Timers.RingSeconds != 120 {
@@ -627,5 +636,47 @@ func TestDecodeAndMergeAreImportInTwoSteps(t *testing.T) {
 	}
 	if _, err := Decode([]byte(`{"format":"x"}`)); err == nil {
 		t.Fatal("a document that is not ours was decoded")
+	}
+}
+
+// An old document brings its own listen and media addresses with the host-bound sections: put into a host that has links, they must be on those links,
+// and a document whose addresses are not is refused whole, naming the problem, with nothing taken.
+func TestAHostBoundImportMustFitTheHostsLinks(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_interfaces.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Import(raw, full(), ImportOptions{IncludeHostBound: true})
+	if err == nil || !strings.Contains(err.Error(), "media address") {
+		t.Errorf("%v", err)
+	}
+}
+
+// A document made before the interfaces section existed has no entry for it: it still imports, with or without the host-bound sections, and leaves
+// the interfaces of the configuration it is imported into as they are.
+func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_interfaces.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, withHost := range []bool{false, true} {
+		base := full()
+		if withHost {
+			// the document's own listen and media addresses replace the configuration's: they would not be on the links of `full`, which is refused
+			// (the addresses of the services must be on the links that carry them), so the host has no links here
+			base.Interfaces = nil
+		}
+		res, err := Import(raw, base, ImportOptions{IncludeHostBound: withHost})
+		if err != nil {
+			t.Fatalf("host-bound %v: %v", withHost, err)
+		}
+		if !reflect.DeepEqual(res.Config.Interfaces, base.Interfaces) {
+			t.Errorf("host-bound %v: the interfaces changed: %+v", withHost, res.Config.Interfaces)
+		}
+		for _, s := range res.Skipped {
+			if s == "interfaces" {
+				t.Errorf("host-bound %v: the interfaces were skipped as a section the document names", withHost)
+			}
+		}
 	}
 }

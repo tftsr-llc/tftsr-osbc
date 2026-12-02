@@ -721,11 +721,33 @@ func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.
 	f := func(host string) []byte { return []byte("osbc_up,host=" + host + " value=1i 1\n") }
 	m := map[string]func(string) []byte{"influx": f}
 	src.Store(&m)
-	time.Sleep(120 * time.Millisecond)
+	// wait for the conditions, not for fixed times: a loaded machine (CI, -race) is slow to run a 10 ms ticker
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	failing := func() bool {
+		for _, a := range eng.Active() {
+			if a.ID == "alarm.delivery.failing" {
+				return true
+			}
+		}
+		return false
+	}
+	waitFor("the alarm for the failing metrics", failing)
 	mu.Lock()
 	fail = false
 	mu.Unlock()
-	time.Sleep(80 * time.Millisecond)
+	waitFor("the alarm to end", func() bool { return !failing() })
+	waitFor("one more write after the failure ended", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(bodies) >= 3
+	})
 	cancel()
 	<-done
 	// while the writes failed, the alarm for the channel's metrics was raised, and it ended with them

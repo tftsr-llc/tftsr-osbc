@@ -141,7 +141,7 @@ process owns the directory).
   truncated document cannot silently empty a section (an entry that is missing is refused). The configuration holds paths to key files and no
   key material, so an export holds no secret (a test fails when a field whose name could hold one is added without a review).
   `GET /v1/config/export` gives the running configuration as a document (`?source=candidate` the candidate; `?sections=trunks,routes` only those
-  sections, `listen rtpengine trunks routes timers security tls_contexts emergency`; any other query is refused) and is an audit record
+  sections, `listen rtpengine trunks routes timers security tls_contexts interfaces emergency`; any other query is refused) and is an audit record
   (`config.export`: who, `source`, `sections`; never the configuration), recorded within a budget of its own (see the audit budgets below). `POST /v1/config/import {revision, document, dry_run,
   include_host_bound}` reads a document strictly (an unknown or repeated key, a wrong type in any section it carries, a `host_bound` that is not
   what its sections imply, a section it does not know, a version newer than the build reads, a result that fails validation, a document over the
@@ -151,7 +151,7 @@ process owns the directory).
   The base is read and the result written under one lock, so the result is built on what it replaces. Without `dry_run` the result
   becomes the candidate (`revision` must be the candidate's current one, as for an edit; 409 otherwise); **it never commits**, so the commit,
   commit-confirm and rollback described above are the way to make it live and to get back. The API does not require a dry run first; the
-  interactive CLI does one. The host-bound sections (`listen`, `rtpengine`: the addresses and sockets of one host) are left alone, and listed
+  interactive CLI does one. The host-bound sections (`listen`, `rtpengine`, `interfaces`: the addresses, sockets and network links of one host) are left alone, and listed
   in `skipped`, unless `include_host_bound` is set, so a configuration cloned for another SBC does not take over the first one's addresses; a
   document whose every section is left alone is refused (400), so no candidate is written for nothing. Documents of an older version are
   migrated on import; a document of a newer one is refused with a request to upgrade first. Importing is a `config.edit` operation and

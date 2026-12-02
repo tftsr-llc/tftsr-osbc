@@ -57,6 +57,7 @@ the in-place upgrade from a mounted ISO, the images (ISO, qcow2), the relay that
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
 - [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
+- [Network interfaces and their roles](docs/NETWORK.md) (the model is built; the firewall and the host network are open)
 - [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md)
 - [Testing](docs/TESTING.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work

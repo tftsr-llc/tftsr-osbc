@@ -44,11 +44,11 @@ const (
 
 // Sections are the top-level parts of the configuration that can be exported and imported on their own, in the order a document lists them.
 // A test keeps them equal to the fields of config.Config.
-var Sections = []string{"listen", "rtpengine", "trunks", "routes", "timers", "security", "tls_contexts", "emergency"}
+var Sections = []string{"listen", "rtpengine", "trunks", "routes", "timers", "security", "tls_contexts", "interfaces", "emergency"}
 
 // HostBound are the sections whose values belong to one host (its addresses, ports and media relay socket). An import leaves them alone unless
 // asked, so a configuration cloned for another SBC does not take over the first one's addresses.
-var HostBound = []string{"listen", "rtpengine"}
+var HostBound = []string{"listen", "rtpengine", "interfaces"}
 
 // MaxBytes bounds a document read by Import: room for the largest configuration written with indentation, and for the envelope.
 //
@@ -74,8 +74,8 @@ var migrations = map[int]migration{}
 // emptyValue is what a section holds when the configuration's encoding leaves it out, and nullable are the sections whose value may be null
 // (an absent block, or a list that was never set); the others are always objects.
 var (
-	emptyValue = map[string]string{"emergency": "null", "tls_contexts": "[]"}
-	nullable   = map[string]bool{"emergency": true, "tls_contexts": true, "trunks": true, "routes": true}
+	emptyValue = map[string]string{"emergency": "null", "tls_contexts": "[]", "interfaces": "[]"}
+	nullable   = map[string]bool{"emergency": true, "tls_contexts": true, "interfaces": true, "trunks": true, "routes": true}
 )
 
 func contains(list []string, s string) bool {

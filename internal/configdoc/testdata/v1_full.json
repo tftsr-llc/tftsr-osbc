@@ -10,11 +10,13 @@
     "timers",
     "security",
     "tls_contexts",
+    "interfaces",
     "emergency"
   ],
   "host_bound": [
     "listen",
-    "rtpengine"
+    "rtpengine",
+    "interfaces"
   ],
   "config": {
     "emergency": {
@@ -25,6 +27,55 @@
       "max_invite_per_source_per_sec": 10,
       "trusted_from": "trunks_and_allowed"
     },
+    "interfaces": [
+      {
+        "name": "eno1",
+        "kind": "ethernet",
+        "mac": "02:00:00:00:00:01"
+      },
+      {
+        "name": "eno2",
+        "kind": "ethernet"
+      },
+      {
+        "name": "bond0",
+        "kind": "bond",
+        "members": [
+          "eno1",
+          "eno2"
+        ],
+        "bond_mode": "802.3ad",
+        "role": "management",
+        "addresses": [
+          "10.0.0.5/24"
+        ],
+        "gateway": "10.0.0.1",
+        "default_route": true,
+        "mtu": 1500
+      },
+      {
+        "name": "eno3",
+        "kind": "ethernet"
+      },
+      {
+        "name": "eno3.100",
+        "kind": "vlan",
+        "parent": "eno3",
+        "vlan_id": 100,
+        "role": "service",
+        "carries": [
+          "signaling",
+          "media"
+        ],
+        "addresses": [
+          "192.0.2.10/24",
+          "192.0.2.11/24",
+          "2001:db8::11/64"
+        ],
+        "gateway": "192.0.2.1",
+        "gateway6": "fe80::1"
+      }
+    ],
     "listen": {
       "address": "192.0.2.10",
       "udp_port": 5060,
@@ -47,7 +98,7 @@
     "rtpengine": {
       "socket": "udp:127.0.0.1:22222",
       "media_addresses": [
-        "127.0.0.1"
+        "192.0.2.11"
       ]
     },
     "security": {
