@@ -309,3 +309,86 @@ func TestTheMetricsAreAlsoLineProtocolForInfluxDB(t *testing.T) {
 		t.Errorf("the alarm is not a point: %v", seen)
 	}
 }
+
+// The metrics as an OTLP metrics request in JSON: gauges and cumulative monotonic sums, 64-bit values as strings, the labels as attributes.
+func TestTheMetricsAreAlsoAnOTLPMetricsRequest(t *testing.T) {
+	h, e, _ := metricsHarness(t)
+	_ = e.Raise("license.grace", "", "")
+	var doc struct {
+		ResourceMetrics []struct {
+			Resource struct {
+				Attributes []struct {
+					Key   string
+					Value map[string]string
+				}
+			}
+			ScopeMetrics []struct {
+				Metrics []struct {
+					Name  string
+					Gauge *struct {
+						DataPoints []struct {
+							Attributes []struct {
+								Key   string
+								Value map[string]string
+							}
+							TimeUnixNano string
+							AsInt        string
+						}
+					}
+					Sum *struct {
+						AggregationTemporality int
+						IsMonotonic            bool
+						DataPoints             []struct {
+							StartTimeUnixNano string
+							AsInt             string
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(h.srv.OTLPMetrics("sbc1"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	rm := doc.ResourceMetrics[0]
+	host := ""
+	for _, a := range rm.Resource.Attributes {
+		if a.Key == "host.name" {
+			host = a.Value["stringValue"]
+		}
+	}
+	if host != "sbc1" {
+		t.Errorf("host %q", host)
+	}
+	gauges, sums := 0, 0
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		switch {
+		case m.Gauge != nil:
+			gauges++
+			for _, p := range m.Gauge.DataPoints {
+				if _, err := strconv.ParseInt(p.AsInt, 10, 64); err != nil || len(p.TimeUnixNano) != 19 {
+					t.Errorf("%s: %+v", m.Name, p)
+				}
+			}
+		case m.Sum != nil:
+			sums++
+			if m.Sum.AggregationTemporality != 2 || !m.Sum.IsMonotonic || len(m.Sum.DataPoints) == 0 {
+				t.Errorf("%s: %+v", m.Name, m.Sum)
+				continue
+			}
+			// the counters this process keeps start when it did; those of the signalling service and of systemd start at a time it does not know
+			own := m.Name == "osbc_alarm_events_dropped_total" || m.Name == "osbc_alarm_events_rejected_total"
+			if (m.Sum.DataPoints[0].StartTimeUnixNano != "") != own {
+				t.Errorf("%s: start time %q (own counter: %v)", m.Name, m.Sum.DataPoints[0].StartTimeUnixNano, own)
+			}
+		default:
+			t.Errorf("%s is neither a gauge nor a sum", m.Name)
+		}
+		if !strings.HasPrefix(m.Name, "osbc_") {
+			t.Errorf("name %q", m.Name)
+		}
+	}
+	if gauges < 10 || sums < 2 {
+		t.Errorf("%d gauges, %d sums", gauges, sums)
+	}
+}

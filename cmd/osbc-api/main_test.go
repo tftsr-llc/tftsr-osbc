@@ -692,7 +692,7 @@ func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.
 	var mu sync.Mutex
 	var bodies []string
 	fail := true
-	c := alarm.Channel{Name: "tsdb", MetricsEvery: 10 * time.Millisecond, Metrics: func(_ context.Context, b []byte) error {
+	c := alarm.Channel{Name: "tsdb", MetricsFormat: "influx", MetricsEvery: 10 * time.Millisecond, Metrics: func(_ context.Context, b []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
 		bodies = append(bodies, string(b))
@@ -705,7 +705,7 @@ func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var src atomic.Pointer[func(string) []byte]
+	var src atomic.Pointer[map[string]func(string) []byte]
 	var logs []string
 	var lmu sync.Mutex
 	logf := func(f string, a ...any) { lmu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); lmu.Unlock() }
@@ -719,7 +719,8 @@ func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.
 	}
 	mu.Unlock()
 	f := func(host string) []byte { return []byte("osbc_up,host=" + host + " value=1i 1\n") }
-	src.Store(&f)
+	m := map[string]func(string) []byte{"influx": f}
+	src.Store(&m)
 	time.Sleep(120 * time.Millisecond)
 	mu.Lock()
 	fail = false

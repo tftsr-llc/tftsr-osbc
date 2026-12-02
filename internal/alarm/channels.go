@@ -21,6 +21,8 @@ type Channel struct {
 	// Metrics, when set, takes the metrics of the SBC as line protocol every MetricsEvery (an InfluxDB channel that was asked to).
 	Metrics      func(ctx context.Context, body []byte) error
 	MetricsEvery time.Duration
+	// MetricsFormat says which encoding the metrics are given in: "influx" (line protocol) or "otlp" (the JSON of an OTLP metrics request).
+	MetricsFormat string
 	// Close drops what the channel holds (a connection).
 	Close func()
 }
@@ -28,7 +30,7 @@ type Channel struct {
 // ChannelConfig is one entry of the channels file. The fields of a type are refused on another.
 type ChannelConfig struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // syslog, webhook, influxdb
+	Type string `json:"type"` // syslog, webhook, influxdb, otlp
 	// MinSeverity is the least severe alarm the channel is given (critical, major, minor, warning or info; the default is info: all of them).
 	MinSeverity string `json:"min_severity,omitempty"`
 
@@ -47,7 +49,7 @@ type ChannelConfig struct {
 	Org       string `json:"org,omitempty"`
 	Bucket    string `json:"bucket,omitempty"`
 	TokenFile string `json:"token_file,omitempty"`
-	// MetricsEverySeconds, for influxdb, writes the metrics of the SBC ([MONITORING.md]) too, this often (10 to 3600; 0 is not at all).
+	// MetricsEverySeconds, for influxdb and otlp, writes the metrics of the SBC ([MONITORING.md]) too, this often (10 to 3600; 0 is not at all).
 	MetricsEverySeconds int `json:"metrics_every_seconds,omitempty"`
 }
 
@@ -78,7 +80,7 @@ func (f *filtered) Send(ctx context.Context, ev Event) error {
 
 // LoadChannels reads the channels file and builds the channels. A file that is not there means no channels. The file holds no secret (keys and
 // tokens are other files, read here) but it must not be writable by others: it says where the alarms go.
-func LoadChannels(path, hostname string) ([]Channel, error) {
+func LoadChannels(path, hostname, version string) ([]Channel, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) //nolint:gosec // an operator-configured path, checked below
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -118,7 +120,7 @@ func LoadChannels(path, hostname string) ([]Channel, error) {
 			return nil, fmt.Errorf("alarm: the channel name %q must be unique and match %s", c.Name, channelNameRe)
 		}
 		seen[c.Name] = true
-		ch, err := c.build(hostname)
+		ch, err := c.build(hostname, version)
 		if err != nil {
 			closeAll(out)
 			return nil, fmt.Errorf("alarm: channel %q: %w", c.Name, err)
@@ -136,7 +138,7 @@ func closeAll(cs []Channel) {
 	}
 }
 
-func (c ChannelConfig) build(hostname string) (Channel, error) {
+func (c ChannelConfig) build(hostname, version string) (Channel, error) {
 	min := Severity(c.MinSeverity)
 	if c.MinSeverity == "" {
 		min = Info
@@ -173,7 +175,27 @@ func (c ChannelConfig) build(hostname string) (Channel, error) {
 		}
 		ch := Channel{Name: c.Name, Sink: s}
 		if c.MetricsEverySeconds > 0 {
-			ch.Metrics, ch.MetricsEvery = in.WriteLines, time.Duration(c.MetricsEverySeconds)*time.Second
+			ch.Metrics, ch.MetricsEvery, ch.MetricsFormat = in.WriteLines, time.Duration(c.MetricsEverySeconds)*time.Second, "influx"
+		}
+		return ch, nil
+	case "otlp":
+		if c.Addr != "" || c.SecretFile != "" || c.Org != "" || c.Bucket != "" || c.TokenFile != "" {
+			return Channel{}, errors.New("addr, secret_file, org, bucket and token_file do not belong to otlp")
+		}
+		if c.MetricsEverySeconds != 0 && (c.MetricsEverySeconds < 10 || c.MetricsEverySeconds > 3600) {
+			return Channel{}, errors.New("metrics_every_seconds is 0 (no metrics) or 10 to 3600")
+		}
+		o, err := NewOTLP(OTLPConfig{URL: c.URL, ServerName: c.ServerName, CAFile: c.CAFile, CertFile: c.CertFile, KeyFile: c.KeyFile, BearerFile: c.BearerFile, Hostname: hostname, Version: version})
+		if err != nil {
+			return Channel{}, err
+		}
+		s = o
+		if min != Info {
+			s = &filtered{inner: o, min: min}
+		}
+		ch := Channel{Name: c.Name, Sink: s}
+		if c.MetricsEverySeconds > 0 {
+			ch.Metrics, ch.MetricsEvery, ch.MetricsFormat = o.WriteMetrics, time.Duration(c.MetricsEverySeconds)*time.Second, "otlp"
 		}
 		return ch, nil
 	case "webhook":
@@ -186,7 +208,7 @@ func (c ChannelConfig) build(hostname string) (Channel, error) {
 		}
 		s = w
 	default:
-		return Channel{}, fmt.Errorf("the type must be syslog, webhook or influxdb, not %q", c.Type)
+		return Channel{}, fmt.Errorf("the type must be syslog, webhook, influxdb or otlp, not %q", c.Type)
 	}
 	if min != Info {
 		s = &filtered{inner: s, min: min}

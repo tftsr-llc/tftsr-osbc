@@ -272,7 +272,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	host, _ := os.Hostname()
-	channels, err := alarm.LoadChannels(*alarmFile, host)
+	channels, err := alarm.LoadChannels(*alarmFile, host, version)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
 		return 2
@@ -324,7 +324,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		defer alarmWG.Done()
 		alarm.RunRepeat(actx, eng, time.Minute)
 	}()
-	var metricsSource atomic.Pointer[func(host string) []byte] // set when the server exists
+	var metricsSource atomic.Pointer[map[string]func(host string) []byte] // by format; set when the server exists
 	for _, c := range channels {
 		go func() {
 			defer alarmWG.Done()
@@ -344,8 +344,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
-	im := srv.InfluxMetrics
-	metricsSource.Store(&im)
+	sources := map[string]func(string) []byte{"influx": srv.InfluxMetrics, "otlp": srv.OTLPMetrics}
+	metricsSource.Store(&sources)
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -624,7 +624,7 @@ func tlsTrunkNames(cs *cfgstore.Store) func() []string {
 
 // pushMetrics writes the metrics of the SBC to an InfluxDB channel every c.MetricsEvery until ctx ends. A failure is reported once, when it
 // starts, and once when it ends, and is an alarm (alarm.delivery.failing, for "<channel>:metrics") while it lasts.
-func pushMetrics(ctx context.Context, eng *alarm.Engine, c alarm.Channel, host string, src *atomic.Pointer[func(string) []byte], logf func(string, ...any)) {
+func pushMetrics(ctx context.Context, eng *alarm.Engine, c alarm.Channel, host string, src *atomic.Pointer[map[string]func(string) []byte], logf func(string, ...any)) {
 	t := time.NewTicker(c.MetricsEvery)
 	defer t.Stop()
 	failing := false
@@ -634,12 +634,16 @@ func pushMetrics(ctx context.Context, eng *alarm.Engine, c alarm.Channel, host s
 			return
 		case <-t.C:
 		}
-		f := src.Load()
-		if f == nil {
+		m := src.Load()
+		if m == nil {
+			continue
+		}
+		f, ok := (*m)[c.MetricsFormat]
+		if !ok {
 			continue
 		}
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := c.Metrics(wctx, (*f)(host))
+		err := c.Metrics(wctx, f(host))
 		cancel()
 		switch {
 		case err != nil && !failing && ctx.Err() == nil:

@@ -62,6 +62,12 @@ to an InfluxDB 2 server over HTTPS (the write API, a token read from a file, the
 for each series, named as in the table, with their labels and `host` as tags and the number as the field `value`. Telegraf is not needed. Grafana
 can read the same data from InfluxDB (Flux: `from(bucket: "osbc") |> range(start: -6h) |> filter(fn: (r) => r._measurement == "osbc_alarms_active")`).
 
+## OpenTelemetry (OTLP)
+
+An `otlp` channel in the alarm channels file sends the alarm events as log records and, with `metrics_every_seconds`, the same metrics as OTLP
+metrics (gauges, and cumulative monotonic sums for the counters) to a collector's OTLP/HTTP endpoint over HTTPS, in the JSON encoding, with an optional
+bearer token. Point a collector's `otlp` receiver (HTTP, port 4318) at it and export from there to whatever you use.
+
 ## Alert rules (examples)
 
 ```yaml

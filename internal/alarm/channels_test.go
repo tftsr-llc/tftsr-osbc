@@ -165,7 +165,7 @@ func TestTheChannelsFileIsReadStrictly(t *testing.T) {
 	defer srv.Close()
 	ca := writePEM(t, dir, "ca.pem", srv)
 	good := `{"channels":[{"name":"ops","type":"webhook","url":"` + srv.URL + `","ca_file":"` + ca + `","min_severity":"major"},{"name":"siem","type":"syslog","addr":"collector.example.com:6514","ca_file":"` + ca + `"}]}`
-	chans, err := LoadChannels(writeFile(t, dir, "good.json", good), "sbc1")
+	chans, err := LoadChannels(writeFile(t, dir, "good.json", good), "sbc1", "v")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,17 +183,17 @@ func TestTheChannelsFileIsReadStrictly(t *testing.T) {
 		"trailing data":             good + `{}`,
 		"too many":                  `{"channels":[` + strings.Repeat(`{"name":"a","type":"syslog","addr":"h:1"},`, 20) + `{"name":"z","type":"syslog","addr":"h:1"}]}`,
 	} {
-		if _, err := LoadChannels(writeFile(t, dir, "x.json", body), "sbc1"); err == nil {
+		if _, err := LoadChannels(writeFile(t, dir, "x.json", body), "sbc1", "v"); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
 	// no file is no channels; a file others can read is refused
-	if c, err := LoadChannels(filepath.Join(dir, "absent.json"), "h"); err != nil || len(c) != 0 {
+	if c, err := LoadChannels(filepath.Join(dir, "absent.json"), "h", "v"); err != nil || len(c) != 0 {
 		t.Errorf("absent: %v %v", c, err)
 	}
 	p := writeFile(t, dir, "open.json", good)
 	_ = os.Chmod(p, 0o666) //nolint:gosec // the test makes a writable file on purpose
-	if _, err := LoadChannels(p, "h"); err == nil {
+	if _, err := LoadChannels(p, "h", "v"); err == nil {
 		t.Error("a file others can write was accepted")
 	}
 }
@@ -316,16 +316,16 @@ func TestAnInfluxDBChannelIsReadStrictlyAndMayAskForMetrics(t *testing.T) {
 	one := func(extra string) string {
 		return `{"channels":[{"name":"tsdb","type":"influxdb","url":"` + srv.URL + `","org":"ops","bucket":"osbc","token_file":"` + tok + `","ca_file":"` + ca + `"` + extra + `}]}`
 	}
-	chans, err := LoadChannels(writeFile(t, dir, "ok.json", one(`,"metrics_every_seconds":30,"min_severity":"major"`)), "sbc1")
+	chans, err := LoadChannels(writeFile(t, dir, "ok.json", one(`,"metrics_every_seconds":30,"min_severity":"major"`)), "sbc1", "v")
 	if err != nil || len(chans) != 1 || chans[0].Metrics == nil || chans[0].MetricsEvery != 30*time.Second {
 		t.Fatalf("%v %+v", err, chans)
 	}
-	plain, err := LoadChannels(writeFile(t, dir, "plain.json", one("")), "sbc1")
+	plain, err := LoadChannels(writeFile(t, dir, "plain.json", one("")), "sbc1", "v")
 	if err != nil || plain[0].Metrics != nil {
 		t.Fatalf("no metrics were asked for: %v %+v", err, plain)
 	}
 	for name, extra := range map[string]string{"too often": `,"metrics_every_seconds":5`, "too rarely": `,"metrics_every_seconds":4000`, "negative": `,"metrics_every_seconds":-1`, "a syslog field": `,"addr":"h:1"`, "a webhook field": `,"secret_file":"` + tok + `"`} {
-		if _, err := LoadChannels(writeFile(t, dir, "bad.json", one(extra)), "sbc1"); err == nil {
+		if _, err := LoadChannels(writeFile(t, dir, "bad.json", one(extra)), "sbc1", "v"); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -334,7 +334,7 @@ func TestAnInfluxDBChannelIsReadStrictlyAndMayAskForMetrics(t *testing.T) {
 		"influx fields on syslog":    `{"channels":[{"name":"a","type":"syslog","addr":"h:1","bucket":"b"}]}`,
 		"metrics on a webhook":       `{"channels":[{"name":"a","type":"webhook","url":"https://x/","metrics_every_seconds":30}]}`,
 	} {
-		if _, err := LoadChannels(writeFile(t, dir, "x.json", body), "sbc1"); err == nil {
+		if _, err := LoadChannels(writeFile(t, dir, "x.json", body), "sbc1", "v"); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -495,5 +495,25 @@ func TestARejectionNamesTheServer(t *testing.T) {
 	var rj *Rejected
 	if err := statusError("InfluxDB", 422); !errors.As(err, &rj) || !strings.Contains(err.Error(), "InfluxDB") || !strings.Contains(err.Error(), "422") {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestAnOTLPChannelIsReadStrictlyAndMayAskForMetrics(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewTLSServer(&hook{})
+	defer srv.Close()
+	ca := writePEM(t, dir, "ca.pem", srv)
+	tok := writeFile(t, dir, "tok", "otlp-token\n")
+	one := func(extra string) string {
+		return `{"channels":[{"name":"otel","type":"otlp","url":"` + srv.URL + `","ca_file":"` + ca + `","bearer_file":"` + tok + `"` + extra + `}]}`
+	}
+	chans, err := LoadChannels(writeFile(t, dir, "ok.json", one(`,"metrics_every_seconds":60`)), "sbc1", "1.2.3")
+	if err != nil || len(chans) != 1 || chans[0].Metrics == nil || chans[0].MetricsFormat != "otlp" || chans[0].MetricsEvery != time.Minute {
+		t.Fatalf("%v %+v", err, chans)
+	}
+	for name, extra := range map[string]string{"too often": `,"metrics_every_seconds":9`, "an influx field": `,"org":"o"`, "a syslog field": `,"addr":"h:1"`, "a secret": `,"secret_file":"` + tok + `"`} {
+		if _, err := LoadChannels(writeFile(t, dir, "bad.json", one(extra)), "sbc1", "v"); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

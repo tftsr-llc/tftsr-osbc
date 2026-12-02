@@ -23,7 +23,7 @@ func TestAPipeWhereAFileShouldBeIsRefusedAtOnce(t *testing.T) {
 		if _, err := readFile(p, false); err == nil {
 			t.Error("a pipe was read as a certificate")
 		}
-		if _, err := LoadChannels(p, "h"); err == nil {
+		if _, err := LoadChannels(p, "h", "v"); err == nil {
 			t.Error("a pipe was read as the channels file")
 		}
 		if _, err := New(p, time.Now); err == nil {

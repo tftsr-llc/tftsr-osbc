@@ -66,7 +66,11 @@ func NewInflux(cfg InfluxConfig) (*Influx, error) {
 		return nil, errors.New("alarm: the InfluxDB token must be made of letters, digits and - . _ ~ + / = only")
 	}
 	q := url.Values{"org": {cfg.Org}, "bucket": {cfg.Bucket}, "precision": {"ns"}}
-	return &Influx{writeURL: "https://" + u.Host + "/api/v2/write?" + q.Encode(), token: string(tok), host: cfg.Hostname, client: httpClient(t)}, nil
+	wu := (&url.URL{Scheme: "https", Host: u.Host, Path: "/api/v2/write", RawQuery: q.Encode()}).String()
+	if _, err := url.Parse(wu); err != nil {
+		return nil, errors.New("alarm: the InfluxDB URL cannot be used to make requests")
+	}
+	return &Influx{writeURL: wu, token: string(tok), host: cfg.Hostname, client: httpClient(t)}, nil
 }
 
 // httpClient is the client of a channel that posts: the given TLS configuration, no proxy, no redirects, a time limit.
@@ -82,7 +86,7 @@ func httpClient(t *tls.Config) *http.Client {
 func (i *Influx) WriteLines(ctx context.Context, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.writeURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return scrub(err)
 	}
 	req.Header.Set("Authorization", "Token "+i.token)
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")

@@ -269,6 +269,7 @@ type Server struct {
 	exports  budget // audited exports of the configuration that succeeded
 	lastCall map[string]time.Time
 	writes   map[string]*bucket // the changes each authenticated caller may still make
+	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
 	sig      sigTracker
 }
 
@@ -344,7 +345,7 @@ func New(d Deps) (*Server, error) {
 	if d.Now == nil {
 		d.Now = time.Now // with its monotonic reading: a wall clock that steps must not stretch or cut a window
 	}
-	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{},
+	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{}, started: d.Now(),
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
 	s.routes = append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), d.Extra...)

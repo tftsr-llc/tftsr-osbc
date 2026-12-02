@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strconv"
@@ -33,6 +34,16 @@ func (s *Server) metrics(*Call) (any, error) {
 	return Text{ContentType: promContentType, Body: []byte(s.collectMetrics(s.deps.Now()).text())}, nil
 }
 
+// OTLPMetrics is the metrics as an OTLP metrics request in JSON for the OTLP channels.
+func (s *Server) OTLPMetrics(host string) []byte {
+	now := s.deps.Now()
+	b, err := s.collectMetrics(now).otlp(host, s.deps.Version, s.started, now)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 // InfluxMetrics is the metrics as line protocol for the InfluxDB channels, tagged with the host's name.
 func (s *Server) InfluxMetrics(host string) []byte {
 	now := s.deps.Now()
@@ -47,6 +58,9 @@ type prom struct {
 type promFamily struct {
 	name, typ, help string
 	samples         []promSample
+	// ownStart says this process counts the counter from when it started; the others (the signalling service's, systemd's) start at a time this
+	// process does not know, and their points carry none.
+	ownStart bool
 }
 
 type promSample struct {
@@ -57,6 +71,9 @@ type promSample struct {
 func (p *prom) family(name, typ, help string) {
 	p.fams = append(p.fams, &promFamily{name: name, typ: typ, help: help})
 }
+
+// own marks the family declared last as a counter that this process counts.
+func (p *prom) own() { p.fams[len(p.fams)-1].ownStart = true }
 
 // sample adds one series to the family declared last. labels are name/value pairs.
 func (p *prom) sample(name string, v int64, labels ...string) {
@@ -88,6 +105,48 @@ func (p *prom) text() string {
 		}
 	}
 	return b.String()
+}
+
+// otlp is the same metrics as an OTLP ExportMetricsServiceRequest in its JSON encoding (64-bit numbers as strings): a gauge for each gauge
+// family, a cumulative monotonic sum for each counter family; the labels are the attributes of the points.
+func (p *prom) otlp(host, version string, start, t time.Time) ([]byte, error) {
+	kv := func(k, v string) map[string]any {
+		return map[string]any{"key": k, "value": map[string]any{"stringValue": v}}
+	}
+	res := []any{kv("service.name", "osbc"), kv("host.name", host)}
+	if version != "" {
+		res = append(res, kv("service.version", version))
+	}
+	now := strconv.FormatInt(t.UnixNano(), 10)
+	var metrics []any
+	for _, f := range p.fams {
+		if len(f.samples) == 0 {
+			continue // a family with no point is not sent
+		}
+		pts := make([]any, 0, len(f.samples))
+		for _, sm := range f.samples {
+			attrs := []any{}
+			for i := 0; i+1 < len(sm.labels); i += 2 {
+				attrs = append(attrs, kv(sm.labels[i], sm.labels[i+1]))
+			}
+			pt := map[string]any{"attributes": attrs, "timeUnixNano": now, "asInt": strconv.FormatInt(sm.value, 10)}
+			if f.typ == "counter" && f.ownStart {
+				pt["startTimeUnixNano"] = strconv.FormatInt(start.UnixNano(), 10)
+			}
+			pts = append(pts, pt)
+		}
+		m := map[string]any{"name": f.name, "description": f.help}
+		if f.typ == "counter" {
+			m["sum"] = map[string]any{"aggregationTemporality": 2, "isMonotonic": true, "dataPoints": pts}
+		} else {
+			m["gauge"] = map[string]any{"dataPoints": pts}
+		}
+		metrics = append(metrics, m)
+	}
+	return json.Marshal(map[string]any{"resourceMetrics": []any{map[string]any{
+		"resource":     map[string]any{"attributes": res},
+		"scopeMetrics": []any{map[string]any{"scope": map[string]any{"name": "osbc.metrics"}, "metrics": metrics}},
+	}}})
 }
 
 // influx is the same metrics as line protocol: the metric's name is the measurement, its labels are tags, the number is the field "value".
@@ -153,9 +212,11 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 		p.family("osbc_alarm_events_pending", "gauge", "Alarm events kept for the delivery channels.")
 		p.sample("osbc_alarm_events_pending", int64(s.deps.Alarms.PendingCount()))
 		p.family("osbc_alarm_events_dropped_total", "counter", "Alarm events dropped because the queue was full (those the slowest channel lost).")
+		p.own()
 		p.sample("osbc_alarm_events_dropped_total", u2i(s.deps.Alarms.Dropped()))
 		if rej := s.deps.Alarms.Rejected(); len(rej) > 0 {
 			p.family("osbc_alarm_events_rejected_total", "counter", "Alarm events a channel skipped because its server refused them for good (400, 413 or 422, three times), since the service started.")
+			p.own()
 			chans := make([]string, 0, len(rej))
 			for c := range rej {
 				chans = append(chans, c)

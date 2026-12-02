@@ -36,13 +36,17 @@ unknown or damaged file stops the service from starting instead of being ignored
 
   | `influxdb` | `url` (`https://host[:port]`), `org`, `bucket`, `token_file`, `server_name`, `ca_file`, `cert_file`, `key_file`, `metrics_every_seconds` | writes each event as a point of the measurement `osbc_alarm_event` (tags `host`, `id`, `kind`, `severity`; fields `seq`, `key`, `title`, `detail`, `acked_by`) to the write API of InfluxDB 2 (`Authorization: Token`, precision ns). With `metrics_every_seconds` (10 to 3600) it also writes the metrics of the SBC ([MONITORING.md](MONITORING.md)) every so often: one point per series, the metric's name as the measurement, its labels and `host` as tags, the number as the field `value`. A failed metrics write is reported once in the service's output when it starts and once when it ends; the alarm for a channel that cannot deliver is the events'. |
 
+  | `otlp` | `url` (`https://collector:4318`, a path prefix is allowed), `bearer_file`, `server_name`, `ca_file`, `cert_file`, `key_file`, `metrics_every_seconds` | OTLP/HTTP in its JSON encoding to an OpenTelemetry collector: each event is one **log record** at `<url>/v1/logs` (resource `service.name=osbc`, `host.name`, `service.version`; severity FATAL for critical, ERROR major, WARN2 minor, WARN warning, INFO for info, cleared and acknowledged; body = title and detail; attributes `event.name`, `alarm.id`, `alarm.key`, `alarm.severity`, `alarm.state`, `alarm.seq`, `alarm.acked_by`). With `metrics_every_seconds` (10 to 3600) the metrics of the SBC ([MONITORING.md](MONITORING.md)) go to `<url>/v1/metrics`: gauges, and cumulative monotonic sums for the counters, the labels as attributes. A bearer token comes from a file only its owner can read. |
+
   ```json
   {"channels": [
     {"name": "ops", "type": "webhook", "url": "https://hooks.example.com/osbc", "ca_file": "/etc/osbc-api/hooks-ca.pem",
      "secret_file": "/etc/osbc-api/hooks.secret", "min_severity": "major"},
     {"name": "siem", "type": "syslog", "addr": "siem.example.com:6514", "ca_file": "/etc/osbc-api/siem-ca.pem"},
     {"name": "tsdb", "type": "influxdb", "url": "https://influx.example.com:8086", "org": "ops", "bucket": "osbc",
-     "token_file": "/etc/osbc-api/influx.token", "ca_file": "/etc/osbc-api/influx-ca.pem", "metrics_every_seconds": 30}
+     "token_file": "/etc/osbc-api/influx.token", "ca_file": "/etc/osbc-api/influx-ca.pem", "metrics_every_seconds": 30},
+    {"name": "otel", "type": "otlp", "url": "https://otel.example.com:4318", "ca_file": "/etc/osbc-api/otel-ca.pem",
+     "bearer_file": "/etc/osbc-api/otel.token", "metrics_every_seconds": 60}
   ]}
   ```
 - **Sources today.** The service decides the license, clock, time-source and audit alarms itself, every 30 s, from what its status shows. The
@@ -52,7 +56,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, SNMPv3, OTLP, the dead-man heartbeat towards
+  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, SNMPv3, the dead-man heartbeat towards
   a collector, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue
