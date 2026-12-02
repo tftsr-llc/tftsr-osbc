@@ -1,0 +1,109 @@
+OSBC-ALARM-MIB DEFINITIONS ::= BEGIN
+
+-- SPDX-License-Identifier: AGPL-3.0-only
+--
+-- The notifications the SBC sends for its alarms over an SNMPv3 channel (docs/ALARMS.md). They are defined under the enterprise number
+-- 32473, which RFC 5612 reserves for documentation: a site that wants them in its own tree gives the channel its own `enterprise` and changes
+-- the number in this module's last line of the identity. Only notifications are sent; nothing in this module can be read or set.
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE, Unsigned32, enterprises
+        FROM SNMPv2-SMI
+    SnmpAdminString
+        FROM SNMP-FRAMEWORK-MIB;
+
+osbcAlarmMib MODULE-IDENTITY
+    LAST-UPDATED "202612010000Z"
+    ORGANIZATION "TFTSR"
+    CONTACT-INFO "Open SBC project"
+    DESCRIPTION  "Alarm notifications of the open session border controller."
+    REVISION     "202612010000Z"
+    DESCRIPTION  "First version."
+    ::= { osbcRoot 10 }
+
+osbcRoot OBJECT IDENTIFIER ::= { enterprises 32473 }
+
+osbcAlarmNotifications OBJECT IDENTIFIER ::= { osbcAlarmMib 0 }
+osbcAlarmObjects       OBJECT IDENTIFIER ::= { osbcAlarmMib 1 }
+
+osbcAlarmId OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "The identifier of the alarm in the catalogue, for example license.grace."
+    ::= { osbcAlarmObjects 1 }
+
+osbcAlarmKey OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "What the alarm is about when it can be about more than one thing (the name of a trunk); empty otherwise."
+    ::= { osbcAlarmObjects 2 }
+
+osbcAlarmSeverity OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "critical, major, minor, warning or info."
+    ::= { osbcAlarmObjects 3 }
+
+osbcAlarmSeq OBJECT-TYPE
+    SYNTAX      Unsigned32
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "The number of the alarm. It names the alarm in the CLI (alarm ack NUMBER) and the API."
+    ::= { osbcAlarmObjects 4 }
+
+osbcAlarmTitle OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "What the alarm says."
+    ::= { osbcAlarmObjects 5 }
+
+osbcAlarmDetail OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "More about this occurrence, cut to 255 octets here (the alarm keeps up to 512); may be empty."
+    ::= { osbcAlarmObjects 6 }
+
+osbcAlarmHost OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "The name of the host that sends the notification."
+    ::= { osbcAlarmObjects 7 }
+
+osbcAlarmAckedBy OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "Who acknowledged the alarm (in an acknowledgement); empty otherwise."
+    ::= { osbcAlarmObjects 8 }
+
+osbcAlarmRaised NOTIFICATION-TYPE
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "An alarm was raised."
+    ::= { osbcAlarmNotifications 1 }
+
+osbcAlarmCleared NOTIFICATION-TYPE
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "An alarm ended: its condition is gone."
+    ::= { osbcAlarmNotifications 2 }
+
+osbcAlarmAcknowledged NOTIFICATION-TYPE
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "A user acknowledged an active alarm."
+    ::= { osbcAlarmNotifications 3 }
+
+osbcAlarmRepeated NOTIFICATION-TYPE
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "A critical alarm is still active, a day after it was last notified."
+    ::= { osbcAlarmNotifications 4 }
+
+END

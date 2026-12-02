@@ -272,7 +272,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	host, _ := os.Hostname()
-	channels, err := alarm.LoadChannels(*alarmFile, host, version)
+	channels, err := alarm.LoadChannels(*alarmFile, host, version, *state)
 	if err != nil {
 		out(stderr, "osbc-api:", err)
 		return 2
