@@ -21,8 +21,8 @@ import (
 var programs = map[string]string{"systemctl": "/usr/bin/systemctl", "kamcmd": "/usr/sbin/kamcmd"}
 
 const (
-	runTimeout = 5 * time.Second
-	maxOutput  = 1 << 20
+	runTimeout = 10 * time.Second
+	maxOutput  = 16 << 20 // the listing of the dialogs of a busy SBC is megabytes
 )
 
 func main() {
@@ -41,6 +41,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, now func
 	fs := flag.NewFlagSet("osbc-sigstatus publish", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	outFile := fs.String("out", sigstatus.DefaultFile, "where the state is written")
+	dialogsFile := fs.String("dialogs-out", sigstatus.DialogsFile, "where the call IDs of the dialogs are written (for the relay reaper)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
 	}
@@ -49,9 +50,26 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, now func
 		return 1
 	}
 	st := sigstatus.Collect(runner, now())
+	// The call IDs of the dialogs, for the reaper that releases relay sessions without one. A listing that cannot be made is not published at all (an empty
+	// one would say that no call is up); the old file grows stale and the reaper does nothing. The status says when the last listing was made, and the
+	// management service alarms when that stops.
+	var dlg *sigstatus.Dialogs
+	if st.Kamailio.Active {
+		if d, err := sigstatus.CollectDialogs(runner, now()); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the dialogs were not listed:", err)
+		} else {
+			dlg = &d
+			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: len(d.CallIDs)}
+		}
+	}
 	if err := sigstatus.Publish(*outFile, st); err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-sigstatus:", err)
 		return 1
+	}
+	if dlg != nil {
+		if err := sigstatus.PublishDialogs(*dialogsFile, *dlg); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus:", err)
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "published kamailio=%s relay=%s\n", state(st.Kamailio), state(st.Relay))
 	return 0

@@ -609,7 +609,7 @@ func TestProbeDetectsUnanchoredMedia(t *testing.T) {
 		weaken(t, f, `if ($var(mediaok) != 1) {
 			if (is_method("ACK")) {`, `if (false) {
 			if (is_method("ACK")) {`)
-		weaken(t, f, `if (rtpengine_manage("replace-origin ICE=remove")) {
+		weaken(t, f, `if (rtpengine_manage("$var(rf)")) {
 					if (msg_apply_changes()) {`, `if (false) {
 					if (msg_apply_changes()) {`)
 		weaken(t, f, `if ($var(mediaok) != 1) {

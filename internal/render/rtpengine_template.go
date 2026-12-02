@@ -31,9 +31,12 @@ interface = 127.0.0.1
 # 22222), which is the one in modparam("rtpengine", "rtpengine_sock", ...).
 # Loopback only; the ng protocol has no authentication.
 listen-ng = 127.0.0.1:22222
+# The same address on TCP, for the release of sessions that nothing holds (osbc-reaper): the list of sessions of a busy relay is larger than a
+# datagram, and over UDP the relay then does not answer.
+listen-tcp-ng = 127.0.0.1:22222
 
-# CLI (listen-cli), HTTP/WS/Prometheus (listen-http, listen-https) and the
-# TCP/UDP ng listeners are not set, so they are disabled.
+# CLI (listen-cli) and HTTP/WS/Prometheus (listen-http, listen-https) are not
+# set, so they are disabled.
 
 # Relay RTP port range (open these in the firewall).
 port-min = 30000

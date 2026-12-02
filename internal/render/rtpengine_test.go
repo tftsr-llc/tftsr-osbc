@@ -48,6 +48,9 @@ func TestTheRelayListensOnThePortOfTheSocket(t *testing.T) {
 	if !strings.Contains(f["rtpengine.conf"], "\nlisten-ng = 127.0.0.1:2223\n") || strings.Contains(f["rtpengine.conf"], "listen-ng = 127.0.0.1:22222") {
 		t.Errorf("listen-ng:\n%s", f["rtpengine.conf"])
 	}
+	if !strings.Contains(f["rtpengine.conf"], "\nlisten-tcp-ng = 127.0.0.1:2223\n") || strings.Contains(f["rtpengine.conf"], "listen-tcp-ng = 127.0.0.1:22222") {
+		t.Errorf("the TCP port of the relay (for the reaper) is not the UDP one:\n%s", f["rtpengine.conf"])
+	}
 	if !strings.Contains(f["kamailio.cfg"], "udp:127.0.0.1:2223") {
 		t.Error("Kamailio must be told the same socket")
 	}

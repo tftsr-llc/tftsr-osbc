@@ -15,6 +15,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 func base() config.Config {
@@ -1730,5 +1731,24 @@ func TestTheEgressScriptLogsOnlyThroughItsLimit(t *testing.T) {
 	}
 	if strings.Count(js, "KSR.warn(") != 1 || strings.Contains(js, "KSR.err(") || strings.Contains(js, "KSR.info(") {
 		t.Errorf("the egress script writes log lines outside warn():\n%s", js)
+	}
+}
+
+func TestTheControlSocketReplyIsLargeEnoughForTheListingOfADialogTable(t *testing.T) {
+	k := mustRender(t, base())["kamailio.cfg"]
+	for _, want := range []string{`modparam("ctl", "binrpc_max_body_size", 16384)`, `modparam("ctl", "binrpc_struct_max_body_size", 1024)`} {
+		if !strings.Contains(k, want) {
+			t.Errorf("no %s: the listing of the dialogs of a busy SBC does not fit the default reply", want)
+		}
+	}
+	if strings.Contains(k, `$(ci{s.len}) > 256`) {
+		t.Error("a Call-ID of more than 256 bytes is refused: that refuses an emergency call for the sake of a housekeeping listing")
+	}
+}
+
+func TestTheRelaySessionOfAnEmergencyCallCarriesTheLabelTheReaperLooksFor(t *testing.T) {
+	k := mustRender(t, base())["kamailio.cfg"]
+	if strings.Count(k, `" label=`+relay.EmergencyLabel+`"`) != 2 {
+		t.Error("the relay flags of an emergency call have no label, in the request route and in the reply of a late-offer call")
 	}
 }

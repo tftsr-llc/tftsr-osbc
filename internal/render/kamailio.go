@@ -107,6 +107,10 @@ modparam("rr", "append_fromtag", 0)
 modparam("ctl", "binrpc", "unix:/run/kamailio/kamailio_ctl")
 # the group of the signalling service may use the socket (osbc-sigstatus, which only reads, is in it); nobody else
 modparam("ctl", "mode", 0660)
+# The listing of the dialogs (kamcmd dlg.briefing, for osbc-reaper) of a busy SBC is far above the defaults of the reply (32 KB, and 8 KB for a structure): an
+# error or a cut-short answer would stop the release of orphaned relay sessions at the load where it is needed. These are KB.
+modparam("ctl", "binrpc_max_body_size", 16384)
+modparam("ctl", "binrpc_struct_max_body_size", 1024)
 # Do not fingerprint Kamailio through the 100 Trying reason phrase.
 modparam("tm", "auto_inv_100_reason", "Trying")
 
@@ -680,7 +684,8 @@ request_route {
 	#  - no NUL byte and no ASCII control byte in the identity values, and none longer than 1024
 	#    bytes. A NUL ends a C string, so regex checks cannot see past it while the value is
 	#    relayed whole; the hex form shows every byte, and "^(..)*00" finds an aligned 00;
-	#  - a printable-ASCII Call-ID that is not blank, and a From-tag;
+	#  - a printable-ASCII Call-ID that is not blank (and, like every identity value, at most 1024 bytes: osbc-reaper's listing of dialogs reads that many),
+	#    and a From-tag;
 	#  - a Via branch that starts with the RFC 3261 cookie (compared case-sensitively: =~ is
 	#    case-insensitive in Kamailio), is not empty and is at most 128 bytes, because the call
 	#    slot stores it;
@@ -983,6 +988,11 @@ route[RELAY] {
 	}
 	if ($var(ms) != $null && $var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
+	}
+	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
+	# an emergency call is not released by the network for being quiet.
+	if ($dlg_var(emergency) == "1") {
+		$var(rtpflags) = $var(rtpflags) + " label=osbc-emergency";
 	}
 	# tm builds the CANCEL it sends from the INVITE and never forwards the body of a CANCEL that matches an
 	# INVITE transaction, so a body there protects nothing and refusing it would leave the early dialog (and
@@ -1298,7 +1308,13 @@ onreply_route[MEDIA_REPLY] {
 				}
 			}
 			if ($var(egress) == 0) {
-				if (rtpengine_manage("replace-origin ICE=remove")) {
+				# the session of an emergency call is labelled here too: a late-offer call (no SDP in the INVITE) gets its session from this answer, and
+				# a restart before the ACK must not leave it unlabelled for osbc-reaper
+				$var(rf) = "replace-origin ICE=remove";
+				if ($dlg_var(emergency) == "1") {
+					$var(rf) = $var(rf) + " label=osbc-emergency";
+				}
+				if (rtpengine_manage("$var(rf)")) {
 					if (msg_apply_changes()) {
 						route(SDP_EGRESS);
 						if ($var(egress) == 0) {

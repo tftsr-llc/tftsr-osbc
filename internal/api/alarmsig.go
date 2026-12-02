@@ -26,7 +26,16 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "media.ports.high", "media.ports.critical", "media.reaper.stalled"}
+
+// The use of the relay's ports from which the alarms are raised.
+const (
+	portsHigh     = 70
+	portsCritical = 90
+	portsGap      = 5 // an alarm ends this far below its threshold
+
+	dialogsStalledAfter = 5 * time.Minute // no listing of the dialogs for this long is an alarm
+)
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
 var emergencyCounters = []string{"cac_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
@@ -45,6 +54,8 @@ type sigTracker struct {
 	emergAt     time.Time
 	emergDetail string
 	missingFrom map[string]time.Time
+	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
+	listedAt    time.Time // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
 	seeded      bool
 }
 
@@ -70,6 +81,10 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
 			}
+		case "media.ports.high":
+			t.portsLevel = max(t.portsLevel, 1)
+		case "media.ports.critical":
+			t.portsLevel = 2
 		}
 	}
 }
@@ -107,6 +122,46 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	if st.Relay.Present && !st.Relay.Active {
 		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
+	}
+	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
+		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled")
+		t.portsLevel = 0
+	}
+	// The listing of the dialogs is what keeps the reaper from releasing the sessions of live calls: when it stops, nothing is reaped and the ports
+	// fill. It is looked for only while there is a relay and the signalling service runs (which lists nothing when it does not).
+	if st.Relay.Present && st.Kamailio.Active {
+		managed = append(managed, "media.reaper.stalled")
+		if t.listedAt.IsZero() {
+			t.listedAt = now
+		}
+		if st.Dialogs != nil && st.Dialogs.Time.After(t.listedAt) {
+			t.listedAt = st.Dialogs.Time
+		}
+		if now.Sub(t.listedAt) >= dialogsStalledAfter {
+			conds = append(conds, alarm.Condition{ID: "media.reaper.stalled", Detail: fmt.Sprintf("the dialogs have not been listed for %s, so no relay session without a dialog is released", now.Sub(t.listedAt).Round(time.Minute))})
+		}
+	} else {
+		t.listedAt = time.Time{}
+	}
+	if st.Ports != nil { // unknown ports are neither an alarm nor an end of one
+		managed = append(managed, "media.ports.high", "media.ports.critical")
+		// raised at 70% and 90%, ended below 65% and 85%: a use that hovers at a threshold must not raise and clear an alarm every half minute
+		p := st.Ports.Percent
+		switch {
+		case p >= portsCritical || (t.portsLevel == 2 && p >= portsCritical-portsGap):
+			t.portsLevel = 2
+		case p >= portsHigh || (t.portsLevel >= 1 && p >= portsHigh-portsGap):
+			t.portsLevel = 1
+		default:
+			t.portsLevel = 0
+		}
+		detail := fmt.Sprintf("%d of %d ports in use (%d%%)", st.Ports.Used, st.Ports.Total, p)
+		if t.portsLevel >= 1 { // the worse alarm adds to the first: the end of the first is not news when things got worse
+			conds = append(conds, alarm.Condition{ID: "media.ports.high", Detail: detail})
+		}
+		if t.portsLevel == 2 {
+			conds = append(conds, alarm.Condition{ID: "media.ports.critical", Detail: detail})
+		}
 	}
 	if st.Kamailio.Active && !st.CountersOK {
 		conds = append(conds, alarm.Condition{ID: "signalling.counters.unknown", Detail: "the control socket gave no counters"})

@@ -5,6 +5,7 @@
 # It does not run as root: the control socket belongs to the signalling service's user (mode 0660, group kamailio) and the program on the other
 # end of it is the signalling service, which handles traffic from outside. It runs as the user osbc-sigstatus, in the group kamailio; `systemctl
 # show` works for anyone. (A DynamicUser would put its directory under the private /run/private, which the management service cannot reach.)
+# It also lists the dialogs (`dlg.briefing`: the call IDs, for osbc-reaper) and reads the kernel's table of bound UDP ports and the relay's configuration: reads only.
 # What the group kamailio gives it is the whole control socket, not a reading of it: anyone in the group could set an entry of the tables there
 # (a TLS trunk marked as verified), and can read the private keys of the TLS contexts. That is why the group has one member besides the signalling
 # service, a user that has no shell and no network and runs this one program: "only reads" is a property of the program, not of the privilege.
@@ -20,7 +21,7 @@ Type=oneshot
 User=osbc-sigstatus
 Group=osbc-sigstatus
 SupplementaryGroups=kamailio
-TimeoutStartSec=30
+TimeoutStartSec=60
 ExecStart=/usr/sbin/osbc-sigstatus publish
 # the directory is made by tmpfiles (osbc.conf) and belongs to the user: a unit that is done takes its RuntimeDirectory with it
 ReadWritePaths=/run/osbc-sigstatus

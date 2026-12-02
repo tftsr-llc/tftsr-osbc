@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
 )
 
 // DefaultFile is where the helper publishes.
@@ -51,6 +53,49 @@ type Status struct {
 	// that showed a certificate naming the trunk.
 	TLSKnown bool     `json:"tls_known"`
 	TLSOK    []string `json:"tls_ok,omitempty"`
+	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
+	// being released, so a listing that stops being made is something to alarm on. Nil when the last attempt failed or Kamailio is not running.
+	Dialogs *DialogsInfo `json:"dialogs,omitempty"`
+	// Ports is how many of the media relay's ports are bound; nil when it could not be read (a relay on another host has none here).
+	Ports *PortUsage `json:"ports,omitempty"`
+}
+
+// DialogsInfo is what the status says of the listing of the dialogs.
+type DialogsInfo struct {
+	Time  time.Time `json:"time"`
+	Count int       `json:"count"`
+}
+
+// PortUsage is the use of the relay's port range.
+type PortUsage struct {
+	Used    int `json:"used"`
+	Total   int `json:"total"`
+	Percent int `json:"percent"`
+}
+
+// ProcTables are the kernel's tables of bound UDP ports and RelayConf is the relay's configuration (variables so that the tests can point them elsewhere).
+var (
+	ProcTables = []string{"/proc/net/udp", "/proc/net/udp6"}
+	RelayConf  = "/etc/rtpengine/rtpengine.conf"
+)
+
+// DialogsFile is where the call IDs of the dialogs are published, next to the status.
+const DialogsFile = "/run/osbc-sigstatus/dialogs.json"
+
+// MaxDialogsAge is how old a published listing of the dialogs may be and still be taken for the dialogs there are.
+const MaxDialogsAge = 90 * time.Second
+
+// maxCallID is the longest Call-ID the signalling service accepts in an initial INVITE (the script refuses an identity value of more than 1024 bytes).
+const maxCallID = 1024
+
+// maxDialogs bounds the listing: the dialog table of the signalling service holds fewer.
+const maxDialogs = 200000
+
+// Dialogs is the call IDs of the dialogs the signalling service holds, as of Time.
+type Dialogs struct {
+	Version int       `json:"version"`
+	Time    time.Time `json:"time"`
+	CallIDs []string  `json:"call_ids"`
 }
 
 // Run runs a command and returns its standard output.
@@ -140,6 +185,9 @@ func clip(s string) string {
 // Collect asks systemd about the two services and the signalling service about its tables. What cannot be read is recorded as unknown.
 func Collect(run Run, now time.Time) Status {
 	st := Status{Version: 1, Time: now.UTC(), Kamailio: unit(run, "kamailio"), Relay: unit(run, "rtpengine")}
+	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
+		st.Ports = ports()
+	}
 	if !st.Kamailio.Active {
 		return st // nothing to ask a service that is not running
 	}
@@ -154,6 +202,104 @@ func Collect(run Run, now time.Time) Status {
 		sort.Strings(st.TLSOK)
 	}
 	return st
+}
+
+// ports reads the use of the relay's port range, or nil when it cannot (the relay is on another host, the tables are not readable).
+func ports() *PortUsage {
+	lo, hi, err := relay.PortRange(RelayConf)
+	if err != nil {
+		return nil
+	}
+	u, err := relay.PortsInUse(ProcTables, lo, hi)
+	if err != nil {
+		return nil
+	}
+	return &PortUsage{Used: u.Used, Total: u.Total, Percent: u.Percent()}
+}
+
+// ParseDialogs reads the call IDs from the output of `kamcmd dlg.briefing`. A call ID is printable ASCII without white space, at most 256 bytes: anything
+// else is an error, because the listing decides which relay sessions are released.
+func ParseDialogs(b []byte) ([]string, error) {
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "error: ") { // anywhere: a listing that ends in an error is not a listing
+			return nil, errors.New("sigstatus: the signalling service refused the listing of the dialogs")
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok || k != "call-id" {
+			continue
+		}
+		v = strings.TrimPrefix(v, " ")
+		if v == "" || len(v) > maxCallID {
+			return nil, errors.New("sigstatus: a dialog has a call id that is empty or too long")
+		}
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x21 || v[i] > 0x7e {
+				return nil, errors.New("sigstatus: a dialog has a call id with a character that does not belong in one")
+			}
+		}
+		if len(out) >= maxDialogs {
+			return nil, errors.New("sigstatus: too many dialogs")
+		}
+		out = append(out, v)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// dialogCount reads how many dialogs the signalling service says it holds (active and early): `kamcmd stats.get_statistics dialog:`.
+func dialogCount(run Run) (int, error) {
+	b, err := run("kamcmd", "-s", kamailioCtl, "stats.get_statistics", "dialog:")
+	if err != nil {
+		return 0, err
+	}
+	n, found := 0, 0
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if !ok || (k != "dialog:active_dialogs" && k != "dialog:early_dialogs") {
+			continue
+		}
+		c, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || c < 0 || c > maxDialogs {
+			return 0, errors.New("sigstatus: the count of dialogs is not a number")
+		}
+		n, found = n+c, found+1
+	}
+	if found != 2 {
+		return 0, errors.New("sigstatus: the count of dialogs is not in the statistics")
+	}
+	return n, nil
+}
+
+// CollectDialogs asks the signalling service for its dialogs: the brief listing (`dlg.briefing`: the call ID and the parties of each, none of the
+// variables of the dialog that carry SDP). It fails, and gives no list, when it cannot, and when the list has fewer dialogs than the service says it
+// had both before and after the listing was made (a listing that was cut short is not the dialogs there are: an empty one says no call is up).
+func CollectDialogs(run Run, now time.Time) (Dialogs, error) {
+	before, err := dialogCount(run)
+	if err != nil {
+		return Dialogs{}, err
+	}
+	b, err := run("kamcmd", "-s", kamailioCtl, "dlg.briefing")
+	if err != nil {
+		return Dialogs{}, err
+	}
+	ids, err := ParseDialogs(b)
+	if err != nil {
+		return Dialogs{}, err
+	}
+	after, err := dialogCount(run)
+	if err != nil {
+		return Dialogs{}, err
+	}
+	if floor := min(before, after); len(ids) < floor {
+		return Dialogs{}, fmt.Errorf("sigstatus: the listing has %d dialogs and the service says it has at least %d", len(ids), floor)
+	}
+	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids}, nil
 }
 
 func table(run Run, name string) (map[string]int64, error) {
@@ -175,6 +321,58 @@ func Publish(path string, st Status) error {
 	if err != nil {
 		return err
 	}
+	return writeAtomic(path, b)
+}
+
+// PublishDialogs writes the listing of the dialogs the same way.
+func PublishDialogs(path string, d Dialogs) error {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, b)
+}
+
+// ReadDialogs reads the published listing with the checks Read makes: a plain file only its owner can write, of a sane size, of this version, not older
+// than MaxDialogsAge (ErrStale) and not from the future.
+func ReadDialogs(path string, now time.Time) (Dialogs, error) {
+	var d Dialogs
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0) //nolint:gosec // the helper's file, checked below
+	if err != nil {
+		return d, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return d, err
+	}
+	const limit = 16 << 20
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > limit {
+		return d, errors.New("sigstatus: the listing of the dialogs is not a plain file that only its owner can write")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return d, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return Dialogs{}, fmt.Errorf("sigstatus: the listing of the dialogs is damaged: %w", err)
+	}
+	if d.Version != 1 {
+		return Dialogs{}, fmt.Errorf("sigstatus: the listing of the dialogs is of version %d", d.Version)
+	}
+	switch age := now.Sub(d.Time); {
+	case age > MaxDialogsAge:
+		return Dialogs{}, ErrStale
+	case age < -time.Minute:
+		return Dialogs{}, errors.New("sigstatus: the listing of the dialogs is from the future")
+	}
+	return d, nil
+}
+
+// writeAtomic writes a file readable by everyone: a temporary file in the same directory, synced, renamed over the old one.
+func writeAtomic(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".status-*")
 	if err != nil {
 		return err

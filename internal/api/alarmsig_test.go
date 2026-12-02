@@ -29,7 +29,9 @@ func ids(cs []alarm.Condition) string {
 
 func up() sigstatus.Status {
 	return sigstatus.Status{Version: 1, Kamailio: sigstatus.Service{Present: true, Active: true, State: "active"}, Relay: sigstatus.Service{Present: true, Active: true, State: "active"},
-		CountersOK: true, Counters: map[string]int64{}}
+		CountersOK: true, Counters: map[string]int64{},
+		// listed far into the future: the tests below move the clock about, and are not about the listing of the dialogs
+		Dialogs: &sigstatus.DialogsInfo{Time: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}}
 }
 
 func TestADownServiceAndAMissingStatusAreAlarms(t *testing.T) {
@@ -248,5 +250,113 @@ func TestTheSignallingAlarmsAreSyncedOnlyWhileTheStatusIsCurrent(t *testing.T) {
 		if _, ok := alarm.Lookup(id); !ok {
 			t.Errorf("%s is not in the catalogue", id)
 		}
+	}
+}
+
+func TestTheRelaysPortsRaiseAnAlarmAtSeventyAndAnotherAtNinetyPercent(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	at := func(p int) (string, []string) {
+		st := up()
+		st.Ports = &sigstatus.PortUsage{Used: p * 100, Total: 10000, Percent: p}
+		c, m := tr.conditions(now, st, nil, nil)
+		return ids(c), m
+	}
+	if got, _ := at(69); got != "" {
+		t.Errorf("69%%: %q", got)
+	}
+	if got, _ := at(70); got != "media.ports.high" {
+		t.Errorf("70%%: %q", got)
+	}
+	if got, _ := at(89); got != "media.ports.high" {
+		t.Errorf("89%%: %q", got)
+	}
+	if got, _ := at(90); got != "media.ports.critical,media.ports.high" {
+		t.Errorf("90%%: %q (the worse one adds to the first: the end of the first is not news when things got worse)", got)
+	}
+	// a use that hovers at a threshold does not raise and clear every half minute
+	for _, step := range []struct {
+		p    int
+		want string
+	}{{86, "media.ports.critical,media.ports.high"}, {84, "media.ports.high"}, {66, "media.ports.high"}, {64, ""}} { // in this order: the state carries
+		if got, _ := at(step.p); got != step.want {
+			t.Errorf("falling to %d%%: %q, want %q", step.p, got, step.want)
+		}
+	}
+	if got, _ := at(69); got != "" {
+		t.Errorf("69%% after the alarm ended: %q", got)
+	}
+	// unknown ports are not an alarm and do not clear one
+	st := up()
+	c, m := tr.conditions(now, st, nil, nil)
+	if ids(c) != "" || strings.Contains(strings.Join(m, ","), "media.ports") {
+		t.Errorf("unknown ports: %q %v", ids(c), m)
+	}
+}
+
+func TestAPortAlarmThatWasRaisedBeforeARestartDoesNotFlapAtTheFirstStatus(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	tr.seed(now, []alarm.Alarm{{ID: "media.ports.critical"}, {ID: "media.ports.high"}})
+	st := up()
+	st.Ports = &sigstatus.PortUsage{Used: 8700, Total: 10000, Percent: 87}
+	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "media.ports.critical,media.ports.high" {
+		t.Errorf("87%% after a restart with critical raised: %q (it ends below 85%%)", ids(c))
+	}
+	var tr2 sigTracker
+	tr2.seed(now, []alarm.Alarm{{ID: "media.ports.high"}})
+	st.Ports = &sigstatus.PortUsage{Used: 6700, Total: 10000, Percent: 67}
+	if c, _ := tr2.conditions(now, st, nil, nil); ids(c) != "media.ports.high" {
+		t.Errorf("67%% with high raised: %q", ids(c))
+	}
+}
+
+func TestThePortAlarmsEndWhenThereIsNoRelayOnTheHostAnyMore(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	st.Relay = sigstatus.Service{} // the unit is gone
+	c, m := tr.conditions(now, st, nil, nil)
+	if ids(c) != "" || !strings.Contains(strings.Join(m, ","), "media.ports.high") || !strings.Contains(strings.Join(m, ","), "media.ports.critical") {
+		t.Errorf("a status with no relay speaks for the port alarms and says none: %q %v", ids(c), m)
+	}
+}
+
+func TestAnAlarmSaysWhenTheDialogsHaveNotBeenListedForAWhile(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	at := func(d time.Duration, listed bool) string {
+		s := st
+		s.Dialogs = nil
+		if listed {
+			s.Dialogs = &sigstatus.DialogsInfo{Time: t0.Add(d), Count: 3}
+		}
+		c, _ := tr.conditions(t0.Add(d), s, nil, nil)
+		return ids(c)
+	}
+	if got := at(0, true); got != "" {
+		t.Errorf("listed: %q", got)
+	}
+	if got := at(4*time.Minute, false); got != "" {
+		t.Errorf("not listed for four minutes: %q", got)
+	}
+	if got := at(6*time.Minute, false); got != "media.reaper.stalled" {
+		t.Errorf("not listed for six minutes: %q", got)
+	}
+	if got := at(7*time.Minute, true); got != "" {
+		t.Errorf("listed again: %q", got)
+	}
+	// a service that is down lists nothing: that is signalling.down, not this
+	down := up()
+	down.Kamailio = sigstatus.Service{Present: true, State: "failed"}
+	if c, _ := tr.conditions(t0.Add(20*time.Minute), down, nil, nil); strings.Contains(ids(c), "media.reaper.stalled") {
+		t.Errorf("%q", ids(c))
+	}
+	// and a host with no relay has nothing to reap
+	norelay := up()
+	norelay.Relay = sigstatus.Service{}
+	if c, _ := tr.conditions(t0.Add(40*time.Minute), norelay, nil, nil); strings.Contains(ids(c), "media.reaper.stalled") {
+		t.Errorf("%q", ids(c))
 	}
 }

@@ -90,6 +90,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `signalling.down` | critical | The signalling service is not running |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
+| `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
+| `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
+| `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
 | `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused emergency calls and TLS trunks are not watched |
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |

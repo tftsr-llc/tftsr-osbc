@@ -27,6 +27,7 @@
 //	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
 //	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
 //	hold-call        establish a call, signal /work/established, wait for /work/continue, then hang up
+//	hold-emergency-call  the same with an emergency marker (Resource-Priority) on the INVITE
 //	answer-media-failure  relay an INVITE, signal /work/invite-seen, wait for /work/go (the test stops the
 //	                 media relay meanwhile), then answer; prints whether the trunk's media address leaked
 //	reject-initial   the trunk refuses the call's first INVITE with 486
@@ -276,8 +277,13 @@ func (e *env) trunkReply(req, status, tag string, record bool) {
 // establish runs INVITE -> 200 -> ACK and returns the call, the Record-Route
 // value the SBC added, and the INVITE the trunk saw.
 func (e *env) establish(id string) (c *call, rr string, ok bool) {
+	return e.establishWith(id, func(m string) string { return m })
+}
+
+// establishWith is establish with a change to the first INVITE (a header that marks it as an emergency call, for one).
+func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
-	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
 	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
 	if inv == "" {
 		return c, "", false
@@ -802,6 +808,19 @@ func waitFor(name string, d time.Duration) bool {
 // holdCall keeps an established call open so the test can inspect the SBC's state.
 func (e *env) holdCall() string {
 	c, rr, ok := e.establish("h1")
+	if !ok {
+		return "FAIL establish"
+	}
+	signal("established")
+	if !waitFor("continue", 30*time.Second) {
+		return "FAIL no-continue-signal"
+	}
+	return e.byeWorks(c, rr)
+}
+
+// holdEmergencyCall is holdCall with an emergency marker (Resource-Priority) on the INVITE.
+func (e *env) holdEmergencyCall() string {
+	c, rr, ok := e.establishWith("he1", func(m string) string { return addHeader(m, "Resource-Priority: esnet.1") })
 	if !ok {
 		return "FAIL establish"
 	}
@@ -2170,6 +2189,8 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "hold-emergency-call":
+		res = e.holdEmergencyCall()
 	case "answer-media-failure":
 		res = e.answerMediaFailure()
 	case "reject-initial":

@@ -307,7 +307,7 @@ func TestARequiredSRTPAnswerIsCheckedBeforeTheRelayProcessesIt(t *testing.T) {
 	reply := k[strings.Index(k, "onreply_route[MEDIA_REPLY] {"):]
 	reply = reply[:strings.Index(reply, "\n}\n")]
 	i := strings.Index(reply, "RTP/SAVP")
-	j := strings.Index(reply, `rtpengine_manage("replace-origin ICE=remove")`)
+	j := strings.Index(reply, `rtpengine_manage("$var(rf)")`)
 	if i < 0 || j < 0 || i > j {
 		t.Errorf("the SRTP check on the answer (at %d) must come before rtpengine_manage (at %d)", i, j)
 	}

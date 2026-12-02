@@ -82,7 +82,7 @@ func unitLines(t *testing.T, rel string) map[string]bool {
 func TestTheShippedUnitIsAsNarrowAsTheHelperIs(t *testing.T) {
 	svc := unitLines(t, "packaging/sbc/osbc-sigstatus.service")
 	for _, want := range []string{"ExecStart=/usr/sbin/osbc-sigstatus publish", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "IPAddressDeny=any", "ProtectSystem=strict", "User=osbc-sigstatus", "SupplementaryGroups=kamailio", "ReadWritePaths=/run/osbc-sigstatus",
-		"RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=yes", "PrivateDevices=yes", "TimeoutStartSec=30"} {
+		"RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=yes", "PrivateDevices=yes", "TimeoutStartSec=60"} {
 		if !svc[want] {
 			t.Errorf("osbc-sigstatus.service lacks %q", want)
 		}
@@ -142,5 +142,43 @@ func TestTheDirectoriesCanBeReachedByWhoNeedsThem(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
+	}
+}
+
+func TestPublishAlsoWritesTheCallIDsOfTheDialogsForTheReaper(t *testing.T) {
+	dir := t.TempDir()
+	status, dlg := filepath.Join(dir, "status.json"), filepath.Join(dir, "dialogs.json")
+	now := func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }
+	withDialogs := func(name string, args ...string) ([]byte, error) {
+		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dlg.briefing" {
+			return []byte("{\n\tcall-id: abc@host\n}\n{\n\tcall-id: def@host\n}\n"), nil
+		}
+		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dialog:" {
+			return []byte("dialog:active_dialogs = 2\ndialog:early_dialogs = 0\n"), nil
+		}
+		return fake(name, args...)
+	}
+	var so, se bytes.Buffer
+	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, withDialogs, now, 1000); code != 0 {
+		t.Fatalf("%d %s", code, se.String())
+	}
+	d, err := sigstatus.ReadDialogs(dlg, now())
+	if err != nil || len(d.CallIDs) != 2 || d.CallIDs[0] != "abc@host" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	// a listing that fails leaves the old file to grow stale: the reaper then does nothing, and the status is published all the same
+	_ = os.Remove(dlg)
+	failing := func(name string, args ...string) ([]byte, error) {
+		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dlg.briefing" {
+			return nil, errors.New("refused")
+		}
+		return fake(name, args...)
+	}
+	so.Reset()
+	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, failing, now, 1000); code != 0 {
+		t.Fatalf("%d %s", code, se.String())
+	}
+	if _, err := os.Stat(dlg); err == nil {
+		t.Error("a listing that failed was published as if it were empty")
 	}
 }

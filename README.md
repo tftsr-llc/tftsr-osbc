@@ -29,6 +29,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 - **Network interface roles:** `interfaces[]` names the host's links (NIC, VLAN, bond) and their roles (management, service, HA); the listener and the media addresses must be on
   the links that may carry them, and the SBC renders a firewall per role keyed on the interface a packet comes in on, so a scan of each link finds only that role's ports; and the host's own network (bonds, VLANs, addresses, gateways, MTU) is configured from the model through
   NetworkManager, with a way back when a change cuts the SBC off ([NETWORK.md](docs/NETWORK.md)).
+- **Media relay hygiene:** `osbc-reaper` releases relay sessions that no dialog holds any more (what a restart of the signalling service leaves), and alarms say when 70% and 90% of the relay's ports are in use ([CONFIG.md](docs/CONFIG.md#the-relay-session-reaper-osbc-reaper)).
 - **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
 **Management**
@@ -51,7 +52,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 security-relevant scenarios.
 
 Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, several service links in the signaling, the HA link,
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), the relay that cleans up media sessions after a restart, certificate expiry and CRL/OCSP handling, and the MSRP relay.
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), certificate expiry and CRL/OCSP handling, and the MSRP relay.
 
 ## Docs
 

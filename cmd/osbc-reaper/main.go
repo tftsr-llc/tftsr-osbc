@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-reaper releases the media relay's sessions that no dialog of the signalling service holds any more (what a restart of the signalling
+// service leaves: the call's BYE finds no dialog and the relay is never told). It runs as a user of its own, every minute (osbc-reaper.timer), and does
+// nothing without a fresh listing of the dialogs.
+//
+// A session without a dialog may also be a call that was in progress when the signalling service restarted, and its audio still runs: so only a session
+// that has had no signalling and no media for -idle (an hour) is released, and when 90% of the relay's ports are bound, one that has been quiet for
+// -idle-critical (five minutes): a refusal of a new call, an emergency call too, is worse than the loss of a call nobody is speaking on.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(addr string) relay.Relay { return &relay.Client{Addr: addr, TCP: true} }, time.Now, os.Geteuid()))
+}
+
+// CriticalPercent is the share of the relay's ports from which the short idle time applies.
+const CriticalPercent = 90
+
+func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) relay.Relay, now func() time.Time, euid int) int {
+	out := func(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	fs := flag.NewFlagSet("osbc-reaper", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dialogs := fs.String("dialogs", sigstatus.DialogsFile, "the listing of the dialogs the helper publishes")
+	status := fs.String("status", sigstatus.DefaultFile, "the published status (for the use of the relay's ports)")
+	conf := fs.String("relay-conf", "/etc/rtpengine/rtpengine.conf", "the relay's configuration: its TCP control port (listen-tcp-ng) is the one asked")
+	idle := fs.Duration("idle", time.Hour, "release a session without a dialog that has had no signalling and no media for this long")
+	idleCritical := fs.Duration("idle-critical", 5*time.Minute, "the same, when 90% of the relay's ports are bound")
+	max := fs.Int("max", 500, "release at most this many sessions in one run")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return 2
+	}
+	if *idle < 5*time.Minute || *idleCritical < 5*time.Minute || *idleCritical > *idle || *max < 1 || *max > 10000 {
+		out(stderr, "osbc-reaper: -idle is at least 5 minutes, -idle-critical at least 5 minutes (longer than the age of the listing of dialogs) and not more than -idle, -max 1 to 10000")
+		return 2
+	}
+	if euid == 0 {
+		out(stderr, "osbc-reaper: does not run as root: the unit runs it as a user of its own")
+		return 1
+	}
+	t := now()
+	// whether there is a relay on this host, and how full its ports are, is what the helper published a moment ago
+	st, err := sigstatus.Read(*status, t)
+	if err != nil {
+		out(stderr, "osbc-reaper: no current status, so no session is released:", err)
+		return 1
+	}
+	if !st.Relay.Present {
+		out(stdout, "osbc-reaper: no media relay on this host")
+		return 0
+	}
+	if !st.Relay.Active { // media.relay.down alarms; a reaper that fails every minute only adds noise
+		out(stdout, "osbc-reaper: the media relay is not running")
+		return 0
+	}
+	addr, err := relay.ListenTCPNG(*conf)
+	if err != nil {
+		out(stderr, "osbc-reaper:", err)
+		return 1
+	}
+	if err := (&relay.Client{Addr: addr}).Check(); err != nil {
+		out(stderr, "osbc-reaper:", err)
+		return 1
+	}
+	d, err := sigstatus.ReadDialogs(*dialogs, t)
+	if err != nil {
+		out(stderr, "osbc-reaper: no fresh listing of the dialogs, so no session is released:", err)
+		return 1
+	}
+	wait := *idle
+	if st.Ports != nil && st.Ports.Percent >= CriticalPercent {
+		wait = *idleCritical
+	}
+	known := make(map[string]bool, len(d.CallIDs))
+	for _, id := range d.CallIDs {
+		known[id] = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	res, err := relay.Reap(ctx, relay.Options{
+		Relay:      newRelay(addr),
+		Dialogs:    func(context.Context) (map[string]bool, error) { return known, nil },
+		Now:        now,
+		Idle:       wait,
+		MaxDeletes: *max,
+	})
+	if err != nil {
+		out(stderr, "osbc-reaper:", err)
+		return 1
+	}
+	out(stdout, fmt.Sprintf("osbc-reaper: %d sessions, %d without a dialog, %d still active, released %d (%d deferred, %d failed, %d not asked, %d of emergency calls kept), idle %s",
+		res.Listed, res.Orphans, res.Active, res.Deleted, res.Deferred, res.Failed, res.Skipped, res.Protected, wait))
+	if res.Failed > 0 {
+		return 1
+	}
+	return 0
+}
