@@ -296,12 +296,16 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		names[i] = c.Name
 	}
 	eng.Register(names...)
+	alarm.ClearStaleHeartbeats(eng, channels, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	actx, acancel := context.WithCancel(context.WithoutCancel(ctx))
 	var alarmWG sync.WaitGroup
 	pushers := 0
 	for _, c := range channels {
 		if c.Metrics != nil {
+			pushers++
+		}
+		if c.Heartbeat != nil && c.HeartbeatEvery > 0 {
 			pushers++
 		}
 	}
@@ -330,6 +334,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 			defer alarmWG.Done()
 			alarm.Run(actx, eng, c.Sink, c.Name, 5*time.Second)
 		}()
+		if c.Heartbeat != nil && c.HeartbeatEvery > 0 {
+			go func() {
+				defer alarmWG.Done()
+				alarm.RunHeartbeat(actx, eng, c, host, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
+			}()
+		}
 		if c.Metrics != nil {
 			go func() {
 				defer alarmWG.Done()

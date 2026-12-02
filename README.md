@@ -7,28 +7,48 @@ enterprise SBC features. It is meant for mission-critical sites such as 911 call
 Deliverables: bare-metal ISO, qcow2 VM image, web GUI, AudioCodes-style CLI, documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status: **M1 Foundation in progress.** See [docs/ROADMAP.md](docs/ROADMAP.md).
+Status (2026-12-02): **M1 Foundation is largely built and the management plane, licensing and alarms have been started ahead of the GUI, the NENA i3
+services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
 ## What works today
 
-- **Call routing:** prefix routes to UDP/TCP trunks, topology-independent dialog handling, call-slot accounting,
-  configurable ring and call timers ([CONFIG.md](docs/CONFIG.md)).
-- **Media anchoring:** RTPEngine relays every call's media; the SBC refuses any SDP (or other body) that would
-  expose a media address other than its own, including ICE candidates, and fails closed
-  ([the egress checker](docs/CONFIG.md#the-egress-checker-osbc-egressjs)). MSRP and nested multipart are refused
-  until they are supported.
-- **Source ACL and flood protection:** deny-by-default allow list (trunks, by address or FQDN, plus `allowed_sources`: IPs, CIDRs of any width, FQDNs), per-source and
-  global INVITE limits with bans for unknown sources, 503 with Retry-After for trusted ones, rate-limited
-  warnings and an explicit shared-memory size; host names are resolved by a timer, never on a call ([CONFIG.md](docs/CONFIG.md#security-source-acl-and-flood-limits)).
-- **Emergency class (licensed, `nena`):** an INVITE with an emergency marker from a configured trunk address is exempt from the INVITE limits and has its own cap ([EMERGENCY.md](docs/EMERGENCY.md)).
-- **Deploying a configuration:** `osbc-render -config osbc.json -root /` validates the document (unknown fields are
-  refused), renders the Kamailio files and installs them atomically under `/etc/kamailio` and `/etc/sysconfig`
-  ([CONFIG.md](docs/CONFIG.md#installing-the-generated-files-osbc-render)).
-- **Config model and renderer:** a validated JSON configuration is rendered into Kamailio files and checked with
-  the real `kamailio -c`; the whole flow is exercised by a real-stack integration suite (`make integration`).
+**Calls and media**
+- **Call routing:** prefix routes (a table lookup, up to 7000 routes) to UDP, TCP or TLS trunks, topology-independent dialog handling, configurable ring
+  and call timers ([CONFIG.md](docs/CONFIG.md)).
+- **Trunks:** alternate addresses with failover of the same call and a per-trunk distribution (`failover`, `round_robin`, `weighted`, `random`);
+  per-trunk call admission control (`max_calls`, a reserve for emergency calls, a rate and burst limit); a redirect policy (a 3xx from a trunk is a 502 unless
+  the trunk passes it).
+- **Media anchoring:** RTPEngine relays every call's media; the SBC refuses any SDP (or other body) that would expose a media address other than its own,
+  including ICE candidates, and fails closed ([the egress checker](docs/CONFIG.md#the-egress-checker-osbc-egressjs)). SRTP toward a trunk
+  (`media_security`). MSRP and nested multipart are refused until they are supported. A call that goes quiet is never released by the network
+  ([EMERGENCY.md](docs/EMERGENCY.md)).
+- **TLS:** a TLS listener, TLS trunks with the server certificate's name checked, mutual TLS, a protocol floor, and a refusal to install a configuration while a
+  private key is unsafe ([CONFIG.md](docs/CONFIG.md)).
+- **Source ACL and flood protection:** deny-by-default allow list, per-source and global INVITE limits with bans for unknown sources, 503 with Retry-After
+  for trusted ones, and a budget on every log line a peer can cause ([CONFIG.md](docs/CONFIG.md#security-source-acl-and-flood-limits)).
+- **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
-Not built yet (see the roadmap): TLS, NENA i3 services (LoST, HELD, SIPREC), the API, CLI and GUI, licensing, HA,
-configuration export/import, in-place upgrades from a mounted ISO (never from the internet), NIC roles (management, service, HA), the images, and the MSRP relay.
+**Management**
+- **`osbc-api` and `osbc-cli`:** an HTTPS REST API (users, tokens, roles, status, audit, configuration) and its command line client, with line editing and tab completion
+  ([API.md](docs/API.md), [CLI.md](docs/CLI.md)). The service runs unprivileged and a root helper applies changes ([OPERATIONS.md](docs/OPERATIONS.md)).
+- **Configuration:** a validated JSON document rendered into Kamailio files and checked with the real `kamailio -c`; candidate, diff, commit, commit-confirm and rollback;
+  export and import of a versioned document (`osbc-render` installs the files atomically).
+- **Audit log:** tamper-evident, chained, rotated, and forwarded to a collector as RFC 5424 over TLS.
+- **Licensing:** a free tier (5 concurrent calls), signed offline licenses with entitlements (unlimited PSAP capacity, editions, perpetual licenses, HA pairs), a grace
+  period, a clock-rollback defence ([LICENSING.md](docs/LICENSING.md)).
+
+**Alarms and monitoring** ([ALARMS.md](docs/ALARMS.md), [MONITORING.md](docs/MONITORING.md))
+- A persistent alarm engine (a closed catalogue, acknowledgement by a named user, a 24-hour repeat of critical alarms) with alarms for the license, the clock, the signalling
+  service, the media relay, TLS trunks and refused emergency calls.
+- Delivery channels with a queue of their own and a severity floor each: TLS syslog, signed webhook, InfluxDB, OTLP (logs and metrics) and SNMPv3 (traps, or informs the receiver
+  confirms; a MIB), plus a heartbeat to every channel so a silent SBC or a broken channel is noticed.
+- Prometheus metrics (`GET /v1/metrics`) and an importable Grafana dashboard.
+
+**Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
+security-relevant scenarios.
+
+Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, network interface roles (management, service, HA),
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), the relay that cleans up media sessions after a restart, certificate expiry and CRL/OCSP handling, and the MSRP relay.
 
 ## Docs
 
@@ -37,7 +57,9 @@ configuration export/import, in-place upgrades from a mounted ISO (never from th
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
 - [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
-- [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
+- [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
+- [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md)
+- [Testing](docs/TESTING.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work
 
 ## Contributing
 

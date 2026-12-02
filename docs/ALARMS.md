@@ -26,8 +26,19 @@ unknown or damaged file stops the service from starting instead of being ignored
   `info`; the default is `info`: all alarms). The audit collector given by `-syslog-addr` is also a channel, named `syslog`. There is no plaintext
   channel and no way to switch the certificate check off. Every file a channel reads (certificates, keys, secrets) must be a plain file, not a link, that group
   and others cannot write, and keys and secrets must not be readable by them either. **A channel with a `min_severity` is only exercised when an event
-  at that level comes**: a broken endpoint is found when the first such alarm is delivered (the heartbeat, when it exists, will exercise every
-  channel). `dropped_events` counts the events the slowest channel lost, not events lost by all.
+  at that level comes**: a broken endpoint is found when the first such alarm is delivered, unless the channel has a heartbeat (below). `dropped_events` counts the events the slowest channel lost, not events lost by all.
+
+  **Heartbeat.** `"heartbeat_seconds": 300` at the top of the channels file (or in one channel, where `0` turns it off) sends every channel, **whatever its
+  `min_severity`**, an event of the kind `heartbeat` (alarm id `heartbeat`, severity `info`, alarm number 0, the detail `every N seconds`) every N seconds
+  (30 to 86400; absent or 0 is never; the first goes out five seconds after the service starts). It is not an alarm: it is not queued (one that waited
+  out an outage and arrived late would say the SBC is alive when it was not), numbered, kept or repeated, and a restart loses none that matter. It does
+  two things. A receiver that stops getting it for a few intervals knows the SBC, or the path to it, is down: an SBC that is silent cannot alarm about itself.
+  And a channel that only critical alarms ever reach is found broken when its heartbeat fails, not when the first critical alarm needs it: after **two**
+  heartbeats in a row that a channel does not take, the alarm `alarm.delivery.failing` is raised for `<channel>:heartbeat`, and it ends at the first one that is
+  taken. In each channel's format: syslog `state="heartbeat"`, severity informational; webhook `"kind":"heartbeat"`; InfluxDB `kind=heartbeat`; OTLP `alarm.state`
+  `heartbeat`; SNMPv3 the notification `<enterprise>.10.0.5` (`osbcAlarmHeartbeat`). Filter heartbeats out of your alarm views by the id `heartbeat`. The audit
+  collector channel named `syslog` (`-syslog-addr`) has none. A channel that is down raises two alarms, `<channel>` (events wait for it) and `<channel>:heartbeat`; the
+  alarm of a heartbeat that is no longer sent (the interval set to 0, the channel renamed) is ended at the next start.
 
   | `type` | Fields | What it does |
   |---|---|---|
@@ -60,8 +71,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, the dead-man heartbeat towards
-  a collector, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
+  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue
 

@@ -247,7 +247,7 @@ func writeFileAtomic(path string, b []byte) error {
 }
 
 // The notifications and their objects, under <enterprise>.10 (docs/OSBC-ALARM-MIB.txt).
-var trapNumber = map[string]int{"raised": 1, "cleared": 2, "acked": 3, "repeated": 4}
+var trapNumber = map[string]int{"raised": 1, "cleared": 2, "acked": 3, "repeated": 4, "heartbeat": 5}
 
 // Send sends the notification. A trap is not acknowledged: a send that did not fail is a delivery as far as the SBC can tell, and a trap lost on
 // the way is lost (delivery over UDP, which SNMP notifications use, is at most once; an alarm that must not be missed should also go to a channel

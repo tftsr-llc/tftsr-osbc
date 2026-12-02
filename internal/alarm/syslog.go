@@ -100,6 +100,8 @@ func FormatSyslog(ev Event, host string) []byte {
 		state, sev = "cleared", 6
 	case "acked":
 		state, sev = "acknowledged", 6
+	case "heartbeat":
+		state, sev = "heartbeat", 6
 	}
 	a := ev.Alarm
 	var b bytes.Buffer
@@ -222,9 +224,14 @@ func (d *deliverer) run(ctx context.Context) int {
 				e.DoneFor(name, last)
 				return n
 			}
-			sctx, cancel := context.WithTimeout(ctx, sendTimeout+dialTimeout)
-			err := d.s.Send(sctx, ev)
-			cancel()
+			var err error
+			if isSelfTimed(d.s) { // the sink takes its turn with ctx and starts its time limit when the turn comes
+				err = d.s.Send(ctx, ev)
+			} else {
+				sctx, cancel := context.WithTimeout(ctx, sendTimeout+dialTimeout)
+				err = d.s.Send(sctx, ev)
+				cancel()
+			}
 			if err != nil {
 				e.DoneFor(name, last)
 				if ctx.Err() == nil {

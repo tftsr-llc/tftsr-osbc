@@ -26,6 +26,7 @@ func main() {
 	engine := flag.String("engine", "", "the engine ID in hexadecimal")
 	state := flag.String("state", "/tmp/snmp-state.json", "the engine state file")
 	inform := flag.Bool("inform", false, "send an INFORM and wait for the receiver to confirm it")
+	kind := flag.String("kind", "raised", "the kind of the event: raised, cleared, acked, repeated or heartbeat")
 	count := flag.Int("count", 1, "how many notifications to send, with one sender (it keeps what it learned of the receiver)")
 	interval := flag.Duration("interval", 0, "the wait between them")
 	detail := flag.String("detail", "", "the detail of the alarm")
@@ -52,7 +53,7 @@ func main() {
 		if *count > 1 {
 			d = fmt.Sprintf("%s #%d", d, i+1)
 		}
-		ev := alarm.Event{Kind: "raised", Time: t, Alarm: alarm.Alarm{Seq: 7, ID: "license.grace", Severity: alarm.Critical, Title: "The license has expired", Detail: d, Raised: t}}
+		ev := alarm.Event{Kind: *kind, Time: t, Alarm: alarm.Alarm{Seq: 7, ID: "license.grace", Severity: alarm.Critical, Title: "The license has expired", Detail: d, Raised: t}}
 		if err := s.Send(context.Background(), ev); err != nil {
 			fmt.Fprintln(os.Stderr, "snmpsend:", err)
 			os.Exit(1)

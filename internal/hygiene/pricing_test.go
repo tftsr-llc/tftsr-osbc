@@ -30,11 +30,11 @@ var (
 
 // files that talk about the price list on purpose (the mirror plan names the file that has to leave the history, this test and the ticket explain the rule)
 var mayNameThePriceList = map[string]bool{
-	"docs/PUBLIC-MIRROR.md":                       true,
-	"internal/hygiene/pricing_test.go":            true,
-	"TICKET_SUMMARY_2026-12-01-remove-pricing.md": true,
-	"internal/ghimport/ghimport.go":               true, // the deny list
-	"internal/ghimport/verify_test.go":            true,
+	"docs/PUBLIC-MIRROR.md":                                    true,
+	"internal/hygiene/pricing_test.go":                         true,
+	"docs/tickets/TICKET_SUMMARY_2026-12-01-remove-pricing.md": true,
+	"internal/ghimport/ghimport.go":                            true, // the deny list
+	"internal/ghimport/verify_test.go":                         true,
 }
 
 func TestThePriceListIsNotInThePublicRepository(t *testing.T) {
@@ -50,7 +50,7 @@ func TestThePriceListIsNotInThePublicRepository(t *testing.T) {
 			}
 			return nil
 		}
-		if rel != "internal/hygiene/pricing_test.go" && rel != "TICKET_SUMMARY_2026-12-01-remove-pricing.md" && aPriceName.MatchString(filepath.Base(rel)) {
+		if rel != "internal/hygiene/pricing_test.go" && rel != "docs/tickets/TICKET_SUMMARY_2026-12-01-remove-pricing.md" && aPriceName.MatchString(filepath.Base(rel)) {
 			t.Errorf("%s: a file that names prices is in the repository: pricing is internal", rel)
 		}
 		b, err := os.ReadFile(path) //nolint:gosec // files of this repository

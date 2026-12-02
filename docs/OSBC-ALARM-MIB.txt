@@ -106,4 +106,10 @@ osbcAlarmRepeated NOTIFICATION-TYPE
     DESCRIPTION "A critical alarm is still active, a day after it was last notified."
     ::= { osbcAlarmNotifications 4 }
 
+osbcAlarmHeartbeat NOTIFICATION-TYPE
+    OBJECTS     { osbcAlarmId, osbcAlarmKey, osbcAlarmSeverity, osbcAlarmSeq, osbcAlarmTitle, osbcAlarmDetail, osbcAlarmHost, osbcAlarmAckedBy }
+    STATUS      current
+    DESCRIPTION "The SBC is running and the path to this receiver works. It is sent at the interval the channel is given (heartbeat_seconds) whatever the channel's severity floor, and is not an alarm: an alarm number of 0, the id heartbeat, severity info. A receiver that stops getting it for several intervals should consider the SBC, or the path to it, down."
+    ::= { osbcAlarmNotifications 5 }
+
 END

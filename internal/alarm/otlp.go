@@ -114,7 +114,7 @@ func otlpSeverity(s Severity, kind string) (int, string) {
 func (o *OTLP) Send(ctx context.Context, ev Event) error {
 	a := ev.Alarm
 	num, text := otlpSeverity(a.Severity, ev.Kind)
-	state := map[string]string{"raised": "raised", "repeated": "raised", "acked": "acknowledged", "cleared": "cleared"}[ev.Kind] // as the syslog channel says it
+	state := map[string]string{"raised": "raised", "repeated": "raised", "acked": "acknowledged", "cleared": "cleared", "heartbeat": "heartbeat"}[ev.Kind] // as the syslog channel says it
 	body := a.Title
 	if a.Detail != "" {
 		body += ": " + a.Detail

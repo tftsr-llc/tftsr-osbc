@@ -150,6 +150,14 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 	if err := restart.Wait(); err != nil {
 		t.Errorf("the second inform across a restart was not confirmed: %v %s", err, restartOut.String())
 	}
+	// a heartbeat is a notification of its own (no alarm behind it), sent as an INFORM too
+	hc := combos[2]
+	hc.user = "i-" + hc.user
+	hargs := []string{"run", "--rm", "--network", "container:" + name, "-v", dir + ":/conf", "osbc-snmptrapd:test", "/conf/snmpsend", "-addr", "127.0.0.1:162", "-user", hc.user, "-auth", hc.auth,
+		"-auth-file", "/conf/auth.pw", "-priv-file", "/conf/priv.pw", "-inform", "-kind", "heartbeat", "-detail", "every 300 seconds"}
+	if out, err := exec.CommandContext(context.Background(), "docker", hargs...).CombinedOutput(); err != nil { //nolint:gosec // a test: docker with arguments the test made
+		t.Errorf("the heartbeat was not confirmed: %v %s", err, out)
+	}
 	// an INFORM with the wrong password is not confirmed (and says why)
 	_ = writeFile(t, dir, "wrong.pw", "wrongpassword\n")
 	wc := combos[2]
@@ -161,6 +169,9 @@ func TestSnmptrapdReadsTheNotifications(t *testing.T) {
 	}
 	time.Sleep(2 * time.Second)
 	il, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
+	if !strings.Contains(string(il), "enterprises.32473.10.0.5") || !strings.Contains(string(il), "every 300 seconds") {
+		t.Error("snmptrapd did not log the heartbeat")
+	}
 	for _, c := range combos {
 		if !strings.Contains(string(il), "inform via "+c.user) {
 			t.Errorf("snmptrapd did not log the inform of %s", c.user)
@@ -193,7 +204,7 @@ func TestTheMIBIsReadByNetSNMP(t *testing.T) {
 		t.Skipf("no image with net-snmp: %v %s", err, out)
 	}
 	for name, want := range map[string]string{"osbcAlarmRaised": ".1.3.6.1.4.1.32473.10.0.1", "osbcAlarmCleared": ".1.3.6.1.4.1.32473.10.0.2", "osbcAlarmAcknowledged": ".1.3.6.1.4.1.32473.10.0.3",
-		"osbcAlarmRepeated": ".1.3.6.1.4.1.32473.10.0.4", "osbcAlarmId": ".1.3.6.1.4.1.32473.10.1.1", "osbcAlarmSeq": ".1.3.6.1.4.1.32473.10.1.4", "osbcAlarmAckedBy": ".1.3.6.1.4.1.32473.10.1.8"} {
+		"osbcAlarmRepeated": ".1.3.6.1.4.1.32473.10.0.4", "osbcAlarmHeartbeat": ".1.3.6.1.4.1.32473.10.0.5", "osbcAlarmId": ".1.3.6.1.4.1.32473.10.1.1", "osbcAlarmSeq": ".1.3.6.1.4.1.32473.10.1.4", "osbcAlarmAckedBy": ".1.3.6.1.4.1.32473.10.1.8"} {
 		out, err := exec.CommandContext(context.Background(), "docker", "run", "--rm", "-v", docs+":/docs:ro", "osbc-snmptrapd:test", "snmptranslate", "-M", "+/docs", "-m", "OSBC-ALARM-MIB", "-On", "OSBC-ALARM-MIB::"+name).CombinedOutput() //nolint:gosec // a test: docker with arguments the test made
 		if err != nil || strings.TrimSpace(string(out)) != want {
 			t.Errorf("%s: %q %v, want %s", name, out, err, want)

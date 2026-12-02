@@ -28,6 +28,9 @@ type Channel struct {
 	MetricsEvery time.Duration
 	// MetricsFormat says which encoding the metrics are given in: "influx" (line protocol) or "otlp" (the JSON of an OTLP metrics request).
 	MetricsFormat string
+	// Heartbeat is the sink the heartbeat goes to (the channel without its severity floor), sent every HeartbeatEvery when that is not zero.
+	Heartbeat      Sink
+	HeartbeatEvery time.Duration
 	// Close drops what the channel holds (a connection).
 	Close func()
 }
@@ -64,13 +67,17 @@ type ChannelConfig struct {
 	EngineID         string `json:"engine_id,omitempty"` // hex; made at the first start when absent
 	Enterprise       string `json:"enterprise,omitempty"`
 	ContextName      string `json:"context_name,omitempty"`
+	// HeartbeatSeconds overrides the file's interval for this channel (0 turns it off).
+	HeartbeatSeconds *int `json:"heartbeat_seconds,omitempty"`
 	// MetricsEverySeconds, for influxdb and otlp, writes the metrics of the SBC ([MONITORING.md]) too, this often (10 to 3600; 0 is not at all).
 	MetricsEverySeconds int `json:"metrics_every_seconds,omitempty"`
 }
 
 // ChannelsFile is the file that says where alarms go.
 type ChannelsFile struct {
-	Channels []ChannelConfig `json:"channels"`
+	// HeartbeatSeconds is how often every channel is sent a heartbeat (30 to 86400; 0 or absent is never); a channel may say its own.
+	HeartbeatSeconds int             `json:"heartbeat_seconds,omitempty"`
+	Channels         []ChannelConfig `json:"channels"`
 }
 
 // MaxChannels bounds the channels file.
@@ -127,6 +134,9 @@ func LoadChannels(path, hostname, version, stateDir string) ([]Channel, error) {
 	if len(cf.Channels) > MaxChannels {
 		return nil, fmt.Errorf("alarm: at most %d channels", MaxChannels)
 	}
+	if err := checkHeartbeat(cf.HeartbeatSeconds); err != nil {
+		return nil, fmt.Errorf("alarm: the channels file: %w", err)
+	}
 	seen := map[string]bool{}
 	var out []Channel
 	for _, c := range cf.Channels {
@@ -135,14 +145,45 @@ func LoadChannels(path, hostname, version, stateDir string) ([]Channel, error) {
 			return nil, fmt.Errorf("alarm: the channel name %q must be unique and match %s", c.Name, channelNameRe)
 		}
 		seen[c.Name] = true
+		if c.HeartbeatSeconds != nil { // before the channel is built, which may write its engine state
+			if err := checkHeartbeat(*c.HeartbeatSeconds); err != nil {
+				closeAll(out)
+				return nil, fmt.Errorf("alarm: channel %q: %w", c.Name, err)
+			}
+		}
 		ch, err := c.build(hostname, version, stateDir)
 		if err != nil {
 			closeAll(out)
 			return nil, fmt.Errorf("alarm: channel %q: %w", c.Name, err)
 		}
+		hb := cf.HeartbeatSeconds
+		if c.HeartbeatSeconds != nil {
+			hb = *c.HeartbeatSeconds
+		}
+		ch.attach(hb)
 		out = append(out, ch)
 	}
 	return out, nil
+}
+
+func checkHeartbeat(s int) error {
+	if s != 0 && (s < alarmMinHeartbeat || s > MaxHeartbeat) {
+		return fmt.Errorf("heartbeat_seconds is 0 (none) or %d to %d", alarmMinHeartbeat, MaxHeartbeat)
+	}
+	return nil
+}
+
+const alarmMinHeartbeat = MinHeartbeat
+
+// attach shares the channel's sink between the alarms and the heartbeat: the alarms go through the severity floor, the heartbeat does not, and both
+// take turns on the connection.
+func (c *Channel) attach(heartbeatSeconds int) {
+	raw, min := c.Sink, Info
+	if f, ok := raw.(*filtered); ok {
+		raw, min = f.inner, f.min
+	}
+	c.Sink, c.Heartbeat = wrapSink(raw, min)
+	c.HeartbeatEvery = time.Duration(heartbeatSeconds) * time.Second
 }
 
 func closeAll(cs []Channel) {
@@ -263,7 +304,7 @@ func (c ChannelConfig) fieldsSet() []string {
 		"min_severity": c.MinSeverity != "", "addr": c.Addr != "", "server_name": c.ServerName != "", "ca_file": c.CAFile != "", "cert_file": c.CertFile != "", "key_file": c.KeyFile != "",
 		"url": c.URL != "", "secret_file": c.SecretFile != "", "bearer_file": c.BearerFile != "", "org": c.Org != "", "bucket": c.Bucket != "", "token_file": c.TokenFile != "",
 		"user": c.User != "", "notify": c.Notify != "", "auth": c.Auth != "", "auth_password_file": c.AuthPasswordFile != "", "priv": c.Priv != "", "priv_password_file": c.PrivPasswordFile != "",
-		"engine_id": c.EngineID != "", "enterprise": c.Enterprise != "", "context_name": c.ContextName != "", "metrics_every_seconds": c.MetricsEverySeconds != 0,
+		"engine_id": c.EngineID != "", "enterprise": c.Enterprise != "", "context_name": c.ContextName != "", "metrics_every_seconds": c.MetricsEverySeconds != 0, "heartbeat_seconds": c.HeartbeatSeconds != nil,
 	} {
 		if set {
 			out = append(out, name)
@@ -278,11 +319,11 @@ var tlsFields = []string{"server_name", "ca_file", "cert_file", "key_file"}
 // allowedFields are the settings each type takes besides name and type: any other that is given is a mistake (an operator who meant one type and
 // wrote the settings of another would get a channel that goes somewhere else than meant), and is refused.
 var allowedFields = map[string][]string{
-	"syslog":   append([]string{"min_severity", "addr"}, tlsFields...),
-	"webhook":  append([]string{"min_severity", "url", "secret_file", "bearer_file"}, tlsFields...),
-	"influxdb": append([]string{"min_severity", "url", "org", "bucket", "token_file", "metrics_every_seconds"}, tlsFields...),
-	"otlp":     append([]string{"min_severity", "url", "bearer_file", "metrics_every_seconds"}, tlsFields...),
-	"snmpv3":   {"min_severity", "addr", "notify", "user", "auth", "auth_password_file", "priv", "priv_password_file", "engine_id", "enterprise", "context_name"},
+	"syslog":   append([]string{"min_severity", "heartbeat_seconds", "addr"}, tlsFields...),
+	"webhook":  append([]string{"min_severity", "heartbeat_seconds", "url", "secret_file", "bearer_file"}, tlsFields...),
+	"influxdb": append([]string{"min_severity", "heartbeat_seconds", "url", "org", "bucket", "token_file", "metrics_every_seconds"}, tlsFields...),
+	"otlp":     append([]string{"min_severity", "heartbeat_seconds", "url", "bearer_file", "metrics_every_seconds"}, tlsFields...),
+	"snmpv3":   {"min_severity", "heartbeat_seconds", "addr", "notify", "user", "auth", "auth_password_file", "priv", "priv_password_file", "engine_id", "enterprise", "context_name"},
 }
 
 func (c ChannelConfig) checkFields() error {
