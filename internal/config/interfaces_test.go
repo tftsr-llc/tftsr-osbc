@@ -17,7 +17,7 @@ func withNICs() Config {
 	c.Interfaces = []Interface{
 		{Name: "eno1", Kind: "ethernet"},
 		{Name: "eno2", Kind: "ethernet"},
-		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1"},
+		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", AllowedSources: []string{"10.0.0.0/24"}},
 		{Name: "eno3", Kind: "ethernet"},
 		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"},
 			Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", MTU: 1500},
@@ -38,7 +38,7 @@ func TestAnInterfaceLayoutThatFollowsTheRulesIsAccepted(t *testing.T) {
 	// two service NICs, one for the signaling and one for the media, and no HA NIC
 	c = withNICs()
 	c.Interfaces = []Interface{
-		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}},
+		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
 		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}},
 		{Name: "eno3", Kind: "ethernet", Role: "service", Carries: []string{"media"}, Addresses: []string{"198.51.100.11/24", "2001:db8::11/64"}},
 	}
@@ -257,5 +257,94 @@ func TestAnErrorDoesNotEchoWhatItWasGivenWithoutLimit(t *testing.T) {
 	c.Interfaces[0].Name = strings.Repeat("x", 5000)
 	if err := c.Validate(); err == nil || len(err.Error()) > 400 {
 		t.Errorf("%d", len(err.Error()))
+	}
+}
+
+func TestTheManagementLinkNeedsTheSourcesThatMayReachIt(t *testing.T) {
+	c := withNICs()
+	c.Interfaces[2].AllowedSources = nil
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "allowed_sources") {
+		t.Fatalf("a management link with no allowed sources would be unreachable, got %v", err)
+	}
+	cases := map[string][]string{
+		"a host name":            {"ops.example.org"},
+		"everyone":               {"0.0.0.0/0"},
+		"everyone on IPv6":       {"::/0"},
+		"wider than /8":          {"10.0.0.0/7"},
+		"wider than /32 on IPv6": {"2001::/16"},
+		"host bits set":          {"10.0.0.1/24"},
+		"twice":                  {"10.0.0.0/24", "10.0.0.0/24"},
+		"white space":            {" 10.0.0.0/24"},
+		"not an address":         {"10.0.0"},
+		"multicast":              {"224.0.0.0/8"},
+		"unspecified":            {"0.0.0.0"},
+	}
+	for name, src := range cases {
+		c := withNICs()
+		c.Interfaces[2].AllowedSources = src
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: %v was accepted", name, src)
+		}
+	}
+	c = withNICs()
+	c.Interfaces[2].AllowedSources = nil
+	for i := 0; i <= MaxAllowedSources; i++ {
+		c.Interfaces[2].AllowedSources = append(c.Interfaces[2].AllowedSources, "10."+strconv.Itoa(i)+".0.0/16")
+	}
+	if err := c.Validate(); err == nil {
+		t.Error("more than the most allowed sources was accepted")
+	}
+}
+
+func TestTheManagementPortsHaveDefaultsAndOnlyTheManagementLinkHasThem(t *testing.T) {
+	c := withNICs()
+	m := c.Management()
+	if m == nil || m.HTTPSPortOrDefault() != 8443 || m.SSHPortOrDefault() != 22 {
+		t.Fatalf("defaults: %+v", m)
+	}
+	c.Interfaces[2].HTTPSPort, c.Interfaces[2].SSHPort = 9443, 2222
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if m := c.Management(); m.HTTPSPortOrDefault() != 9443 || m.SSHPortOrDefault() != 2222 {
+		t.Fatalf("set: %+v", m)
+	}
+	bad := map[string]func(*Config){
+		"api port out of range": func(c *Config) { c.Interfaces[2].HTTPSPort = 70000 },
+		"ssh port negative":     func(c *Config) { c.Interfaces[2].SSHPort = -1 },
+		"the same port twice":   func(c *Config) { c.Interfaces[2].HTTPSPort, c.Interfaces[2].SSHPort = 22, 22 },
+		"sources on a service link": func(c *Config) {
+			c.Interfaces[4].AllowedSources = []string{"10.0.0.0/24"}
+		},
+		"api port on the HA link": func(c *Config) { c.Interfaces[5].HTTPSPort = 8443 },
+	}
+	for name, f := range bad {
+		c := withNICs()
+		f(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if (&Config{}).Management() != nil {
+		t.Error("a configuration without interfaces has no management link")
+	}
+}
+
+func TestAManagementSourceNeedsAnAddressOfItsFamilyOnTheLink(t *testing.T) {
+	c := withNICs() // bond0 has only an IPv4 address
+	c.Interfaces[2].AllowedSources = []string{"2001:db8:1::/48"}
+	if err := c.Validate(); err == nil {
+		t.Error("IPv6 sources on a link with no IPv6 address: the firewall would have no rule for them and nobody could reach the link")
+	}
+	c = withNICs()
+	c.Interfaces[2].AllowedSources = []string{"10.0.0.0/24", "2001:db8:1::/48"} // the IPv6 half has no address either: nothing ever matches it
+	if err := c.Validate(); err == nil {
+		t.Error("a source of a family the link has no address for was accepted")
+	}
+	c = withNICs()
+	c.Interfaces[2].Addresses = []string{"10.0.0.5/24", "2001:db8:1::5/64"}
+	c.Interfaces[2].AllowedSources = []string{"10.0.0.0/24", "2001:db8:1::/48"}
+	if err := c.Validate(); err != nil {
+		t.Error(err)
 	}
 }

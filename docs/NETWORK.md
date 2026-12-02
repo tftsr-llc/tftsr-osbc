@@ -17,7 +17,7 @@ This page is the design of the whole item and says which part is built.
 | Slice | What | State |
 |---|---|---|
 | 1 | The model (`interfaces[]` in the configuration) with its validation, and the check that the addresses of the services are on the links that may carry them. | built |
-| 2 | `nftables` rendered per role, and a live test that scans each link from outside and finds only its role's ports. | open |
+| 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | open |
 | 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). | open |
 | 5 | The HA link in the keepalived and replication work (M4). | open |
@@ -54,6 +54,7 @@ leaves it alone unless asked, see [CONFIG.md](CONFIG.md)).
 | `addresses` | The link's addresses with their prefix length, IPv4 or IPv6, at most 8: `192.0.2.10/24`. |
 | `gateway`, `gateway6` | The IPv4 and IPv6 next hops of the link (a dual-stack link has both): a route for this link's own traffic. On one of the link's networks (`gateway6` may be a link-local address, where an IPv6 router is normally reached), not the network's own or broadcast address, and needs an address of its family on the link. None on the HA link. |
 | `default_route` | The link whose gateways are the host's default routes. At most one link for each address family (IPv4, IPv6). |
+| `allowed_sources`, `https_port`, `ssh_port` | The management link only. **`allowed_sources`** (required, at most 64): the addresses and CIDRs that may reach the API and SSH on this link, IPv4 or IPv6, no host name, no network wider than /8 (IPv4) or /32 (IPv6), no host bits, each once. A management link nobody may reach is refused, so a configuration cannot lock the operator out by leaving the list empty. `https_port` (8443) and `ssh_port` (22) are the ports of the management API and of SSH. |
 | `mtu` | 576 to 9216; at least 1280 with an IPv6 address; a VLAN's is at most its parent's (default 1500); a bond's members take the bond's. |
 
 The rules (a layout that breaks one is refused with the name of the link):
@@ -69,14 +70,69 @@ The rules (a layout that breaks one is refused with the name of the link):
 - **`listen.address` must be an address of a service link that carries signaling, and every `rtpengine.media_addresses` entry an address of a service link that
   carries media.** (Today there is one `listen.address`; several signaling links come with slice 4.)
 
-## Slice 2: the firewall
+## Slice 2: the firewall (built)
 
-`nftables` is rendered from the same model: each link allows only its role's ports, in its own chain, with the rest dropped. **Rules are keyed on the ingress
-interface, not on the link's network** (an operator reaches the management link through its gateway from other subnets). Management: the API and SSH ports, from the
-addresses of an explicit `allowed_sources` list for the management plane (the API already has one). Service: the configured SIP ports and the RTP range on the addresses
-that carry them. HA: the peer's address only, for the heartbeat and replication. ICMP and IPv6 neighbour and router discovery are allowed on every link, from link-local
-sources too (an IPv6 gateway is normally a link-local address). It is installed through the same configuration commit as everything else, and a live test scans each
-link of a multi-link container network from outside and finds only that role's ports.
+`nftables` is rendered from the same model, in one file (`/etc/osbc-firewall/osbc.nft`, from `internal/render/firewall.go`) that creates, deletes and makes again the table
+`inet osbc`: nft reads one file as one transaction, so there is no moment without rules, a file nft refuses changes nothing, and **nothing but our table is
+touched** (a table of the host's own stays). A configuration without `interfaces` renders no file, loads nothing and leaves the host's firewall alone; one that had
+interfaces and no longer does has the table removed.
+
+**Rules are keyed on the ingress interface, not on the link's network** (an operator reaches the management link through its gateway from other subnets). The input
+chain drops by default: loopback, established and related traffic are accepted, invalid packets dropped, and each link with a role jumps to its own chain. **A packet
+from any other interface** (a NIC that only carries a bond or a VLAN, or one that appeared later) **is dropped by the policy**, and the forward chain drops what comes from or goes to these links (the host's other interfaces, containers with published ports, are not ours to stop). Each link's chain ends in a drop, so a rule added later cannot open a link by accident.
+
+| Role | What its chain accepts |
+|---|---|
+| every link | ping and the ICMP errors path discovery needs (rate limited), IPv6 neighbour discovery from any source, link-local included, and MLD from link-local sources (a switch with MLD snooping must hear us). Router advertisements only on a link with `gateway6`. Never router solicitations or redirects. |
+| `management` | TCP to `https_port` and `ssh_port`, **from the `allowed_sources` only, to the link's own addresses only**. Nothing else. A stateless drop of those ports from any other source stands **before** the established rule, so a session that was open when the sources changed does not outlive its source. |
+| `service` | on the address of `listen.address` when it is this link's, when the link carries signaling: UDP, TCP to the configured SIP ports; on the `rtpengine.media_addresses` that are this link's, when it carries media: UDP 30000 to 39999 (the relay's port range). Both only to the address that carries them: the SIP port is not open on the media address, nor the media range on the SIP address. |
+| `ha` | ping and neighbour discovery only, until the peer's address is configured (the HA work, slice 5). |
+
+Because every rule names the link's own destination addresses, **a packet for the management address that arrives on a service link is dropped** (Linux would
+accept it: it uses the weak host model); this is also what makes the confirmation of slice 3 provable over the management link.
+
+**How it is applied.** The file (`/etc/osbc-firewall/osbc.nft`, root only: the distribution's own `/etc/nftables` is left alone) is one of the installed files of a
+configuration commit (`internal/deploy`). The unit `osbc-firewall.service` owns the rules: it checks them (`nft -c`) and loads them, and stopping it removes our table.
+The root helper only asks systemd (`systemctl reload-or-restart osbc-firewall.service`), so **the helper holds no capability of its own** and the Kamailio check it
+runs has none either; the unit has `CAP_NET_ADMIN` and nothing else.
+
+1. **The host is checked first**, with nothing installed: every link with a role must exist on this host and have each address the model gives it. Rules written for
+   a NIC the host does not have would drop everything.
+2. The files are installed, Kamailio's own check runs, and the unit loads the rules (checked first; a refusal, or a failed load, takes the files back out and leaves
+   the rules that were in force). Then the services restart. If a service does not come up, the previous files are put back **and the previous rules are loaded
+   again from them** (or our table removed if there were none); when the files could not be put back, the rules are not touched and the error says so.
+3. **A change of the rules alone restarts nothing**: it does not touch the signalling, and a restart drops its calls.
+4. **An apply that changes nothing loads the rules again** (nft takes the file as one transaction, so this is harmless): it puts them back after something flushed
+   the ruleset, or after the helper was stopped between installing the file and loading it.
+5. At boot the unit loads the file before the network comes up (`Before=network-pre.target`), so no link is up without its rules. If the file is refused at
+   boot the unit fails and the host comes up **without** our table (fail open): this cannot happen to a file that was loaded, but it can after a crash between
+   installing and loading; the next apply of the configuration loads the file again.
+
+**Cutting yourself off.** The rules can lock the operator out in a way nft cannot tell (a source list without the operator's own network, a `https_port` that is not
+the port `osbc-api` listens on, a `ssh_port` that is not sshd's; the same list must also hold the Prometheus scrapers of [MONITORING.md](MONITORING.md)). The model
+refuses what it can see (no sources, sources of a family the link has no address for) and the host check refuses a model the host does not have. For the rest,
+**commit a change of the interfaces with `confirm_seconds`** ([API.md](API.md)): if nobody can confirm, the stored configuration goes back by itself and its rules
+are loaded again. Slice 3 adds a revert that does not depend on the API.
+
+Known and accepted, to be closed by slice 3 (which makes the confirmation mandatory for a network change and ties it to the management link):
+- A commit without `confirm_seconds` is not refused by the server, and `https_port` is not compared with the port `osbc-api` really listens on (`-listen` in
+  `osbc-api.conf`) nor `allowed_sources` with the client that commits.
+- A session that was open before a commit and stays open (a browser's keep-alive) can still send the confirmation after a rule change cut every new connection;
+  the CLI does not keep connections open. Confirm from a new connection.
+- After a failed commit that loaded rules for a configuration that had no interfaces, our table stays loaded until the next apply or reboot.
+- If the host's NICs are renamed, the boot unit loads rules that name links that are not there and everything is dropped. **The way out is the console: boot once
+  with `osbc.firewall=off` on the kernel command line** (the unit then does not load the file), fix `interfaces`, apply. `nft delete table inet osbc` removes the rules
+  of a running host.
+- The 100/s limit on ping is shared by all sources; broadcast and multicast to the SBC are dropped (VRRP will need its own rule in slice 5);
+IPv6 router advertisements are taken only on a link that has `gateway6`, until slice 3 turns them off in the host.
+
+**Tested.** Unit tests render the rules for every shape of layout and read the text (each link's chain, the ports on the right addresses, IPv4 and IPv6 sources, the
+HA link, the NICs with no role, the packaging unit and capabilities). The live test (`make integration`, `internal/render/firewall_integration_test.go`) puts the SBC
+on three Docker networks (management, service, HA) with a client on each, runs listeners on every probed port, **checks that without rules every port answers**, loads
+the rules, and scans each link from outside: the management link shows the API and SSH port to the allowed source and nothing to another source on the same network,
+the service link shows its SIP ports and the media range and nothing else, the management address reached through the service link shows nothing, the HA link shows
+nothing, a connection the SBC starts itself gets its answer, ping is answered on every link, and with the table deleted the scan finds everything open again. The rules of
+a model with IPv6 are checked by nft (the lab's networks are IPv4).
 
 ## Slice 3: the host's network
 

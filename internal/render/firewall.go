@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// FirewallPath is where the rules are installed on the SBC (the name in deploy's table is "osbc.nft").
+const FirewallPath = "/etc/osbc-firewall/osbc.nft"
+
+// FirewallTable is the nftables table the SBC owns. It is the only thing the rules touch: whatever else the host has loaded stays.
+const FirewallTable = "osbc"
+
+// The relay's port range (the port-min and port-max of the rtpengine template; a test keeps them equal).
+const (
+	MediaPortMin = 30000
+	MediaPortMax = 39999
+)
+
+// Firewall renders the nftables rules of the network interface roles (docs/NETWORK.md, slice 2), or "" for a configuration without interfaces
+// (the host's firewall is then not ours to change). The rules are keyed on the interface a packet came in on, not on its network: each link with
+// a role has its own chain, and a packet from any other interface is dropped by the policy. Everything is written from parsed values (addresses
+// through netip, names that matched the name pattern, numbers), never from a raw string of the configuration.
+//
+// The file creates the table, deletes it and makes it again, which nft applies as one transaction: there is no moment without rules, and a file nft
+// refuses changes nothing.
+func Firewall(c config.Config) string {
+	if len(c.Interfaces) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("# " + FirewallPath + " -- generated from the interfaces of the configuration; a change here does not last.\n")
+	b.WriteString("# Each link with a role has its own chain, selected by the interface a packet came in on; any other interface is dropped.\n")
+	b.WriteString("table inet " + FirewallTable + "\n")
+	b.WriteString("delete table inet " + FirewallTable + "\n")
+	b.WriteString("table inet " + FirewallTable + " {\n")
+	b.WriteString("\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n")
+	b.WriteString("\t\tiifname \"lo\" accept\n\t\tct state invalid drop\n")
+	// before the established rule: a session that was open when the sources changed is not kept by it
+	for _, l := range c.Interfaces {
+		if l.Role == config.RoleManagement {
+			for _, r := range managementGuards(l) {
+				b.WriteString("\t\t" + r + "\n")
+			}
+		}
+	}
+	b.WriteString("\t\tct state established,related accept\n")
+	var chains strings.Builder
+	n := 0
+	for _, l := range c.Interfaces {
+		if l.Role == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "\t\tiifname %q jump link_%d\n", l.Name, n)
+		fmt.Fprintf(&chains, "\t# link %s: %s\n\tchain link_%d {\n", l.Name, l.Role, n)
+		for _, r := range linkRules(c, l) {
+			chains.WriteString("\t\t" + r + "\n")
+		}
+		chains.WriteString("\t}\n")
+		n++
+	}
+	b.WriteString("\t}\n")
+	// not a router for these links; forwarding between the host's other interfaces (containers with published ports) is not ours to stop
+	var names []string
+	for _, l := range c.Interfaces {
+		if l.Role != "" {
+			names = append(names, strconv.Quote(l.Name))
+		}
+	}
+	b.WriteString("\t# nothing is forwarded from or to the links of this model\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n")
+	b.WriteString("\t\tiifname " + set(names) + " drop\n\t\toifname " + set(names) + " drop\n\t}\n")
+	b.WriteString(chains.String())
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// managementGuards drop, without looking at the connection's state, what reaches the management ports of the link from a source that is not allowed.
+func managementGuards(l config.Interface) []string {
+	ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
+	var own4, own6, s4, s6 []string
+	for _, a := range l.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			if p.Addr().Is4() {
+				own4 = append(own4, p.Addr().String())
+			} else {
+				own6 = append(own6, p.Addr().String())
+			}
+		}
+	}
+	for _, p := range l.ManagementSources() {
+		if p.Addr().Is4() {
+			s4 = append(s4, p.String())
+		} else {
+			s6 = append(s6, p.String())
+		}
+	}
+	var out []string
+	for _, f := range []struct {
+		fam      string
+		own, src []string
+	}{{"ip", own4, s4}, {"ip6", own6, s6}} {
+		switch {
+		case len(f.own) == 0:
+		case len(f.src) == 0:
+			out = append(out, fmt.Sprintf("iifname %q %s daddr %s tcp dport %s drop", l.Name, f.fam, set(f.own), ports))
+		default:
+			out = append(out, fmt.Sprintf("iifname %q %s daddr %s tcp dport %s %s saddr != %s drop", l.Name, f.fam, set(f.own), ports, f.fam, set(f.src)))
+		}
+	}
+	return out
+}
+
+// linkRules are the rules of one link's chain: ping and neighbour discovery on every link, then what the role allows. A packet that matches none
+// is dropped at the end of the chain.
+func linkRules(c config.Config, l config.Interface) []string {
+	rules := []string{
+		"icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 100/second burst 200 packets accept",
+		"icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } limit rate 100/second burst 200 packets accept",
+		"icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept",
+		// a querier on a switch with MLD snooping must hear us, or it stops sending the neighbour solicitations for our addresses (RFC 4890)
+		"icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 ip6 hoplimit 1 accept",
+	}
+	if l.Gateway6 != "" { // an IPv6 router is expected here; a router advertisement on any other link is not taken (it would give a default route)
+		rules = append(rules, "icmpv6 type nd-router-advert accept")
+	}
+	var own4, own6 []netip.Addr // the link's own addresses: a packet for another address of this host is not for this link (the host accepts it on any link otherwise)
+	for _, a := range l.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			if p.Addr().Is4() {
+				own4 = append(own4, p.Addr())
+			} else {
+				own6 = append(own6, p.Addr())
+			}
+		}
+	}
+	switch l.Role {
+	case config.RoleManagement:
+		ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
+		var s4, s6 []string
+		for _, p := range l.ManagementSources() {
+			if p.Addr().Is4() {
+				s4 = append(s4, p.String())
+			} else {
+				s6 = append(s6, p.String())
+			}
+		}
+		if len(s4) > 0 && len(own4) > 0 {
+			rules = append(rules, fmt.Sprintf("ip saddr %s ip daddr %s tcp dport %s accept", set(s4), set(addrStrings(own4)), ports))
+		}
+		if len(s6) > 0 && len(own6) > 0 {
+			rules = append(rules, fmt.Sprintf("ip6 saddr %s ip6 daddr %s tcp dport %s accept", set(s6), set(addrStrings(own6)), ports))
+		}
+	case config.RoleService:
+		if len(l.Carries) == 0 || carries(l, config.CarriesSignaling) {
+			rules = append(rules, signalingRules(c, own4, own6)...)
+		}
+		if len(l.Carries) == 0 || carries(l, config.CarriesMedia) {
+			rules = append(rules, mediaRules(c, own4, own6)...)
+		}
+	case config.RoleHA:
+		// nothing but ping and neighbour discovery until the peer's address is configured (the HA work, slice 5)
+	}
+	return append(rules, "drop")
+}
+
+func carries(l config.Interface, what string) bool {
+	for _, w := range l.Carries {
+		if w == what {
+			return true
+		}
+	}
+	return false
+}
+
+// signalingRules lets the SIP ports in on the listen address, when it is one of this link's.
+func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
+	a, err := netip.ParseAddr(config.CanonicalHost(c.Listen.Address))
+	if err != nil {
+		return nil
+	}
+	fam, own := "ip", own4
+	if a.Is6() {
+		fam, own = "ip6", own6
+	}
+	if !contains(own, a) {
+		return nil
+	}
+	var out []string
+	if c.Listen.UDPPort != 0 {
+		out = append(out, fmt.Sprintf("%s daddr { %s } udp dport %d accept", fam, a, c.Listen.UDPPort))
+	}
+	if t := ports(c.Listen.TCPPort, c.Listen.TLSPort); t != "" {
+		out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %s accept", fam, a, t))
+	}
+	return out
+}
+
+// mediaRules lets the relay's port range in on the media addresses that are this link's.
+func mediaRules(c config.Config, own4, own6 []netip.Addr) []string {
+	var m4, m6 []string
+	for _, s := range c.RTPEngine.MediaAddresses {
+		a, err := netip.ParseAddr(config.CanonicalHost(s))
+		if err != nil {
+			continue
+		}
+		switch {
+		case a.Is4() && contains(own4, a):
+			m4 = append(m4, a.String())
+		case a.Is6() && contains(own6, a):
+			m6 = append(m6, a.String())
+		}
+	}
+	var out []string
+	if len(m4) > 0 {
+		out = append(out, fmt.Sprintf("ip daddr %s udp dport %d-%d accept", set(m4), MediaPortMin, MediaPortMax))
+	}
+	if len(m6) > 0 {
+		out = append(out, fmt.Sprintf("ip6 daddr %s udp dport %d-%d accept", set(m6), MediaPortMin, MediaPortMax))
+	}
+	return out
+}
+
+func contains(l []netip.Addr, a netip.Addr) bool {
+	for _, x := range l {
+		if x == a {
+			return true
+		}
+	}
+	return false
+}
+
+func addrStrings(l []netip.Addr) []string {
+	out := make([]string, len(l))
+	for i, a := range l {
+		out[i] = a.String()
+	}
+	return out
+}
+
+// set writes a list as an nftables set, in the order it is given.
+func set(l []string) string { return "{ " + strings.Join(l, ", ") + " }" }
+
+// ports writes the distinct non-zero ports, ascending: one port alone, several as a set; "" for none.
+func ports(p ...int) string {
+	var l []int
+	for _, x := range p {
+		if x != 0 && !containsInt(l, x) {
+			l = append(l, x)
+		}
+	}
+	sort.Ints(l)
+	switch len(l) {
+	case 0:
+		return ""
+	case 1:
+		return strconv.Itoa(l[0])
+	}
+	s := make([]string, len(l))
+	for i, x := range l {
+		s[i] = strconv.Itoa(x)
+	}
+	return set(s)
+}
+
+func containsInt(l []int, x int) bool {
+	for _, y := range l {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}

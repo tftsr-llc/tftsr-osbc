@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +46,14 @@ func checkCommand(root string) []string {
 	return []string{"/usr/sbin/kamailio", "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
 }
 
+// The firewall of the network interface roles (docs/NETWORK.md). The rules belong to the unit osbc-firewall.service, which checks them (nft -c) and
+// loads them (nft reads one file as one transaction, so it takes all of the rules or none) and removes our table when it stops. The helper only
+// asks systemd, so it needs no capability of its own. The SBC owns the table "inet osbc" and nothing else.
+var (
+	firewallLoadCommand   = []string{"/usr/bin/systemctl", "reload-or-restart", "osbc-firewall.service"}
+	firewallUnloadCommand = []string{"/usr/bin/systemctl", "stop", "osbc-firewall.service"}
+)
+
 // SystemApplier is the Applier of a real SBC: it renders the configuration, installs the files (all or nothing), runs Kamailio's check,
 // and restarts the service. If the check or the restart fails, the files that were installed before are put back (and the service
 // restarted on them), so that the SBC runs what it ran before. A configuration that changes no file does not restart anything.
@@ -58,6 +68,12 @@ type SystemApplier struct {
 	RestartMedia func(context.Context) error
 	// MediaDown says whether the media relay is not running. Nil means it is running.
 	MediaDown func(context.Context) bool
+	// FirewallHostCheck says whether the host can take the model of the interfaces (each link exists and has its addresses): rules written for a
+	// link the host does not have would drop everything. FirewallLoad checks and loads the installed rules, FirewallUnload removes our table. They
+	// run only for a configuration with interfaces (or one that had them): a configuration without leaves the host's firewall alone. Nil does nothing.
+	FirewallHostCheck func(config.Config) error
+	FirewallLoad      func(context.Context) error
+	FirewallUnload    func(context.Context) error
 }
 
 // NewSystemApplier is a SystemApplier with the real commands.
@@ -68,6 +84,10 @@ func NewSystemApplier(root string) *SystemApplier {
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
 		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
+
+		FirewallHostCheck: hostHasLinks,
+		FirewallLoad:      func(ctx context.Context) error { return run(ctx, firewallLoadCommand) },
+		FirewallUnload:    func(ctx context.Context) error { return run(ctx, firewallUnloadCommand) },
 	}
 }
 
@@ -121,6 +141,13 @@ func (a *SystemApplier) Apply(c config.Config) error {
 	if err != nil {
 		return err
 	}
+	// The host is asked only when the rules change: an unconfirmed change that cut the operator off must still be reverted when the host has
+	// changed since (the revert is an apply of the previous configuration), and a change that leaves the rules alone does not need it.
+	if rules, ok := files["osbc.nft"]; ok && rules != old["osbc.nft"] && a.FirewallHostCheck != nil {
+		if err := a.FirewallHostCheck(c); err != nil {
+			return err
+		}
+	}
 	changed, err := deploy.Install(a.Root, files)
 	if err != nil {
 		return err
@@ -134,7 +161,23 @@ func (a *SystemApplier) Apply(c config.Config) error {
 		defer cancel()
 		return a.MediaDown(ctx)
 	}
+	_, fwNow := files["osbc.nft"]
+	fwCmd := func(f func(context.Context) error) error {
+		if f == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+		defer cancel()
+		return f(ctx)
+	}
 	if len(changed) == 0 {
+		// The rules are loaded again: the file is the one that was loaded (nft takes it as one transaction, so this is harmless), and it puts the
+		// rules back after something flushed the ruleset or the helper stopped between installing the file and loading it.
+		if fwNow {
+			if err := fwCmd(a.FirewallLoad); err != nil {
+				return fmt.Errorf("the firewall rules did not load: %w", err)
+			}
+		}
 		// Nothing to install. A relay that an earlier apply left down is still brought up (Kamailio would probe a relay that is not there).
 		if relayDown() {
 			ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
@@ -145,17 +188,52 @@ func (a *SystemApplier) Apply(c config.Config) error {
 		}
 		return nil
 	}
+	undone := false // the previous files are back: only then are the previous rules those of the file on disk
 	undo := func(why error) error {
 		if rerr := deploy.Restore(a.Root, old); rerr != nil {
 			return fmt.Errorf("%w; and the previous files could not be put back: %w", why, rerr)
 		}
+		undone = true
 		return why
+	}
+	// The rules are loaded before the services restart (the unit checks them, and a load is one transaction), and put back, with the files, when
+	// the services do not come up. A change of the rules alone restarts nothing: it does not touch the signalling, and a restart drops its calls.
+	fwChanged := slices.Contains(changed, "osbc.nft")
+	_, fwBefore := old["osbc.nft"]
+	loadFirewall := func() error {
+		if !fwChanged {
+			return nil
+		}
+		if fwNow {
+			return fwCmd(a.FirewallLoad)
+		}
+		return fwCmd(a.FirewallUnload)
+	}
+	if len(changed) == 1 && fwChanged {
+		if err := loadFirewall(); err != nil {
+			return undo(fmt.Errorf("the firewall rules did not load: %w", err))
+		}
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	cerr := a.Check(ctx)
 	cancel()
 	if cerr != nil {
 		return undo(fmt.Errorf("the kamailio check refused the configuration: %w", cerr))
+	}
+	// firewallBack puts the firewall as it was before this change: the old file is installed again by undo, so the old rules load from it (and when
+	// the files could not be put back, the file on disk is the new one and loading it would say the opposite of what happened).
+	firewallBack := func() error {
+		if !fwChanged || !undone {
+			return nil
+		}
+		if fwBefore {
+			return fwCmd(a.FirewallLoad)
+		}
+		return fwCmd(a.FirewallUnload)
+	}
+	if err := loadFirewall(); err != nil {
+		return undo(fmt.Errorf("the firewall rules did not load: %w", err))
 	}
 	// The relay is restarted when its file changed, or when it is not running (an earlier apply may have left it down, and Kamailio
 	// would then start against a relay that is not there).
@@ -194,6 +272,9 @@ func (a *SystemApplier) Apply(c config.Config) error {
 	}
 	if rerr != nil {
 		err := undo(fmt.Errorf("the services did not restart on the new configuration: %w", rerr))
+		if e := firewallBack(); e != nil {
+			err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
+		}
 		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
 		// cannot keep Kamailio (the signalling) down too.
 		var errs []error
@@ -211,6 +292,36 @@ func (a *SystemApplier) Apply(c config.Config) error {
 			err = fmt.Errorf("%w; and they did not restart on the previous files either: %w", err, errors.Join(errs...))
 		}
 		return err
+	}
+	return nil
+}
+
+// hostHasLinks checks that the host has what the model of the interfaces names: every link with a role exists and has each of its addresses. The rules
+// match on the name of the link and on its addresses and drop the rest, so a model written for another machine would cut it off.
+func hostHasLinks(c config.Config) error {
+	for _, l := range c.Interfaces {
+		if l.Role == "" {
+			continue
+		}
+		dev, err := net.InterfaceByName(l.Name)
+		if err != nil {
+			return fmt.Errorf("the link %q of the interfaces is not on this host: %w", l.Name, err)
+		}
+		have, err := dev.Addrs()
+		if err != nil {
+			return fmt.Errorf("the addresses of the link %q: %w", l.Name, err)
+		}
+		set := map[netip.Addr]bool{}
+		for _, a := range have {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				set[p.Addr()] = true
+			}
+		}
+		for _, a := range l.Addresses {
+			if p, err := netip.ParsePrefix(a); err != nil || !set[p.Addr()] {
+				return fmt.Errorf("the link %q does not have the address %s of the interfaces", l.Name, a)
+			}
+		}
 	}
 	return nil
 }

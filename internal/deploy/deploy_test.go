@@ -805,3 +805,12 @@ func TestWithoutTheRelayFileTheRelayDirectoryIsNotCreated(t *testing.T) {
 		t.Error("etc/rtpengine was created although the file set has no relay file")
 	}
 }
+
+func TestTheFirewallRulesAreInstalledWhereTheBootUnitLoadsThemAndAreOptional(t *testing.T) {
+	if "/"+targets["osbc.nft"].path != render.FirewallPath {
+		t.Errorf("the rules install at %s but the SBC loads %s", targets["osbc.nft"].path, render.FirewallPath)
+	}
+	if !targets["osbc.nft"].optional {
+		t.Error("a configuration without interfaces has no rules file")
+	}
+}

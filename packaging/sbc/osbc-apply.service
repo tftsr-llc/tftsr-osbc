@@ -17,7 +17,7 @@ ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
 TimeoutStartSec=600
 UMask=0022
 
-# What it needs is to write /etc/kamailio, /etc/rtpengine and /etc/sysconfig, run kamailio -c and ask systemd to restart a service. It is root because
+# What it needs is to write /etc/kamailio, /etc/rtpengine, /etc/sysconfig and /etc/osbc-firewall (the firewall rules: osbc-firewall.service loads them, so the helper needs no capability), run kamailio -c and ask systemd to restart a service. It is root because
 # those files belong to root; nothing else is reachable.
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -36,7 +36,7 @@ RestrictNamespaces=yes
 RemoveIPC=yes
 PrivateIPC=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig /var/spool/osbc-apply
+ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig -/etc/osbc-firewall /var/spool/osbc-apply
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

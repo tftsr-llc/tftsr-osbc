@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // The network interfaces of the host and the role each has (docs/NETWORK.md). A configuration without `interfaces` is as it always was: the
@@ -61,6 +62,84 @@ type Interface struct {
 	Gateway6     string `json:"gateway6,omitempty"`
 	DefaultRoute bool   `json:"default_route,omitempty"`
 	MTU          int    `json:"mtu,omitempty"`
+	// AllowedSources, HTTPSPort and SSHPort are for the management link: who may reach the management API and SSH through it (addresses or CIDRs, at
+	// least one: a management link nobody may reach is refused), and the two ports (8443 and 22 by default). The firewall (docs/NETWORK.md) lets
+	// nothing else in on that link.
+	AllowedSources []string `json:"allowed_sources,omitempty"`
+	HTTPSPort      int      `json:"https_port,omitempty"`
+	SSHPort        int      `json:"ssh_port,omitempty"`
+}
+
+// Default ports of the management link.
+const (
+	DefaultHTTPSPort = 8443
+	DefaultSSHPort   = 22
+)
+
+// HTTPSPortOrDefault is the port of the management API on the management link.
+func (n Interface) HTTPSPortOrDefault() int {
+	if n.HTTPSPort == 0 {
+		return DefaultHTTPSPort
+	}
+	return n.HTTPSPort
+}
+
+// SSHPortOrDefault is the SSH port on the management link.
+func (n Interface) SSHPortOrDefault() int {
+	if n.SSHPort == 0 {
+		return DefaultSSHPort
+	}
+	return n.SSHPort
+}
+
+// Management is the management link, or nil when the configuration has no interfaces.
+func (c Config) Management() *Interface {
+	for i := range c.Interfaces {
+		if c.Interfaces[i].Role == RoleManagement {
+			return &c.Interfaces[i]
+		}
+	}
+	return nil
+}
+
+// ManagementSources are the allowed sources of the management link as prefixes, in the order given (call it on a validated configuration).
+func (n Interface) ManagementSources() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range n.AllowedSources {
+		if p, err := parseSourcePrefix(s); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseSourcePrefix reads an address or CIDR of who may reach the management link: unicast, no host bits, not wider than /8 (IPv4) or /32 (IPv6),
+// the same bound the management API's own -allow has.
+func parseSourcePrefix(s string) (netip.Prefix, error) {
+	var p netip.Prefix
+	if strings.Contains(s, "/") {
+		var err error
+		if p, err = netip.ParsePrefix(s); err != nil {
+			return p, bad("allowed source %s must be an IP address or a CIDR", show(s))
+		}
+	} else {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return p, bad("allowed source %s must be an IP address or a CIDR", show(s))
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	a := p.Addr()
+	if !a.IsValid() || a.Zone() != "" || a.Is4In6() || a.IsUnspecified() || a.IsMulticast() || a.IsLoopback() {
+		return p, bad("allowed source %s must be a unicast address or network", show(s))
+	}
+	if p.Masked() != p {
+		return p, bad("allowed source %s has host bits set", show(s))
+	}
+	if (a.Is4() && p.Bits() < 8) || (a.Is6() && p.Bits() < 32) {
+		return p, bad("allowed source %s is wider than /8 (IPv4) or /32 (IPv6)", show(s))
+	}
+	return p, nil
 }
 
 var (
@@ -223,6 +302,13 @@ func (c Config) validateInterfaces() error {
 		default:
 			return bad("interface %q: the role is management, service or ha", n.Name)
 		}
+		if n.Role == RoleManagement {
+			if err := n.validateManagement(); err != nil {
+				return err
+			}
+		} else if len(n.AllowedSources) != 0 || n.HTTPSPort != 0 || n.SSHPort != 0 {
+			return bad("interface %q: allowed_sources, https_port and ssh_port are for the management link", n.Name)
+		}
 		if carried[n.Name] != "" {
 			return bad("interface %q: a link that carries others (a bond member, the parent of a vlan) has no role", n.Name)
 		}
@@ -337,6 +423,48 @@ func (c Config) validateInterfaces() error {
 		if !hasAddr(media, a) {
 			return bad("media address %s is not an address of a service interface that carries media", show(a))
 		}
+	}
+	return nil
+}
+
+// validateManagement checks what the firewall will let reach the management link.
+func (n Interface) validateManagement() error {
+	if len(n.AllowedSources) == 0 {
+		return bad("interface %q: the management link needs allowed_sources (who may reach the API and SSH); with none nobody could", n.Name)
+	}
+	if len(n.AllowedSources) > MaxAllowedSources {
+		return bad("interface %q: more than %d allowed sources", n.Name, MaxAllowedSources)
+	}
+	have := map[bool]bool{} // the families (true: IPv6) of the link's addresses
+	for _, a := range n.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			have[p.Addr().Is6()] = true
+		}
+	}
+	seen := map[netip.Prefix]bool{}
+	for _, s := range n.AllowedSources {
+		p, err := parseSourcePrefix(s)
+		if err != nil {
+			return err
+		}
+		if !have[p.Addr().Is6()] {
+			return bad("interface %q: the allowed source %s is of an address family the link has no address for, so no rule could let it in", n.Name, show(s))
+		}
+		if seen[p] {
+			return bad("interface %q: allowed source %s is listed twice", n.Name, show(s))
+		}
+		seen[p] = true
+	}
+	for _, port := range []struct {
+		field string
+		v     int
+	}{{"https_port", n.HTTPSPort}, {"ssh_port", n.SSHPort}} {
+		if port.v < 0 || port.v > 65535 {
+			return bad("interface %q: %s is 1 to 65535", n.Name, port.field)
+		}
+	}
+	if n.HTTPSPortOrDefault() == n.SSHPortOrDefault() {
+		return bad("interface %q: https_port and ssh_port are the same port", n.Name)
 	}
 	return nil
 }

@@ -40,6 +40,7 @@ var targets = map[string]target{
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
+	"osbc.nft":           {path: "etc/osbc-firewall/osbc.nft", optional: true},               // the firewall rules of the interface roles; absent without interfaces
 	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true}, // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }
 

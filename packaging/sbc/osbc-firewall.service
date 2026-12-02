@@ -1,0 +1,46 @@
+# Installed as /usr/lib/systemd/system/osbc-firewall.service and enabled in the image. Owns the rules: loads the firewall rules of the network interface roles
+# (docs/NETWORK.md) at boot, before the network comes up, so that no link is ever up without them. The file is written by osbc-apply when the
+# configuration has interfaces (internal/render/firewall.go); without it the unit does nothing. nft reads the file as one transaction: the table
+# "inet osbc" is replaced as a whole or not at all, and nothing else of the host's firewall is touched.
+[Unit]
+Description=OSBC firewall rules (one chain per network interface role)
+Documentation=file:///usr/share/doc/osbc/NETWORK.md
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+After=local-fs.target systemd-sysctl.service nftables.service firewalld.service
+ConditionPathExists=/etc/osbc-firewall/osbc.nft
+# the way out of rules that name links the host no longer has: boot once with osbc.firewall=off on the kernel command line, then fix the interfaces
+ConditionKernelCommandLine=!osbc.firewall=off
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/sbin/nft -c -f /etc/osbc-firewall/osbc.nft
+ExecStart=/usr/sbin/nft -f /etc/osbc-firewall/osbc.nft
+# osbc-apply asks for a reload (systemctl reload-or-restart) when the rules change: checked, then loaded as one transaction, so there is no moment
+# without rules. Stopping the unit removes our table and nothing else.
+ExecReload=/usr/sbin/nft -c -f /etc/osbc-firewall/osbc.nft
+ExecReload=/usr/sbin/nft -f /etc/osbc-firewall/osbc.nft
+# only when the file is gone (the apply stops the unit then): a restart must not leave a moment without rules, nor remove them when the new file is refused
+ExecStop=/bin/sh -c 'test -e /etc/osbc-firewall/osbc.nft || ! /usr/sbin/nft list table inet osbc >/dev/null 2>&1 || exec /usr/sbin/nft delete table inet osbc'
+# nft talks netlink to the kernel and needs only this
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=sysinit.target

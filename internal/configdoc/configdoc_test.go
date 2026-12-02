@@ -54,7 +54,7 @@ func full() config.Config {
 	c.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", MAC: "02:00:00:00:00:01"},
 		{Name: "eno2", Kind: "ethernet"},
-		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", DefaultRoute: true, MTU: 1500},
+		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", DefaultRoute: true, MTU: 1500, AllowedSources: []string{"10.0.0.0/24"}, HTTPSPort: 9443, SSHPort: 2222},
 		{Name: "eno3", Kind: "ethernet"},
 		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"}, Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", Gateway6: "fe80::1"},
 	}

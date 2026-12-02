@@ -51,7 +51,12 @@
         ],
         "gateway": "10.0.0.1",
         "default_route": true,
-        "mtu": 1500
+        "mtu": 1500,
+        "allowed_sources": [
+          "10.0.0.0/24"
+        ],
+        "https_port": 9443,
+        "ssh_port": 2222
       },
       {
         "name": "eno3",
