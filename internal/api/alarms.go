@@ -157,6 +157,15 @@ func (s *Server) SyncAlarms() error {
 	s.authAl.seed(s.deps.Now(), s.deps.Alarms.Active())
 	conds = append(conds, s.authAl.conditions(s.deps.Now())...)
 	managed = append(managed, authIDs...)
+	if len(s.deps.DiskPaths) > 0 {
+		s.disk.seed(s.deps.Alarms.Active())
+		dc, errs := s.disk.conditions()
+		for _, e := range errs {
+			s.deps.Logf("api: disk: %s", e)
+		}
+		conds = append(conds, dc...)
+		managed = append(managed, diskIDs...)
+	}
 	if s.deps.Signalling != nil {
 		st, err := s.deps.Signalling()
 		var trunks []string

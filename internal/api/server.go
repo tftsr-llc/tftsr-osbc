@@ -161,6 +161,10 @@ type Deps struct {
 	TLSTrunks  func() []string
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
+	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
+	DiskPaths []DiskPath
+	// diskStatfs replaces the reading of a filesystem (tests only).
+	diskStatfs func(path string) (diskUse, error)
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
 	// process: the request is carried out within a minute or so).
 	AckClock func(by string) error
@@ -272,6 +276,7 @@ type Server struct {
 	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
 	sig      sigTracker
 	authAl   authTracker
+	disk     diskTracker
 }
 
 // A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that
@@ -346,9 +351,16 @@ func New(d Deps) (*Server, error) {
 	if d.Now == nil {
 		d.Now = time.Now // with its monotonic reading: a wall clock that steps must not stretch or cut a window
 	}
+	if err := validateDiskPaths(d.DiskPaths); err != nil {
+		return nil, err
+	}
 	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{}, started: d.Now(),
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
+	s.disk = diskTracker{paths: d.DiskPaths, statfs: realStatfs, logf: d.Logf}
+	if d.diskStatfs != nil {
+		s.disk.statfs = d.diskStatfs
+	}
 	s.routes = append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {

@@ -86,6 +86,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `license.time_sources` | major | The host's time sources are not the ones a subscription license requires |
 | `auth.locked` | minor | Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source |
 | `auth.users.changed` | major | A user was made, deleted or given another role (the alarm says who did it and to whom) |
+| `disk.high` | major | A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room |
+| `disk.critical` | critical | A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full |
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
@@ -146,3 +148,15 @@ the same change again in the hold is not another alarm; at most 32 are kept (the
 
 Both are in memory in the service: after a restart it keeps an alarm that was raised for another hold, with what it said. **Not covered:** a user made, reset or deleted with `osbc-api users ...` on the host (that writes
 `cli.users.*` audit records and does not pass through the service), or by editing the store: whoever has root on the host can do that, and the audit log has the CLI actions.
+
+## Disk space
+
+`disk.high` (major) at 85% and `disk.critical` (critical) at 95% of a filesystem, one alarm for each of the watched directories (`state`: the state directory, with the audit log, the alarms, the users and the configuration;
+`log`: `/var/log`). Each ends 5 points lower (below 80% and below 90%). The use is worked out as `df` does, in blocks and rounded up: what is used against what is used and what the service's user may still use (the blocks reserved for
+root are not counted as free). The detail names the filesystem, its path and size and the limit that was passed, **not** the use, so an alarm that stays raised is not rewritten to a disk that is nearly full.
+
+A filesystem that cannot be read is logged once (and once when it can be read again) and keeps the alarm it has for half an hour of readings, then the alarm ends: an alarm about a use nobody can see cannot be believed. **Limits:**
+the alarm engine keeps its state in the state directory, so an alarm raised when that filesystem is already full (from under 85% to 100% between two readings) cannot be saved: the service logs that it "could not be kept", and
+the alarm is not delivered; the high alarm at 85% is the one that is meant to be seen. A filesystem that is read-only by design (squashfs, an ISO image) reads as full; do not name one. A hung network filesystem would stop the
+alarm round (the reading is not given a timeout), and the names of the watched filesystems are checked when the service starts (the engine's key rule). The path and size are in the alarm, which goes to every channel.
+**Not done:** call detail records (there are none yet).

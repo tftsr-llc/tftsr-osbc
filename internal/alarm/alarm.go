@@ -61,6 +61,8 @@ var Catalogue = []Def{
 	{"license.time_sources", Major, "The host's time sources are not the ones a subscription license requires"},
 	{"auth.locked", Minor, "Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source"},
 	{"auth.users.changed", Major, "A user was made, deleted or given another role (the alarm says who did it and to whom)"},
+	{"disk.high", Major, "A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room"},
+	{"disk.critical", Critical, "A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full"},
 	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},
 	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
 	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},
@@ -150,6 +152,9 @@ type Engine struct {
 }
 
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
+
+// ValidKey says whether the engine accepts a key.
+func ValidKey(k string) bool { return keyRe.MatchString(k) }
 
 // New opens the state file (made, mode 0600, when there is none). A file that cannot be read, is of another version, names an alarm that
 // is not in the catalogue, or can be read by others is refused: the engine does not start from a state it cannot trust.
