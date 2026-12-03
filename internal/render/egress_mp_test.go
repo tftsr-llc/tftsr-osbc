@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// mpCase is a body and a Content-Type, and what the reader of the structure must say of them.
+type mpCase struct {
+	Name   string `json:"name"`
+	CT     string `json:"ct"`
+	Body   string `json:"body"`
+	Want   string `json:"want"`   // "none" (leave it to the relay), "split" or "refuse" (null as well: the config's checks then refuse it)
+	SDP    string `json:"sdp"`    // the SDP bytes it must hand over
+	Reform bool   `json:"reform"` // pre + sdp + post is the body
+}
+
+const mpSDP = "v=0\r\no=- 1 1 IN IP4 10.0.0.5\r\ns=-\r\nc=IN IP4 10.0.0.5\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0\r\n"
+
+func mp(b, typ, content string) string {
+	return "--" + b + "\r\nContent-Type: " + typ + "\r\n\r\n" + content + "\r\n"
+}
+
+func mpCases() []mpCase {
+	alt := mp("alt1", "text/plain", "hello") + mp("alt1", "application/sdp", mpSDP) + "--alt1--\r\n"
+	return []mpCase{
+		{Name: "alternative", CT: "multipart/alternative;boundary=alt1", Body: alt, Want: "split", SDP: mpSDP},
+		{Name: "related with a type parameter first", CT: `multipart/related; type="application/sdp"; boundary="rel 1"`,
+			Body: mp("rel 1", "application/sdp", mpSDP) + mp("rel 1", "application/pidf+xml", "<p/>") + "--rel 1--\r\n", Want: "split", SDP: mpSDP},
+		{Name: "mixed with the SDP as a part: the relay reads it", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + "--b--\r\n", Want: "none"},
+		{Name: "mixed with a nested alternative", CT: "multipart/mixed;boundary=bnd1",
+			Body: mp("bnd1", "multipart/alternative;boundary=alt1", mp("alt1", "text/plain", "hi")+mp("alt1", "application/sdp", mpSDP)+"--alt1--") + mp("bnd1", "application/pidf+xml", "<p/>") + "--bnd1--\r\n", Want: "split", SDP: mpSDP},
+		{Name: "bare line feeds", CT: "multipart/alternative;boundary=alt1", Body: strings.ReplaceAll(alt, "\r\n", "\n"), Want: "split", SDP: strings.ReplaceAll(mpSDP, "\r\n", "\n")},
+		{Name: "a preamble and an epilogue are kept", CT: "multipart/alternative;boundary=alt1", Body: "preamble\r\n" + alt + "epilogue\r\n", Want: "split", SDP: mpSDP},
+		{Name: "folded part header", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: application/sdp;\r\n charset=utf-8\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "split", SDP: mpSDP},
+		{Name: "two SDP parts", CT: "multipart/alternative;boundary=alt1", Body: mp("alt1", "application/sdp", mpSDP) + mp("alt1", "application/sdp", mpSDP) + "--alt1--\r\n", Want: "none"},
+		{Name: "no SDP part", CT: "multipart/alternative;boundary=alt1", Body: mp("alt1", "text/plain", "a") + "--alt1--\r\n", Want: "none"},
+		{Name: "four levels", CT: "multipart/mixed;boundary=d1",
+			Body: mp("d1", "multipart/alternative;boundary=d2", mp("d2", "multipart/related;boundary=d3", mp("d3", "multipart/mixed;boundary=d4", mp("d4", "application/sdp", mpSDP)+"--d4--")+"--d3--")+"--d2--") + "--d1--\r\n", Want: "none"},
+		{Name: "an encoded part", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: application/sdp\r\nContent-Transfer-Encoding: base64\r\n\r\ndj0w\r\n--alt1--\r\n", Want: "none"},
+		{Name: "an encoding the relay cannot read, on another part", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nx\r\n" + mp("alt1", "application/sdp", mpSDP) + "--alt1--\r\n", Want: "none"},
+		{Name: "a repeated part Content-Type", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: text/plain\r\nContent-Type: application/sdp\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "none"},
+		{Name: "no closing delimiter", CT: "multipart/alternative;boundary=alt1", Body: mp("alt1", "application/sdp", mpSDP), Want: "none"},
+		{Name: "a header line that is not a header", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nnot a header\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "none"},
+		{Name: "two boundaries", CT: "multipart/alternative;boundary=a;boundary=b", Body: alt, Want: "none"},
+		{Name: "a boundary of characters that are not allowed", CT: "multipart/alternative;boundary=a\"b", Body: alt, Want: "none"},
+		{Name: "a boundary that is a prefix of another line", CT: "multipart/alternative;boundary=alt", Body: "--alt1\r\nContent-Type: application/sdp\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "none"},
+		{Name: "digest is not read", CT: "multipart/digest;boundary=alt1", Body: alt, Want: "none"},
+		{Name: "a plain SDP", CT: "application/sdp", Body: mpSDP, Want: "none"},
+		{Name: "NUL in the SDP", CT: "multipart/alternative;boundary=alt1", Body: mp("alt1", "application/sdp", "v=0\u0000\r\n") + "--alt1--\r\n", Want: "none"},
+		{Name: "an empty SDP part", CT: "multipart/alternative;boundary=alt1", Body: mp("alt1", "application/sdp", "") + "--alt1--\r\n", Want: "none"},
+		{Name: "17 parts", CT: "multipart/alternative;boundary=alt1", Body: strings.Repeat(mp("alt1", "text/plain", "x"), 16) + mp("alt1", "application/sdp", mpSDP) + "--alt1--\r\n", Want: "none"},
+		{Name: "the compact header names the SDP part", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nc: application/sdp\r\n\r\n" + mpSDP + "\r\n--alt1\r\nContent-Type: text/plain\r\n\r\nx\r\n--alt1--\r\n", Want: "split", SDP: mpSDP},
+		{Name: "the compact header and Content-Type are two", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nc: text/plain\r\nContent-Type: application/sdp\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "none"},
+		{Name: "lone carriage returns are not line ends of the structure", CT: "multipart/alternative;boundary=alt1", Body: strings.ReplaceAll(alt, "\r\n", "\r"), Want: "none"},
+		{Name: "a delimiter after the closing one", CT: "multipart/alternative;boundary=alt1", Body: alt + mp("alt1", "application/sdp", mpSDP) + "--alt1--\r\n", Want: "none"},
+		{Name: "an SDP in the preamble is not a part", CT: "multipart/alternative;boundary=alt1", Body: mpSDP + alt, Want: "split", SDP: mpSDP},
+		{Name: "the inner boundary is the outer one", CT: "multipart/mixed;boundary=b", Body: mp("b", "multipart/alternative;boundary=b", mp("b", "application/sdp", mpSDP)+"--b--") + "--b--\r\n", Want: "none"},
+		{Name: "the inner boundary differs in case only", CT: "multipart/mixed;boundary=bnd", Body: mp("bnd", "multipart/alternative;boundary=BND", mp("BND", "application/sdp", mpSDP)+"--BND--") + "--bnd--\r\n", Want: "split", SDP: mpSDP},
+		{Name: "bytes above 127 are kept", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: text/plain\r\n\r\ncaf\u00e9 \u00ff\r\n--alt1\r\nContent-Type: application/sdp\r\n\r\n" + strings.Replace(mpSDP, "s=-", "s=caf\u00e9", 1) + "\r\n--alt1--\r\n\u00e9", Want: "split", SDP: strings.Replace(mpSDP, "s=-", "s=caf\u00e9", 1)},
+		{Name: "a very long Content-Type", CT: "multipart/alternative;boundary=alt1;" + strings.Repeat("a=b;", 400), Body: alt, Want: "none"},
+		{Name: "more than 16 parameters", CT: "multipart/alternative;" + strings.Repeat("a=b;", 17) + "boundary=alt1", Body: alt, Want: "none"},
+		{Name: "a Content-Type with a control character", CT: "multipart/alternative;boundary=alt1\x01", Body: alt, Want: "none"},
+	}
+}
+
+const mpDriver = `
+var fs = require("fs"), vm = require("vm");
+var KSR = { log: function () {}, pv: { get: function () { return null; }, seti: function () {}, sets: function () {} } };
+global.KSR = KSR;
+vm.runInThisContext(fs.readFileSync(process.argv[2], "utf8"));
+var cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+var out = cases.map(function (c) {
+  var body = Buffer.from(c.body, "utf8").toString("latin1");
+  var r;
+  try { r = mpSplit(body, c.ct); } catch (e) { return { name: c.name, got: "error: " + e }; }
+  if (r === null) { return { name: c.name, got: "none" }; }
+  return { name: c.name, got: "split", sdp: Buffer.from(r.sdp, "latin1").toString("utf8"), reform: (r.pre + r.sdp + r.post) === body };
+});
+console.log(JSON.stringify(out));
+`
+
+// The reader of the structure runs under node here (the script itself runs inside Kamailio, where the live tests drive it).
+func TestTheMultipartReaderFindsTheOneSDPAndLeavesWhatItIsNotSureOf(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	script := egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}})
+	cases := mpCases()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": script, "cases.json": string(b), "driver.js": mpDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Name   string `json:"name"`
+		Got    string `json:"got"`
+		SDP    string `json:"sdp"`
+		Reform bool   `json:"reform"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		g := got[i]
+		if g.Got != c.Want {
+			t.Errorf("%s: %q, want %q", c.Name, g.Got, c.Want)
+			continue
+		}
+		if c.Want == "split" && (g.SDP != c.SDP || !g.Reform) {
+			t.Errorf("%s: handed over %q (pieces put together again: %v), want %q", c.Name, g.SDP, g.Reform, c.SDP)
+		}
+	}
+}
+
+const mpEdgeDriver = `
+var fs = require("fs"), vm = require("vm");
+global.KSR = { log: function () {}, pv: { get: function () { return null; }, seti: function () {}, sets: function () {} } };
+vm.runInThisContext(fs.readFileSync(process.argv[2], "utf8"));
+var cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+console.log(JSON.stringify(cases.map(function (c) { return edgeBad(c.s); })));
+`
+
+// The bytes around the SDP, which the relay is not given, may carry no address and no candidate, in any form, and not an address of the relay either.
+func TestTheBytesAroundTheSDPCarryNoAddressAndNoCandidate(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type edge struct {
+		S   string `json:"s"`
+		Bad bool   `json:"-"`
+	}
+	cases := []struct {
+		name string
+		s    string
+		bad  bool
+	}{
+		{"nothing", "--alt1\r\nContent-Type: text/plain\r\n\r\nhello\r\n--alt1\r\nContent-Type: application/sdp\r\n\r\n", false},
+		{"a PIDF part", "--b\r\nContent-Type: application/pidf+xml\r\n\r\n<presence entity=\"pres:a@example.org\"><ca:NAM>Main St 10.5</ca:NAM></presence>\r\n--b--\r\n", false},
+		{"a connection line", "hello\r\nc=IN IP4 192.0.2.77\r\n", true},
+		{"a connection line with the relay's own address", "c=IN IP4 192.0.2.1\r\n", true},
+		{"a short-form candidate", "a=candidate:1 1 UDP 2130706431 10.0.5 40000 typ host\r\n", true},
+		{"a candidate by host name", "a=candidate:1 1 UDP 2130706431 pbx1.corp.internal 40000 typ host\r\n", true},
+		{"a connection line after a lone carriage return", "x\rc=IN IP6 ::1\r\n", true},
+		{"an origin line", "o=- 1 1 IN IP4 10.0.0.5\r\n", true},
+		{"an address after unicode white space", "\u00c2\u00a0c=IN IP4 10.0.0.5\r\n", true},
+		{"the word candidate in a civic address", "<ca:NAM>Candidate Training Centre</ca:NAM>\r\n", false},
+	}
+	var in []edge
+	for _, c := range cases {
+		in = append(in, edge{S: c.s})
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(in)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpEdgeDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []bool
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		if got[i] != c.bad {
+			t.Errorf("%s: %v, want %v", c.name, got[i], c.bad)
+		}
+	}
+}
+
+// Hostile input is read in bounded time: a Content-Type of thousands of parameters, thousands of folded header lines, a body of nothing but delimiters.
+func TestTheMultipartReaderIsBoundedOnHostileInput(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	hostile := []mpCase{
+		{Name: "parameters", CT: "multipart/alternative;" + strings.Repeat("a=b;", 7000) + "boundary=x", Body: "--x\r\n\r\n--x--\r\n", Want: "none"},
+		{Name: "folded lines", CT: "multipart/alternative;boundary=x", Body: "--x\r\nContent-Type: text/plain\r\n" + strings.Repeat(" a\r\n", 6000) + "\r\nx\r\n--x--\r\n", Want: "none"},
+		{Name: "delimiters", CT: "multipart/alternative;boundary=x", Body: strings.Repeat("--x\r\n", 5000) + "--x--\r\n", Want: "none"},
+		{Name: "newlines", CT: "multipart/alternative;boundary=x", Body: strings.Repeat("\n", 30000), Want: "none"},
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(hostile)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), `"got":"none"`) || strings.Contains(string(out), "error") {
+		t.Errorf("%s", out)
+	}
+}

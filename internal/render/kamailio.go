@@ -858,6 +858,57 @@ route[ENDCALL] {
 	dlg_bye("all");
 }
 
+# route[MP_FLATTEN]: the media relay finds an SDP only as the body or as a part of a top-level multipart/mixed. For an SDP anywhere else in a multipart
+# (multipart/alternative, multipart/related, a multipart inside a multipart) the script reads the structure (osbc-egress.js, osbc_mp_split) and, when it is sure
+# of the one SDP part, the body is replaced by that SDP alone for the relay; route[MP_JOIN] puts the rewritten SDP back between the bytes that were before and after
+# it, with the original Content-Type, so nothing else in the body changes. $var(mpbad) = 1 when the body cannot be put back (the call is refused: media-less).
+route[MP_FLATTEN] {
+	$var(mpflat) = 0;
+	$var(mpbad) = 0;
+	$var(mpedge) = 0;
+	# what is left of a message before this one in this worker must never be put back into this one
+	$var(mpsdp) = "";
+	$var(mppre) = "";
+	$var(mppost) = "";
+	$var(mpjoin) = "";
+	# a second Content-Type header (or a compact one) is a message two readers read differently: left to the checks that refuse it
+	if ($(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null) {
+		return;
+	}
+	jsdt_run("osbc_mp_split");
+	if ($var(mpedge) == 1) {
+		# an address or a candidate outside the SDP part, or the pieces could not be kept: refused before the relay is touched (488: the SDP names an address)
+		$var(mpflat) = 0;
+		$var(mpbad) = 1;
+		$var(egress) = 1;
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "body from $si refused: an address or a candidate outside the SDP part of a multipart body\n");
+		}
+		return;
+	}
+	if ($var(mpflat) == 1) {
+		$var(mpct) = $cT;
+		if (!set_body("$(var(mpsdp){s.decode.hexa})", "application/sdp") || !msg_apply_changes()) {
+			$var(mpbad) = 1;
+		}
+	}
+}
+
+route[MP_JOIN] {
+	$var(mpbad) = 0;
+	if ($var(mpflat) != 1) {
+		return;
+	}
+	jsdt_run("osbc_mp_join");
+	if ($var(mpbad) == 1) {
+		return;
+	}
+	if (!set_body("$(var(mpjoin){s.decode.hexa})", "$var(mpct)") || !msg_apply_changes()) {
+		$var(mpbad) = 1;
+	}
+}
+
 # $var(sdp) = 1 when the message carries an SDP, as the body or as a part of a multipart body
 # (mixed, related, alternative...).
 route[HAS_SDP] {
@@ -1091,11 +1142,15 @@ route[RELAY] {
 			}
 		}
 		if ($var(egress) == 0) {
-			if (rtpengine_manage("$var(rtpflags)")) {
+			route(MP_FLATTEN);
+			if ($var(mpbad) == 0 && rtpengine_manage("$var(rtpflags)")) {
 				if (msg_apply_changes()) {
-					route(SDP_EGRESS);
-					if ($var(egress) == 0) {
-						$var(mediaok) = 1;
+					route(MP_JOIN);
+					if ($var(mpbad) == 0) {
+						route(SDP_EGRESS);
+						if ($var(egress) == 0) {
+							$var(mediaok) = 1;
+						}
 					}
 				}
 			}
@@ -1415,11 +1470,15 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 {{- end}}
-				if (rtpengine_manage("$var(rf)")) {
+				route(MP_FLATTEN);
+				if ($var(mpbad) == 0 && rtpengine_manage("$var(rf)")) {
 					if (msg_apply_changes()) {
-						route(SDP_EGRESS);
-						if ($var(egress) == 0) {
-							$var(mediaok) = 1;
+						route(MP_JOIN);
+						if ($var(mpbad) == 0) {
+							route(SDP_EGRESS);
+							if ($var(egress) == 0) {
+								$var(mediaok) = 1;
+							}
 						}
 					}
 				}

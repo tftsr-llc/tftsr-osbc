@@ -380,6 +380,181 @@ function osbc_srtp() {
   return 1;
 }
 
+// ---- an SDP inside a multipart the media relay cannot read itself ----------------------------------------------------
+// RTPEngine finds the SDP of a message only as the body or as a part of a top-level multipart/mixed. For anything else (multipart/alternative, multipart/related,
+// a multipart inside a multipart) the config hands the relay the SDP alone and puts the rewritten SDP back into the original body, so every other byte crosses
+// as it was sent. The structure is read here, strictly: anything this reader is not sure of (an odd header, an encoded part, more than one SDP, more than
+// three levels, more than 16 parts) leaves the message as it is, and the checks of the config then refuse it as they always did. The result is never trusted
+// for the safety of the message: the whole body that is sent is still checked address by address (osbc_post).
+var MP_MAXDEPTH = 3, MP_MAXPARTS = 16;
+
+// {type, boundary} of a multipart Content-Type value (the four plain multipart types, one boundary of the characters RFC 2046 allows), or null
+function mpBoundary(ct) {
+  if (ct.length > 1024 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(ct)) { return null; }
+  var m = /^[ \t]*multipart\/(mixed|alternative|related|parallel)[ \t]*(;[\s\S]*)?$/i.exec(ct);
+  if (m === null) { return null; }
+  var rest = m[2] || "", boundary = null, p, n = 0;
+  while (rest !== "") {
+    if (++n > 16) { return null; }
+    p = /^;[ \t]*([A-Za-z0-9_.-]+)[ \t]*=[ \t]*(?:"([^"\r\n]*)"|([^ \t;"]+))[ \t]*/.exec(rest);
+    if (p === null) { return null; }
+    if (p[1].toLowerCase() === "boundary") {
+      if (boundary !== null) { return null; }
+      boundary = p[2] !== undefined ? p[2] : p[3];
+    }
+    rest = rest.substring(p[0].length);
+  }
+  if (boundary === null || !/^[0-9A-Za-z'()+_,.\/:=? -]{1,70}$/.test(boundary) || / $/.test(boundary)) { return null; }
+  return { type: m[1].toLowerCase(), boundary: boundary };
+}
+
+// the media type of a part's Content-Type value ("application/sdp"), lower case, or null
+function mpMediaType(v) {
+  var m = /^[ \t]*([A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+)[ \t]*(?:;|$)/.exec(v);
+  return m === null ? null : m[1].toLowerCase();
+}
+
+// the headers of the part that starts at "at" (a part is its header lines, an empty line, its content); {ct, start} where start is the first byte of the content,
+// or null when the headers are not plain (no empty line, a line that is no header, a repeated Content-Type, an encoding other than the identity ones)
+function mpHeaders(body, at, limit) {
+  var i = at, ct = null, sawCT = false, cur = null, nl, line, h;
+  while (i < limit) {
+    nl = body.indexOf("\n", i);
+    if (nl < 0 || nl >= limit) { return null; }
+    line = body.substring(i, nl);
+    if (line.charAt(line.length - 1) === "\r") { line = line.substring(0, line.length - 1); }
+    i = nl + 1;
+    if (line === "") { return { ct: ct, start: i }; }
+    if (/^[ \t]/.test(line)) {
+      if (cur === null) { return null; }
+      cur.value += " " + line.replace(/^[ \t]+/, "");
+      if (cur.name === "content-type") { ct = cur.value; }
+      continue;
+    }
+    h = /^([A-Za-z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+    if (h === null) { return null; }
+    cur = { name: h[1].toLowerCase(), value: h[2] };
+    if (cur.name === "c") { cur.name = "content-type"; } // the compact form of the header (RFC 3261 7.3.3): MIME readers of SIP stacks accept it in a part
+    if (i - at > 4096) { return null; }
+    if (cur.name === "content-type") {
+      if (sawCT) { return null; }
+      sawCT = true;
+      ct = cur.value;
+    } else if (cur.name === "content-transfer-encoding" && !/^[ \t]*(7bit|8bit|binary)[ \t]*$/i.test(cur.value)) {
+      return null;
+    } else if (cur.name === "content-encoding" || cur.name === "e") {
+      return null;
+    }
+  }
+  return null;
+}
+
+// walk the multipart body[from, to) of Content-Type ct; found = {n: SDP parts seen, parts: parts seen, start, end, depth}
+function mpWalk(body, from, to, ct, depth, found) {
+  var bd = mpBoundary(ct);
+  if (bd === null || depth > MP_MAXDEPTH) { return false; }
+  var delim = "--" + bd.boundary, marks = [], i = from, nl, lineEnd, line, k, h, end, typ;
+  while (i < to) {
+    nl = body.indexOf("\n", i);
+    lineEnd = (nl < 0 || nl >= to) ? to : nl;
+    line = body.substring(i, lineEnd);
+    if (line.substring(0, delim.length) === delim && /^(--)?[ \t]*\r?$/.test(line.substring(delim.length))) {
+      marks.push({ at: i, next: lineEnd + 1, close: line.substring(delim.length, delim.length + 2) === "--" });
+    }
+    i = lineEnd + 1;
+  }
+  if (marks.length < 2 || !marks[marks.length - 1].close) { return false; }
+  for (k = 0; k + 1 < marks.length; k++) {
+    if (marks[k].close) { return false; }
+    found.parts++;
+    if (found.parts > MP_MAXPARTS) { return false; }
+    h = mpHeaders(body, marks[k].next, marks[k + 1].at);
+    if (h === null) { return false; }
+    // the content ends before the line end that belongs to the next delimiter (RFC 2046 5.1.1)
+    end = marks[k + 1].at;
+    if (body.charAt(end - 1) === "\n") { end--; if (body.charAt(end - 1) === "\r") { end--; } }
+    if (end < h.start) { end = h.start; }
+    typ = h.ct === null ? "text/plain" : mpMediaType(h.ct);
+    if (typ === null) { return false; }
+    if (typ.substring(0, 10) === "multipart/") {
+      if (!mpWalk(body, h.start, end, h.ct, depth + 1, found)) { return false; }
+    } else if (typ === "application/sdp") {
+      found.n++;
+      found.start = h.start; found.end = end; found.depth = depth;
+    }
+  }
+  return true;
+}
+
+// {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
+function mpSplit(body, ct) {
+  var top = mpBoundary(ct);
+  if (top === null) { return null; }
+  var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0 };
+  if (!mpWalk(body, 0, body.length, ct, 1, found)) { return null; }
+  if (found.n !== 1) { return null; }
+  // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts
+  if (top.type === "mixed" && found.depth === 1) { return null; }
+  var sdp = body.substring(found.start, found.end);
+  if (sdp.length === 0 || sdp.indexOf("\u0000") >= 0) { return null; }
+  return { pre: body.substring(0, found.start), sdp: sdp, post: body.substring(found.end) };
+}
+
+function toHex(s) {
+  var hx = [], q;
+  for (q = 0; q < s.length; q++) { hx.push((s.charCodeAt(q) + 256).toString(16).substring(1)); }
+  return hx.join("");
+}
+
+// A line of the shape of an SDP line (x=...) that carries an address, or an ICE candidate, in the bytes the relay is not given. The relay rewrites only the SDP
+// it is handed (and "ICE=remove" strips only its candidates), so such a line here would cross untouched in a form the address checks of the config do not
+// know (a short form, a decimal, a host name). None is allowed, not even one of the relay's own addresses: the relay did not write it.
+function edgeBad(s) {
+  if (hasCandidate(s)) { return true; }
+  var lines = s.split(/\r\n|\r|\n/), i, m;
+  for (i = 0; i < lines.length; i++) {
+    m = LINE.exec(lines[i]);
+    if (m !== null && /IN[ \t]+IP[46]|[0-9]\.[0-9]|:[0-9a-fA-F]*:|candidate/i.test(m[2])) { return true; }
+  }
+  return false;
+}
+
+// before the relay: set $var(mpflat) to 1, and the three pieces of the body as hex, when the SDP is to be handed over alone; $var(mpedge) is 1 when the
+// bytes around the SDP carry an address or a candidate (the message is refused)
+function osbc_mp_split() {
+  KSR.pv.seti("$var(mpflat)", 0);
+  KSR.pv.seti("$var(mpedge)", 0);
+  try {
+    var body = bodyBytes();
+    var ct = KSR.pv.get("$cT");
+    if (typeof body !== "string" || typeof ct !== "string") { return 1; }
+    var r = mpSplit(body, ct);
+    if (r === null) { return 1; }
+    if (edgeBad(r.pre) || edgeBad(r.post)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
+    // every piece must be stored: a piece that could not be would leave the one of the message before it (another caller's) to be put back
+    if (KSR.pv.sets("$var(mpsdp)", toHex(r.sdp)) !== true || KSR.pv.sets("$var(mppre)", toHex(r.pre)) !== true || KSR.pv.sets("$var(mppost)", toHex(r.post)) !== true) {
+      KSR.pv.seti("$var(mpedge)", 1);
+      return 1;
+    }
+    KSR.pv.seti("$var(mpflat)", 1);
+  } catch (e) { warn("osbc-egress: " + e + "\n"); KSR.pv.seti("$var(mpedge)", 1); }
+  return 1;
+}
+
+// after the relay rewrote the SDP that was handed over alone: the whole body again, as hex ($var(mpjoin)); $var(mpbad) is 1 when it cannot be made
+function osbc_mp_join() {
+  KSR.pv.seti("$var(mpbad)", 1);
+  try {
+    var sdp = bodyBytes();
+    if (typeof sdp !== "string" || sdp.length === 0) { return 1; }
+    var pre = KSR.pv.get("$var(mppre)"), post = KSR.pv.get("$var(mppost)");
+    if (typeof pre !== "string" || typeof post !== "string") { return 1; }
+    if (KSR.pv.sets("$var(mpjoin)", pre + toHex(sdp) + post) !== true) { return 1; }
+    KSR.pv.seti("$var(mpbad)", 0);
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  return 1;
+}
+
 function osbc_pre() {
   var bad = 1;
   try { bad = scan("pre"); } catch (e) { warn("osbc-egress: " + e + "\n"); }

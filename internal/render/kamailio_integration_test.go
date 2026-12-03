@@ -597,21 +597,11 @@ func TestProbeDetectsMissingRequestURICheck(t *testing.T) {
 func TestProbeDetectsUnanchoredMedia(t *testing.T) {
 	s := startSBC(t, func(f Files) {
 		// Skip the media relay entirely on the request path.
-		weaken(t, f, `if (rtpengine_manage("$var(rtpflags)")) {
-				if (msg_apply_changes()) {
-					route(SDP_EGRESS);
-					if ($var(egress) == 0) {
-						$var(mediaok) = 1;`, `if (false) {
-				if (msg_apply_changes()) {
-					route(SDP_EGRESS);
-					if ($var(egress) == 0) {
-						$var(mediaok) = 1;`)
+		weaken(t, f, `if ($var(mpbad) == 0 && rtpengine_manage("$var(rtpflags)")) {`, `if (false) {`)
 		weaken(t, f, `if ($var(mediaok) != 1) {
 			if (is_method("ACK")) {`, `if (false) {
 			if (is_method("ACK")) {`)
-		weaken(t, f, `if (rtpengine_manage("$var(rf)")) {
-					if (msg_apply_changes()) {`, `if (false) {
-					if (msg_apply_changes()) {`)
+		weaken(t, f, `if ($var(mpbad) == 0 && rtpengine_manage("$var(rf)")) {`, `if (false) {`)
 		weaken(t, f, `if ($var(mediaok) != 1) {
 				$var(ok) = 0;`, `if (false) {
 				$var(ok) = 0;`)
@@ -3056,5 +3046,47 @@ func TestProbeDetectsARetransmissionBeingCounted(t *testing.T) {
 	defer s.signalRTPEngine("CONT")
 	if got := s.probeAsyncFor(90*time.Second, "retransmit-slow")(); got != "x_got_503=true" {
 		t.Fatalf("probe failed to detect a retransmission being counted against the limit, got %q", got)
+	}
+}
+
+// The SDP in a multipart the media relay cannot read by itself (multipart/alternative, multipart/related, a multipart inside the top-level one) is anchored all the same,
+// in the request and in the answer, and every byte outside the SDP part crosses as it was sent (the parts, their headers, the boundaries, the Content-Type).
+func TestNestedMultipartSDPIsAnchoredAndTheRestOfTheBodyKeptByteForByte(t *testing.T) {
+	for _, shape := range []string{"mixed", "alt", "related", "mixed-alt"} {
+		got := startSBC(t, nil).probe("nested-" + shape)
+		for _, want := range []string{"trunk=INVITE", "cl=true", "anchored=true", "kept=true", "ct=true", "answer_anchored=true", "answer_kept=true", "answer_ct=true"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+	}
+}
+
+// What the SBC does not read with certainty is refused as before: more multiparts than it follows, and two SDP parts.
+func TestNestedMultipartThatIsTooDeepOrCarriesTwoSDPsIsRefused(t *testing.T) {
+	for _, shape := range []string{"deep", "two-sdp", "alt-leak", "alt-cand"} {
+		got := startSBC(t, nil).probe("nested-" + shape)
+		if !strings.Contains(got, "trunk=none") || (!strings.Contains(got, "SIP/2.0 488") && !strings.Contains(got, "SIP/2.0 503")) {
+			t.Errorf("%s: %q", shape, got)
+		}
+	}
+}
+
+// Mutation: without the step that hands the relay the SDP alone, a multipart/alternative is refused as it was, so the probe above does see the difference.
+func TestProbeDetectsNestedMultipartNotBeingHandedOverAlone(t *testing.T) {
+	s := startSBC(t, func(f Files) {
+		weaken(t, f, "route(MP_FLATTEN);\n\t\t\tif ($var(mpbad) == 0 && rtpengine_manage(\"$var(rtpflags)\")) {", "if (rtpengine_manage(\"$var(rtpflags)\")) {")
+	})
+	if got := s.probe("nested-alt"); !strings.Contains(got, "trunk=none") {
+		t.Fatalf("probe failed to detect the SDP not being handed over alone, got %q", got)
+	}
+}
+
+// An address (or a candidate) in a part the relay is not given does not cross in an answer either: the caller is given a media-less SDP (or none), never the address.
+func TestAnAddressInAnotherPartOfAnAnswerDoesNotReachTheCaller(t *testing.T) {
+	got := startSBC(t, nil).probe("nested-reply-leak")
+	// the caller is given a 200 with a media-less SDP (the answer is not relayed as it came), and never the address
+	if !strings.Contains(got, "trunk=INVITE") || !strings.Contains(got, "answer_leak=false") || !strings.Contains(got, "answer_anchored=false") {
+		t.Fatalf("%q", got)
 	}
 }

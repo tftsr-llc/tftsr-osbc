@@ -169,6 +169,7 @@ type call struct {
 	ip          string
 	branch      int
 	multipart   bool   // INVITE carries SDP plus a PIDF part
+	nested      string // INVITE carries its SDP in a multipart of this shape (see nestedBody)
 	noSDP       bool   // INVITE carries no SDP (late offer)
 	pidfOnly    bool   // INVITE carries only a PIDF-LO body
 	pidfWord    string // ... whose civic text is this (it contains the word "candidate" without being a candidate)
@@ -187,7 +188,11 @@ func (c *call) via() string {
 // request builds a caller request. extra headers go after Route lines.
 func (c *call) request(method, ruri, toTag string, cseq int, routes []string, extra string) string {
 	body := ""
-	if method == "INVITE" && c.multipart {
+	if method == "INVITE" && c.nested != "" {
+		var ct string
+		ct, body = nestedBody(c.nested, sdp(c.ip, 40000))
+		extra += "Content-Type: " + ct + "\r\n"
+	} else if method == "INVITE" && c.multipart {
 		const b = "bnd1"
 		body = "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) +
 			"\r\n--" + b + "\r\nContent-Type: application/pidf+xml\r\n\r\n<presence entity=\"pres:caller@" + c.ip + "\"/>\r\n--" + b + "--\r\n"
@@ -2142,6 +2147,94 @@ func (e *env) multipart() string {
 	return fmt.Sprintf("trunk=INVITE anchored=%t pidf=%t", e.anchored("\r\n\r\n"+body), strings.Contains(body, "<presence"))
 }
 
+// nestedBody is a multipart body of the named shape with sdpText as its one SDP part, and its Content-Type:
+//
+//	alt        multipart/alternative: a text part and the SDP
+//	related    multipart/related: the SDP and a PIDF part
+//	mixed-alt  multipart/mixed: a multipart/alternative (text, SDP) and a PIDF part
+//	deep       the SDP four multiparts down (more than the SBC reads)
+//	two-sdp    multipart/alternative with two SDP parts
+//	alt-leak   multipart/alternative whose text part names an address as a media address
+//	alt-cand   multipart/alternative whose text part holds an ICE candidate with a short-form address
+//	reply-leak a good multipart/alternative request, answered with the alt-leak shape
+//	mixed      the plain case that was always handled: multipart/mixed with the SDP as a part
+func nestedBody(shape, sdpText string) (ct, body string) {
+	part := func(b, typ, content string) string {
+		return "--" + b + "\r\nContent-Type: " + typ + "\r\n\r\n" + content + "\r\n"
+	}
+	switch shape {
+	case "alt":
+		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "hello") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	case "related":
+		return "multipart/related;boundary=rel1;type=\"application/sdp\"", part("rel1", "application/sdp", sdpText) + part("rel1", "application/pidf+xml", "<presence entity=\"pres:caller@x\"/>") + "--rel1--\r\n"
+	case "mixed-alt":
+		inner := part("alt1", "text/plain", "hello") + part("alt1", "application/sdp", sdpText) + "--alt1--"
+		return "multipart/mixed;boundary=bnd1", part("bnd1", "multipart/alternative;boundary=alt1", inner) + part("bnd1", "application/pidf+xml", "<presence entity=\"pres:caller@x\"/>") + "--bnd1--\r\n"
+	case "deep":
+		l4 := part("d4", "application/sdp", sdpText) + "--d4--"
+		l3 := part("d3", "multipart/mixed;boundary=d4", l4) + "--d3--"
+		l2 := part("d2", "multipart/related;boundary=d3", l3) + "--d2--"
+		return "multipart/mixed;boundary=d1", part("d1", "multipart/alternative;boundary=d2", l2) + "--d1--\r\n"
+	case "alt-leak":
+		// a text part that names the caller's real address as a media address: nothing rewrites it
+		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "c=IN IP4 192.0.2.77") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	case "alt-cand":
+		// a candidate line in a text part, with the address written as a short form that no address check reads
+		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "a=candidate:1 1 UDP 2130706431 10.0.5 40000 typ host") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	case "two-sdp":
+		return "multipart/alternative;boundary=alt1", part("alt1", "application/sdp", sdpText) + part("alt1", "application/sdp", strings.ReplaceAll(sdpText, "40000", "40002")) + "--alt1--\r\n"
+	}
+	return "multipart/mixed;boundary=bnd1", part("bnd1", "application/sdp", sdpText) + part("bnd1", "application/pidf+xml", "<presence entity=\"pres:caller@x\"/>") + "--bnd1--\r\n"
+}
+
+// nested sends an INVITE whose SDP is in a multipart of the given shape and, when the trunk gets it, answers it the same way. What is reported: whether the SDP
+// was anchored on the relay in each direction, and whether every byte of the body outside the SDP part arrived as it was sent (the parts, their headers, the
+// boundaries) and the Content-Type with it.
+func (e *env) nested(shape string) string {
+	ansShape := shape
+	if shape == "reply-leak" {
+		shape, ansShape = "alt", "alt-leak"
+	}
+	c := &call{id: "nm1", fromTag: "fnm1", ip: e.ip, nested: shape}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		refusal := e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 4") || strings.HasPrefix(m, "SIP/2.0 5") })
+		return fmt.Sprintf("trunk=none caller=%q", firstLine(refusal))
+	}
+	wantCT, wantBody := nestedBody(shape, sdp(c.ip, 40000))
+	pre, post, _ := strings.Cut(wantBody, sdp(c.ip, 40000))
+	_, gotBody, _ := strings.Cut(inv, "\r\n\r\n")
+	cl := ""
+	if h := headers(inv, "Content-Length"); len(h) == 1 {
+		cl = strings.TrimSpace(h[0])
+	}
+	out := fmt.Sprintf("trunk=INVITE cl=%t anchored=%t kept=%t ct=%t", cl == fmt.Sprint(len(gotBody)), e.anchored("\r\n\r\n"+gotBody), strings.HasPrefix(gotBody, pre) && strings.HasSuffix(strings.TrimRight(gotBody, "\r\n"), strings.TrimRight(post, "\r\n")), strings.Contains(inv, "Content-Type: "+wantCT))
+	// the answer, in the same shape
+	ansCT, ansBody := nestedBody(ansShape, sdp("TRUNKIP", 41000))
+	ans := reply(inv, "200 OK", "ttnm1", true)
+	head, _, _ := strings.Cut(ans, "\r\n\r\n")
+	var lines []string
+	for _, l := range strings.Split(head, "\r\n") {
+		if !strings.HasPrefix(strings.ToLower(l), "content-type:") {
+			lines = append(lines, l)
+		}
+	}
+	ans = strings.Join(lines, "\r\n") + "\r\nContent-Type: " + ansCT + "\r\n\r\n" + strings.ReplaceAll(ansBody, "TRUNKIP", e.ip)
+	e.lastTrunkMsg = fixLength(ans)
+	e.trunk.send(sbcPort, e.lastTrunkMsg)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if ok200 == "" {
+		return out + " answer=none"
+	}
+	if ansShape != shape {
+		return out + fmt.Sprintf(" answer_leak=%t answer_anchored=%t", strings.Contains(ok200, "192.0.2.77"), e.anchored(ok200))
+	}
+	apre, apost, _ := strings.Cut(strings.ReplaceAll(ansBody, "TRUNKIP", e.ip), sdp(e.ip, 41000))
+	_, okBody, _ := strings.Cut(ok200, "\r\n\r\n")
+	return out + fmt.Sprintf(" answer_anchored=%t answer_kept=%t answer_ct=%t", e.anchored(ok200), strings.HasPrefix(okBody, apre) && strings.HasSuffix(strings.TrimRight(okBody, "\r\n"), strings.TrimRight(apost, "\r\n")), strings.Contains(ok200, "Content-Type: "+ansCT))
+}
+
 // reinviteReject: the trunk refuses a re-INVITE; the established call's media must survive.
 func (e *env) reinviteReject() string {
 	c, rr, ok := e.establish("r1")
@@ -2429,6 +2522,8 @@ func main() {
 		res = e.reuseCallID()
 	case "multipart":
 		res = e.multipart()
+	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-reply-leak", "nested-mixed":
+		res = e.nested(strings.TrimPrefix(os.Args[2], "nested-"))
 	case "reinvite-reject":
 		res = e.reinviteReject()
 	case "from-dup-space", "from-dup-tab", "from-dup-fold", "from-legal-display", "from-legal-upper", "from-legal-uriparam", "from-cookie-upper", "from-no-contact", "from-ctl-callid", "from-nul-callid", "from-legal-escquote", "from-contact-star", "from-contact-empty", "from-contact-garbage", "from-contact-list", "from-contact-two", "from-ctl-from", "from-nul-contact-lead":
