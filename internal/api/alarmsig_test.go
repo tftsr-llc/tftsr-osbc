@@ -575,3 +575,153 @@ func TestCallsRefusedWithA503AreAnAlarmForAWhileAndEndedByTheHold(t *testing.T) 
 		t.Errorf("%v", m)
 	}
 }
+
+func TestACertificateThatIsNotValidYetIsAnAlarmAndAnExpiredOneIsNotAlsoNotYet(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	e := alarmEngine(t)
+	var tr sigTracker
+	st := up()
+	st.CertsKnown = true
+	st.Certs = []sigstatus.CertInfo{
+		// the renewed certificate of the SBC, installed before its start date (or the clock is behind): peers refuse it, and the old one's expiry alarm would end
+		{File: "/etc/osbc/tls/new.crt", Role: "certificate", Subject: "sbc", Fingerprint: "00000000000000d1", NotBefore: now.Add(36 * time.Hour), NotAfter: now.Add(400 * 24 * time.Hour)},
+		{File: "/etc/osbc/tls/ok.crt", Role: "certificate", Subject: "ok", Fingerprint: "00000000000000d2", NotBefore: now.Add(-time.Hour), NotAfter: now.Add(400 * 24 * time.Hour)},
+		// a CA bundle with a root that starts later is fine: the others verify
+		{File: "/etc/osbc/tls/ca.pem", Role: "ca", Subject: "later root", Fingerprint: "00000000000000d3", NotBefore: now.Add(24 * time.Hour), NotAfter: now.Add(3000 * 24 * time.Hour)},
+		{File: "/etc/osbc/tls/ca.pem", Role: "ca", Subject: "root", Fingerprint: "00000000000000d5", NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(3000 * 24 * time.Hour)},
+		// a status of an older helper has no start date: nothing is said of it
+		{File: "/etc/osbc/tls/old.crt", Role: "certificate", Subject: "old", Fingerprint: "00000000000000d4", NotAfter: now.Add(400 * 24 * time.Hour)},
+	}
+	conds, managed := tr.conditions(now, st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range e.Active() {
+		if strings.HasPrefix(a.ID, "tls.cert.") {
+			got = append(got, a.ID+" "+a.Detail)
+		}
+	}
+	if len(got) != 1 || !strings.HasPrefix(got[0], "tls.cert.notyet ") || !strings.Contains(got[0], "new.crt") {
+		t.Fatalf("%v", got)
+	}
+	// the start date comes: the alarm ends
+	conds, managed = tr.conditions(now.Add(48*time.Hour), st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil || len(e.Active()) != 0 {
+		t.Errorf("%v %+v", err, e.Active())
+	}
+}
+
+func certAlarmsOf(t *testing.T, tr *sigTracker, e *alarm.Engine, now time.Time, certs ...sigstatus.CertInfo) map[string]string {
+	t.Helper()
+	st := up()
+	st.CertsKnown, st.Certs = true, certs
+	conds, managed := tr.conditions(now, st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, a := range e.Active() {
+		if strings.HasPrefix(a.ID, "tls.cert.") {
+			out[a.ID+"/"+a.Key] = a.Detail
+		}
+	}
+	return out
+}
+
+func TestTheDatesOfACertificateAreJudgedInTheRightOrder(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	var tr sigTracker
+	e := alarmEngine(t)
+	cert := func(file, fp string, from, to time.Duration) sigstatus.CertInfo {
+		return sigstatus.CertInfo{File: "/etc/osbc/tls/" + file, Role: "certificate", Subject: "", Fingerprint: fp, NotBefore: now.Add(from), NotAfter: now.Add(to)}
+	}
+	ids := func(m map[string]string) string {
+		var out []string
+		for k := range m {
+			id, _, _ := strings.Cut(k, "/")
+			out = append(out, id)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	// an inverted certificate (it ended before it began) is not "valid from": it never is
+	if got := ids(certAlarmsOf(t, &tr, e, now, cert("inv.crt", "00000000000000e1", 40*day, -30*day))); got != "tls.cert.expired" {
+		t.Errorf("inverted: %s", got)
+	}
+	// one with no fingerprint is unreadable, whatever its start date says
+	if got := ids(certAlarmsOf(t, &tr, e, now, cert("nofp.crt", "", 2*day, 90*day))); got != "tls.cert.unreadable" {
+		t.Errorf("no fingerprint: %s", got)
+	}
+	if got := ids(certAlarmsOf(t, &tr, e, now, sigstatus.CertInfo{File: "/etc/osbc/tls/err.crt", Role: "certificate", Error: "no certificate", NotBefore: now.Add(2 * day)})); got != "tls.cert.unreadable" {
+		t.Errorf("an error with a start date: %s", got)
+	}
+	// a start date a few seconds ahead (a CA whose clock runs fast, a certificate installed at once) is nothing
+	if got := ids(certAlarmsOf(t, &tr, e, now, cert("fresh.crt", "00000000000000e2", 30*time.Second, 90*day))); got != "" {
+		t.Errorf("a start 30 s ahead: %s", got)
+	}
+	// the renewal: the old certificate was ending, the new file holds one that starts in two days: expiring ends, notyet is raised
+	if got := ids(certAlarmsOf(t, &tr, e, now, cert("sbc.crt", "00000000000000a1", -300*day, 10*day))); got != "tls.cert.expiring" {
+		t.Fatalf("before the renewal: %s", got)
+	}
+	m := certAlarmsOf(t, &tr, e, now, cert("sbc.crt", "00000000000000a2", 2*day, 400*day))
+	if ids(m) != "tls.cert.notyet" {
+		t.Fatalf("the renewal that is not valid yet: %v", m)
+	}
+	for _, d := range m {
+		if !strings.Contains(d, "00000000000000a2") && !strings.Contains(d, "certificate") {
+			t.Errorf("%q", d)
+		}
+		if strings.Contains(d, `""`) {
+			t.Errorf("a certificate with no name is named by its fingerprint: %q", d)
+		}
+	}
+	// a chain whose intermediate is the one that starts later: one alarm, for the intermediate
+	chain := []sigstatus.CertInfo{cert("chain.crt", "00000000000000c1", -day, 90*day), cert("chain.crt", "00000000000000c2", 3*day, 900*day)}
+	m = certAlarmsOf(t, &tr, e, now.Add(0), chain...)
+	n := 0
+	for k := range m {
+		if strings.HasPrefix(k, "tls.cert.notyet/") && strings.HasSuffix(k, ":00000000000000c2") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestACABundleIsJudgedByTheRootsThatAreValidNow(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	ca := func(fp string, from, to time.Duration) sigstatus.CertInfo {
+		return sigstatus.CertInfo{File: "/etc/osbc/tls/carrier.pem", Role: "ca", Subject: "root", Fingerprint: fp, NotBefore: now.Add(from), NotAfter: now.Add(to)}
+	}
+	var tr sigTracker
+	e := alarmEngine(t)
+	// the old root ends in 10 days, the new one starts in 60: from day 10 to day 60 nothing in the file verifies
+	m := certAlarmsOf(t, &tr, e, now, ca("00000000000000b1", -900*day, 10*day), ca("00000000000000b2", 60*day, 5000*day))
+	if len(m) != 1 || !strings.HasPrefix(firstKey(m), "tls.cert.expiring/") {
+		t.Errorf("a root that starts later does not make up for one that ends: %v", m)
+	}
+	// a bundle none of whose roots is valid yet
+	tr = sigTracker{}
+	e = alarmEngine(t)
+	m = certAlarmsOf(t, &tr, e, now, ca("00000000000000b3", 30*day, 5000*day))
+	if len(m) != 1 || !strings.HasPrefix(firstKey(m), "tls.cert.notyet/") || !strings.Contains(m[firstKey(m)], "CA file") {
+		t.Errorf("%v", m)
+	}
+	// a bundle with a good root and one that starts later: nothing
+	tr = sigTracker{}
+	e = alarmEngine(t)
+	if m = certAlarmsOf(t, &tr, e, now, ca("00000000000000b4", -day, 4000*day), ca("00000000000000b5", 30*day, 5000*day)); len(m) != 0 {
+		t.Errorf("%v", m)
+	}
+}
+
+func firstKey(m map[string]string) string {
+	for k := range m {
+		return k
+	}
+	return ""
+}

@@ -96,6 +96,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `media.relay.down` | critical | The media relay is not running |
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
+| `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
@@ -120,7 +121,11 @@ What the helper does: opens only files of the certificate directory, never follo
 key in the same file is skipped), reads at most 64 certificates (the SBC's own files first; the rest is an `unreadable` alarm "too many certificates"), and publishes errors as fixed words (`missing`, `permission denied`,
 `not a regular file`, `too large`, `no certificate`, `malformed certificate`), since the status is readable by every local user. A `tls.cfg` the helper cannot read clears nothing.
 
-**Not done:** a certificate that is not yet valid (a wrong date on a new certificate, or a clock that is behind) raises nothing; revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.
+`tls.cert.notyet` is raised for a certificate of the SBC's own (or of its chain: an intermediate that starts later is the one named) whose start date is more than two minutes ahead by this host's clock (a renewal installed early; the
+expiry alarm of the certificate it replaces ends when the new file is read, so the renewal would look done), and for a CA file in which no certificate is valid yet. A CA file is judged by the roots that are valid now: a root that
+starts later does not make up for one that ends first (the bundle is `tls.cert.expiring` until the new root starts). A date that ended before it began is `tls.cert.expired`, and an entry without a fingerprint or end date, or
+with an error, is `tls.cert.unreadable` whatever its start. The clock is this host's: with a clock that is behind, peers accept what the alarm calls early; with one that is ahead the alarm says nothing (see `license.clock` and
+`license.time_sources`). A certificate valid for less than 30 days goes from `notyet` to `expiring` when it starts. A status from an older helper has no start date, so nothing is said of it. **Not done:** revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.
 
 ## Signalling memory
 

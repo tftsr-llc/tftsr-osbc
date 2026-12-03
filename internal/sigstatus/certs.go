@@ -32,6 +32,7 @@ type CertInfo struct {
 	Role        string    `json:"role"` // "certificate" (the SBC's own, and its chain) or "ca" (what it trusts)
 	Subject     string    `json:"subject,omitempty"`
 	Fingerprint string    `json:"fingerprint,omitempty"` // the first 16 hex digits of the SHA-256 of the certificate: its identity in an alarm key
+	NotBefore   time.Time `json:"not_before,omitempty"`
 	NotAfter    time.Time `json:"not_after,omitempty"`
 	Error       string    `json:"error,omitempty"`
 }
@@ -92,7 +93,7 @@ func ReadCerts(cfgPath, dir string) ([]CertInfo, error) {
 			continue
 		}
 		for _, c := range certs {
-			out = append(out, CertInfo{File: f.file, Role: f.role, Subject: clipName(c.Subject.CommonName), Fingerprint: fingerprint(c), NotAfter: c.NotAfter.UTC()})
+			out = append(out, CertInfo{File: f.file, Role: f.role, Subject: clipName(c.Subject.CommonName), Fingerprint: fingerprint(c), NotBefore: c.NotBefore.UTC(), NotAfter: c.NotAfter.UTC()})
 		}
 		if len(out) >= maxCerts {
 			return append(out[:maxCerts], CertInfo{File: f.file, Role: f.role, Error: "too many certificates"}), nil

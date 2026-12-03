@@ -71,6 +71,7 @@ var Catalogue = []Def{
 	{"media.relay.down", Critical, "The media relay is not running"},
 	{"tls.cert.expiring", Major, "A TLS certificate or CA file ends within 30 days"},
 	{"tls.cert.expired", Critical, "A TLS certificate or CA file has ended"},
+	{"tls.cert.notyet", Major, "A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs"},
 	{"tls.cert.unreadable", Major, "A TLS certificate or CA file cannot be read, or holds no certificate"},
 	{"signalling.memory.high", Major, "80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail"},
 	{"signalling.memory.critical", Critical, "90% or more of the signalling service's shared memory is in use: new calls are about to fail"},

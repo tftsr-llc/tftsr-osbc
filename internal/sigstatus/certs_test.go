@@ -181,3 +181,13 @@ func TestATLSConfigurationThatCannotBeReadIsNotTakenForAbsent(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestTheStartDateOfACertificateIsPublishedToo(t *testing.T) {
+	dir := t.TempDir()
+	end := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	cfg := tlsCfg(t, dir, map[string][]byte{"a.crt": pemCert(t, "a", end)}, "certificate = "+dir+"/a.crt\n")
+	got, _ := ReadCerts(cfg, dir+"/")
+	if len(got) != 1 || !got[0].NotBefore.Equal(end.Add(-365*24*time.Hour)) {
+		t.Fatalf("%+v", got)
+	}
+}

@@ -29,7 +29,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -40,6 +40,7 @@ const (
 	shmemGap      = 5
 	portsGap      = 5 // an alarm ends this far below its threshold
 
+	certStartGrace      = 2 * time.Minute     // a certificate that starts this far ahead or less is valid: the issuer's clock and this one differ a little
 	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
 	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
 )
@@ -216,25 +217,51 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.listedAt = time.Time{}
 	}
 	if st.CertsKnown { // the certificates the TLS configuration names: what ends soon, what has ended, what cannot be read
-		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable")
-		// the end of a CA bundle is one alarm for the file, and only when nothing in it is valid for longer than the warning (a bundle a carrier supplies holds
-		// expired roots the operator cannot renew); a certificate of the SBC's own (and its chain) is one alarm for each
-		bundleEnd := map[string]time.Time{}
+		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable")
+		// A CA bundle is judged as a whole, by the roots that are valid now: one alarm for the file, when nothing in it is valid for longer than the warning (a bundle a
+		// carrier supplies holds expired roots the operator cannot renew, and roots that start later), or when none is valid yet. A certificate of the SBC's own (and its
+		// chain) is one alarm for each.
+		bundleEnd, bundleFrom := map[string]time.Time{}, map[string]time.Time{} // the latest end of a root valid now; the earliest start of the others
 		for _, c := range st.Certs {
-			if c.Role == "ca" && c.Error == "" && c.NotAfter.After(bundleEnd[c.File]) {
-				bundleEnd[c.File] = c.NotAfter
+			if c.Role != "ca" || c.Error != "" || c.Fingerprint == "" || c.NotAfter.IsZero() {
+				continue
+			}
+			if c.NotBefore.IsZero() || !now.Before(c.NotBefore) {
+				if c.NotAfter.After(bundleEnd[c.File]) {
+					bundleEnd[c.File] = c.NotAfter
+				}
+			} else if f, ok := bundleFrom[c.File]; !ok || c.NotBefore.Before(f) {
+				bundleFrom[c.File] = c.NotBefore
 			}
 		}
 		done := map[string]bool{}
 		for _, c := range st.Certs {
 			fk := certKey(c.File)
-			end, what := c.NotAfter, fmt.Sprintf("certificate %q", c.Subject)
+			name := c.Subject
+			if name == "" {
+				name = c.Fingerprint
+			}
+			end, start, what := c.NotAfter, c.NotBefore, fmt.Sprintf("certificate %q", name)
 			key := fk + ":" + c.Fingerprint
-			if c.Role == "ca" && c.Error == "" {
+			if c.Role == "ca" && c.Error == "" && c.Fingerprint != "" && !c.NotAfter.IsZero() {
 				if done[c.File] {
 					continue
 				}
-				done[c.File], end, what, key = true, bundleEnd[c.File], "CA file (the last of its certificates)", fk
+				done[c.File], what, key = true, "CA file (the last of its certificates)", fk
+				if bundleEnd[c.File].IsZero() { // none is valid now: it is not yet, or it has ended
+					if f, ok := bundleFrom[c.File]; ok {
+						conds = append(conds, alarm.Condition{ID: "tls.cert.notyet", Key: key, Detail: fmt.Sprintf("CA file %s: no certificate in it is valid yet (the first from %s)", c.File, f.UTC().Format("2006-01-02 15:04Z"))})
+						continue
+					}
+				}
+				end, start = bundleEnd[c.File], time.Time{}
+				if end.IsZero() { // all have ended: the latest end of any of them
+					for _, x := range st.Certs {
+						if x.File == c.File && x.Role == "ca" && x.Error == "" && x.NotAfter.After(end) {
+							end = x.NotAfter
+						}
+					}
+				}
 			}
 			left := end.Sub(now)
 			switch {
@@ -244,6 +271,10 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 				conds = append(conds, alarm.Condition{ID: "tls.cert.unreadable", Key: fk, Detail: c.File + ": no end date in the status"})
 			case left <= 0:
 				conds = append(conds, alarm.Condition{ID: "tls.cert.expired", Key: key, Detail: fmt.Sprintf("%s in %s ended %s", what, c.File, end.UTC().Format("2006-01-02"))})
+			case c.Role == "certificate" && start.Sub(now) > certStartGrace:
+				// not valid by this host's clock yet: the certificate that it replaces no longer ends in any alarm (the new file is the one that is read), so the renewal
+				// looks done. A start a minute or two ahead is a clock that differs a little, and is nothing
+				conds = append(conds, alarm.Condition{ID: "tls.cert.notyet", Key: key, Detail: fmt.Sprintf("%s in %s is valid from %s", what, c.File, start.UTC().Format("2006-01-02 15:04Z"))})
 			case left <= certWarnBefore:
 				conds = append(conds, alarm.Condition{ID: "tls.cert.expiring", Key: key, Detail: fmt.Sprintf("%s in %s ends %s (%d days)", what, c.File, end.UTC().Format("2006-01-02"), int(left.Hours()/24))})
 			}
