@@ -59,6 +59,8 @@ var Catalogue = []Def{
 	{"license.build_not_covered", Critical, "This build is not covered by the license"},
 	{"license.clock", Critical, "The system clock was found to have gone back, or the license clock guard is locked"},
 	{"license.time_sources", Major, "The host's time sources are not the ones a subscription license requires"},
+	{"auth.locked", Minor, "Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source"},
+	{"auth.users.changed", Major, "A user was made, deleted or given another role (the alarm says who did it and to whom)"},
 	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},
 	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
 	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},

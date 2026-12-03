@@ -271,6 +271,7 @@ type Server struct {
 	writes   map[string]*bucket // the changes each authenticated caller may still make
 	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
 	sig      sigTracker
+	authAl   authTracker
 }
 
 // A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that
@@ -811,6 +812,14 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 // budget (a failed login, one of an authenticated caller); a successful read is written within the budget of reads, or of exports for the
 // export of the configuration; every other success always is.
 func (s *Server) record(c *Call, rt Route, result, why string) error {
+	// before anything is throttled: a lock and a change of users are alarms, whether or not the audit line is written
+	switch {
+	case (rt.OperationID == "login" || rt.OperationID == "password.change") && result != audit.ResultOK && why == "locked":
+		s.authAl.noteLocked(s.deps.Now())
+	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "tokens.create"):
+		// (an API token is a way in that outlives a session: its owner and role are in the alarm; its label and id are in the audit log)
+		s.authAl.noteChange(s.deps.Now(), rt.OperationID, c.actor, c.target, c.detail["role"])
+	}
 	switch {
 	case result != audit.ResultOK && rt.OperationID == "login":
 		if !s.admit(&s.logins, c.Source) {

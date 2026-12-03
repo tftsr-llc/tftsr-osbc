@@ -154,6 +154,9 @@ func (s *Server) SyncAlarms() error {
 	}
 	conds := AlarmConditions(l, f, s.deps.Audit.RotateError() != nil)
 	managed := append([]string(nil), alarmManaged...)
+	s.authAl.seed(s.deps.Now(), s.deps.Alarms.Active())
+	conds = append(conds, s.authAl.conditions(s.deps.Now())...)
+	managed = append(managed, authIDs...)
 	if s.deps.Signalling != nil {
 		st, err := s.deps.Signalling()
 		var trunks []string

@@ -84,6 +84,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `license.build_not_covered` | critical | This build is not covered by the license |
 | `license.clock` | critical | The system clock was found to have gone back, or the license clock guard is locked |
 | `license.time_sources` | major | The host's time sources are not the ones a subscription license requires |
+| `auth.locked` | minor | Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source |
+| `auth.users.changed` | major | A user was made, deleted or given another role (the alarm says who did it and to whom) |
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
@@ -131,3 +133,16 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
 alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
 the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.
+
+## Logins and users
+
+`auth.locked` (minor) is raised when a login or a change of the password is answered "locked" (five failed attempts for a name from an address, or too many from an address or for a name: [API.md](API.md)) and held for 20
+minutes after the last such answer; it names no user and no address, which an attacker types (the audit log has them). An attacker who can reach the login can keep it raised by causing a lock every 20 minutes: a minor alarm that
+stays up is acceptable, and the audit log has each lock.
+
+`auth.users.changed` (major) is one alarm for each change of who can get in that went through: `users.create`, `users.update` (the new role is in the detail), `users.delete`, `users.reset` (a password set by an administrator) and
+`tokens.create` (an API token, with its owner and role; its label and id are in the audit log). The key is the action, the user and the role, so a second change after the first was acknowledged is an alarm of its own that is sent, and
+the same change again in the hold is not another alarm; at most 32 are kept (the oldest goes). Held 20 minutes, and the detail says who did what to whom and when. A refused change is in the audit log only.
+
+Both are in memory in the service: after a restart it keeps an alarm that was raised for another hold, with what it said. **Not covered:** a user made, reset or deleted with `osbc-api users ...` on the host (that writes
+`cli.users.*` audit records and does not pass through the service), or by editing the store: whoever has root on the host can do that, and the audit log has the CLI actions.
