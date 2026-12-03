@@ -139,7 +139,7 @@ func TestEachLinkOfAMultiLinkHostShowsOnlyItsRolesPorts(t *testing.T) {
 	l.docker("exec", svc, "ip", "route", "add", "10.213.1.5/32", "via", "10.213.2.10")
 
 	// the same ports listen on every address of the SBC, and a client listens for what the SBC starts
-	probed := []string{"tcp:22", "tcp:8443", "tcp:5060", "udp:5060", "tcp:9999", "udp:30000", "udp:35000", "udp:39999", "udp:29999", "udp:40000"}
+	probed := []string{"tcp:22", "tcp:8443", "tcp:5060", "udp:5060", "tcp:9999", "udp:16384", "udp:24000", "udp:32767", "udp:16383", "udp:32768"}
 	l.docker(append([]string{"exec", "-d", l.sbc, "/work/netprobe", "listen"}, probed...)...)
 	l.docker("exec", "-d", mgmtOK, "/work/netprobe", "listen", "tcp:7000")
 	time.Sleep(time.Second) // the listeners bind in the background
@@ -179,7 +179,7 @@ func TestEachLinkOfAMultiLinkHostShowsOnlyItsRolesPorts(t *testing.T) {
 	l.want(mgmtOK, "10.213.1.5", map[string]bool{"tcp:22": true, "tcp:8443": true}, probed...)
 	l.want(mgmtBad, "10.213.1.5", nil, probed...)
 	// service: the SIP ports and the relay's range on the service address, nothing else
-	l.want(svc, "10.213.2.10", map[string]bool{"tcp:5060": true, "udp:5060": true, "udp:30000": true, "udp:35000": true, "udp:39999": true}, probed...)
+	l.want(svc, "10.213.2.10", map[string]bool{"tcp:5060": true, "udp:5060": true, "udp:16384": true, "udp:24000": true, "udp:32767": true}, probed...)
 	// the management address reached through the service link answers nothing
 	l.want(svc, "10.213.1.5", nil, probed...)
 	// the HA link shows nothing

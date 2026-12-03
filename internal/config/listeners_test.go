@@ -303,3 +303,19 @@ func TestATrunksMediaLinkMustReachTheTrunkToo(t *testing.T) {
 		t.Errorf("a media address on a link that cannot reach the trunk: %v", err)
 	}
 }
+
+func TestASIPPortInTheRelaysRangeOnAMediaAddressIsRefused(t *testing.T) {
+	c := valid()
+	c.RTPEngine.MediaAddresses = []string{c.Listen.Address, "2001:db8::11"} // the SIP address is also a media address
+	c.Listen.UDPPort = 20000
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "media port range") {
+		t.Fatalf("%v", err)
+	}
+	c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort = 5060, 5060, 5061
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if MediaPortMax >= 32768 {
+		t.Fatal("the relay's range reaches the kernel's ephemeral ports")
+	}
+}

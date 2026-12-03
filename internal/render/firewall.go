@@ -20,8 +20,8 @@ const FirewallTable = "osbc"
 
 // The relay's port range (the port-min and port-max of the rtpengine template; a test keeps them equal).
 const (
-	MediaPortMin = 30000
-	MediaPortMax = 39999
+	MediaPortMin = config.MediaPortMin
+	MediaPortMax = config.MediaPortMax
 )
 
 // Firewall renders the nftables rules of the network interface roles (docs/NETWORK.md, slice 2), or "" for a configuration without interfaces

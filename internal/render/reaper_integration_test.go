@@ -63,7 +63,7 @@ func TestTheReaperKeepsTheSessionOfADialogAndReleasesOneWithoutIt(t *testing.T) 
 	}
 	// the ports the call holds are counted from the kernel's tables
 	before, err := s.exec("/work/reaptool", "-ports")
-	if err != nil || !strings.Contains(before, `"total":10000`) || strings.Contains(before, `"used":0,`) {
+	if err != nil || !strings.Contains(before, `"total":16384`) || strings.Contains(before, `"used":0,`) {
 		t.Fatalf("the ports of a call in progress: %v %s", err, before)
 	}
 	// with the dialog the session is left alone, two hours of idleness or not

@@ -16,10 +16,10 @@ kamailio-image:
 # RTPENGINE_VERSION build arg in packaging/sbc/Containerfile.
 RTPENGINE_VERSION := 26.3.1.5
 
-# Builds the RPM only when one of the pinned version is present; a stale RPM of
-# another version in packaging/rtpengine/out is not reused.
+# Builds the RPM when the pinned version is not in packaging/rtpengine/out, and when the files that go into it (the packaged configuration, the hardening
+# drop-in, the spec) are not the ones it was built from: a stale RPM would put an old rtpengine.conf into every image.
 rtpengine-rpm:
-	@ls packaging/rtpengine/out/ngcp-rtpengine-$(RTPENGINE_VERSION)-*.rpm >/dev/null 2>&1 || sh packaging/rtpengine/build.sh
+	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh && sh packaging/rtpengine/rpm-current.sh record; }
 
 sbc-image: kamailio-image rtpengine-rpm
 	docker build -q -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) -f packaging/sbc/Containerfile .

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -336,5 +337,35 @@ func TestASessionWhoseTimesDoNotAgreeWithItsCreationIsNotKnownToBeIdle(t *testin
 	r, err := Reap(context.Background(), opts(f, map[string]bool{}, nil))
 	if err != nil || len(f.deleted) != 1 || f.deleted[0] != "fine" || r.Skipped != 2 {
 		t.Fatalf("%v %+v %v", err, r, f.deleted)
+	}
+}
+
+// flaky answers the first query of each call with an error, as a relay that drops a connection now and then does.
+type flaky struct {
+	*fakeRelay
+	seen map[string]int
+}
+
+func (f *flaky) Query(ctx context.Context, id string) (Session, error) {
+	f.seen[id]++
+	if f.seen[id] == 1 {
+		return Session{}, errors.New("relay: no answer from the relay: EOF")
+	}
+	return f.fakeRelay.Query(ctx, id)
+}
+
+func TestAQueryThatTheRelayDropsIsAskedAgainOnceBeforeASessionIsSkipped(t *testing.T) {
+	f := &fakeRelay{calls: map[string]Session{"a": session(9*time.Hour, 9*time.Hour, time.Minute), "b": session(9*time.Hour, 9*time.Hour, 9*time.Hour)}}
+	o := opts(f, map[string]bool{}, nil)
+	o.Relay = &flaky{fakeRelay: f, seen: map[string]int{}}
+	r, err := Reap(context.Background(), o)
+	if err != nil || r.Skipped != 0 || r.Active != 1 || r.Deleted != 1 {
+		t.Fatalf("%v %+v %v", err, r, f.deleted)
+	}
+	// a relay that does not answer at all is still not taken for an empty one: the session is skipped, with the reason
+	o.Relay = &queryFails{fakeRelay: f}
+	r, err = Reap(context.Background(), o)
+	if err != nil || r.Skipped != 1 || !strings.Contains(r.FirstSkip, "timeout") {
+		t.Fatalf("%v %+v", err, r)
 	}
 }

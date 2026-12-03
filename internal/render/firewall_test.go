@@ -98,7 +98,7 @@ func TestTheManagementLinkAcceptsOnlyTheAPIAndSSHFromTheAllowedSourcesToItsOwnAd
 			t.Errorf("missing %q in:\n%s", s, c)
 		}
 	}
-	for _, no := range []string{"5060", "30000", "ip6 saddr {", "ip6 daddr"} {
+	for _, no := range []string{"5060", "16384", "ip6 saddr {", "ip6 daddr"} {
 		if strings.Contains(c, no) {
 			t.Errorf("the management link has %q:\n%s", no, c)
 		}
@@ -130,8 +130,8 @@ func TestAServiceLinkAcceptsTheSignalingAndMediaOnTheAddressesThatCarryThem(t *t
 	for _, s := range []string{
 		"ip daddr { 192.0.2.10 } udp dport 5060 accept",
 		"ip daddr { 192.0.2.10 } tcp dport 5060 accept",
-		"ip daddr { 192.0.2.11 } udp dport 30000-39999 accept",
-		"ip6 daddr { 2001:db8::11 } udp dport 30000-39999 accept",
+		"ip daddr { 192.0.2.11 } udp dport 16384-32767 accept",
+		"ip6 daddr { 2001:db8::11 } udp dport 16384-32767 accept",
 	} {
 		if !strings.Contains(c, s) {
 			t.Errorf("missing %q in:\n%s", s, c)
@@ -143,7 +143,7 @@ func TestAServiceLinkAcceptsTheSignalingAndMediaOnTheAddressesThatCarryThem(t *t
 		}
 	}
 	// a SIP port is not opened on the media address (192.0.2.11), nor the media range on the SIP address
-	if strings.Contains(c, "192.0.2.11 } udp dport 5060") || strings.Contains(c, "192.0.2.10 } udp dport 30000") {
+	if strings.Contains(c, "192.0.2.11 } udp dport 5060") || strings.Contains(c, "192.0.2.10 } udp dport 16384") {
 		t.Errorf("ports on the wrong address:\n%s", c)
 	}
 }
@@ -158,10 +158,10 @@ func TestALinkThatCarriesOnlyOneKindOpensOnlyItsPorts(t *testing.T) {
 	cfg.RTPEngine.MediaAddresses = []string{"198.51.100.11", "2001:db8::11"}
 	rules := firewall(t, cfg)
 	sig, media := chainOf(t, rules, "eno2"), chainOf(t, rules, "eno3")
-	if !strings.Contains(sig, "5060") || strings.Contains(sig, "30000") {
+	if !strings.Contains(sig, "5060") || strings.Contains(sig, "16384") {
 		t.Errorf("signaling link:\n%s", sig)
 	}
-	if strings.Contains(media, "5060") || !strings.Contains(media, "30000-39999") {
+	if strings.Contains(media, "5060") || !strings.Contains(media, "16384-32767") {
 		t.Errorf("media link:\n%s", media)
 	}
 }
@@ -207,12 +207,12 @@ func TestEachRoledLinkHasAChainAndAnythingElseFallsToThePolicy(t *testing.T) {
 }
 
 func TestTheMediaPortRangeOfTheFirewallIsTheRelaysRange(t *testing.T) {
-	for _, s := range []string{"port-min = 30000", "port-max = 39999"} {
+	for _, s := range []string{"port-min = 16384", "port-max = 32767"} {
 		if !strings.Contains(rtpengineTemplate, s) {
 			t.Fatalf("the relay's range changed (%s): change MediaPortMin and MediaPortMax with it", s)
 		}
 	}
-	if MediaPortMin != 30000 || MediaPortMax != 39999 {
+	if MediaPortMin != 16384 || MediaPortMax != 32767 {
 		t.Fatal("the firewall's range is not the relay's")
 	}
 }
@@ -280,7 +280,7 @@ func TestAnEmptyCarriesListMeansBothHereAsInTheValidation(t *testing.T) {
 	cfg := nicConfig()
 	cfg.Interfaces[4].Carries = []string{}
 	c := chainOf(t, firewall(t, cfg), "eno3.100")
-	if !strings.Contains(c, "5060") || !strings.Contains(c, "30000-39999") {
+	if !strings.Contains(c, "5060") || !strings.Contains(c, "16384-32767") {
 		t.Errorf("carries [] drops the signaling and the media of the link:\n%s", c)
 	}
 }

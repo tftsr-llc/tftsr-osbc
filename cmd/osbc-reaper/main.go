@@ -101,6 +101,9 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	}
 	out(stdout, fmt.Sprintf("osbc-reaper: %d sessions, %d without a dialog, %d still active, released %d (%d deferred, %d failed, %d not asked, %d of emergency calls kept), idle %s",
 		res.Listed, res.Orphans, res.Active, res.Deleted, res.Deferred, res.Failed, res.Skipped, res.Protected, wait))
+	if res.FirstSkip != "" {
+		out(stderr, "osbc-reaper: a session was not judged:", res.FirstSkip)
+	}
 	if res.Failed > 0 {
 		return 1
 	}

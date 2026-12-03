@@ -138,6 +138,32 @@ func (s Session) plausible(now time.Time) bool {
 	return true
 }
 
+// query asks about a session, and asks once more when the answer is an error: a query changes nothing, and the relay now and then drops a connection (about one
+// in two thousand under a rapid run of them). A session that cannot be asked about after that is left alone.
+func query(ctx context.Context, rl Relay, id string) (Session, error) {
+	s, err := rl.Query(ctx, id)
+	if err != nil && ctx.Err() == nil {
+		s, err = rl.Query(ctx, id)
+	}
+	return s, err
+}
+
+// skip counts a session that was not judged, and keeps the reason of the first.
+func (r *Result) skip(id string, s Session, err error) {
+	r.Skipped++
+	if r.FirstSkip != "" {
+		return
+	}
+	switch {
+	case err != nil:
+		r.FirstSkip = id + ": " + err.Error()
+	case s.Created.IsZero():
+		r.FirstSkip = id + ": no creation time"
+	default:
+		r.FirstSkip = fmt.Sprintf("%s: times that do not agree (created %s, signal %s, packet %s)", id, s.Created.UTC().Format(time.RFC3339), s.LastSignal.UTC().Format(time.RFC3339), s.LastPacket.UTC().Format(time.RFC3339))
+	}
+}
+
 // last is the latest of the times of a session.
 func (s Session) last() time.Time {
 	last := s.Created
@@ -163,10 +189,12 @@ type Options struct {
 
 // Result says what a run did.
 type Result struct {
-	Listed    int // sessions in the relay
-	Orphans   int // of them, without a dialog
-	Active    int // orphans with signalling or media more recent than Idle: left alone
-	Skipped   int // orphans that could not be asked about (or that gave no time)
+	Listed  int // sessions in the relay
+	Orphans int // of them, without a dialog
+	Active  int // orphans with signalling or media more recent than Idle: left alone
+	Skipped int // orphans that could not be asked about (or that gave no time)
+	// FirstSkip says why the first of them was skipped (for the log: a relay that answers badly is something to see).
+	FirstSkip string
 	Protected int // orphans of emergency calls: never released here
 	Deferred  int // idle orphans left for the next run (the limit)
 	Deleted   int
@@ -195,9 +223,9 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 			continue
 		}
 		r.Orphans++
-		s, err := o.Relay.Query(ctx, id)
+		s, err := query(ctx, o.Relay, id)
 		if err != nil || s.Created.IsZero() || !s.plausible(now) {
-			r.Skipped++
+			r.skip(id, s, err)
 			continue
 		}
 		if s.Emergency {
@@ -215,7 +243,7 @@ func Reap(ctx context.Context, o Options) (Result, error) {
 		// asked again just before: a re-INVITE or a packet in the moment since the first look keeps the session
 		s, err = o.Relay.Query(ctx, id)
 		if err != nil || s.Created.IsZero() || !s.plausible(now) {
-			r.Skipped++
+			r.skip(id, s, err)
 			continue
 		}
 		if s.Emergency {

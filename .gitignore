@@ -8,3 +8,5 @@ osbc-deploy-*/
 osbc-systemd-*/
 /osbc-api
 snmptrapd-run-*/
+hostnet-run-*/
+firewall-run-*/
