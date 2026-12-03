@@ -93,6 +93,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
+| `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
+| `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
@@ -113,3 +115,9 @@ key in the same file is skipped), reads at most 64 certificates (the SBC's own f
 `not a regular file`, `too large`, `no certificate`, `malformed certificate`), since the status is readable by every local user. A `tls.cfg` the helper cannot read clears nothing.
 
 **Not done:** a certificate that is not yet valid (a wrong date on a new certificate, or a clock that is behind) raises nothing; revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.
+
+## Signalling memory
+
+`signalling.memory.high` and `.critical` are raised at 80% and 90% of the signalling service's shared memory (`shmem:real_used_size` against `shmem:total_size`, read by `osbc-sigstatus` every 30 s) and end below 75% and 85%, so
+a use that hovers at a limit does not raise and clear an alarm each half minute. The size is the one the capacity profile sets (`SHM_MEMORY`). A reading that cannot be made while the service runs raises nothing and ends nothing (a service so short of memory that it cannot answer is seen as `signalling.counters.unknown` when its tables cannot be read either); the alarms end when the service is not running, which `signalling.down` reports. The detail names the percentage, not the bytes, so an alarm that stays raised is not written to disk every half minute. **Not done:** the load of
+the worker processes: Kamailio keeps no count of busy workers to read; an overload shows as 503 answers, which is the next alarm on the list.

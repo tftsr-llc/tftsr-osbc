@@ -416,3 +416,85 @@ func TestCertificateAlarmsAreRaisedBytheRealEngineAndEndWhenTheFileIsRenewed(t *
 		t.Errorf("%v", m)
 	}
 }
+
+func TestTheSignallingServicesSharedMemoryRaisesAlarmsWithHysteresis(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	at := func(p int) string {
+		st.Shmem = &sigstatus.MemUsage{Used: int64(p), Total: 100, Percent: p}
+		c, m := tr.conditions(now, st, nil, nil)
+		if !strings.Contains(strings.Join(m, ","), "signalling.memory.high") {
+			t.Fatalf("not managed: %v", m)
+		}
+		return ids(c)
+	}
+	steps := []struct {
+		p    int
+		want string
+	}{{50, ""}, {79, ""}, {80, "signalling.memory.high"}, {77, "signalling.memory.high"}, {74, ""}, {95, "signalling.memory.critical,signalling.memory.high"}, {86, "signalling.memory.critical,signalling.memory.high"}, {84, "signalling.memory.high"}, {70, ""}}
+	for _, s := range steps {
+		if got := at(s.p); got != s.want {
+			t.Errorf("%d%%: %q, want %q", s.p, got, s.want)
+		}
+	}
+	st.Shmem = nil // unknown is neither an alarm nor an end of one
+	if _, m := tr.conditions(now, st, nil, nil); strings.Contains(strings.Join(m, ","), "signalling.memory") {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestAMemoryAlarmThatWasRaisedBeforeARestartDoesNotFlapAndEndsWithTheService(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	tr.seed(now, []alarm.Alarm{{ID: "signalling.memory.critical"}, {ID: "signalling.memory.high"}})
+	st := up()
+	st.Shmem = &sigstatus.MemUsage{Used: 87, Total: 100, Percent: 87}
+	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "signalling.memory.critical,signalling.memory.high" {
+		t.Errorf("87%% after a restart with critical raised: %q", ids(c))
+	}
+	var tr2 sigTracker
+	tr2.seed(now, []alarm.Alarm{{ID: "signalling.memory.high"}})
+	st.Shmem = &sigstatus.MemUsage{Used: 77, Total: 100, Percent: 77}
+	if c, _ := tr2.conditions(now, st, nil, nil); ids(c) != "signalling.memory.high" {
+		t.Errorf("77%% with high raised: %q", ids(c))
+	}
+	// the service stopped: it holds no memory, the alarm ends (signalling.down says what is wrong), and the level starts again
+	st.Kamailio.Active, st.Shmem = false, nil
+	c, m := tr2.conditions(now, st, nil, nil)
+	if !strings.Contains(strings.Join(m, ","), "signalling.memory.high") || strings.Contains(ids(c), "memory") || tr2.shmemLevel != 0 {
+		t.Errorf("%v %v %d", m, ids(c), tr2.shmemLevel)
+	}
+	// running, but the reading failed: what was raised stays
+	st = up()
+	st.Shmem = nil
+	if _, m := tr2.conditions(now, st, nil, nil); strings.Contains(strings.Join(m, ","), "signalling.memory") {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestTheMemoryThresholdsAreExactAndTheDetailNamesNoChangingFigure(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	at := func(p int) []alarm.Condition {
+		st.Shmem = &sigstatus.MemUsage{Used: int64(p) << 20, Total: 100 << 20, Percent: p}
+		c, _ := tr.conditions(now, st, nil, nil)
+		return c
+	}
+	for _, s := range []struct {
+		p    int
+		want string
+	}{{80, "signalling.memory.high"}, {75, "signalling.memory.high"}, {74, ""}, {90, "signalling.memory.critical,signalling.memory.high"}, {85, "signalling.memory.critical,signalling.memory.high"}, {84, "signalling.memory.high"}} {
+		if got := ids(at(s.p)); got != s.want {
+			t.Errorf("%d%%: %q want %q", s.p, got, s.want)
+		}
+	}
+	st.Shmem = &sigstatus.MemUsage{Used: 91 << 20, Total: 100 << 20, Percent: 91}
+	d1 := at(91)[0].Detail
+	st.Shmem = &sigstatus.MemUsage{Used: 91<<20 + 12345, Total: 100 << 20, Percent: 91}
+	c, _ := tr.conditions(now, st, nil, nil)
+	if c[0].Detail != d1 {
+		t.Errorf("the detail changes with the bytes, and each change is written to disk: %q %q", d1, c[0].Detail)
+	}
+}

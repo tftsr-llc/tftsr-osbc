@@ -181,3 +181,13 @@ func queryNumber(t *testing.T, answer, key string) int64 {
 	n, _ := strconv.ParseInt(m[1], 10, 64)
 	return n
 }
+
+// The memory figures are read from what the real signalling service prints (its statistics), and are plausible: a service that has just started uses a small part of
+// the memory the capacity profile gives it.
+func TestTheSharedMemoryIsReadFromTheRealSignallingService(t *testing.T) {
+	s := startSBC(t, nil)
+	u := sigstatus.ParseShmem([]byte(s.kamcmd("stats.get_statistics", "shmem:")))
+	if u == nil || u.Total < 64<<20 || u.Used <= 0 || u.Percent > 60 {
+		t.Fatalf("%+v\n%s", u, s.kamcmd("stats.get_statistics", "shmem:"))
+	}
+}

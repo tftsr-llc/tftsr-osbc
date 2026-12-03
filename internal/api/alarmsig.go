@@ -28,12 +28,15 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
 	portsHigh     = 70
 	portsCritical = 90
+	shmemHigh     = 80
+	shmemCritical = 90
+	shmemGap      = 5
 	portsGap      = 5 // an alarm ends this far below its threshold
 
 	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
@@ -57,6 +60,7 @@ type sigTracker struct {
 	emergAt     time.Time
 	emergDetail string
 	missingFrom map[string]time.Time
+	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	listedAt    time.Time // when the dialogs were last listed, or when this was first asked (the first listing is awaited from then)
 	seeded      bool
@@ -84,6 +88,10 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 			for i := 0; i < restartLimit; i++ {
 				t.restartAt = append(t.restartAt, now)
 			}
+		case "signalling.memory.high":
+			t.shmemLevel = max(t.shmemLevel, 1)
+		case "signalling.memory.critical":
+			t.shmemLevel = 2
 		case "media.ports.high":
 			t.portsLevel = max(t.portsLevel, 1)
 		case "media.ports.critical":
@@ -125,6 +133,10 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	if st.Relay.Present && !st.Relay.Active {
 		conds = append(conds, alarm.Condition{ID: "media.relay.down", Detail: "state " + st.Relay.State})
+	}
+	if !st.Kamailio.Present || !st.Kamailio.Active { // a service that is not running holds no memory: its alarms end (its being down is the alarm)
+		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
+		t.shmemLevel = 0
 	}
 	if !st.Relay.Present { // a host with no relay has no ports to watch: the alarms end
 		managed = append(managed, "media.ports.high", "media.ports.critical", "media.reaper.stalled")
@@ -178,6 +190,25 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			case left <= certWarnBefore:
 				conds = append(conds, alarm.Condition{ID: "tls.cert.expiring", Key: key, Detail: fmt.Sprintf("%s in %s ends %s (%d days)", what, c.File, end.UTC().Format("2006-01-02"), int(left.Hours()/24))})
 			}
+		}
+	}
+	if st.Shmem != nil && st.Kamailio.Active { // unknown memory is neither an alarm nor an end of one
+		managed = append(managed, "signalling.memory.high", "signalling.memory.critical")
+		p := st.Shmem.Percent
+		switch {
+		case p >= shmemCritical || (t.shmemLevel == 2 && p >= shmemCritical-shmemGap):
+			t.shmemLevel = 2
+		case p >= shmemHigh || (t.shmemLevel >= 1 && p >= shmemHigh-shmemGap):
+			t.shmemLevel = 1
+		default:
+			t.shmemLevel = 0
+		}
+		detail := fmt.Sprintf("%d%% of the signalling service's shared memory (%d MiB) is in use", p, st.Shmem.Total>>20) // not the bytes in use: a detail that changes is written to disk each time
+		if t.shmemLevel >= 1 {
+			conds = append(conds, alarm.Condition{ID: "signalling.memory.high", Detail: detail})
+		}
+		if t.shmemLevel == 2 {
+			conds = append(conds, alarm.Condition{ID: "signalling.memory.critical", Detail: detail})
 		}
 	}
 	if st.Ports != nil { // unknown ports are neither an alarm nor an end of one

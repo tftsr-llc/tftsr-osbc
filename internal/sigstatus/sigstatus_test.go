@@ -376,3 +376,73 @@ func TestAPortUsageIsNotReportedForARelayThatIsNotOnThisHost(t *testing.T) {
 		t.Errorf("the ports of the package's configuration, for a relay that is not here: %+v", st.Ports)
 	}
 }
+
+func TestTheSharedMemoryOfTheSignallingServiceIsReadFromItsStatistics(t *testing.T) {
+	cmds := collectCmds()
+	cmds["kamcmd -s unix:/run/kamailio/kamailio_ctl stats.get_statistics shmem:"] = "shmem:total_size = 1073741824\nshmem:used_size = 100\nshmem:real_used_size = 912261120\nshmem:max_used_size = 1000000000\nshmem:free_size = 161480704\n"
+	st := Collect(fakeRun(cmds, nil), time.Now())
+	if st.Shmem == nil || st.Shmem.Percent != 84 || st.Shmem.Used != 912261120 || st.Shmem.Total != 1073741824 {
+		t.Fatalf("%+v", st.Shmem)
+	}
+	// nothing is assumed of what cannot be read, or of numbers that make no sense
+	if st := Collect(fakeRun(collectCmds(), nil), time.Now()); st.Shmem != nil {
+		t.Errorf("%+v", st.Shmem)
+	}
+	cmds["kamcmd -s unix:/run/kamailio/kamailio_ctl stats.get_statistics shmem:"] = "shmem:total_size = 0\nshmem:real_used_size = 5\n"
+	if st := Collect(fakeRun(cmds, nil), time.Now()); st.Shmem != nil {
+		t.Errorf("%+v", st.Shmem)
+	}
+	cmds["kamcmd -s unix:/run/kamailio/kamailio_ctl stats.get_statistics shmem:"] = "shmem:total_size = 100\nshmem:real_used_size = 500\n"
+	if st := Collect(fakeRun(cmds, nil), time.Now()); st.Shmem != nil {
+		t.Errorf("used more than the total is not a reading: %+v", st.Shmem)
+	}
+}
+
+func TestShmemParsingRefusesWhatIsNotAReading(t *testing.T) {
+	good := "shmem:total_size = 1000\nshmem:real_used_size = 250\n"
+	for name, c := range map[string]struct {
+		in   string
+		want int // percent, -1 for nil
+	}{
+		"plain":           {good, 25},
+		"crlf":            {"shmem:total_size = 1000\r\nshmem:real_used_size = 1000\r\n", 100},
+		"empty":           {"", -1},
+		"negative":        {"shmem:total_size = 1000\nshmem:real_used_size = -1\n", -1},
+		"not a number":    {"shmem:total_size = lots\nshmem:real_used_size = 1\n", -1},
+		"used is missing": {"shmem:total_size = 1000\n", -1},
+		"no spaces":       {"shmem:total_size=1000\nshmem:real_used_size=1\n", -1},
+		"at the bound":    {"shmem:total_size = 1125899906842624\nshmem:real_used_size = 1125899906842624\n", 100},
+		"over the bound":  {"shmem:total_size = 1125899906842625\nshmem:real_used_size = 1\n", -1},
+		"a figure twice":  {good + "shmem:real_used_size = 1\n", -1},
+		"total twice":     {good + "shmem:total_size = 5000\n", -1},
+	} {
+		got := ParseShmem([]byte(c.in))
+		if (c.want < 0) != (got == nil) || (got != nil && got.Percent != c.want) {
+			t.Errorf("%s: %+v, want %d", name, got, c.want)
+		}
+	}
+}
+
+func TestAStatusWithAFieldThisVersionDoesNotKnowIsReadAndNonsenseUsesAreNot(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	write := func(extra string) string {
+		p := filepath.Join(dir, "s"+strconv.Itoa(len(extra))+".json")
+		body := `{"version":1,"time":"` + now.Format(time.RFC3339) + `","kamailio":{"present":true,"active":true},"relay":{}` + extra + `}`
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil { //nolint:gosec // a test file
+			t.Fatal(err)
+		}
+		return p
+	}
+	if _, err := Read(write(`,"a_field_of_a_later_version":{"x":1}`), now); err != nil {
+		t.Errorf("a newer writer freezes the reader: %v", err)
+	}
+	if st, err := Read(write(`,"shmem":{"used":5,"total":10,"percent":50}`), now); err != nil || st.Shmem == nil {
+		t.Errorf("%v %+v", err, st.Shmem)
+	}
+	for _, bad := range []string{`,"shmem":{"used":5,"total":10,"percent":-5}`, `,"shmem":{"used":5,"total":10,"percent":500}`, `,"shmem":{"used":50,"total":10,"percent":50}`, `,"shmem":{"used":0,"total":0,"percent":0}`, `,"ports":{"used":1,"total":10,"percent":-1}`} {
+		if _, err := Read(write(bad), now); err == nil {
+			t.Errorf("read: %s", bad)
+		}
+	}
+}

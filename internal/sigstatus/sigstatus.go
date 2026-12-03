@@ -60,6 +60,9 @@ type Status struct {
 	// nothing to watch, and no alarm about it to clear).
 	CertsKnown bool       `json:"certs_known"`
 	Certs      []CertInfo `json:"certs,omitempty"`
+	// Shmem is how much of the signalling service's shared memory is in use (the dialogs, the transactions and the tables live there: at 100% calls fail);
+	// nil when it could not be read.
+	Shmem *MemUsage `json:"shmem,omitempty"`
 	// Ports is how many of the media relay's ports are bound; nil when it could not be read (a relay on another host has none here).
 	Ports *PortUsage `json:"ports,omitempty"`
 }
@@ -68,6 +71,13 @@ type Status struct {
 type DialogsInfo struct {
 	Time  time.Time `json:"time"`
 	Count int       `json:"count"`
+}
+
+// MemUsage is the use of the signalling service's shared memory, in bytes.
+type MemUsage struct {
+	Used    int64 `json:"used"`
+	Total   int64 `json:"total"`
+	Percent int   `json:"percent"`
 }
 
 // PortUsage is the use of the relay's port range.
@@ -202,6 +212,7 @@ func Collect(run Run, now time.Time) Status {
 	if stats, err := table(run, "stats"); err == nil {
 		st.CountersOK, st.Counters = true, stats
 	}
+	st.Shmem = shmem(run)
 	if tls, err := table(run, "tlsok"); err == nil {
 		st.TLSKnown = true
 		for k := range tls {
@@ -210,6 +221,46 @@ func Collect(run Run, now time.Time) Status {
 		sort.Strings(st.TLSOK)
 	}
 	return st
+}
+
+// shmem reads `kamcmd stats.get_statistics shmem:` (the memory in use, fragmentation included, against the total), or nil when it cannot be read or makes no sense.
+func shmem(run Run) *MemUsage {
+	b, err := run("kamcmd", "-s", kamailioCtl, "stats.get_statistics", "shmem:")
+	if err != nil {
+		return nil
+	}
+	return ParseShmem(b)
+}
+
+// ParseShmem reads the output of `kamcmd stats.get_statistics shmem:`.
+func ParseShmem(b []byte) *MemUsage {
+	var used, total int64 = -1, -1
+	seenUsed, seenTotal := false, false
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if !ok || (k != "shmem:real_used_size" && k != "shmem:total_size") {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil || n < 0 || n > 1<<50 {
+			return nil
+		}
+		if k == "shmem:total_size" {
+			if seenTotal {
+				return nil // a figure given twice is not a reading
+			}
+			total, seenTotal = n, true
+		} else {
+			if seenUsed {
+				return nil
+			}
+			used, seenUsed = n, true
+		}
+	}
+	if total <= 0 || used < 0 || used > total {
+		return nil
+	}
+	return &MemUsage{Used: used, Total: total, Percent: int(used * 100 / total)}
 }
 
 // ports reads the use of the relay's port range, or nil when it cannot (the relay is on another host, the tables are not readable).
@@ -431,13 +482,19 @@ func Read(path string, now time.Time) (Status, error) {
 	if err != nil {
 		return st, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&st); err != nil {
+	// A field this version does not know is not an error: the writer and the reader are upgraded one after the other, and a status that grew a field must not
+	// freeze every alarm until the reader is restarted. What the reader needs is checked below.
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&st); err != nil {
 		return Status{}, fmt.Errorf("sigstatus: the status file is damaged: %w", err)
 	}
 	if st.Version != 1 {
 		return Status{}, fmt.Errorf("sigstatus: the status file is of version %d", st.Version)
+	}
+	if m := st.Shmem; m != nil && (m.Total <= 0 || m.Used < 0 || m.Used > m.Total || m.Percent < 0 || m.Percent > 100) {
+		return Status{}, errors.New("sigstatus: the status file has a use of memory that makes no sense")
+	}
+	if p := st.Ports; p != nil && (p.Total <= 0 || p.Used < 0 || p.Used > p.Total || p.Percent < 0 || p.Percent > 100) {
+		return Status{}, errors.New("sigstatus: the status file has a use of ports that makes no sense")
 	}
 	age := now.Sub(st.Time)
 	switch {
