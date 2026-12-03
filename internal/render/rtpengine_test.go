@@ -24,12 +24,12 @@ func TestTheRTPEngineTemplateIsThePackagedFile(t *testing.T) {
 }
 
 // The media relay advertises the addresses the configuration names, and nothing else (they are what every SDP is checked against). They are
-// on ONE line: the daemon keeps only the last of several "interface" lines.
+// on ONE line: the daemon keeps only the last of several "interface" lines. (Two addresses of one family are realms with names: which one a side gets is a choice.)
 func TestTheRelayIsConfiguredWithTheMediaAddresses(t *testing.T) {
 	c := base()
 	c.RTPEngine.MediaAddresses = []string{"192.0.2.10", "2001:db8::10", "192.0.2.11"}
 	got := mustRender(t, c)["rtpengine.conf"]
-	if strings.Count(got, "\ninterface = ") != 1 || !strings.Contains(got, "\ninterface = 192.0.2.10;2001:db8::10;192.0.2.11\n") {
+	if strings.Count(got, "\ninterface = ") != 1 || !strings.Contains(got, "\ninterface = m0/192.0.2.10;m1/2001:db8::10;m2/192.0.2.11\n") {
 		t.Errorf("want one interface line holding every address:\n%s", got)
 	}
 	if strings.Contains(got, "interface = 127.0.0.1") {

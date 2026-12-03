@@ -144,6 +144,7 @@
         "port": 5060,
         "transport": "udp",
         "local_address": "192.0.2.10",
+        "media_address": "192.0.2.11",
         "sources": [
           "203.0.113.7"
         ],

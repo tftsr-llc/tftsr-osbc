@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -129,6 +130,55 @@ func (l Listen) All() []string {
 	return out
 }
 
+// Realms are the media addresses of the relay in canonical form, in the order they are written: the relay's interfaces, one realm for each.
+func (c Config) Realms() []string {
+	out := make([]string, len(c.RTPEngine.MediaAddresses))
+	for i, a := range c.RTPEngine.MediaAddresses {
+		out[i] = CanonicalHost(a)
+	}
+	return out
+}
+
+// MediaAddressFor is the media address a SIP address of the SBC goes with: the media address of the same family on the same link when there are interfaces (the
+// link of the SIP address is the link of its media), else the first of the family. "" when there is none.
+func (c Config) MediaAddressFor(sip string) string {
+	sip = CanonicalHost(sip)
+	v6 := isV6(sip)
+	media := c.Realms()
+	for _, l := range c.Interfaces {
+		on := false
+		own := map[string]bool{}
+		for _, a := range l.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				own[p.Addr().String()] = true
+				on = on || p.Addr().String() == sip
+			}
+		}
+		if !on {
+			continue
+		}
+		for _, m := range media {
+			if isV6(m) == v6 && own[m] {
+				return m
+			}
+		}
+	}
+	for _, m := range media {
+		if isV6(m) == v6 {
+			return m
+		}
+	}
+	return ""
+}
+
+// MediaOf is the media address of the trunk's side of a call.
+func (t Trunk) MediaOf(c Config) string {
+	if t.MediaAddress != "" {
+		return CanonicalHost(t.MediaAddress)
+	}
+	return c.MediaAddressFor(t.Local(c.Listen))
+}
+
 // PortOf is the port of the listener of a transport (0 when there is none).
 func (l Listen) PortOf(transport string) int {
 	switch transport {
@@ -183,6 +233,9 @@ type Trunk struct {
 	// LocalAddress is the address of this SBC the trunk's messages are sent from: the primary listen address or one of listen.addresses. The default is
 	// the primary one. The address family of the trunk is that of this address.
 	LocalAddress string `json:"local_address,omitempty"`
+	// MediaAddress is the address of the media relay this trunk's media goes through (one of rtpengine.media_addresses, of the family of local_address). The
+	// default is the media address of the link the local address is on.
+	MediaAddress string `json:"media_address,omitempty"`
 	// TLSContext (required when Transport is tls) names the context that verifies the trunk's certificate and supplies the
 	// client certificate the SBC presents. TLSServerName is the name sent to the trunk as SNI (default: Host; none for an IP
 	// address). The certificate is verified against the context's CA file, and the SBC's script checks that it names
@@ -385,6 +438,26 @@ func (c Config) Validate() error {
 	if (v4 && !m4) || (v6 && !m6) {
 		return bad("rtpengine media_addresses need an address of every family the listen addresses have")
 	}
+	// With several SIP addresses and several media addresses of one family, which media address goes with which SIP address is read from the links: without
+	// interfaces it is not known (every SIP address of the family would get the first)
+	if len(c.Interfaces) == 0 {
+		for _, six := range []bool{false, true} {
+			sip, med := 0, 0
+			for _, a := range c.Listen.All() {
+				if isV6(a) == six {
+					sip++
+				}
+			}
+			for _, a := range c.RTPEngine.MediaAddresses {
+				if isV6(a) == six {
+					med++
+				}
+			}
+			if sip > 1 && med > 1 {
+				return bad("several listen addresses and several media addresses of one family need interfaces: the media address of each SIP address is the one of its link")
+			}
+		}
+	}
 	if err := c.validateInterfaces(); err != nil {
 		return err
 	}
@@ -433,8 +506,24 @@ func (c Config) Validate() error {
 				return bad("trunk %q source %q address family differs from the address it sends from (%s)", t.Name, src, local)
 			}
 		}
+		if t.MediaAddress != "" {
+			if !slices.Contains(c.Realms(), CanonicalHost(t.MediaAddress)) || net.ParseIP(t.MediaAddress) == nil {
+				return bad("trunk %q: media_address %s is not one of rtpengine.media_addresses", t.Name, show(t.MediaAddress))
+			}
+			if isV6(t.MediaAddress) != isV6(local) {
+				return bad("trunk %q: media_address %s is not of the family of the address the trunk is called from", t.Name, show(t.MediaAddress))
+			}
+		}
+		if t.MediaAddress != "" && len(c.Realms()) > 1 && !c.RTPEngine.Local() {
+			return bad("trunk %q: media_address needs a relay on this host (a remote relay is configured where it runs, and the names of its interfaces are not ours)", t.Name)
+		}
 		if err := c.trunkReachable(t, local); err != nil {
 			return err
+		}
+		if m := t.MediaOf(c); m != "" && m != local {
+			if err := c.trunkReachableFrom(t, m, "media address"); err != nil {
+				return err
+			}
 		}
 		if t.EmergencyReserved > 0 && c.Emergency == nil {
 			return bad("trunk %q: emergency_reserved needs the emergency class (an emergency section)", t.Name)
@@ -452,6 +541,9 @@ func (c Config) Validate() error {
 			return bad("duplicate trunk name %q", t.Name)
 		}
 		trunks[t.Name] = true
+	}
+	if err := c.validateMediaLinks(); err != nil {
+		return err
 	}
 	if err := c.validateTLS(); err != nil {
 		return err
@@ -1128,4 +1220,15 @@ func (t Trunk) StaticAddresses() []string {
 		}
 	}
 	return out
+}
+
+// Local says whether the media relay is this host's own service (its ng socket is on the loopback).
+func (r RTPEngine) Local() bool {
+	rest, _ := strings.CutPrefix(r.Socket, "udp:")
+	host, _, _ := strings.Cut(rest, ":")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.To4() != nil && ip.IsLoopback()
 }

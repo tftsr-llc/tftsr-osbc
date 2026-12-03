@@ -19,7 +19,7 @@ This page is the design of the whole item and says which part is built.
 | 1 | The model (`interfaces[]` in the configuration) with its validation, and the check that the addresses of the services are on the links that may carry them. | built |
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
-| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | 4a and 4c built; media realms (4b) open |
+| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | built |
 | 5 | The HA link in the keepalived and replication work (M4). | open |
 
 ## The configuration (slice 1)
@@ -237,6 +237,14 @@ listen addresses), a spoofed trunk source on another link is nobody. The allowed
 **Tested** live against NetworkManager: the rules, the tables with the default and the connected routes, `ip route get ... from <address>` for each link (the default by the gateway, a neighbour straight, an operator on the
 management network answered straight), the one default route, the tables empty after the revert; and against Kamailio that a trunk's source is trusted on its own address only. Not tested: an IPv6 trunk bound to a listener
 (Kamailio prints `$si` and `$Ri` in the compressed lower-case form, as the keys are written, as far as it was seen: a mismatch would fail closed).
+
+## Slice 4b: media realms (built)
+
+The media address a call gets is the one on the link of the side it goes to. When one family has several media addresses each is an interface of the relay with a name (`m0`, `m1`, ... in the order of `media_addresses`), the caller's
+realm is that of the media address on the link its INVITE came in on (same family), the trunk's is that of its `media_address` (or of its local address), and every offer and answer carries `direction=<from realm>
+direction=<to realm>` with the `address-family` of the side the SDP goes to; a call whose realms are not known is not relayed. The firewall of a link opens the relay's port range on the media addresses of that link. **Tested** live
+against Kamailio and RTPEngine: two media addresses, the trunk with `media_address` 127.0.0.2 receives 127.0.0.2 and the caller 127.0.0.1. **Not tested live:** two media addresses on two real links (the container has one address
+of its own), and a caller that comes in on an IPv6 listener.
 
 ## Slice 4 and 5
 

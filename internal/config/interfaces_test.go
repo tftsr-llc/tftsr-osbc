@@ -40,7 +40,7 @@ func TestAnInterfaceLayoutThatFollowsTheRulesIsAccepted(t *testing.T) {
 	c.Interfaces = []Interface{
 		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
 		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
-		{Name: "eno3", Kind: "ethernet", Role: "service", Carries: []string{"media"}, Addresses: []string{"198.51.100.11/24", "2001:db8::11/64"}},
+		{Name: "eno3", Kind: "ethernet", Role: "service", Carries: []string{"media"}, Addresses: []string{"198.51.100.11/24", "2001:db8::11/64"}, Gateway: "198.51.100.1"}, // the media NIC reaches the carriers by its own gateway
 	}
 	c.Listen.Address = "192.0.2.10"
 	c.RTPEngine.MediaAddresses = []string{"198.51.100.11", "2001:db8::11"}

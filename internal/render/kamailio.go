@@ -796,6 +796,12 @@ request_route {
 	$dlg_var(csock) = $proto + ":" + $var(ri) + ":" + $Rp;
 	$dlg_var(cri) = $Ri;
 {{- end}}
+{{- if .Realms}}
+	# The relay's realms of the two sides of the call, for the whole dialog: the caller's is that of the address its INVITE came in on.
+	route(CREALM);
+	$dlg_var(crealm) = $var(cr);
+	$dlg_var(trealm) = $var(trealm);
+{{- end}}
 {{- if .Emergency}}
 	if (isflagset(2)) {
 		$dlg_var(emergency) = "1";
@@ -1016,6 +1022,16 @@ route[RELAY] {
 		}
 	}
 {{- end}}
+{{- if .Realms}}
+	# The relay's realms: from the caller the SDP goes from the caller's realm to the trunk's, from the trunk the other way round.
+	if ($dlg_var(trealm) != $null && $dlg_var(trealm) != "") {
+		if ((is_method("INVITE") && !has_totag()) || $ft == $dlg(from_tag)) {
+			$var(rtpflags) = $var(rtpflags) + " direction=" + $dlg_var(crealm) + " direction=" + $dlg_var(trealm);
+		} else {
+			$var(rtpflags) = $var(rtpflags) + " direction=" + $dlg_var(trealm) + " direction=" + $dlg_var(crealm);
+		}
+	}
+{{- end}}
 	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
 	# an emergency call is not released by the network for being quiet.
 	if ($dlg_var(emergency) == "1") {
@@ -1146,6 +1162,17 @@ route[RELAY] {
 	# An INVITE with no SDP (late offer, for example NENA with only a PIDF-LO) has nothing to
 	# anchor yet: the 200 carries the offer and the ACK the answer.
 	$var(sockok) = 1;
+{{- if .Realms}}
+	# A call whose realms are not both known is not relayed: the relay would use its first interface of the family, and the address check lets that through
+	# (every media address of the relay is one of ours).
+	if ($dlg_var(trealm) == $null || $dlg_var(trealm) == "" || $dlg_var(crealm) == $null || $dlg_var(crealm) == "") {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_ERR", "call $ci: the media realm of a side is not known\n");
+		}
+		$var(sockok) = 0;
+	}
+{{- end}}
 {{- if .Multi}}
 	# A socket that is not a listener makes the module log an error and the message leave from the default socket (the primary address, perhaps on
 	# another link): that is not sent, it is refused.
@@ -1374,6 +1401,15 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 {{- end}}
+{{- if .Realms}}
+				if ($dlg_var(trealm) != $null && $dlg_var(trealm) != "") {
+					if ($ft == $dlg(from_tag)) {
+						$var(rf) = $var(rf) + " direction=" + $dlg_var(trealm) + " direction=" + $dlg_var(crealm);
+					} else {
+						$var(rf) = $var(rf) + " direction=" + $dlg_var(crealm) + " direction=" + $dlg_var(trealm);
+					}
+				}
+{{- end}}
 				if (rtpengine_manage("$var(rf)")) {
 					if (msg_apply_changes()) {
 						route(SDP_EGRESS);
@@ -1566,6 +1602,7 @@ type mainData struct {
 	EmergencyNumbers   []string
 	RTPEngine          string
 	UDP, TCP, TLS      []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
+	Realms             bool     // the media addresses are realms of the relay with names: each side of a call has its own
 	Multi              bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
 	UseTLS             bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
 	TLSTrunks          bool     // a trunk uses TLS: probe it and check its certificate's name
@@ -1636,6 +1673,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 		}
 	}
 	d.Multi = len(c.Listen.All()) > 1
+	d.Realms = realms(c)
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
@@ -1703,6 +1741,9 @@ func routes(c config.Config) string {
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
 	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
+	if realms(c) {
+		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
+	}
 	if len(c.Listen.All()) > 1 {
 		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
 	}
@@ -1732,6 +1773,9 @@ func routes(c config.Config) string {
 		// The trunk must see its own address in the Request-URI, not the SBC's.
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+		if realms(c) {
+			fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
+		}
 		if len(c.Listen.All()) > 1 {
 			fam := "IP4"
 			if strings.Contains(t.Local(c.Listen), ":") {
@@ -1873,6 +1917,14 @@ func routes(c config.Config) string {
 
 	// Who may send requests and replies as the trunk of a dialog. Addresses are canonical IP text, the
 	// form Kamailio reports in $si.
+	if realms(c) {
+		// the realm of the address a message came in on: each listen address goes with the media address of its own link
+		b.WriteString("\n# $var(cr) is the name of the relay's realm of the address the message came in on.\nroute[CREALM] {\n\t$var(cr) = \"\";\n")
+		for _, a := range c.Listen.All() {
+			fmt.Fprintf(&b, "\tif ($Ri == \"%s\") {\n\t\t$var(cr) = \"%s\";\n\t}\n", a, realmOf(c, c.MediaAddressFor(a)))
+		}
+		b.WriteString("}\n")
+	}
 	b.WriteString("\n# $var(trunksrc) = 1 when the packet's source is an address of the dialog's trunk.\nroute[TRUNK_SOURCE] {\n\t$var(trunksrc) = 0;\n")
 	names := make([]string, 0, len(trunks))
 	for n := range trunks {

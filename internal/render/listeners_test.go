@@ -148,3 +148,64 @@ func TestATrunkSourceIsTrustedOnTheAddressOfItsOwnLinkOnly(t *testing.T) {
 		t.Error("a single listener has the bound lookup")
 	}
 }
+
+// twoLinksCfg is two listen addresses on two links, each with its media address, and a trunk on each.
+func twoLinksCfg() config.Config {
+	c := base()
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.11", "198.51.100.11"}
+	c.Interfaces = []config.Interface{
+		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", "192.0.2.11/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
+		{Name: "eno3", Kind: "ethernet", Role: "service", Addresses: []string{"198.51.100.10/24", "198.51.100.11/24"}, Gateway: "198.51.100.1"},
+	}
+	c.Trunks = []config.Trunk{
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"},
+		{Name: "carrier-b", Host: "198.51.100.77", Port: 5060, Transport: "udp", LocalAddress: "198.51.100.10"},
+	}
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "two", Prefix: "2", Trunk: "carrier-b"}}
+	return c
+}
+
+func TestEachMediaAddressIsAnInterfaceOfTheRelayWithAName(t *testing.T) {
+	r := mustRender(t, twoLinksCfg())
+	if !strings.Contains(r["rtpengine.conf"], "\ninterface = m0/192.0.2.11;m1/198.51.100.11\n") {
+		t.Errorf("the relay's interfaces:\n%s", r["rtpengine.conf"])
+	}
+	// with one media address, or one listen address, the file is as it was
+	one := mustRender(t, base())["rtpengine.conf"]
+	if strings.Contains(one, "m0/") {
+		t.Errorf("a single realm has names:\n%s", one)
+	}
+}
+
+func TestACallKnowsTheRealmsOfBothSidesAndTheRelayIsToldTheDirection(t *testing.T) {
+	r := mustRender(t, twoLinksCfg())
+	routes, k := r["routes.cfg"], r["kamailio.cfg"]
+	if !strings.Contains(routes, `$var(trealm) = "m0";`) || !strings.Contains(routes, `$var(trealm) = "m1";`) {
+		t.Errorf("the realm of each trunk:\n%s", routes)
+	}
+	for _, want := range []string{
+		`route[CREALM] {`, `if ($Ri == "198.51.100.10") {`, `$var(cr) = "m1";`, // the realm of what came in on a listener
+		`$dlg_var(crealm) = $var(cr);`, `$dlg_var(trealm) = $var(trealm);`,
+		`" direction=" + $dlg_var(crealm) + " direction=" + $dlg_var(trealm)`, // from the caller: its realm, then the trunk's
+		`" direction=" + $dlg_var(trealm) + " direction=" + $dlg_var(crealm)`, // from the trunk: the other way round
+	} {
+		if !strings.Contains(k, want) && !strings.Contains(routes, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	if strings.Contains(mustRender(t, base())["kamailio.cfg"], "direction=") {
+		t.Error("a single realm has direction flags")
+	}
+}
+
+func TestATrunkWithItsOwnMediaAddressUsesItsRealm(t *testing.T) {
+	c := twoLinksCfg()
+	c.Trunks[1].MediaAddress = "192.0.2.11" // a media address of another link: the trunk is reached through that network
+	routes := mustRender(t, c)["routes.cfg"]
+	i := strings.Index(routes, "# trunk carrier-b")
+	if !strings.Contains(routes[i:i+800], `$var(trealm) = "m0";`) {
+		t.Errorf("trunk b with media_address 192.0.2.11 is not in the realm m0:\n%s", routes[i:])
+	}
+}

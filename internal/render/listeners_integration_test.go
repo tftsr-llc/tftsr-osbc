@@ -77,3 +77,23 @@ func TestATrunkSourceIsTrustedOnItsOwnListenerOnly(t *testing.T) {
 		t.Errorf("a trunk's source on another listener must not be trusted: %s", got)
 	}
 }
+
+// Named realms: two media addresses of one family are interfaces of the relay with names, and each side of a call is given the media address of its own realm.
+func TestEachSideOfACallIsGivenTheMediaAddressOfItsRealm(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		c.RTPEngine.MediaAddresses = []string{"127.0.0.1", "127.0.0.2"} // not the container's own address, which the probe takes for one that was not rewritten
+		c.Trunks = []config.Trunk{{Name: "carrier-a", Host: c.Listen.Address, Port: 5080, Transport: "udp", MediaAddress: "127.0.0.2"}}
+	}, nil)
+	conf, err := s.exec("sh", "-c", "grep -h '^interface' /work/rtpengine.conf")
+	if err != nil || !strings.Contains(conf, "m0/127.0.0.1;m1/127.0.0.2") {
+		t.Fatalf("the relay's interfaces: %v %q", err, conf)
+	}
+	got := s.probe("call-media")
+	// the caller (realm m0: the first media address of its family) is given 127.0.0.1, the trunk (media_address 127.0.0.2) is given 127.0.0.2
+	if !strings.Contains(got, "trunk_c=127.0.0.2") || !strings.Contains(got, "caller_c=127.0.0.1") {
+		t.Fatalf("the media address each side was given: %s", got)
+	}
+	if n := s.callSlots(); n != 0 {
+		t.Errorf("the call left %d slots", n)
+	}
+}

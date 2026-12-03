@@ -572,6 +572,11 @@ func (c Config) InterfaceNames() []string {
 // gateway of the trunk's family (the default route of a link is through its gateway: a family it has no gateway in has no default route) (the SBC routes what it sends from the link's addresses by the link's own table, with that
 // gateway as its default route: slice 4). Without interfaces nothing is known of the links.
 func (c Config) trunkReachable(t Trunk, local string) error {
+	return c.trunkReachableFrom(t, local, "local address")
+}
+
+// trunkReachableFrom is trunkReachable for the link an address of the SBC is on: its local address (its signaling) or its media address (its media).
+func (c Config) trunkReachableFrom(t Trunk, local, what string) error {
 	if len(c.Interfaces) == 0 {
 		return nil
 	}
@@ -606,7 +611,48 @@ func (c Config) trunkReachable(t Trunk, local string) error {
 			gw = link.Gateway6
 		}
 		if !on && gw == "" {
-			return bad("trunk %q: %s is not on the network of the link %q its local address %s is on, and that link has no gateway of its family and not the default route: nothing routes it", t.Name, h, link.Name, local)
+			return bad("trunk %q: %s is not on the network of the link %q its %s %s is on, and that link has no gateway of its family: nothing routes it", t.Name, h, link.Name, what, local)
+		}
+	}
+	return nil
+}
+
+// validateMediaLinks says that every SIP address of the SBC has a media address of its family on its link, or there is only one to choose from: the caller's side of
+// a call has no setting of its own, and which of several media addresses it gets must not depend on the order they are written in.
+func (c Config) validateMediaLinks() error {
+	if len(c.Interfaces) == 0 {
+		return nil
+	}
+	for _, a := range c.Listen.All() {
+		v6 := strings.Contains(a, ":")
+		var cands []string
+		for _, m := range c.Realms() {
+			if strings.Contains(m, ":") == v6 {
+				cands = append(cands, m)
+			}
+		}
+		if len(cands) < 2 {
+			continue
+		}
+		onLink := false
+		for _, l := range c.Interfaces {
+			own := map[string]bool{}
+			has := false
+			for _, ad := range l.Addresses {
+				if p, err := netip.ParsePrefix(ad); err == nil {
+					own[p.Addr().String()] = true
+					has = has || p.Addr().String() == a
+				}
+			}
+			if !has {
+				continue
+			}
+			for _, m := range cands {
+				onLink = onLink || own[m]
+			}
+		}
+		if !onLink {
+			return bad("listen address %s: its link has no media address of its family and there are several elsewhere: put one of them on that link (the caller's media address is the one of its link)", show(a))
 		}
 	}
 	return nil

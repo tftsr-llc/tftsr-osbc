@@ -52,7 +52,14 @@ func rtpengineConf(c config.Config) string {
 	if strings.EqualFold(host, "localhost") {
 		host = localRelayHost // the daemon is told an address
 	}
-	s := strings.Replace(rtpengineTemplate, rtpengineInterfacePlaceholder, "interface = "+strings.Join(c.RTPEngine.MediaAddresses, ";")+"\n", 1)
+	ifaces := c.RTPEngine.MediaAddresses
+	if realms(c) { // several listen addresses and several media addresses: each media address is a realm of its own, with a name the script refers to
+		ifaces = make([]string, len(c.RTPEngine.MediaAddresses))
+		for i, a := range c.RTPEngine.MediaAddresses {
+			ifaces[i] = realmName(i) + "/" + a
+		}
+	}
+	s := strings.Replace(rtpengineTemplate, rtpengineInterfacePlaceholder, "interface = "+strings.Join(ifaces, ";")+"\n", 1)
 	s = strings.Replace(s, rtpengineListenPlaceholder, "listen-ng = "+host+":"+port+"\n", 1)
 	s = strings.Replace(s, rtpengineListenTCPPlaceholder, "listen-tcp-ng = "+host+":"+port+"\n", 1) // the same address on TCP (a separate port space)
 	// The relay cannot take a timeout per call, so none of its idle timeouts is shorter than the longest call the SBC allows (and 5 minutes
@@ -64,4 +71,35 @@ func rtpengineConf(c config.Config) string {
 	secs := strconv.Itoa(c.Timers.MaxCall() + 300)
 	final := strconv.Itoa(c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300)
 	return strings.Replace(s, rtpengineTimeoutPlaceholder, "timeout = "+secs+"\nsilent-timeout = "+secs+"\nfinal-timeout = "+final+"\n", 1)
+}
+
+// realms says whether the media addresses are realms with names: several media addresses of one family (which one a side gets is then a choice), on a relay of this host (a remote relay is configured where it runs,
+// and its interfaces are not named by us). With one media address the relay needs no direction and the files are as they always were. The names depend on the media
+// addresses only, so adding a listen address does not rewrite the relay's file (a change of that file restarts the relay, and cuts the audio of the calls).
+func realms(c config.Config) bool {
+	if !c.RTPEngine.Local() {
+		return false
+	}
+	var v4, v6 int
+	for _, a := range c.RTPEngine.MediaAddresses {
+		if strings.Contains(a, ":") {
+			v6++
+		} else {
+			v4++
+		}
+	}
+	return v4 > 1 || v6 > 1 // one address of each family is chosen by the family of the side, and needs no names
+}
+
+// realmName is the name of the relay's interface for the i-th media address.
+func realmName(i int) string { return "m" + strconv.Itoa(i) }
+
+// realmOf is the name of the realm of a media address.
+func realmOf(c config.Config, media string) string {
+	for i, a := range c.Realms() {
+		if a == config.CanonicalHost(media) {
+			return realmName(i)
+		}
+	}
+	return ""
 }

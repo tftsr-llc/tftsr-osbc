@@ -247,10 +247,11 @@ func reply(req, status, toTag string, record bool) string {
 }
 
 type env struct {
-	ip                            string
-	caller, trunk, victim, attack *peer
-	lastOK200Anchored             bool
-	lastTrunkMsg                  string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
+	ip                             string
+	caller, trunk, victim, attack  *peer
+	lastOK200Anchored              bool
+	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
+	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
 }
 
 func newEnv(ip string) (*env, error) {
@@ -290,6 +291,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	if inv == "" {
 		return c, "", false
 	}
+	e.lastTrunkInvite = inv
 	e.trunkReply(inv, "200 OK", "tt"+id, true)
 	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
 	rrs := headers(ok200, "Record-Route")
@@ -298,6 +300,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	}
 	rr = rrs[0]
 	e.lastOK200Anchored = e.anchored(ok200)
+	e.lastCaller200 = ok200
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 1, []string{rr}, ""))
 	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
 		return c, rr, false
@@ -818,6 +821,33 @@ func (e *env) holdCall() string {
 		return "FAIL no-continue-signal"
 	}
 	return e.byeWorks(c, rr)
+}
+
+// callMedia: a call, and the media address each side was given in its SDP (the c= line the trunk received in the INVITE, the caller in the 200).
+func (e *env) callMedia() string {
+	c, rr, ok := e.establish("cm1")
+	if !ok {
+		return "FAIL establish"
+	}
+	res := fmt.Sprintf("trunk_c=%s caller_c=%s", connAddr(e.lastTrunkInvite), connAddr(e.lastCaller200))
+	if r := e.byeWorks(c, rr); r != "OK" {
+		return r + " " + res
+	}
+	return res
+}
+
+// connAddr is the address of the first c= line of the body of a message.
+func connAddr(m string) string {
+	_, body, _ := strings.Cut(m, "\r\n\r\n")
+	for _, l := range strings.Split(body, "\n") {
+		if a, ok := strings.CutPrefix(strings.TrimSpace(l), "c=IN IP4 "); ok {
+			return a
+		}
+		if a, ok := strings.CutPrefix(strings.TrimSpace(l), "c=IN IP6 "); ok {
+			return a
+		}
+	}
+	return "none"
 }
 
 // holdEmergencyCall is holdCall with an emergency marker (Resource-Priority) on the INVITE.
@@ -2209,6 +2239,8 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "call-media":
+		res = e.callMedia()
 	case "hold-emergency-call":
 		res = e.holdEmergencyCall()
 	case "answer-media-failure":
