@@ -98,8 +98,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
-| `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused emergency calls and TLS trunks are not watched |
+| `signalling.counters.unknown` | major | The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched |
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
+| `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
+| `invite.ratelimited` | minor | INVITEs were refused with a 503 over a source's rate or the global rate: a flood (a spoofed source can cause it), or a peer sending more than its limit |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `alarm.delivery.failing` | major | Alarms cannot be delivered to a destination |
 
@@ -121,3 +123,11 @@ key in the same file is skipped), reads at most 64 certificates (the SBC's own f
 `signalling.memory.high` and `.critical` are raised at 80% and 90% of the signalling service's shared memory (`shmem:real_used_size` against `shmem:total_size`, read by `osbc-sigstatus` every 30 s) and end below 75% and 85%, so
 a use that hovers at a limit does not raise and clear an alarm each half minute. The size is the one the capacity profile sets (`SHM_MEMORY`). A reading that cannot be made while the service runs raises nothing and ends nothing (a service so short of memory that it cannot answer is seen as `signalling.counters.unknown` when its tables cannot be read either); the alarms end when the service is not running, which `signalling.down` reports. The detail names the percentage, not the bytes, so an alarm that stays raised is not written to disk every half minute. **Not done:** the load of
 the worker processes: Kamailio keeps no count of busy workers to read; an overload shows as 503 answers, which is the next alarm on the list.
+
+## Refused calls
+
+`invite.refused` (major) is raised when `cac_refused` or `cps_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, which is lost traffic of a peer. `invite.ratelimited`
+(minor) is the same for `rate_refused_source` (a source over `trusted_invite_per_sec`) and `rate_refused_global` (over `global_invite_per_sec`): a flood, which a spoofed source address in a UDP trunk's range can cause without being
+the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
+alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
+the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.

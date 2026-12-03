@@ -2535,7 +2535,14 @@ func TestAnInitialInviteFromAnUnknownSourceIsRefused(t *testing.T) {
 }
 
 func TestAnUnknownSourceThatFloodsIsBannedAndTrustedCallsStillWork(t *testing.T) {
-	got := startSBC(t, nil).probe("flood-unknown")
+	u := startSBC(t, nil)
+	got := u.probe("flood-unknown")
+	// an unknown source is the ban list's business: it spends no counter of the trusted sources' refusals
+	for _, n := range []string{"rate_refused_source", "rate_refused_global"} {
+		if out := u.kamcmd("htable.get", "stats", n); regexp.MustCompile(`value:\s+[1-9]`).MatchString(out) {
+			t.Errorf("%s counted a refusal of an unknown source: %q", n, out)
+		}
+	}
 	if !strings.Contains(got, "banned=true") || !strings.Contains(got, "normal=OK") || strings.Contains(got, "refused=0") || strings.Contains(got, "refused=12") {
 		t.Fatalf("want some 403s, then silence, and a working trusted call, got %q", got)
 	}
@@ -2547,9 +2554,14 @@ func TestAnUnknownSourceThatFloodsIsBannedAndTrustedCallsStillWork(t *testing.T)
 
 func TestATrustedSourceOverItsLimitGetsBusyNotBanned(t *testing.T) {
 	cfg := func(c *config.Config) { c.Security.Limits = config.Limits{TrustedInvitePerSec: 8} }
-	got := startSBCConfig(t, cfg, nil).probe("flood-trusted")
+	s := startSBCConfig(t, cfg, nil)
+	got := s.probe("flood-trusted")
 	if strings.Contains(got, "busy=0") || !strings.Contains(got, "retryafter=true") || !strings.Contains(got, "normal=OK") {
 		t.Fatalf("want 503 with Retry-After for the excess and a working call afterwards, got %q", got)
+	}
+	// the refusals are counted: the management service raises invite.refused from this counter
+	if out := s.kamcmd("htable.get", "stats", "rate_refused_source"); !regexp.MustCompile(`value:\s+[1-9]`).MatchString(out) {
+		t.Errorf("rate_refused_source = %q", out)
 	}
 	w := startSBCConfig(t, cfg, func(f Files) { weaken(t, f, "if ($var(n) > 8) {", "if (false) {") })
 	if got := w.probe("flood-trusted"); !strings.Contains(got, "busy=0") {
@@ -2563,9 +2575,13 @@ func TestTheGlobalInviteLimitCoversEverySource(t *testing.T) {
 		c.Security.AllowedSources = []string{"127.0.0.1"}
 		c.Security.Limits = config.Limits{UnknownInvitePerSec: 1, TrustedInvitePerSec: 5, GlobalInvitePerSec: 5}
 	}
-	got := startSBCConfig(t, cfg, nil).probe("flood-global")
+	g := startSBCConfig(t, cfg, nil)
+	got := g.probe("flood-global")
 	if strings.Contains(got, "busy=0") {
 		t.Fatalf("six INVITEs from two sources must go over a global limit of 5, got %q", got)
+	}
+	if out := g.kamcmd("htable.get", "stats", "rate_refused_global"); !regexp.MustCompile(`value:\s+[1-9]`).MatchString(out) {
+		t.Errorf("rate_refused_global = %q", out)
 	}
 	w := startSBCConfig(t, cfg, func(f Files) {
 		weaken(t, f, "if ($var(cnt) > 5) {\n\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_WARN\", \"INVITE from $si refused: over the global", "if (false) {\n\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_WARN\", \"INVITE from $si refused: over the global")

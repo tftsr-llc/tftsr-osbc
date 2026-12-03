@@ -22,13 +22,14 @@ import (
 const (
 	restartWindow = 10 * time.Minute // restarts counted
 	restartLimit  = 3                // this many in the window is a restart loop
+	refusalHold   = 5 * time.Minute  // a refused call keeps its alarm this long
 	emergencyHold = 10 * time.Minute // an emergency refusal keeps its alarm this long
 	tlsMissingFor = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
 )
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -46,6 +47,56 @@ const (
 // emergencyCounters are the counters of emergency calls the signalling service refused.
 var emergencyCounters = []string{"cac_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
 
+// refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
+// source's rate or the global rate.
+var refusalCounters = []string{"cac_refused", "cps_refused"}
+
+// rateCounters are the refusals over the rate of INVITEs of a source or of all sources together: a flood, which a spoofed source address can cause without being a
+// trusted peer, so it is an alarm of its own (and a lesser one).
+var rateCounters = []string{"rate_refused_source", "rate_refused_global"}
+
+// run follows a set of counters of refusals: the alarm is held for a while after the last rise, and its detail is steady while the refusals go on (a detail that
+// changes is written to disk each time, and a flood could cause that for as long as it lasts).
+type run struct {
+	prev  map[string]int64
+	at    time.Time // the last rise
+	since time.Time // the start of the run the alarm is in
+	names map[string]bool
+}
+
+// note records the rises of the counters.
+func (r *run) note(now time.Time, names []string, counters map[string]int64, hold time.Duration) {
+	var rose []string
+	r.prev, rose = risenNames(names, r.prev, counters)
+	if len(rose) == 0 {
+		return
+	}
+	if r.at.IsZero() || now.Sub(r.at) >= hold { // a new run
+		r.since, r.names = now, map[string]bool{}
+	}
+	r.at = now
+	for _, n := range rose {
+		r.names[n] = true
+	}
+}
+
+// cond is the alarm while the run is held.
+func (r *run) cond(id string, now time.Time, hold time.Duration) []alarm.Condition {
+	if r.at.IsZero() || now.Sub(r.at) >= hold {
+		return nil
+	}
+	var names []string
+	for n := range r.names {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	d := strings.Join(names, ", ")
+	if d != "" {
+		d += " "
+	}
+	return []alarm.Condition{{ID: id, Detail: "refusals: " + d + "since " + r.since.UTC().Format("15:04:05Z")}}
+}
+
 // stampRe is the time that the detail of the emergency alarm ends with.
 var stampRe = regexp.MustCompile(`( \(\d\d:\d\d:\d\dZ\))+$`)
 
@@ -59,6 +110,8 @@ type sigTracker struct {
 	emerg       map[string]int64
 	emergAt     time.Time
 	emergDetail string
+	refus       run
+	rate        run
 	missingFrom map[string]time.Time
 	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
@@ -79,6 +132,10 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 		switch a.ID {
 		case "emergency.refused":
 			t.emergAt, t.emergDetail = now, stampRe.ReplaceAllString(a.Detail, "")
+		case "invite.refused": // held for another full hold, with what it said
+			t.refus.at, t.refus.since, t.refus.names = now, now, namesOf(a.Detail)
+		case "invite.ratelimited":
+			t.rate.at, t.rate.since, t.rate.names = now, now, namesOf(a.Detail)
 		case "trunk.tls":
 			if t.missingFrom == nil {
 				t.missingFrom = map[string]time.Time{}
@@ -110,7 +167,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused"}
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited"}
 	if !st.Kamailio.Present || !st.Kamailio.Active {
 		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
 	}
@@ -236,10 +293,13 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	if st.CountersOK {
 		t.noteEmergency(now, st)
+		t.noteRefusals(now, st)
 	}
 	if !t.emergAt.IsZero() && now.Sub(t.emergAt) < emergencyHold {
 		conds = append(conds, alarm.Condition{ID: "emergency.refused", Detail: t.emergDetail + " (" + t.emergAt.UTC().Format("15:04:05Z") + ")"})
 	}
+	conds = append(conds, t.refus.cond("invite.refused", now, refusalHold)...)
+	conds = append(conds, t.rate.cond("invite.ratelimited", now, refusalHold)...)
 	if st.TLSKnown || len(tlsTrunks) == 0 {
 		managed = append(managed, "trunk.tls")
 		conds = append(conds, t.tls(now, st, tlsTrunks)...)
@@ -258,29 +318,78 @@ func errClass(err error) string {
 	return "the file is not usable"
 }
 
-// noteEmergency records a rise of an emergency counter. A counter that fell is the signalling service restarting (the table is in memory): its
-// new value is all refusals since, so it counts in full. The first look only sets the baseline.
+// noteEmergency records a rise of an emergency counter.
 func (t *sigTracker) noteEmergency(now time.Time, st sigstatus.Status) {
-	cur := map[string]int64{}
-	var rose []string
-	for _, n := range emergencyCounters {
-		v := st.Counters[n]
+	var rose string
+	t.emerg, rose = risen(emergencyCounters, t.emerg, st.Counters)
+	if rose != "" {
+		t.emergAt, t.emergDetail = now, rose
+	}
+}
+
+// noteRefusals records a rise of a counter of calls refused with a 503.
+func (t *sigTracker) noteRefusals(now time.Time, st sigstatus.Status) {
+	t.refus.note(now, refusalCounters, st.Counters, refusalHold)
+	t.rate.note(now, rateCounters, st.Counters, refusalHold)
+}
+
+// namesOf reads the counter names back from the detail of a raised alarm.
+func namesOf(detail string) map[string]bool {
+	out := map[string]bool{}
+	d := strings.TrimPrefix(detail, "refusals: ")
+	d, _, _ = strings.Cut(d, " since ")
+	for _, n := range strings.Split(d, ", ") {
+		if n = strings.TrimSpace(n); n != "" {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+// rises says which of the counters rose since prev and by how much, and returns the values to compare with next time. A counter that fell is the signalling service
+// restarting (the table is in memory), or one that wrapped (the script resets it before its integers can): its new value is all refusals since, so it counts in full.
+// The first look only sets the baseline.
+func rises(names []string, prev, counters map[string]int64) (map[string]int64, map[string]int64) {
+	cur, by := map[string]int64{}, map[string]int64{}
+	for _, n := range names {
+		v := counters[n]
 		cur[n] = v
-		prev, ok := t.emerg[n]
-		if t.emerg == nil || !ok {
+		p, ok := prev[n]
+		if prev == nil || !ok {
 			continue
 		}
 		switch {
-		case v > prev:
-			rose = append(rose, fmt.Sprintf("%s +%d", n, v-prev))
-		case v < prev && v > 0:
+		case v > p:
+			by[n] = v - p
+		case v < p && v != 0:
+			by[n] = max(v, 1)
+		}
+	}
+	return cur, by
+}
+
+// risen is rises as text, in the order of names.
+func risen(names []string, prev, counters map[string]int64) (map[string]int64, string) {
+	cur, by := rises(names, prev, counters)
+	var rose []string
+	for _, n := range names {
+		if v, ok := by[n]; ok {
 			rose = append(rose, fmt.Sprintf("%s +%d", n, v))
 		}
 	}
-	t.emerg = cur
-	if len(rose) > 0 {
-		t.emergAt, t.emergDetail = now, strings.Join(rose, ", ")
+	return cur, strings.Join(rose, ", ")
+}
+
+// risenNames is the names of the counters that rose.
+func risenNames(names []string, prev, counters map[string]int64) (map[string]int64, []string) {
+	cur, by := rises(names, prev, counters)
+	var rose []string
+	for _, n := range names {
+		if _, ok := by[n]; ok {
+			rose = append(rose, n)
+		}
 	}
+	return cur, rose
 }
 
 // tls raises trunk.tls for each TLS trunk of the configuration that has had no verified address for tlsMissingFor.

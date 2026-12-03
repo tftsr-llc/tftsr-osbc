@@ -1752,3 +1752,34 @@ func TestTheRelaySessionOfAnEmergencyCallCarriesTheLabelTheReaperLooksFor(t *tes
 		t.Error("the relay flags of an emergency call have no label, in the request route and in the reply of a late-offer call")
 	}
 }
+
+// A call refused over its source's rate or the global rate is counted, so that the management service can alarm on the refusals (a 503 to a trusted source is a lost call).
+func TestTheRateLimitRefusalsAreCounted(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := f["kamailio.cfg"] + f["routes.cfg"]
+	for _, want := range []string{`$var(sk) = "rate_refused_source";`, `$var(sk) = "rate_refused_global";`} {
+		if strings.Count(all, want) != 1 {
+			t.Errorf("rendered configuration has %q %d times", want, strings.Count(all, want))
+		}
+	}
+}
+
+// A configuration with no emergency class, CAC, CPS or TLS trunk has the counters table too: the rate-limit refusals are counted in it, and the management service
+// reads it (without it every status would say the counters cannot be read).
+func TestTheCountersTableIsThereInEveryConfiguration(t *testing.T) {
+	c := emergencyConfig()
+	c.Emergency = nil
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := f["kamailio.cfg"] + f["routes.cfg"]
+	for _, want := range []string{`"stats=>size=8;"`, "route[STAT_INC]", `$var(sk) = "rate_refused_source";`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+}

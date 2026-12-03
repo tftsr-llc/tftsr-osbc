@@ -73,8 +73,10 @@ var Catalogue = []Def{
 	{"media.ports.high", Major, "70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused"},
 	{"media.ports.critical", Critical, "90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused"},
 	{"media.reaper.stalled", Major, "The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released"},
-	{"signalling.counters.unknown", Major, "The signalling service is running but its counters cannot be read, so refused emergency calls and TLS trunks are not watched"},
+	{"signalling.counters.unknown", Major, "The signalling service is running but its counters cannot be read, so refused calls and TLS trunks are not watched"},
 	{"signalling.status.unknown", Major, "The state of the signalling service is not known: its status is missing or out of date"},
+	{"invite.refused", Major, "Calls were refused with a 503 over a trunk's call limit or rate of calls"},
+	{"invite.ratelimited", Minor, "INVITEs were refused with a 503 over a source's rate or the global rate: a flood (a spoofed source can cause it), or a peer sending more than its limit"},
 	{"emergency.refused", Critical, "An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate)"},
 	{"alarm.delivery.failing", Major, "Alarms cannot be delivered to a destination"},
 }

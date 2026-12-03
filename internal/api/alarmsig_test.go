@@ -92,12 +92,12 @@ func TestARefusedEmergencyCallIsAnAlarmForAWhile(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	var tr sigTracker
 	st := up()
-	st.Counters = map[string]int64{"emergency_refused_cap": 4, "cac_refused": 100} // before this service looked: a baseline, and other counters do not count
+	st.Counters = map[string]int64{"emergency_refused_cap": 4, "tls_gate_refused": 100} // before this service looked: a baseline, and other counters do not count
 	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "" {
 		t.Fatalf("the baseline: %s", ids(c))
 	}
 	now = now.Add(30 * time.Second)
-	st.Counters = map[string]int64{"emergency_refused_cap": 6, "cac_refused": 200}
+	st.Counters = map[string]int64{"emergency_refused_cap": 6, "tls_gate_refused": 200}
 	c, _ := tr.conditions(now, st, nil, nil)
 	if ids(c) != "emergency.refused" || !strings.Contains(c[0].Detail, "emergency_refused_cap +2") {
 		t.Fatalf("%s %+v", ids(c), c)
@@ -496,5 +496,82 @@ func TestTheMemoryThresholdsAreExactAndTheDetailNamesNoChangingFigure(t *testing
 	c, _ := tr.conditions(now, st, nil, nil)
 	if c[0].Detail != d1 {
 		t.Errorf("the detail changes with the bytes, and each change is written to disk: %q %q", d1, c[0].Detail)
+	}
+}
+
+func TestCallsRefusedWithA503AreAnAlarmForAWhileAndEndedByTheHold(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	st.Counters = map[string]int64{"rate_refused_source": 7, "cac_refused": 100, "emergency_refused_cap": 1}
+	if c, _ := tr.conditions(now, st, nil, nil); ids(c) != "" {
+		t.Fatalf("the baseline: %s", ids(c))
+	}
+	now = now.Add(30 * time.Second)
+	st.Counters = map[string]int64{"rate_refused_source": 9, "cac_refused": 100, "cps_refused": 4, "emergency_refused_cap": 1}
+	c, _ := tr.conditions(now, st, nil, nil)
+	if ids(c) != "invite.ratelimited,invite.refused" || !strings.Contains(c[0].Detail, "cps_refused") || strings.Contains(c[0].Detail, "rate_") || !strings.Contains(c[1].Detail, "rate_refused_source") {
+		t.Fatalf("%s %+v", ids(c), c)
+	}
+	first := c[0].Detail
+	// a flood goes on: the detail does not change while it does (it is written to disk when it does), and the alarm is held from the last rise
+	for i := 0; i < 5; i++ {
+		now = now.Add(30 * time.Second)
+		st.Counters["rate_refused_source"] += 1000
+		st.Counters["cps_refused"] += 10
+		if c, _ := tr.conditions(now, st, nil, nil); len(c) != 2 || c[0].Detail != first {
+			t.Fatalf("round %d: %+v (was %q)", i, c, first)
+		}
+	}
+	// an emergency refusal is its own alarm and does not make these
+	st.Counters["emergency_refused_cap"] = 5
+	now = now.Add(30 * time.Second)
+	if c, _ := tr.conditions(now, st, nil, nil); !strings.Contains(ids(c), "emergency.refused") {
+		t.Errorf("%s", ids(c))
+	}
+	// counters that cannot be read: the alarms in their hold stay (and are managed), and do not end early
+	bad := st
+	bad.CountersOK, bad.Counters = false, nil
+	c, m := tr.conditions(now.Add(time.Minute), bad, nil, nil)
+	if !strings.Contains(ids(c), "invite.refused") || !strings.Contains(strings.Join(m, ","), "invite.refused") {
+		t.Errorf("%s %v", ids(c), m)
+	}
+	now = now.Add(refusalHold + time.Minute)
+	if c, _ := tr.conditions(now, st, nil, nil); strings.Contains(ids(c), "invite.") {
+		t.Errorf("after the hold: %s", ids(c))
+	}
+	// a restart: the counters start again, and what they say is all refusals since (a counter that is 3 after being 9000 counts 3)
+	st.Counters = map[string]int64{"cac_refused": 3, "rate_refused_source": 0}
+	if c, _ := tr.conditions(now, st, nil, nil); !strings.Contains(ids(c), "invite.refused") {
+		t.Errorf("a restart with refusals since: %s", ids(c))
+	}
+	// a counter that wrapped to a negative number is a reset too
+	now = now.Add(refusalHold + time.Minute)
+	st.Counters = map[string]int64{"cac_refused": 50, "rate_refused_global": 5}
+	tr.conditions(now, st, nil, nil)
+	now = now.Add(30 * time.Second)
+	st.Counters = map[string]int64{"cac_refused": 50, "rate_refused_global": -2000000000}
+	if c, _ := tr.conditions(now, st, nil, nil); !strings.Contains(ids(c), "invite.ratelimited") {
+		t.Errorf("a wrapped counter: %s", ids(c))
+	}
+	// a counter that was missing at the first look and appears later is a rise, not a baseline
+	var tr3 sigTracker
+	st = up()
+	st.Counters = map[string]int64{"cac_refused": 1}
+	tr3.conditions(now, st, nil, nil)
+	st.Counters = map[string]int64{"cac_refused": 1, "cps_refused": 2}
+	if c, _ := tr3.conditions(now, st, nil, nil); ids(c) != "invite.refused" {
+		t.Errorf("a counter that was not in the table at the first look and appears (the table makes a counter at its first refusal): %s", ids(c))
+	}
+	// the hold survives a restart of the management service, with what the alarm said
+	var tr2 sigTracker
+	tr2.seed(now, []alarm.Alarm{{ID: "invite.refused", Detail: "refusals: cac_refused, cps_refused since 12:00:00Z"}})
+	c, _ = tr2.conditions(now, up(), nil, nil)
+	if len(c) != 1 || c[0].ID != "invite.refused" || !strings.Contains(c[0].Detail, "cac_refused, cps_refused") {
+		t.Errorf("seeded: %+v", c)
+	}
+	// without a current status the alarm is not managed, so it is not cleared
+	if _, m := tr2.conditions(now, sigstatus.Status{}, errors.New("no file"), nil); strings.Contains(strings.Join(m, ","), "invite.") {
+		t.Errorf("%v", m)
 	}
 }

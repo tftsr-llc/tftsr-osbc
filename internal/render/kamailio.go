@@ -178,10 +178,8 @@ modparam("htable", "htable", "cps=>size=6;")
 # first), so no worker holds one slot while it waits for another and the locks of many buckets cannot form a cycle.
 modparam("htable", "htable", "cpsts=>size=6;")
 {{- end}}
-{{- if or .Emergency .TLSTrunks .CAC .CPS}}
-# The counters the API will read (kept for the life of the process, not expired).
+# The counters the API will read (kept for the life of the process, not expired). Always there: the refusals over the rate limits are counted.
 modparam("htable", "htable", "stats=>size=8;")
-{{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
 # is up is decided by the script (route[DSPROBE], every 5 s: an OPTIONS to each address, two misses mark it down, one answer up):
@@ -370,6 +368,8 @@ route[FLOOD] {
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "INVITE from $si refused: over its limit of {{.Trusted}} a second\n");
 		}
+		$var(sk) = "rate_refused_source";
+		route(STAT_INC);
 		append_to_reply("Retry-After: 1\r\n");
 		sl_send_reply("503", "Service Unavailable");
 		exit;
@@ -381,6 +381,8 @@ route[FLOOD] {
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "INVITE from $si refused: over the global limit of {{.Global}} a second\n");
 		}
+		$var(sk) = "rate_refused_global";
+		route(STAT_INC);
 		append_to_reply("Retry-After: 1\r\n");
 		sl_send_reply("503", "Service Unavailable");
 		exit;
@@ -512,7 +514,6 @@ route[ALT_RURI] {
 }
 
 {{- end}}
-{{- if or .Emergency .TLSTrunks .CAC .CPS}}
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
 	sht_lock("stats=>$var(sk)");
@@ -520,9 +521,13 @@ route[STAT_INC] {
 		$sht(stats=>$var(sk)) = 0;
 	}
 	$var(sn) = $shtinc(stats=>$var(sk));
+	# The script's integers may be 32 bits wide, and a flood raises these at the rate of packets: past 2^30 the counter starts again (a fall is a restart to
+	# the readers, who count it in full).
+	if ($var(sn) > 1073741824) {
+		$sht(stats=>$var(sk)) = 0;
+	}
 	sht_unlock("stats=>$var(sk)");
 }
-{{- end}}
 {{- if .Emergency}}
 
 # route[EMERGENCY]: $var(emerg) = 1 when this initial INVITE carries an emergency marker AND comes from an address

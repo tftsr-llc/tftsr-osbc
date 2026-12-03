@@ -144,7 +144,7 @@ func TestATrunkSourceIsTrustedOnTheAddressOfItsOwnLinkOnly(t *testing.T) {
 	}
 	// with one listener the table is as it was
 	one := mustRender(t, base())["routes.cfg"] + mustRender(t, base())["kamailio.cfg"]
-	if strings.Contains(one, "$var(sk)") {
+	if strings.Contains(one, "$sht(trusted=>$var(sk))") {
 		t.Error("a single listener has the bound lookup")
 	}
 }
