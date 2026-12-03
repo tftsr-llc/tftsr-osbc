@@ -19,7 +19,7 @@ This page is the design of the whole item and says which part is built.
 | 1 | The model (`interfaces[]` in the configuration) with its validation, and the check that the addresses of the services are on the links that may carry them. | built |
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
-| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). | open |
+| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | partly built |
 | 5 | The HA link in the keepalived and replication work (M4). | open |
 
 ## The configuration (slice 1)
@@ -208,6 +208,15 @@ no IPv6, that the default route is the service link's alone although the managem
 nobody confirms and is reverted (by the revert the timer runs, and by the boot revert with NetworkManager stopped and started again), and a model NetworkManager cannot
 activate, which is undone at once. (The container has no systemd, so the commands that arm and stop the timer are recorded instead of run, and the test plays the
 timer; `systemd-analyze verify` reads the units.)
+
+## Slice 4a: several listen addresses and a sending address per trunk (built)
+
+`listen.addresses` adds SIP listeners (each an address of a service link that carries signaling) and `trunks[].local_address` names the address a trunk is called from, so a PSAP trunk and a carrier trunk
+can be on different links, in different address families, on one SBC. Kamailio opens a listener for every address and transport; the trunk's messages leave by the socket of its local address and the caller's
+by the socket its INVITE came in on, both remembered for the dialog (the kernel's route would pick the link's address, not the one the other side knows); the firewall opens the SIP ports on every listen
+address of a link; the TLS profile exists for every TLS listener. **Still open in slice 4:** media realms (the media address a call gets is that of its trunk's link: today RTPEngine picks) and
+per-link source routing (one routing table and rule per link in the NetworkManager keyfiles). **Tested:** unit tests of the model, the rendered script and the firewall; a live test that a trunk with
+`local_address` 127.0.0.2 is called from it and a whole call through it completes (ACK and BYE follow the dialog's sockets), and Kamailio's own check of the configurations.
 
 ## Slice 4 and 5
 

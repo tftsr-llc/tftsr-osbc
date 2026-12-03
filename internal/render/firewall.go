@@ -179,25 +179,27 @@ func carries(l config.Interface, what string) bool {
 	return false
 }
 
-// signalingRules lets the SIP ports in on the listen address, when it is one of this link's.
+// signalingRules lets the SIP ports in on every listen address that is one of this link's.
 func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
-	a, err := netip.ParseAddr(config.CanonicalHost(c.Listen.Address))
-	if err != nil {
-		return nil
-	}
-	fam, own := "ip", own4
-	if a.Is6() {
-		fam, own = "ip6", own6
-	}
-	if !contains(own, a) {
-		return nil
-	}
 	var out []string
-	if c.Listen.UDPPort != 0 {
-		out = append(out, fmt.Sprintf("%s daddr { %s } udp dport %d accept", fam, a, c.Listen.UDPPort))
-	}
-	if t := ports(c.Listen.TCPPort, c.Listen.TLSPort); t != "" {
-		out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %s accept", fam, a, t))
+	for _, la := range c.Listen.All() {
+		a, err := netip.ParseAddr(la)
+		if err != nil {
+			continue
+		}
+		fam, own := "ip", own4
+		if a.Is6() {
+			fam, own = "ip6", own6
+		}
+		if !contains(own, a) {
+			continue
+		}
+		if c.Listen.UDPPort != 0 {
+			out = append(out, fmt.Sprintf("%s daddr { %s } udp dport %d accept", fam, a, c.Listen.UDPPort))
+		}
+		if t := ports(c.Listen.TCPPort, c.Listen.TLSPort); t != "" {
+			out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %s accept", fam, a, t))
+		}
 	}
 	return out
 }

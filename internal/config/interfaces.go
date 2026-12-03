@@ -415,8 +415,10 @@ func (c Config) validateInterfaces() error {
 		}
 	}
 	// the services use the addresses of the links that may carry them
-	if !hasAddr(c.ServiceAddresses(CarriesSignaling), c.Listen.Address) {
-		return bad("listen address %s is not an address of a service interface that carries signaling", show(c.Listen.Address))
+	for _, a := range c.Listen.All() {
+		if !hasAddr(c.ServiceAddresses(CarriesSignaling), a) {
+			return bad("listen address %s is not an address of a service interface that carries signaling", show(a))
+		}
 	}
 	media := c.ServiceAddresses(CarriesMedia)
 	for _, a := range c.RTPEngine.MediaAddresses {
@@ -564,4 +566,44 @@ func (c Config) InterfaceNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// trunkReachable says that a trunk with an IP address is on the network of the link its local address is on, or that link has the default route: until the
+// SBC routes each link's traffic by that link's own table (the rest of slice 4), the host has one default route, and a trunk beyond the gateway of
+// another link would be called from that link's address through the default-route link. Without interfaces nothing is known of the links.
+func (c Config) trunkReachable(t Trunk, local string) error {
+	if len(c.Interfaces) == 0 {
+		return nil
+	}
+	var link *Interface
+	for i := range c.Interfaces {
+		for _, a := range c.Interfaces[i].Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil && p.Addr().String() == local {
+				link = &c.Interfaces[i]
+			}
+		}
+	}
+	if link == nil || link.DefaultRoute {
+		return nil
+	}
+	hosts := []string{t.Host}
+	for _, a := range t.Alternates {
+		hosts = append(hosts, a.Host)
+	}
+	for _, h := range hosts {
+		ip, err := netip.ParseAddr(h)
+		if err != nil {
+			continue // a name: not known here
+		}
+		on := false
+		for _, a := range link.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil && p.Contains(ip) {
+				on = true
+			}
+		}
+		if !on {
+			return bad("trunk %q: %s is not on the network of the link %q its local address %s is on, and that link has not the default route: nothing routes it out of that link yet", t.Name, h, link.Name, local)
+		}
+	}
+	return nil
 }

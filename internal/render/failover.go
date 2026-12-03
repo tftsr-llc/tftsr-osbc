@@ -131,6 +131,7 @@ func failoverProbeRoutes(c config.Config, tlsToo bool) string {
 			key := fmt.Sprintf("ds|%d|%s", i+1, uri)
 			fmt.Fprintf(&b, "\t$var(dsk) = \"%s\";\n\t$var(dsg) = \"%d\";\n\t$var(dsu) = \"%s\";\n", key, i+1, uri)
 			b.WriteString("\tif ($sht(dspend=>$var(dsk)) != $null) {\n\t\troute(DSMISS);\n\t}\n\t$sht(dspend=>$var(dsk)) = 1;\n")
+			b.WriteString(probeSocket(c, t, "\t"))
 			fmt.Fprintf(&b, "\t$uac_req(method) = \"OPTIONS\";\n\t$uac_req(ruri) = \"%s\";\n\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t$uac_req(turi) = \"%s\";\n", uri, uri)
 			fmt.Fprintf(&b, "\t$uac_req(callid) = \"dsprobe.\" + $TS + \".%d.%d\";\n\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t$uac_req(evparam) = \"%s\";\n\t$uac_req(evroute) = 1;\n\tuac_req_send();\n", i, k, key)
 		}
@@ -152,4 +153,17 @@ func failoverProbeRoutes(c config.Config, tlsToo bool) string {
 		b.WriteString("\n# The probes' answers.\nevent_route[uac:reply] {\n\tif ($(uac_req(evparam){s.substr,0,3}) == \"ds|\") {\n\t\troute(DSREPLY);\n\t}\n}\n")
 	}
 	return b.String()
+}
+
+// probeSocket is the line that makes an OPTIONS probe leave from the trunk's local address: a probe from the default socket would show whether the trunk answers
+// the primary address, which is not the address the calls are made from. It is empty with one listen address.
+func probeSocket(c config.Config, t config.Trunk, indent string) string {
+	if len(c.Listen.All()) < 2 {
+		return ""
+	}
+	port := listenPort(c.Listen, t.Transport)
+	if port == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s$uac_req(sock) = \"%s:%s\";\n", indent, t.Transport, net.JoinHostPort(t.Local(c.Listen), strconv.Itoa(port)))
 }

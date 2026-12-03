@@ -158,7 +158,7 @@ func TestEachLinkOfAMultiLinkHostShowsOnlyItsRolesPorts(t *testing.T) {
 	c.RTPEngine.MediaAddresses = []string{"10.213.2.10"}
 	c.Interfaces = []config.Interface{
 		{Name: l.devices["mgmt"], Kind: "ethernet", Role: "management", Addresses: []string{"10.213.1.5/24"}, AllowedSources: []string{"10.213.1.20"}},
-		{Name: l.devices["svc"], Kind: "ethernet", Role: "service", Addresses: []string{"10.213.2.10/24"}},
+		{Name: l.devices["svc"], Kind: "ethernet", Role: "service", Addresses: []string{"10.213.2.10/24"}, Gateway: "10.213.2.1", DefaultRoute: true},
 		{Name: l.devices["ha"], Kind: "ethernet", Role: "ha", Addresses: []string{"10.213.3.10/24"}},
 	}
 	files, err := Kamailio(c)
@@ -223,7 +223,7 @@ func TestLoadingTheRulesAgainReplacesTheTable(t *testing.T) {
 	c.RTPEngine.MediaAddresses = []string{"10.213.2.10"}
 	c.Interfaces = []config.Interface{
 		{Name: l.devices["mgmt"], Kind: "ethernet", Role: "management", Addresses: []string{"10.213.1.5/24"}, AllowedSources: []string{"10.213.1.20"}},
-		{Name: l.devices["svc"], Kind: "ethernet", Role: "service", Addresses: []string{"10.213.2.10/24"}},
+		{Name: l.devices["svc"], Kind: "ethernet", Role: "service", Addresses: []string{"10.213.2.10/24"}, Gateway: "10.213.2.1", DefaultRoute: true},
 	}
 	files, err := Kamailio(c)
 	if err != nil {

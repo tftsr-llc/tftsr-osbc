@@ -20,7 +20,7 @@ func withNICs() Config {
 		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", AllowedSources: []string{"10.0.0.0/24"}},
 		{Name: "eno3", Kind: "ethernet"},
 		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"},
-			Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", MTU: 1500},
+			Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", DefaultRoute: true, MTU: 1500},
 		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
 	}
 	return c
@@ -39,7 +39,7 @@ func TestAnInterfaceLayoutThatFollowsTheRulesIsAccepted(t *testing.T) {
 	c = withNICs()
 	c.Interfaces = []Interface{
 		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
-		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
 		{Name: "eno3", Kind: "ethernet", Role: "service", Carries: []string{"media"}, Addresses: []string{"198.51.100.11/24", "2001:db8::11/64"}},
 	}
 	c.Listen.Address = "192.0.2.10"
@@ -235,7 +235,12 @@ func TestInterfacesAreReadStrictlyFromTheDocument(t *testing.T) {
 func TestAnIPv6LinkLocalGatewayAndOneDefaultRouteAreAccepted(t *testing.T) {
 	c := withNICs()
 	c.Interfaces[4].Gateway6 = "fe80::1"
+	c.Interfaces[4].DefaultRoute = false // withNICs has the default route on the service link; here it is the management link's
 	c.Interfaces[2].DefaultRoute = true
+	c.Trunks[0].Host = "10.0.0.77" // a trunk on the network of its link, which has not the default route
+	c.Trunks[0].LocalAddress = ""
+	c.Interfaces[4].Addresses = []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}
+	c.Trunks[0].Host = "192.0.2.77"
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

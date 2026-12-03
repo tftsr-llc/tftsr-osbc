@@ -24,7 +24,7 @@ func nicConfig() config.Config {
 			AllowedSources: []string{"10.0.0.0/24", "203.0.113.7"}, HTTPSPort: 8443, SSHPort: 22},
 		{Name: "eno3", Kind: "ethernet"},
 		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service",
-			Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway6: "fe80::1"},
+			Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", Gateway6: "fe80::1", DefaultRoute: true},
 		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
 	}
 	return c
@@ -152,7 +152,7 @@ func TestALinkThatCarriesOnlyOneKindOpensOnlyItsPorts(t *testing.T) {
 	cfg := nicConfig()
 	cfg.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
-		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Carries: []string{"signaling"}, Addresses: []string{"192.0.2.10/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
 		{Name: "eno3", Kind: "ethernet", Role: "service", Carries: []string{"media"}, Addresses: []string{"198.51.100.11/24", "2001:db8::11/64"}},
 	}
 	cfg.RTPEngine.MediaAddresses = []string{"198.51.100.11", "2001:db8::11"}
@@ -282,5 +282,23 @@ func TestAnEmptyCarriesListMeansBothHereAsInTheValidation(t *testing.T) {
 	c := chainOf(t, firewall(t, cfg), "eno3.100")
 	if !strings.Contains(c, "5060") || !strings.Contains(c, "30000-39999") {
 		t.Errorf("carries [] drops the signaling and the media of the link:\n%s", c)
+	}
+}
+
+func TestEveryListenAddressOfALinkGetsItsSIPPorts(t *testing.T) {
+	cfg := nicConfig()
+	cfg.Trunks[1].Host = "198.51.100.9"                           // with listeners of both families a trunk is an IP address
+	cfg.Listen.Addresses = []string{"192.0.2.11", "2001:db8::11"} // the other IPv4 address of the service link, and its IPv6 one
+	cfg.RTPEngine.MediaAddresses = []string{"192.0.2.11", "2001:db8::11"}
+	c := chainOf(t, firewall(t, cfg), "eno3.100")
+	for _, want := range []string{
+		"ip daddr { 192.0.2.10 } udp dport 5060 accept",
+		"ip daddr { 192.0.2.11 } udp dport 5060 accept",
+		"ip6 daddr { 2001:db8::11 } udp dport 5060 accept",
+		"ip6 daddr { 2001:db8::11 } tcp dport 5060 accept",
+	} {
+		if !strings.Contains(c, want) {
+			t.Errorf("missing %q in:\n%s", want, c)
+		}
 	}
 }

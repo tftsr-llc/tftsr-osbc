@@ -90,6 +90,7 @@ const (
 type peer struct {
 	conn net.PacketConn
 	ip   string // where send() delivers: the SBC's address
+	from string // the address the last datagram came from
 }
 
 // listen binds local:port; send() delivers to dest.
@@ -114,10 +115,11 @@ func (p *peer) send(port int, msg string) {
 func (p *peer) recv(d time.Duration) string {
 	_ = p.conn.SetReadDeadline(time.Now().Add(d))
 	buf := make([]byte, 65535) // a body over 8 KB must be seen whole, or a leak past that point is invisible
-	n, _, err := p.conn.ReadFrom(buf)
+	n, from, err := p.conn.ReadFrom(buf)
 	if err != nil {
 		return ""
 	}
+	p.from = from.String()
 	return string(buf[:n])
 }
 
@@ -850,6 +852,24 @@ func (e *env) answerMediaFailure() string {
 	}
 	_, body, _ := strings.Cut(got, "\r\n\r\n")
 	return fmt.Sprintf("caller200=yes bodyLen=%d leaked=%t", len(strings.TrimSpace(body)), strings.Contains(body, "c=IN IP4 "+e.ip))
+}
+
+// viaOfCall: a call to a number, as the trunk sees it: which address of the SBC the INVITE came from (the sent-by of its top Via and the address it was
+// sent from), for the tests of several listen addresses. The trunk refuses the call.
+func (e *env) viaOfCall(number string) string {
+	c := &call{id: "v" + number, fromTag: "fv" + number, ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	from := e.trunk.from
+	via := ""
+	if v := headers(inv, "Via"); len(v) > 0 {
+		via = v[0]
+	}
+	e.trunkReply(inv, "486 Busy Here", "ttv"+number, false)
+	return fmt.Sprintf("via=%q from=%s", via, from)
 }
 
 // rejectInitial: the trunk refuses the first INVITE.
@@ -2193,6 +2213,8 @@ func main() {
 		res = e.holdEmergencyCall()
 	case "answer-media-failure":
 		res = e.answerMediaFailure()
+	case "via-1", "via-2", "via-3":
+		res = e.viaOfCall(strings.TrimPrefix(os.Args[2], "via-") + "5551234567")
 	case "reject-initial":
 		res = e.rejectInitial()
 	case "reinvite-reject-sdp":

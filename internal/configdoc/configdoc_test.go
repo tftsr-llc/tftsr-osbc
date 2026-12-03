@@ -42,21 +42,22 @@ func full() config.Config {
 	c := sample()
 	c.Listen.TLSPort = 5061
 	c.Listen.TLSContext = "main"
+	c.Listen.Addresses = []string{"2001:db8::11"}
 	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional"}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", MaxCalls: 50, EmergencyReserved: 5, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.10", MaxCalls: 50, EmergencyReserved: 5, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
-		{Name: "psap-1", Host: "psap1.example.net", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
+		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
 	}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
 	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
-	c.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.11", "2001:db8::11"}
 	c.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", MAC: "02:00:00:00:00:01"},
 		{Name: "eno2", Kind: "ethernet"},
-		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", DefaultRoute: true, MTU: 1500, AllowedSources: []string{"10.0.0.0/24"}, HTTPSPort: 9443, SSHPort: 2222},
+		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", MTU: 1500, AllowedSources: []string{"10.0.0.0/24"}, HTTPSPort: 9443, SSHPort: 2222},
 		{Name: "eno3", Kind: "ethernet"},
-		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"}, Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, Gateway: "192.0.2.1", Gateway6: "fe80::1"},
+		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"}, Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, DefaultRoute: true, Gateway: "192.0.2.1", Gateway6: "fe80::1"},
 	}
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	return c
@@ -661,6 +662,9 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 	}
 	for _, withHost := range []bool{false, true} {
 		base := full()
+		// the document is older than several listen addresses: its trunks are host names, which a configuration with listeners of both families refuses
+		base.Listen.Addresses = nil
+		base.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
 		if withHost {
 			// the document's own listen and media addresses replace the configuration's: they would not be on the links of `full`, which is refused
 			// (the addresses of the services must be on the links that carry them), so the host has no links here

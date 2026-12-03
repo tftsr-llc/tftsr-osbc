@@ -553,7 +553,7 @@ func TestMediaRelayRecoversQuicklyAndCannotStallEveryWorker(t *testing.T) {
 func TestRelayFailureReleasesTheMediaSession(t *testing.T) {
 	m := mustRender(t, base())["kamailio.cfg"]
 	relay := m[strings.Index(m, "route[RELAY] {"):strings.Index(m, "# A reply that matches none")]
-	fail := relay[strings.Index(relay, "if (!t_relay()) {"):]
+	fail := relay[strings.Index(relay, "if ($var(sockok) != 1 || !t_relay()) {"):]
 	if !strings.Contains(fail, "rtpengine_delete();") {
 		t.Errorf("a failed t_relay (for example an unresolvable trunk) must delete the offer's RTPEngine session:\n%s", fail)
 	}

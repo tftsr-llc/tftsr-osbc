@@ -165,6 +165,7 @@ func tlsProbeRoutes(c config.Config) string {
 		uri := fmt.Sprintf("sip:%s;transport=tls", hostPort(t))
 		fmt.Fprintf(&b, "\tif ($sht(tlsprobed=>%s) == $null && $sht(tlsflight=>%s) == $null) {\n\t\t$sht(tlsflight=>%s) = 1;\n", t.Name, t.Name, t.Name)
 		b.WriteString(tlsSelection(t))
+		b.WriteString(probeSocket(c, t, "\t\t"))
 		fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)
 		fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n\t\t$xavp(tls) = $null;\n\t}\n", t.Name)
 	}
@@ -175,6 +176,7 @@ func tlsProbeRoutes(c config.Config) string {
 			key := t.Name + "|" + hp
 			fmt.Fprintf(&b, "\t$var(tk) = \"%s\";\n\tif ($sht(tlsprobed=>$var(tk)) == $null && $sht(tlsflight=>$var(tk)) == $null) {\n\t\t$sht(tlsflight=>$var(tk)) = 1;\n", key)
 			b.WriteString(tlsSelection(t))
+			b.WriteString(probeSocket(c, t, "\t\t"))
 			fmt.Fprintf(&b, "\t\t$uac_req(method) = \"OPTIONS\";\n\t\t$uac_req(ruri) = \"%s\";\n\t\t$uac_req(furi) = \"sip:osbc-probe@invalid.invalid\";\n\t\t$uac_req(turi) = \"%s\";\n", uri, uri)
 			fmt.Fprintf(&b, "\t\t$uac_req(callid) = \"tlsprobe.\" + $TS;\n\t\t$uac_req(hdrs) = \"Max-Forwards: 1\\r\\n\";\n\t\t$uac_req(evparam) = \"tlsa|%s|%d|%s\";\n\t\t$uac_req(evroute) = 1;\n\t\tuac_req_send();\n\t\t$xavp(tls) = $null;\n\t}\n", t.Name, set, hp)
 		}

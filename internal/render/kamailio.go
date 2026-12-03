@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,11 +44,11 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
-{{- if .UDP}}
-listen=udp:{{.UDP}}
+{{- range .UDP}}
+listen=udp:{{.}}
 {{- end}}
-{{- if .TCP}}
-listen=tcp:{{.TCP}}
+{{- range .TCP}}
+listen=tcp:{{.}}
 {{- end}}
 {{- if .UseTLS}}
 # Off unless asked for: without it the module loads, warns and no TLS listener exists.
@@ -58,8 +59,8 @@ tls_max_connections=2048
 # A connection is reused for another trunk at the same address only when it was made with the same profile and server name.
 tls_connection_match_domain=1
 {{- end}}
-{{- if .TLS}}
-listen=tls:{{.TLS}}
+{{- range .TLS}}
+listen=tls:{{.}}
 {{- end}}
 
 loadmodule "kex.so"
@@ -780,6 +781,21 @@ request_route {
 {{- end}}
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
 	$dlg_var(msflags) = $var(msflags);
+{{- if .Multi}}
+	# More than one listen address: the trunk's messages leave by the socket of its local address, the caller's by the one its INVITE came in on, for the
+	# whole dialog (the kernel's route would pick the address of the link, not the one the other side knows).
+	$dlg_var(tsock) = $var(tsock);
+	$dlg_var(tloc) = $var(tloc);
+	$dlg_var(tfam) = $var(tfam);
+	$var(ri) = $Ri;
+	$dlg_var(cfam) = "IP4";
+	if ($Ri =~ ":") {
+		$var(ri) = "[" + $Ri + "]";
+		$dlg_var(cfam) = "IP6";
+	}
+	$dlg_var(csock) = $proto + ":" + $var(ri) + ":" + $Rp;
+	$dlg_var(cri) = $Ri;
+{{- end}}
 {{- if .Emergency}}
 	if (isflagset(2)) {
 		$dlg_var(emergency) = "1";
@@ -796,7 +812,7 @@ request_route {
 # address the trunk answered from and goes back to the caller.
 route[INDIALOG_PEER] {
 	if ($ft == $dlg(from_tag)) {
-		if ($si != $dlg_var(caller_ip) || $dlg_var(to_trunk) == $null) {
+		if ($si != $dlg_var(caller_ip) || $dlg_var(to_trunk) == $null{{if .Multi}} || ($dlg_var(cri) != $null && $Ri != $dlg_var(cri)){{end}}) {
 			route(STRANGER);
 			sl_send_reply("403", "Forbidden");
 			exit;
@@ -989,6 +1005,17 @@ route[RELAY] {
 	if ($var(ms) != $null && $var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
 	}
+{{- if .Multi}}
+	# The relay writes the address of its own in the family of the side the SDP goes to: the trunk's local address, or the address the caller's INVITE
+	# came in on (an IPv4 caller and an IPv6 trunk are two families in one call).
+	if ($dlg_var(tfam) != $null && $dlg_var(tfam) != "") {
+		if ((is_method("INVITE") && !has_totag()) || $ft == $dlg(from_tag)) {
+			$var(rtpflags) = $var(rtpflags) + " address-family=" + $dlg_var(tfam);
+		} else {
+			$var(rtpflags) = $var(rtpflags) + " address-family=" + $dlg_var(cfam);
+		}
+	}
+{{- end}}
 	# The relay session of an emergency call carries a label, so that what releases sessions that no dialog holds (osbc-reaper) never releases one:
 	# an emergency call is not released by the network for being quiet.
 	if ($dlg_var(emergency) == "1") {
@@ -1118,6 +1145,22 @@ route[RELAY] {
 	}
 	# An INVITE with no SDP (late offer, for example NENA with only a PIDF-LO) has nothing to
 	# anchor yet: the 200 carries the offer and the ACK the answer.
+	$var(sockok) = 1;
+{{- if .Multi}}
+	# A socket that is not a listener makes the module log an error and the message leave from the default socket (the primary address, perhaps on
+	# another link): that is not sent, it is refused.
+	if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
+		if (is_method("INVITE") && !has_totag() || $ft == $dlg(from_tag)) {
+			if (!set_send_socket("$dlg_var(tsock)")) {
+				$var(sockok) = 0;
+			}
+		} else if ($dlg_var(csock) != $null) {
+			if (!set_send_socket("$dlg_var(csock)")) {
+				$var(sockok) = 0;
+			}
+		}
+	}
+{{- end}}
 	# Every relayed request gets the reply handler, so an SDP in any reply is policed.
 	t_on_reply("MEDIA_REPLY");
 	# Only the call's first INVITE owns the call slot and the media session, so only
@@ -1129,7 +1172,7 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		record_route();
 	}
-	if (!t_relay()) {
+	if ($var(sockok) != 1 || !t_relay()) {
 		if (is_method("INVITE") && !has_totag()) {
 			# The offer already created an RTPEngine session (an unresolvable trunk, for
 			# example): release it, or unauthenticated INVITEs could exhaust media ports.
@@ -1216,6 +1259,14 @@ route[LATE_REPLY] {
 		}
 	}
 	route(NORMALIZE_CL);
+{{- if .Multi}}
+	# forwarded without a transaction: toward the caller by the socket its INVITE came in on, not the one the worker that got the copy happens to use
+	if ($dlg_var(csock) != $null && $dlg_var(csock) != "") {
+		if (!set_send_socket("$dlg_var(csock)")) {
+			xlog("L_WARN", "call $ci: the caller's socket $dlg_var(csock) is not a listener\n");
+		}
+	}
+{{- end}}
 }
 
 onreply_route[MEDIA_REPLY] {
@@ -1314,6 +1365,15 @@ onreply_route[MEDIA_REPLY] {
 				if ($dlg_var(emergency) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
+{{- if .Multi}}
+				if ($dlg_var(tfam) != $null && $dlg_var(tfam) != "") {
+					if ($ft == $dlg(from_tag)) {
+						$var(rf) = $var(rf) + " address-family=" + $dlg_var(cfam);
+					} else {
+						$var(rf) = $var(rf) + " address-family=" + $dlg_var(tfam);
+					}
+				}
+{{- end}}
 				if (rtpengine_manage("$var(rf)")) {
 					if (msg_apply_changes()) {
 						route(SDP_EGRESS);
@@ -1429,7 +1489,15 @@ failure_route[MEDIA_FAIL] {
 			}
 			t_set_fr(0, 3000);
 			t_on_failure("MEDIA_FAIL");
-			if (t_relay()) {
+			$var(sockok) = 1;
+{{- if .Multi}}
+			if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
+				if (!set_send_socket("$dlg_var(tsock)")) {
+					$var(sockok) = 0;
+				}
+			}
+{{- end}}
+			if ($var(sockok) == 1 && t_relay()) {
 				exit;
 			}
 			# the new branch could not be sent: the cleanup below frees the call slot and the media session
@@ -1497,20 +1565,21 @@ type mainData struct {
 	EmergencyPerSource int
 	EmergencyNumbers   []string
 	RTPEngine          string
-	UDP, TCP, TLS      string // host:port, IPv6 hosts bracketed; empty when disabled
-	UseTLS             bool   // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
-	TLSTrunks          bool   // a trunk uses TLS: probe it and check its certificate's name
-	Failover           bool   // a trunk has alternate addresses: the dispatcher module
-	TLSAlt             bool   // a TLS trunk has alternate addresses: each address has its own certificate check
-	CAC                bool   // a trunk has max_calls
-	CPS                bool   // a trunk has max_cps
-	CapProfiles        string // the dialog profiles of the capped trunks
-	CapSet             string // the statements that put a call in its trunk's profile
-	BlockRedirects     string // the condition that names the trunks whose 3xx answers are refused
-	DispatcherList     string // where dispatcher.list is installed
-	Routes             bool   // the configuration has routes: the route table is loaded from a file
-	RoutesDir          string // the directory of the text database that holds it
-	RoutesTable        string // the table (the file) in that directory
+	UDP, TCP, TLS      []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
+	Multi              bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
+	UseTLS             bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	TLSTrunks          bool     // a trunk uses TLS: probe it and check its certificate's name
+	Failover           bool     // a trunk has alternate addresses: the dispatcher module
+	TLSAlt             bool     // a TLS trunk has alternate addresses: each address has its own certificate check
+	CAC                bool     // a trunk has max_calls
+	CPS                bool     // a trunk has max_cps
+	CapProfiles        string   // the dialog profiles of the capped trunks
+	CapSet             string   // the statements that put a call in its trunk's profile
+	BlockRedirects     string   // the condition that names the trunks whose 3xx answers are refused
+	DispatcherList     string   // where dispatcher.list is installed
+	Routes             bool     // the configuration has routes: the route table is loaded from a file
+	RoutesDir          string   // the directory of the text database that holds it
+	RoutesTable        string   // the table (the file) in that directory
 	TLSConfigPath      string
 	IPv6               bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
@@ -1539,7 +1608,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
 	d := mainData{
-		RTPEngine: c.RTPEngine.Socket, IPv6: strings.Contains(c.Listen.Address, ":"),
+		RTPEngine: c.RTPEngine.Socket, IPv6: slices.ContainsFunc(c.Listen.All(), func(a string) bool { return strings.Contains(a, ":") }),
 		Ring: ring, RingMS: ring * 1000, EarlySec: ring + 60, PreSlot: ring + 120,
 		MaxCall: maxCall, SlotAfter: maxCall + 3600,
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
@@ -1555,15 +1624,18 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
 	d.Hosts = trustedHosts(c)
-	if c.Listen.UDPPort != 0 {
-		d.UDP = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.UDPPort))
+	for _, a := range c.Listen.All() {
+		if c.Listen.UDPPort != 0 {
+			d.UDP = append(d.UDP, net.JoinHostPort(a, strconv.Itoa(c.Listen.UDPPort)))
+		}
+		if c.Listen.TCPPort != 0 {
+			d.TCP = append(d.TCP, net.JoinHostPort(a, strconv.Itoa(c.Listen.TCPPort)))
+		}
+		if c.Listen.TLSPort != 0 {
+			d.TLS = append(d.TLS, net.JoinHostPort(a, strconv.Itoa(c.Listen.TLSPort)))
+		}
 	}
-	if c.Listen.TCPPort != 0 {
-		d.TCP = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.TCPPort))
-	}
-	if c.Listen.TLSPort != 0 {
-		d.TLS = net.JoinHostPort(config.CanonicalHost(c.Listen.Address), strconv.Itoa(c.Listen.TLSPort))
-	}
+	d.Multi = len(c.Listen.All()) > 1
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
@@ -1631,6 +1703,9 @@ func routes(c config.Config) string {
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
 	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
+	if len(c.Listen.All()) > 1 {
+		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
+	}
 	if len(rs) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
 		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
@@ -1657,6 +1732,16 @@ func routes(c config.Config) string {
 		// The trunk must see its own address in the Request-URI, not the SBC's.
 		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+		if len(c.Listen.All()) > 1 {
+			fam := "IP4"
+			if strings.Contains(t.Local(c.Listen), ":") {
+				fam = "IP6"
+			}
+			if port := listenPort(c.Listen, t.Transport); port != 0 { // no listener of the transport: the socket is not forced
+				fmt.Fprintf(&b, "\t\t$var(tsock) = \"%s:%s\";\n", t.Transport, net.JoinHostPort(t.Local(c.Listen), strconv.Itoa(port)))
+			}
+			fmt.Fprintf(&b, "\t\t$var(tloc) = \"%s\";\n\t\t$var(tfam) = \"%s\";\n", t.Local(c.Listen), fam)
+		}
 		b.WriteString(capCheck(c, t))
 		b.WriteString(cpsCheck(c, t))
 		b.WriteString(tlsGate(t))
@@ -1773,7 +1858,13 @@ func routes(c config.Config) string {
 		b.WriteString("\t}\n")
 	}
 	b.WriteString("\t# A hostname trunk with no configured sources: the address learned from its first reply.\n")
-	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n}\n")
+	b.WriteString("\tif ($var(trunksrc) == 0 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) != $null && $si == $dlg_var(trunk_ip)) {\n\t\t$var(trunksrc) = 1;\n\t}\n")
+	if len(c.Listen.All()) > 1 {
+		// with several listeners the trunk is believed on the address of its own link only: a packet that claims its source address and comes in on
+		// another listener (another link) is not the trunk
+		b.WriteString("\tif ($var(trunksrc) == 1 && $dlg_var(tloc) != $null && $Ri != $dlg_var(tloc)) {\n\t\t$var(trunksrc) = 0;\n\t}\n")
+	}
+	b.WriteString("}\n")
 	b.WriteString(tlsProbeRoutes(c))
 	b.WriteString(failoverProbeRoutes(c, len(tlsTrunks(c)) > 0))
 	b.WriteString(tlsDialogRoute(c))
@@ -1841,4 +1932,17 @@ func sourcesOf(t config.Trunk) []string { return t.StaticAddresses() }
 
 func hostPort(t config.Trunk) string {
 	return net.JoinHostPort(config.CanonicalHost(t.Host), strconv.Itoa(t.Port))
+}
+
+// listenPort is the port of the listener of a transport (0 when there is none).
+func listenPort(l config.Listen, transport string) int {
+	switch transport {
+	case "udp":
+		return l.UDPPort
+	case "tcp":
+		return l.TCPPort
+	case "tls":
+		return l.TLSPort
+	}
+	return 0
 }

@@ -52,7 +52,7 @@ func withLinks(port int, mgmt string) config.Config {
 	c.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
 	c.Interfaces = []config.Interface{
 		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{mgmt + "/24"}, AllowedSources: []string{"10.0.0.0/24"}},
-		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", "192.0.2.11/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", "192.0.2.11/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
 	}
 	return c
 }

@@ -84,7 +84,7 @@ func TestAFailedAttemptMovesOnToTheNextAddress(t *testing.T) {
 	f := mustRender(t, withAlternates())
 	k := f["kamailio.cfg"] + f["routes.cfg"]
 	fail := between(k, "failure_route[MEDIA_FAIL] {", "\n}\n")
-	for _, want := range []string{"ds_next_dst()", `t_check_status("408|503")`, "t_branch_timeout()", "!t_is_canceled()", "if (t_relay()) {", "$dlg_var(to_trunk) = $du;", `$dlg_var(progress) == $null`, "t_set_fr("} {
+	for _, want := range []string{"ds_next_dst()", `t_check_status("408|503")`, "t_branch_timeout()", "!t_is_canceled()", "if ($var(sockok) == 1 && t_relay()) {", "$dlg_var(to_trunk) = $du;", `$dlg_var(progress) == $null`, "t_set_fr("} {
 		if !strings.Contains(fail, want) {
 			t.Errorf("the failure route lacks %q:\n%s", want, fail)
 		}

@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -105,11 +106,60 @@ func (t Timers) validate() error {
 // Listen describes the SIP listeners. A zero port disables that transport.
 type Listen struct {
 	Address string `json:"address"` // IP address to bind and advertise
-	UDPPort int    `json:"udp_port"`
-	TCPPort int    `json:"tcp_port"`
-	TLSPort int    `json:"tls_port"`
+	// Addresses are more addresses the SIP listeners are opened on, with the same ports: another service link, or the other address family. With
+	// interfaces, each must be an address of a service link that carries signaling. A trunk sends from the one its local_address names (Address by
+	// default).
+	Addresses []string `json:"addresses,omitempty"`
+	UDPPort   int      `json:"udp_port"`
+	TCPPort   int      `json:"tcp_port"`
+	TLSPort   int      `json:"tls_port"`
 	// TLSContext names the TLS context whose certificate the TLS listener presents. Required with tls_port.
 	TLSContext string `json:"tls_context,omitempty"`
+}
+
+// MaxListenAddresses bounds Listen.Addresses.
+const MaxListenAddresses = 7
+
+// All returns every address the SIP listeners are opened on, in canonical form, the primary one first. Call it on a validated configuration.
+func (l Listen) All() []string {
+	out := []string{CanonicalHost(l.Address)}
+	for _, a := range l.Addresses {
+		out = append(out, CanonicalHost(a))
+	}
+	return out
+}
+
+// PortOf is the port of the listener of a transport (0 when there is none).
+func (l Listen) PortOf(transport string) int {
+	switch transport {
+	case "udp":
+		return l.UDPPort
+	case "tcp":
+		return l.TCPPort
+	case "tls":
+		return l.TLSPort
+	}
+	return 0
+}
+
+// families says which address families the listen addresses have.
+func (l Listen) families() (v4, v6 bool) {
+	for _, a := range l.All() {
+		if isV6(a) {
+			v6 = true
+		} else {
+			v4 = true
+		}
+	}
+	return v4, v6
+}
+
+// Local is the address the trunk sends from: its local_address, or the primary listen address.
+func (t Trunk) Local(l Listen) string {
+	if t.LocalAddress != "" {
+		return CanonicalHost(t.LocalAddress)
+	}
+	return CanonicalHost(l.Address)
 }
 
 // RTPEngine locates the media relay's ng control socket, e.g. udp:127.0.0.1:22222.
@@ -130,6 +180,9 @@ type Trunk struct {
 	Host      string `json:"host"` // IP address or hostname
 	Port      int    `json:"port"`
 	Transport string `json:"transport"` // udp, tcp or tls
+	// LocalAddress is the address of this SBC the trunk's messages are sent from: the primary listen address or one of listen.addresses. The default is
+	// the primary one. The address family of the trunk is that of this address.
+	LocalAddress string `json:"local_address,omitempty"`
 	// TLSContext (required when Transport is tls) names the context that verifies the trunk's certificate and supplies the
 	// client certificate the SBC presents. TLSServerName is the name sent to the trunk as SNI (default: Host; none for an IP
 	// address). The certificate is verified against the context's CA file, and the SBC's script checks that it names
@@ -319,13 +372,26 @@ func (c Config) Validate() error {
 	if err := c.RTPEngine.validate(); err != nil {
 		return err
 	}
+	// every family the SIP listens on needs a media address of that family: an IPv6 trunk is given the relay's address in the SDP
+	v4, v6 := c.Listen.families()
+	var m4, m6 bool
+	for _, a := range c.RTPEngine.MediaAddresses {
+		if isV6(a) {
+			m6 = true
+		} else {
+			m4 = true
+		}
+	}
+	if (v4 && !m4) || (v6 && !m6) {
+		return bad("rtpengine media_addresses need an address of every family the listen addresses have")
+	}
 	if err := c.validateInterfaces(); err != nil {
 		return err
 	}
 	if err := c.Timers.validate(); err != nil {
 		return err
 	}
-	if err := c.Security.validate(c.Listen.Address); err != nil {
+	if err := c.Security.validate(c.Listen.All()); err != nil {
 		return err
 	}
 	if len(c.Trunks) > MaxTrunks {
@@ -339,23 +405,42 @@ func (c Config) Validate() error {
 		if err := t.validate(); err != nil {
 			return err
 		}
-		if net.ParseIP(t.Host) != nil && isV6(t.Host) != isV6(c.Listen.Address) {
-			return bad("trunk %q address family differs from the listener", t.Name)
+		local := t.Local(c.Listen)
+		if t.LocalAddress != "" && !slices.Contains(c.Listen.All(), local) {
+			return bad("trunk %q: local_address %s is not a listen address", t.Name, show(t.LocalAddress))
+		}
+		if v4, v6 := c.Listen.families(); v4 && v6 && net.ParseIP(t.Host) == nil {
+			// a name may resolve to either family, and the socket it is called from has one: with listeners of both families a trunk is an IP address
+			return bad("trunk %q: with listen addresses of both IPv4 and IPv6 a trunk's host is an IP address (a name may resolve to the other family)", t.Name)
+		}
+		if ip := CanonicalHost(t.Host); slices.Contains(c.Listen.All(), ip) && slices.Contains([]int{c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort}, t.Port) {
+			return bad("trunk %q is the SBC's own listener", t.Name)
 		}
 		for _, src := range t.Sources {
-			if isV6(src) != isV6(c.Listen.Address) {
-				return bad("trunk %q source %q address family differs from the listener", t.Name, src)
+			if slices.Contains(c.Listen.All(), CanonicalHost(src)) {
+				return bad("trunk %q source %q is the SBC's own address", t.Name, src)
 			}
+		}
+		if net.ParseIP(t.Host) != nil && isV6(t.Host) != isV6(local) {
+			return bad("trunk %q address family differs from the address it sends from (%s)", t.Name, local)
+		}
+		for _, src := range t.Sources {
+			if isV6(src) != isV6(local) {
+				return bad("trunk %q source %q address family differs from the address it sends from (%s)", t.Name, src, local)
+			}
+		}
+		if err := c.trunkReachable(t, local); err != nil {
+			return err
 		}
 		if t.EmergencyReserved > 0 && c.Emergency == nil {
 			return bad("trunk %q: emergency_reserved needs the emergency class (an emergency section)", t.Name)
 		}
 		for _, a := range t.Alternates {
-			if isV6(a.Host) != isV6(c.Listen.Address) {
-				return bad("trunk %q alternate %q address family differs from the listener", t.Name, a.Host)
+			if isV6(a.Host) != isV6(local) {
+				return bad("trunk %q alternate %q address family differs from the address it sends from (%s)", t.Name, a.Host, local)
 			}
-			// An address that is the SBC's own listener would send the trunk's calls back into the SBC.
-			if CanonicalHost(a.Host) == CanonicalHost(c.Listen.Address) && (a.Port == c.Listen.UDPPort || a.Port == c.Listen.TCPPort || a.Port == c.Listen.TLSPort) {
+			// An address that is one of the SBC's own listeners would send the trunk's calls back into the SBC.
+			if slices.Contains(c.Listen.All(), CanonicalHost(a.Host)) && (a.Port == c.Listen.UDPPort || a.Port == c.Listen.TCPPort || a.Port == c.Listen.TLSPort) {
 				return bad("trunk %q alternate %s:%d is the SBC's own listener", t.Name, a.Host, a.Port)
 			}
 		}
@@ -400,6 +485,19 @@ func (l Listen) validate() error {
 	}
 	if l.UDPPort == 0 && l.TCPPort == 0 && l.TLSPort == 0 {
 		return bad("at least one listen port is required")
+	}
+	if len(l.Addresses) > MaxListenAddresses {
+		return bad("more than %d listen addresses", MaxListenAddresses)
+	}
+	seen := map[string]bool{CanonicalHost(l.Address): true}
+	for _, a := range l.Addresses {
+		if net.ParseIP(a) == nil || !usableIP(a, true) || net.ParseIP(a).IsLinkLocalUnicast() {
+			return bad("listen address %s must be a specific unicast IP address", show(a))
+		}
+		if seen[CanonicalHost(a)] {
+			return bad("listen address %s is listed twice", show(a))
+		}
+		seen[CanonicalHost(a)] = true
 	}
 	return nil
 }
@@ -741,7 +839,7 @@ func (s Security) Hosts() []string {
 	return out
 }
 
-func (s Security) validate(listen string) error {
+func (s Security) validate(listeners []string) error {
 	if len(s.AllowedSources) > MaxAllowedSources {
 		return bad("more than %d allowed sources", MaxAllowedSources)
 	}
@@ -753,8 +851,8 @@ func (s Security) validate(listen string) error {
 		}
 		key := host
 		if n != nil {
-			if isV6(n.IP.String()) != isV6(listen) {
-				return bad("allowed source %q address family differs from the listener", a)
+			if !slices.ContainsFunc(listeners, func(l string) bool { return isV6(l) == isV6(n.IP.String()) }) {
+				return bad("allowed source %q is of an address family no listener has", a)
 			}
 			key = n.String()
 		}
