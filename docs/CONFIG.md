@@ -98,13 +98,13 @@ opens the SIP ports on the addresses that are the link's, and `tls.cfg` has a se
 needs a listener of its family. A configuration with one listen address is rendered as it always was.
 
 What the rules are, written down from the security review:
-- **A trunk is believed only on the address of its own link.** Its sources are trusted for requests and replies inside a call only when they arrive on the trunk's `local_address`, and the caller's requests inside a call only on the
-  address its INVITE came in on. **The trust of a first INVITE is by source address as before** (the allowed sources and the trunks' addresses): with several links, keep the links apart in the network (a source address
-  that can be spoofed on a link it does not belong to is accepted on every listener) until per-link reverse-path filtering comes with the per-link source routing.
+- **A trunk is believed only on the address of its own link.** Its sources (also the ones that may mark an emergency call) are trusted, for a first INVITE and for requests and replies inside a call, only when they arrive
+  on the trunk's `local_address`, and the caller's requests inside a call only on the address its INVITE came in on: a spoofed source on another link is nobody. **The allowed sources (`security.allowed_sources`) are not bound to a link**:
+  they are accepted on every listener, so keep that list to addresses that can only be reached through the links they belong to.
 - With listeners of both families a trunk's `host` is an IP address (a name may resolve to the other family), and `rtpengine.media_addresses` has an address of every family. The relay writes its address in the family of the
   side an SDP goes to (`address-family`): the trunk's local address, or the address the caller's INVITE came in on.
-- A trunk with an IP address is on the network of the link its local address is on, or that link has the default route: until the SBC routes each link by a table of its own (still to come in slice 4), nothing would send
-  the trunk's packets out of that link. A trunk may not be the SBC's own listener, and a link-local address is not a listen address.
+- A trunk with an IP address is on the network of the link its local address is on, or that link has a gateway of the trunk's family (the SBC routes what it sends from a link's addresses by that link's own gateway: see
+  [NETWORK.md](NETWORK.md)). With several listen addresses a trunk with a host name needs `sources`. A trunk may not be the SBC's own listener, and a link-local address is not a listen address.
 - The probes of a trunk (the OPTIONS of a trunk with alternates, the TLS pre-flight) leave from its local address. A socket that is not a listener is not used silently: the message is refused.
 - A TLS listener has the same server profile (the same certificate) on every address; a client that checks the address in the certificate needs it named. A call between two links is record-routed twice (double Record-Route), so each
   peer learns the other side's address of the SBC. Every UDP listener has its own workers (`children`), so several addresses cost memory in proportion.

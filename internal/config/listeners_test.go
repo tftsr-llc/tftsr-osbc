@@ -128,23 +128,59 @@ func TestTheReviewOfSlice4aValidation(t *testing.T) {
 	}
 }
 
-func TestATrunkMustBeOnTheNetworkOfItsLinkOrTheLinkTheDefaultRoute(t *testing.T) {
-	c := withNICs() // the service link 192.0.2.0/24 has the gateway 192.0.2.1 and is not the default route
-	c.Trunks = []Trunk{{Name: "near", Host: "192.0.2.77", Port: 5060, Transport: "udp"}}
-	c.Routes = []Route{{Name: "r", Prefix: "1", Trunk: "near"}}
-	if err := c.Validate(); err != nil {
-		t.Fatalf("a trunk on the link's own network: %v", err)
-	}
+func TestATrunkMustBeOnTheNetworkOfItsLinkOrBehindItsGatewayOrTheLinkTheDefaultRoute(t *testing.T) {
+	c := withNICs() // the service link 192.0.2.0/24 has the gateway 192.0.2.1 and the default route
 	c.Trunks = []Trunk{{Name: "far", Host: "203.0.113.5", Port: 5060, Transport: "udp"}}
 	c.Routes = []Route{{Name: "r", Prefix: "1", Trunk: "far"}}
 	c.Interfaces[4].DefaultRoute = false
-	c.Interfaces[2].DefaultRoute, c.Interfaces[2].Gateway = true, "10.0.0.1" // the default route is the management link's
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "network") {
-		t.Fatalf("a trunk beyond the gateway of a link that is not the default route has no route out of its link until per-link source routing exists: %v", err)
-	}
-	c.Interfaces[2].DefaultRoute = false
-	c.Interfaces[4].DefaultRoute = true
+	c.Interfaces[2].DefaultRoute = true // the default route is the management link's: the service link reaches the trunk by its own gateway and table
 	if err := c.Validate(); err != nil {
-		t.Fatalf("the link that has the default route reaches it: %v", err)
+		t.Fatalf("a trunk behind the gateway of its link: %v", err)
+	}
+	// an IPv6 trunk behind a link that has no IPv6 gateway
+	c.Listen.Addresses = []string{"2001:db8::11"}
+	c.Trunks = []Trunk{{Name: "far", Host: "203.0.113.5", Port: 5060, Transport: "udp"}, {Name: "far6", Host: "2001:db8:99::1", Port: 5060, Transport: "udp", LocalAddress: "2001:db8::11"}}
+	c.Routes = []Route{{Name: "r", Prefix: "1", Trunk: "far"}, {Name: "r6", Prefix: "44", Trunk: "far6"}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Fatalf("an IPv6 trunk beyond a link with no IPv6 gateway: %v", err)
+	}
+	c.Interfaces[4].Gateway6 = "2001:db8::1"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("with the IPv6 gateway: %v", err)
+	}
+	// a link with no gateway and not the default route reaches its own network only
+	c.Interfaces[4].Gateway, c.Interfaces[4].Gateway6 = "", ""
+	c.Listen.Addresses = nil
+	c.Trunks = c.Trunks[:1]
+	c.Routes = c.Routes[:1]
+	if err := c.Validate(); err == nil {
+		t.Fatal("a trunk beyond a link that has no gateway and not the default route")
+	}
+}
+
+func TestWithSeveralListenAddressesAHostNameTrunkNeedsItsSources(t *testing.T) {
+	c := valid()
+	c.Listen.Addresses = []string{"192.0.2.12"} // one family, two addresses: a name is allowed, but what it resolves to is trusted on every listener unless it has sources
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "sources") {
+		t.Fatalf("a host name trunk with no sources and two listeners: %v", err)
+	}
+	c.Trunks[1].Sources = []string{"203.0.113.50"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("with its sources: %v", err)
+	}
+}
+
+func TestADefaultRouteOfOneFamilyDoesNotReachATrunkOfTheOther(t *testing.T) {
+	c := withNICs() // the service link has IPv4 and IPv6 addresses, the default route and an IPv4 gateway only
+	c.Trunks[1].Host = "203.0.113.9"
+	c.Listen.Addresses = []string{"2001:db8::11"}
+	c.Trunks = append(c.Trunks, Trunk{Name: "v6", Host: "2001:db8:99::1", Port: 5060, Transport: "udp", LocalAddress: "2001:db8::11"})
+	c.Routes = append(c.Routes, Route{Name: "v6", Prefix: "44", Trunk: "v6"})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Fatalf("an IPv6 trunk beyond a link with the default route but no IPv6 gateway: %v", err)
+	}
+	c.Interfaces[4].Gateway6 = "2001:db8::1"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -568,9 +568,9 @@ func (c Config) InterfaceNames() []string {
 	return out
 }
 
-// trunkReachable says that a trunk with an IP address is on the network of the link its local address is on, or that link has the default route: until the
-// SBC routes each link's traffic by that link's own table (the rest of slice 4), the host has one default route, and a trunk beyond the gateway of
-// another link would be called from that link's address through the default-route link. Without interfaces nothing is known of the links.
+// trunkReachable says that a trunk with an IP address can be reached from the link its local address is on: it is on the link's network, or the link has a
+// gateway of the trunk's family (the default route of a link is through its gateway: a family it has no gateway in has no default route) (the SBC routes what it sends from the link's addresses by the link's own table, with that
+// gateway as its default route: slice 4). Without interfaces nothing is known of the links.
 func (c Config) trunkReachable(t Trunk, local string) error {
 	if len(c.Interfaces) == 0 {
 		return nil
@@ -583,7 +583,7 @@ func (c Config) trunkReachable(t Trunk, local string) error {
 			}
 		}
 	}
-	if link == nil || link.DefaultRoute {
+	if link == nil {
 		return nil
 	}
 	hosts := []string{t.Host}
@@ -601,8 +601,12 @@ func (c Config) trunkReachable(t Trunk, local string) error {
 				on = true
 			}
 		}
-		if !on {
-			return bad("trunk %q: %s is not on the network of the link %q its local address %s is on, and that link has not the default route: nothing routes it out of that link yet", t.Name, h, link.Name, local)
+		gw := link.Gateway
+		if ip.Is6() {
+			gw = link.Gateway6
+		}
+		if !on && gw == "" {
+			return bad("trunk %q: %s is not on the network of the link %q its local address %s is on, and that link has no gateway of its family and not the default route: nothing routes it", t.Name, h, link.Name, local)
 		}
 	}
 	return nil

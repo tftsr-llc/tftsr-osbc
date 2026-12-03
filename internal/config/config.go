@@ -413,6 +413,10 @@ func (c Config) Validate() error {
 			// a name may resolve to either family, and the socket it is called from has one: with listeners of both families a trunk is an IP address
 			return bad("trunk %q: with listen addresses of both IPv4 and IPv6 a trunk's host is an IP address (a name may resolve to the other family)", t.Name)
 		}
+		if len(c.Listen.All()) > 1 && net.ParseIP(t.Host) == nil && len(t.Sources) == 0 {
+			// a trunk is believed on the address of its own link, and what a host name resolves to is not known here: it needs sources to be bound to one
+			return bad("trunk %q: with several listen addresses a trunk with a host name needs sources (the addresses it may send from)", t.Name)
+		}
 		if ip := CanonicalHost(t.Host); slices.Contains(c.Listen.All(), ip) && slices.Contains([]int{c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort}, t.Port) {
 			return bad("trunk %q is the SBC's own listener", t.Name)
 		}

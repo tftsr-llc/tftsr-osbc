@@ -19,7 +19,7 @@ This page is the design of the whole item and says which part is built.
 | 1 | The model (`interfaces[]` in the configuration) with its validation, and the check that the addresses of the services are on the links that may carry them. | built |
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
-| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | partly built |
+| 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | 4a and 4c built; media realms (4b) open |
 | 5 | The HA link in the keepalived and replication work (M4). | open |
 
 ## The configuration (slice 1)
@@ -217,6 +217,26 @@ by the socket its INVITE came in on, both remembered for the dialog (the kernel'
 address of a link; the TLS profile exists for every TLS listener. **Still open in slice 4:** media realms (the media address a call gets is that of its trunk's link: today RTPEngine picks) and
 per-link source routing (one routing table and rule per link in the NetworkManager keyfiles). **Tested:** unit tests of the model, the rendered script and the firewall; a live test that a trunk with
 `local_address` 127.0.0.2 is called from it and a whole call through it completes (ACK and BYE follow the dialog's sockets), and Kamailio's own check of the configurations.
+
+## Slice 4c: a routing table for each link (built)
+
+The host has one default route (the link `default_route` names), so what the SBC sends from the address of another service link would leave by the default link and the carrier on that link would not see it. A link that has
+a role, a gateway and is not the default route gets **a table of its own** in its NetworkManager keyfile: its default route through its gateway **and its own networks** in that table (`routeN=<prefix>` with
+`routeN_options=table=<n>`, the same for IPv6: a default alone would send even what is for a neighbour on the link through the gateway, and a stateful gateway sees half of every conversation), and a rule
+`from <each address of the link> table <n>` at priority 10000, before the main table. The connected route stays in the main table too, so the link's network is reached from anywhere; the link has `never-default`, so the main
+table keeps the one default route. The management link, with a gateway and not the default route, has its own table too: the API's answers go back by its gateway. **The table number comes from the link's name** (28000 to 29999,
+the next free one when two names meet), so adding or reordering links renumbers nothing (a renumbering would give two links one table for a moment). The revert takes the rules and the tables away with the keyfiles.
+
+**A change of how the network is rendered is a change of the network.** The store keeps the digest of the network files of the configuration whose network was confirmed; a commit whose files would differ (another `interfaces`, or an
+SBC that renders differently since an upgrade) needs a time to confirm, so the first plain commit after an upgrade that changed the routing is refused until it is committed with `confirm_seconds`.
+
+**Spoofing across links.** The input chain drops, before the established rule, what comes in on a link for an address of the host that is not the link's own (`fib daddr type local`): the weak host model of Linux would accept it,
+and a packet that names the address of an established flow of another link could ride it. With the binding of a trunk's source to the trunk's own address (a trunk with a host name needs `sources` once there are several
+listen addresses), a spoofed trunk source on another link is nobody. The allowed sources stay global.
+
+**Tested** live against NetworkManager: the rules, the tables with the default and the connected routes, `ip route get ... from <address>` for each link (the default by the gateway, a neighbour straight, an operator on the
+management network answered straight), the one default route, the tables empty after the revert; and against Kamailio that a trunk's source is trusted on its own address only. Not tested: an IPv6 trunk bound to a listener
+(Kamailio prints `$si` and `$Ri` in the compressed lower-case form, as the keys are written, as far as it was seen: a mismatch would fail closed).
 
 ## Slice 4 and 5
 

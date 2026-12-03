@@ -10,8 +10,10 @@ package hostnet
 import (
 	"crypto/sha1" //nolint:gosec // a name-based UUID (RFC 4122 version 5), not a security use
 	"fmt"
+	"hash/fnv"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -54,8 +56,9 @@ func Keyfiles(links []config.Interface) (map[string]string, error) {
 			master[m] = l.Name
 		}
 	}
+	tables := routingTables(links)
 	for _, l := range links {
-		doc, err := keyfile(l, master[l.Name])
+		doc, err := keyfile(l, master[l.Name], tables[l.Name])
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +67,7 @@ func Keyfiles(links []config.Interface) (map[string]string, error) {
 	return out, nil
 }
 
-func keyfile(l config.Interface, bond string) (string, error) {
+func keyfile(l config.Interface, bond string, table int) (string, error) {
 	if !nameRe.MatchString(l.Name) {
 		return "", fmt.Errorf("hostnet: the link name %q is not a device name", l.Name)
 	}
@@ -124,7 +127,7 @@ func keyfile(l config.Interface, bond string) (string, error) {
 		v6      bool
 		gateway string
 	}{{"ipv4", false, l.Gateway}, {"ipv6", true, l.Gateway6}} {
-		if err := family(&b, l, fam.section, fam.v6, fam.gateway); err != nil {
+		if err := family(&b, l, fam.section, fam.v6, fam.gateway, table); err != nil {
 			return "", err
 		}
 	}
@@ -133,7 +136,7 @@ func keyfile(l config.Interface, bond string) (string, error) {
 
 // family writes the [ipv4] or [ipv6] section: the addresses by hand (never DHCP or router advertisements), the gateway with the first address, and
 // never-default on every link but the one that has the default route (a connection with a gateway would otherwise be a candidate for it).
-func family(b *strings.Builder, l config.Interface, section string, v6 bool, gateway string) error {
+func family(b *strings.Builder, l config.Interface, section string, v6 bool, gateway string, table int) error {
 	var addrs []netip.Prefix
 	for _, a := range l.Addresses {
 		p, err := netip.ParsePrefix(a)
@@ -170,9 +173,73 @@ func family(b *strings.Builder, l config.Interface, section string, v6 bool, gat
 	if !l.DefaultRoute {
 		b.WriteString("never-default=true\n")
 	}
+	if table != 0 && gateway != "" {
+		// the link's own default route, in a table of its own, and what the SBC sends from an address of the link goes by that table: a link that is not
+		// the host's default route answers and calls by its own gateway. (The connected route stays in the main table, so the link's network is reached from
+		// anywhere, and an address with no route in the table falls through to the main one.)
+		g, err := netip.ParseAddr(gateway)
+		if err != nil {
+			return fmt.Errorf("hostnet: link %q: %q is not a gateway", l.Name, gateway)
+		}
+		dflt := "0.0.0.0/0"
+		if v6 {
+			dflt = "::/0"
+		}
+		fmt.Fprintf(b, "route1=%s,%s\nroute1_options=table=%d\n", dflt, g, table)
+		// the link's own networks are in the table too: a default route alone would send even what is for a neighbour on the link through the gateway
+		// (a stateful gateway then sees half of every conversation)
+		seen := map[netip.Prefix]bool{}
+		n := 1
+		for _, p := range addrs {
+			if net := p.Masked(); !seen[net] {
+				seen[net] = true
+				n++
+				fmt.Fprintf(b, "route%d=%s\nroute%d_options=table=%d\n", n, net, n, table)
+			}
+		}
+		for i, p := range addrs {
+			fmt.Fprintf(b, "routing-rule%d=priority %d from %s/%d table %d\n", i+1, RulePriority, p.Addr(), p.Addr().BitLen(), table)
+		}
+	}
 	if v6 {
 		b.WriteString("addr-gen-mode=eui64\n")
 	}
 	b.WriteString("\n")
 	return nil
+}
+
+// RulePriority is the priority of the routing rules of the links: before the main table's (32766), and away from the low numbers that other software takes.
+const RulePriority = 10000
+
+// The routing tables of the links are numbers from tableBase to tableBase+tableSpan-1: well above the ones operators and the system use (the system's are
+// 253 to 255, an operator's usually a few hundred at most). Each is derived from the name of the link, so that adding or reordering links does not renumber
+// the others (a renumbering would give two links the same table for a moment).
+const (
+	tableBase = 28000
+	tableSpan = 2000
+)
+
+// routingTables gives a table of its own to every link that has a role, a gateway and is not the default route (the main table is the default route
+// link's), in the order of the model.
+func routingTables(links []config.Interface) map[string]int {
+	out := map[string]int{}
+	taken := map[int]bool{}
+	var names []string
+	for _, l := range links {
+		if l.Role != "" && !l.DefaultRoute && (l.Gateway != "" || l.Gateway6 != "") {
+			names = append(names, l.Name)
+		}
+	}
+	sort.Strings(names) // two names with the same number: the first in name order keeps it, the other takes the next free
+	for _, n := range names {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(n))
+		t := tableBase + int(h.Sum32()%tableSpan)
+		for taken[t] {
+			t = tableBase + (t-tableBase+1)%tableSpan
+		}
+		taken[t] = true
+		out[n] = t
+	}
+	return out
 }

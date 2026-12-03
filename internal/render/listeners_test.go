@@ -121,3 +121,30 @@ func TestTheProbesOfATrunkLeaveFromItsLocalAddress(t *testing.T) {
 		t.Errorf("the TLS probe does not leave from the trunk's local address:\n%s", tp)
 	}
 }
+
+func TestATrunkSourceIsTrustedOnTheAddressOfItsOwnLinkOnly(t *testing.T) {
+	c := twoAddresses()
+	c.Trunks[0].Sources = []string{"203.0.113.7"}
+	c.Trunks[2].Sources = []string{"2001:db8:99::7"}
+	c.Security.AllowedSources = []string{"198.51.100.9"}
+	r := mustRender(t, c)
+	all := r["routes.cfg"] + r["kamailio.cfg"]
+	for _, want := range []string{
+		"$sht(trusted=>203.0.113.7@192.0.2.10) = 1;",
+		"$sht(trusted=>2001:db8:99::7@2001:db8::10) = 1;",
+		"$sht(trusted=>198.51.100.9) = 1;", // the allowed list is not bound to a link
+		`$var(sk) = $si + "@" + $Ri;`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	if strings.Contains(all, "$sht(trusted=>203.0.113.7) = 1;") {
+		t.Error("a trunk's source is trusted on every listener")
+	}
+	// with one listener the table is as it was
+	one := mustRender(t, base())["routes.cfg"] + mustRender(t, base())["kamailio.cfg"]
+	if strings.Contains(one, "$var(sk)") {
+		t.Error("a single listener has the bound lookup")
+	}
+}

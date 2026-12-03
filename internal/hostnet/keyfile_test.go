@@ -4,6 +4,7 @@ package hostnet
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -179,5 +180,86 @@ func TestAnEmptyModelRendersNothing(t *testing.T) {
 func TestKeyfilesAreWrittenForRootOnly(t *testing.T) {
 	if FileMode != 0o600 {
 		t.Fatalf("%o: a keyfile may hold secrets for other connection types and NetworkManager refuses readable ones", FileMode)
+	}
+}
+
+// twoServiceLinks is model() with a second service link that has a gateway and is not the default route.
+func twoServiceLinks() []config.Interface {
+	m := model()
+	return append(m, config.Interface{Name: "eno5", Kind: "ethernet", Role: "service", Addresses: []string{"198.51.100.10/24", "2001:db8:51::10/64"},
+		Gateway: "198.51.100.1", Gateway6: "2001:db8:51::1"})
+}
+
+func TestALinkThatIsNotTheDefaultRouteAndHasAGatewayRoutesItsOwnTraffic(t *testing.T) {
+	f := files(t, twoServiceLinks())
+	doc := f["osbc-eno5.nmconnection"]
+	v4, v6 := section(t, doc, "ipv4"), section(t, doc, "ipv6")
+	tab := regexp.MustCompile(`(?m)^route1_options=table=(\d+)$`).FindStringSubmatch(v4)
+	if tab == nil {
+		t.Fatalf("no route table for the link:\n%s", v4)
+	}
+	// the link's own default route is in its own table (the main table keeps the connected route, so that anything on the link's network is reached),
+	// and what the SBC sends from an address of the link goes by that table
+	for _, want := range []string{"route1=0.0.0.0/0,198.51.100.1", "routing-rule1=priority " + strconv.Itoa(RulePriority) + " from 198.51.100.10/32 table " + tab[1], "route2=198.51.100.0/24", "route2_options=table=" + tab[1], "never-default=true"} {
+		if !strings.Contains(v4, want) {
+			t.Errorf("ipv4 lacks %q:\n%s", want, v4)
+		}
+	}
+	for _, want := range []string{"route1=::/0,2001:db8:51::1", "route1_options=table=" + tab[1], "routing-rule1=priority " + strconv.Itoa(RulePriority) + " from 2001:db8:51::10/128 table " + tab[1], "never-default=true"} {
+		if !strings.Contains(v6, want) {
+			t.Errorf("ipv6 lacks %q:\n%s", want, v6)
+		}
+	}
+	if strings.Contains(doc, "route-table=") {
+		t.Error("route-table moves the connected route out of the main table too")
+	}
+}
+
+func TestTheDefaultRouteLinkAndALinkWithNoGatewayUseTheMainTable(t *testing.T) {
+	f := files(t, twoServiceLinks())
+	for _, n := range []string{"eno3.100", "eno4", "eno1", "eno3"} { // the default route link, the HA link, and links that only carry others
+		doc := f["osbc-"+n+".nmconnection"]
+		if strings.Contains(doc, "route1_options") || strings.Contains(doc, "routing-rule") {
+			t.Errorf("%s has a table of its own:\n%s", n, doc)
+		}
+	}
+}
+
+func TestEachLinkWithATableHasADifferentOne(t *testing.T) {
+	m := twoServiceLinks()
+	m = append(m, config.Interface{Name: "eno6", Kind: "ethernet", Role: "service", Addresses: []string{"203.0.113.10/24"}, Gateway: "203.0.113.1"})
+	seen := map[string]string{}
+	for n, doc := range files(t, m) {
+		tab := regexp.MustCompile(`(?m)^route1_options=table=(\d+)$`).FindStringSubmatch(doc)
+		if tab == nil {
+			continue
+		}
+		if prev := seen[tab[1]]; prev != "" {
+			t.Errorf("%s and %s share the table %s", n, prev, tab[1])
+		}
+		seen[tab[1]] = n
+		if v, _ := strconv.Atoi(tab[1]); v < 28000 || v >= 30000 {
+			t.Errorf("%s: table %s is not in the range kept for the links", n, tab[1])
+		}
+	}
+	if len(seen) != 3 { // the management link has a gateway and is not the default route either
+		t.Errorf("%v", seen)
+	}
+}
+
+func TestATableDoesNotChangeWhenAnotherLinkIsAddedOrTheOrderChanges(t *testing.T) {
+	tab := func(m []config.Interface, name string) string {
+		return regexp.MustCompile(`(?m)^route1_options=table=(\d+)$`).FindStringSubmatch(files(t, m)[FileName(name)])[1]
+	}
+	a := twoServiceLinks()
+	before := tab(a, "eno5")
+	b := append([]config.Interface{{Name: "eno7", Kind: "ethernet", Role: "service", Addresses: []string{"203.0.113.10/24"}, Gateway: "203.0.113.1"}}, a...)
+	if got := tab(b, "eno5"); got != before {
+		t.Errorf("adding a link at the front moved the table of eno5 from %s to %s", before, got)
+	}
+	c := append([]config.Interface(nil), a...)
+	c[len(c)-1], c[0] = c[0], c[len(c)-1]
+	if got := tab(c, "eno5"); got != before {
+		t.Errorf("reordering moved the table of eno5 from %s to %s", before, got)
 	}
 }

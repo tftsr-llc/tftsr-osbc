@@ -35,6 +35,9 @@ func TestACallThroughATrunkOfTheSecondAddressCompletes(t *testing.T) {
 	s := startSBCConfig(t, func(c *config.Config) {
 		c.Listen.Addresses = []string{"127.0.0.2"}
 		c.Trunks = []config.Trunk{{Name: "carrier-a", Host: c.Listen.Address, Port: 5080, Transport: "udp", LocalAddress: "127.0.0.2"}}
+		// the caller's INVITE comes in on the primary address (the probe sends there): it is trusted as an allowed source, and the trunk's own messages
+		// come in on the trunk's local address
+		c.Security.AllowedSources = []string{c.Listen.Address}
 	}, nil)
 	if got := s.probe("normal-call"); got != "OK" {
 		t.Fatalf("a call through a trunk that sends from 127.0.0.2: %s", got)
@@ -53,4 +56,24 @@ func TestAConfigurationWithSeveralListenAddressesPassesKamailiosCheck(t *testing
 	c.Trunks[1].Host = "198.51.100.9" // with listeners of both families a trunk is an IP address
 	c.Listen.Addresses = []string{"2001:db8::10"}
 	checkWithKamailio(t, mustRender(t, c))
+}
+
+// A trunk's source is trusted on the address of the trunk's own link: the same INVITE from the trunk's address is routed when it comes in on the trunk's local
+// address and refused on another listener.
+func TestATrunkSourceIsTrustedOnItsOwnListenerOnly(t *testing.T) {
+	cfgFor := func(local func(*config.Config) string) func(*config.Config) {
+		return func(c *config.Config) {
+			c.Listen.Addresses = []string{"127.0.0.2"}
+			c.Trunks = []config.Trunk{{Name: "carrier-a", Host: c.Listen.Address, Port: 5080, Transport: "udp", LocalAddress: local(c)}}
+		}
+	}
+	// the probe sends to the primary address, from the trunk's own address: with the trunk's local address there it is the trunk
+	own := startSBCConfig(t, cfgFor(func(c *config.Config) string { return c.Listen.Address }), nil)
+	if got := own.probe("via-1"); !strings.Contains(got, "via=") {
+		t.Errorf("a trunk's source on the trunk's own address: %s", got)
+	}
+	other := startSBCConfig(t, cfgFor(func(*config.Config) string { return "127.0.0.2" }), nil)
+	if got := other.probe("via-1"); strings.Contains(got, "via=") {
+		t.Errorf("a trunk's source on another listener must not be trusted: %s", got)
+	}
 }

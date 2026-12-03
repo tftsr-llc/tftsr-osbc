@@ -211,3 +211,34 @@ func TestAnApplierWithNoHostNetworkIsLeftAlone(t *testing.T) {
 		t.Fatalf("an applier that cannot manage the network has no reason to ask for a confirmation: %v", err)
 	}
 }
+
+func TestAChangeInHowTheNetworkIsRenderedNeedsATimeToConfirmToo(t *testing.T) {
+	s, na, _ := newNetStore(t)
+	if _, err := commitCfg(t, s, withLinks(5060, "10.0.0.5"), 0); err != nil {
+		t.Fatal(err)
+	}
+	// the same interfaces and a plain commit are fine while the rendering is the one that was confirmed
+	if _, err := commitCfg(t, s, withLinks(5061, "10.0.0.5"), 0); err != nil {
+		t.Fatalf("%v", err)
+	}
+	// after an upgrade the network files are rendered differently for the same interfaces: the state remembers the digest of the old ones
+	s.mu.Lock()
+	s.st.NetRender = "rendered by an older SBC"
+	s.mu.Unlock()
+	before := na.count()
+	if _, err := commitCfg(t, s, withLinks(5062, "10.0.0.5"), 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a commit that would re-render the host's network with no time to confirm it: %v", err)
+	}
+	if na.count() != before {
+		t.Error("the applier was asked for it")
+	}
+	if _, err := commitCfg(t, s, withLinks(5062, "10.0.0.5"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Confirm("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitCfg(t, s, withLinks(5063, "10.0.0.5"), 0); err != nil {
+		t.Fatalf("after the confirmation the rendering is the confirmed one: %v", err)
+	}
+}

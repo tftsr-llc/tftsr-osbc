@@ -302,3 +302,22 @@ func TestEveryListenAddressOfALinkGetsItsSIPPorts(t *testing.T) {
 		}
 	}
 }
+
+func TestAPacketForAnotherLinksAddressIsDroppedBeforeTheEstablishedRule(t *testing.T) {
+	r := firewall(t, nicConfig())
+	est := strings.Index(r, "ct state established,related accept")
+	// the weak host model accepts a packet for any address of the host on any link, and an established flow is accepted before the link's own chain: a
+	// packet that names another link's address is dropped first, so a spoofed source on a link cannot ride a flow of another
+	for _, want := range []string{
+		`iifname "bond0" fib daddr type local ip daddr != { 10.0.0.5 } drop`,
+		`iifname "bond0" fib daddr type local ip6 daddr != { fe80::/10 } drop`,
+		`iifname "eno3.100" fib daddr type local ip daddr != { 192.0.2.10, 192.0.2.11 } drop`,
+		`iifname "eno3.100" fib daddr type local ip6 daddr != { 2001:db8::11, fe80::/10 } drop`,
+		`iifname "eno4" fib daddr type local ip daddr != { 172.16.0.1 } drop`,
+	} {
+		i := strings.Index(r, want)
+		if i < 0 || i > est {
+			t.Errorf("no %q before the established rule:\n%s", want, r)
+		}
+	}
+}

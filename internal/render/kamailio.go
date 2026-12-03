@@ -1763,9 +1763,16 @@ func routes(c config.Config) string {
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks
 	// exhausts the parser's private memory); networks are tested one by one (at most 256).
 	trusted := map[string]bool{}
-	var singles, nets []string
+	var singles, nets, bound []string
+	multi := len(c.Listen.All()) > 1
 	for _, t := range c.Trunks {
 		for _, ip := range sourcesOf(t) {
+			if multi {
+				// with several listeners a trunk's source is trusted on the address of the trunk's own link only: the source address of a packet that comes
+				// in on another listener (another link) is no proof of anything
+				bound = append(bound, ip+"@"+t.Local(c.Listen))
+				continue
+			}
 			if !trusted[ip] {
 				trusted[ip] = true
 				singles = append(singles, ip)
@@ -1790,8 +1797,20 @@ func routes(c config.Config) string {
 	sort.Strings(singles)
 	sort.Strings(nets)
 	// Addresses that may mark an emergency call: written in the configuration, never resolved from a name.
-	var esingles, enets []string
-	for _, a := range c.EmergencySources() {
+	var esingles, enets, ebound []string
+	emergencySources := c.EmergencySources()
+	if multi && c.Emergency != nil {
+		emergencySources = nil // the trunks' addresses are bound to the trunk's address; the allowed ones are not
+		for _, t := range c.Trunks {
+			for _, a := range t.StaticAddresses() {
+				ebound = append(ebound, a+"@"+t.Local(c.Listen))
+			}
+		}
+		if c.Emergency.Mode() == config.EmergencyFromTrunksAndAllowed {
+			emergencySources = c.Security.Canonical()
+		}
+	}
+	for _, a := range emergencySources {
 		if ip, ok := strings.CutSuffix(a, "/32"); ok {
 			a = ip
 		} else if ip, ok := strings.CutSuffix(a, "/128"); ok {
@@ -1805,10 +1824,18 @@ func routes(c config.Config) string {
 	}
 	sort.Strings(esingles)
 	sort.Strings(enets)
-	if len(singles)+len(esingles) > 0 { // Kamailio refuses an empty event route
+	sort.Strings(bound)
+	sort.Strings(ebound)
+	if len(singles)+len(esingles)+len(bound)+len(ebound) > 0 { // Kamailio refuses an empty event route
 		b.WriteString("\nevent_route[htable:mod-init] {\n")
 		for _, ip := range singles {
 			fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", ip)
+		}
+		for _, k := range bound {
+			fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", k)
+		}
+		for _, k := range ebound {
+			fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", k)
 		}
 		for _, ip := range esingles {
 			fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", ip)
@@ -1817,6 +1844,9 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
 	b.WriteString("\tif ($sht(trusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
+	if multi {
+		b.WriteString("\t$var(sk) = $si + \"@\" + $Ri;\n\tif ($sht(trusted=>$var(sk)) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
+	}
 	hosts := trustedHosts(c)
 	if len(hosts) > 0 {
 		b.WriteString("\tif ($sht(dnstrusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
@@ -1828,6 +1858,9 @@ func routes(c config.Config) string {
 	if c.Emergency != nil {
 		b.WriteString("\n# $var(esrc) = 1 when the packet's source is an address written in the configuration as eligible to mark\n# emergency calls, and $var(eid) names the matching entry (the address, or the range as a whole). Table lookups and\n# subnet tests only: no resolver, and an address a name resolved to never matches.\nroute[EMERG_SRC] {\n\t$var(esrc) = 0;\n")
 		b.WriteString("\tif ($sht(emergsrc=>$si) != $null) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = $si;\n\t\treturn;\n\t}\n")
+		if multi {
+			b.WriteString("\t$var(sk) = $si + \"@\" + $Ri;\n\tif ($sht(emergsrc=>$var(sk)) != $null) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = $si;\n\t\treturn;\n\t}\n")
+		}
 		for i, n := range enets {
 			fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = \"net%d\";\n\t\treturn;\n\t}\n", n, i)
 		}

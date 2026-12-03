@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 )
 
 // Bounds.
@@ -116,6 +118,9 @@ type state struct {
 	Pending   *Pending  `json:"pending,omitempty"`
 	Intent    *Intent   `json:"intent,omitempty"`
 	Versions  []Version `json:"versions"` // oldest first
+	// NetRender is the digest of the network files rendered for the configuration whose network was last confirmed. A commit whose files would differ
+	// (another interfaces section, or a SBC whose rendering changed since: an upgrade) is a change of the network and needs a time to confirm.
+	NetRender string `json:"net_render,omitempty"`
 }
 
 // Store is the configuration store. One process owns a directory at a time.
@@ -709,6 +714,27 @@ func (s *Store) applyConfirmed(c config.Config) error {
 	return nil
 }
 
+// netRenderDigest is the digest of the network files the configuration is rendered to ("" with no interfaces): what the host's network will be.
+func netRenderDigest(c config.Config) string {
+	if len(c.Interfaces) == 0 {
+		return ""
+	}
+	files, err := hostnet.Keyfiles(c.Interfaces)
+	if err != nil {
+		return "unrenderable"
+	}
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, n := range names {
+		h.Write([]byte(n + "\x00" + files[n] + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // sameInterfaces says whether two configurations have the same network.
 func sameInterfaces(a, b config.Config) bool {
 	if len(a.Interfaces) == 0 && len(b.Interfaces) == 0 {
@@ -727,6 +753,7 @@ func uncertain(err error) bool {
 
 // recordLocked makes digest the running configuration as a new version. The caller holds s.mu.
 func (s *Store) recordLocked(actor, note, digest string, c config.Config) Version {
+	s.st.NetRender = netRenderDigest(c) // the network of a configuration that was applied and confirmed at once
 	v := Version{N: s.st.Next, Time: s.now().UTC(), Actor: actor, Note: note, Digest: digest}
 	s.st.Next++
 	s.st.Versions = append(s.st.Versions, v)
@@ -781,7 +808,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	case confirm > 0 && s.run == nil:
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a commit with a confirmation needs a running configuration to go back to", ErrInvalid)
-	case confirm == 0 && s.run != nil && s.managesNetwork() && !sameInterfaces(*s.cand, *s.run):
+	case confirm == 0 && s.run != nil && s.managesNetwork() && (!sameInterfaces(*s.cand, *s.run) || netRenderDigest(*s.cand) != s.st.NetRender):
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
 	}
@@ -813,7 +840,11 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 		s.failedLocked()
 		return Version{}, err
 	}
+	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
+	if confirm > 0 { // the network of this commit is confirmed by Confirm
+		s.st.NetRender = prevRender
+	}
 	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
 		s.st.Candidate, s.cand = "", nil
 	}
@@ -859,6 +890,9 @@ func (s *Store) Confirm(actor string) error {
 	defer s.mu.Unlock()
 	prev := s.st.Pending
 	s.st.Pending = nil
+	if run != nil {
+		s.st.NetRender = netRenderDigest(*run)
+	}
 	if err := s.saveLocked(); err != nil {
 		s.st.Pending = prev
 		return err

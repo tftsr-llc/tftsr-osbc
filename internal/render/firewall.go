@@ -51,6 +51,16 @@ func Firewall(c config.Config) string {
 			}
 		}
 	}
+	// before the established rule, for every link: a packet that comes in on a link for an address of the host that is not the link's own is dropped (the
+	// weak host model of Linux would accept it), so that a flow of one link cannot be ridden by a spoofed source on another
+	for _, l := range c.Interfaces {
+		if l.Role == "" {
+			continue
+		}
+		own4, own6 := ownAddresses(l)
+		b.WriteString("\t\t" + weakHostGuard(l.Name, "ip", own4) + "\n")
+		b.WriteString("\t\t" + weakHostGuard(l.Name, "ip6", append(own6, "fe80::/10")) + "\n")
+	}
 	b.WriteString("\t\tct state established,related accept\n")
 	var chains strings.Builder
 	n := 0
@@ -278,4 +288,27 @@ func containsInt(l []int, x int) bool {
 		}
 	}
 	return false
+}
+
+// ownAddresses are the addresses of a link by family, as strings.
+func ownAddresses(l config.Interface) (v4, v6 []string) {
+	for _, a := range l.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			if p.Addr().Is4() {
+				v4 = append(v4, p.Addr().String())
+			} else {
+				v6 = append(v6, p.Addr().String())
+			}
+		}
+	}
+	return v4, v6
+}
+
+// weakHostGuard drops what came in on the link for an address of this host that is not one of the link's own (fib: an address of the host, as opposed to a
+// multicast or broadcast one, which neighbour discovery and the routers' protocols need).
+func weakHostGuard(link, family string, own []string) string {
+	if len(own) == 0 {
+		return fmt.Sprintf("iifname %q meta nfproto %s fib daddr type local drop", link, map[string]string{"ip": "ipv4", "ip6": "ipv6"}[family])
+	}
+	return fmt.Sprintf("iifname %q fib daddr type local %s daddr != %s drop", link, family, set(own))
 }

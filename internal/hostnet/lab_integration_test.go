@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,69 @@ func TestAModelNetworkManagerCannotActivateIsUndoneAtOnce(t *testing.T) {
 	l.ready("ip -o addr show dev bond0", "10.77.0.5/24")
 	if now := l.sh("ip -o addr show dev bond0"); strings.Contains(now, "10.77.0.88") {
 		t.Errorf("the failed change stays:\n%s", now)
+	}
+}
+
+// A link that is not the default route routes what the SBC sends from its addresses by a table of its own: the host has one default route, and the
+// carrier on the second service link is called and answered through that link's gateway.
+func TestALinkThatIsNotTheDefaultRouteRoutesByItsOwnTable(t *testing.T) {
+	l := newNetLab(t)
+	model := []config.Interface{
+		{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.77.0.5/24"}, Gateway: "10.77.0.1", AllowedSources: []string{"10.77.0.0/24"}},
+		{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
+		{Name: "eno3", Kind: "ethernet", Role: "service", Addresses: []string{"198.51.100.10/24"}, Gateway: "198.51.100.1"},
+		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
+	}
+	if out, err := l.tool("apply", l.model("route.json", model), "eeeeeeeeeeeeeeee"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	l.ready("ip -o addr show dev eno3", "198.51.100.10/24")
+	rules := l.ready("ip rule show", "198.51.100.10")
+	tabOf := func(src string) string {
+		m := regexp.MustCompile(`from ` + regexp.QuoteMeta(src) + ` lookup (\d+)`).FindStringSubmatch(rules)
+		if m == nil {
+			t.Fatalf("no rule for %s in\n%s", src, rules)
+		}
+		return m[1]
+	}
+	t0, t1 := tabOf("10.77.0.5"), tabOf("198.51.100.10")
+	if t0 == t1 {
+		t.Errorf("one table for two links: %s", t0)
+	}
+	if tab := l.sh("ip route show table " + t0 + "; ip route show table " + t1); !strings.Contains(tab, "default via 10.77.0.1 dev eno1") || !strings.Contains(tab, "default via 198.51.100.1 dev eno3") ||
+		!strings.Contains(tab, "198.51.100.0/24 dev eno3") || !strings.Contains(tab, "10.77.0.0/24 dev eno1") {
+		t.Errorf("the tables hold the default route and the connected route of the link:\n%s", tab)
+	}
+	// what is sent from the second service link's address goes by its gateway, and what is for a neighbour on its network goes straight to it
+	if got := l.sh("ip route get 203.0.113.5 from 198.51.100.10"); !strings.Contains(got, "via 198.51.100.1 dev eno3") {
+		t.Errorf("from the address of the second service link: %s", got)
+	}
+	if got := l.sh("ip route get 198.51.100.50 from 198.51.100.10"); strings.Contains(got, "via") || !strings.Contains(got, "dev eno3") {
+		t.Errorf("a neighbour on the link's network is reached through the gateway: %s", got)
+	}
+	if got := l.sh("ip route get 10.77.0.9 from 10.77.0.5"); strings.Contains(got, "via") || !strings.Contains(got, "dev eno1") {
+		t.Errorf("an operator on the management network is answered through the gateway: %s", got)
+	}
+	if got := l.sh("ip route get 203.0.113.5 from 10.77.0.5"); !strings.Contains(got, "via 10.77.0.1 dev eno1") {
+		t.Errorf("from the management address: %s", got)
+	}
+	// the network of the second link is reached from anywhere (the connected route stays in the main table)
+	if got := l.sh("ip route get 198.51.100.77"); !strings.Contains(got, "dev eno3") {
+		t.Errorf("the network of the second link: %s", got)
+	}
+	// the host has one default route of ours, the service link's (the container's own, through eth0, is the lab's)
+	if got := l.sh("ip route show default | grep -v eth0; true"); strings.Count(got, "default") != 1 || !strings.Contains(got, "via 192.0.2.1 dev eno2") {
+		t.Errorf("default routes:\n%s", got)
+	}
+	// the revert takes the rules away with the keyfiles
+	if out, err := l.tool("revert"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	l.ready("ip rule show", "from all lookup main")
+	if after := l.sh("ip rule show"); strings.Contains(after, "198.51.100.10") {
+		t.Errorf("the rules of the reverted change stay:\n%s", after)
+	}
+	if left := l.sh("ip route show table " + t0 + "; ip route show table " + t1 + "; true"); strings.TrimSpace(left) != "" {
+		t.Errorf("the tables of the reverted change are not empty:\n%s", left)
 	}
 }
