@@ -41,6 +41,9 @@ type Shell struct {
 
 	cfg *editor // the configuration mode, nil at the top level
 
+	apiOps      []apiOp           // the generated `api` tree, loaded from the server's OpenAPI document (nil until then)
+	apiWithheld map[string]string // the operations of the document that are not offered, and why
+
 	mu     sync.Mutex
 	cancel context.CancelFunc // of the command that is running, for Interrupt
 }
@@ -58,6 +61,7 @@ type command struct {
 	args  string
 	help  string
 	run   func(s *Shell, ctx context.Context, args []string, rest string) error
+	full  bool // never run from an abbreviation (a generated command that writes)
 }
 
 // destructiveCommands restart the signalling service, drop data or change who can get in: they are never run from an abbreviation, because
@@ -67,7 +71,7 @@ var destructiveCommands = map[string]bool{
 	"config import": true, "user delete": true, "user role": true, "user reset": true, "token revoke": true, "license ack-clock": true,
 }
 
-func (c command) destructive() bool { return destructiveCommands[strings.Join(c.words, " ")] }
+func (c command) destructive() bool { return c.full || destructiveCommands[strings.Join(c.words, " ")] }
 
 // Prompt is the prompt of the current mode.
 func (s *Shell) Prompt() string {
@@ -112,54 +116,54 @@ func safe(v any) string {
 func (s *Shell) commands() []command {
 	if s.cfg != nil {
 		return []command{
-			{[]string{"help"}, "[COMMAND...]", "list the commands", (*Shell).cmdHelp},
-			{[]string{"show"}, "[PATH]", "the document being edited, or a part of it (listen.address, trunks[0], trunks[name=carrier-a].port)", (*Shell).cfgShow},
-			{[]string{"set"}, "PATH VALUE", "set a value (5, true, \"text\", [..], {..} are JSON; anything else is text)", (*Shell).cfgSet},
-			{[]string{"unset"}, "PATH", "remove a key or a list element", (*Shell).cfgUnset},
-			{[]string{"append"}, "PATH VALUE", "add to a list (made when it is not there)", (*Shell).cfgAppend},
-			{[]string{"save"}, "", "store the edits as the candidate (the server checks them)", (*Shell).cfgSave},
-			{[]string{"diff"}, "", "what a commit would change (saves first)", (*Shell).cfgDiff},
-			{[]string{"discard"}, "", "drop the candidate and the edits", (*Shell).cfgDiscard},
-			{[]string{"load", "running"}, "", "start again from the running configuration", (*Shell).cfgLoadRunning},
-			{[]string{"commit"}, "[confirm SECONDS]", "make it live (saves first); with confirm it reverts unless confirmed in time", (*Shell).cfgCommit},
-			{[]string{"confirm"}, "", "keep a commit that waits for confirmation", (*Shell).cfgConfirm},
-			{[]string{"rollback"}, "VERSION", "make an earlier version the running configuration", (*Shell).cfgRollback},
-			{[]string{"versions"}, "", "the history", (*Shell).showVersions},
-			{[]string{"exit"}, "", "leave the configuration mode (edits not saved are dropped)", (*Shell).cfgExit},
-			{[]string{"end"}, "", "leave the configuration mode", (*Shell).cfgExit},
+			{[]string{"help"}, "[COMMAND...]", "list the commands", (*Shell).cmdHelp, false},
+			{[]string{"show"}, "[PATH]", "the document being edited, or a part of it (listen.address, trunks[0], trunks[name=carrier-a].port)", (*Shell).cfgShow, false},
+			{[]string{"set"}, "PATH VALUE", "set a value (5, true, \"text\", [..], {..} are JSON; anything else is text)", (*Shell).cfgSet, false},
+			{[]string{"unset"}, "PATH", "remove a key or a list element", (*Shell).cfgUnset, false},
+			{[]string{"append"}, "PATH VALUE", "add to a list (made when it is not there)", (*Shell).cfgAppend, false},
+			{[]string{"save"}, "", "store the edits as the candidate (the server checks them)", (*Shell).cfgSave, false},
+			{[]string{"diff"}, "", "what a commit would change (saves first)", (*Shell).cfgDiff, false},
+			{[]string{"discard"}, "", "drop the candidate and the edits", (*Shell).cfgDiscard, false},
+			{[]string{"load", "running"}, "", "start again from the running configuration", (*Shell).cfgLoadRunning, false},
+			{[]string{"commit"}, "[confirm SECONDS]", "make it live (saves first); with confirm it reverts unless confirmed in time", (*Shell).cfgCommit, false},
+			{[]string{"confirm"}, "", "keep a commit that waits for confirmation", (*Shell).cfgConfirm, false},
+			{[]string{"rollback"}, "VERSION", "make an earlier version the running configuration", (*Shell).cfgRollback, false},
+			{[]string{"versions"}, "", "the history", (*Shell).showVersions, false},
+			{[]string{"exit"}, "", "leave the configuration mode (edits not saved are dropped)", (*Shell).cfgExit, false},
+			{[]string{"end"}, "", "leave the configuration mode", (*Shell).cfgExit, false},
 		}
 	}
-	return []command{
-		{[]string{"help"}, "[COMMAND...]", "list the commands, or those under a word", (*Shell).cmdHelp},
-		{[]string{"login"}, "[USER]", "log in and keep the session", (*Shell).cmdLogin},
-		{[]string{"logout"}, "", "end the session", (*Shell).cmdLogout},
-		{[]string{"password"}, "", "change your password", (*Shell).cmdPassword},
-		{[]string{"show", "whoami"}, "", "who you are and what you may do", (*Shell).showWhoami},
-		{[]string{"show", "version"}, "", "the versions of this client and of the server, and where their source is offered (AGPL-3.0-only); needs no login", (*Shell).showVersion},
-		{[]string{"show", "status"}, "", "version, time, license, audit forwarding", (*Shell).showStatus},
-		{[]string{"show", "config", "running"}, "[PATH]", "the configuration that runs, or a part of it", (*Shell).showRunning},
-		{[]string{"show", "config", "candidate"}, "[PATH]", "the stored candidate, or a part of it", (*Shell).showCandidate},
-		{[]string{"show", "config", "diff"}, "", "what a commit would change", (*Shell).showDiff},
-		{[]string{"show", "config", "versions"}, "", "the history of the running configuration", (*Shell).showVersions},
-		{[]string{"show", "users"}, "", "the users", (*Shell).showUsers},
-		{[]string{"show", "tokens"}, "", "the API tokens", (*Shell).showTokens},
-		{[]string{"show", "alarms"}, "[HISTORY]", "the active alarms, and the newest HISTORY (default 5) that were cleared", (*Shell).showAlarms},
-		{[]string{"show", "audit", "verify"}, "", "check the whole audit log", (*Shell).showAuditVerify},
-		{[]string{"show", "audit"}, "[COUNT]", "the newest audit records", (*Shell).showAudit},
-		{[]string{"user", "create"}, "NAME ROLE", "make a user (viewer, operator, auditor, admin); asks for the first password", (*Shell).userCreate},
-		{[]string{"user", "role"}, "NAME ROLE", "change a user's role", (*Shell).userRole},
-		{[]string{"user", "reset"}, "NAME", "set a new first password for a user", (*Shell).userReset},
-		{[]string{"user", "delete"}, "NAME", "remove a user", (*Shell).userDelete},
-		{[]string{"alarm", "ack"}, "NUMBER", "say that you have seen an active alarm (it stays active until its condition goes)", (*Shell).alarmAck},
-		{[]string{"token", "create"}, "NAME ROLE HOURS", "make an API token (shown once)", (*Shell).tokenCreate},
-		{[]string{"token", "revoke"}, "ID", "end an API token", (*Shell).tokenRevoke},
-		{[]string{"license", "ack-clock"}, "", "say that the system clock is right after a rollback was found (an administrator only; check the clock first)", (*Shell).licenseAckClock},
-		{[]string{"config", "export"}, "FILE|- [running|candidate] [SECTIONS]", "write the configuration to a new file as a versioned document (SECTIONS: trunks,routes ...)", (*Shell).cmdExport},
-		{[]string{"config", "import"}, "FILE [dry-run] [host-bound]", "load a document into the candidate (dry-run only shows the change; host-bound also takes listen and rtpengine)", (*Shell).cmdImport},
-		{[]string{"configure"}, "", "edit the candidate configuration", (*Shell).cmdConfigure},
-		{[]string{"exit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }},
-		{[]string{"quit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }},
-	}
+	return append(s.apiCommands(), []command{
+		{[]string{"help"}, "[COMMAND...]", "list the commands, or those under a word", (*Shell).cmdHelp, false},
+		{[]string{"login"}, "[USER]", "log in and keep the session", (*Shell).cmdLogin, false},
+		{[]string{"logout"}, "", "end the session", (*Shell).cmdLogout, false},
+		{[]string{"password"}, "", "change your password", (*Shell).cmdPassword, false},
+		{[]string{"show", "whoami"}, "", "who you are and what you may do", (*Shell).showWhoami, false},
+		{[]string{"show", "version"}, "", "the versions of this client and of the server, and where their source is offered (AGPL-3.0-only); needs no login", (*Shell).showVersion, false},
+		{[]string{"show", "status"}, "", "version, time, license, audit forwarding", (*Shell).showStatus, false},
+		{[]string{"show", "config", "running"}, "[PATH]", "the configuration that runs, or a part of it", (*Shell).showRunning, false},
+		{[]string{"show", "config", "candidate"}, "[PATH]", "the stored candidate, or a part of it", (*Shell).showCandidate, false},
+		{[]string{"show", "config", "diff"}, "", "what a commit would change", (*Shell).showDiff, false},
+		{[]string{"show", "config", "versions"}, "", "the history of the running configuration", (*Shell).showVersions, false},
+		{[]string{"show", "users"}, "", "the users", (*Shell).showUsers, false},
+		{[]string{"show", "tokens"}, "", "the API tokens", (*Shell).showTokens, false},
+		{[]string{"show", "alarms"}, "[HISTORY]", "the active alarms, and the newest HISTORY (default 5) that were cleared", (*Shell).showAlarms, false},
+		{[]string{"show", "audit", "verify"}, "", "check the whole audit log", (*Shell).showAuditVerify, false},
+		{[]string{"show", "audit"}, "[COUNT]", "the newest audit records", (*Shell).showAudit, false},
+		{[]string{"user", "create"}, "NAME ROLE", "make a user (viewer, operator, auditor, admin); asks for the first password", (*Shell).userCreate, false},
+		{[]string{"user", "role"}, "NAME ROLE", "change a user's role", (*Shell).userRole, false},
+		{[]string{"user", "reset"}, "NAME", "set a new first password for a user", (*Shell).userReset, false},
+		{[]string{"user", "delete"}, "NAME", "remove a user", (*Shell).userDelete, false},
+		{[]string{"alarm", "ack"}, "NUMBER", "say that you have seen an active alarm (it stays active until its condition goes)", (*Shell).alarmAck, false},
+		{[]string{"token", "create"}, "NAME ROLE HOURS", "make an API token (shown once)", (*Shell).tokenCreate, false},
+		{[]string{"token", "revoke"}, "ID", "end an API token", (*Shell).tokenRevoke, false},
+		{[]string{"license", "ack-clock"}, "", "say that the system clock is right after a rollback was found (an administrator only; check the clock first)", (*Shell).licenseAckClock, false},
+		{[]string{"config", "export"}, "FILE|- [running|candidate] [SECTIONS]", "write the configuration to a new file as a versioned document (SECTIONS: trunks,routes ...)", (*Shell).cmdExport, false},
+		{[]string{"config", "import"}, "FILE [dry-run] [host-bound]", "load a document into the candidate (dry-run only shows the change; host-bound also takes listen and rtpengine)", (*Shell).cmdImport, false},
+		{[]string{"configure"}, "", "edit the candidate configuration", (*Shell).cmdConfigure, false},
+		{[]string{"exit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }, false},
+		{[]string{"quit"}, "", "leave", func(*Shell, context.Context, []string, string) error { return ErrExit }, false},
+	}...)
 }
 
 // match finds the command a line names: each typed word may be an unambiguous abbreviation of the command's word. Longer commands win
@@ -176,6 +180,11 @@ func match(cmds []command, words []string) (*command, int, error) {
 		ok := true
 		for j, w := range c.words {
 			typed := strings.ToLower(words[j])
+			if j == 0 && w == "api" && typed != "api" && len(c.words) > 1 {
+				// a generated command is never reached by a shortened first word: it could take a line meant for a built-in (a ack 3)
+				ok = false
+				break
+			}
 			if (c.destructive() && w != typed) || !strings.HasPrefix(w, typed) {
 				ok = false
 				break
@@ -243,6 +252,11 @@ func (s *Shell) Exec(parent context.Context, line string) error {
 		line = "help " + strings.TrimSuffix(line, " ?")
 	}
 	words := strings.Fields(line)
+	if s.cfg == nil && s.apiOps == nil && wantsAPI(words) {
+		if err := s.loadAPI(ctx); err != nil {
+			return err
+		}
+	}
 	c, n, err := match(s.commands(), words)
 	if err != nil {
 		return err
@@ -416,6 +430,9 @@ func (s *Shell) readPasswordTwice(prompt string) (string, error) {
 
 // consequence says why a destructive command is spelled out.
 func consequence(c command) string {
+	if len(c.words) > 1 && c.words[0] == "api" {
+		return "writes to the server"
+	}
 	switch strings.Join(c.words, " ") {
 	case "commit", "rollback":
 		return "restarts the signalling service and drops the calls in progress"

@@ -54,6 +54,32 @@ osbc# login alice                (asks for the password without showing it)
 | `password` | change your own password (the session is renewed) | any |
 | `configure` | enter the configuration mode | `config.read` |
 
+## The generated `api` tree
+
+Every operation the server publishes in its OpenAPI document (`GET /v1/openapi.json`, which needs no login) is also a command, named after its
+operation id: `users.update` is `api users update`, `audit.verify` is `api audit verify`. The tree is read from the server the first time an `api`
+command is used (and again by `api list`), so a route a newer server has is in the CLI without a new client; the dedicated commands above are still
+the way to do what they do (they format the answer, ask for passwords and confirm).
+
+```
+osbc# api list                                   the operations, what they call and the permission they need
+osbc# api users list
+osbc# api audit list ?limit=20                   a query is ?name=value&name=value
+osbc# api users update bob {"role":"operator"}   path parameters first, then the query, then the body as JSON
+```
+
+- The answer is printed as JSON, cleaned of control characters like everything else. An answer with no body prints `done`.
+- A command that writes (`POST`, `PUT`, `PATCH`, `DELETE`) must be typed in full and, at a terminal, asks for `yes` first; a read may be shortened (`api us li`).
+- A value typed for a path parameter is `A-Z a-z 0-9 . _ @ -` (up to 128 characters, never `.` or `..`) and is escaped; the body must be one JSON object or list
+  and nothing after it. These are checked before any request is made. The roles are the server's: a viewer who types `api users list` is refused with
+  `forbidden`.
+- **The document is not trusted.** It is read strictly: a path must be `/v1/` and plain steps (no host, query, fragment or dot step), the host is always the
+  one of the session, ids and parameters must match a fixed shape, at most 500 operations are read, and a document that does not fit gives no commands
+  at all (the error is `cannot load the operations of the server`). Texts from it are cleaned before they are shown.
+- **Operations that carry a secret are withheld**: `login`, `logout`, `password.change` and every operation whose request body names a property like a
+  password, secret, token or key (a property that cannot be followed counts too), or whose schema cannot be fully checked (a free-form object, an unknown keyword, a reference that cannot be followed); a typed body or query with such a name is refused too, because a command line is kept in the history and in process listings.
+  `api list` names them; use `login`, `password`, `user create` and `user reset`, which ask without echo.
+
 ## The configuration mode
 
 `configure` loads the stored candidate, or a copy of the running configuration when there is none, as a JSON document. Edit it by path;

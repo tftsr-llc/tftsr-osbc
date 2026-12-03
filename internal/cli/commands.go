@@ -47,6 +47,7 @@ func (s *Shell) cmdLogin(ctx context.Context, args []string, _ string) error {
 // keep makes the token the client's and saves it in the session file. role is empty when it is not news (after a password change).
 func (s *Shell) keep(token string, expires time.Time, role string, must bool) error {
 	s.Client.Token = token
+	s.apiOps, s.apiWithheld = nil, nil // what the tree offers was read for another session
 	if s.SessionPath != "" {
 		if err := SaveSession(s.SessionPath, Session{Server: s.Server, Token: token, Expires: expires}); err != nil {
 			return fmt.Errorf("logged in, but the session could not be kept: %w", err)
@@ -75,6 +76,7 @@ func (s *Shell) cmdLogout(ctx context.Context, args []string, _ string) error {
 		err = s.Client.Do(ctx, "POST", "/v1/logout", nil, nil, nil)
 	}
 	s.Client.Token = ""
+	s.apiOps, s.apiWithheld = nil, nil
 	if s.SessionPath != "" {
 		if cerr := ClearSession(s.SessionPath); cerr != nil && err == nil {
 			err = cerr
