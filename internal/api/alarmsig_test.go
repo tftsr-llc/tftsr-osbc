@@ -360,3 +360,59 @@ func TestAnAlarmSaysWhenTheDialogsHaveNotBeenListedForAWhile(t *testing.T) {
 		t.Errorf("%q", ids(c))
 	}
 }
+
+func TestCertificateAlarmsAreRaisedBytheRealEngineAndEndWhenTheFileIsRenewed(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr sigTracker
+	st := up()
+	st.CertsKnown = true
+	st.Certs = []sigstatus.CertInfo{
+		{File: "/etc/osbc/tls/ok.crt", Role: "certificate", Subject: "ok", Fingerprint: "00000000000000a1", NotAfter: now.Add(90 * 24 * time.Hour)},
+		{File: "/etc/osbc/tls/a very long name with spaces " + strings.Repeat("x", 80) + ".crt", Role: "certificate", Subject: "soon CN", Fingerprint: "00000000000000a2", NotAfter: now.Add(29 * 24 * time.Hour)},
+		{File: "/etc/osbc/tls/same.crt", Role: "certificate", Subject: "", Fingerprint: "00000000000000a3", NotAfter: now.Add(-time.Hour)},
+		{File: "/etc/osbc/tls/same.crt", Role: "certificate", Subject: "", Fingerprint: "00000000000000a4", NotAfter: now.Add(-time.Hour)},
+		{File: "/etc/osbc/tls/bad.crt", Role: "certificate", Error: "no certificate"},
+		// a carrier's bundle with an expired root and a valid one: nothing to alarm; a bundle all of whose certificates have ended: one alarm
+		{File: "/etc/osbc/tls/carrier.pem", Role: "ca", Subject: "old root", Fingerprint: "00000000000000b1", NotAfter: now.Add(-time.Hour)},
+		{File: "/etc/osbc/tls/carrier.pem", Role: "ca", Subject: "new root", Fingerprint: "00000000000000b2", NotAfter: now.Add(3000 * 24 * time.Hour)},
+		{File: "/etc/osbc/tls/dead.pem", Role: "ca", Subject: "r1", Fingerprint: "00000000000000c1", NotAfter: now.Add(-time.Hour)},
+		{File: "/etc/osbc/tls/dead.pem", Role: "ca", Subject: "r2", Fingerprint: "00000000000000c2", NotAfter: now.Add(-2 * time.Hour)},
+	}
+	conds, managed := tr.conditions(now, st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil {
+		t.Fatalf("the alarm engine refuses a condition: %v", err)
+	}
+	got := map[string]int{}
+	for _, a := range e.Active() {
+		if strings.HasPrefix(a.ID, "tls.cert.") {
+			got[a.ID]++
+		}
+	}
+	if got["tls.cert.expiring"] != 1 || got["tls.cert.expired"] != 3 || got["tls.cert.unreadable"] != 1 {
+		t.Fatalf("%v", got)
+	}
+	// renewed: every alarm ends
+	st.Certs = []sigstatus.CertInfo{{File: "/etc/osbc/tls/ok.crt", Role: "certificate", Subject: "ok", Fingerprint: "00000000000000a9", NotAfter: now.Add(400 * 24 * time.Hour)}}
+	conds, managed = tr.conditions(now, st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil || len(e.Active()) != 0 {
+		t.Fatalf("%v %+v", err, e.Active())
+	}
+	// TLS removed from the configuration: the status is known and holds no certificates, so a raised alarm ends too
+	st.Certs = []sigstatus.CertInfo{{File: "/etc/osbc/tls/x.crt", Role: "certificate", Fingerprint: "00000000000000a8", NotAfter: now.Add(time.Hour)}}
+	conds, managed = tr.conditions(now, st, nil, nil)
+	_ = e.Sync(managed, conds)
+	st.Certs = nil
+	conds, managed = tr.conditions(now, st, nil, nil)
+	if err := e.Sync(managed, conds); err != nil || len(e.Active()) != 0 {
+		t.Fatalf("%v %+v", err, e.Active())
+	}
+	// a configuration that could not be read is not known: nothing is managed, so nothing is cleared
+	st.CertsKnown = false
+	if _, m := tr.conditions(now, st, nil, nil); strings.Contains(strings.Join(m, ","), "tls.cert") {
+		t.Errorf("%v", m)
+	}
+}

@@ -3,6 +3,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -26,7 +28,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "media.ports.high", "media.ports.critical", "media.reaper.stalled"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "signalling.counters.unknown", "signalling.status.unknown", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -34,7 +36,8 @@ const (
 	portsCritical = 90
 	portsGap      = 5 // an alarm ends this far below its threshold
 
-	dialogsStalledAfter = 5 * time.Minute // no listing of the dialogs for this long is an alarm
+	certWarnBefore      = 30 * 24 * time.Hour // a certificate that ends within this is an alarm
+	dialogsStalledAfter = 5 * time.Minute     // no listing of the dialogs for this long is an alarm
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
@@ -143,6 +146,40 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	} else {
 		t.listedAt = time.Time{}
 	}
+	if st.CertsKnown { // the certificates the TLS configuration names: what ends soon, what has ended, what cannot be read
+		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.unreadable")
+		// the end of a CA bundle is one alarm for the file, and only when nothing in it is valid for longer than the warning (a bundle a carrier supplies holds
+		// expired roots the operator cannot renew); a certificate of the SBC's own (and its chain) is one alarm for each
+		bundleEnd := map[string]time.Time{}
+		for _, c := range st.Certs {
+			if c.Role == "ca" && c.Error == "" && c.NotAfter.After(bundleEnd[c.File]) {
+				bundleEnd[c.File] = c.NotAfter
+			}
+		}
+		done := map[string]bool{}
+		for _, c := range st.Certs {
+			fk := certKey(c.File)
+			end, what := c.NotAfter, fmt.Sprintf("certificate %q", c.Subject)
+			key := fk + ":" + c.Fingerprint
+			if c.Role == "ca" && c.Error == "" {
+				if done[c.File] {
+					continue
+				}
+				done[c.File], end, what, key = true, bundleEnd[c.File], "CA file (the last of its certificates)", fk
+			}
+			left := end.Sub(now)
+			switch {
+			case c.Error != "":
+				conds = append(conds, alarm.Condition{ID: "tls.cert.unreadable", Key: fk, Detail: fmt.Sprintf("%s: %s", c.File, c.Error)})
+			case end.IsZero() || c.Fingerprint == "":
+				conds = append(conds, alarm.Condition{ID: "tls.cert.unreadable", Key: fk, Detail: c.File + ": no end date in the status"})
+			case left <= 0:
+				conds = append(conds, alarm.Condition{ID: "tls.cert.expired", Key: key, Detail: fmt.Sprintf("%s in %s ended %s", what, c.File, end.UTC().Format("2006-01-02"))})
+			case left <= certWarnBefore:
+				conds = append(conds, alarm.Condition{ID: "tls.cert.expiring", Key: key, Detail: fmt.Sprintf("%s in %s ends %s (%d days)", what, c.File, end.UTC().Format("2006-01-02"), int(left.Hours()/24))})
+			}
+		}
+	}
 	if st.Ports != nil { // unknown ports are neither an alarm nor an end of one
 		managed = append(managed, "media.ports.high", "media.ports.critical")
 		// raised at 70% and 90%, ended below 65% and 85%: a use that hovers at a threshold must not raise and clear an alarm every half minute
@@ -216,6 +253,12 @@ func (t *sigTracker) noteEmergency(now time.Time, st sigstatus.Status) {
 }
 
 // tls raises trunk.tls for each TLS trunk of the configuration that has had no verified address for tlsMissingFor.
+// certKey is the alarm key of a file: the alarm engine allows only a short key of plain characters, and a path has neither.
+func certKey(file string) string {
+	h := sha256.Sum256([]byte(file))
+	return hex.EncodeToString(h[:8])
+}
+
 func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []alarm.Condition {
 	if t.missingFrom == nil {
 		t.missingFrom = map[string]time.Time{}

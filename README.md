@@ -52,7 +52,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 security-relevant scenarios.
 
 Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, the HA link,
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), certificate expiry and CRL/OCSP handling, and the MSRP relay.
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), CRL/OCSP handling, and the MSRP relay.
 
 ## Docs
 

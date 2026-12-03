@@ -90,6 +90,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `signalling.down` | critical | The signalling service is not running |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
+| `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |
+| `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
+| `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
 | `media.ports.critical` | critical | 90% or more of the media relay's ports are in use: new calls, emergency calls too, are about to be refused |
 | `media.reaper.stalled` | major | The dialogs of the signalling service have not been listed for some minutes, so no media relay session without a dialog is released |
@@ -97,3 +100,16 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `alarm.delivery.failing` | major | Alarms cannot be delivered to a destination |
+
+## TLS certificates
+
+`osbc-sigstatus` (in the group of the signalling service, so it can read `/etc/osbc/tls`) reads the end dates of the certificate and CA files the generated `tls.cfg` names and publishes them with the status; the management service,
+which cannot read that directory, raises `tls.cert.expiring` (30 days or less before the end, major), `tls.cert.expired` (critical) and `tls.cert.unreadable` (a named file cannot be read or holds no certificate, major).
+The SBC's own certificate and its chain are one alarm for each certificate; a CA file is **one alarm for the file, and only when nothing in it is valid for more than 30 days** (a bundle a carrier supplies may hold expired
+roots that the operator cannot renew). The alarm key is a hash of the file (and of the certificate), the file name and the end date are in the detail. They end when the file is renewed, or when TLS is removed.
+
+What the helper does: opens only files of the certificate directory, never follows a symbolic link, reads only a regular file of at most 1 MiB (a FIFO is refused, not waited for), parses only the certificate blocks (a private
+key in the same file is skipped), reads at most 64 certificates (the SBC's own files first; the rest is an `unreadable` alarm "too many certificates"), and publishes errors as fixed words (`missing`, `permission denied`,
+`not a regular file`, `too large`, `no certificate`, `malformed certificate`), since the status is readable by every local user. A `tls.cfg` the helper cannot read clears nothing.
+
+**Not done:** a certificate that is not yet valid (a wrong date on a new certificate, or a clock that is behind) raises nothing; revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.

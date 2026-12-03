@@ -56,6 +56,10 @@ type Status struct {
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
 	// being released, so a listing that stops being made is something to alarm on. Nil when the last attempt failed or Kamailio is not running.
 	Dialogs *DialogsInfo `json:"dialogs,omitempty"`
+	// Certs are the end dates of the certificates the TLS configuration names; CertsKnown says the configuration was there to be read (without TLS there is
+	// nothing to watch, and no alarm about it to clear).
+	CertsKnown bool       `json:"certs_known"`
+	Certs      []CertInfo `json:"certs,omitempty"`
 	// Ports is how many of the media relay's ports are bound; nil when it could not be read (a relay on another host has none here).
 	Ports *PortUsage `json:"ports,omitempty"`
 }
@@ -185,6 +189,10 @@ func clip(s string) string {
 // Collect asks systemd about the two services and the signalling service about its tables. What cannot be read is recorded as unknown.
 func Collect(run Run, now time.Time) Status {
 	st := Status{Version: 1, Time: now.UTC(), Kamailio: unit(run, "kamailio"), Relay: unit(run, "rtpengine")}
+	// without TLS there are no certificates (and the alarms end); a configuration that cannot be read is not known, and nothing is cleared
+	if certs, err := ReadCerts(TLSConfig, CertDir); err == nil {
+		st.CertsKnown, st.Certs = true, certs
+	}
 	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
 		st.Ports = ports()
 	}
