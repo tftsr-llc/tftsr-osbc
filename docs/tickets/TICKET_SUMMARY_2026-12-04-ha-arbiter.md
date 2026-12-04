@@ -1,0 +1,25 @@
+# HA arbiter (M4.2): the decision for a node of an active/standby pair
+
+## Description
+A pair of SBCs must decide, each on its own view, when a standby takes over, when an active node gives way, and when it must wait. The decision is a pure function so every combination can be tested before anything acts on it (the address, the fence, the services come in later slices).
+
+## Acceptance Criteria
+- A standby promotes only when its peer is silent on both heartbeat paths, it reaches the gateway, it has listened for the dead interval, and the peer has been fenced for this loss (or the site's policy allows promoting without).
+- A standby that cannot reach the gateway never fences or promotes; an active node never gives way to a silent peer or to a gateway loss.
+- Two nodes that both say active are resolved by term, then by lower id; a returning node never takes the address from an active peer.
+- A missing setting (role, fence state, policy) or equal ids never causes a promotion or a fence.
+
+## Work Implemented
+`internal/ha` with `Decide`, its types and a caller contract in the package comment. Reworked after a security review found: a returning node whose restored time looked older than the real active's, a node fencing a healthy active before it had heard a heartbeat, zero values that skipped the fence, a fence result reused for another loss of the peer, no election when the lower-id node had no gateway, and a peer that is taking over still reporting standby.
+
+## Testing Needed
+Unit tests (decision table, a property over 4 x 7 x 2 x 2 x 6 x 2 x 3 x 3 combinations, a two-node pair test) pass under the race detector and kill the mutants tried (one survivor is an equivalent mutant). Still to build and test live: the heartbeat that carries these inputs, the fence, the address (M4.1, M4.3, M4.4, M4.7).
+
+## Security review
+Two rounds. Round 2 found: two standbys that both reach the gateway and have not yet heard each other (late switches after a power cut) would fence each other (now only the lower id acts at once; the higher id waits for a grace); an active node gave way to a peer that was only taking over, leaving no active node if the fence failed (now it yields only to a peer that is Active); an unset fence state, or episode zero, could start or trust a fence (now they wait); a missing gateway field in the heartbeat licensed a promotion (now a field that is known); a node passing its Promoting role back never promoted (now handled). All fixed with a test each; 24 mutants tried, none survive.
+
+Round 3 (the hand-over on gateway loss, decided by the owner): found that with stale views a common outage of the gateway left no active node, that a hand-over could be followed by a flap or a short dual-active, that the standby might not yet be able to take over, and that a one-way partition with no BMC left no active node. Fixed: the hand-over needs the standby's report to be newer than the loss (Fresh), to say it can take over (Ready), the peer to be seen on both paths, and no change of role in the hold-down; the lower-id rule is off during the hold-down. A new simulation runs the pair through every pattern of gateway loss over eight rounds with views one round old: never both active longer than the lag, never without an active node for more than four rounds while a gateway answers. The caller contract now says: a node always sends its gateway, both heartbeat paths are authenticated and merged by sequence number.
+
+Round 4: a common gateway outage noticed at different times still left no active node (the node that handed over stayed standby with no gateway), and every hand-over cost a hold-down of downtime when the old active had the lower id. Fixed: the last active node (HandedOver) takes the role back when its peer says it has no gateway either (the owner rule: the last active node stays active), and a peer that says it handed over is taken over from at once whatever the ids. The simulation now has no gateway gate, runs lag 0 to 2 over nine rounds, varies the standby's readiness, derives its bound from the hold-down and the lag, and fails when the take-back or the HandedOver flag is removed (the other guards are pinned by the decision table). Caller contract: probe sequence numbers carry a boot epoch.
+
+Round 5 (the contract, not the decision): clearing HandedOver on any active peer let a lagged heartbeat clear it after that peer had stepped down, and the pair could end with no active node during a common outage. The contract now clears it only on an active peer whose term is above the term held at the hand-over, and says that a node keeps its term when it gives way and takes the highest seen plus one. The simulation follows that (a term per node, a lag per node, the flag set only on a real hand-over, twelve held rounds with an active node required at the end) and fails with the old clearing rule; it is also clean at ten rounds with fourteen held. Left to the owner: a restart in the middle of a common outage starts a standby with the flag clear, so nobody is active until a gateway answers (persisting the flag would be a persisted claim).
