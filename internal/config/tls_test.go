@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -272,5 +273,39 @@ func TestMediaSecurityValues(t *testing.T) {
 	c.Trunks[0].MediaSecurity = "off" // plain RTP is allowed on any transport
 	if err := c.Validate(); err != nil {
 		t.Errorf("off on a udp trunk: %v", err)
+	}
+}
+
+func TestCRLAddressesAreOnlyHTTPAddressesOfAContextWithACAFile(t *testing.T) {
+	good := func() Config {
+		c := withTLS()
+		c.TLSContexts[1].CRLURLs = []string{"http://crl.example.net/ca.crl", "https://pki.example.net:8443/ca.crl"}
+		return c
+	}
+	if err := good().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mod := range map[string]func(*Config){
+		"ftp":         func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"ftp://x/ca.crl"} },
+		"file":        func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"file:///etc/passwd"} },
+		"credentials": func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://u:p@x/ca.crl"} },
+		"no host":     func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http:///ca.crl"} },
+		"a space":     func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://x/a b.crl"} },
+		"too long":    func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://x/" + strings.Repeat("a", 600)} },
+		"too many": func(c *Config) {
+			c.TLSContexts[1].CRLURLs = make([]string, 17)
+			for i := range c.TLSContexts[1].CRLURLs {
+				c.TLSContexts[1].CRLURLs[i] = "http://x/" + strconv.Itoa(i)
+			}
+		},
+		"a query":        func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://x/ca.crl?token=abc"} },
+		"twice":          func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://x/a", "http://x/a"} },
+		"without CAFile": func(c *Config) { c.TLSContexts[1].CAFile = ""; c.TLSContexts[1].CRLURLs = []string{"http://x/a"} },
+	} {
+		c := good()
+		mod(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

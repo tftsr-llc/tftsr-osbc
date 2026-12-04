@@ -43,7 +43,7 @@ func verifyClient(tc config.TLSContext) string {
 //     $xavp(tls=>server_id), so it does not depend on the trunk's address or on the port the connection happens to use.
 //   - [client:default] and [server:default]: what applies when nothing above matches. Both demand a verified peer, so
 //     a connection that reaches them fails instead of being trusted.
-func tlsConfig(c config.Config) (string, error) {
+func tlsConfig(c config.Config, rt Runtime) (string, error) {
 	contexts := map[string]config.TLSContext{}
 	for _, tc := range c.TLSContexts {
 		contexts[tc.Name] = tc
@@ -57,7 +57,7 @@ func tlsConfig(c config.Config) (string, error) {
 			fmt.Fprintf(&b, "\n# The TLS listener (context %s).\n[server:%s]\nmethod = %s\n", tc.Name, addr, tlsMethod(tc))
 			writeIdentity(&b, tc)
 			if tc.CAFile != "" {
-				fmt.Fprintf(&b, "ca_list = %s\n", tc.CAFile)
+				writeCA(&b, tc, rt)
 			}
 			fmt.Fprintf(&b, "verify_client = %s\n", verifyClient(tc))
 		}
@@ -70,7 +70,7 @@ func tlsConfig(c config.Config) (string, error) {
 	fmt.Fprintf(&b, "method = %s\n", tlsMethod(tc))
 	writeIdentity(&b, tc)
 	if tc.CAFile != "" {
-		fmt.Fprintf(&b, "ca_list = %s\n", tc.CAFile)
+		writeCA(&b, tc, rt)
 	}
 	b.WriteString("verify_client = on\n")
 	b.WriteString("\n[client:default]\nmethod = TLSv1.2+\nverify_certificate = yes\nrequire_certificate = yes\n")
@@ -105,10 +105,21 @@ func tlsConfig(c config.Config) (string, error) {
 		fmt.Fprintf(&b, "method = %s\nverify_certificate = yes\nrequire_certificate = yes\n", tlsMethod(tc))
 		writeIdentity(&b, tc)
 		if tc.CAFile != "" {
-			fmt.Fprintf(&b, "ca_list = %s\n", tc.CAFile)
+			writeCA(&b, tc, rt)
 		}
 	}
 	return b.String(), nil
+}
+
+// CRLDir is where the kept revocation lists are (internal/crl).
+const CRLDir = "/var/lib/osbc-crl"
+
+// writeCA names the authorities of a context, and its revocation lists when a good list is kept for it (rt) and the configuration names where they come from.
+func writeCA(b *strings.Builder, tc config.TLSContext, rt Runtime) {
+	fmt.Fprintf(b, "ca_list = %s\n", tc.CAFile)
+	if len(tc.CRLURLs) > 0 && rt.CRLKept[tc.Name] {
+		fmt.Fprintf(b, "crl = %s/%s.pem\n", CRLDir, tc.Name)
+	}
 }
 
 func writeIdentity(b *strings.Builder, tc config.TLSContext) {

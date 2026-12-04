@@ -1697,9 +1697,20 @@ type mainData struct {
 // first; nothing is returned for an invalid one.
 func Kamailio(c config.Config) (Files, error) { return KamailioFor(c, license.Free()) }
 
-// KamailioFor is Kamailio for a host with the given entitlements. A paid feature in the configuration that the
-// entitlements do not carry is an error (ErrNotLicensed), never silently dropped.
+// Runtime is what the host knows when it renders, and the configuration cannot: it is an input, so the rendering stays a function of its arguments.
+type Runtime struct {
+	// CRLKept names the TLS contexts that have a good revocation list on disk (internal/crl).
+	CRLKept map[string]bool
+}
+
+// KamailioFor is KamailioWith with nothing known of the host.
 func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
+	return KamailioWith(c, ent, Runtime{})
+}
+
+// KamailioWith is Kamailio for a host with the given entitlements. A paid feature in the configuration that the
+// entitlements do not carry is an error (ErrNotLicensed), never silently dropped.
+func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -1770,7 +1781,7 @@ func KamailioFor(c config.Config, ent license.Entitlements) (Files, error) {
 		files["routes.dbtext"] = routesTable(c)
 	}
 	if d.UseTLS {
-		tc, err := tlsConfig(c)
+		tc, err := tlsConfig(c, rt)
 		if err != nil {
 			return nil, err
 		}

@@ -134,7 +134,10 @@
         "private_key_file": "/etc/osbc/tls/sbc.key",
         "ca_file": "/etc/osbc/tls/ca.pem",
         "min_version": "1.2",
-        "verify_client": "optional"
+        "verify_client": "optional",
+        "crl_urls": [
+          "http://crl.example.net/ca.crl"
+        ]
       }
     ],
     "trunks": [

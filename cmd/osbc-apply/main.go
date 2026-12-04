@@ -26,8 +26,10 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // spoolFaultDelay is how long the helper waits before it fails on a fault of the spool: the path unit starts it again at once for as long as
@@ -44,6 +46,13 @@ func main() {
 		ap := cfgstore.NewSystemApplier(root)
 		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
+		ap.Runtime = func(c config.Config) render.Runtime {
+			srcs := make([]crl.Source, 0, len(c.TLSContexts))
+			for _, tc := range c.TLSContexts {
+				srcs = append(srcs, crl.Source{Context: tc.Name, URLs: tc.CRLURLs, CAFile: filepath.Join(root, tc.CAFile)})
+			}
+			return render.Runtime{CRLKept: crl.Kept(filepath.Join(root, render.CRLDir), srcs, time.Now())}
+		}
 		return ap
 	}))
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 type steps struct {
@@ -440,5 +441,40 @@ func TestARelayBroughtUpIsNotRestartedAgainInTheRollback(t *testing.T) {
 	}
 	if media != 1 {
 		t.Errorf("the relay was restarted %d times, want 1", media)
+	}
+}
+
+// What the host knows (a kept revocation list) reaches the rendering: the TLS profile names the list only then, and a change of it restarts the service.
+func TestAKeptRevocationListIsNamedInTheTLSProfileAndItsArrivalRestarts(t *testing.T) {
+	a, st, root := newApplier(t)
+	c := cfg(5060)
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{
+		{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"},
+		{Name: "carrier", CAFile: "/etc/osbc/tls/carrier-ca.pem", CRLURLs: []string{"http://crl.example.net/ca.crl"}},
+	}
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "tlspbx", Host: "tls.example.com", Port: 5071, Transport: "tls", TLSContext: "carrier"})
+	kept := false
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{CRLKept: map[string]bool{"carrier": kept}} }
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	tlsCfg := func() string {
+		b, err := os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if strings.Contains(tlsCfg(), "crl =") {
+		t.Fatal("a list is named with none kept")
+	}
+	restarts := st.restarts
+	kept = true
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tlsCfg(), "crl = /var/lib/osbc-crl/carrier.pem") || st.restarts != restarts+1 {
+		t.Errorf("%d restarts, %s", st.restarts-restarts, tlsCfg())
 	}
 }

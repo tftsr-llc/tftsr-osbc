@@ -43,7 +43,7 @@ func full() config.Config {
 	c.Listen.TLSPort = 5061
 	c.Listen.TLSContext = "main"
 	c.Listen.Addresses = []string{"2001:db8::11"}
-	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional"}}
+	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}}}
 	c.Trunks = []config.Trunk{
 		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.10", MediaAddress: "192.0.2.11", MaxCalls: 50, EmergencyReserved: 5, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
@@ -427,6 +427,8 @@ func TestVersion1FormatIsPinned(t *testing.T) {
 var reviewedFileFields = map[string]bool{
 	"Config.TLSContexts.CertificateFile": true,
 	"Config.TLSContexts.PrivateKeyFile":  true,
+	// public addresses of revocation lists: the validator refuses credentials, a query and a fragment, so nothing secret fits
+	"Config.TLSContexts.CRLURLs": true,
 }
 
 // A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that

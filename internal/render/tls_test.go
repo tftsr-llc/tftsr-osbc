@@ -3,6 +3,7 @@
 package render
 
 import (
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"strings"
 	"testing"
 
@@ -252,7 +253,7 @@ func TestTheRendererRefusesTwoTrunksSharingAProfileNameButNotAContext(t *testing
 	c := withTLS()
 	c.TLSContexts = append(c.TLSContexts, config.TLSContext{Name: "other", CAFile: "/etc/osbc/tls/other-ca.pem"})
 	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx2", Host: "pbx.example.com", Port: 5072, Transport: "tls", TLSContext: "other"})
-	if _, err := tlsConfig(c); err == nil {
+	if _, err := tlsConfig(c, Runtime{}); err == nil {
 		t.Error("two contexts for one profile name were rendered")
 	}
 }
@@ -457,5 +458,37 @@ func TestAGateRefusalIsCounted(t *testing.T) {
 	}
 	if !strings.Contains(f["kamailio.cfg"], `"stats=>size=`) {
 		t.Error("the stats table is not defined for a configuration with a TLS trunk")
+	}
+}
+
+// A context with revocation lists gets its crl line only where a good list is kept: a file Kamailio cannot read stops it, and a list that does not cover an
+// authority refuses every peer of it, so a context with no list is not checked (and the management service says so with an alarm).
+func TestACRLIsNamedOnlyForAContextWithAKeptList(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts[1].CRLURLs = []string{"http://crl.example.net/ca.crl"}
+	files, err := KamailioWith(c, license.Free(), Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(files["tls.cfg"], "crl =") {
+		t.Errorf("a crl is named with nothing kept:\n%s", files["tls.cfg"])
+	}
+	files, err = KamailioWith(c, license.Free(), Runtime{CRLKept: map[string]bool{"carrier": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls := files["tls.cfg"]
+	if strings.Count(tls, "crl = /var/lib/osbc-crl/carrier.pem\n") != 1 {
+		t.Fatalf("the trunk profile names its list once:\n%s", tls)
+	}
+	// only the trunk's client profile, not the listener's profile (another context), and not before its ca_list
+	i := strings.Index(tls, "crl = ")
+	if !strings.Contains(tls[:i], "[client:any]") {
+		t.Errorf("wrong place:\n%s", tls)
+	}
+	// a context nobody configured lists for, or a name that is not a context, is never named
+	files, _ = KamailioWith(c, license.Free(), Runtime{CRLKept: map[string]bool{"server": true, "../x": true}})
+	if strings.Contains(files["tls.cfg"], "crl =") {
+		t.Errorf("a list was named for a context without addresses:\n%s", files["tls.cfg"])
 	}
 }

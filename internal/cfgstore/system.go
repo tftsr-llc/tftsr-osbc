@@ -71,8 +71,10 @@ type SystemApplier struct {
 	Root string // "/" on the SBC
 	// Entitlements says what the license allows; nil means the free edition.
 	Entitlements func() license.Entitlements
-	Check        func(context.Context) error
-	Restart      func(context.Context) error
+	// Runtime says what the host knows that the configuration does not (which TLS contexts have a good revocation list); nil means nothing.
+	Runtime func(config.Config) render.Runtime
+	Check   func(context.Context) error
+	Restart func(context.Context) error
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
 	RestartMedia func(context.Context) error
@@ -171,7 +173,11 @@ func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
 	if a.Entitlements != nil {
 		ent = a.Entitlements()
 	}
-	files, err := render.KamailioFor(c, ent)
+	var rt render.Runtime
+	if a.Runtime != nil {
+		rt = a.Runtime(c)
+	}
+	files, err := render.KamailioWith(c, ent, rt)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package crl
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+type ca struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pem  []byte
+}
+
+func newCA(t *testing.T, cn string) ca {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, NotBefore: t0.Add(-48 * time.Hour), NotAfter: t0.Add(24 * time.Hour * 365),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return ca{c, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// list makes a CRL signed by the CA, valid from this to next, revoking the given serials.
+func (a ca) list(t *testing.T, number int64, this, next time.Time, serials ...int64) []byte {
+	t.Helper()
+	var rev []x509.RevocationListEntry
+	for _, s := range serials {
+		rev = append(rev, x509.RevocationListEntry{SerialNumber: big.NewInt(s), RevocationTime: this})
+	}
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(number), ThisUpdate: this, NextUpdate: next, RevokedCertificateEntries: rev}, a.cert, a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+func serve(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func setup(t *testing.T, a ca) (dir, caFile string) {
+	t.Helper()
+	dir = t.TempDir()
+	caFile = filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, a.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "crl"), caFile
+}
+
+func TestAValidListIsFetchedCheckedAndKept(t *testing.T) {
+	a := newCA(t, "peer CA")
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour), 42))
+	dir, caFile := setup(t, a)
+	res := Refresh(context.Background(), Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}, dir, t0)
+	if res.Err != nil || !res.Kept {
+		t.Fatalf("%+v", res)
+	}
+	st := Cached(dir, "psap", t0)
+	if st.State != Valid || st.Lists != 1 || !st.NextUpdate.Equal(t0.Add(24*time.Hour)) {
+		t.Errorf("%+v", st)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "psap.pem")) //nolint:gosec // a file of the test
+	if !strings.Contains(string(b), "BEGIN X509 CRL") {
+		t.Errorf("the file Kamailio reads: %q", b)
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, "psap.pem")); fi.Mode().Perm() != 0o644 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+}
+
+func TestAListSignedByAnotherAuthorityIsRefusedAndTheKeptOneStays(t *testing.T) {
+	a, evil := newCA(t, "peer CA"), newCA(t, "peer CA") // the same name: only the signature tells them apart
+	good := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	dir, caFile := setup(t, a)
+	if r := Refresh(context.Background(), Source{Context: "psap", URLs: []string{good.URL}, CAFile: caFile}, dir, t0); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	bad := serve(t, evil.list(t, 9, t0, t0.Add(24*time.Hour)))
+	r := Refresh(context.Background(), Source{Context: "psap", URLs: []string{bad.URL}, CAFile: caFile}, dir, t0.Add(time.Hour))
+	if r.Err == nil || r.Kept {
+		t.Fatalf("%+v", r)
+	}
+	if st := Cached(dir, "psap", t0.Add(time.Hour)); st.State != Valid || st.Lists != 1 {
+		t.Errorf("the good list was replaced: %+v", st)
+	}
+}
+
+func TestAnExpiredOrNotYetValidOrOlderListIsRefused(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	cases := map[string][]byte{
+		"expired":   a.list(t, 1, t0.Add(-48*time.Hour), t0.Add(-time.Hour)),
+		"future":    a.list(t, 1, t0.Add(2*time.Hour), t0.Add(48*time.Hour)),
+		"no next":   nil,
+		"too long":  a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour*400)),
+		"not a CRL": []byte("<html>hello</html>"),
+	}
+	cases["no next"] = func() []byte {
+		der, _ := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: t0.Add(-time.Hour)}, a.cert, a.key)
+		return der
+	}()
+	for name, body := range cases {
+		srv := serve(t, body)
+		if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{srv.URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+			t.Errorf("%s: kept", name)
+		}
+	}
+	// a list with a lower number than the one kept is a replay of an older one
+	if r := Refresh(context.Background(), Source{Context: "r", URLs: []string{serve(t, a.list(t, 5, t0.Add(-time.Hour), t0.Add(24*time.Hour))).URL}, CAFile: caFile}, dir, t0); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if r := Refresh(context.Background(), Source{Context: "r", URLs: []string{serve(t, a.list(t, 4, t0.Add(-2*time.Hour), t0.Add(48*time.Hour))).URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+		t.Error("an older list replaced a newer one")
+	}
+}
+
+func TestNothingBeyondTheConfiguredAddressIsFetchedAndNothingTooBig(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	other := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
+	t.Cleanup(redir.Close)
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{redir.URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+		t.Error("a redirect was followed")
+	}
+	huge := serve(t, []byte(strings.Repeat("A", MaxList+10)))
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{huge.URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+		t.Error("a list over the size limit was read")
+	}
+	for _, u := range []string{"ftp://x/crl", "file:///etc/passwd", "http://user:pw@x/crl", "x"} {
+		if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{u}, CAFile: caFile}, dir, t0); r.Err == nil {
+			t.Errorf("%q was used", u)
+		}
+	}
+}
+
+func TestTheStateOfACachedListFollowsTheClock(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	if st := Cached(dir, "psap", t0); st.State != Missing {
+		t.Errorf("%+v", st)
+	}
+	_ = Refresh(context.Background(), Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}, dir, t0)
+	if st := Cached(dir, "psap", t0.Add(25*time.Hour)); st.State != Expired {
+		t.Errorf("%+v", st)
+	}
+	if st := Cached(dir, "psap", t0.Add(20*time.Hour)); st.State != Stale { // under a quarter of its life left: the refresh is failing
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestSeveralAuthoritiesInOneContextEachNeedTheirList(t *testing.T) {
+	a, b := newCA(t, "CA one"), newCA(t, "CA two")
+	dir := filepath.Join(t.TempDir(), "crl")
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	_ = os.WriteFile(caFile, append(append([]byte{}, a.pem...), b.pem...), 0o600)
+	sa := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour), 7))
+	sb := serve(t, b.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	r := Refresh(context.Background(), Source{Context: "c", URLs: []string{sa.URL, sb.URL}, CAFile: caFile}, dir, t0)
+	if r.Err != nil || Cached(dir, "c", t0).Lists != 2 {
+		t.Fatalf("%+v %+v", r, Cached(dir, "c", t0))
+	}
+	// one address down: the lists that could be had are kept only when every authority has one
+	down := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(down.Close)
+	r = Refresh(context.Background(), Source{Context: "d", URLs: []string{sa.URL, down.URL}, CAFile: caFile}, filepath.Join(t.TempDir(), "crl"), t0)
+	if r.Err == nil || r.Kept {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestKeptNamesTheContextsWithAListThatIsStillGoodForTheirCurrentAuthorities(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	mk := func(name string, next time.Duration) Source {
+		s := Source{Context: name, URLs: []string{serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(next))).URL}, CAFile: caFile}
+		_ = Refresh(context.Background(), s, dir, t0)
+		return s
+	}
+	good, ends := mk("good", 24*time.Hour), mk("ends", 2*time.Hour)
+	none := Source{Context: "none", URLs: []string{"http://x/y"}, CAFile: caFile}
+	bad := Source{Context: "../x", URLs: []string{"http://x/y"}, CAFile: caFile}
+	got := Kept(dir, []Source{good, ends, none, bad}, t0.Add(3*time.Hour))
+	if !got["good"] || got["ends"] || got["none"] || got["../x"] || len(got) != 1 {
+		t.Errorf("%v", got)
+	}
+	// the authorities of the context changed after the list was kept: the list is not for them
+	other := newCA(t, "another CA")
+	otherFile := filepath.Join(t.TempDir(), "other.pem")
+	_ = os.WriteFile(otherFile, other.pem, 0o600)
+	moved := good
+	moved.CAFile = otherFile
+	if Kept(dir, []Source{moved}, t0)["good"] {
+		t.Error("a list of another authority was taken for the context's")
+	}
+	both := filepath.Join(t.TempDir(), "both.pem")
+	_ = os.WriteFile(both, append(append([]byte{}, a.pem...), other.pem...), 0o600)
+	added := good
+	added.CAFile = both
+	if Kept(dir, []Source{added}, t0)["good"] {
+		t.Error("a list that lacks an authority that was added was taken as covering it")
+	}
+}
+
+func TestADirectoryThatIsNotOursAloneIsNotUsed(t *testing.T) {
+	a := newCA(t, "peer CA")
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	_, caFile := setup(t, a)
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	_ = os.Mkdir(real, 0o750)
+	link := filepath.Join(base, "link")
+	_ = os.Symlink(real, link)
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{srv.URL}, CAFile: caFile}, link, t0); r.Err == nil {
+		t.Error("a symbolic link was written through")
+	}
+	open := filepath.Join(base, "open")
+	_ = os.Mkdir(open, 0o750)
+	_ = os.Chmod(open, 0o770) //nolint:gosec // the test makes a directory that others can write
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{srv.URL}, CAFile: caFile}, open, t0); r.Err == nil {
+		t.Error("a directory that the group can write was used")
+	}
+}
+
+func TestAFileWithAnythingButListsIsDamaged(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	_ = Refresh(context.Background(), Source{Context: "c", URLs: []string{serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour))).URL}, CAFile: caFile}, dir, t0)
+	f := filepath.Join(dir, "c.pem")
+	b, _ := os.ReadFile(f)                                         //nolint:gosec // a file of the test
+	_ = os.WriteFile(f, append(b, newCA(t, "evil").pem...), 0o644) //nolint:gosec // a public list
+	if st := Cached(dir, "c", t0); st.State != Damaged {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestAListIsForTheAuthorityWhoseNameAndKeyItCarries(t *testing.T) {
+	a := newCA(t, "CA one")
+	// a second authority with the same key under another name: a list of the first covers only the first
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "CA two"}, NotBefore: a.cert.NotBefore, NotAfter: a.cert.NotAfter, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &a.key.PublicKey, a.key)
+	c2, _ := x509.ParseCertificate(der)
+	dir := filepath.Join(t.TempDir(), "crl")
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	_ = os.WriteFile(caFile, append(append([]byte{}, a.pem...), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c2.Raw})...), 0o600)
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{srv.URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+		t.Errorf("one list covered two authorities: %+v", r)
+	}
+}
+
+func TestAnAuthorityNumbersItsListsAlongAndTwoOfThemDoNotLockEachOther(t *testing.T) {
+	a, b := newCA(t, "same name"), newCA(t, "same name")
+	dir := filepath.Join(t.TempDir(), "crl")
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	_ = os.WriteFile(caFile, append(append([]byte{}, a.pem...), b.pem...), 0o600)
+	src := func(na, nb int64) Source {
+		return Source{Context: "c", CAFile: caFile, URLs: []string{
+			serve(t, a.list(t, na, t0.Add(-time.Hour), t0.Add(24*time.Hour))).URL, serve(t, b.list(t, nb, t0.Add(-time.Hour), t0.Add(24*time.Hour))).URL}}
+	}
+	if r := Refresh(context.Background(), src(100, 5), dir, t0); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if r := Refresh(context.Background(), src(101, 6), dir, t0); r.Err != nil {
+		t.Errorf("the second authority's next list was taken for a replay of the first's: %v", r.Err)
+	}
+	if r := Refresh(context.Background(), src(101, 4), dir, t0); r.Err == nil {
+		t.Error("an older list of the second authority replaced a newer one")
+	}
+}
+
+func TestAListThatIsNotYetValidOrCriticalInWaysWeDoNotReadOrWeaklySignedIsRefused(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	mk := func(tpl *x509.RevocationList) []byte {
+		der, err := x509.CreateRevocationList(rand.Reader, tpl, a.cert, a.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	base := func() *x509.RevocationList {
+		return &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: t0.Add(-time.Hour), NextUpdate: t0.Add(24 * time.Hour)}
+	}
+	soon := base()
+	soon.ThisUpdate = t0.Add(time.Minute)
+	crit := base()
+	crit.ExtraExtensions = []pkix.Extension{{Id: []int{2, 5, 29, 28}, Critical: true, Value: []byte{0x30, 0x00}}} // an issuing distribution point we do not read
+	sha1 := base()
+	sha1.SignatureAlgorithm = x509.ECDSAWithSHA1
+	for name, body := range map[string][]byte{"valid in a minute": mk(soon), "critical extension": mk(crit)} {
+		if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{serve(t, body).URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+			t.Errorf("%s: kept", name)
+		}
+	}
+	if der, err := x509.CreateRevocationList(rand.Reader, sha1, a.cert, a.key); err == nil {
+		if r := Refresh(context.Background(), Source{Context: "c", URLs: []string{serve(t, der).URL}, CAFile: caFile}, dir, t0); r.Err == nil {
+			t.Error("a SHA-1 signature was accepted")
+		}
+	}
+}
+
+func TestWithoutANumberTheDateOrdersTheLists(t *testing.T) {
+	kept := &x509.RevocationList{ThisUpdate: t0}
+	if !older(&x509.RevocationList{ThisUpdate: t0.Add(-time.Hour)}, kept) || older(&x509.RevocationList{ThisUpdate: t0.Add(time.Hour)}, kept) {
+		t.Error("by date")
+	}
+	if !older(&x509.RevocationList{Number: big.NewInt(3), ThisUpdate: t0.Add(time.Hour)}, &x509.RevocationList{Number: big.NewInt(4), ThisUpdate: t0}) {
+		t.Error("by number")
+	}
+}

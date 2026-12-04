@@ -4,6 +4,7 @@ package config
 
 import (
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -34,6 +35,40 @@ type TLSContext struct {
 	// VerifyClient is the listener's client-certificate policy: "off" (the default), "optional" (a certificate is not required, but if
 	// presented it must verify) or "required" (mutual TLS). It needs CAFile.
 	VerifyClient string `json:"verify_client,omitempty"`
+	// CRLURLs are the addresses the SBC fetches the certificate revocation lists of CAFile's authorities from (http or https; every authority needs one).
+	// Only these are ever fetched, never an address a certificate names. The lists are refreshed every 6 hours; while there is a good list, a revoked
+	// certificate is refused, and without one the context is not checked and a major alarm says so.
+	CRLURLs []string `json:"crl_urls,omitempty"`
+}
+
+// MaxCRLURLs bounds TLSContext.CRLURLs; MaxCRLURL is the longest address.
+const (
+	MaxCRLURLs = 16
+	MaxCRLURL  = 512
+)
+
+func (c TLSContext) validateCRL() error {
+	if len(c.CRLURLs) == 0 {
+		return nil
+	}
+	if c.CAFile == "" {
+		return bad("tls context %q: crl_urls need a ca_file (the lists are checked against its authorities)", c.Name)
+	}
+	if len(c.CRLURLs) > MaxCRLURLs {
+		return bad("tls context %q: more than %d crl_urls", c.Name, MaxCRLURLs)
+	}
+	seen := map[string]bool{}
+	for _, s := range c.CRLURLs {
+		u, err := url.Parse(s)
+		if err != nil || len(s) > MaxCRLURL || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || strings.ContainsAny(s, " \t\r\n\\<>\"") {
+			return bad("tls context %q: a crl_url must be an http or https address of at most %d characters, with a host and no credentials, query or fragment (an address is public: nothing secret goes in it)", c.Name, MaxCRLURL)
+		}
+		if seen[s] {
+			return bad("tls context %q: crl_url %q is listed twice", c.Name, s)
+		}
+		seen[s] = true
+	}
+	return nil
 }
 
 // MinTLSVersion returns the minimum protocol version, applying the default.
@@ -92,7 +127,7 @@ func (c TLSContext) validate() error {
 	default:
 		return bad("tls context %q: verify_client must be off, optional or required", c.Name)
 	}
-	return nil
+	return c.validateCRL()
 }
 
 // validateTLS checks the contexts and everything that refers to one: the listener and the TLS trunks.
