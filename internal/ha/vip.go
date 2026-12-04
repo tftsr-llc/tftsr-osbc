@@ -30,7 +30,7 @@ type Net interface {
 // Holder holds the virtual addresses of the pair for the active node. Only the service that acts on the arbiter calls it: Take on Promote (after the fence), Release
 // on Demote. Both are safe to call again, and they never run at the same time (a Release waits for a Take that is going; every command has its own time limit, so
 // the wait is bounded). The caller's duties, because the addresses outlive the process: Release before it joins the pair when it starts (a failure is not ready),
-// again when it stops (a stop hook that removes the configured addresses covers a crash), and Release on a standby whenever Held says an address is there; an
+// again when it stops (a stop hook that removes the configured addresses covers a crash), and Release on a standby whenever Present says an address is there; an
 // active node whose Held says one is gone Takes again (a network manager may have changed the interface).
 type Holder struct {
 	VIPs []VIP
@@ -179,4 +179,24 @@ func (h *Holder) Held(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// Present says how many of the addresses are on their interfaces and how many there are: a node that holds some and not all (a rollback or a release that failed
+// half way) is neither a holder nor clean, and a query that fails is an error, not a count.
+func (h *Holder) Present(ctx context.Context) (have, total int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.check(); err != nil {
+		return 0, 0, err
+	}
+	for _, v := range h.VIPs {
+		has, err := h.Net.Has(ctx, v.Iface, v.Prefix)
+		if err != nil {
+			return 0, 0, err
+		}
+		if has {
+			have++
+		}
+	}
+	return have, len(h.VIPs), nil
 }

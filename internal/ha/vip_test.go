@@ -299,3 +299,29 @@ func (s *slowNet) Add(ctx context.Context, ifn string, p netip.Prefix) error {
 	<-s.gate
 	return s.fakeNet.Add(ctx, ifn, p)
 }
+
+func TestPresentCountsTheAddressesThatAreOnTheInterface(t *testing.T) {
+	f := &fakeNet{have: map[string]bool{}}
+	h := &Holder{VIPs: vips(), Net: f}
+	if have, total, err := h.Present(context.Background()); err != nil || have != 0 || total != len(vips()) {
+		t.Errorf("%d %d %v", have, total, err)
+	}
+	f.have["eth1 192.0.2.20/24"] = true
+	if have, total, err := h.Present(context.Background()); err != nil || have != 1 || total != len(vips()) {
+		t.Errorf("%d %d %v", have, total, err)
+	}
+	for _, v := range vips() {
+		f.have[key2(v.Iface, v.Prefix)] = true
+	}
+	if have, total, _ := h.Present(context.Background()); have != total {
+		t.Errorf("%d %d", have, total)
+	}
+	f.failQuery = true
+	if _, _, err := h.Present(context.Background()); err == nil {
+		t.Error("a failed query was taken for a count")
+	}
+	bad := &Holder{Net: f}
+	if _, _, err := bad.Present(context.Background()); err == nil {
+		t.Error("a holder that is not set up answered")
+	}
+}

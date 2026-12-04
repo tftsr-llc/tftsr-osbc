@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+)
+
+// Peers is what the node knows of its peer (the heartbeat tracker): what it says and whether it is heard, and a way to tell the tracker that the gateway was lost.
+type Peers interface {
+	Peer(now time.Time) Peer
+	GatewayLost()
+}
+
+// Addresses is the holder of the virtual addresses.
+type Addresses interface {
+	Take(ctx context.Context) error
+	Release(ctx context.Context) error
+	Present(ctx context.Context) (have, total int, err error)
+}
+
+// Alarms is the alarm engine: the alarms of the ha ids that are true now.
+type Alarms interface {
+	Sync(managed []string, conds []alarm.Condition) error
+}
+
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed"}
+
+const (
+	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
+	checkHeldEvery = 10 * time.Second // how often the addresses are compared with the role
+)
+
+// Node runs the decisions of one node of the pair. Start and Step are called by one goroutine (every second or so); State is safe to call from any other (the
+// heartbeat senders read it). Now must be the process clock with its monotonic reading (time.Now, not rounded or converted): a wall clock that jumps would make a
+// fresh process settled at once, or never. Fence runs inside Step and may take a while (it is bounded): the heartbeats go on meanwhile, because they do not wait for Step.
+type Node struct {
+	ID, PeerID  int
+	Peers       Peers
+	VIP         Addresses
+	Alarms      Alarms
+	Fence       func(ctx context.Context) error // nil: no way to fence is configured
+	Policy      FencePolicy
+	Gateway     func(ctx context.Context) bool
+	Now         func() time.Time
+	Dead        time.Duration // the dead time of the paths: a process that has listened that long is settled
+	HoldDownFor time.Duration // after a change of role, no hand-over and no take-over by the lower-id rule for this long
+
+	// only the goroutine of Step uses these
+	started      bool
+	start        time.Time
+	role         Role
+	term         uint64
+	maxTerm      uint64
+	handedOver   bool
+	peerHeard    bool
+	silent       bool
+	episode      uint64
+	episodes     uint64
+	fence        FenceState
+	fenceFor     uint64
+	gw           bool
+	lastChange   time.Time
+	pendRelease  bool // a release that failed and is retried while the node is not active
+	announcePend bool // the addresses are held but an announcement failed: it is retried
+	lastHeld     time.Time
+	handoverTerm uint64
+	seenSince    time.Time // since when the peer has been seen without a gap
+	nextHandover time.Time // a hand-over that failed is not tried again before this
+	handoverFail bool      // the last hand-over failed to release the addresses
+	failoverAt   time.Time
+	failoverText string
+	splitAt      time.Time
+
+	mu  sync.Mutex
+	pub State
+}
+
+// Start releases the virtual addresses (a node that has just started holds none) and becomes a standby. A node that cannot release them did not start.
+func (n *Node) Start(ctx context.Context) error {
+	if n.Peers == nil || n.VIP == nil || n.Alarms == nil || n.Gateway == nil || n.Now == nil || n.ID == n.PeerID || n.Dead <= 0 {
+		return errors.New("ha: the node is not set up")
+	}
+	if err := n.VIP.Release(ctx); err != nil {
+		return fmt.Errorf("ha: the virtual addresses could not be released at start: %w", err)
+	}
+	n.start, n.role, n.gw, n.started = n.Now(), Standby, true, true
+	n.lastHeld = n.start
+	n.publish(n.role, false)
+	return nil
+}
+
+// State is what the node says of itself in its heartbeats.
+func (n *Node) State() State {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.pub
+}
+
+func (n *Node) publish(role Role, ready bool) {
+	n.mu.Lock()
+	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver}
+	n.mu.Unlock()
+}
+
+func (n *Node) input(now time.Time, p Peer) Input {
+	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
+		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID}
+}
+
+// look reads the peer and keeps what follows from it: that it was heard, the highest term seen, the loss of the peer (a new episode each time it goes silent) and
+// the end of a hand-over once an active peer of a higher term is seen.
+func (n *Node) look(now time.Time) (Peer, bool) {
+	p := n.Peers.Peer(now)
+	seen := p.OnLink || p.OnSecond
+	if seen {
+		if n.silent || n.seenSince.IsZero() {
+			n.seenSince = now
+		}
+		if n.fence == FenceDone && n.Fence != nil {
+			n.fence = FenceNotTried // "powered off" is no longer true once the peer has been heard
+		}
+		n.peerHeard, n.silent = true, false
+		n.maxTerm = max(n.maxTerm, p.Term)
+		if n.handedOver && p.Role == Active && p.Term > n.handoverTerm {
+			n.handedOver = false
+		}
+	} else if !n.silent {
+		n.silent = true
+		// a peer that was seen for a short time between two silences is the same loss: a flapping peer is not fenced at every flap. The tracker keeps a path
+		// alive for the dead time after the last heartbeat, so a sighting counts only when it lasted longer than twice that.
+		if n.episode == 0 || now.Sub(n.seenSince) >= 2*n.Dead {
+			n.episodes++
+			n.episode = n.episodes
+			n.fence, n.fenceFor = FenceNotTried, n.episode
+			if n.Fence == nil {
+				n.fence = FenceNone
+			}
+		}
+	}
+	return p, seen
+}
+
+// take takes the addresses; a failed announcement leaves them held and is retried.
+func (n *Node) take(ctx context.Context) error {
+	err := n.VIP.Take(ctx)
+	switch {
+	case err == nil:
+		n.pendRelease, n.announcePend = false, false
+	case errors.Is(err, ErrAnnounce):
+		n.pendRelease, n.announcePend = false, true
+	case n.role != Active:
+		n.pendRelease = true // a take that failed may have left part of the set: it is released again
+	}
+	return err
+}
+
+// Step looks at the peer and the gateway and does what the arbiter says.
+func (n *Node) Step(ctx context.Context) error {
+	if !n.started {
+		return errors.New("ha: the node has not started")
+	}
+	var errs []error
+	if gw := n.Gateway(ctx); gw != n.gw { // the probe may take a while: the time is read after it
+		if !gw {
+			n.Peers.GatewayLost()
+		}
+		n.gw = gw
+	}
+	now := n.Now()
+	if n.pendRelease && n.role != Active {
+		if err := n.VIP.Release(ctx); err != nil {
+			errs = append(errs, err)
+		} else {
+			n.pendRelease = false
+		}
+	}
+	p, seen := n.look(now)
+	in := n.input(now, p)
+	act := Decide(in)
+	if act == FenceThenPromote {
+		n.fence, n.fenceFor = FenceRunning, n.episode
+		n.publish(Promoting, false) // the peer treats a node that is fencing as active
+		// the fence has its own limits and does not stop with the step
+		if err := n.Fence(context.WithoutCancel(ctx)); err != nil {
+			n.fence = FenceFailed
+		} else {
+			n.fence = FenceDone
+		}
+		now = n.Now()
+		p, seen = n.look(now) // the peer may have come back while the fence ran
+		in = n.input(now, p)
+		act = Decide(in)
+	}
+	holding := false
+	if act != Demote {
+		n.handoverFail = false
+	}
+	switch act {
+	case Promote:
+		if err := n.take(ctx); err != nil && !errors.Is(err, ErrAnnounce) {
+			errs = append(errs, fmt.Errorf("ha: the virtual addresses could not be taken: %w", err))
+		} else {
+			if err != nil {
+				errs = append(errs, err)
+			}
+			why := "the peer is silent and was fenced"
+			if seen && in.HandedOver {
+				why = "this node takes the role back: it handed over and the peer has lost the gateway too"
+			} else if seen {
+				why = "the peer is a standby and this node takes the role"
+			} else if n.fence != FenceDone {
+				why = "the peer is silent and could not be fenced: the site chose to take over"
+			}
+			n.role, n.term, n.handedOver, n.lastChange, n.lastHeld = Active, max(n.maxTerm, n.term)+1, false, now, now
+			n.failoverAt, n.failoverText = now, fmt.Sprintf("node %d is active (term %d): %s", n.ID, n.term, why)
+		}
+	case Demote:
+		split := seen && p.Role == Active
+		if !split && now.Before(n.nextHandover) {
+			break // a hand-over that failed is not tried again at once
+		}
+		if split {
+			n.splitAt = now
+			n.role = Standby // the peer has the higher term: this node stops claiming the role at once
+		}
+		if err := n.VIP.Release(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("ha: the virtual addresses could not be released: %w", err))
+			if split {
+				n.pendRelease = true
+			} else { // a hand-over is voluntary: the node stays active with the whole set back on, and tries again later
+				n.handoverFail, n.nextHandover = true, now.Add(checkHeldEvery)
+				if terr := n.take(ctx); terr != nil {
+					errs = append(errs, terr)
+				}
+			}
+		} else {
+			n.handoverTerm = n.term
+			n.handedOver, n.handoverFail = !split, false
+			n.role, n.lastChange, n.lastHeld = Standby, now, now
+		}
+		if split {
+			n.lastChange = now
+		}
+	case Wait:
+		holding = true
+	}
+	if n.role == Active && seen && p.Role == Active {
+		n.splitAt = now
+	}
+	errs = append(errs, n.checkAddresses(ctx, now)...)
+	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
+		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))
+	}
+	n.publish(n.role, in.Settled && n.gw)
+	return errors.Join(errs...)
+}
+
+// checkAddresses retries an announcement that failed and, now and then, compares what the node holds with its role: an active node takes an address that is gone,
+// a standby lets go of one it holds.
+func (n *Node) checkAddresses(ctx context.Context, now time.Time) []error {
+	var errs []error
+	if n.role == Active && n.announcePend {
+		if err := n.take(ctx); err != nil {
+			errs = append(errs, err)
+		}
+		return errs
+	}
+	if now.Sub(n.lastHeld) < checkHeldEvery {
+		return nil
+	}
+	n.lastHeld = now
+	have, total, err := n.VIP.Present(ctx)
+	if err != nil {
+		return []error{fmt.Errorf("ha: the virtual addresses could not be checked: %w", err)}
+	}
+	switch {
+	case n.role == Active && have < total:
+		if err := n.take(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	case n.role != Active && have > 0 && !n.pendRelease:
+		if err := n.VIP.Release(ctx); err != nil {
+			n.pendRelease = true
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
+	var c []alarm.Condition
+	add := func(id, detail string) { c = append(c, alarm.Condition{ID: id, Key: "ha", Detail: detail}) }
+	if settled {
+		switch {
+		case !seen:
+			add("ha.peer.lost", fmt.Sprintf("node %d cannot hear node %d on either path", n.ID, n.PeerID))
+		case !p.OnLink || !p.OnSecond:
+			add("ha.path.lost", fmt.Sprintf("node %d hears node %d on one path only", n.ID, n.PeerID))
+		}
+	}
+	if !n.gw {
+		add("ha.gateway.lost", fmt.Sprintf("node %d cannot reach the gateway", n.ID))
+	}
+	if !n.failoverAt.IsZero() && now.Sub(n.failoverAt) < noticeFor {
+		add("ha.failover", n.failoverText)
+	}
+	if !n.splitAt.IsZero() && now.Sub(n.splitAt) < noticeFor {
+		add("ha.split.brain", fmt.Sprintf("both nodes said they were active; the higher term (then the lower id) stays active; this is node %d", n.ID))
+	}
+	if n.fence == FenceFailed && n.silent && n.role != Active {
+		add("ha.fence.failed", fmt.Sprintf("node %d could not confirm that node %d is powered off", n.ID, n.PeerID))
+	}
+	if holding && !seen {
+		add("ha.fence.hold", fmt.Sprintf("node %d does not take over: node %d is silent and is not confirmed powered off (or there is no fence, or the site has not chosen what to do without one)", n.ID, n.PeerID))
+	}
+	if n.pendRelease || n.handoverFail {
+		add("ha.release.failed", fmt.Sprintf("node %d could not release the virtual addresses (as a standby, or to hand over to its peer): it keeps trying", n.ID))
+	}
+	return n.Alarms.Sync(haAlarmIDs, c)
+}

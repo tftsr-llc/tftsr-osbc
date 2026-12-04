@@ -53,7 +53,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 **Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
 security-relevant scenarios.
 
-Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA (the `ha` configuration section, the failover decision, the heartbeat and the pairing key are built and tested; the service that runs them, the virtual IP, the BMC fence and the replication of configuration and calls are open) and state replication, the HA link,
+Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA (the `ha` configuration section, the failover decision, the heartbeat and the pairing key are built and tested; the virtual address holder with its announcements, the BMC fencer and the node controller that wires the decision, the fence, the addresses and the alarms are built and tested; the running service (sockets, key files, gateway probe, unit file) and the replication of configuration and calls are open) and state replication, the HA link,
 the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, and the MSRP relay.
 
 ## Docs

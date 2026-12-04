@@ -125,6 +125,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `ha.fence.failed` | major | The attempt to power off the peer through its BMC failed: the standby has not taken over (or has, if the site chose to promote on a failed fence, with the risk of two active nodes) |
 | `ha.send.failing` | major | Heartbeats cannot be sent on a path to the peer: the route is gone or a firewall refuses them, and the peer sees this node as lost on it |
 | `ha.heartbeat.refused` | minor | Packets on a heartbeat path were refused: from an address that is not the peer, not authentic, or sent for the other path (a probe, a misconfigured key, or a copied configuration with the same node id) |
+| `ha.release.failed` | major | A node could not remove the virtual addresses (as a standby, or to hand over to its peer): both nodes may answer for them until it succeeds; it keeps trying |
 | `ha.key.invalid` | critical | The shared key of the pair is missing, unreadable or unsafe: this node cannot authenticate its peer, it will not take over, and the peer sees it as lost |
 | `alarm.delivery.failing` | major | Alarms cannot be delivered to a destination |
 
