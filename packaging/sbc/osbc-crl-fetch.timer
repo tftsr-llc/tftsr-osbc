@@ -1,0 +1,12 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-fetch.timer: lists are fetched at most every 6 hours per context; the hourly run retries a fetch that failed.
+[Unit]
+Description=OSBC certificate revocation lists, every hour
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Unit=osbc-crl-fetch.service
+
+[Install]
+WantedBy=timers.target

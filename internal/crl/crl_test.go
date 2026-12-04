@@ -3,6 +3,7 @@
 package crl
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -336,5 +338,256 @@ func TestWithoutANumberTheDateOrdersTheLists(t *testing.T) {
 	}
 	if !older(&x509.RevocationList{Number: big.NewInt(3), ThisUpdate: t0.Add(time.Hour)}, &x509.RevocationList{Number: big.NewInt(4), ThisUpdate: t0}) {
 		t.Error("by number")
+	}
+}
+
+func TestAFetchRunRefreshesWhatIsDueAndKeepsWhatItHasWhenAnAddressFails(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	lists := [][]byte{a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour))}
+	cur := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(lists[cur]) }))
+	t.Cleanup(srv.Close)
+	src := Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}
+	st := Fetch(context.Background(), staging, []Source{src}, FetchStatus{}, t0)
+	if len(st.Entries) != 1 || !st.Entries[0].LastOK.Equal(t0) || st.Entries[0].Error != "" {
+		t.Fatalf("%+v", st)
+	}
+	// not due again for the refresh interval: no fetch
+	lists, cur = append(lists, a.list(t, 2, t0, t0.Add(30*time.Hour))), 1
+	st2 := Fetch(context.Background(), staging, []Source{src}, st, t0.Add(time.Hour))
+	if !st2.Entries[0].LastOK.Equal(t0) {
+		t.Errorf("fetched before it was due: %+v", st2)
+	}
+	st3 := Fetch(context.Background(), staging, []Source{src}, st2, t0.Add(RefreshEvery))
+	if !st3.Entries[0].LastOK.Equal(t0.Add(RefreshEvery)) {
+		t.Errorf("%+v", st3)
+	}
+	// the address fails: the error is a fixed word without the address, and the next run tries again at once
+	down := Source{Context: "psap", URLs: []string{"http://127.0.0.1:1/x"}, CAFile: caFile}
+	st4 := Fetch(context.Background(), staging, []Source{down}, st3, t0.Add(2*RefreshEvery))
+	if e := st4.Entries[0]; e.Error == "" || strings.Contains(e.Error, "127.0.0.1") || !e.LastOK.Equal(t0.Add(RefreshEvery)) || !e.LastTry.Equal(t0.Add(2*RefreshEvery)) {
+		t.Errorf("%+v", e)
+	}
+	st5 := Fetch(context.Background(), staging, []Source{down}, st4, t0.Add(2*RefreshEvery+time.Minute))
+	if !st5.Entries[0].LastTry.Equal(t0.Add(2*RefreshEvery + time.Minute)) {
+		t.Errorf("a failed fetch was not tried again at once: %+v", st5)
+	}
+}
+
+func TestTheInstallerChecksAgainWhatWasStagedAndInstallsOnlyWhatIsGood(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	final := filepath.Join(t.TempDir(), "final")
+	_ = os.Mkdir(final, 0o750) // made by tmpfiles
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour), 7))
+	src := Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}
+	if r := Refresh(context.Background(), src, staging, t0); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	changed, err := Install(staging, final, src, t0, -1)
+	if err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	if st := Cached(final, "psap", t0); st.State != Valid || st.Lists != 1 {
+		t.Errorf("%+v", st)
+	}
+	if changed, err := Install(staging, final, src, t0, -1); err != nil || changed {
+		t.Errorf("the same list again: %v %v", changed, err)
+	}
+	// a staging file that a taken-over fetcher changed: a certificate (trust in the signalling service), a list of another authority, a list that has ended
+	f := filepath.Join(staging, "psap.pem")
+	good, _ := os.ReadFile(f) //nolint:gosec // a file of the test
+	evil := newCA(t, "peer CA")
+	for name, body := range map[string][]byte{
+		"a certificate":     append(append([]byte{}, good...), evil.pem...),
+		"another authority": pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: evil.list(t, 9, t0.Add(-time.Hour), t0.Add(24*time.Hour))}),
+		"ended":             pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: a.list(t, 2, t0.Add(-48*time.Hour), t0.Add(-time.Hour))}),
+		"older":             pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: a.list(t, 0, t0.Add(-2*time.Hour), t0.Add(24*time.Hour))}),
+	} {
+		_ = os.WriteFile(f, body, 0o644) //nolint:gosec // a public list
+		if _, err := Install(staging, final, src, t0, -1); err == nil {
+			t.Errorf("%s: installed", name)
+		}
+	}
+	if st := Cached(final, "psap", t0); st.State != Valid || st.Lists != 1 {
+		t.Errorf("what was installed was replaced: %+v", st)
+	}
+}
+
+func TestThePublishedStateSaysWhatIsInstalledAndWhatTheProfileNames(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	final := filepath.Join(t.TempDir(), "final")
+	_ = os.Mkdir(final, 0o750) // made by tmpfiles
+	src := Source{Context: "psap", URLs: []string{serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour))).URL}, CAFile: caFile}
+	none := Source{Context: "none", URLs: []string{"http://x/y"}, CAFile: caFile}
+	_ = Refresh(context.Background(), src, staging, t0)
+	_, _ = Install(staging, final, src, t0, -1)
+	st := Installed(final, []Source{src, none}, []string{"none"}, t0)
+	if len(st.Entries) != 2 || st.Entries[0].Context != "none" || st.Entries[0].State != Missing || st.Entries[1].State != Valid || len(st.Kept) != 1 || st.Kept[0] != "psap" || len(st.Rendered) != 1 {
+		t.Errorf("%+v", st)
+	}
+	late := Installed(final, []Source{src}, nil, t0.Add(48*time.Hour))
+	if late.Entries[0].State != Expired || len(late.Kept) != 0 {
+		t.Errorf("%+v", late)
+	}
+}
+
+func TestTheSourcesFileIsReadStrictly(t *testing.T) {
+	dir := t.TempDir()
+	srcs := []Source{{Context: "psap", URLs: []string{"http://x/ca.crl"}, CAFile: "/etc/osbc/tls/ca.pem"}}
+	if err := WriteSources(dir, srcs, []string{"psap"}); err != nil {
+		t.Fatal(err)
+	}
+	got, rendered, err := ReadSources(filepath.Join(dir, SourcesFile))
+	if err != nil || len(got) != 1 || got[0].Context != "psap" || len(rendered) != 1 {
+		t.Fatalf("%+v %v %v", got, rendered, err)
+	}
+	if got, _, err := ReadSources(filepath.Join(dir, "none.json")); got != nil || err != nil {
+		t.Errorf("a file that is not there: %v %v", got, err)
+	}
+	for name, body := range map[string]string{"unknown field": `{"sources":[],"rendered":[],"x":1}`, "bad name": `{"sources":[{"context":"../x","urls":["http://a/b"],"ca_file":"c"}],"rendered":[]}`, "no urls": `{"sources":[{"context":"a","urls":[],"ca_file":"c"}],"rendered":[]}`, "junk": `nope`} {
+		f := filepath.Join(dir, "bad.json")
+		_ = os.WriteFile(f, []byte(body), 0o644) //nolint:gosec // a file of the test
+		if _, _, err := ReadSources(f); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestOnlyTheRunningUserRootAndTheNamedFetcherOwnADirectoryOfLists(t *testing.T) {
+	for _, c := range []struct {
+		uid, euid, trusted int
+		ok                 bool
+	}{{1000, 1000, -1, true}, {0, 1000, -1, true}, {253, 0, 253, true}, {253, 0, -1, false}, {1000, 0, 253, false}, {253, 1000, 253, true}} {
+		if got := ownerOK(c.uid, c.euid, c.trusted); got != c.ok {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+func TestAStagedFileThatIsALinkADeviceAPipeOrHugeIsNotRead(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	final := filepath.Join(t.TempDir(), "final")
+	_ = os.MkdirAll(final, 0o750)
+	_ = os.MkdirAll(staging, 0o750)
+	src := Source{Context: "psap", URLs: []string{"http://x/y"}, CAFile: caFile}
+	f := filepath.Join(staging, "psap.pem")
+	good := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour))})
+	real := filepath.Join(t.TempDir(), "real.pem")
+	_ = os.WriteFile(real, good, 0o644) //nolint:gosec // a file of the test
+	_ = os.Symlink(real, f)
+	if _, err := Install(staging, final, src, t0, -1); err == nil {
+		t.Error("a link was followed")
+	}
+	_ = os.Remove(f)
+	_ = os.Symlink("/dev/zero", f)
+	if _, err := Install(staging, final, src, t0, -1); err == nil {
+		t.Error("a device was read")
+	}
+	_ = os.Remove(f)
+	if err := syscall.Mkfifo(f, 0o644); err != nil {
+		t.Skip("no pipes here")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Install(staging, final, src, t0, -1); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a pipe was read")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a pipe blocked the installer")
+	}
+	_ = os.Remove(f)
+	_ = os.WriteFile(f, bytes.Repeat([]byte("A"), MaxList*MaxLists+1), 0o644) //nolint:gosec // a file of the test
+	if _, err := Install(staging, final, src, t0, -1); err == nil {
+		t.Error("a file over the limit was read")
+	}
+}
+
+func TestTheInstallerDoesNotMakeTheDirectoryTheSignallingServiceReads(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	src := Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}
+	_ = Refresh(context.Background(), src, staging, t0)
+	if _, err := Install(staging, filepath.Join(t.TempDir(), "missing"), src, t0, -1); err == nil {
+		t.Error("a directory that tmpfiles did not make (and so has the wrong group) was made")
+	}
+}
+
+func TestAFetchThatRunsOutOfTimeKeepsWhatItHadForTheRest(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	srv := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	src := Source{Context: "psap", URLs: []string{srv.URL}, CAFile: caFile}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	prev := FetchStatus{Entries: []FetchEntry{{Context: "psap", LastOK: t0.Add(-7 * time.Hour)}}}
+	st := Fetch(ctx, staging, []Source{src}, prev, t0)
+	if len(st.Entries) != 1 || !st.Entries[0].LastOK.Equal(t0.Add(-7*time.Hour)) || !st.Entries[0].LastTry.IsZero() || !strings.Contains(st.Entries[0].Error, "out of time") {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestOnlyCertificatesAreCopiedForTheFetcher(t *testing.T) {
+	a := newCA(t, "peer CA")
+	mixed := append(append(append([]byte("note\n"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret")})...), a.pem...), []byte("trailing")...)
+	got, err := CertificatesOnly(mixed)
+	if err != nil || bytes.Contains(got, []byte("PRIVATE")) || !bytes.Equal(got, a.pem) {
+		t.Errorf("%q %v", got, err)
+	}
+	if _, err := CertificatesOnly([]byte("nothing")); err == nil {
+		t.Error("no certificate, no copy")
+	}
+}
+
+func TestAContextWhoseListsAreTooBigInTotalIsRefused(t *testing.T) {
+	a := newCA(t, "peer CA")
+	dir, caFile := setup(t, a)
+	var revoked []int64
+	for i := int64(1); i <= 120000; i++ {
+		revoked = append(revoked, i)
+	}
+	big := a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour), revoked...) // a few MiB
+	var urls []string
+	for i := 0; i < 8; i++ {
+		urls = append(urls, serve(t, big).URL)
+	}
+	if r := Refresh(context.Background(), Source{Context: "c", URLs: urls, CAFile: caFile}, dir, t0); r.Err == nil {
+		t.Errorf("lists over the total of %d bytes were kept", MaxTotal)
+	}
+}
+
+func TestTheContextsThatWaitedLongestAreTriedFirstAndOnesLeftOutSayWhy(t *testing.T) {
+	a := newCA(t, "peer CA")
+	staging, caFile := setup(t, a)
+	ok := serve(t, a.list(t, 1, t0.Add(-time.Hour), t0.Add(24*time.Hour)))
+	var tried []string
+	mk := func(name string) Source {
+		return Source{Context: name, URLs: []string{ok.URL + "/" + name}, CAFile: caFile}
+	}
+	srcs := []Source{mk("first"), mk("second")}
+	prev := FetchStatus{Entries: []FetchEntry{
+		{Context: "first", LastTry: t0.Add(-time.Minute), Error: "the address could not be reached"},
+		{Context: "second", LastTry: t0.Add(-time.Hour), Error: "the address could not be reached"},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	fetchHook = func(name string) {
+		tried = append(tried, name)
+		cancel() // the time ends after the first one tried
+	}
+	t.Cleanup(func() { fetchHook = nil })
+	st := Fetch(ctx, staging, srcs, prev, t0)
+	if len(tried) != 1 || tried[0] != "second" {
+		t.Errorf("the one that waited longest was not tried first: %v", tried)
+	}
+	for _, e := range st.Entries {
+		if e.Context == "first" && !strings.Contains(e.Error, "out of time") {
+			t.Errorf("a context left out does not say so: %+v", e)
+		}
 	}
 }

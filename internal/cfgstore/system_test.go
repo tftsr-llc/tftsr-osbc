@@ -478,3 +478,17 @@ func TestAKeptRevocationListIsNamedInTheTLSProfileAndItsArrivalRestarts(t *testi
 		t.Errorf("%d restarts, %s", st.restarts-restarts, tlsCfg())
 	}
 }
+
+func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing.T) {
+	a, st, _ := newApplier(t)
+	var told []map[string]bool
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{CRLKept: map[string]bool{"x": true}} }
+	a.AfterApply = func(_ config.Config, rt render.Runtime) { told = append(told, rt.CRLKept) }
+	if err := a.Apply(cfg(5060)); err != nil || len(told) != 1 || !told[0]["x"] {
+		t.Fatalf("%v %v", err, told)
+	}
+	st.checkErr = errors.New("kamailio -c failed")
+	if err := a.Apply(cfg(5061)); err == nil || len(told) != 1 {
+		t.Errorf("a configuration that did not go live was reported: %v %v", err, told)
+	}
+}

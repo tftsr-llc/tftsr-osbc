@@ -31,6 +31,9 @@ const (
 	MaxLifetime = 366 * 24 * time.Hour
 	// MaxLists bounds the addresses of a context.
 	MaxLists = 16
+	// MaxTotal bounds the bytes of all the lists of a context (parsed lists take about eight times their size in memory, and the kept and the new ones are held
+	// together): the same limit on both sides, the fetcher and the installer.
+	MaxTotal = 8 << 20
 	skew     = 5 * time.Minute
 	maxCA    = 1 << 20
 )
@@ -39,9 +42,9 @@ var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 // Source is one TLS context: where its lists are, and the authorities that must have signed them.
 type Source struct {
-	Context string
-	URLs    []string
-	CAFile  string
+	Context string   `json:"context"`
+	URLs    []string `json:"urls"`
+	CAFile  string   `json:"ca_file"`
 }
 
 // Result says what a refresh did.
@@ -151,10 +154,30 @@ func readCAs(path string) ([]*x509.Certificate, error) {
 	return cas, nil
 }
 
+// readRegular reads a file that is not a link, a device or a pipe (a pipe would block the reader, a device never ends) and not over max bytes: what the fetcher
+// leaves is read by root.
+func readRegular(path string, max int64) ([]byte, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path) //nolint:gosec // a descriptor the call above returned
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil, errors.New("not a regular file of a size we read")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(b)) > max {
+		return nil, errors.New("not a regular file of a size we read")
+	}
+	return b, nil
+}
+
 // readKept reads the lists of a file we wrote. A file with anything else in it (a certificate, which the signalling service would take for an authority, or
 // bytes that are no block) is not ours: ok is false.
 func readKept(dir, name string) (lists []*x509.RevocationList, ok bool) {
-	b, err := os.ReadFile(filepath.Join(dir, name+".pem")) //nolint:gosec // our own file, the name checked
+	b, err := readRegular(filepath.Join(dir, name+".pem"), 2*MaxTotal) // PEM is a third larger than the lists it holds
 	if err != nil {
 		return nil, false
 	}
@@ -213,9 +236,15 @@ func unread(rl *x509.RevocationList) bool {
 	return false
 }
 
+// ownerOK says whether a directory of lists may be owned by uid: by the user that runs, by root, or by the one named (the installer reads what the fetcher
+// staged; -1 names none).
+func ownerOK(uid, euid, trusted int) bool {
+	return uid == euid || uid == 0 || (trusted >= 0 && uid == trusted)
+}
+
 // checkDir refuses a directory that is not ours alone: a symbolic link, one owned by another user, or one that the group or others can write. A directory that
 // is not there yet is made.
-func checkDir(dir string) error {
+func checkDir(dir string, trusted int) error {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -223,10 +252,98 @@ func checkDir(dir string) error {
 	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o022 != 0 {
 		return errors.New("the directory of the lists is not safe")
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || !ownerOK(int(st.Uid), os.Geteuid(), trusted) {
 		return errors.New("the directory of the lists is not safe")
 	}
 	return nil
+}
+
+// checkAll says whether the lists may be kept for the authorities: each was issued by one of them and is current, signed strongly and without critical
+// extensions we do not read, none is older than the one kept from the same authority, and every authority has one.
+func checkAll(lists []*x509.RevocationList, cas []*x509.Certificate, kept []*x509.RevocationList, now time.Time) error {
+	covered := make([]bool, len(cas))
+	for _, rl := range lists {
+		signer := -1
+		for i, c := range cas {
+			if authorityOf(rl, c) {
+				if signer < 0 {
+					signer = i
+				}
+				covered[i] = true
+			}
+		}
+		switch {
+		case signer < 0:
+			return errors.New("no authority of the context issued the list")
+		case rl.NextUpdate.IsZero() || !rl.NextUpdate.After(now):
+			return errors.New("the list has ended or says nothing of its end")
+		case rl.ThisUpdate.After(now):
+			return errors.New("the list is not valid yet")
+		case rl.NextUpdate.Sub(rl.ThisUpdate) > MaxLifetime:
+			return errors.New("the list is valid for too long")
+		case weak(rl.SignatureAlgorithm):
+			return errors.New("the list is signed with a weak algorithm")
+		case unread(rl):
+			return errors.New("the list has a critical extension that is not read")
+		}
+		for _, k := range kept {
+			if bytes.Equal(k.RawIssuer, rl.RawIssuer) && authorityOf(k, cas[signer]) && older(rl, k) {
+				return errors.New("the list is older than the one kept")
+			}
+		}
+	}
+	for _, ok := range covered {
+		if !ok {
+			return errors.New("an authority of the CA file has no list")
+		}
+	}
+	return nil
+}
+
+func encode(lists []*x509.RevocationList) []byte {
+	var out []byte
+	for _, rl := range lists {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: rl.Raw})...)
+	}
+	return out
+}
+
+// Install takes what the fetcher staged, checks it again against the context's authorities as they are now (the fetcher is the process that talks to the
+// network: what it left is not trusted), and installs it in final (the directory the signalling service reads), encoded again from the parsed lists and never
+// copied. It says whether the installed file changed.
+func Install(staging, final string, src Source, now time.Time, fetcherUID int) (bool, error) {
+	if !nameRe.MatchString(src.Context) {
+		return false, errors.New("the source is not valid")
+	}
+	if err := checkDir(staging, fetcherUID); err != nil {
+		return false, err
+	}
+	if fi, err := os.Stat(final); err != nil || !fi.IsDir() {
+		return false, errors.New("the directory the lists are installed in is not there") // made by tmpfiles with the group of the signalling service, not here
+	}
+	if err := checkDir(final, -1); err != nil {
+		return false, err
+	}
+	cas, err := readCAs(src.CAFile)
+	if err != nil {
+		return false, err
+	}
+	lists, ok := readKept(staging, src.Context)
+	if !ok {
+		return false, errors.New("what was staged is not a set of lists")
+	}
+	kept, _ := readKept(final, src.Context)
+	if err := checkAll(lists, cas, kept, now); err != nil {
+		return false, err
+	}
+	out := encode(lists)
+	if old, err := os.ReadFile(filepath.Join(final, src.Context+".pem")); err == nil && bytes.Equal(old, out) { //nolint:gosec // our own file, the name checked
+		return false, nil
+	}
+	if err := writeAtomic(final, src.Context+".pem", out); err != nil {
+		return false, errors.New("the lists could not be installed")
+	}
+	return true, nil
 }
 
 // Refresh fetches the lists of the source, checks them, and keeps them in dir/<context>.pem when every one is good and every authority of the CA file has one.
@@ -239,61 +356,30 @@ func Refresh(ctx context.Context, src Source, dir string, now time.Time) Result 
 	if err != nil {
 		return Result{Err: err}
 	}
-	if err := checkDir(dir); err != nil {
+	if err := checkDir(dir, -1); err != nil {
 		return Result{Err: err}
 	}
 	kept, _ := readKept(dir, src.Context)
 	var lists []*x509.RevocationList
-	covered := make([]bool, len(cas))
+	total := 0
 	for _, u := range src.URLs {
 		b, err := fetch(ctx, u)
 		if err != nil {
 			return Result{Err: err}
 		}
+		if total += len(b); total > MaxTotal {
+			return Result{Err: errors.New("the lists are too big")}
+		}
 		rl, err := parseList(b)
 		if err != nil {
 			return Result{Err: err}
 		}
-		signer := -1
-		for i, c := range cas {
-			if authorityOf(rl, c) {
-				if signer < 0 {
-					signer = i
-				}
-				covered[i] = true
-			}
-		}
-		switch {
-		case signer < 0:
-			return Result{Err: errors.New("no authority of the context issued the list")}
-		case rl.NextUpdate.IsZero() || !rl.NextUpdate.After(now):
-			return Result{Err: errors.New("the list has ended or says nothing of its end")}
-		case rl.ThisUpdate.After(now):
-			return Result{Err: errors.New("the list is not valid yet")}
-		case rl.NextUpdate.Sub(rl.ThisUpdate) > MaxLifetime:
-			return Result{Err: errors.New("the list is valid for too long")}
-		case weak(rl.SignatureAlgorithm):
-			return Result{Err: errors.New("the list is signed with a weak algorithm")}
-		case unread(rl):
-			return Result{Err: errors.New("the list has a critical extension that is not read")}
-		}
-		for _, k := range kept {
-			if bytes.Equal(k.RawIssuer, rl.RawIssuer) && authorityOf(k, cas[signer]) && older(rl, k) {
-				return Result{Err: errors.New("the list is older than the one kept")}
-			}
-		}
 		lists = append(lists, rl)
 	}
-	for _, ok := range covered {
-		if !ok {
-			return Result{Err: errors.New("an authority of the CA file has no list")}
-		}
+	if err := checkAll(lists, cas, kept, now); err != nil {
+		return Result{Err: err}
 	}
-	var out []byte
-	for _, rl := range lists {
-		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: rl.Raw})...)
-	}
-	if err := writeAtomic(dir, src.Context+".pem", out); err != nil {
+	if err := writeAtomic(dir, src.Context+".pem", encode(lists)); err != nil {
 		return Result{Err: errors.New("the lists could not be kept")}
 	}
 	return Result{Kept: true, Lists: len(lists)}
@@ -336,7 +422,7 @@ func Cached(dir, name string, now time.Time) Status {
 	if _, err := os.Lstat(filepath.Join(dir, name+".pem")); err != nil {
 		return Status{State: Missing}
 	}
-	if checkDir(dir) != nil {
+	if checkDir(dir, -1) != nil {
 		return Status{State: Damaged}
 	}
 	lists, ok := readKept(dir, name)
@@ -391,4 +477,24 @@ func Kept(dir string, srcs []Source, now time.Time) map[string]bool {
 		}
 	}
 	return out
+}
+
+// CertificatesOnly returns the certificates of a file of PEM blocks, and nothing else of it: what is copied for the fetcher (a file that holds a key besides the
+// authorities must not hand the key over).
+func CertificatesOnly(b []byte) ([]byte, error) {
+	var out []byte
+	for {
+		var blk *pem.Block
+		blk, b = pem.Decode(b)
+		if blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" {
+			out = append(out, pem.EncodeToMemory(blk)...)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no certificate")
+	}
+	return out, nil
 }

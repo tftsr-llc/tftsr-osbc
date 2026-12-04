@@ -1,0 +1,48 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-install.service. Checks again what osbc-crl-fetch staged, against the authorities of each TLS context, installs it
+# in /var/lib/osbc-crl (what the signalling service reads), publishes what is installed to /run/osbc-crl-installed/status.json for the management service, and
+# asks the signalling service to load the lists when one changed. Root, with no network: the one program that talks to the network cannot write what the
+# signalling service trusts. Started by osbc-crl-install.path when the staging directory changes, and every 5 minutes by osbc-crl-install.timer (a list that
+# has ended must be noticed).
+
+[Unit]
+Description=OSBC certificate revocation lists (install)
+# No start limit: one that is hit would fail the path unit until the next boot. The rate is kept by the pause after each run (triggers that come while it
+# runs are one run), whatever the fetcher does to its directory.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-crl install
+TimeoutStartSec=120
+ReadWritePaths=/var/lib/osbc-crl /run/osbc-crl-installed
+UMask=0022
+MemoryMax=512M
+Environment=GOMEMLIMIT=400MiB
+ExecStartPost=/usr/bin/sleep 10
+
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

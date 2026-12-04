@@ -1,0 +1,12 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-install.timer: a list that has ended is noticed within 5 minutes.
+[Unit]
+Description=OSBC certificate revocation lists, installed state every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=osbc-crl-install.service
+
+[Install]
+WantedBy=timers.target

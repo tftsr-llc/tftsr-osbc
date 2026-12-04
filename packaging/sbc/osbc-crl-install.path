@@ -1,0 +1,10 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-install.path: install what the fetcher staged as soon as it is there.
+[Unit]
+Description=OSBC certificate revocation lists staged
+
+[Path]
+PathChanged=/var/lib/osbc-crl-staging
+Unit=osbc-crl-install.service
+
+[Install]
+WantedBy=multi-user.target

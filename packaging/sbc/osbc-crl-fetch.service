@@ -1,0 +1,51 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-fetch.service. Fetches the certificate revocation lists of the peers' authorities from the addresses the
+# configuration names (crl_urls of a TLS context) into /var/lib/osbc-crl-staging, and publishes when it tried and what went wrong to /run/osbc-crl/fetch.json.
+# It is the one program that talks to the network for this, so it is the weakest: it runs as a user of its own, cannot write what the signalling service
+# reads, and what it brings is checked again, against the authorities of the context, by osbc-crl-install.service (root, no network) before it is used.
+# It reads where to fetch from and a copy of the authorities in /var/lib/osbc-crl-sources (root writes it, this user only reads).
+# Run every hour by osbc-crl-fetch.timer; a context is fetched again every 6 hours, and a fetch that failed at every run.
+
+[Unit]
+Description=OSBC certificate revocation lists (fetch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=osbc-crl
+Group=osbc-crl
+TimeoutStartSec=300
+ExecStart=/usr/sbin/osbc-crl fetch
+ReadWritePaths=/var/lib/osbc-crl-staging /run/osbc-crl
+UMask=0022
+MemoryMax=512M
+Environment=GOMEMLIMIT=400MiB
+# the addresses are the operator's, on the network: not this host, and not the link-local ones (metadata services); private ranges stay reachable
+IPAddressDeny=localhost link-local multicast
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+PrivateUsers=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native

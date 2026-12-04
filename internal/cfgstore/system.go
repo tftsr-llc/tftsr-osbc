@@ -73,8 +73,10 @@ type SystemApplier struct {
 	Entitlements func() license.Entitlements
 	// Runtime says what the host knows that the configuration does not (which TLS contexts have a good revocation list); nil means nothing.
 	Runtime func(config.Config) render.Runtime
-	Check   func(context.Context) error
-	Restart func(context.Context) error
+	// AfterApply runs after a configuration went live, with the Runtime it was rendered with; it cannot fail the apply.
+	AfterApply func(config.Config, render.Runtime)
+	Check      func(context.Context) error
+	Restart    func(context.Context) error
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
 	RestartMedia func(context.Context) error
@@ -169,13 +171,21 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 }
 
 func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
-	ent := license.Free()
-	if a.Entitlements != nil {
-		ent = a.Entitlements()
-	}
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
+	}
+	err := a.applyWith(c, rt, netPending)
+	if err == nil && a.AfterApply != nil {
+		a.AfterApply(c, rt) // what the host keeps beside the files (where the revocation lists come from, and which contexts the profile names a list for)
+	}
+	return err
+}
+
+func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool) error {
+	ent := license.Free()
+	if a.Entitlements != nil {
+		ent = a.Entitlements()
 	}
 	files, err := render.KamailioWith(c, ent, rt)
 	if err != nil {

@@ -89,7 +89,7 @@ func writeFixture(t *testing.T, path string, content []byte) {
 //	server, client, trunk   signed by it (the SBC's listener, a client of the listener, the TLS trunk)
 //	sbc-client              the certificate the SBC presents to the trunk
 //	rogue-client, untrusted-trunk   signed by another authority the SBC does not trust
-func writeTestPKI(t *testing.T, dir, ip string) {
+func writeTestPKI(t *testing.T, dir, ip string) *testCA {
 	t.Helper()
 	tdir := filepath.Join(dir, "tls")
 	if err := os.MkdirAll(tdir, 0o755); err != nil { //nolint:gosec // fixture directory read by a container
@@ -108,4 +108,5 @@ func writeTestPKI(t *testing.T, dir, ip string) {
 	root.issue(t, tdir, "sbc-client", "osbc-sbc", x509.ExtKeyUsageClientAuth, nil)
 	rogue.issue(t, tdir, "rogue-client", "a stranger", x509.ExtKeyUsageClientAuth, nil)
 	rogue.issue(t, tdir, "untrusted-trunk", "pbx.test", x509.ExtKeyUsageServerAuth, []string{"pbx.test"}, ip)
+	return root
 }
