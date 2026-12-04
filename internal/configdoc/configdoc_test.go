@@ -62,7 +62,7 @@ func full() config.Config {
 	}
 	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
 		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
-		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred"}} //nolint:gosec // a test value
+		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	return c
 }

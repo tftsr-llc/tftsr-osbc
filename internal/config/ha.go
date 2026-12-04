@@ -31,6 +31,7 @@ const (
 
 var (
 	fenceUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	guidRe      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	credFileRe  = regexp.MustCompile(`^/etc/osbc/ha/[A-Za-z0-9._-]{1,64}$`)
 )
 
@@ -68,6 +69,9 @@ type HAFence struct {
 	Address         string `json:"address,omitempty"`
 	User            string `json:"user,omitempty"`
 	CredentialsFile string `json:"credentials_file,omitempty"`
+	// SystemGUID is the identity of the peer's BMC (`ipmitool mc guid`): the fence refuses to act on a BMC that reports another, because a BMC that is not the
+	// peer's (a typo, a spare server, a reassigned address) that says "off" would put two nodes in charge. It is not a secret.
+	SystemGUID string `json:"system_guid,omitempty"`
 }
 
 // Heartbeat is the interval of the heartbeats in milliseconds.
@@ -241,6 +245,9 @@ func (c Config) validateHA() error {
 		}
 		if !fenceUserRe.MatchString(f.User) {
 			return bad("ha.fence.user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit (the IPMI limit)")
+		}
+		if !guidRe.MatchString(f.SystemGUID) || f.SystemGUID == "00000000-0000-0000-0000-000000000000" || f.SystemGUID == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
+			return bad("ha.fence.system_guid is the system GUID of the peer's BMC (ipmitool mc guid), in lower case: without it a BMC that is not the peer's could be taken for it")
 		}
 		if !credFileRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
 			return bad("ha.fence.credentials_file is a file directly in %s", HACredentialsFolder)

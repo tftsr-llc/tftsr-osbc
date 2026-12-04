@@ -19,7 +19,7 @@ func withHA() Config {
 		Second:         HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
 		VIPs:           []string{"192.0.2.20/24", "2001:db8::20/64"},
 		Gateway:        "192.0.2.1",
-		Fence:          &HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred"}, //nolint:gosec // a test value
+		Fence:          &HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}, //nolint:gosec // a test value
 		OnFenceFailure: "hold",
 	}
 	return c
@@ -98,6 +98,11 @@ func TestAnHASectionIsRefused(t *testing.T) {
 		"fence user with a space":                      func(c *Config) { c.HA.Fence.User = "fence user" },
 		"fence user with a quote":                      func(c *Config) { c.HA.Fence.User = `fence"` },
 		"fence user too long":                          func(c *Config) { c.HA.Fence.User = strings.Repeat("a", 33) },
+		"no system guid":                               func(c *Config) { c.HA.Fence.SystemGUID = "" },
+		"system guid of the wrong shape":               func(c *Config) { c.HA.Fence.SystemGUID = "1234" },
+		"system guid with a newline":                   func(c *Config) { c.HA.Fence.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000\n" },
+		"system guid all zero":                         func(c *Config) { c.HA.Fence.SystemGUID = "00000000-0000-0000-0000-000000000000" },
+		"system guid all f":                            func(c *Config) { c.HA.Fence.SystemGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff" },
 		"credentials file relative":                    func(c *Config) { c.HA.Fence.CredentialsFile = "bmc.cred" },
 		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/../shadow" },
 		"credentials file outside /etc/osbc/ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },

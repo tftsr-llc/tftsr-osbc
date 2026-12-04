@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// fenceChecks is how many times the power status is read after the power off before the fence is called failed, and fencePause the time between the reads.
+const (
+	fenceChecks      = 10
+	fencePause       = time.Second
+	fenceCommandTime = 10 * time.Second
+	fenceTotalTime   = 45 * time.Second
+)
+
+var (
+	fenceUser = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	guidRe    = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+)
+
+// Fencer powers the peer off through its BMC (IPMI over the network) before the standby takes over. It first checks that the BMC is the peer's: the system GUID
+// it reports must be the one pinned in the configuration, because a BMC that is not the peer's (a typo, a spare server, a reassigned address) that says "off" would
+// put two nodes in charge. The fence then succeeds only when the power status read back says the chassis is off: a power off that the BMC accepted is not enough.
+// The session uses cipher suite 17 (the BMC proves it knows the password and every reply is checked) and the operator privilege. The password is in a file that only
+// the service can read; the file is opened once, checked as the open file, and handed to ipmitool as an open descriptor (/dev/fd/3), so it is never on a command
+// line and cannot be swapped after the check.
+type Fencer struct {
+	Address         netip.Addr
+	User            string
+	CredentialsFile string
+	SystemGUID      string
+	// Run runs a command with the password file as its descriptor 3 and returns its standard output (the process runner by default); Pause waits between two reads of
+	// the status (a second, by default) and ends with the context. CommandTime and TotalTime are the time of one command and of the whole fence.
+	Run         func(ctx context.Context, argv []string, passwd *os.File) (string, error)
+	Pause       func(ctx context.Context) error
+	CommandTime time.Duration
+	TotalTime   time.Duration
+}
+
+func (f *Fencer) check() error {
+	a := f.Address
+	switch {
+	case !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.Is4In6():
+		return errors.New("ha: the BMC address of the fence is not usable")
+	case !fenceUser.MatchString(f.User):
+		return errors.New("ha: the BMC user of the fence is not usable")
+	case !guidRe.MatchString(f.SystemGUID) || strings.EqualFold(f.SystemGUID, "00000000-0000-0000-0000-000000000000") || strings.EqualFold(f.SystemGUID, "ffffffff-ffff-ffff-ffff-ffffffffffff"):
+		return errors.New("ha: the system GUID of the peer is needed to fence it, and is not usable")
+	case !filepath.IsAbs(f.CredentialsFile) || filepath.Clean(f.CredentialsFile) != f.CredentialsFile:
+		return errors.New("ha: the credentials file of the fence is not an absolute, clean path")
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, x := range addrs {
+			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
+				return errors.New("ha: the BMC address of the fence is an address of this node")
+			}
+		}
+	}
+	return nil
+}
+
+// openPassword opens the credentials file through its directory: the directory and the file are checked as opened, and the contents must be what ipmitool reads
+// as a password (one line of 1 to 20 bytes with no white space: it would cut anything else short without a word).
+func openPassword(path string) (*os.File, error) {
+	r, err := openDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	f, err := openNoLink(r, filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("ha: the credentials file of the fence: %w", err)
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !ownedByUs(fi) || fi.Mode().Perm()&0o077 != 0 || fi.Size() == 0 || fi.Size() > 4096 {
+		_ = f.Close()
+		return nil, errors.New("ha: the credentials file of the fence must be a regular, non-empty file owned by the service and closed to others (mode 0600)")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	pw := strings.TrimSuffix(string(b), "\n")
+	if len(pw) < 1 || len(pw) > 20 || strings.ContainsAny(pw, " \t\r\n\x00") {
+		_ = f.Close()
+		return nil, errors.New("ha: the BMC password in the credentials file must be 1 to 20 bytes on one line with no white space (ipmitool reads no more)")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func (f *Fencer) base() []string {
+	return []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", f.Address.String(), "-U", f.User, "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
+}
+
+// runStdout runs a program (found in the fixed directories, owned by root) with the password file as descriptor 3, and returns what it wrote on its standard
+// output; its standard error is kept for the error. A program that exits with a failure gives no output.
+func runStdout(ctx context.Context, argv []string, passwd *os.File) (string, error) {
+	path := argv[0]
+	if !filepath.IsAbs(path) {
+		p, err := lookTool(path)
+		if err != nil {
+			return "", err
+		}
+		path = p
+	}
+	cmd := exec.CommandContext(ctx, path, argv[1:]...) //nolint:gosec // an absolute path of a root-owned program; the arguments are made here
+	cmd.Env = childEnv()
+	cmd.WaitDelay = time.Second
+	if passwd != nil {
+		cmd.ExtraFiles = []*os.File{passwd}
+	}
+	var out, errb limited
+	out.max, errb.max = 64*1024, 2048
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s: %w: %s", filepath.Base(path), err, strings.TrimSpace(errb.String()))
+	}
+	return out.String(), nil
+}
+
+// limited is a buffer that keeps the first max bytes.
+type limited struct {
+	b   []byte
+	max int
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if room := l.max - len(l.b); room > 0 {
+		if len(p) < room {
+			room = len(p)
+		}
+		l.b = append(l.b, p[:room]...)
+	}
+	return len(p), nil
+}
+func (l *limited) String() string { return string(l.b) }
+
+// Fence checks the BMC is the peer's, powers the peer off and waits until its status says it is off. A nil result means the peer is confirmed powered off; any
+// error means it is not.
+func (f *Fencer) Fence(ctx context.Context) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+	pw, err := openPassword(f.CredentialsFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pw.Close() }()
+	run := f.Run
+	if run == nil {
+		run = runStdout
+	}
+	cmdTime, total := f.CommandTime, f.TotalTime
+	if cmdTime <= 0 {
+		cmdTime = fenceCommandTime
+	}
+	if total <= 0 {
+		total = fenceTotalTime
+	}
+	ctx, cancel := context.WithTimeout(ctx, total)
+	defer cancel()
+	do := func(args ...string) (string, error) {
+		c, cc := context.WithTimeout(ctx, cmdTime)
+		defer cc()
+		if _, err := pw.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		return run(c, append(f.base(), args...), pw)
+	}
+	// the identity first: nothing is done to a BMC that is not the peer's
+	out, err := do("mc", "guid")
+	if err != nil {
+		return fmt.Errorf("ha: the identity of the BMC could not be read: %w", err)
+	}
+	if got := guidOf(out); !strings.EqualFold(got, f.SystemGUID) {
+		return fmt.Errorf("ha: the BMC at %s is not the peer's (its system GUID is %q): not fenced", f.Address, got)
+	}
+	pause := f.Pause
+	if pause == nil {
+		pause = func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(fencePause):
+				return nil
+			}
+		}
+	}
+	// the power off may fail or time out and the chassis may be off all the same (it was off before, or the answer was lost): the status is what decides
+	_, offErr := do("chassis", "power", "off")
+	last := offErr
+	for i := 0; i < fenceChecks; i++ {
+		out, err := do("chassis", "power", "status")
+		switch {
+		case err != nil:
+			last = err
+		case strings.TrimSpace(out) == "Chassis Power is off":
+			return nil
+		default:
+			last = fmt.Errorf("ha: the peer is not off: %q", strings.TrimSpace(out))
+		}
+		if err := pause(ctx); err != nil {
+			return errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last)
+		}
+	}
+	return fmt.Errorf("ha: the peer could not be confirmed powered off: %w", last)
+}
+
+// guidOf is the GUID in the answer of "mc guid" ("System GUID  : ..."); empty when the answer has no such line.
+func guidOf(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == "System GUID" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// FenceResult is what the arbiter is told of a fence: done only when the peer is confirmed off.
+func FenceResult(err error) FenceState {
+	if err == nil {
+		return FenceDone
+	}
+	return FenceFailed
+}
