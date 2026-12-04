@@ -327,7 +327,8 @@ function scan(mode) {
     // (set_body) and applies the change before the relay reads it
     var hx = [], q;
     for (q = 0; q < fixed.length; q++) { hx.push((fixed.charCodeAt(q) + 256).toString(16).substring(1)); }
-    KSR.pv.sets("$var(egresshex)", hx.join(""));
+    // a store that failed would leave the body of the message before it (another caller's) to be installed: refused
+    if (KSR.pv.sets("$var(egresshex)", hx.join("")) !== true) { return refuse("body could not be stored", ""); }
     KSR.pv.seti("$var(egressfix)", 1);
     body = fixed;
   }
@@ -509,12 +510,25 @@ function toHex(s) {
 // A line of the shape of an SDP line (x=...) that carries an address, or an ICE candidate, in the bytes the relay is not given. The relay rewrites only the SDP
 // it is handed (and "ICE=remove" strips only its candidates), so such a line here would cross untouched in a form the address checks of the config do not
 // know (a short form, a decimal, a host name). None is allowed, not even one of the relay's own addresses: the relay did not write it.
+//
+// This reads the lines as scan() does, but only for addresses and candidates: the other refusals of scan() (MSRP, a NUL, bytes beyond Content-Length, the
+// address in a cname) are made by the scan of the whole body that every caller makes before the relay (SDP_PRECHECK), and this is only ever called after it.
+// A caller that does not run that scan first would let the relay apply an offer that is refused afterwards.
 function edgeBad(s) {
   if (hasCandidate(s)) { return true; }
-  var lines = s.split(/\r\n|\r|\n/), i, m;
-  for (i = 0; i < lines.length; i++) {
-    m = LINE.exec(lines[i]);
-    if (m !== null && /IN[ \t]+IP[46]|[0-9]\.[0-9]|:[0-9a-fA-F]*:|candidate/i.test(m[2])) { return true; }
+  // the two readings of scan() (the coarse one with lone CR, VT, FF, NEL, LS and PS as white space, the fine one with every one of them, and FS/GS/RS, as a line end), and
+  // the same reading of the white space between the fields: what the post-relay check would refuse must not first be applied to the relay
+  var coarse = s.split("\n"), fine = s.split(SEP_FINE), i;
+  for (i = 0; i < coarse.length; i++) { coarse[i] = coarse[i].replace(SEP_COARSE, " "); }
+  return edgeLinesBad(coarse) || edgeLinesBad(fine);
+}
+
+function edgeLinesBad(lines) {
+  for (var i = 0; i < lines.length; i++) {
+    var m = LINE.exec(lines[i]);
+    if (m === null) { continue; }
+    IN_RE.lastIndex = 0;
+    if (/IN[ \t]+IP[46]|[0-9]\.[0-9]|:[0-9a-fA-F]*:|candidate/i.test(m[2]) || IN_RE.test(m[2])) { return true; }
   }
   return false;
 }

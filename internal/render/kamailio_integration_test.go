@@ -3090,3 +3090,58 @@ func TestAnAddressInAnotherPartOfAnAnswerDoesNotReachTheCaller(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// The same holds inside a call: a re-INVITE and an UPDATE that carry the SDP in a nested multipart are anchored in the request and in the answer, and every
+// byte outside the SDP part crosses as sent. (The initial INVITE is tested above.)
+func TestNestedMultipartSDPInAReinviteAndAnUpdateIsAnchoredAndKept(t *testing.T) {
+	for _, method := range []string{"reinvite", "update"} {
+		s := startSBC(t, nil)
+		for _, shape := range []string{"alt", "related", "mixed-alt", "mixed"} {
+			got := s.probe("nested-" + method + ":" + shape)
+			for _, want := range []string{"trunk=", "cl=true", "anchored=true", "kept=true", "ct=true", "answer_anchored=true", "answer_kept=true", "answer_ct=true"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s %s: %q lacks %q", method, shape, got, want)
+				}
+			}
+			if method == "update" && !strings.Contains(got, "trunk=UPDATE") || method == "reinvite" && !strings.Contains(got, "trunk=INVITE") {
+				t.Errorf("%s %s: wrong request on the trunk side: %q", method, shape, got)
+			}
+		}
+	}
+}
+
+// What is refused at the start of a call is refused inside it too, before the relay has applied the new offer: the call's media session and its endpoint stay as
+// they were (the re-INVITE offers another port, 40010, which must never reach the relay).
+func TestNestedMultipartInADialogThatIsAmbiguousIsRefusedAndTheRelayIsUntouched(t *testing.T) {
+	s := startSBC(t, nil)
+	// shape: the answer the SBC gives (the ones that are too deep to follow are a 503 by the relay, the others a 488)
+	for shape, want := range map[string]string{"two-sdp": "SIP/2.0 488", "deep": "SIP/2.0 503", "alt-leak": "SIP/2.0 488", "alt-cand": "SIP/2.0 488", "alt-nbsp": "SIP/2.0 488", "alt-vt": "SIP/2.0 488"} {
+		for _, method := range []string{"reinvite", "update"} {
+			got := s.probe("nested-" + method + ":" + shape)
+			if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "media=alive") || !strings.Contains(got, "moved=false") || !strings.Contains(got, want) {
+				t.Errorf("%s %s: %q", method, shape, got)
+			}
+		}
+	}
+}
+
+// Mutation: without the step that hands the relay the SDP alone, the re-INVITE with a multipart/alternative is refused, so the probe sees the difference.
+func TestProbeDetectsNestedMultipartInAReinviteNotBeingHandedOverAlone(t *testing.T) {
+	s := startSBC(t, func(f Files) {
+		weaken(t, f, "route(MP_FLATTEN);\n\t\t\tif ($var(mpbad) == 0 && rtpengine_manage(\"$var(rtpflags)\")) {", "if (rtpengine_manage(\"$var(rtpflags)\")) {")
+	})
+	if got := s.probe("nested-reinvite:alt"); !strings.Contains(got, "trunk=none") {
+		t.Fatalf("probe failed to detect the SDP not being handed over alone in a re-INVITE, got %q", got)
+	}
+}
+
+// Mutation: when the check of the bytes around the SDP is switched off, a connection line in another part reaches the relay (the offer is applied) and is refused
+// only after it, so the probe sees the relay moved. Without the mutation it never does.
+func TestProbeDetectsTheRelayTakingAnOfferThatIsRefusedAfterIt(t *testing.T) {
+	s := startSBC(t, func(f Files) {
+		weakenJS(t, f, "if (edgeBad(r.pre) || edgeBad(r.post)) {", "if (false) {")
+	})
+	if got := s.probe("nested-reinvite:alt-leak"); !strings.Contains(got, "moved=true") {
+		t.Fatalf("probe failed to detect the relay applying a refused offer, got %q", got)
+	}
+}

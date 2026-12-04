@@ -162,6 +162,12 @@ func TestTheBytesAroundTheSDPCarryNoAddressAndNoCandidate(t *testing.T) {
 		{"a connection line after a lone carriage return", "x\rc=IN IP6 ::1\r\n", true},
 		{"an origin line", "o=- 1 1 IN IP4 10.0.0.5\r\n", true},
 		{"an address after unicode white space", "\u00c2\u00a0c=IN IP4 10.0.0.5\r\n", true},
+		{"an address between non-breaking spaces", "c=IN\u00c2\u00a0IP4\u00c2\u00a0evil.example\r\n", true},
+		{"a connection line after a vertical tab", "hello\vc=IN IP4 evil.example\r\n", true},
+		{"a connection line after a file separator", "hello\x1cc=IN IP4 evil.example\r\n", true},
+		{"a connection line after a unicode line separator", "hello\u00e2\u0080\u00a8c=IN IP4 evil.example\r\n", true},
+		{"civic text with the byte 0x85 inside UTF-8 letters", "<ca:A3>W\u00c4\u0085chock \u00c3\u0085se</ca:A3>\r\n", false},
+		{"a fingerprint outside the SDP part (refused on purpose)", "a=fingerprint:sha-256 AB:CD:EF:01\r\n", true},
 		{"the word candidate in a civic address", "<ca:NAM>Candidate Training Centre</ca:NAM>\r\n", false},
 	}
 	var in []edge

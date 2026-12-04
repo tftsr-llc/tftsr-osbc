@@ -173,6 +173,14 @@ type call struct {
 	noSDP       bool   // INVITE carries no SDP (late offer)
 	pidfOnly    bool   // INVITE carries only a PIDF-LO body
 	pidfWord    string // ... whose civic text is this (it contains the word "candidate" without being a candidate)
+	offerPort   int    // the media port of a nested SDP offer (default 40000)
+}
+
+func (c *call) port() int {
+	if c.offerPort != 0 {
+		return c.offerPort
+	}
+	return 40000
 }
 
 // sdp is a minimal audio offer or answer.
@@ -188,9 +196,9 @@ func (c *call) via() string {
 // request builds a caller request. extra headers go after Route lines.
 func (c *call) request(method, ruri, toTag string, cseq int, routes []string, extra string) string {
 	body := ""
-	if method == "INVITE" && c.nested != "" {
+	if (method == "INVITE" || method == "UPDATE") && c.nested != "" {
 		var ct string
-		ct, body = nestedBody(c.nested, sdp(c.ip, 40000))
+		ct, body = nestedBody(c.nested, sdp(c.ip, c.port()))
 		extra += "Content-Type: " + ct + "\r\n"
 	} else if method == "INVITE" && c.multipart {
 		const b = "bnd1"
@@ -412,6 +420,43 @@ func ngKnows(callID, _ string) string {
 		return "alive"
 	}
 	return "gone"
+}
+
+// ngQuery asks the relay about a call and returns what it says as printable text ("error" when it cannot be asked).
+func ngQuery(callID string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
+	if err != nil {
+		return "error"
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "q%d d7:command5:query7:call-id%d:%se", time.Now().UnixNano(), len(callID), callID)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 65536)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return "error"
+	}
+	if !strings.Contains(string(buf[:n]), "6:result2:ok") {
+		return "error"
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e {
+			return '.'
+		}
+		return r
+	}, string(buf[:n]))
+}
+
+// ngMoved says whether the relay holds the port in the answer of a query ("unknown" when it could not be asked).
+func ngMoved(callID, port string) string {
+	q := ngQuery(callID)
+	if q == "error" {
+		return "unknown"
+	}
+	return fmt.Sprint(strings.Contains(q, "porti"+port+"e"))
 }
 
 // byeWorks ends the call the legitimate way and reports whether it still works end to end.
@@ -2181,6 +2226,12 @@ func nestedBody(shape, sdpText string) (ct, body string) {
 	case "alt-cand":
 		// a candidate line in a text part, with the address written as a short form that no address check reads
 		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "a=candidate:1 1 UDP 2130706431 10.0.5 40000 typ host") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	case "alt-nbsp":
+		// the same, with non-breaking spaces between the fields of the connection line
+		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "c=IN\u00a0IP4\u00a0evil.example") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	case "alt-vt":
+		// the same, after a vertical tab, which some parsers take for a line end
+		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "hello\vc=IN IP4 evil.example") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
 	case "two-sdp":
 		return "multipart/alternative;boundary=alt1", part("alt1", "application/sdp", sdpText) + part("alt1", "application/sdp", strings.ReplaceAll(sdpText, "40000", "40002")) + "--alt1--\r\n"
 	}
@@ -2229,6 +2280,62 @@ func (e *env) nested(shape string) string {
 	}
 	if ansShape != shape {
 		return out + fmt.Sprintf(" answer_leak=%t answer_anchored=%t", strings.Contains(ok200, "192.0.2.77"), e.anchored(ok200))
+	}
+	apre, apost, _ := strings.Cut(strings.ReplaceAll(ansBody, "TRUNKIP", e.ip), sdp(e.ip, 41000))
+	_, okBody, _ := strings.Cut(ok200, "\r\n\r\n")
+	return out + fmt.Sprintf(" answer_anchored=%t answer_kept=%t answer_ct=%t", e.anchored(ok200), strings.HasPrefix(okBody, apre) && strings.HasSuffix(strings.TrimRight(okBody, "\r\n"), strings.TrimRight(apost, "\r\n")), strings.Contains(ok200, "Content-Type: "+ansCT))
+}
+
+// nestedInDialog: a call is established, then the caller's re-INVITE (or UPDATE) carries its SDP in a nested multipart, and the trunk answers in the same
+// shape. It prints what the trunk saw and what the caller got, as nested does for the first INVITE; a refused request prints trunk=none, the caller's
+// answer and whether the call's media survived.
+func (e *env) nestedInDialog(method, shape string) string {
+	known := map[string]bool{"alt": true, "related": true, "mixed-alt": true, "mixed": true, "two-sdp": true, "deep": true, "alt-leak": true, "alt-cand": true, "alt-nbsp": true, "alt-vt": true}
+	if !known[shape] {
+		return "FAIL unknown shape " + shape
+	}
+	id := "nd-" + method + "-" + shape
+	c, rr, ok := e.establish(id)
+	if !ok {
+		return "FAIL establish"
+	}
+	ansShape := shape
+	c.nested = shape
+	c.offerPort = 40010 // not the port of the first offer: a refused re-offer that the relay had applied would show
+	verb := "INVITE"
+	if method == "update" {
+		verb = "UPDATE"
+	}
+	e.caller.send(sbcPort, c.request(verb, fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 2, []string{rr}, ""))
+	req := e.trunk.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return strings.HasPrefix(m, verb+" ") && strings.Contains(m, "CSeq: 2 "+verb) }))
+	if req == "" {
+		refusal := e.caller.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 4") || strings.HasPrefix(m, "SIP/2.0 5") }))
+		// moved: the relay took the refused offer (its port 40010) as the caller's new endpoint
+		return fmt.Sprintf("trunk=none caller=%q media=%s moved=%s", firstLine(refusal), ngKnows(c.id+"@probe", c.fromTag), ngMoved(c.id+"@probe", "40010"))
+	}
+	wantCT, wantBody := nestedBody(shape, sdp(c.ip, c.port()))
+	pre, post, _ := strings.Cut(wantBody, sdp(c.ip, c.port()))
+	_, gotBody, _ := strings.Cut(req, "\r\n\r\n")
+	cl := ""
+	if h := headers(req, "Content-Length"); len(h) == 1 {
+		cl = strings.TrimSpace(h[0])
+	}
+	out := fmt.Sprintf("trunk=%s cl=%t anchored=%t kept=%t ct=%t", verb, cl == fmt.Sprint(len(gotBody)), e.anchored("\r\n\r\n"+gotBody),
+		strings.HasPrefix(gotBody, pre) && strings.HasSuffix(strings.TrimRight(gotBody, "\r\n"), strings.TrimRight(post, "\r\n")), strings.Contains(req, "Content-Type: "+wantCT))
+	ansCT, ansBody := nestedBody(ansShape, sdp("TRUNKIP", 41000))
+	ans := reply(req, "200 OK", "tt"+id, true)
+	head, _, _ := strings.Cut(ans, "\r\n\r\n")
+	var lines []string
+	for _, l := range strings.Split(head, "\r\n") {
+		if !strings.HasPrefix(strings.ToLower(l), "content-type:") {
+			lines = append(lines, l)
+		}
+	}
+	ans = strings.ReplaceAll(strings.Join(lines, "\r\n")+"\r\nContent-Type: "+ansCT+"\r\n\r\n"+strings.ReplaceAll(ansBody, "TRUNKIP", e.ip), "TRUNKIP", e.ip)
+	e.trunk.send(sbcPort, fixLength(ans))
+	ok200 := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200")))
+	if ok200 == "" {
+		return out + " answer=none"
 	}
 	apre, apost, _ := strings.Cut(strings.ReplaceAll(ansBody, "TRUNKIP", e.ip), sdp(e.ip, 41000))
 	_, okBody, _ := strings.Cut(ok200, "\r\n\r\n")
@@ -2304,6 +2411,12 @@ func main() {
 		}
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
+	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "nested-"); ok { // nested-reinvite:SHAPE and nested-update:SHAPE
+		if method, shape, ok := strings.Cut(rest, ":"); ok && (method == "reinvite" || method == "update") {
+			fmt.Println("RESULT " + e.nestedInDialog(method, shape))
+			return
+		}
 	}
 	if list, ok := strings.CutPrefix(os.Args[2], "dial="); ok { // dial=<number>,<number>,...
 		fmt.Println("RESULT " + e.dial(strings.Split(list, ",")))
