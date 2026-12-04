@@ -789,3 +789,28 @@ func TestSignSealsDataWithTheLogKeyAndALabel(t *testing.T) {
 		}
 	}
 }
+
+func TestWalkSaysWhenThePrefixOfTheLogWasPruned(t *testing.T) {
+	l, dir := smallLog(t, 60)
+	_ = l.Close()
+	var first uint64
+	if pruned, err := Walk(dir, key(), func(r Record) {
+		if first == 0 {
+			first = r.Seq
+		}
+	}); err != nil || pruned || first != 1 {
+		t.Fatalf("%v %v %d", pruned, err, first)
+	}
+	if _, err := Prune(dir, key(), 2); err != nil {
+		t.Fatal(err)
+	}
+	first = 0
+	pruned, err := Walk(dir, key(), func(r Record) {
+		if first == 0 {
+			first = r.Seq
+		}
+	})
+	if err != nil || !pruned || first <= 1 {
+		t.Errorf("a pruned log: %v %v first %d", pruned, err, first)
+	}
+}

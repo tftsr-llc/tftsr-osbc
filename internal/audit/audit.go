@@ -724,4 +724,12 @@ func Read(dir string, key []byte, limit int) ([]Record, error) {
 	return out, nil
 }
 
+// Walk verifies the log and calls keep with every record in order, oldest first. It is for a question about the log as a whole (what was
+// done since the last start); keep must not hold on to more than it needs. pruned says that the first records were removed by a prune, so the
+// log does not start at record 1.
+func Walk(dir string, key []byte, keep func(Record)) (pruned bool, err error) {
+	_, w, err := verifyW(dir, key, keep)
+	return w.base != nil, err
+}
+
 var _ io.Closer = (*Log)(nil)

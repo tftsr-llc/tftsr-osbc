@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -792,5 +793,27 @@ func TestSafeTextCutsAtACharacterAndKeepsItPrintable(t *testing.T) {
 	}
 	if got := SafeText("a\x00b\nc\u202ed", 50); got != "a b c d" {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestWalkVisitsEveryRecordInOrderAndRefusesALogThatDoesNotVerify(t *testing.T) {
+	dir := t.TempDir() + "/audit"
+	key := bytes.Repeat([]byte{9}, 32)
+	l, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	for i := 0; i < 5; i++ {
+		if _, err := l.Append(Event{Actor: "a", Action: "x", Target: strconv.Itoa(i), Result: ResultOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen []string
+	if pruned, err := Walk(dir, key, func(r Record) { seen = append(seen, r.Target) }); err != nil || pruned || strings.Join(seen, "") != "01234" {
+		t.Fatalf("%v %v %v", seen, pruned, err)
+	}
+	if _, err := Walk(dir, []byte("wrong key wrong key wrong key wrong"), func(Record) {}); err == nil {
+		t.Error("a log checked with the wrong key was read")
 	}
 }

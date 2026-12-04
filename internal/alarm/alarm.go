@@ -61,6 +61,7 @@ var Catalogue = []Def{
 	{"license.time_sources", Major, "The host's time sources are not the ones a subscription license requires"},
 	{"auth.locked", Minor, "Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source"},
 	{"auth.users.changed", Major, "A user was made, deleted or given another role (the alarm says who did it and to whom)"},
+	{"auth.users.unchecked", Major, "Changes of users made on the host could not be checked because the audit log does not verify"},
 	{"disk.high", Major, "A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room"},
 	{"disk.critical", Critical, "A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full"},
 	{"audit.forward.failing", Major, "The audit log cannot be forwarded to the collector"},

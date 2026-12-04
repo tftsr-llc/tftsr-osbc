@@ -155,6 +155,8 @@ func (s *Server) SyncAlarms() error {
 	conds := AlarmConditions(l, f, s.deps.Audit.RotateError() != nil)
 	managed := append([]string(nil), alarmManaged...)
 	s.authAl.seed(s.deps.Now(), s.deps.Alarms.Active())
+	s.scanHostChanges()
+	mark := s.authAl.takeMark() // taken before the conditions are made: they hold the changes that the mark covers
 	conds = append(conds, s.authAl.conditions(s.deps.Now())...)
 	managed = append(managed, authIDs...)
 	if len(s.deps.DiskPaths) > 0 {
@@ -177,5 +179,13 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
 	}
-	return s.deps.Alarms.Sync(managed, conds)
+	err := s.deps.Alarms.Sync(managed, conds)
+	if mark != 0 {
+		if err != nil {
+			s.authAl.putMark(mark)
+		} else {
+			s.writeMark(mark)
+		}
+	}
+	return err
 }

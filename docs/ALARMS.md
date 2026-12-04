@@ -86,6 +86,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `license.time_sources` | major | The host's time sources are not the ones a subscription license requires |
 | `auth.locked` | minor | Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source |
 | `auth.users.changed` | major | A user was made, deleted or given another role (the alarm says who did it and to whom) |
+| `auth.users.unchecked` | major | Changes of users made on the host could not be checked because the audit log does not verify |
 | `disk.high` | major | A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room |
 | `disk.critical` | critical | A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full |
 | `audit.forward.failing` | major | The audit log cannot be forwarded to the collector |
@@ -149,10 +150,9 @@ stays up is acceptable, and the audit log has each lock.
 
 `auth.users.changed` (major) is one alarm for each change of who can get in that went through: `users.create`, `users.update` (the new role is in the detail), `users.delete`, `users.reset` (a password set by an administrator) and
 `tokens.create` (an API token, with its owner and role; its label and id are in the audit log). The key is the action, the user and the role, so a second change after the first was acknowledged is an alarm of its own that is sent, and
-the same change again in the hold is not another alarm; at most 32 are kept (the oldest goes). Held 20 minutes, and the detail says who did what to whom and when. A refused change is in the audit log only.
+the same change again in the hold is not another alarm; at most 32 are kept (the oldest goes). Held 20 minutes, and the detail says who did what to whom and when. A refused change is in the audit log only. **Changes made on the host** with `osbc-api user create|reset|delete` run only while the service is stopped, so the service reads the audit log (in the background, once) and raises one alarm for each such change that went through (`cli.users.create`, `cli.users.reset`, `cli.users.delete`, actor `host:NAME`, the time of the record in the detail) that no earlier run has already said, however long the service was stopped (after the alarms are sent the service writes an `auth.host_users.checked` record into the audit log, and the next start alarms what was recorded after it, so a run that died before it could say anything loses nothing; a log with no such record gives the changes since the previous start); the hold runs from when the service could first say it. Only records of source `local` count. A log with no earlier start gives the changes within the hold. More than 31 changes are counted in one more alarm, and an alarm still in its hold is never dropped to make room. If the log does not verify, `auth.users.unchecked` (major) is raised and the log is read again after five minutes.
 
-Both are in memory in the service: after a restart it keeps an alarm that was raised for another hold, with what it said. **Not covered:** a user made, reset or deleted with `osbc-api users ...` on the host (that writes
-`cli.users.*` audit records and does not pass through the service), or by editing the store: whoever has root on the host can do that, and the audit log has the CLI actions.
+Both are in memory in the service: after a restart it keeps an alarm that was raised for another hold, with what it said. **Not covered:** a user made by editing the store directly, or a host command whose audit record could not be written after the change was made (the audit log is checked before the change): whoever has root on the host can do that.
 
 ## Disk space
 

@@ -537,3 +537,9 @@ func TestAnUnauthenticatedFloodDoesNotFillTheAuditLog(t *testing.T) {
 		t.Error("the refusals that were not recorded are not counted anywhere")
 	}
 }
+
+func (c *clock) set(t time.Time) {
+	c.mu.Lock()
+	c.t = t
+	c.mu.Unlock()
+}
