@@ -10,3 +10,4 @@ osbc-systemd-*/
 snmptrapd-run-*/
 hostnet-run-*/
 firewall-run-*/
+ha-run-*/
