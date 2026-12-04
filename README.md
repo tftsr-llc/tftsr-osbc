@@ -7,7 +7,7 @@ enterprise SBC features. It is meant for mission-critical sites such as 911 call
 Deliverables: bare-metal ISO, qcow2 VM image, web GUI, AudioCodes-style CLI, documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status (2026-12-02): **M1 Foundation is largely built and the management plane, licensing and alarms have been started ahead of the GUI, the NENA i3
+Status (2026-12-04): **M1 Foundation is largely built and the management plane, licensing and alarms have been started ahead of the GUI, the NENA i3
 services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
 ## What works today
@@ -52,7 +52,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 security-relevant scenarios.
 
 Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, the HA link,
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), CRL/OCSP handling, and the MSRP relay.
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, the alarms and the re-apply that complete certificate revocation list handling (the lists themselves are fetched every 6 hours from the configured addresses by `osbc-crl`, checked against the context's authorities, and enforced by the signalling service), and the MSRP relay.
 
 ## Docs
 
