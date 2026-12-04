@@ -86,6 +86,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `license.time_sources` | major | The host's time sources are not the ones a subscription license requires |
 | `auth.locked` | minor | Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source |
 | `auth.users.changed` | major | A user was made, deleted or given another role (the alarm says who did it and to whom) |
+| `alarm.state.unsaved` | major | The alarm state cannot be written to disk (a full disk?): alarms are held in memory and delivered, and are lost if the service restarts before it can be written |
 | `auth.users.unchecked` | major | Changes of users made on the host could not be checked because the audit log does not verify |
 | `disk.high` | major | A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room |
 | `disk.critical` | critical | A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full |
@@ -165,3 +166,7 @@ the alarm engine keeps its state in the state directory, so an alarm raised when
 the alarm is not delivered; the high alarm at 85% is the one that is meant to be seen. A filesystem that is read-only by design (squashfs, an ISO image) reads as full; do not name one. A hung network filesystem would stop the
 alarm round (the reading is not given a timeout), and the names of the watched filesystems are checked when the service starts (the engine's key rule). The path and size are in the alarm, which goes to every channel.
 **Not done:** call detail records (there are none yet).
+
+## When the state cannot be written
+
+A full disk must not stop the alarm about it. A raise, a clear and a repeat are kept in memory, shown and delivered when the state file cannot be written, `alarm.state.unsaved` is raised (its detail says "no space left on the device" or "the state file could not be written", never a path), and the state is written at the next sync that can. An acknowledgement is refused while it cannot be kept. Host user changes are not marked as alarmed in the audit log until the alarm is on disk, so a restart in that time alarms them again. At every start the numbers of alarms and events (`seq`) continue 4096 after the last saved one, so that a number handed out while the state was not on disk does not mean another alarm after one restart (a second restart while the disk is still full starts from the same numbers again: receivers that remove duplicates by `seq` can drop an event then); the alarms and events not yet saved are lost with the restart.

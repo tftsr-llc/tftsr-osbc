@@ -295,9 +295,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	for i, c := range channels {
 		names[i] = c.Name
 	}
+	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	eng.Register(names...)
 	alarm.ClearStaleHeartbeats(eng, channels, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
-	eng.SetLogf(func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) })
 	actx, acancel := context.WithCancel(context.WithoutCancel(ctx))
 	var alarmWG sync.WaitGroup
 	pushers := 0

@@ -133,7 +133,7 @@ func TestTheStateSurvivesARestart(t *testing.T) {
 		t.Errorf("active %+v history %+v pending %d", e2.Active(), e2.History(10), len(e2.Pending()))
 	}
 	_ = e2.Raise("audit.forward.failing", "", "")
-	if got := e2.Active(); got[len(got)-1].Seq != 3 {
+	if got := e2.Active(); got[len(got)-1].Seq < 3 {
 		t.Errorf("the sequence started again: %+v", got)
 	}
 	st, err := os.Stat(filepath.Join(dir, "alarms.json"))
@@ -261,29 +261,79 @@ func TestASecondAcknowledgementQueuesNothingAndAnUnknownAlarmIsNotActive(t *test
 	}
 }
 
-func TestAChangeThatCannotBeKeptIsNotKept(t *testing.T) {
-	e, _, dir := newEngine(t)
-	_ = e.Raise("license.grace", "", "a")
-	before := len(e.Pending())
+// unwritable makes the directory of the state unwritable (a full disk does the same to a write); it skips the test where that cannot be done (root).
+func unwritable(t *testing.T, dir string) func() {
+	t.Helper()
 	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a directory: the test makes it unwritable
 		t.Fatal(err)
 	}
-	defer func() { _ = os.Chmod(dir, 0o700) }()            //nolint:gosec // a directory, put back
+	back := func() { _ = os.Chmod(dir, 0o700) }            //nolint:gosec // a directory, put back
 	if f, err := os.CreateTemp(dir, "probe"); err == nil { // running as root: the directory stays writable
 		_ = f.Close()
+		back()
 		t.Skip("the directory can be written anyway")
 	}
-	if err := e.Raise("audit.forward.failing", "", ""); err == nil {
-		t.Fatal("a change was reported as kept")
+	return back
+}
+
+// An alarm about a full disk must not depend on a disk that can be written: a raise, a clear and a repeat are kept in memory (and delivered) when the state cannot
+// be written, the failure is reported and is itself an alarm, and the state is written as soon as it can be.
+func TestAnAlarmIsRaisedAndDeliveredWhenTheStateCannotBeWrittenAndIsKeptWhenItCan(t *testing.T) {
+	e, _, dir := newEngine(t)
+	_ = e.Raise("license.grace", "", "a")
+	var logged []string
+	e.SetLogf(func(f string, a ...any) { logged = append(logged, f) })
+	back := unwritable(t, dir)
+	defer back()
+	before := len(e.Pending())
+	if err := e.Raise("audit.forward.failing", "", ""); err != nil {
+		t.Fatalf("a raise that could not be written to disk was refused: %v", err)
 	}
-	if len(e.Active()) != 1 || len(e.Pending()) != before {
-		t.Errorf("the failed raise left traces: %+v, %d events", e.Active(), len(e.Pending()))
+	if len(e.Active()) != 2 || len(e.Pending()) != before+1 {
+		t.Errorf("not raised or not delivered: %+v, %d events", e.Active(), len(e.Pending()))
 	}
-	if err := e.Ack(1, "alice"); err == nil || errors.Is(err, ErrNotActive) {
+	if e.SaveError() == nil || len(logged) == 0 {
+		t.Errorf("the failure is not reported: %v %v", e.SaveError(), logged)
+	}
+	// seen again every cycle: nothing more is delivered, and a clear is kept in memory too
+	if err := e.Sync([]string{"audit.forward.failing", "license.grace"}, []Condition{{ID: "audit.forward.failing"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Active()) != 1 || len(e.Pending()) != before+2 {
+		t.Errorf("a clear in memory: %+v, %d events", e.Active(), len(e.Pending()))
+	}
+	// an acknowledgement is a user's action: it is refused when it cannot be kept, and shown nowhere
+	if err := e.Ack(e.Active()[0].Seq, "alice"); err == nil || errors.Is(err, ErrNotActive) {
 		t.Errorf("an acknowledgement that could not be kept: %v", err)
 	}
 	if e.Active()[0].Acked {
 		t.Error("the failed acknowledgement is shown")
+	}
+	// the disk can be written again: the next sync writes the state, and a restart sees it
+	back()
+	if err := e.Sync([]string{"audit.forward.failing"}, []Condition{{ID: "audit.forward.failing"}}); err != nil {
+		t.Fatal(err)
+	}
+	if e.SaveError() != nil {
+		t.Errorf("still unsaved: %v", e.SaveError())
+	}
+	e2, err := New(filepath.Join(dir, "alarms.json"), time.Now)
+	if err != nil || len(e2.Active()) != 1 || e2.Active()[0].ID != "audit.forward.failing" {
+		t.Errorf("after a restart: %+v %v", e2.Active(), err)
+	}
+}
+
+func TestAnAcknowledgementThatCannotBeKeptIsNotKept(t *testing.T) {
+	e, _, dir := newEngine(t)
+	_ = e.Raise("license.grace", "", "a")
+	before := len(e.Pending())
+	back := unwritable(t, dir)
+	defer back()
+	if err := e.Ack(1, "alice"); err == nil || errors.Is(err, ErrNotActive) {
+		t.Errorf("an acknowledgement that could not be kept: %v", err)
+	}
+	if e.Active()[0].Acked || len(e.Pending()) != before {
+		t.Error("the failed acknowledgement left traces")
 	}
 }
 
@@ -355,7 +405,7 @@ func TestEventsInTheStateFileAreChecked(t *testing.T) {
 		t.Errorf("detail %q", ev[0].Alarm.Detail)
 	}
 	_ = e.Raise("license.grace", "", "")
-	if ev := e.Pending(); ev[len(ev)-1].Seq != 5 {
+	if ev := e.Pending(); ev[len(ev)-1].Seq < 5 {
 		t.Errorf("event numbers restart: %+v", ev)
 	}
 }
@@ -491,5 +541,26 @@ func TestACursorBeyondTheEventsIsRefused(t *testing.T) {
 	}
 	if _, err := New(p, time.Now); err == nil {
 		t.Error("a cursor beyond the events was accepted")
+	}
+}
+
+// The numbers of alarms and events that were handed to the channels while the state could not be written are not handed out again after a restart.
+func TestSequenceNumbersAreNotReusedAfterARestartWithUnsavedState(t *testing.T) {
+	e, _, dir := newEngine(t)
+	_ = e.Raise("license.grace", "", "a")
+	back := unwritable(t, dir)
+	defer back()
+	_ = e.Raise("audit.forward.failing", "", "") // held in memory, delivered with its numbers
+	seen := e.Active()[len(e.Active())-1].Seq
+	back()
+	e2, err := New(filepath.Join(dir, "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e2.Raise("license.expired", "", "")
+	for _, a := range e2.Active() {
+		if a.ID == "license.expired" && a.Seq <= seen {
+			t.Errorf("seq %d was given to another alarm before the restart (%d)", a.Seq, seen)
+		}
 	}
 }

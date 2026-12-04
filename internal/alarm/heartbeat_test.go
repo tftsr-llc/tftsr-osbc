@@ -129,7 +129,8 @@ func TestAnAlarmThatOutlivedARestartEndsWithTheFirstHeartbeatTaken(t *testing.T)
 	}
 }
 
-func TestAHeartbeatAlarmThatCouldNotBeRaisedIsTriedAgain(t *testing.T) {
+// A heartbeat that fails while the state cannot be written still raises its alarm (held in memory, as every alarm is) and keeps it once the state can be written.
+func TestAHeartbeatAlarmIsRaisedWhenTheStateCannotBeWrittenAndKept(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("a read-only directory does not stop root")
 	}
@@ -143,16 +144,15 @@ func TestAHeartbeatAlarmThatCouldNotBeRaisedIsTriedAgain(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // gives it back so the directory can be removed
 	h.once(context.Background())
 	h.once(context.Background())
-	h.once(context.Background())
-	if hasActive(e, "alarm.delivery.failing", "nms:heartbeat") {
-		t.Fatal("the alarm was raised in a directory that cannot be written")
+	if !hasActive(e, "alarm.delivery.failing", "nms:heartbeat") {
+		t.Fatal("the alarm of a failing heartbeat was lost because the state cannot be written")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // the test gives the right back
 		t.Fatal(err)
 	}
 	h.once(context.Background())
-	if !hasActive(e, "alarm.delivery.failing", "nms:heartbeat") {
-		t.Error("an alarm that could not be raised was not tried again at the next miss")
+	if !hasActive(e, "alarm.delivery.failing", "nms:heartbeat") || len(e.Active()) != 1 {
+		t.Errorf("after the state could be written: %+v", e.Active())
 	}
 }
 

@@ -154,6 +154,11 @@ func (s *Server) SyncAlarms() error {
 	}
 	conds := AlarmConditions(l, f, s.deps.Audit.RotateError() != nil)
 	managed := append([]string(nil), alarmManaged...)
+	s.deps.Alarms.Flush()                             // a failure that has ended is not reported
+	if err := s.deps.Alarms.SaveError(); err != nil { // the alarms are held in memory and delivered; this says they are not on disk
+		conds = append(conds, alarm.Condition{ID: "alarm.state.unsaved", Detail: "the alarm state cannot be written: " + err.Error()})
+	}
+	managed = append(managed, "alarm.state.unsaved")
 	s.authAl.seed(s.deps.Now(), s.deps.Alarms.Active())
 	s.scanHostChanges()
 	mark := s.authAl.takeMark() // taken before the conditions are made: they hold the changes that the mark covers
@@ -183,6 +188,8 @@ func (s *Server) SyncAlarms() error {
 	if mark != 0 {
 		if err != nil {
 			s.authAl.putMark(mark)
+		} else if s.deps.Alarms.SaveError() != nil {
+			s.authAl.putMark(mark) // the alarms are only in memory: a restart would lose them, and the log must not say they were told
 		} else {
 			s.writeMark(mark)
 		}

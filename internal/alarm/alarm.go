@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -61,6 +62,7 @@ var Catalogue = []Def{
 	{"license.time_sources", Major, "The host's time sources are not the ones a subscription license requires"},
 	{"auth.locked", Minor, "Logins were refused because too many had failed (a guess at a password, or a user locked out by someone else): the audit log has the source"},
 	{"auth.users.changed", Major, "A user was made, deleted or given another role (the alarm says who did it and to whom)"},
+	{"alarm.state.unsaved", Major, "The alarm state cannot be written to disk (a full disk?): alarms are held in memory and delivered, and are lost if the service restarts before it can be written"},
 	{"auth.users.unchecked", Major, "Changes of users made on the host could not be checked because the audit log does not verify"},
 	{"disk.high", Major, "A filesystem the SBC writes to is 85% full or more (its name is the key): the audit log, the alarms and the configuration need room"},
 	{"disk.critical", Critical, "A filesystem the SBC writes to is 95% full or more: the audit log can no longer be written when it is full"},
@@ -151,6 +153,8 @@ type Engine struct {
 	logf     func(format string, args ...any)
 	rejected map[string]uint64 // events skipped for good, by channel (since the service started)
 	sinks    []string          // the channels that take the events: an event is kept until every one of them has taken it
+	told     bool              // the first failure to write the state was logged
+	unsaved  error             // why the state is not on disk (nil when it is)
 }
 
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
@@ -230,6 +234,8 @@ func New(path string, now func() time.Time) (*Engine, error) {
 			e.f.NextEv = ev.Seq + 1
 		}
 	}
+	e.f.Next += seqMargin
+	e.f.NextEv += seqMargin
 	return e, nil
 }
 
@@ -255,7 +261,32 @@ func readState(path string) ([]byte, error) {
 }
 
 // save writes the state: a temporary file in the same directory, synced, then renamed over the old one. The caller holds e.mu.
+// save writes the state and notes whether it is on disk (see SaveError): the reason is kept in a form that names no path and does not change from try to try,
+// and the first failure is logged in full.
 func (e *Engine) save() error {
+	err := e.write()
+	if err != nil {
+		if e.unsaved == nil && e.logf != nil {
+			e.told = true
+			e.logf("alarm: the state could not be kept, alarms are held in memory until it can: %v", err)
+		}
+		if errors.Is(err, syscall.ENOSPC) {
+			e.unsaved = errors.New("no space left on the device")
+		} else {
+			e.unsaved = errors.New("the state file could not be written")
+		}
+		return err
+	}
+	e.unsaved, e.told = nil, false
+	return nil
+}
+
+// seqMargin is added to the numbers of alarms and events when the service starts: some may have been handed to the channels while the state could not be written,
+// and a number that means one alarm to a receiver must not mean another after a restart. It covers one restart: a second one while the disk is still full
+// starts from the same saved numbers. It is small because it is added at every start and the SNMP channel carries the number in 32 bits (about a million starts).
+const seqMargin = 1 << 12
+
+func (e *Engine) write() error {
 	b, err := json.Marshal(e.f)
 	if err != nil {
 		return err
@@ -358,6 +389,29 @@ func (e *Engine) snapshot() file {
 	return s
 }
 
+// keep saves the state after a change that follows from a condition (a raise, a clear, a repeat). When the state cannot be written the change is
+// kept in memory all the same, delivered and shown: an alarm about a full disk must not depend on a disk that can be written, and the condition is
+// re-derived at every sync anyway. The failure is reported, is itself an alarm (see SaveError) and the state is written at the next sync that can.
+// The caller holds e.mu.
+func (e *Engine) keep() { _ = e.save() }
+
+// Flush writes the state when an earlier write failed, so that SaveError says what is true now.
+func (e *Engine) Flush() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unsaved != nil {
+		_ = e.save()
+	}
+}
+
+// SaveError is why the state is not on disk (nil when it is): the alarms are held in memory and delivered, and written at the next sync that can.
+func (e *Engine) SaveError() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.unsaved
+}
+
+// commit saves the state of a change a user asked for (an acknowledgement); a change that cannot be kept is not shown, queued or reported as done.
 func (e *Engine) commit(prev file) error {
 	if err := e.save(); err != nil {
 		e.f = prev
@@ -386,19 +440,19 @@ func (e *Engine) Raise(id, key, detail string) error {
 		if e.f.Active[i].Detail == detail {
 			return nil
 		}
-		prev := e.snapshot()
 		e.f.Active[i].Detail = detail
-		return e.commit(prev)
+		e.keep()
+		return nil
 	}
 	if len(e.f.Active) >= MaxActive {
 		return fmt.Errorf("alarm: %d alarms are active, no more can be raised", MaxActive)
 	}
-	prev := e.snapshot()
 	a := Alarm{Seq: e.f.Next, ID: id, Key: key, Severity: d.Severity, Title: d.Title, Detail: detail, Raised: now, Updated: now, Sent: now}
 	e.f.Next++
 	e.f.Active = append(e.f.Active, a)
 	e.queue("raised", a)
-	return e.commit(prev)
+	e.keep()
+	return nil
 }
 
 // Clear ends an active alarm and keeps it in the history. An alarm that is not active is nothing to clear.
@@ -409,7 +463,6 @@ func (e *Engine) Clear(id, key string) error {
 	if i < 0 {
 		return nil
 	}
-	prev := e.snapshot()
 	now := e.now().UTC()
 	a := e.f.Active[i]
 	a.Cleared = &now
@@ -420,7 +473,8 @@ func (e *Engine) Clear(id, key string) error {
 		e.f.History = e.f.History[len(e.f.History)-MaxHistory:]
 	}
 	e.queue("cleared", a)
-	return e.commit(prev)
+	e.keep()
+	return nil
 }
 
 // Sync makes the active alarms of the managed ids the ones of conds: those are raised (or seen again), the others of the managed ids are
@@ -428,6 +482,7 @@ func (e *Engine) Clear(id, key string) error {
 // the others; the errors are joined.
 func (e *Engine) Sync(managed []string, conds []Condition) error {
 	var errs []error
+	e.Flush() // the state that could not be written is written as soon as it can be
 	want := map[[2]string]bool{}
 	for _, c := range conds {
 		want[[2]string{c.ID, c.Key}] = true
@@ -483,7 +538,6 @@ func (e *Engine) Tick() error {
 	defer e.mu.Unlock()
 	now := e.now().UTC()
 	changed := false
-	prev := e.snapshot()
 	for i := range e.f.Active {
 		a := &e.f.Active[i]
 		if a.Severity == Critical && now.Sub(a.Sent) >= Repeat {
@@ -495,7 +549,8 @@ func (e *Engine) Tick() error {
 	if !changed {
 		return nil
 	}
-	return e.commit(prev)
+	e.keep()
+	return nil
 }
 
 // Active returns the active alarms, the most severe first and the oldest first within a severity.
@@ -567,11 +622,8 @@ func (e *Engine) Register(names ...string) {
 			delete(e.f.Cursors, n)
 		}
 	}
-	err := e.trimAndSave()
+	_ = e.trimAndSave() // a failure is noted and logged by save
 	e.mu.Unlock()
-	if err != nil {
-		e.report("alarm: the state could not be kept after registering the channels: %v", err)
-	}
 }
 
 // PendingFor returns the events the channel has not taken yet, oldest first.
@@ -608,11 +660,8 @@ func (e *Engine) DoneFor(name string, seq uint64) {
 		return
 	}
 	e.f.Cursors[name] = seq
-	err := e.trimAndSave()
+	_ = e.trimAndSave() // a failure is noted and logged by save (the cursors are then delivered again after a restart)
 	e.mu.Unlock()
-	if err != nil {
-		e.report("alarm: the state could not be kept after delivering events: %v", err)
-	}
 }
 
 // trimAndSave drops the events every registered channel has taken, and saves. The caller holds e.mu.
@@ -660,6 +709,10 @@ func (e *Engine) SetLogf(f func(format string, args ...any)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.logf = f
+	if f != nil && e.unsaved != nil && !e.told {
+		e.told = true
+		f("alarm: the state could not be kept, alarms are held in memory until it can: %v", e.unsaved)
+	}
 }
 
 func (e *Engine) report(format string, args ...any) {

@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -540,4 +541,37 @@ func TestAnUncheckedAlarmFromAnEarlierRunIsReadAgainAtOnce(t *testing.T) {
 	h.clk.set(time.Now().UTC())
 	serviceStart(t, h)
 	syncUntil(t, h, func() bool { _, ok := authAlarms(t, e)["auth.users.unchecked"]; return !ok })
+}
+
+// A host change whose alarm exists only in memory (the state could not be written) is not marked as alarmed: a restart would lose it for good.
+func TestAHostChangeIsNotMarkedAsAlarmedWhileTheAlarmIsNotOnDisk(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	dir := t.TempDir()
+	e, err := alarm.New(filepath.Join(dir, "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms = e })
+	h.clk.set(time.Now().UTC())
+	serviceStart(t, h)
+	hostEvent(t, h, "cli.users.create", "backdoor", "admin", audit.ResultOK)
+	serviceStart(t, h)                           // this run
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // the test takes the right to write away
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // gives it back so the directory can be removed
+	syncUntil(t, h, func() bool { return len(hostChanged(e)) == 1 })
+	for i := 0; i < 5; i++ {
+		_ = h.srv.SyncAlarms()
+		time.Sleep(30 * time.Millisecond)
+	}
+	if m, ok := markSeq(t, h); ok && m > 0 {
+		t.Fatalf("marked as alarmed (through %d) while the alarm is not on disk", m)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // the test gives the right back
+		t.Fatal(err)
+	}
+	syncUntil(t, h, func() bool { m, ok := markSeq(t, h); return ok && m > 0 })
 }
