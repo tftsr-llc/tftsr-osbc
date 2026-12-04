@@ -11,12 +11,14 @@
     "security",
     "tls_contexts",
     "interfaces",
-    "emergency"
+    "emergency",
+    "ha"
   ],
   "host_bound": [
     "listen",
     "rtpengine",
-    "interfaces"
+    "interfaces",
+    "ha"
   ],
   "config": {
     "emergency": {
@@ -26,6 +28,31 @@
       "max_invite_per_sec": 100,
       "max_invite_per_source_per_sec": 10,
       "trusted_from": "trunks_and_allowed"
+    },
+    "ha": {
+      "node_id": 1,
+      "link": {
+        "local": "172.16.0.1",
+        "peer": "172.16.0.2"
+      },
+      "second": {
+        "local": "10.0.0.5",
+        "peer": "10.0.0.6"
+      },
+      "vips": [
+        "192.0.2.20/24",
+        "2001:db8::20/64"
+      ],
+      "gateway": "192.0.2.1",
+      "fence": {
+        "method": "ipmi",
+        "address": "10.0.0.60",
+        "user": "fence",
+        "credentials_file": "/etc/osbc/ha/bmc-peer.cred"
+      },
+      "on_fence_failure": "hold",
+      "heartbeat_ms": 500,
+      "dead_ms": 3000
     },
     "interfaces": [
       {
@@ -79,6 +106,14 @@
         "gateway": "192.0.2.1",
         "gateway6": "fe80::1",
         "default_route": true
+      },
+      {
+        "name": "eno4",
+        "kind": "ethernet",
+        "role": "ha",
+        "addresses": [
+          "172.16.0.1/30"
+        ]
       }
     ],
     "listen": {

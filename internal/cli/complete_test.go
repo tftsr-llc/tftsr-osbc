@@ -129,10 +129,10 @@ func TestCompletingRolesAndKeywords(t *testing.T) {
 	if _, got := completions(s, "config import "); len(got) != 0 {
 		t.Errorf("a file name is not completed: %q", got)
 	}
-	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "emergency", "interfaces", "listen", "routes", "rtpengine", "running", "security", "timers", "tls_contexts", "trunks"}) {
+	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "emergency", "ha", "interfaces", "listen", "routes", "rtpengine", "running", "security", "timers", "tls_contexts", "trunks"}) {
 		t.Errorf("%q", got)
 	}
-	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"emergency", "interfaces", "listen", "routes", "rtpengine", "security", "timers", "tls_contexts", "trunks"}) {
+	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"emergency", "ha", "interfaces", "listen", "routes", "rtpengine", "security", "timers", "tls_contexts", "trunks"}) {
 		t.Errorf("%q", got)
 	}
 	start, got := completions(s, "config export f.json trunks,r")

@@ -125,6 +125,23 @@ Optional. Without it `listen.address` and `rtpengine.media_addresses` are used a
 an address, a role (`management`, `service`, `ha`), and the listener and the media addresses must be addresses of service links that may carry them. The fields,
 the rules, the firewall rendered from the roles and what is still to come (the host's network) are in [NETWORK.md](NETWORK.md). **The management link must name `allowed_sources`** (who may reach the API and SSH on it) with its `https_port` and `ssh_port`; with `interfaces`, the SBC writes `/etc/osbc-firewall/osbc.nft` and loads it with the configuration, and without `interfaces` it leaves the host's firewall alone. With `interfaces` the SBC also configures the host's network from them (NetworkManager), and **a commit that changes `interfaces` must carry `confirm_seconds`** ([API.md](API.md)): the confirmation also confirms the network, and a change nobody confirms is undone. The section is host-bound in an export.
 
+## `ha` (a pair of SBCs, a paid feature)
+
+One active node and one standby on one site; the peers reach the pair on virtual addresses the active node holds. Each node has its own `ha` section (it is host-bound: an import leaves it alone unless asked). It needs `interfaces`, and the `ha` feature in the license (the render refuses it without, never drops it).
+
+| Field | Meaning |
+|---|---|
+| `node_id` | 1 or 2. The lower id wins a tie. |
+| `link.local`, `link.peer` | this node's address on the HA link (a link with role `ha`) and the peer's, in the same network. |
+| `second.local`, `second.peer` | the second heartbeat path, on the management link. |
+| `vips[]` | the virtual addresses with the prefix length of the service link they are on (1 to 8); not an address of any link of the node, not the network or broadcast address. |
+| `gateway` | the address each node probes to know it reaches the network upstream: in a service link's network, not a node's or a virtual address. |
+| `fence` | optional: `method` `ipmi`, `address` of the peer's BMC (in the management network), `user`, `credentials_file` (a file directly in `/etc/osbc/ha/`). **What unlocks the BMC is only in that file** (the password alone, a regular file owned by root with mode 0600 in a root-only directory; the fence slice refuses a file or a directory that is not, and gives the password to the tool by file or environment, never on a command line): the configuration has no field for a password (a document that carries one is refused as an unknown field), so the exported configuration and the audit log never hold one. |
+| `on_fence_failure` | `hold` (a standby that cannot fence the peer waits and alarms) or `promote` (it takes over anyway, with the risk of two active nodes after a one-way partition). Required: there is no default. A pair with no `fence` and `hold` never fails over by itself. Use a long random BMC password, a user name that is not the default, the BMC on the isolated management network, and no IPMI cipher suite 0: with IPMI 2.0 the address and a valid user name are enough to fetch a hash of the password. |
+| `heartbeat_ms`, `dead_ms` | the heartbeat interval (100 to 5000, 500 by default) and how long a path may be silent (at least five heartbeats and 100 ms, six by default, at most 60000; four heartbeats by default). |
+
+The decision of each node is `internal/ha` (`Decide`, [ROADMAP.md](ROADMAP.md) M4.2). This section is validated only: nothing acts on it yet (the heartbeat, the address and the fence are the later slices of M4).
+
 ## SRTP (`media_security`)
 
 SDES puts the keys in the SDP, so `required` is valid only on a `tls` trunk. The SBC offers `RTP/SAVP` with one suite (`AES_CM_128_HMAC_SHA1_80`) and no DTLS. RTPEngine accepts a plain answer to such an offer, so the script judges the trunk's answer, and the trunk's own re-INVITEs and UPDATEs, line by line: every active stream must be `RTP/SAVP`, carry a key, name only that suite and no parameter that switches protection off. An answer that falls short gets the caller no media (the call is answered without media; see `docs/ROADMAP.md` for the plan to refuse it outright). The caller's own leg is not covered: SDES keys sent by a caller over UDP or TCP are readable on the wire.

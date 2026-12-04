@@ -56,6 +56,8 @@ type Config struct {
 	Interfaces []Interface `json:"interfaces,omitempty"`
 	// Emergency turns the emergency class on (a paid, licensed feature): see Emergency. Nil means off.
 	Emergency *Emergency `json:"emergency,omitempty"`
+	// HA makes this node one of a pair (ha.go). Nil means a single SBC.
+	HA *HA `json:"ha,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -477,6 +479,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.validateInterfaces(); err != nil {
+		return err
+	}
+	if err := c.validateHA(); err != nil {
 		return err
 	}
 	if err := c.Timers.validate(); err != nil {

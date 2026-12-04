@@ -1783,3 +1783,26 @@ func TestTheCountersTableIsThereInEveryConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// A pair of SBCs is a paid feature: the HA section is refused, never dropped, without the license for it, and no other paid feature stands in for it.
+func TestAnHASectionIsRefusedWithoutTheLicense(t *testing.T) {
+	c := nicConfig()
+	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold"}
+	if _, err := Kamailio(c); !errors.Is(err, ErrNotLicensed) {
+		t.Fatalf("no license = %v, want ErrNotLicensed", err)
+	}
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureNENA, license.FeatureLoST, license.FeatureSIPREC)
+	if _, err := KamailioFor(c, e); !errors.Is(err, ErrNotLicensed) {
+		t.Fatalf("other paid features do not license a pair: %v", err)
+	}
+	e.Features = append(e.Features, license.FeatureHA)
+	if _, err := KamailioFor(c, e); err != nil {
+		t.Fatalf("licensed: %v", err)
+	}
+	c.HA = nil
+	if _, err := Kamailio(c); err != nil {
+		t.Fatalf("a single SBC needs no license for it: %v", err)
+	}
+}

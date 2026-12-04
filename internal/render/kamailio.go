@@ -1717,6 +1717,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.Emergency != nil && !ent.Has(license.FeatureNENA) {
 		return nil, fmt.Errorf("%w: the emergency class needs the %q feature", ErrNotLicensed, license.FeatureNENA)
 	}
+	if c.HA != nil && !ent.Has(license.FeatureHA) {
+		return nil, fmt.Errorf("%w: a pair of SBCs needs the %q feature", ErrNotLicensed, license.FeatureHA)
+	}
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
 	d := mainData{

@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"net/netip"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// The pair (docs/ROADMAP.md, M4). Two SBCs on one site, one active, the other standby; the peers reach the pair on virtual addresses that the active node holds.
+// The section says how the nodes reach each other (the HA link and a second heartbeat path on the management network), which addresses are virtual, the
+// gateway each node probes, and how a node powers the other off before it takes over (the BMC of the peer; what unlocks it is in a file the configuration only
+// names, so no field of the configuration, the exported one and the audit log included, can hold a password). It needs `interfaces`: the paths are named by the links they run on.
+
+// Bounds and defaults.
+const (
+	MaxVIPs             = 8
+	MinHeartbeatMS      = 100
+	MaxHeartbeatMS      = 5000
+	DefaultHeartbeatMS  = 500
+	MaxDeadMS           = 60000
+	HACredentialsFolder = "/etc/osbc/ha/" //nolint:gosec // a folder name, not a credential
+
+	FenceIPMI = "ipmi"
+
+	OnFenceFailureHold    = "hold"
+	OnFenceFailurePromote = "promote"
+)
+
+var (
+	fenceUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	credFileRe  = regexp.MustCompile(`^/etc/osbc/ha/[A-Za-z0-9._-]{1,64}$`)
+)
+
+// HA is the pair as one node sees it.
+type HA struct {
+	// NodeID is 1 or 2: the lower id wins a tie in the arbiter. The two nodes have different ids.
+	NodeID int `json:"node_id"`
+	// Link is the dedicated HA link: this node's address on it and the peer's.
+	Link HAPath `json:"link"`
+	// Second is the second heartbeat path, on the management network.
+	Second HAPath `json:"second"`
+	// VIPs are the virtual addresses the active node holds, with the prefix length of the service link they are on ("192.0.2.20/24").
+	VIPs []string `json:"vips"`
+	// Gateway is the address each node probes to know that it reaches the network upstream (the tie-break of the arbiter).
+	Gateway string `json:"gateway"`
+	// Fence is how a node powers the peer off. Nil: no way to fence, and OnFenceFailure says what a standby does then.
+	Fence *HAFence `json:"fence,omitempty"`
+	// OnFenceFailure is hold (the standby waits and alarms) or promote (it takes over anyway, with the risk of two active nodes). There is no default.
+	OnFenceFailure string `json:"on_fence_failure"`
+	// HeartbeatMS and DeadMS are the interval of the heartbeats (500 by default) and how long a peer may be silent on a path before the path is lost (six
+	// intervals by default; at least five and 100 ms: a path survives two lost heartbeats).
+	HeartbeatMS int `json:"heartbeat_ms,omitempty"`
+	DeadMS      int `json:"dead_ms,omitempty"`
+}
+
+// HAPath is the two ends of a heartbeat path.
+type HAPath struct {
+	Local string `json:"local"`
+	Peer  string `json:"peer"`
+}
+
+// HAFence is the BMC of the peer. What unlocks it is in CredentialsFile (a file only root reads), never in the configuration: there is no field for a password.
+type HAFence struct {
+	Method          string `json:"method"`
+	Address         string `json:"address,omitempty"`
+	User            string `json:"user,omitempty"`
+	CredentialsFile string `json:"credentials_file,omitempty"`
+}
+
+// Heartbeat is the interval of the heartbeats in milliseconds.
+func (h HA) Heartbeat() int { return orDefault(h.HeartbeatMS, DefaultHeartbeatMS) }
+
+// Dead is how long a path may be silent, in milliseconds.
+func (h HA) Dead() int { return orDefault(h.DeadMS, 6*h.Heartbeat()) }
+
+// linkPrefixes are the addresses, with their prefixes, of the links of a role.
+func (c Config) linkPrefixes(role string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, n := range c.Interfaces {
+		if n.Role != role {
+			continue
+		}
+		for _, a := range n.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func parseAddr(s string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(s)
+	if err != nil || !unicast(a) || a.String() != s {
+		return netip.Addr{}, false
+	}
+	return a, true
+}
+
+// edgeAddr says an address is the network address of its prefix, or the broadcast address of an IPv4 one: neither is an address a node has.
+func edgeAddr(p netip.Prefix, a netip.Addr) bool {
+	if a.Is4() && p.Bits() >= 31 || a.Is6() && p.Bits() >= 127 {
+		return false
+	}
+	return a == p.Masked().Addr() || a.Is4() && a == lastAddr(p)
+}
+
+// routers are the next hops the links name: no address of the pair is one of them.
+func (c Config) routers() map[netip.Addr]bool {
+	out := map[netip.Addr]bool{}
+	for _, n := range c.Interfaces {
+		for _, g := range []string{n.Gateway, n.Gateway6} {
+			if a, err := netip.ParseAddr(g); err == nil {
+				out[a] = true
+			}
+		}
+	}
+	return out
+}
+
+func isLocal(prefixes []netip.Prefix, a netip.Addr) bool {
+	for _, p := range prefixes {
+		if p.Addr() == a {
+			return true
+		}
+	}
+	return false
+}
+
+func sameNetwork(prefixes []netip.Prefix, a netip.Addr) (netip.Prefix, bool) {
+	for _, p := range prefixes {
+		if p.Contains(a) {
+			return p, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+func (c Config) validateHA() error {
+	h := c.HA
+	if h == nil {
+		return nil
+	}
+	if h.NodeID != 1 && h.NodeID != 2 {
+		return bad("ha.node_id is 1 or 2")
+	}
+	if len(c.Interfaces) == 0 {
+		return bad("ha needs interfaces: the heartbeat paths are named by the links they run on")
+	}
+	ha, mgmt, svc := c.linkPrefixes(RoleHA), c.linkPrefixes(RoleManagement), c.linkPrefixes(RoleService)
+	routers := c.routers()
+	// the paths
+	check := func(name string, p HAPath, on []netip.Prefix, where string) error {
+		l, ok := parseAddr(p.Local)
+		if !ok || !isLocal(on, l) {
+			return bad("ha.%s.local must be an address of %s", name, where)
+		}
+		r, ok := parseAddr(p.Peer)
+		if !ok || r == l {
+			return bad("ha.%s.peer must be an address other than the local one", name)
+		}
+		pf, ok := sameNetwork(on, r)
+		if !ok || !pf.Contains(l) {
+			return bad("ha.%s.peer must be in the network of the local address", name)
+		}
+		if edgeAddr(pf, r) || routers[r] {
+			return bad("ha.%s.peer is the network or the broadcast address, or a router: it must be the peer node", name)
+		}
+		return nil
+	}
+	if err := check("link", h.Link, ha, "the HA link"); err != nil {
+		return err
+	}
+	if err := check("second", h.Second, mgmt, "the management link"); err != nil {
+		return err
+	}
+	// the virtual addresses
+	if len(h.VIPs) == 0 || len(h.VIPs) > MaxVIPs {
+		return bad("ha.vips has 1 to %d addresses", MaxVIPs)
+	}
+	all := append(append(append([]netip.Prefix{}, ha...), mgmt...), svc...)
+	seen := map[netip.Addr]bool{}
+	for _, s := range h.VIPs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.String() != s || !unicast(p.Addr()) {
+			return bad("ha.vips: %s is not an address with its prefix length", show(s))
+		}
+		if seen[p.Addr()] {
+			return bad("ha.vips: %s twice", s)
+		}
+		seen[p.Addr()] = true
+		if isLocal(all, p.Addr()) {
+			return bad("ha.vips: %s is an address of a link of this node: a virtual address is not", s)
+		}
+		onService := false
+		for _, sp := range svc {
+			if sp.Masked() == p.Masked() && sp.Bits() == p.Bits() {
+				onService = true
+			}
+		}
+		if !onService {
+			return bad("ha.vips: %s is not in a network of a service link, with its prefix length", s)
+		}
+		if edgeAddr(p, p.Addr()) {
+			return bad("ha.vips: %s is the network or the broadcast address (or the anycast address of an IPv6 subnet)", s)
+		}
+		if routers[p.Addr()] {
+			return bad("ha.vips: %s is the router of a link: a virtual address never is", s)
+		}
+	}
+	// the gateway
+	g, ok := parseAddr(h.Gateway)
+	if !ok {
+		return bad("ha.gateway must be an address")
+	}
+	gp, ok := sameNetwork(svc, g)
+	if !ok || seen[g] || isLocal(all, g) {
+		return bad("ha.gateway must be an address in a network of a service link that is not an address of this node or a virtual address")
+	}
+	if edgeAddr(gp, g) {
+		return bad("ha.gateway is the network or the broadcast address: it answers from any host, so it would say nothing")
+	}
+	// the fence
+	if f := h.Fence; f != nil {
+		if f.Method != FenceIPMI {
+			return bad("ha.fence.method is %q", FenceIPMI)
+		}
+		a, ok := parseAddr(f.Address)
+		if !ok {
+			return bad("ha.fence.address must be the address of the peer's BMC")
+		}
+		mp, ok := sameNetwork(mgmt, a)
+		if !ok || isLocal(mgmt, a) {
+			return bad("ha.fence.address must be in the management network and not an address of this node")
+		}
+		if edgeAddr(mp, a) || routers[a] || a.String() == h.Link.Peer || a.String() == h.Second.Peer {
+			return bad("ha.fence.address must be the peer's BMC: not a network or broadcast address, a router or the peer's own address")
+		}
+		if !fenceUserRe.MatchString(f.User) {
+			return bad("ha.fence.user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit (the IPMI limit)")
+		}
+		if !credFileRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
+			return bad("ha.fence.credentials_file is a file directly in %s", HACredentialsFolder)
+		}
+	}
+	if h.OnFenceFailure != OnFenceFailureHold && h.OnFenceFailure != OnFenceFailurePromote {
+		return bad("ha.on_fence_failure is %q or %q: it is a decision for each site, there is no default", OnFenceFailureHold, OnFenceFailurePromote)
+	}
+	if h.HeartbeatMS != 0 && (h.HeartbeatMS < MinHeartbeatMS || h.HeartbeatMS > MaxHeartbeatMS) {
+		return bad("ha.heartbeat_ms is %d to %d", MinHeartbeatMS, MaxHeartbeatMS)
+	}
+	if h.DeadMS != 0 && (h.DeadMS < 5*h.Heartbeat()+100 || h.DeadMS > MaxDeadMS) {
+		return bad("ha.dead_ms is at least five heartbeats and 100 ms, and at most %d", MaxDeadMS)
+	}
+	return nil
+}

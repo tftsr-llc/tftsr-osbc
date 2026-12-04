@@ -58,7 +58,11 @@ func full() config.Config {
 		{Name: "bond0", Kind: "bond", Members: []string{"eno1", "eno2"}, BondMode: "802.3ad", Role: "management", Addresses: []string{"10.0.0.5/24"}, Gateway: "10.0.0.1", MTU: 1500, AllowedSources: []string{"10.0.0.0/24"}, HTTPSPort: 9443, SSHPort: 2222},
 		{Name: "eno3", Kind: "ethernet"},
 		{Name: "eno3.100", Kind: "vlan", Parent: "eno3", VLANID: 100, Role: "service", Carries: []string{"signaling", "media"}, Addresses: []string{"192.0.2.10/24", "192.0.2.11/24", "2001:db8::11/64"}, DefaultRoute: true, Gateway: "192.0.2.1", Gateway6: "fe80::1"},
+		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
 	}
+	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
+		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	return c
 }
@@ -106,7 +110,7 @@ func TestExportWholeConfigurationHasTheEnvelope(t *testing.T) {
 	if !reflect.DeepEqual(e.Sections, Sections) || len(Sections) == 0 {
 		t.Fatalf("sections %v, want all %v", e.Sections, Sections)
 	}
-	if !reflect.DeepEqual(e.HostBound, []string{"listen", "rtpengine", "interfaces"}) {
+	if !reflect.DeepEqual(e.HostBound, []string{"listen", "rtpengine", "interfaces", "ha"}) {
 		t.Fatalf("host_bound %v", e.HostBound)
 	}
 	for _, k := range []string{"listen", "rtpengine", "trunks", "routes", "timers"} {
@@ -184,7 +188,7 @@ func TestImportDoesNotTakeHostBoundSectionsUnlessAsked(t *testing.T) {
 	if res.Config.Listen.Address != "192.0.2.99" || res.Config.RTPEngine.MediaAddresses[0] != "192.0.2.99" {
 		t.Fatalf("host-bound sections were taken: %+v %+v", res.Config.Listen, res.Config.RTPEngine)
 	}
-	if !reflect.DeepEqual(res.Skipped, []string{"listen", "rtpengine", "interfaces"}) {
+	if !reflect.DeepEqual(res.Skipped, []string{"listen", "rtpengine", "interfaces", "ha"}) {
 		t.Fatalf("Skipped %v", res.Skipped)
 	}
 	if res.Config.Timers.RingSeconds != 120 {
@@ -429,6 +433,8 @@ var reviewedFileFields = map[string]bool{
 	"Config.TLSContexts.PrivateKeyFile":  true,
 	// public addresses of revocation lists: the validator refuses credentials, a query and a fragment, so nothing secret fits
 	"Config.TLSContexts.CRLURLs": true,
+	// the place of the file that unlocks the peer's BMC: a path directly in /etc/osbc/ha, never the secret (there is no field for one)
+	"Config.HA.Fence.CredentialsFile": true,
 }
 
 // A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that
@@ -671,6 +677,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 			// the document's own listen and media addresses replace the configuration's: they would not be on the links of `full`, which is refused
 			// (the addresses of the services must be on the links that carry them), so the host has no links here
 			base.Interfaces = nil
+			base.HA = nil // a pair is named by the links it runs on
 		}
 		res, err := Import(raw, base, ImportOptions{IncludeHostBound: withHost})
 		if err != nil {

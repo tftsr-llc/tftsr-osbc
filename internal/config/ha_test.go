@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// withHA is the configuration with interfaces and an HA section for node 1 of a pair: the HA link 172.16.0.1/30 to 172.16.0.2, the second heartbeat path on
+// the management network (10.0.0.5 to 10.0.0.6), two virtual addresses on the service link and the BMC of the peer.
+func withHA() Config {
+	c := withNICs()
+	c.HA = &HA{
+		NodeID:         1,
+		Link:           HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"},
+		Second:         HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs:           []string{"192.0.2.20/24", "2001:db8::20/64"},
+		Gateway:        "192.0.2.1",
+		Fence:          &HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred"}, //nolint:gosec // a test value
+		OnFenceFailure: "hold",
+	}
+	return c
+}
+
+func TestAnHASectionThatFollowsTheRulesIsAccepted(t *testing.T) {
+	if err := withHA().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// no fence is a decision, not an omission: it needs the policy said out loud
+	c := withHA()
+	c.HA.Fence = nil
+	c.HA.OnFenceFailure = "hold"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a pair without a way to fence, held: %v", err)
+	}
+	c.HA.OnFenceFailure = "promote"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a pair without a way to fence, promoting: %v", err)
+	}
+	// node 2 mirrors node 1
+	c = withHA()
+	c.HA.NodeID = 2
+	c.Interfaces[5].Addresses = []string{"172.16.0.2/30"}
+	c.Interfaces[2].Addresses = []string{"10.0.0.6/24"}
+	c.HA.Link = HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}
+	c.HA.Second = HAPath{Local: "10.0.0.6", Peer: "10.0.0.5"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("node 2: %v", err)
+	}
+	// no ha section: as it always was
+	c = withHA()
+	c.HA = nil
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnHASectionIsRefused(t *testing.T) {
+	for name, mut := range map[string]func(*Config){
+		"node id 0":                              func(c *Config) { c.HA.NodeID = 0 },
+		"node id 3":                              func(c *Config) { c.HA.NodeID = 3 },
+		"no interfaces: the paths are not known": func(c *Config) { c.Interfaces = nil },
+		"link local address is not the HA NIC's": func(c *Config) { c.HA.Link.Local = "172.16.0.9" },
+		"link local address on the service link": func(c *Config) { c.HA.Link.Local = "192.0.2.10" },
+		"link peer outside the HA link network":  func(c *Config) { c.HA.Link.Peer = "172.16.1.2" },
+		"link peer equal to local":               func(c *Config) { c.HA.Link.Peer = "172.16.0.1" },
+		"link peer not an address":               func(c *Config) { c.HA.Link.Peer = "peer.example.com" },
+		"link peer unspecified":                  func(c *Config) { c.HA.Link.Peer = "0.0.0.0" },
+		"second path on the HA link too":         func(c *Config) { c.HA.Second = HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"} },
+		"second path on the service link":        func(c *Config) { c.HA.Second = HAPath{Local: "192.0.2.10", Peer: "192.0.2.77"} },
+		"second path local not the management's": func(c *Config) { c.HA.Second.Local = "10.0.0.99" },
+		"second path peer outside the network":   func(c *Config) { c.HA.Second.Peer = "10.9.9.9" },
+		"no virtual address":                     func(c *Config) { c.HA.VIPs = nil },
+		"too many virtual addresses": func(c *Config) {
+			c.HA.VIPs = []string{"192.0.2.20/24", "192.0.2.21/24", "192.0.2.22/24", "192.0.2.23/24", "192.0.2.24/24", "192.0.2.25/24", "192.0.2.26/24", "192.0.2.27/24", "192.0.2.28/24"}
+		},
+		"virtual address twice":                        func(c *Config) { c.HA.VIPs = []string{"192.0.2.20/24", "192.0.2.20/24"} },
+		"virtual address without a prefix":             func(c *Config) { c.HA.VIPs = []string{"192.0.2.20"} },
+		"virtual address on no service link":           func(c *Config) { c.HA.VIPs = []string{"198.18.0.20/24"} },
+		"virtual address on the HA link":               func(c *Config) { c.HA.VIPs = []string{"172.16.0.1/30"} },
+		"virtual address is a real address":            func(c *Config) { c.HA.VIPs = []string{"192.0.2.10/24"} },
+		"virtual address prefix of another size":       func(c *Config) { c.HA.VIPs = []string{"192.0.2.20/16"} },
+		"virtual address is the network address":       func(c *Config) { c.HA.VIPs = []string{"192.0.2.0/24"} },
+		"virtual address is the broadcast":             func(c *Config) { c.HA.VIPs = []string{"192.0.2.255/24"} },
+		"virtual address loopback":                     func(c *Config) { c.HA.VIPs = []string{"127.0.0.1/8"} },
+		"no gateway":                                   func(c *Config) { c.HA.Gateway = "" },
+		"gateway not an address":                       func(c *Config) { c.HA.Gateway = "gw.example.com" },
+		"gateway outside the service networks":         func(c *Config) { c.HA.Gateway = "198.18.0.1" },
+		"gateway is a virtual address":                 func(c *Config) { c.HA.Gateway = "192.0.2.20" },
+		"fence method not ipmi":                        func(c *Config) { c.HA.Fence.Method = "ssh" },
+		"fence address a host name":                    func(c *Config) { c.HA.Fence.Address = "bmc.example.com" },
+		"fence address on the service link":            func(c *Config) { c.HA.Fence.Address = "192.0.2.60" },
+		"fence address outside every link":             func(c *Config) { c.HA.Fence.Address = "203.0.113.9" },
+		"fence user empty":                             func(c *Config) { c.HA.Fence.User = "" },
+		"fence user with a space":                      func(c *Config) { c.HA.Fence.User = "fence user" },
+		"fence user with a quote":                      func(c *Config) { c.HA.Fence.User = `fence"` },
+		"fence user too long":                          func(c *Config) { c.HA.Fence.User = strings.Repeat("a", 33) },
+		"credentials file relative":                    func(c *Config) { c.HA.Fence.CredentialsFile = "bmc.cred" },
+		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/../shadow" },
+		"credentials file outside /etc/osbc/ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },
+		"credentials file with a newline":              func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/a\nb" },
+		"policy missing":                               func(c *Config) { c.HA.OnFenceFailure = "" },
+		"policy unknown":                               func(c *Config) { c.HA.OnFenceFailure = "maybe" },
+		"heartbeat too fast":                           func(c *Config) { c.HA.HeartbeatMS = 50 },
+		"heartbeat too slow":                           func(c *Config) { c.HA.HeartbeatMS = 10000 },
+		"dead time under five heartbeats":              func(c *Config) { c.HA.HeartbeatMS, c.HA.DeadMS = 500, 2000 },
+		"dead time five heartbeats without the margin": func(c *Config) { c.HA.HeartbeatMS, c.HA.DeadMS = 500, 2500 },
+		"dead time too long":                           func(c *Config) { c.HA.DeadMS = 120000 },
+	} {
+		c := withHA()
+		mut(&c)
+		err := c.Validate()
+		if err == nil || !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Each of these is refused for the rule it breaks, not for another one that happens to fire first.
+func TestAnHASectionIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mut  func(*Config)
+		why  string
+	}{
+		{"a virtual address that is the router of the service link", func(c *Config) { c.HA.VIPs = []string{"192.0.2.1/24"} }, "router"},
+		{"an IPv6 virtual address that is the anycast address of its subnet", func(c *Config) { c.HA.VIPs = []string{"2001:db8::/64"} }, "anycast"},
+		{"a non-canonical IPv6 virtual address", func(c *Config) { c.HA.VIPs = []string{"2001:db8:0::20/64"} }, "prefix length"},
+		{"a mapped IPv4 virtual address", func(c *Config) { c.HA.VIPs = []string{"::ffff:192.0.2.20/120"} }, "prefix length"},
+		{"the gateway is the broadcast address", func(c *Config) { c.HA.Gateway = "192.0.2.255" }, "broadcast"},
+		{"the gateway is the network address", func(c *Config) { c.HA.Gateway = "192.0.2.0" }, "broadcast"},
+		{"the gateway is an address of this node", func(c *Config) { c.HA.Gateway = "192.0.2.10" }, "not an address of this node"},
+		{"the gateway in capitals", func(c *Config) { c.HA.Gateway = "2001:DB8::1" }, "must be an address"},
+		{"the link peer is the broadcast address of the /30", func(c *Config) { c.HA.Link.Peer = "172.16.0.3" }, "broadcast"},
+		{"the link peer is the network address of the /30", func(c *Config) { c.HA.Link.Peer = "172.16.0.0" }, "broadcast"},
+		{"the second peer is the management router", func(c *Config) { c.HA.Second.Peer = "10.0.0.1" }, "router"},
+		{"the second peer is the management broadcast address", func(c *Config) { c.HA.Second.Peer = "10.0.0.255" }, "broadcast"},
+		{"the peer address in capitals", func(c *Config) { c.HA.Link.Peer = "2001:DB8::2" }, "other than the local"},
+		{"the fence address is this node's own", func(c *Config) { c.HA.Fence.Address = "10.0.0.5" }, "not an address of this node"},
+		{"the fence address is the peer's own address", func(c *Config) { c.HA.Fence.Address = "10.0.0.6" }, "peer's own address"},
+		{"the fence address is the management router", func(c *Config) { c.HA.Fence.Address = "10.0.0.1" }, "router"},
+		{"the fence address is the management broadcast address", func(c *Config) { c.HA.Fence.Address = "10.0.0.255" }, "broadcast"},
+		{"a fence user that begins with a dash", func(c *Config) { c.HA.Fence.User = "-oFoo" }, "1 to 16"},
+		{"a fence user of two dots", func(c *Config) { c.HA.Fence.User = ".." }, "1 to 16"},
+		{"a fence user of 17 characters", func(c *Config) { c.HA.Fence.User = strings.Repeat("a", 17) }, "1 to 16"},
+		{"a credentials file that is the folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/.." }, "credentials_file"},
+		{"a credentials file of three dots is not a name here", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/..." }, "credentials_file"},
+		{"a credentials file in a sub folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/a/b" }, "credentials_file"},
+		{"a multicast link peer", func(c *Config) { c.HA.Link.Peer = "224.0.0.5" }, "other than the local"},
+		{"a loopback second peer", func(c *Config) { c.HA.Second.Peer = "127.0.0.1" }, "other than the local"},
+		{"a management link with two networks: the peer is in the other one", func(c *Config) {
+			c.Interfaces[2].Addresses = []string{"10.0.0.5/24", "10.1.0.5/24"}
+			c.HA.Second.Peer = "10.1.0.6"
+		}, "network of the local address"},
+	} {
+		cfg := withHA()
+		c.mut(&cfg)
+		err := cfg.Validate()
+		if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v (want %q)", c.name, err, c.why)
+		}
+	}
+}
+
+func TestTheHeartbeatDefaultsAreWhatTheArbiterAssumes(t *testing.T) {
+	h := HA{}
+	if h.Heartbeat() != 500 || h.Dead() != 3000 {
+		t.Errorf("%d %d", h.Heartbeat(), h.Dead())
+	}
+	h = HA{HeartbeatMS: 300, DeadMS: 1700}
+	if h.Heartbeat() != 300 || h.Dead() != 1700 {
+		t.Errorf("%d %d", h.Heartbeat(), h.Dead())
+	}
+}
+
+// What unlocks the BMC is in a file; the configuration (the exported one, the candidate, the audit log) only names it. A document that tries to carry a
+// password is refused as an unknown field.
+func TestTheConfigurationHasNoFieldForABMCPassword(t *testing.T) {
+	b, err := json.Marshal(withHA())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(strings.NewReader(string(b))); err != nil {
+		t.Fatalf("the HA section does not round-trip: %v", err)
+	}
+	for _, field := range []string{"password", "secret", "token", "passphrase"} {
+		doc := strings.Replace(string(b), `"method":"ipmi"`, `"method":"ipmi","`+field+`":"hunter2"`, 1)
+		if _, err := Parse(strings.NewReader(doc)); err == nil {
+			t.Errorf("a %s in the fence was accepted", field)
+		}
+	}
+}
