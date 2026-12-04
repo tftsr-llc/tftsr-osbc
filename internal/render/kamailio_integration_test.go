@@ -3062,6 +3062,18 @@ func TestNestedMultipartSDPIsAnchoredAndTheRestOfTheBodyKeptByteForByte(t *testi
 	}
 }
 
+// An early answer (a 183 with the SDP in a multipart) is anchored and kept in the same way as the final one.
+func TestNestedMultipartSDPInA183IsAnchoredAndTheRestOfTheBodyKept(t *testing.T) {
+	for _, shape := range []string{"p183-alt", "p183-related", "p183-mixed-alt"} {
+		got := startSBC(t, nil).probe("nested-" + shape)
+		for _, want := range []string{"trunk=INVITE", "answer_anchored=true", "answer_kept=true", "answer_ct=true"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+	}
+}
+
 // What the SBC does not read with certainty is refused as before: more multiparts than it follows, and two SDP parts.
 func TestNestedMultipartThatIsTooDeepOrCarriesTwoSDPsIsRefused(t *testing.T) {
 	for _, shape := range []string{"deep", "two-sdp", "alt-leak", "alt-cand"} {

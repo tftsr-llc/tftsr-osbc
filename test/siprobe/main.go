@@ -2242,6 +2242,11 @@ func nestedBody(shape, sdpText string) (ct, body string) {
 // was anchored on the relay in each direction, and whether every byte of the body outside the SDP part arrived as it was sent (the parts, their headers, the
 // boundaries) and the Content-Type with it.
 func (e *env) nested(shape string) string {
+	// p183-SHAPE: the trunk answers with a 183 (early media) carrying the SDP in that shape, and then with the 200 without a body
+	status, code := "200 OK", "200"
+	if rest, ok := strings.CutPrefix(shape, "p183-"); ok {
+		shape, status, code = rest, "183 Session Progress", "183"
+	}
 	ansShape := shape
 	if shape == "reply-leak" {
 		shape, ansShape = "alt", "alt-leak"
@@ -2263,7 +2268,7 @@ func (e *env) nested(shape string) string {
 	out := fmt.Sprintf("trunk=INVITE cl=%t anchored=%t kept=%t ct=%t", cl == fmt.Sprint(len(gotBody)), e.anchored("\r\n\r\n"+gotBody), strings.HasPrefix(gotBody, pre) && strings.HasSuffix(strings.TrimRight(gotBody, "\r\n"), strings.TrimRight(post, "\r\n")), strings.Contains(inv, "Content-Type: "+wantCT))
 	// the answer, in the same shape
 	ansCT, ansBody := nestedBody(ansShape, sdp("TRUNKIP", 41000))
-	ans := reply(inv, "200 OK", "ttnm1", true)
+	ans := reply(inv, status, "ttnm1", true)
 	head, _, _ := strings.Cut(ans, "\r\n\r\n")
 	var lines []string
 	for _, l := range strings.Split(head, "\r\n") {
@@ -2274,7 +2279,7 @@ func (e *env) nested(shape string) string {
 	ans = strings.Join(lines, "\r\n") + "\r\nContent-Type: " + ansCT + "\r\n\r\n" + strings.ReplaceAll(ansBody, "TRUNKIP", e.ip)
 	e.lastTrunkMsg = fixLength(ans)
 	e.trunk.send(sbcPort, e.lastTrunkMsg)
-	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus(code))
 	if ok200 == "" {
 		return out + " answer=none"
 	}
@@ -2635,7 +2640,7 @@ func main() {
 		res = e.reuseCallID()
 	case "multipart":
 		res = e.multipart()
-	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-reply-leak", "nested-mixed":
+	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-reply-leak", "nested-mixed", "nested-p183-alt", "nested-p183-related", "nested-p183-mixed-alt":
 		res = e.nested(strings.TrimPrefix(os.Args[2], "nested-"))
 	case "reinvite-reject":
 		res = e.reinviteReject()
