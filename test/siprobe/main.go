@@ -2347,6 +2347,79 @@ func (e *env) nestedInDialog(method, shape string) string {
 	return out + fmt.Sprintf(" answer_anchored=%t answer_kept=%t answer_ct=%t", e.anchored(ok200), strings.HasPrefix(okBody, apre) && strings.HasSuffix(strings.TrimRight(okBody, "\r\n"), strings.TrimRight(apost, "\r\n")), strings.Contains(ok200, "Content-Type: "+ansCT))
 }
 
+// nestedLateACK: a late-offer call (the INVITE has no SDP): the trunk's 200 carries the offer, and the caller's ACK carries its answer in a nested multipart of
+// the given shape. It prints what the trunk saw as it does for the INVITE: a refused ACK prints trunk=none.
+func (e *env) nestedLateACK(shape string) string {
+	id := "la-" + shape
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("INVITE")))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := fixLength(strings.ReplaceAll(reply(inv, "200 OK", "tt"+id, true), "TRUNKIP", e.ip))
+	e.trunk.send(sbcPort, r)
+	ok200 := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200")))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL no-200"
+	}
+	ct, body := nestedBody(shape, sdp(c.ip, 40000))
+	ack := strings.Replace(c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 1, []string{rrs[0]}, "Content-Type: "+ct+"\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.caller.send(sbcPort, ack)
+	got := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("ACK")))
+	if got == "" {
+		return fmt.Sprintf("trunk=none media=%s moved40000=%s moved40002=%s", ngKnows(c.id+"@probe", c.fromTag), ngMoved(c.id+"@probe", "40000"), ngMoved(c.id+"@probe", "40002"))
+	}
+	pre, post, _ := strings.Cut(body, sdp(c.ip, 40000))
+	_, gotBody, _ := strings.Cut(got, "\r\n\r\n")
+	cl := ""
+	if h := headers(got, "Content-Length"); len(h) == 1 {
+		cl = strings.TrimSpace(h[0])
+	}
+	return fmt.Sprintf("trunk=ACK moved40000=%s cl=%t anchored=%t kept=%t ct=%t", ngMoved(c.id+"@probe", "40000"), cl == fmt.Sprint(len(gotBody)), e.anchored("\r\n\r\n"+gotBody),
+		strings.HasPrefix(gotBody, pre) && strings.HasSuffix(strings.TrimRight(gotBody, "\r\n"), strings.TrimRight(post, "\r\n")), strings.Contains(got, "Content-Type: "+ct))
+}
+
+// nestedPRACK: a late-offer call whose reliable 183 carries the offer; the caller's PRACK carries its answer in a nested multipart. What the trunk saw of the
+// PRACK is printed as nestedLateACK does for the ACK.
+func (e *env) nestedPRACK(shape string) string {
+	id := "pr-" + shape
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, strings.Replace(e.rawInvite(c), "Content-Length: 0", "Supported: 100rel\r\nContent-Length: 0", 1))
+	inv := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("INVITE")))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := fixLength(strings.ReplaceAll(reply(inv, "183 Session Progress", "tt"+id, true), "TRUNKIP", e.ip))
+	offer := sdp(e.ip, 41000)
+	r = strings.Replace(r, "Content-Length: 0\r\n\r\n", fmt.Sprintf("Require: 100rel\r\nRSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer), 1)
+	e.trunk.send(sbcPort, r)
+	p183 := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("183")))
+	rrs := headers(p183, "Record-Route")
+	if p183 == "" || len(rrs) == 0 {
+		return "FAIL no-183"
+	}
+	ct, body := nestedBody(shape, sdp(c.ip, 40000))
+	pr := strings.Replace(c.request("PRACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 2, []string{rrs[0]}, "RAck: 1 1 INVITE\r\nContent-Type: "+ct+"\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body), 1)
+	e.caller.send(sbcPort, pr)
+	got := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("PRACK")))
+	if got == "" {
+		refusal := e.caller.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 4") || strings.HasPrefix(m, "SIP/2.0 5") }))
+		return fmt.Sprintf("trunk=none caller=%q media=%s moved40000=%s moved40002=%s", firstLine(refusal), ngKnows(c.id+"@probe", c.fromTag), ngMoved(c.id+"@probe", "40000"), ngMoved(c.id+"@probe", "40002"))
+	}
+	pre, post, _ := strings.Cut(body, sdp(c.ip, 40000))
+	_, gotBody, _ := strings.Cut(got, "\r\n\r\n")
+	cl := ""
+	if h := headers(got, "Content-Length"); len(h) == 1 {
+		cl = strings.TrimSpace(h[0])
+	}
+	return fmt.Sprintf("trunk=PRACK moved40000=%s cl=%t anchored=%t kept=%t ct=%t", ngMoved(c.id+"@probe", "40000"), cl == fmt.Sprint(len(gotBody)), e.anchored("\r\n\r\n"+gotBody),
+		strings.HasPrefix(gotBody, pre) && strings.HasSuffix(strings.TrimRight(gotBody, "\r\n"), strings.TrimRight(post, "\r\n")), strings.Contains(got, "Content-Type: "+ct))
+}
+
 // reinviteReject: the trunk refuses a re-INVITE; the established call's media must survive.
 func (e *env) reinviteReject() string {
 	c, rr, ok := e.establish("r1")
@@ -2420,6 +2493,12 @@ func main() {
 	if rest, ok := strings.CutPrefix(os.Args[2], "nested-"); ok { // nested-reinvite:SHAPE and nested-update:SHAPE
 		if method, shape, ok := strings.Cut(rest, ":"); ok && (method == "reinvite" || method == "update") {
 			fmt.Println("RESULT " + e.nestedInDialog(method, shape))
+			return
+		} else if ok && method == "lateack" {
+			fmt.Println("RESULT " + e.nestedLateACK(shape))
+			return
+		} else if ok && method == "prack" {
+			fmt.Println("RESULT " + e.nestedPRACK(shape))
 			return
 		}
 	}

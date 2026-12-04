@@ -3157,3 +3157,56 @@ func TestProbeDetectsTheRelayTakingAnOfferThatIsRefusedAfterIt(t *testing.T) {
 		t.Fatalf("probe failed to detect the relay applying a refused offer, got %q", got)
 	}
 }
+
+// A late-offer call: the trunk's 200 carries the offer and the caller's ACK carries the answer, here in a nested multipart. The ACK's SDP is the caller's real
+// media address: it must reach the relay (which learns the caller's port) and the trunk as the relay's address, with the rest of the body kept byte for byte.
+func TestNestedMultipartSDPInTheACKOfALateOfferCallIsAnchoredAndKept(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, shape := range []string{"alt", "related", "mixed-alt", "mixed"} {
+		got := s.probe("nested-lateack:" + shape)
+		for _, want := range []string{"trunk=ACK", "moved40000=true", "cl=true", "anchored=true", "kept=true", "ct=true"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+	}
+}
+
+// What is refused in an offer or an answer is refused in the ACK of a late-offer call too: it does not reach the trunk and the relay is not given the caller's
+// address (not even for a moment: a check after the relay would still leave the relay moved). The ACK gets no reply, so the media being alive and the relay
+// not moved are the evidence; the same SBC run answers the good shapes above.
+func TestAnAmbiguousNestedBodyInTheACKOfALateOfferCallIsNotRelayedAndTheRelayIsUntouched(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, shape := range []string{"two-sdp", "deep", "alt-leak", "alt-cand", "alt-nbsp", "alt-vt"} {
+		got := s.probe("nested-lateack:" + shape)
+		for _, want := range []string{"trunk=none", "media=alive", "moved40000=false", "moved40002=false"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+	}
+}
+
+// The same in the PRACK of a reliable 183 that carried the offer (a late-offer call with 100rel); a PRACK is answered, so the refusal is checked too.
+func TestNestedMultipartSDPInAPRACKIsAnchoredAndKeptAndAnAmbiguousOneIsNotRelayed(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, shape := range []string{"alt", "related", "mixed-alt", "mixed"} {
+		got := s.probe("nested-prack:" + shape)
+		for _, want := range []string{"trunk=PRACK", "moved40000=true", "cl=true", "anchored=true", "kept=true", "ct=true"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+	}
+	for _, shape := range []string{"two-sdp", "deep", "alt-leak", "alt-cand", "alt-nbsp", "alt-vt"} {
+		got := s.probe("nested-prack:" + shape)
+		for _, want := range []string{"trunk=none", "media=alive", "moved40000=false", "moved40002=false"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", shape, got, want)
+			}
+		}
+		if !strings.Contains(got, `caller="SIP/2.0 488`) && !strings.Contains(got, `caller="SIP/2.0 503`) {
+			t.Errorf("%s: the PRACK was not refused with a 488 or a 503: %q", shape, got)
+		}
+	}
+}
