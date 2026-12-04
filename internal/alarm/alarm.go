@@ -92,6 +92,16 @@ var Catalogue = []Def{
 	{"invite.refused", Major, "Calls were refused with a 503 over a trunk's call limit or rate of calls"},
 	{"invite.ratelimited", Minor, "INVITEs were refused with a 503 over a source's rate or the global rate: a flood (a spoofed source can cause it), or a peer sending more than its limit"},
 	{"emergency.refused", Critical, "An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate)"},
+	{"ha.peer.lost", Major, "The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold)"},
+	{"ha.path.lost", Minor, "One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer"},
+	{"ha.gateway.lost", Major, "This node cannot reach the upstream gateway: it never takes over while this lasts, and an active node hands over when its standby says, on both paths, that it reaches the gateway and can take over"},
+	{"ha.failover", Major, "The active role changed from one node to the other: the node that took over and the reason are in the alarm text, with the result of the fence when there was one"},
+	{"ha.split.brain", Critical, "Both nodes say they are active: the node with the higher term (then the lower node id) stays active and the other steps down, but calls and registrations may have been split in the meantime"},
+	{"ha.fence.hold", Major, "The standby has found the active node silent and is not taking over: no BMC is configured, or the fence failed, and the site's choice is to wait for an operator"},
+	{"ha.fence.failed", Major, "The attempt to power off the peer through its BMC failed: the standby has not taken over (or has, if the site chose to promote on a failed fence, with the risk of two active nodes)"},
+	{"ha.send.failing", Major, "Heartbeats cannot be sent on a path to the peer: the route is gone or a firewall refuses them, and the peer sees this node as lost on it"},
+	{"ha.heartbeat.refused", Minor, "Packets on a heartbeat path were refused: from an address that is not the peer, not authentic, or sent for the other path (a probe, a misconfigured key, or a copied configuration with the same node id)"},
+	{"ha.key.invalid", Critical, "The shared key of the pair is missing, unreadable or unsafe: this node cannot authenticate its peer, it will not take over, and the peer sees it as lost"},
 	{"alarm.delivery.failing", Major, "Alarms cannot be delivered to a destination"},
 }
 
