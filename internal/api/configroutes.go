@@ -432,7 +432,7 @@ func checkCandidateKeys(raw []byte) error {
 func AuditConfigEvents(cs *cfgstore.Store, log *audit.Log, logf func(string, ...any)) {
 	cs.SetNotify(func(e cfgstore.Event) {
 		result := audit.ResultOK
-		if e.Kind == "revert.failed" || e.Kind == "revert.abandoned" {
+		if e.Kind == "revert.failed" || e.Kind == "revert.abandoned" || e.Kind == "reapply.failed" {
 			result = audit.ResultError
 		}
 		if _, err := log.Append(audit.Event{Actor: "system", Action: "config." + e.Kind, Target: "config", Result: result, Detail: e.Detail}); err != nil {

@@ -10,8 +10,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -52,15 +54,34 @@ func uidOf(name string) (int, bool) {
 	return uid, err == nil
 }
 
+// reloadResult says whether the service read the profile: kamcmd exits 0 when the answer is a fault ("error: 500 - ..."), so the reply is what is read.
+func reloadResult(out []byte, err error) error {
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(out, []byte("Ok.")) {
+		return errors.New("the signalling service did not say it read the profile")
+	}
+	return nil
+}
+
 func reloadSignalling() error {
 	ctx, cancel := context.WithTimeout(context.Background(), reloadLimit)
 	defer cancel()
-	return exec.CommandContext(ctx, kamcmd, "-s", kamailioCtl, "tls.reload").Run() //nolint:gosec // a fixed program with fixed arguments
+	out, err := exec.CommandContext(ctx, kamcmd, "-s", kamailioCtl, "tls.reload").Output() //nolint:gosec // a fixed program with fixed arguments
+	return reloadResult(out, err)
 }
 
 func run(args []string, stdout, stderr io.Writer, reload func() error, euid int) int {
 	if len(args) == 0 {
 		return usage(stderr)
+	}
+	if args[0] == "reload" { // the unit of the signalling service runs this for a reload: it fails when the service did not read the profile
+		if err := reload(); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-crl: the TLS profile was not read:", err)
+			return 1
+		}
+		return 0
 	}
 	fs := flag.NewFlagSet("osbc-crl "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)

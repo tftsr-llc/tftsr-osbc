@@ -73,7 +73,7 @@ var maxCanonical = config.MaxConfigBytes
 // Event is something that happened to the configuration without a request: a commit that was not confirmed and was reverted, a revert
 // that failed or was given up, a change an earlier run did not finish. The service records them in the audit log.
 type Event struct {
-	Kind   string // "revert", "revert.failed", "revert.abandoned", "commit.interrupted"
+	Kind   string // "revert", "revert.failed", "revert.abandoned", "commit.interrupted", "reapply", "reapply.failed"
 	Detail map[string]string
 }
 
@@ -714,6 +714,22 @@ func (s *Store) applyConfirmed(c config.Config) error {
 	return nil
 }
 
+// reapplyConfirmed is applyConfirmed for a configuration that is already running, by an applier that can tell a reapply from a change (a reload where a
+// restart is not needed).
+func (s *Store) reapplyConfirmed(c config.Config) error {
+	a, ok := s.applier.(interface{ Reapply(config.Config) error })
+	if !ok {
+		return s.applyConfirmed(c)
+	}
+	if err := a.Reapply(c); err != nil {
+		return fmt.Errorf("%w: %w", ErrApply, err)
+	}
+	if err := s.confirmNetwork(c); err != nil {
+		return &unsettled{fmt.Errorf("%w: the configuration is live but its network was not confirmed: %w", ErrApply, err)}
+	}
+	return nil
+}
+
 // netRenderDigest is the digest of the network files the configuration is rendered to ("" with no interfaces): what the host's network will be.
 func netRenderDigest(c config.Config) string {
 	if len(c.Interfaces) == 0 {
@@ -901,6 +917,29 @@ func (s *Store) Confirm(actor string) error {
 	s.sweepLocked()
 	_ = actor
 	return nil
+}
+
+// Reapply makes the running configuration live again, as it is, with no new version: what it is rendered to depends on more than the configuration (the
+// revocation lists that are kept), and that changed. It does nothing (false, nil) with no running configuration, or while a commit waits to be confirmed or a
+// change is unfinished (the next Tick settles it, and the render then takes the new state). The notifier is told why, and when it failed.
+func (s *Store) Reapply(reason string) (bool, error) {
+	if !s.commitMu.TryLock() { // a commit, a revert or a rollback is running: it renders what is good as it goes, and the next reading asks again
+		return false, nil
+	}
+	defer s.commitMu.Unlock()
+	s.mu.Lock()
+	if s.run == nil || s.st.Intent != nil || s.st.Pending != nil {
+		s.mu.Unlock()
+		return false, nil
+	}
+	c := *s.run
+	s.mu.Unlock()
+	if err := s.reapplyConfirmed(c); err != nil { // the network of a configuration that was confirmed is confirmed again: nothing is left to revert
+		s.emit(Event{Kind: "reapply.failed", Detail: map[string]string{"reason": clip(reason), "error": clip(err.Error())}})
+		return false, err
+	}
+	s.emit(Event{Kind: "reapply", Detail: map[string]string{"reason": clip(reason)}})
+	return true, nil
 }
 
 // Tick reverts a commit whose confirmation did not come in time, and puts right a change an earlier run did not finish. It returns true

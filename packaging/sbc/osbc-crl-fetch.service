@@ -7,6 +7,8 @@
 
 [Unit]
 Description=OSBC certificate revocation lists (fetch)
+# no start limit: one that is hit would fail osbc-crl-fetch.path until the next boot (osbc-apply writes the sources in several steps)
+StartLimitIntervalSec=0
 After=network-online.target
 Wants=network-online.target
 

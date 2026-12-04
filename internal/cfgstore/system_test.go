@@ -479,6 +479,62 @@ func TestAKeptRevocationListIsNamedInTheTLSProfileAndItsArrivalRestarts(t *testi
 	}
 }
 
+// A change of the TLS profile alone (a revocation list that arrives or ends) is read by the running service on a reload: a restart would drop every call.
+func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
+	a, st, root := newApplier(t)
+	reloads, reloadErrs := 0, []error{}
+	a.Reload = func(context.Context) error {
+		reloads++
+		if len(reloadErrs) > 0 {
+			e := reloadErrs[0]
+			reloadErrs = reloadErrs[1:]
+			return e
+		}
+		return nil
+	}
+	c := cfg(5060)
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{
+		{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key"},
+		{Name: "carrier", CAFile: "/etc/osbc/tls/carrier-ca.pem", CRLURLs: []string{"http://crl.example.net/ca.crl"}},
+	}
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "tlspbx", Host: "tls.example.com", Port: 5071, Transport: "tls", TLSContext: "carrier"})
+	kept := false
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{CRLKept: map[string]bool{"carrier": kept}} }
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	restarts := st.restarts
+	kept = true
+	if err := a.Reapply(c); err != nil {
+		t.Fatal(err)
+	}
+	if st.restarts != restarts || reloads != 1 {
+		t.Errorf("%d restarts, %d reloads", st.restarts-restarts, reloads)
+	}
+	// a load that fails puts the profile back and loads it again; nothing is restarted
+	b, _ := os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
+	kept, reloadErrs = false, []error{errors.New("the service refused the profile")}
+	if err := a.Reapply(c); err == nil {
+		t.Error("a refused load was reported as done")
+	}
+	after, _ := os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
+	if string(after) != string(b) || st.restarts != restarts || reloads != 3 {
+		t.Errorf("%d restarts, %d reloads, profile put back: %v", st.restarts-restarts, reloads, string(after) == string(b))
+	}
+	// an operator's change of the profile alone is a restart (a peer that was just made untrusted must not stay connected on the old context)
+	kept = false // (the failed load left the profile as it was: with the list named)
+	if err := a.Apply(c); err != nil || st.restarts != restarts+1 || reloads != 3 {
+		t.Errorf("%v %d restarts %d reloads", err, st.restarts-restarts, reloads)
+	}
+	restarts++
+	// a change of anything else is a restart, whoever asks
+	c.Trunks[0].Port = 5099
+	if err := a.Reapply(c); err != nil || st.restarts != restarts+1 {
+		t.Errorf("%v %d", err, st.restarts-restarts)
+	}
+}
+
 func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing.T) {
 	a, st, _ := newApplier(t)
 	var told []map[string]bool
@@ -490,5 +546,15 @@ func TestTheHostIsToldWhatWasRenderedOnlyWhenTheConfigurationWentLive(t *testing
 	st.checkErr = errors.New("kamailio -c failed")
 	if err := a.Apply(cfg(5061)); err == nil || len(told) != 1 {
 		t.Errorf("a configuration that did not go live was reported: %v %v", err, told)
+	}
+}
+
+// A service that is not running cannot be told to reload: the command starts it, so that a change of the profile can bring a stopped service back.
+func TestTheDefaultReloadStartsAServiceThatIsNotRunning(t *testing.T) {
+	if got := strings.Join(reloadCommand, " "); got != "/usr/bin/systemctl reload-or-restart kamailio" {
+		t.Errorf("%s", got)
+	}
+	if NewSystemApplier("/").Reload == nil {
+		t.Error("no reload")
 	}
 }

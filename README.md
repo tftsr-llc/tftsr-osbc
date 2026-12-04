@@ -41,6 +41,8 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 - **Licensing:** a free tier (5 concurrent calls), signed offline licenses with entitlements (unlimited PSAP capacity, editions, perpetual licenses, HA pairs), a grace
   period, a clock-rollback defence ([LICENSING.md](docs/LICENSING.md)).
 
+**Certificate revocation:** a TLS context with `crl_urls` has its lists fetched every 6 hours by `osbc-crl` (an unprivileged user, the only part with network access), checked again by root with no network against the context's authorities, and enforced by the signalling service; alarms say when a list is missing, running out, ended or cannot be fetched, and the running configuration is applied again when a list is installed or ends ([ALARMS.md](docs/ALARMS.md#revocation-lists)).
+
 **Alarms and monitoring** ([ALARMS.md](docs/ALARMS.md), [MONITORING.md](docs/MONITORING.md))
 - A persistent alarm engine (a closed catalogue, acknowledgement by a named user, a 24-hour repeat of critical alarms) with alarms for the license, the clock, the signalling
   service, the media relay, TLS trunks and refused emergency calls.
@@ -52,7 +54,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 security-relevant scenarios.
 
 Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA and state replication, the HA link,
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, the alarms and the re-apply that complete certificate revocation list handling (the lists themselves are fetched every 6 hours from the configured addresses by `osbc-crl`, checked against the context's authorities, and enforced by the signalling service), and the MSRP relay.
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, and the MSRP relay.
 
 ## Docs
 

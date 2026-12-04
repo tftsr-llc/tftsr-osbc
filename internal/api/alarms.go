@@ -184,6 +184,14 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
 	}
+	if s.deps.CRLContexts != nil && s.deps.CRLInstall != nil {
+		cc, ids, why := s.crlConditions()
+		conds = append(conds, cc...)
+		managed = append(managed, ids...)
+		if why != "" {
+			defer s.reapplyForLists(why)
+		}
+	}
 	err := s.deps.Alarms.Sync(managed, conds)
 	if mark != 0 {
 		if err != nil {

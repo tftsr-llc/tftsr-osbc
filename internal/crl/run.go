@@ -3,7 +3,10 @@
 package crl
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 )
@@ -99,3 +102,47 @@ func Installed(final string, srcs []Source, rendered []string, now time.Time) In
 
 // fetchHook is for the tests: it is called before a context is fetched.
 var fetchHook func(context string)
+
+const (
+	// FetchStatusMaxAge and InstallStatusMaxAge are how old a published state may be and still be believed: the fetcher runs every hour, the installer every
+	// five minutes.
+	FetchStatusMaxAge   = 3 * time.Hour
+	InstallStatusMaxAge = 30 * time.Minute
+	maxStatus           = 1 << 20
+)
+
+// ErrStatusStale says a published state is older than it may be: the program that writes it is not running.
+var ErrStatusStale = errors.New("the state is old")
+
+func readStatus(path string, v any, at func() time.Time, maxAge time.Duration, now time.Time) error {
+	b, err := readRegular(path, maxStatus)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errors.New("the state cannot be read")
+	}
+	switch t := at(); {
+	case t.After(now.Add(5 * time.Minute)):
+		return errors.New("the state is from the future")
+	case now.Sub(t) >= maxAge:
+		return ErrStatusStale
+	}
+	return nil
+}
+
+// ReadFetchStatus reads what the fetcher published.
+func ReadFetchStatus(path string, now time.Time) (FetchStatus, error) {
+	var st FetchStatus
+	err := readStatus(path, &st, func() time.Time { return st.Time }, FetchStatusMaxAge, now)
+	return st, err
+}
+
+// ReadInstallStatus reads what the installer published.
+func ReadInstallStatus(path string, now time.Time) (InstallStatus, error) {
+	var st InstallStatus
+	err := readStatus(path, &st, func() time.Time { return st.Time }, InstallStatusMaxAge, now)
+	return st, err
+}

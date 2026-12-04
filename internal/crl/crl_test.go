@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -589,5 +590,40 @@ func TestTheContextsThatWaitedLongestAreTriedFirstAndOnesLeftOutSayWhy(t *testin
 		if e.Context == "first" && !strings.Contains(e.Error, "out of time") {
 			t.Errorf("a context left out does not say so: %+v", e)
 		}
+	}
+}
+
+func TestThePublishedStatesAreReadBackAndOnesThatAreOldOrOddAreNot(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "fetch.json")
+	if _, err := ReadFetchStatus(f, t0); err == nil {
+		t.Error("no file, no status")
+	}
+	want := FetchStatus{Time: t0.Add(-time.Hour), Entries: []FetchEntry{{Context: "psap", LastOK: t0.Add(-2 * time.Hour)}}}
+	if err := PublishJSON(f, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadFetchStatus(f, t0)
+	if err != nil || len(got.Entries) != 1 || got.Entries[0].Context != "psap" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := ReadFetchStatus(f, t0.Add(FetchStatusMaxAge)); !errors.Is(err, ErrStatusStale) {
+		t.Errorf("an old fetch status: %v", err)
+	}
+	i := filepath.Join(dir, "status.json")
+	_ = PublishJSON(i, InstallStatus{Time: t0, Kept: []string{"psap"}, Rendered: []string{}})
+	if _, err := ReadInstallStatus(i, t0.Add(InstallStatusMaxAge)); !errors.Is(err, ErrStatusStale) {
+		t.Errorf("an old install status: %v", err)
+	}
+	if _, err := ReadInstallStatus(i, t0.Add(-time.Hour)); err == nil {
+		t.Error("a status from the future")
+	}
+	_ = os.WriteFile(i, []byte(`{"time":"2026-12-03T12:00:00Z","junk":1}`), 0o644) //nolint:gosec // a file of the test
+	if _, err := ReadInstallStatus(i, t0); err == nil {
+		t.Error("an unknown field was accepted")
+	}
+	_ = os.WriteFile(i, bytes.Repeat([]byte(" "), 2<<20), 0o644) //nolint:gosec // a file of the test
+	if _, err := ReadInstallStatus(i, t0); err == nil {
+		t.Error("a file over the limit was read")
 	}
 }

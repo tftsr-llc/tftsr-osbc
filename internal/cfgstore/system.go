@@ -35,6 +35,12 @@ const (
 // (a rolling change of the standby first).
 var restartCommand = []string{"/usr/bin/systemctl", "restart", "kamailio"}
 
+// reloadCommand makes Kamailio read its TLS profile again (the unit's ExecReload runs `kamcmd tls.reload`, with the rights the helper has not): calls in
+// progress go on (and a service that is not running is started). Used when the profile is the only file that changed and the apply is a Reapply (a
+// revocation list that arrives or ends): a reload leaves the connections that are up on the context they were made with, which is no way to take trust away
+// from a peer the operator has just changed.
+var reloadCommand = []string{"/usr/bin/systemctl", "reload-or-restart", "kamailio"}
+
 // restartMediaCommand makes the media relay read a new configuration (its interfaces are read only when it starts). The sessions it holds
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
@@ -77,6 +83,9 @@ type SystemApplier struct {
 	AfterApply func(config.Config, render.Runtime)
 	Check      func(context.Context) error
 	Restart    func(context.Context) error
+	// Reload makes the running service read its TLS profile again; it is used instead of Restart when that is the only file of the service that changed.
+	// Nil means a restart.
+	Reload func(context.Context) error
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
 	RestartMedia func(context.Context) error
@@ -100,6 +109,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		Root:         root,
 		Check:        func(ctx context.Context) error { return run(ctx, checkCommand(root)) },
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
+		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
 		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 
@@ -146,9 +156,15 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 // Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
-func (a *SystemApplier) Apply(c config.Config) error {
+func (a *SystemApplier) Apply(c config.Config) error { return a.applyOnce(c, false) }
+
+// Reapply makes the configuration live again as it is, because what it renders to changed (the revocation lists): a change of the TLS profile alone is then a
+// reload of the signalling service and not a restart.
+func (a *SystemApplier) Reapply(c config.Config) error { return a.applyOnce(c, true) }
+
+func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
 	netPending := false
-	err := a.apply(c, &netPending)
+	err := a.apply(c, &netPending, reloadOK)
 	if err != nil && netPending {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
@@ -170,19 +186,19 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 	return a.Network.Confirm(ctx, tag)
 }
 
-func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
+func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) error {
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
 	}
-	err := a.applyWith(c, rt, netPending)
+	err := a.applyWith(c, rt, netPending, reloadOK)
 	if err == nil && a.AfterApply != nil {
 		a.AfterApply(c, rt) // what the host keeps beside the files (where the revocation lists come from, and which contexts the profile names a list for)
 	}
 	return err
 }
 
-func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool) error {
+func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
 	ent := license.Free()
 	if a.Entitlements != nil {
 		ent = a.Entitlements()
@@ -317,9 +333,19 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 		}
 		return nil
 	}
+	// the TLS profile alone changed (and the rules, which the service does not read): a load of the profile, not a restart that drops every call
+	onlyTLS := reloadOK && a.Reload != nil && !media && slices.Contains(changed, "tls.cfg")
+	for _, f := range changed {
+		if f != "tls.cfg" && f != "osbc.nft" {
+			onlyTLS = false
+		}
+	}
 	restartKamailio := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
+		if onlyTLS {
+			return a.Reload(ctx)
+		}
 		return a.Restart(ctx)
 	}
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.

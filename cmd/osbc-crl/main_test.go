@@ -169,13 +169,42 @@ func TestTheUnitsKeepTheNetworkAndTheTrustApart(t *testing.T) {
 	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl 0750 root kamailio -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-staging 0750 osbc-crl osbc-crl -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-sources 0750 root osbc-crl -") {
 		t.Error("the directories")
 	}
+	if !strings.Contains(read("packaging/sbc/osbc-hardening.conf"), "\nExecReload=/usr/sbin/osbc-crl reload\n") {
+		t.Error("a reload of the signalling service does not read the TLS profile")
+	}
 	cf := read("packaging/sbc/Containerfile")
-	for _, want := range []string{"./cmd/osbc-crl", "useradd --system --uid 253", "osbc-crl-fetch.timer", "osbc-crl-install.path", "osbc-crl-install.timer", "/usr/sbin/osbc-crl"} {
+	for _, want := range []string{"./cmd/osbc-crl", "useradd --system --uid 253", "osbc-crl-fetch.timer", "osbc-crl-fetch.path", "osbc-crl-install.path", "osbc-crl-install.timer", "/usr/sbin/osbc-crl"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the image lacks %q", want)
 		}
 	}
 	if !strings.Contains(read("packaging/sbc/osbc-apply.service"), "/var/lib/osbc-crl-sources") || strings.Contains(read("packaging/sbc/osbc-apply.service"), "osbc-crl-staging") {
 		t.Error("osbc-apply cannot write the sources")
+	}
+}
+
+// kamcmd exits 0 when the service answers with a fault ("error: 500 - ..."): only the reply says whether the profile was read.
+func TestAReloadIsDoneOnlyWhenTheServiceSaysSo(t *testing.T) {
+	for _, c := range []struct {
+		out string
+		err error
+		ok  bool
+	}{
+		{"Ok. TLS configuration reloaded.\n", nil, true},
+		{"error: 500 - Error while loading TLS configuration file (consult server log)\n", nil, false},
+		{"", nil, false},
+		{"Ok. TLS configuration reloaded.\n", os.ErrDeadlineExceeded, false},
+		{"Ok but", nil, false},
+	} {
+		if err := reloadResult([]byte(c.out), c.err); (err == nil) != c.ok {
+			t.Errorf("%q %v: %v", c.out, c.err, err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"reload"}, &out, &errb, func() error { return os.ErrDeadlineExceeded }, 1000); code == 0 {
+		t.Error("a failed reload exits 0")
+	}
+	if code := run([]string{"reload"}, &out, &errb, func() error { return nil }, 1000); code != 0 {
+		t.Errorf("a good one exits %d", code)
 	}
 }

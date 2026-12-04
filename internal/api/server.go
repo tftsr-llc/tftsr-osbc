@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -159,6 +160,12 @@ type Deps struct {
 	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
 	Signalling func() (sigstatus.Status, error)
 	TLSTrunks  func() []string
+	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
+	// live again (with the lists that are good now): see crlalarm.go.
+	CRLContexts func() []string
+	CRLFetch    func() (crl.FetchStatus, error)
+	CRLInstall  func() (crl.InstallStatus, error)
+	Reapply     func(reason string) (bool, error)
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
@@ -275,6 +282,8 @@ type Server struct {
 	writes   map[string]*bucket // the changes each authenticated caller may still make
 	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
 	sig      sigTracker
+	crlAl    crlTracker
+	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
 	disk     diskTracker
 }

@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-crl-fetch.path: a context that is new, or whose addresses changed, has its first fetch as soon as osbc-apply has written
+# where the lists come from (the fetcher decides what is due: nothing else is fetched sooner than its time).
+[Unit]
+Description=OSBC certificate revocation lists, sources changed
+
+[Path]
+PathChanged=/var/lib/osbc-crl-sources
+Unit=osbc-crl-fetch.service
+
+[Install]
+WantedBy=multi-user.target
