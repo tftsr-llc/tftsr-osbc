@@ -1,0 +1,50 @@
+# HA configuration replication (M4.5)
+
+The active node of a pair owns the configuration. Its shared part (`config.Shared`: trunks, routes, TLS, listen, relay, virtual addresses, HA policy) is
+pushed to the standby after each commit; the node-local part (interface addresses, `ha.node_id`, heartbeat paths, BMC) is never sent.
+
+## Who does what
+
+| Piece | Runs in | Why |
+|---|---|---|
+| Authenticated transport (a request out, a request in, one answer back) | `osbc-ha` | it alone can read the pair key (`/etc/osbc-ha/key`, the folder is 0700 of its own user, the file 0400); it knows nothing of the configuration and carries bounded opaque frames |
+| Policy: what to send, validation, staging, applying | the management service (`osbc-api`) | it owns the store; it never sees the key |
+| The two meet | unix sockets | `/run/osbc-ha/sync.sock` (osbc-ha listens; the management service calls) and `/run/osbc-api/replica.sock` (the management service listens; osbc-ha calls). Each is mode 0660 in a 0750 folder of the listening service, with the other service's group only; every accept checks the peer's uid (`SO_PEERCRED`: the management service on `sync.sock`, `osbc-ha` on `replica.sock`) and logs a refusal; frames on them have the same size limit |
+
+## Wire protocol (osbc-ha to osbc-ha)
+
+TCP on the heartbeat link, port `config.HASyncPort` (7912), from the node's own link address to the peer's; the firewall admits it on that link only. A
+connection from any other address is closed before a byte is read.
+
+1. The server sends a 16-byte nonce `Ns`.
+2. The client sends a nonce `Nc` and `MAC(k, "c" || idClient idServer || Ns || Nc)`. The node ids (1 and 2) are in every proof, so a node's own connection bounced back to its own server is refused.
+3. The server checks it, then sends `MAC(k, "s" || ids || Ns || Nc)`; the client checks it. The labels stop a reflected answer standing for the other side's.
+4. The client sends one request frame: 4-byte length, payload, `MAC(ks, seq 0 || length || payload)`. The server sends one answer frame the same way with seq 1.
+   `ks = HMAC(k, "sess" || ids || Ns || Nc)`. Frames are limited to `config.MaxConfigBytes` plus 64 KiB; a longer length is refused before it is read.
+5. The connection closes. The handshake has a deadline of 3 s and the rest of the connection 15 s; a handler that does not return in 90 s is answered with a refusal "timed out" (and the client waits 150 s, longer than all of it). One connection is served at a time; a failed one costs the peer a pause.
+
+The listener is bound to the node's own link address, never to a wildcard; a link-local peer address is named with its interface (`fe80::2%eth1`) and is compared with it.
+
+The payload is not encrypted, only authenticated. `config.Shared` must carry no secret (TLS contexts are file paths; trunks have no credentials); a test fails if a field of it is named like one. A field that must hold a secret needs the frames encrypted first.
+
+`k = HMAC(pair key, "osbc-ha-sync-v1")`, so the heartbeat key and this one never stand for each other.
+
+## Push (active node)
+
+After a commit is applied and confirmed, the management service sends `offer` = `{digest, revision, shared JSON}` and waits for the answer; then `apply` with
+the digest. The standby answers `staged` or a refusal with its reason. Failures are retried with a back-off and raise the alarm `ha.replica.behind` (the
+standby's last acknowledged digest differs from the active node's running one for more than a minute); a refusal raises `ha.replica.refused` with the reason.
+
+## Receive (standby)
+
+The standby's store is read-only while the HA status says it is the standby: `SetCandidate`, `Commit` and `Import` refuse with "this node is the standby of
+the pair; change the configuration on the active node". It accepts an `offer` only from the socket of osbc-ha (the uid of the caller is checked), and only while it is the standby (otherwise an offer that came back to the active node is a refusal and an alarm, not an acknowledgement), parses it with `config.ParseShared`, joins
+it with its own local part, validates, applies to it the same checks as to a local commit (the TLS paths stay inside the folders a local commit may name, so a pushed path cannot point at the pair key), and checks the rendered Kamailio configuration with `kamailio -c` on its own binaries. It keeps the result as the
+staged version and applies it only on `apply` (and, after a failover, when it becomes active and finds a staged version that the active node had told it to apply but whose apply did not finish; a version that was offered and never applied is dropped, because the active node never confirmed it). The certificate and key files behind the TLS paths are not replicated: they must exist on the standby, or every offer that names them is refused.
+After a failover its store is the owner.
+
+## Slices
+
+- M4.5b1 transport in `osbc-ha` (this document, `internal/ha/sync*.go`).
+- M4.5b2 the standby store: read-only mode and the receiver.
+- M4.5b3 the sender, alarms, firewall rule, `osbc-ha.service` and tmpfiles for the sockets, live two-node test.

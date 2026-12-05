@@ -3,7 +3,6 @@
 package ha
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -133,20 +132,8 @@ func NewTracker(id int, key []byte, epoch uint64, dead time.Duration) (*Tracker,
 	if id != 1 && id != 2 {
 		return nil, errors.New("ha: the node id is 1 or 2")
 	}
-	if len(key) != KeySize {
-		return nil, errors.New("ha: the key is 32 bytes")
-	}
-	zero := true
-	for _, b := range key {
-		if b != 0 {
-			zero = false
-		}
-	}
-	if zero {
-		return nil, errors.New("ha: the key is all zeros")
-	}
-	if bytes.Equal(key, bytes.Repeat(key[:1], KeySize)) {
-		return nil, errors.New("ha: the key is one byte repeated")
+	if err := checkKey(key); err != nil {
+		return nil, err
 	}
 	if dead <= 0 {
 		return nil, errors.New("ha: the dead time is positive")

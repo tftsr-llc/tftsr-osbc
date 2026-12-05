@@ -22,7 +22,9 @@ const (
 	DefaultHeartbeatMS = 500
 	MaxDeadMS          = 60000
 	// HAHeartbeatPort is the UDP port of the heartbeats of the pair, on both paths: the service binds it, the firewall lets the peer in on it.
-	HAHeartbeatPort     = 7911
+	HAHeartbeatPort = 7911
+	// HASyncPort is the TCP port of the configuration replication between the nodes, on the heartbeat link only.
+	HASyncPort          = 7912
 	HACredentialsFolder = "/etc/osbc-ha/" //nolint:gosec // a folder name, not a credential
 
 	FenceIPMI = "ipmi"
