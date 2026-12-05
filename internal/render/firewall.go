@@ -197,6 +197,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 	if c.HA != nil {
 		switch l.Role {
 		case config.RoleHA:
+			rules = append(rules, syncRule(c.HA.Link, own4, own6)...) // before the heartbeat rule, which stays the last
 			rules = append(rules, heartbeatRule(c.HA.Link, own4, own6)...)
 		case config.RoleManagement:
 			rules = append(rules, heartbeatRule(c.HA.Second, own4, own6)...)
@@ -342,7 +343,7 @@ func weakHostGuard(link, family string, own []string) string {
 func heartbeatRule(p config.HAPath, own4, own6 []netip.Addr) []string {
 	local, err1 := netip.ParseAddr(p.Local)
 	peer, err2 := netip.ParseAddr(p.Peer)
-	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() {
+	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() || local.Zone() != "" || peer.Zone() != "" { // a zone may hold any text: it is no part of a path
 		return nil
 	}
 	fam, own := "ip", own4
@@ -353,4 +354,22 @@ func heartbeatRule(p config.HAPath, own4, own6 []netip.Addr) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("%s saddr %s %s daddr %s udp sport %d udp dport %d accept", fam, peer, fam, local, config.HAHeartbeatPort, config.HAHeartbeatPort)}
+}
+
+// syncRule lets the peer open the connection on which the pair's configuration travels (the HA link only): from the peer's address on the path to this node's
+// address on it, to the sync port. What comes back on a connection this node opened is let in as any established flow.
+func syncRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	local, err1 := netip.ParseAddr(p.Local)
+	peer, err2 := netip.ParseAddr(p.Peer)
+	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() || local.Zone() != "" || peer.Zone() != "" { // a zone may hold any text: it is no part of a path
+		return nil
+	}
+	fam, own := "ip", own4
+	if local.Is6() {
+		fam, own = "ip6", own6
+	}
+	if !contains(own, local) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s saddr %s %s daddr %s tcp dport %d ct state new accept", fam, peer, fam, local, config.HASyncPort)}
 }

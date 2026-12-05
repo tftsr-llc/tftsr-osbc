@@ -77,4 +77,4 @@ the TLS paths are not replicated: they must exist on the standby, or every offer
 
 - M4.5b1 transport in `osbc-ha` (this document, `internal/ha/sync*.go`).
 - M4.5b2 the standby store: the gate on the shared part, `Stage`/`ApplyStaged`/`DropStaged` and the handler (`internal/cfgstore/replica.go`).
-- M4.5b3 the sender, alarms, firewall rule, `osbc-ha.service` and tmpfiles for the sockets, live two-node test.
+- M4.5b3 the sender, alarms, firewall rule (HA link only, `render.syncRule`), `osbc-ha.service` and tmpfiles for the sockets (done); the live two-node test is M4.7.

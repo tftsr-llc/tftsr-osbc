@@ -491,3 +491,64 @@ func TestTheHostMayBindTheVirtualAddressesBeforeItHoldsThem(t *testing.T) {
 		}
 	}
 }
+
+// The configuration of the pair travels over TCP on the HA link only: new connections from the peer's address on that path to this node's, to the sync port.
+func TestTheSyncPortIsLetInOnTheHALinkFromThePeerOnly(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	ha, mgmt, svc := chainOf(t, r, "eno4"), chainOf(t, r, "bond0"), chainOf(t, r, "eno3.100")
+	if !strings.Contains(ha, "ip saddr 172.16.0.2 ip daddr 172.16.0.1 tcp dport 7912 ct state new accept") {
+		t.Errorf("the HA link:\n%s", ha)
+	}
+	if strings.Contains(mgmt, "7912") || strings.Contains(svc, "7912") {
+		t.Errorf("the sync port is open on a link that is not the HA link:\n%s\n%s", mgmt, svc)
+	}
+	lines := strings.Split(strings.TrimSpace(ha), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) != "drop" || !strings.Contains(lines[len(lines)-2], "7911") {
+		t.Errorf("the heartbeat rule is no longer the last before the drop:\n%s", ha)
+	}
+	if i := strings.Index(r, "\tchain link_"); i < 0 || strings.Contains(r[:i], "7912") {
+		t.Errorf("the port is in the input chain")
+	}
+}
+
+func TestNoPairMeansNoSyncPort(t *testing.T) {
+	if r := firewall(t, nicConfig()); strings.Contains(r, "7912") {
+		t.Errorf("a sync port without a pair:\n%s", r)
+	}
+}
+
+func TestTheSyncRuleIsOnTheFamilyOfThePathAndRefusesWhatCannotBeRight(t *testing.T) {
+	own4 := []netip.Addr{netip.MustParseAddr("172.16.0.1")}
+	own6 := []netip.Addr{netip.MustParseAddr("fd00:1::1")}
+	for name, p := range map[string]config.HAPath{
+		"local not the link's": {Local: "172.16.0.9", Peer: "172.16.0.2"},
+		"mixed families":       {Local: "172.16.0.1", Peer: "fd00:1::2"},
+		"no peer":              {Local: "172.16.0.1", Peer: "x"},
+		"a text":               {Local: "172.16.0.1", Peer: "172.16.0.2; drop"},
+	} {
+		if r := syncRule(p, own4, own6); r != nil {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	r := syncRule(config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}, own4, own6)
+	if len(r) != 1 || r[0] != "ip6 saddr fd00:1::2 ip6 daddr fd00:1::1 tcp dport 7912 ct state new accept" {
+		t.Errorf("%v", r)
+	}
+}
+
+// netip accepts any text in the zone of an IPv6 address: a path with one is no path, whatever the validation before it says.
+func TestAPathWithAZoneInAnAddressGivesNoRule(t *testing.T) {
+	own6 := []netip.Addr{netip.MustParseAddr("fd00:1::1")}
+	for _, p := range []config.HAPath{
+		{Local: "fd00:1::1", Peer: "fd00:1::2%x accept\n\t\ttcp dport 22"},
+		{Local: "fd00:1::1", Peer: "fd00:1::2%eth0"},
+		{Local: "fd00:1::1%eth0", Peer: "fd00:1::2"},
+	} {
+		if r := syncRule(p, nil, own6); r != nil {
+			t.Errorf("sync %q: %v", p.Peer, r)
+		}
+		if r := heartbeatRule(p, nil, own6); r != nil {
+			t.Errorf("heartbeat %q: %v", p.Peer, r)
+		}
+	}
+}
