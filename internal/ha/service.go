@@ -97,6 +97,11 @@ loop:
 		}
 	}
 	rcancel()
+	if r, ok := s.Node.Alarms.(interface{ Retire() error }); ok {
+		if err := r.Retire(); err != nil {
+			out = errors.Join(out, fmt.Errorf("ha: the status could not be written at the end: %w", err))
+		}
+	}
 	waited := time.After(5 * time.Second) // one wait for both: the unit's stop time has room for five seconds
 	select {
 	case <-relayDone:
@@ -114,6 +119,28 @@ loop:
 		}
 	}
 	return out
+}
+
+// Retire says that the service has ended: the file is written again with the role "unknown", so that no one goes on trusting the role it last had.
+func (f *StatusFile) Retire() error {
+	f.mu.Lock()
+	f.retired = true
+	conds := f.lastC
+	f.mu.Unlock()
+	return f.Sync(nil, conds)
+}
+
+// roleName is the word for a role in the status file.
+func roleName(r Role) string {
+	switch r {
+	case Standby:
+		return "standby"
+	case Active:
+		return "active"
+	case Promoting:
+		return "promoting"
+	}
+	return "unknown"
 }
 
 // oneLine is a text made safe for one line of a log: control characters become spaces, and it is cut at 300 bytes.
@@ -158,7 +185,7 @@ func (l *rateLog) err(err error) {
 }
 
 // statusRefresh is how often an unchanged status is written again, so that its time shows the service is alive.
-const statusRefresh = 10 * time.Second
+const statusRefresh = 2 * time.Second
 
 // StatusFile publishes the alarm conditions of the HA service as a file that the management service reads (as it reads the status of the signalling service) and
 // raises the alarms from: this service does not hold the alarm state, a user of its own cannot write it. The file says when it was written; a reader must take a
@@ -166,9 +193,15 @@ const statusRefresh = 10 * time.Second
 type StatusFile struct {
 	Path string
 	Now  func() time.Time // time.Now by default
-	mu   sync.Mutex
-	last []byte
-	at   time.Time
+	// State, if set, gives the node's role and term, which the file carries too (the management service needs them: only the standby takes the active node's
+	// configuration). Assemble sets it.
+	State func() State
+	// retired is set when the service ends: the file then says "unknown", so that a reader does not go on trusting the role of a service that is gone.
+	retired bool
+	lastC   []alarm.Condition
+	mu      sync.Mutex
+	last    []byte
+	at      time.Time
 }
 
 // Check refuses a directory that is not the service's own: it must be a real directory (not a link) owned by the user of the service and closed to group and
@@ -195,12 +228,22 @@ func (f *StatusFile) Sync(_ []string, conds []alarm.Condition) error {
 	if f.Now != nil {
 		now = f.Now
 	}
-	key, err := json.Marshal(conds)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastC = conds
+	role, term := "unknown", uint64(0)
+	if f.State != nil && !f.retired {
+		st := f.State()
+		role, term = roleName(st.Role), st.Term
+	}
+	key, err := json.Marshal(struct {
+		C []alarm.Condition
+		R string
+		T uint64
+	}{conds, role, term})
 	if err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	raw := now() // compared as it is, with its monotonic reading when it has one; only what is written is UTC
 	if d := raw.Sub(f.at); bytes.Equal(key, f.last) && !f.at.IsZero() && d >= 0 && d < statusRefresh {
 		return nil
@@ -209,7 +252,9 @@ func (f *StatusFile) Sync(_ []string, conds []alarm.Condition) error {
 	b, err := json.Marshal(struct {
 		Time       time.Time         `json:"time"`
 		Conditions []alarm.Condition `json:"conditions"`
-	}{t, conds})
+		Role       string            `json:"role"`
+		Term       uint64            `json:"term"`
+	}{t, conds, role, term})
 	if err != nil {
 		return err
 	}

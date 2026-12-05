@@ -80,8 +80,9 @@ type Node struct {
 	failoverText string
 	splitAt      time.Time
 
-	mu  sync.Mutex
-	pub State
+	mu        sync.Mutex
+	pub       State
+	lastConds []alarm.Condition // the conditions of the last sync: Stop writes them again with the role it ends with
 }
 
 // Start releases the virtual addresses (a node that has just started holds none) and becomes a standby. A node that cannot release them did not start.
@@ -278,10 +279,10 @@ func (n *Node) Step(ctx context.Context) error {
 		n.splitAt = now
 	}
 	errs = append(errs, n.checkAddresses(ctx, now)...)
+	n.publish(n.role, in.Settled && n.gw) // before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))
 	}
-	n.publish(n.role, in.Settled && n.gw)
 	return errors.Join(errs...)
 }
 
@@ -346,6 +347,7 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	if n.pendRelease || n.handoverFail {
 		add("ha.release.failed", fmt.Sprintf("node %d could not release the virtual addresses (as a standby, or to hand over to its peer): it keeps trying", n.ID))
 	}
+	n.lastConds = c
 	return n.Alarms.Sync(haAlarmIDs, c)
 }
 
@@ -374,6 +376,12 @@ func (n *Node) Stop(ctx context.Context) error {
 	}
 	n.stopped = true
 	n.publish(Standby, false)
+	if n.lastConds != nil || n.Alarms != nil {
+		// the status file must not go on saying "active" after the node has let go: it says what the node is now
+		if serr := n.Alarms.Sync(haAlarmIDs, n.lastConds); serr != nil {
+			err = errors.Join(err, fmt.Errorf("ha: the status could not be written at stop: %w", serr))
+		}
+	}
 	return err
 }
 

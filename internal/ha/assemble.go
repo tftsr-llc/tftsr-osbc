@@ -155,6 +155,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		OnSendError: func(p Path, err error) { report("could not be sent", p, err) },
 		OnRefused:   func(p Path, err error) { report("packet refused", p, err) },
 	}
+	if sf, ok := w.Alarms.(*StatusFile); ok && sf.State == nil {
+		sf.State = n.State // the status file says what the node is, not only what is wrong with it
+	}
 	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
 	if w.Relay != nil {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),

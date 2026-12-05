@@ -165,3 +165,133 @@ func TestAPipeIsNotWaitedFor(t *testing.T) {
 		t.Fatal("the reader waits for a writer")
 	}
 }
+
+func TestTheRoleAndTheTermThatTheServicePublishesAreRead(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	p := filepath.Join(t.TempDir(), "status.json")
+	st := State{Role: Active, Term: 7}
+	sf := &StatusFile{Path: p, Now: func() time.Time { return now }, State: func() State { return st }}
+	if err := sf.Sync(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	ns, conds, err := ReadNode(p, now.Add(time.Second), os.Geteuid())
+	if err != nil || ns.Role != "active" || ns.Term != 7 || len(conds) != 0 {
+		t.Fatalf("%v %+v %v", err, ns, conds)
+	}
+	// a change of the role alone is written at once, not at the next refresh
+	st = State{Role: Standby, Term: 7}
+	if err := sf.Sync(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ns, _, err := ReadNode(p, now.Add(time.Second), os.Geteuid()); err != nil || ns.Role != "standby" {
+		t.Fatalf("%v %+v", err, ns)
+	}
+	st = State{Role: Promoting, Term: 8}
+	_ = sf.Sync(nil, nil)
+	if ns, _, _ := ReadNode(p, now.Add(time.Second), os.Geteuid()); ns.Role != "promoting" || ns.Term != 8 {
+		t.Fatalf("%+v", ns)
+	}
+	st = State{}
+	_ = sf.Sync(nil, nil)
+	if ns, _, _ := ReadNode(p, now.Add(time.Second), os.Geteuid()); ns.Role != "unknown" {
+		t.Fatalf("%+v", ns)
+	}
+}
+
+func TestAStatusWithoutARoleIsReadWithAnUnknownOne(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	p := writeStatus(t, `{"time":"2026-12-04T12:00:00Z","conditions":[]}`, 0o644)
+	ns, _, err := ReadNode(p, now, os.Geteuid())
+	if err != nil || ns.Role != "unknown" || ns.Term != 0 {
+		t.Fatalf("%v %+v", err, ns)
+	}
+}
+
+func TestAStatusWithARoleThatIsNotOneIsRefused(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, role := range []string{"boss", "", "ACTIVE", strings.Repeat("a", 100)} {
+		p := writeStatus(t, `{"time":"2026-12-04T12:00:00Z","conditions":[],"role":"`+role+`","term":1}`, 0o644)
+		if _, _, err := ReadNode(p, now, os.Geteuid()); err == nil {
+			t.Errorf("role %q was taken", role)
+		}
+	}
+}
+
+func TestAssembleGivesTheStatusFileTheStateOfTheNode(t *testing.T) {
+	rt, err := RuntimeFrom(fullConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := wiring(t, &listenLog{})
+	sf := &StatusFile{Path: filepath.Join(t.TempDir(), "s.json")}
+	w.Alarms = sf
+	svc, c, err := Assemble(rt, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if sf.State == nil || sf.State().Role != svc.Node.State().Role {
+		t.Fatal("the status file does not know the node's state")
+	}
+}
+
+func statusAt(t *testing.T, body string) string {
+	t.Helper()
+	d := t.TempDir()
+	if err := os.Chmod(d, 0o755); err != nil { //nolint:gosec // a folder others read
+		t.Fatal(err)
+	}
+	p := filepath.Join(d, "status.json")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil { //nolint:gosec // a status file others read
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestARoleThatIsNotFreshIsUnknownButTheConditionsAreStillRead(t *testing.T) {
+	p := statusAt(t, `{"time":"2026-12-05T12:00:00Z","conditions":[{"id":"ha.peer.lost","key":"ha"}],"role":"standby","term":3}`)
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	ns, c, err := ReadNode(p, t0.Add(MaxRoleAge), os.Geteuid())
+	if err != nil || ns.Role != "standby" || len(c) != 1 {
+		t.Fatalf("at the limit: %v %+v", err, ns)
+	}
+	ns, c, err = ReadNode(p, t0.Add(MaxRoleAge+time.Second), os.Geteuid())
+	if err != nil || ns.Role != "unknown" || ns.Term != 0 || len(c) != 1 {
+		t.Fatalf("a role that is old: %v %+v", err, ns)
+	}
+}
+
+func TestTheStatusFileMustBeTheServicesAndInItsFolder(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	body := `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"standby","term":3}`
+	p := statusAt(t, body)
+	if _, _, err := ReadNode(p, t0, os.Geteuid()+1); err == nil {
+		t.Fatal("a file of another user was believed")
+	}
+	if _, _, err := ReadNode(p, t0, -1); err == nil {
+		t.Fatal("no user was asked for")
+	}
+	if err := os.Chmod(filepath.Dir(p), 0o777); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	if _, _, err := ReadNode(p, t0, os.Geteuid()); err == nil {
+		t.Fatal("a folder that others can write to was accepted")
+	}
+}
+
+func TestARoleNeedsATermAndTheKeysAreExact(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	for name, body := range map[string]string{
+		"no term":        `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"standby"}`,
+		"null term":      `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"standby","term":null}`,
+		"huge term":      `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"standby","term":18446744073709551615}`,
+		"upper case key": `{"time":"2026-12-05T12:00:00Z","conditions":[],"ROLE":"standby","term":1}`,
+		"repeated key":   `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"active","role":"standby","term":1}`,
+		"another key":    `{"time":"2026-12-05T12:00:00Z","conditions":[],"role":"standby","term":1,"x":1}`,
+		"not an object":  `[]`,
+	} {
+		if _, _, err := ReadNode(statusAt(t, body), t0, os.Geteuid()); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+}

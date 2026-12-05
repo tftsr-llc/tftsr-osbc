@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1074,5 +1076,65 @@ func TestHandedOverStaysWhenAStandbyPeerSaysAHigherTerm(t *testing.T) {
 	_ = r.step(time.Second)
 	if !r.n.State().HandedOver {
 		t.Error("a standby peer ended the hand-over")
+	}
+}
+
+// stateAlarms records the state the node publishes at the moment each sync is made (what the status file reads).
+type stateAlarms struct {
+	fakeAlarms
+	state func() State
+	seen  []State
+}
+
+func (s *stateAlarms) Sync(m []string, c []alarm.Condition) error {
+	s.seen = append(s.seen, s.state())
+	return s.fakeAlarms.Sync(m, c)
+}
+
+func TestTheStatusIsWrittenWithTheStateOfThisStepNotTheLast(t *testing.T) {
+	r := newRig(t, 1)
+	sa := &stateAlarms{}
+	sa.state = r.n.State
+	r.n.Alarms = sa
+	r.peers.p = seenStandby()
+	r.settle() // the step that takes the addresses
+	if len(sa.seen) == 0 || sa.seen[len(sa.seen)-1].Role != Active || sa.seen[len(sa.seen)-1].Term != 1 {
+		t.Fatalf("the status was written with %+v", sa.seen)
+	}
+}
+
+func TestStopWritesTheStatusWithTheRoleItEndsWith(t *testing.T) {
+	r := newRig(t, 1)
+	sa := &stateAlarms{}
+	sa.state = r.n.State
+	r.n.Alarms = sa
+	r.peers.p = seenStandby()
+	r.settle()
+	before := len(sa.seen)
+	if err := r.n.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sa.seen) != before+1 || sa.seen[before].Role != Standby || !sa.seen[before].HandedOver {
+		t.Fatalf("the status was not written at stop: %+v", sa.seen[before:])
+	}
+}
+
+func TestAServiceThatEndsLeavesAStatusThatSaysUnknown(t *testing.T) {
+	p := newLoopPair(t, true)
+	path := filepath.Join(t.TempDir(), "status.json")
+	sf := &StatusFile{Path: path}
+	sf.State = p.svc[0].Node.State
+	p.svc[0].Node.Alarms = sf
+	p.start(t, 0)
+	within(t, "a status with a role", func() bool {
+		ns, _, err := ReadNode(path, time.Now(), os.Geteuid())
+		return err == nil && ns.Role != "unknown"
+	})
+	p.cancel[0]()
+	for range p.done[0] {
+	}
+	ns, _, err := ReadNode(path, time.Now(), os.Geteuid())
+	if err != nil || ns.Role != "unknown" {
+		t.Fatalf("after the end: %v %+v", err, ns)
 	}
 }

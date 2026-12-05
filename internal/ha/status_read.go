@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -49,59 +51,119 @@ func IsHAAlarm(id string) bool {
 // ManagedIDs are the alarms the management service raises and clears from the status file.
 func ManagedIDs() []string { return append(append([]string(nil), haAlarmIDs...), StatusUnknownID) }
 
+// NodeStatus is what the status file says of the node besides its conditions: its role as the node decided it (active, standby, promoting or unknown) and its term.
+type NodeStatus struct {
+	Role string
+	Term uint64
+}
+
 // ReadStatus reads the conditions the HA service published: a plain file that only its owner can write (a link is not followed, a pipe is not waited for), one
 // JSON object of the form StatusFile writes, not older than MaxStatusAge and not from the future, with only ids of the HA alarms and bounded text.
 func ReadStatus(path string, now time.Time) ([]alarm.Condition, error) {
+	_, c, err := readNode(path, now, -1)
+	return c, err
+}
+
+// MaxRoleAge is how old the file may be for its role to be believed: the pair decides within seconds, and the service writes the file at least every step, so a
+// role that is older than this is "unknown" (the conditions of an older file are still read, up to MaxStatusAge).
+const MaxRoleAge = 20 * time.Second
+
+// maxTerm is the largest term taken from a file: one more must not wrap.
+const maxTermInFile = 1 << 62
+
+// ReadNode is ReadStatus with the role and the term of the node, for a caller that acts on the role: the file must be the one of the service's user (owner, a
+// user id), in a folder of that user that others cannot write to. A file without a role (an older service), one that is older than MaxRoleAge, and a role without a
+// term say "unknown" or are refused, so that nothing takes them for the standby.
+func ReadNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condition, error) {
+	if owner < 0 {
+		return NodeStatus{}, nil, errors.New("ha: the user of the service is needed to read its role")
+	}
+	return readNode(path, now, owner)
+}
+
+func readNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condition, error) {
+	if owner >= 0 {
+		di, err := os.Lstat(filepath.Dir(path))
+		if err != nil {
+			return NodeStatus{}, nil, err
+		}
+		if st, ok := di.Sys().(*syscall.Stat_t); !di.IsDir() || !ok || int(st.Uid) != owner || di.Mode().Perm()&0o022 != 0 {
+			return NodeStatus{}, nil, errors.New("ha: the status folder is not the service's, or others can write to it")
+		}
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the service's status file, checked below
 	if err != nil {
-		return nil, err
+		return NodeStatus{}, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return NodeStatus{}, nil, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); owner >= 0 && (!ok || int(st.Uid) != owner) {
+		return NodeStatus{}, nil, errors.New("ha: the status file is not the service's")
 	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > maxStatusBytes {
-		return nil, errors.New("ha: the status file is not a plain file that only its owner can write")
+		return NodeStatus{}, nil, errors.New("ha: the status file is not a plain file that only its owner can write")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxStatusBytes+1))
 	if err != nil {
-		return nil, err
+		return NodeStatus{}, nil, err
 	}
 	if len(b) > maxStatusBytes {
-		return nil, errors.New("ha: the status file is too big")
+		return NodeStatus{}, nil, errors.New("ha: the status file is too big")
+	}
+	if err := exactKeys(b, "time", "conditions", "role", "term"); err != nil {
+		return NodeStatus{}, nil, err
 	}
 	var st struct {
 		Time       *time.Time         `json:"time"`
 		Conditions *[]alarm.Condition `json:"conditions"`
+		Role       *string            `json:"role"`
+		Term       *uint64            `json:"term"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&st); err != nil {
-		return nil, fmt.Errorf("ha: the status file is damaged: %s", shorten(err.Error())) // the text of the file is in it
+		return NodeStatus{}, nil, fmt.Errorf("ha: the status file is damaged: %s", shorten(err.Error())) // the text of the file is in it
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("ha: the status file has data after the object")
+		return NodeStatus{}, nil, errors.New("ha: the status file has data after the object")
 	}
 	if st.Time == nil || st.Conditions == nil {
-		return nil, errors.New("ha: the status file has no time or no conditions")
+		return NodeStatus{}, nil, errors.New("ha: the status file has no time or no conditions")
 	}
 	switch age := now.Sub(*st.Time); {
 	case age > MaxStatusAge:
-		return nil, ErrStatusStale
+		return NodeStatus{}, nil, ErrStatusStale
 	case age < -MaxStatusSkew:
-		return nil, errors.New("ha: the status file is from the future")
+		return NodeStatus{}, nil, errors.New("ha: the status file is from the future")
 	}
 	if len(*st.Conditions) > maxStatusConditions {
-		return nil, errors.New("ha: the status file has too many conditions")
+		return NodeStatus{}, nil, errors.New("ha: the status file has too many conditions")
 	}
 	for _, c := range *st.Conditions {
 		// the node raises its alarms with this key and no other: the alarms it can make are the eight, and the churn it can cause is bounded by that
 		if len(c.ID) > maxStatusID || !IsHAAlarm(c.ID) || c.Key != conditionKey || len(c.Detail) > maxStatusDetail {
-			return nil, errors.New("ha: the status file has a condition that is not the service's")
+			return NodeStatus{}, nil, errors.New("ha: the status file has a condition that is not the service's")
 		}
 	}
-	return *st.Conditions, nil
+	ns := NodeStatus{Role: "unknown"}
+	if st.Role != nil {
+		if st.Term == nil || *st.Term > maxTermInFile {
+			return NodeStatus{}, nil, errors.New("ha: the status file has a role without a usable term")
+		}
+		switch *st.Role {
+		case "active", "standby", "promoting", "unknown":
+			ns.Role, ns.Term = *st.Role, *st.Term
+		default:
+			return NodeStatus{}, nil, errors.New("ha: the status file has a role that is not one")
+		}
+		if now.Sub(*st.Time) > MaxRoleAge {
+			ns = NodeStatus{Role: "unknown"} // a role that is not fresh is not one
+		}
+	}
+	return ns, *st.Conditions, nil
 }
 
 // shorten cuts a message that quotes the file, so that a hostile file cannot fill a log with it.
@@ -110,4 +172,30 @@ func shorten(s string) string {
 		return s[:160] + "..."
 	}
 	return s
+}
+
+// exactKeys refuses a document whose top-level keys are not exactly among the allowed ones (spelled so, once each): the decoder takes any case and the last of a
+// repeated key.
+func exactKeys(b []byte, allowed ...string) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return errors.New("ha: the status file is not an object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return errors.New("ha: the status file is damaged")
+		}
+		if seen[k] || !slices.Contains(allowed, k) {
+			return errors.New("ha: the status file has a key that is repeated or not the service's")
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return errors.New("ha: the status file is damaged")
+		}
+	}
+	return nil
 }
