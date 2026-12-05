@@ -3,6 +3,7 @@
 package render
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // nicConfig is base() on three links: a management bond, a service VLAN with the SIP and media addresses (192.0.2.10 and 2001:db8::11), an HA NIC.
@@ -319,5 +321,141 @@ func TestAPacketForAnotherLinksAddressIsDroppedBeforeTheEstablishedRule(t *testi
 		if i < 0 || i > est {
 			t.Errorf("no %q before the established rule:\n%s", want, r)
 		}
+	}
+}
+
+// haFirewall renders for a host whose license carries the HA feature.
+func haFirewall(t *testing.T, c config.Config) string {
+	t.Helper()
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureHA)
+	files, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files["osbc.nft"]
+}
+
+func haNICConfig() config.Config {
+	c := nicConfig()
+	c.HA = &config.HA{
+		NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold",
+	}
+	return c
+}
+
+// The heartbeats are the one thing the HA link and the management link let in for the pair: from the peer's address on that path to this node's, on the port.
+func TestThePairsHeartbeatsAreLetInFromThePeerOnTheirOwnPathOnly(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	ha, mgmt, svc := chainOf(t, r, "eno4"), chainOf(t, r, "bond0"), chainOf(t, r, "eno3.100")
+	if !strings.Contains(ha, "ip saddr 172.16.0.2 ip daddr 172.16.0.1 udp sport 7911 udp dport 7911 accept") {
+		t.Errorf("the HA link:\n%s", ha)
+	}
+	if !strings.Contains(mgmt, "ip saddr 10.0.0.6 ip daddr 10.0.0.5 udp sport 7911 udp dport 7911 accept") {
+		t.Errorf("the management link:\n%s", mgmt)
+	}
+	if strings.Contains(svc, "7911") {
+		t.Errorf("the service link:\n%s", svc)
+	}
+	// the path of the other link is not let in on this one
+	if strings.Contains(ha, "10.0.0.6") || strings.Contains(mgmt, "172.16.0.2") {
+		t.Errorf("a path on the wrong link:\n%s\n%s", ha, mgmt)
+	}
+	// the rules of the management link for the API are as they were
+	if !strings.Contains(mgmt, "tcp dport") {
+		t.Errorf("the management link lost its rules:\n%s", mgmt)
+	}
+	// the rule comes before the final drop
+	if !strings.HasSuffix(strings.TrimSpace(ha), "drop") {
+		t.Errorf("the chain does not end in a drop:\n%s", ha)
+	}
+}
+
+func TestNoPairMeansNoHeartbeatPort(t *testing.T) {
+	if r := firewall(t, nicConfig()); strings.Contains(r, "7911") {
+		t.Errorf("a heartbeat port without a pair:\n%s", r)
+	}
+}
+
+func TestAnIPv6PairGetsIPv6HeartbeatRules(t *testing.T) {
+	c := haNICConfig()
+	c.Interfaces[5].Addresses = []string{"172.16.0.1/30", "fd00:1::1/126"}
+	c.HA.Link = config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}
+	if r := chainOf(t, haFirewall(t, c), "eno4"); !strings.Contains(r, "ip6 saddr fd00:1::2 ip6 daddr fd00:1::1 udp sport 7911 udp dport 7911 accept") || strings.Contains(r, "ip saddr 172") {
+		t.Errorf("%s", r)
+	}
+}
+
+// The virtual addresses are addresses of this host on the active node: the guard that drops a packet for an address that is not the link's own must not drop
+// them, and only on the service link whose network holds them.
+func TestTheVirtualAddressesAreTheServiceLinksOwnForTheWeakHostGuard(t *testing.T) {
+	c := haNICConfig()
+	c.HA.VIPs = []string{"192.0.2.20/24", "2001:db8::20/64"}
+	r := haFirewall(t, c)
+	guard4 := regexp.MustCompile(`iifname "eno3.100" fib daddr type local ip daddr != \{ ([^}]*) \} drop`).FindStringSubmatch(r)
+	guard6 := regexp.MustCompile(`iifname "eno3.100" fib daddr type local ip6 daddr != \{ ([^}]*) \} drop`).FindStringSubmatch(r)
+	if guard4 == nil || !strings.Contains(guard4[1], "192.0.2.20") || !strings.Contains(guard4[1], "192.0.2.10") {
+		t.Errorf("the IPv4 guard of the service link: %v\n%s", guard4, r)
+	}
+	if guard6 == nil || !strings.Contains(guard6[1], "2001:db8::20") {
+		t.Errorf("the IPv6 guard of the service link: %v\n%s", guard6, r)
+	}
+	// not on the other links: a virtual address that comes in on the management link is still dropped
+	for _, name := range []string{"bond0", "eno4"} {
+		if m := regexp.MustCompile(`iifname "` + name + `" fib daddr type local ip daddr != \{ ([^}]*) \} drop`).FindStringSubmatch(r); m == nil || strings.Contains(m[1], "192.0.2.20") {
+			t.Errorf("%s: %v", name, m)
+		}
+	}
+	// and the guard is before the established rule
+	if g, e := strings.Index(r, `iifname "eno3.100" fib daddr type local ip daddr`), strings.Index(r, "ct state established"); g < 0 || e < 0 || g > e {
+		t.Errorf("order: %d %d", g, e)
+	}
+	// without a pair the guard is what it was
+	if m := regexp.MustCompile(`iifname "eno3.100" fib daddr type local ip daddr != \{ ([^}]*) \} drop`).FindStringSubmatch(firewall(t, nicConfig())); m == nil || strings.Contains(m[1], "192.0.2.20") {
+		t.Errorf("no pair: %v", m)
+	}
+}
+
+func TestTheHeartbeatRuleNamesTheSourcePortAndComesLast(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	for _, link := range []string{"eno4", "bond0"} {
+		ch := chainOf(t, r, link)
+		lines := strings.Split(strings.TrimSpace(ch), "\n")
+		hb := -1
+		for i, l := range lines {
+			if strings.Contains(l, "7911") {
+				hb = i
+				if !strings.Contains(l, "udp sport 7911 udp dport 7911 accept") {
+					t.Errorf("%s: %s", link, l)
+				}
+			}
+		}
+		if hb < 0 || hb != len(lines)-2 || strings.TrimSpace(lines[len(lines)-1]) != "drop" {
+			t.Errorf("%s: the heartbeat rule is not the last before the drop:\n%s", link, ch)
+		}
+	}
+	// nothing about the port outside the link chains (the input chain, where the guards are)
+	if i := strings.Index(r, "\tchain link_"); i < 0 || strings.Contains(r[:i], "7911") {
+		t.Errorf("the port is in the input chain")
+	}
+}
+
+func TestHeartbeatRuleRefusesWhatCannotBeRight(t *testing.T) {
+	own4 := []netip.Addr{netip.MustParseAddr("172.16.0.1")}
+	own6 := []netip.Addr{netip.MustParseAddr("fd00:1::1")}
+	for name, p := range map[string]config.HAPath{
+		"local not the link's": {Local: "172.16.0.9", Peer: "172.16.0.2"},
+		"mixed families":       {Local: "172.16.0.1", Peer: "fd00:1::2"},
+		"no local":             {Local: "", Peer: "172.16.0.2"},
+		"no peer":              {Local: "172.16.0.1", Peer: "x"},
+		"a text":               {Local: "172.16.0.1", Peer: "172.16.0.2; drop"},
+	} {
+		if r := heartbeatRule(p, own4, own6); r != nil {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	if r := heartbeatRule(config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}, own4, own6); len(r) != 1 || !strings.HasPrefix(r[0], "ip6 saddr fd00:1::2 ip6 daddr fd00:1::1 udp sport 7911") {
+		t.Errorf("%v", r)
 	}
 }

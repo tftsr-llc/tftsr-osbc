@@ -58,6 +58,8 @@ func Firewall(c config.Config) string {
 			continue
 		}
 		own4, own6 := ownAddresses(l)
+		v4, v6 := virtualAddresses(c, l)
+		own4, own6 = append(own4, v4...), append(own6, v6...)
 		b.WriteString("\t\t" + weakHostGuard(l.Name, "ip", own4) + "\n")
 		b.WriteString("\t\t" + weakHostGuard(l.Name, "ip6", append(own6, "fe80::/10")) + "\n")
 	}
@@ -175,7 +177,16 @@ func linkRules(c config.Config, l config.Interface) []string {
 			rules = append(rules, mediaRules(c, own4, own6)...)
 		}
 	case config.RoleHA:
-		// nothing but ping and neighbour discovery until the peer's address is configured (the HA work, slice 5)
+		// nothing but ping and neighbour discovery, and the heartbeats of the pair (below)
+	}
+	// the heartbeats of the pair: from the peer's address on this link's path to this node's address on it, to the heartbeat port, and nothing else from the peer
+	if c.HA != nil {
+		switch l.Role {
+		case config.RoleHA:
+			rules = append(rules, heartbeatRule(c.HA.Link, own4, own6)...)
+		case config.RoleManagement:
+			rules = append(rules, heartbeatRule(c.HA.Second, own4, own6)...)
+		}
 	}
 	return append(rules, "drop")
 }
@@ -311,4 +322,46 @@ func weakHostGuard(link, family string, own []string) string {
 		return fmt.Sprintf("iifname %q meta nfproto %s fib daddr type local drop", link, map[string]string{"ip": "ipv4", "ip6": "ipv6"}[family])
 	}
 	return fmt.Sprintf("iifname %q fib daddr type local %s daddr != %s drop", link, family, set(own))
+}
+
+// heartbeatRule lets the peer's heartbeats in on one path: only when the local address of the path is one of the link's own, and only from the peer's address.
+func heartbeatRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	local, err1 := netip.ParseAddr(p.Local)
+	peer, err2 := netip.ParseAddr(p.Peer)
+	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() {
+		return nil
+	}
+	fam, own := "ip", own4
+	if local.Is6() {
+		fam, own = "ip6", own6
+	}
+	if !contains(own, local) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s saddr %s %s daddr %s udp sport %d udp dport %d accept", fam, peer, fam, local, config.HAHeartbeatPort, config.HAHeartbeatPort)}
+}
+
+// virtualAddresses are the virtual addresses of the pair that live on a service link: on the active node they are addresses of this host, so the guard that drops
+// a packet for an address that is not the link's own must let them in. They belong to the service link whose network holds them, with its prefix length.
+func virtualAddresses(c config.Config, l config.Interface) (v4, v6 []string) {
+	if c.HA == nil || l.Role != config.RoleService {
+		return nil, nil
+	}
+	for _, s := range c.HA.VIPs {
+		vp, err := netip.ParsePrefix(s)
+		if err != nil {
+			continue
+		}
+		for _, a := range l.Addresses {
+			if lp, err := netip.ParsePrefix(a); err == nil && lp.Bits() == vp.Bits() && lp.Masked() == vp.Masked() {
+				if vp.Addr().Is4() {
+					v4 = append(v4, vp.Addr().String())
+				} else {
+					v6 = append(v6, vp.Addr().String())
+				}
+				break
+			}
+		}
+	}
+	return v4, v6
 }

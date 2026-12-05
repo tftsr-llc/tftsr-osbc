@@ -20,7 +20,7 @@ This page is the design of the whole item and says which part is built.
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
 | 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | built |
-| 5 | The HA link in the keepalived and replication work (M4). | open |
+| 5 | The HA link in the HA and replication work (M4). **Built so far:** the heartbeat rule on the HA link and on the management link (the second path); open: replication. | open |
 
 ## The configuration (slice 1)
 
@@ -84,9 +84,9 @@ from any other interface** (a NIC that only carries a bond or a VLAN, or one tha
 | Role | What its chain accepts |
 |---|---|
 | every link | ping and the ICMP errors path discovery needs (rate limited), IPv6 neighbour discovery from any source, link-local included, and MLD from link-local sources (a switch with MLD snooping must hear us). Router advertisements only on a link with `gateway6`. Never router solicitations or redirects. |
-| `management` | TCP to `https_port` and `ssh_port`, **from the `allowed_sources` only, to the link's own addresses only**. Nothing else. A stateless drop of those ports from any other source stands **before** the established rule, so a session that was open when the sources changed does not outlive its source. |
+| `management` | TCP to `https_port` and `ssh_port`, **from the `allowed_sources` only, to the link's own addresses only**. Nothing else, except the second heartbeat path of an HA pair (UDP 7911 from the peer's address on that path to this node's). A stateless drop of those ports from any other source stands **before** the established rule, so a session that was open when the sources changed does not outlive its source. |
 | `service` | on the address of `listen.address` when it is this link's, when the link carries signaling: UDP, TCP to the configured SIP ports; on the `rtpengine.media_addresses` that are this link's, when it carries media: UDP 16384 to 32767 (the relay's port range). Both only to the address that carries them: the SIP port is not open on the media address, nor the media range on the SIP address. |
-| `ha` | ping and neighbour discovery only, until the peer's address is configured (the HA work, slice 5). |
+| `ha` | ping and neighbour discovery, and the pair's heartbeats: UDP port 7911 from the peer's address on the HA link to this node's address on it, only when the configuration has an `ha` section. |
 
 Because every rule names the link's own destination addresses, **a packet for the management address that arrives on a service link is dropped** (Linux would
 accept it: it uses the weak host model); this is also what makes the confirmation of slice 3 provable over the management link.

@@ -16,11 +16,13 @@ import (
 
 // Bounds and defaults.
 const (
-	MaxVIPs             = 8
-	MinHeartbeatMS      = 100
-	MaxHeartbeatMS      = 5000
-	DefaultHeartbeatMS  = 500
-	MaxDeadMS           = 60000
+	MaxVIPs            = 8
+	MinHeartbeatMS     = 100
+	MaxHeartbeatMS     = 5000
+	DefaultHeartbeatMS = 500
+	MaxDeadMS          = 60000
+	// HAHeartbeatPort is the UDP port of the heartbeats of the pair, on both paths: the service binds it, the firewall lets the peer in on it.
+	HAHeartbeatPort     = 7911
 	HACredentialsFolder = "/etc/osbc/ha/" //nolint:gosec // a folder name, not a credential
 
 	FenceIPMI = "ipmi"
