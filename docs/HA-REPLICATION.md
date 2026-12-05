@@ -61,6 +61,10 @@ the TLS paths are not replicated: they must exist on the standby, or every offer
 - A candidate of the node's own blocks an apply (it is not overwritten): the active node's alarm for this case names it ("the standby has a candidate of its own").
 - An older active node (split brain) that offers and applies an older shared part is accepted as long as it holds the key: the offer will carry the pair's term and the receiver refuses a lower one than it has seen (M4.5b3, with the sender).
 
+### The unix sockets
+
+`internal/ha/local.go`: the server reads the kernel's record of the caller's user (`SO_PEERCRED`) before reading a byte and serves one user only (never a negative one or 65534, the id of an unmapped user); the client checks the server's user before it sends one. The folder of a socket must be a real folder of the service that others cannot write to (checked), and a socket that is serving is not taken over. One handler runs at a time: after a timeout the answer says the outcome is not known, and until that handler is done every request is answered "busy", so the sender asks the standby what it holds before it decides a push failed. Callers wait longer than the server's handler time. The trust boundary is the user id: every process that runs as the management service's user (the helpers it starts included) can call `sync.sock`, so what `osbc-ha` carries onward is only what the peer will validate again.
+
 ## Slices
 
 - M4.5b1 transport in `osbc-ha` (this document, `internal/ha/sync*.go`).

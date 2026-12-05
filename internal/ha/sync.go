@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -139,6 +140,7 @@ type SyncServer struct {
 	Timeout       time.Duration
 	HandleTimeout time.Duration
 	Logf          func(format string, args ...any)
+	busy          atomic.Bool // a handler that was timed out may still be running: nothing else is started until it is done
 }
 
 // Serve accepts on ln until ctx is done, then closes it. It returns an error only for a key or a setup that is not right.
@@ -245,6 +247,9 @@ func (s *SyncServer) serveOne(ctx context.Context, c net.Conn, k []byte, to, hto
 	if err != nil {
 		return err
 	}
+	if !s.busy.CompareAndSwap(false, true) {
+		return writeFrame(c, ks, 1, append([]byte{answerRefused}, "busy: an earlier request is still running"...))
+	}
 	hctx, cancel := context.WithTimeout(ctx, hto)
 	defer cancel()
 	type result struct {
@@ -253,6 +258,7 @@ func (s *SyncServer) serveOne(ctx context.Context, c net.Conn, k []byte, to, hto
 	}
 	rc := make(chan result, 1)
 	go func() {
+		defer s.busy.Store(false)
 		o, e := s.Handle(hctx, req)
 		rc <- result{o, e}
 	}()
@@ -262,7 +268,7 @@ func (s *SyncServer) serveOne(ctx context.Context, c net.Conn, k []byte, to, hto
 	case r := <-rc:
 		out, herr = r.out, r.err
 	case <-hctx.Done():
-		herr = errors.New("timed out")
+		herr = errors.New("timed out: the outcome is not known")
 	}
 	if herr == nil && len(out) > MaxSyncFrame {
 		herr = errors.New("the answer is too long")
