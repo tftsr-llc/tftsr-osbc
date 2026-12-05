@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -157,11 +156,9 @@ func (c Config) MediaAddressFor(sip string) string {
 	for _, l := range c.Interfaces {
 		on := false
 		own := map[string]bool{}
-		for _, a := range l.Addresses {
-			if p, err := netip.ParsePrefix(a); err == nil {
-				own[p.Addr().String()] = true
-				on = on || p.Addr().String() == sip
-			}
+		for _, a := range c.linkAddresses(l) {
+			own[a] = true
+			on = on || a == sip
 		}
 		if !on {
 			continue

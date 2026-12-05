@@ -601,6 +601,9 @@ func TestTheFullSampleSetsEveryField(t *testing.T) {
 			}
 		case reflect.Struct:
 			for i := 0; i < v.NumField(); i++ {
+				if !v.Type().Field(i).IsExported() {
+					continue // worked out at run time (config.Interface.virtual), never part of a document
+				}
 				walk(v.Field(i), path+"."+v.Type().Field(i).Name)
 			}
 		case reflect.Slice:

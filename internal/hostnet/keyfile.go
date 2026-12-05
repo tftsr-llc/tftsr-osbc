@@ -71,6 +71,11 @@ func keyfile(l config.Interface, bond string, table int) (string, error) {
 	if !nameRe.MatchString(l.Name) {
 		return "", fmt.Errorf("hostnet: the link name %q is not a device name", l.Name)
 	}
+	for _, s := range l.VirtualOnLink() {
+		if a, err := netip.ParseAddr(s); err != nil || a.Zone() != "" || a.String() != s {
+			return "", fmt.Errorf("hostnet: link %q: %q is not a virtual address", l.Name, s)
+		}
+	}
 	for _, m := range l.Members {
 		if !nameRe.MatchString(m) {
 			return "", fmt.Errorf("hostnet: link %q: bad member name", l.Name)
@@ -197,8 +202,21 @@ func family(b *strings.Builder, l config.Interface, section string, v6 bool, gat
 				fmt.Fprintf(b, "route%d=%s\nroute%d_options=table=%d\n", n, net, n, table)
 			}
 		}
+		n = len(addrs)
 		for i, p := range addrs {
 			fmt.Fprintf(b, "routing-rule%d=priority %d from %s/%d table %d\n", i+1, RulePriority, p.Addr(), p.Addr().BitLen(), table)
+		}
+		// the pair's virtual addresses of this link (held by the HA service, not by the connection): what is sent from one goes by the link's table too
+		for _, s := range l.VirtualOnLink() {
+			a, err := netip.ParseAddr(s)
+			if err != nil || a.Zone() != "" {
+				return fmt.Errorf("hostnet: link %q: %q is not a virtual address", l.Name, s)
+			}
+			if a.Is6() != v6 {
+				continue
+			}
+			n++
+			fmt.Fprintf(b, "routing-rule%d=priority %d from %s/%d table %d\n", n, RulePriority, a, a.BitLen(), table)
 		}
 	}
 	if v6 {

@@ -735,7 +735,7 @@ func netRenderDigest(c config.Config) string {
 	if len(c.Interfaces) == 0 {
 		return ""
 	}
-	files, err := hostnet.Keyfiles(c.Interfaces)
+	files, err := hostnet.Keyfiles(c.NetworkLinks())
 	if err != nil {
 		return "unrenderable"
 	}
@@ -756,7 +756,9 @@ func sameInterfaces(a, b config.Config) bool {
 	if len(a.Interfaces) == 0 && len(b.Interfaces) == 0 {
 		return true
 	}
-	return reflect.DeepEqual(a.Interfaces, b.Interfaces)
+	// the model as written, and what the host's network is made of from it: a virtual address that renders nothing (the default route's link, a link with no
+	// gateway) is not a change of the network
+	return reflect.DeepEqual(a.Interfaces, b.Interfaces) && netRenderDigest(a) == netRenderDigest(b)
 }
 
 // uncertain says whether an applier's error means that it is not known whether the configuration went live (the helper took the request

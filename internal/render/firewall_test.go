@@ -459,3 +459,33 @@ func TestHeartbeatRuleRefusesWhatCannotBeRight(t *testing.T) {
 		t.Errorf("%v", r)
 	}
 }
+
+func TestTheSignalingAndMediaOnAVirtualAddressAreLetInOnItsServiceLink(t *testing.T) {
+	c := haNICConfig()
+	c.HA.VIPs = []string{"192.0.2.20/24", "2001:db8::20/64"}
+	c.Listen = config.Listen{Address: "192.0.2.20", UDPPort: 5060, TCPPort: 5060}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "2001:db8::20"}
+	r := haFirewall(t, c)
+	svc := chainOf(t, r, "eno3.100")
+	for _, w := range []string{"ip daddr { 192.0.2.20 } udp dport 5060 accept", "ip daddr { 192.0.2.20 } tcp dport 5060 accept", "ip6 daddr { 2001:db8::20 } udp dport"} {
+		if !strings.Contains(svc, w) {
+			t.Errorf("%q is not in:\n%s", w, svc)
+		}
+	}
+	if strings.Contains(chainOf(t, r, "bond0"), "192.0.2.20") {
+		t.Error("the virtual address on the management link")
+	}
+}
+
+// The standby does not hold the virtual addresses, and the signalling and the relay are started on both nodes: they bind an address that is not there yet.
+func TestTheHostMayBindTheVirtualAddressesBeforeItHoldsThem(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/sysctl-osbc.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"net.ipv4.ip_nonlocal_bind = 1", "net.ipv6.ip_nonlocal_bind = 1"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("%q is not in the sysctl file", w)
+		}
+	}
+}

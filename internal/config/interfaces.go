@@ -5,6 +5,7 @@ package config
 import (
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +56,9 @@ type Interface struct {
 	Carries []string `json:"carries,omitempty"`
 	// Addresses are the link's addresses with their prefix length ("192.0.2.10/24").
 	Addresses []string `json:"addresses,omitempty"`
+	// virtual are the pair's virtual addresses that live on this link: not part of the model an operator writes (the pair's section names them), worked out by
+	// NetworkLinks for what the host's network needs of them (a routing rule, so that what is sent from one goes by the link's table).
+	virtual []string
 	// Gateway (IPv4) and Gateway6 (IPv6; a link-local address is allowed, a router is normally reached at one) are the next hops of the link's
 	// networks. They make a route for the link's own traffic (source routing, with the signaling per link); they are the host's default routes only
 	// when DefaultRoute is set, which at most one link does for each address family. The HA link has none.
@@ -545,9 +549,58 @@ func (c Config) addressesOf(role, carries string) []string {
 				out = append(out, p.Addr().String())
 			}
 		}
+		out = append(out, c.virtualAddressesOf(n)...) // the pair's virtual addresses of this link are its addresses too (on the active node)
 	}
 	return out
 }
+
+// virtualAddressesOf are the virtual addresses of the pair that live on a service link: the link whose network holds them, with its prefix length.
+func (c Config) virtualAddressesOf(n Interface) []string {
+	if c.HA == nil || n.Role != RoleService {
+		return nil
+	}
+	var out []string
+	for _, s := range c.HA.VIPs {
+		vp, err := netip.ParsePrefix(s)
+		if err != nil {
+			continue
+		}
+		for _, a := range n.Addresses {
+			if lp, err := netip.ParsePrefix(a); err == nil && lp.Bits() == vp.Bits() && lp.Masked() == vp.Masked() {
+				out = append(out, vp.Addr().String())
+				break
+			}
+		}
+	}
+	return out
+}
+
+// VirtualOnLink are the virtual addresses that NetworkLinks worked out for this link (none for a link of the model as it was written).
+func (n Interface) VirtualOnLink() []string { return append([]string(nil), n.virtual...) }
+
+// NetworkLinks are the links of the model as the host's network needs them: with the virtual addresses that live on each.
+func (c Config) NetworkLinks() []Interface {
+	out := make([]Interface, len(c.Interfaces))
+	for i, n := range c.Interfaces {
+		n.virtual = c.virtualAddressesOf(n)
+		out[i] = n
+	}
+	return out
+}
+
+// linkAddresses are the addresses of a link, canonical, with the virtual addresses that live on it (the node holds them when it is the active one).
+func (c Config) linkAddresses(n Interface) []string {
+	var out []string
+	for _, a := range n.Addresses {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			out = append(out, p.Addr().String())
+		}
+	}
+	return append(out, c.virtualAddressesOf(n)...)
+}
+
+// VirtualAddresses are the virtual addresses of the pair that live on the link n (none for a link that is not a service link, or with no pair).
+func (c Config) VirtualAddresses(n Interface) []string { return c.virtualAddressesOf(n) }
 
 // ManagementAddresses are the addresses of the management link.
 func (c Config) ManagementAddresses() []string { return c.addressesOf(RoleManagement, "") }
@@ -582,10 +635,8 @@ func (c Config) trunkReachableFrom(t Trunk, local, what string) error {
 	}
 	var link *Interface
 	for i := range c.Interfaces {
-		for _, a := range c.Interfaces[i].Addresses {
-			if p, err := netip.ParsePrefix(a); err == nil && p.Addr().String() == local {
-				link = &c.Interfaces[i]
-			}
+		if slices.Contains(c.linkAddresses(c.Interfaces[i]), local) {
+			link = &c.Interfaces[i]
 		}
 	}
 	if link == nil {
@@ -638,11 +689,9 @@ func (c Config) validateMediaLinks() error {
 		for _, l := range c.Interfaces {
 			own := map[string]bool{}
 			has := false
-			for _, ad := range l.Addresses {
-				if p, err := netip.ParsePrefix(ad); err == nil {
-					own[p.Addr().String()] = true
-					has = has || p.Addr().String() == a
-				}
+			for _, ad := range c.linkAddresses(l) {
+				own[ad] = true
+				has = has || ad == a
 			}
 			if !has {
 				continue

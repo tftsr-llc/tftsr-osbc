@@ -198,3 +198,81 @@ func TestTheConfigurationHasNoFieldForABMCPassword(t *testing.T) {
 		}
 	}
 }
+
+// The peers reach the pair on the virtual addresses: the signalling listens on them and the relay's media address is one, on the service link that holds them.
+func TestAVirtualAddressMayBeAListenAddressAndAMediaAddress(t *testing.T) {
+	c := withHA()
+	c.Listen.Address = "192.0.2.20"
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "2001:db8::20"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// one of the node's own addresses beside it is as before
+	c.Listen.Addresses = []string{"192.0.2.10"}
+	c.Trunks[1].Host = "203.0.113.9" // a trunk with a host name needs sources when there are several listen addresses
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a virtual and a real address: %v", err)
+	}
+	// without a pair there are no virtual addresses
+	c = withNICs()
+	c.Listen.Address = "192.0.2.20"
+	if err := c.Validate(); err == nil {
+		t.Error("a listen address that is nobody's")
+	}
+	// the address must be one the section holds, on a link that carries what the service is
+	c = withHA()
+	c.Listen.Address = "192.0.2.21"
+	if err := c.Validate(); err == nil {
+		t.Error("an address that is not a virtual one")
+	}
+	c = withHA()
+	for i := range c.Interfaces {
+		if c.Interfaces[i].Role == RoleService {
+			c.Interfaces[i].Carries = []string{CarriesMedia}
+		}
+	}
+	c.Listen.Address = "192.0.2.20"
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
+	if err := c.Validate(); err == nil {
+		t.Error("a signalling address on a link that carries only media")
+	}
+}
+
+// Two service links, each with a virtual address: the SIP address of a link goes with the media address of its own link, whether they are real or virtual.
+func TestTwoServiceLinksWithVirtualAddressesPairTheirMediaAddresses(t *testing.T) {
+	c := withHA()
+	c.Interfaces = append(c.Interfaces, Interface{Name: "eno5", Kind: "ethernet", Role: RoleService, Addresses: []string{"198.51.100.10/24"}, Gateway: "198.51.100.1"})
+	c.HA.VIPs = []string{"192.0.2.20/24", "198.51.100.20/24"}
+	c.Listen.Address = "192.0.2.20"
+	c.Listen.Addresses = []string{"198.51.100.20"}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "198.51.100.20"}
+	c.Trunks[1].Host = "203.0.113.9" // a host name needs sources with several listen addresses
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.MediaAddressFor("198.51.100.20"); got != "198.51.100.20" {
+		t.Errorf("the media address of the second link: %q", got)
+	}
+	if got := c.MediaAddressFor("192.0.2.20"); got != "192.0.2.20" {
+		t.Errorf("the media address of the first link: %q", got)
+	}
+	// a real SIP address goes with the virtual media address of its own link
+	c.Listen.Address = "192.0.2.10"
+	c.Listen.Addresses = []string{"198.51.100.10"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("real SIP addresses and virtual media addresses of their links: %v", err)
+	}
+	// the trunk check follows a virtual local address to its link: a trunk behind the second link with no gateway of its family would be refused
+	c = withHA()
+	c.Interfaces = append(c.Interfaces, Interface{Name: "eno5", Kind: "ethernet", Role: RoleService, Addresses: []string{"198.51.100.10/24"}})
+	c.HA.VIPs = []string{"192.0.2.20/24", "198.51.100.20/24"}
+	c.Listen.Address = "192.0.2.10"
+	c.Listen.Addresses = []string{"198.51.100.20"}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.11", "198.51.100.20"}
+	c.Trunks[0].LocalAddress = "198.51.100.20"
+	c.Trunks[0].Host = "203.0.113.5"
+	c.Trunks[1].Host = "203.0.113.9"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "nothing routes it") {
+		t.Errorf("a trunk with no route from the virtual address' link: %v", err)
+	}
+}

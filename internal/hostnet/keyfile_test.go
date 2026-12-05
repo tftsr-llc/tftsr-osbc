@@ -263,3 +263,52 @@ func TestATableDoesNotChangeWhenAnotherLinkIsAddedOrTheOrderChanges(t *testing.T
 		t.Errorf("reordering moved the table of eno5 from %s to %s", before, got)
 	}
 }
+
+// What the SBC sends from a virtual address goes by the table of the link that holds it, as what it sends from the link's own addresses does.
+func TestAVirtualAddressOfALinkRoutesByTheTableOfTheLink(t *testing.T) {
+	links := twoServiceLinks()
+	for i := range links {
+		if links[i].Name == "eno5" {
+			links[i] = withVirtual(links[i], "198.51.100.20", "2001:db8:51::20")
+		}
+	}
+	doc := files(t, links)["osbc-eno5.nmconnection"]
+	v4, v6 := section(t, doc, "ipv4"), section(t, doc, "ipv6")
+	tab := regexp.MustCompile(`(?m)^route1_options=table=(\d+)$`).FindStringSubmatch(v4)
+	if tab == nil {
+		t.Fatalf("no table:\n%s", v4)
+	}
+	if !strings.Contains(v4, "routing-rule2=priority "+strconv.Itoa(RulePriority)+" from 198.51.100.20/32 table "+tab[1]) {
+		t.Errorf("ipv4:\n%s", v4)
+	}
+	if !strings.Contains(v6, "routing-rule2=priority "+strconv.Itoa(RulePriority)+" from 2001:db8:51::20/128 table "+tab[1]) {
+		t.Errorf("ipv6:\n%s", v6)
+	}
+	// a link with no table of its own (the default route, or no gateway) has no rule, and the address is not written as an address of the link
+	for name, d := range files(t, links) {
+		if name != "osbc-eno5.nmconnection" && (strings.Contains(d, "198.51.100.20") || strings.Contains(d, "2001:db8:51::20")) {
+			t.Errorf("%s:\n%s", name, d)
+		}
+	}
+	if strings.Contains(v4, "address1=198.51.100.20") || strings.Contains(v4, "198.51.100.20/24") {
+		t.Errorf("the virtual address is written as an address of the link (the HA service holds it):\n%s", v4)
+	}
+	// a text that is not an address does not get through NetworkLinks, so it never reaches a keyfile
+	if v := withVirtual(links[len(links)-1], "198.51.100.20\nmalicious=1").VirtualOnLink(); len(v) != 0 {
+		t.Errorf("%q", v)
+	}
+}
+
+// withVirtual is the link as NetworkLinks makes it for a pair whose virtual addresses are these (they are on the link's network).
+func withVirtual(l config.Interface, addrs ...string) config.Interface {
+	var vips []string
+	for _, a := range addrs {
+		if strings.Contains(a, ":") {
+			vips = append(vips, a+"/64")
+		} else {
+			vips = append(vips, a+"/24")
+		}
+	}
+	c := config.Config{Interfaces: []config.Interface{l}, HA: &config.HA{VIPs: vips}}
+	return c.NetworkLinks()[0]
+}

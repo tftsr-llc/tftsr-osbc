@@ -219,7 +219,7 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 	// that was made on a configuration with none), and with nothing waiting the host is left alone
 	if a.Network != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
-		p, err := a.Network.Apply(ctx, c.Interfaces, Digest(c))
+		p, err := a.Network.Apply(ctx, c.NetworkLinks(), Digest(c))
 		cancel()
 		if err != nil {
 			return err
