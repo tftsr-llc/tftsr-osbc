@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+)
+
+// stopTime is how long the stop hook has to release the addresses.
+const stopTime = 10 * time.Second
+
+// Service is one node of the pair as a running thing: the heartbeats on both paths and the decision loop. Its stop hook gives the addresses up.
+type Service struct {
+	Node   *Node
+	Runner *Runner
+	Tick   time.Duration // how often the node looks at the peer and the gateway
+	Logf   func(format string, args ...any)
+}
+
+// Run starts the node (it releases the addresses first: a node that cannot is not ready), runs the heartbeats and the decision loop until ctx is done, and then
+// hands over: the active node releases its addresses and the heartbeats go on for a moment saying that it has, so that its peer takes over without a fence. The
+// heartbeats have a context of their own for that. A heartbeat runner that cannot run ends the service with its error.
+func (s *Service) Run(ctx context.Context) error {
+	if s.Node == nil || s.Runner == nil || s.Tick < 10*time.Millisecond || s.Tick > 10*time.Second || s.Logf == nil {
+		return errors.New("ha: the service needs a node, a runner, a tick of 10 ms to 10 s and a log")
+	}
+	if s.Node.Logf == nil {
+		s.Node.Logf = s.Logf
+	}
+	if err := s.Node.Start(ctx); err != nil {
+		return err
+	}
+	rctx, rcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer rcancel()
+	runErr := make(chan error, 1)
+	go func() { runErr <- s.Runner.Run(rctx) }()
+	log := &rateLog{logf: s.Logf, now: time.Now}
+	tick := time.NewTicker(s.Tick)
+	defer tick.Stop()
+	var out error
+	runnerDone := false
+loop:
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case err := <-runErr:
+			runnerDone = true
+			out = fmt.Errorf("ha: the heartbeats stopped: %w", err)
+			break loop
+		case <-tick.C:
+			if ctx.Err() == nil {
+				if err := s.Node.Step(ctx); ctx.Err() == nil { // a step that the stop cut short is not an error
+					log.err(err)
+				}
+			}
+		}
+	}
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), stopTime)
+	defer scancel()
+	stopErr := s.Node.Stop(sctx)
+	if stopErr != nil {
+		out = errors.Join(out, fmt.Errorf("ha: the addresses could not be released at stop: %w", stopErr))
+	}
+	if !runnerDone && s.Node.State().HandedOver {
+		// The peer hears the hand-over in the heartbeats of the next moments and looks at them every tick: they go on for that long, and then until the peer says it
+		// is active (a node that restarts at once, before the peer has acted, would wipe the news and the pair would be two standbys), but not for longer than a tick and
+		// the dead time.
+		start := time.Now()
+		for done := false; !done; {
+			select {
+			case <-time.After(20 * time.Millisecond):
+				el := time.Since(start)
+				done = el >= s.Tick+s.Node.Dead || (el >= s.Tick+2*s.Runner.Interval && s.Node.PeerTookOver())
+			case err := <-runErr:
+				runnerDone = true
+				out = errors.Join(out, err)
+				done = true
+			}
+		}
+	}
+	rcancel()
+	if !runnerDone {
+		select {
+		case err := <-runErr:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				out = errors.Join(out, err)
+			}
+		case <-time.After(5 * time.Second):
+			out = errors.Join(out, errors.New("ha: the heartbeats did not stop"))
+		}
+	}
+	return out
+}
+
+// oneLine is a text made safe for one line of a log: control characters become spaces, and it is cut at 300 bytes.
+func oneLine(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c < 0x20 || c == 0x7f {
+			b[i] = ' '
+		}
+	}
+	if len(b) > 300 {
+		b = append(b[:300], "..."...)
+	}
+	return string(b)
+}
+
+// rateLog logs an error when it is new and then at most once a minute while it lasts, however many errors alternate; a step that works clears them all, so the
+// next failure is logged at once. What is logged is one line.
+type rateLog struct {
+	logf func(string, ...any)
+	now  func() time.Time
+	seen map[string]time.Time
+}
+
+const maxSeenErrors = 16
+
+func (l *rateLog) err(err error) {
+	if err == nil {
+		l.seen = nil
+		return
+	}
+	now := l.now()
+	msg := oneLine(err.Error())
+	if at, ok := l.seen[msg]; ok && now.Sub(at) < time.Minute {
+		return
+	}
+	if l.seen == nil || len(l.seen) >= maxSeenErrors {
+		l.seen = map[string]time.Time{}
+	}
+	l.seen[msg] = now
+	l.logf("osbc-ha: %s", msg)
+}
+
+// statusRefresh is how often an unchanged status is written again, so that its time shows the service is alive.
+const statusRefresh = 10 * time.Second
+
+// StatusFile publishes the alarm conditions of the HA service as a file that the management service reads (as it reads the status of the signalling service) and
+// raises the alarms from: this service does not hold the alarm state, a user of its own cannot write it. The file says when it was written; a reader must take a
+// file that is old, or that it cannot read, as "the HA status is unknown", never as "no conditions".
+type StatusFile struct {
+	Path string
+	Now  func() time.Time // time.Now by default
+	mu   sync.Mutex
+	last []byte
+	at   time.Time
+}
+
+// Check refuses a directory that is not the service's own: it must be a real directory (not a link) owned by the user of the service and closed to group and
+// others for writing, or someone else could replace the status.
+func (f *StatusFile) Check() error {
+	dir := filepath.Dir(f.Path)
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || !ownedByUs(fi) || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("ha: %s must be a directory of the service, closed to group and others for writing", dir)
+	}
+	return nil
+}
+
+// Sync writes the conditions that are true now when they changed, and again every statusRefresh; the managed ids are the management service's to know. The file is
+// replaced whole and made durable before it is.
+func (f *StatusFile) Sync(_ []string, conds []alarm.Condition) error {
+	if conds == nil {
+		conds = []alarm.Condition{}
+	}
+	now := time.Now
+	if f.Now != nil {
+		now = f.Now
+	}
+	key, err := json.Marshal(conds)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	raw := now() // compared as it is, with its monotonic reading when it has one; only what is written is UTC
+	if d := raw.Sub(f.at); bytes.Equal(key, f.last) && !f.at.IsZero() && d >= 0 && d < statusRefresh {
+		return nil
+	}
+	t := raw.UTC()
+	b, err := json.Marshal(struct {
+		Time       time.Time         `json:"time"`
+		Conditions []alarm.Condition `json:"conditions"`
+	}{t, conds})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(f.Path)
+	tmp, err := os.CreateTemp(dir, ".status-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil { //nolint:gosec // a status file the management service reads: nothing secret in it
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, f.Path); err != nil {
+		return err
+	}
+	ok = true
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // the directory of the status file, checked by Check
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	f.last, f.at = key, raw
+	return nil
+}

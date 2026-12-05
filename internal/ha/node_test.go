@@ -5,6 +5,7 @@ package ha
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -542,22 +543,21 @@ func TestTheNodeSaysItIsPromotingWhileItFences(t *testing.T) {
 }
 
 func TestTheFenceDoesNotStopWithTheContextOfTheStep(t *testing.T) {
-	r2 := newRig(t, 1)
-	r2.n.Fence = func(ctx context.Context) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	r := newRig(t, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	var fenceCtxErr error
+	r.n.Fence = func(c context.Context) error {
+		cancel() // the service is stopped while the fence runs
+		fenceCtxErr = c.Err()
 		return nil
 	}
-	r2.peers.p = seenStandby()
-	_ = r2.step(time.Second)
-	r2.peers.p = Peer{}
-	r2.now = r2.now.Add(4 * time.Second)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_ = r2.n.Step(ctx)
-	if r2.n.State().Role != Active {
-		t.Error("a step that was cancelled made the fence fail")
+	r.peers.p = seenStandby()
+	_ = r.step(time.Second)
+	r.peers.p = Peer{}
+	r.now = r.now.Add(4 * time.Second)
+	_ = r.n.Step(ctx)
+	if fenceCtxErr != nil {
+		t.Errorf("the fence was cut short: %v", fenceCtxErr)
 	}
 }
 
@@ -894,5 +894,185 @@ func TestAFenceThatSucceededIsNotReusedAfterThePeerWasSeenAlive(t *testing.T) {
 	_ = r.step(time.Second)
 	if calls != 2 {
 		t.Errorf("%d fences: the old one was reused", calls)
+	}
+}
+
+func TestStopOfAStandbyReleasesAndClearsTheHandOverFlag(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.gw = false
+	_ = r.step(10 * time.Second) // handed over: a standby now
+	r.log = nil
+	if err := r.n.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.log) != 1 || r.log[0] != "release" || r.n.State().HandedOver || r.n.State().Role != Standby || r.n.State().Ready {
+		t.Errorf("%v %v", r.log, r.n.State())
+	}
+	// a node that did not start has nothing to give up
+	n := &Node{ID: 1, PeerID: 2, VIP: r.vip}
+	r.log = nil
+	if err := n.Stop(context.Background()); err != nil || len(r.log) != 0 {
+		t.Errorf("%v %v", err, r.log)
+	}
+}
+
+func TestStopOfTheActiveNodeIsAHandOver(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	if err := r.n.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.n.State(); s.Role != Standby || !s.HandedOver || s.Ready || s.Term != 1 {
+		t.Errorf("%v", s)
+	}
+}
+
+func TestStopOfTheActiveNodeThatCannotReleaseStaysActive(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.vip.releaseErr = errors.New("busy")
+	if err := r.n.Stop(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	if s := r.n.State(); s.Role != Active || s.HandedOver {
+		t.Errorf("%v: it still holds the addresses", s)
+	}
+}
+
+func TestStopTwiceIsHarmless(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	_ = r.n.Stop(context.Background())
+	if err := r.n.Stop(context.Background()); err != nil {
+		t.Errorf("%v", err)
+	}
+	if s := r.n.State(); s.Role != Standby {
+		t.Errorf("%v", s)
+	}
+}
+
+func TestAStepOnACancelledContextDoesNothing(t *testing.T) {
+	r := newRig(t, 1)
+	probes := 0
+	r.n.Gateway = func(context.Context) bool { probes++; return false }
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.n.Step(ctx); err == nil || probes != 0 {
+		t.Errorf("%v %d", err, probes)
+	}
+}
+
+func TestAFenceThatFailedIsLoggedOnceForTheLossOfThePeerWithOneLine(t *testing.T) {
+	var lines []string
+	r2 := newRig(t, 1)
+	r2.n.Logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	r2.n.Fence = func(context.Context) error { return errors.New("the BMC\nsaid no") }
+	r2.peers.p = seenStandby()
+	_ = r2.step(time.Second)
+	r2.peers.p = Peer{}
+	_ = r2.step(4 * time.Second)
+	_ = r2.step(time.Second)
+	_ = r2.step(time.Second)
+	if len(lines) != 1 || strings.ContainsAny(lines[0], "\n\r") || !strings.Contains(lines[0], "said no") {
+		t.Errorf("%q", lines)
+	}
+}
+
+func TestAStopWhoseReleaseFailsIsRetriedByTheNextStep(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = Peer{OnLink: true, OnSecond: true, Role: Active, Term: 9, Gateway: true, GatewayKnown: true}
+	r.settle() // a standby, and the peer is active
+	r.vip.releaseErr = errors.New("busy")
+	if err := r.n.Stop(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	r.log = nil
+	r.vip.releaseErr = nil
+	_ = r.step(time.Second)
+	if len(r.log) == 0 || r.log[0] != "release" {
+		t.Errorf("not retried: %v", r.log)
+	}
+}
+
+func TestANodeIsStartedOnce(t *testing.T) {
+	r := newRig(t, 1)
+	if err := r.n.Start(context.Background()); err == nil {
+		t.Error("a second start was accepted")
+	}
+}
+
+func TestASecondStopKeepsTheHandOver(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	_ = r.n.Stop(context.Background())
+	_ = r.n.Stop(context.Background())
+	if s := r.n.State(); !s.HandedOver || s.Role != Standby {
+		t.Errorf("%v", s)
+	}
+}
+
+func TestAStopDuringAFenceTakesNothing(t *testing.T) {
+	r := newRig(t, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.n.Fence = func(context.Context) error { cancel(); return nil }
+	r.peers.p = seenStandby()
+	_ = r.step(time.Second)
+	r.peers.p = Peer{}
+	r.now = r.now.Add(4 * time.Second)
+	if err := r.n.Step(ctx); err == nil {
+		t.Error("no error")
+	}
+	for _, e := range r.log {
+		if e == "take" {
+			t.Error("took the addresses on a cancelled step")
+		}
+	}
+	if s := r.n.State(); s.Role != Standby {
+		t.Errorf("%v", s)
+	}
+}
+
+func TestPeerTookOverIsTrueOnlyForAnActivePeerOfAHigherTerm(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	_ = r.n.Stop(context.Background()) // handed over at term 1
+	for name, c := range map[string]struct {
+		p    Peer
+		want bool
+	}{
+		"silent":         {Peer{}, false},
+		"standby":        {seenStandby(), false},
+		"active term 1":  {Peer{OnLink: true, Role: Active, Term: 1}, false},
+		"active term 2":  {Peer{OnLink: true, Role: Active, Term: 2}, true},
+		"promoting":      {Peer{OnLink: true, Role: Promoting, Term: 2}, false},
+		"second path":    {Peer{OnSecond: true, Role: Active, Term: 3}, true},
+		"not heard, old": {Peer{Role: Active, Term: 3}, false},
+	} {
+		r.peers.p = c.p
+		if got := r.n.PeerTookOver(); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestHandedOverStaysWhenAStandbyPeerSaysAHigherTerm(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.gw = false
+	_ = r.step(10 * time.Second) // handed over
+	p := seenStandby()
+	p.Term = 5
+	r.peers.p = p
+	_ = r.step(time.Second)
+	if !r.n.State().HandedOver {
+		t.Error("a standby peer ended the hand-over")
 	}
 }

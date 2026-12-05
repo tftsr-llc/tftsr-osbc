@@ -49,8 +49,9 @@ type Node struct {
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
-	Dead        time.Duration // the dead time of the paths: a process that has listened that long is settled
-	HoldDownFor time.Duration // after a change of role, no hand-over and no take-over by the lower-id rule for this long
+	Dead        time.Duration                    // the dead time of the paths: a process that has listened that long is settled
+	HoldDownFor time.Duration                    // after a change of role, no hand-over and no take-over by the lower-id rule for this long
+	Logf        func(format string, args ...any) // optional: the cause of a fence that failed is logged here (one line, once for each loss of the peer)
 
 	// only the goroutine of Step uses these
 	started      bool
@@ -71,6 +72,7 @@ type Node struct {
 	announcePend bool // the addresses are held but an announcement failed: it is retried
 	lastHeld     time.Time
 	handoverTerm uint64
+	stopped      bool      // Stop has run: a second Stop must not end the hand-over it made
 	seenSince    time.Time // since when the peer has been seen without a gap
 	nextHandover time.Time // a hand-over that failed is not tried again before this
 	handoverFail bool      // the last hand-over failed to release the addresses
@@ -84,6 +86,9 @@ type Node struct {
 
 // Start releases the virtual addresses (a node that has just started holds none) and becomes a standby. A node that cannot release them did not start.
 func (n *Node) Start(ctx context.Context) error {
+	if n.started {
+		return errors.New("ha: the node has started already: a node is started once, by a process of its own")
+	}
 	if n.Peers == nil || n.VIP == nil || n.Alarms == nil || n.Gateway == nil || n.Now == nil || n.ID == n.PeerID || n.Dead <= 0 {
 		return errors.New("ha: the node is not set up")
 	}
@@ -167,8 +172,15 @@ func (n *Node) Step(ctx context.Context) error {
 	if !n.started {
 		return errors.New("ha: the node has not started")
 	}
+	if err := ctx.Err(); err != nil {
+		return err // a node that is stopping does not probe, decide or fence
+	}
 	var errs []error
-	if gw := n.Gateway(ctx); gw != n.gw { // the probe may take a while: the time is read after it
+	gw := n.Gateway(ctx)
+	if err := ctx.Err(); err != nil {
+		return err // a probe cut short by the stop says nothing about the gateway
+	}
+	if gw != n.gw { // the probe may take a while: the time is read after it
 		if !gw {
 			n.Peers.GatewayLost()
 		}
@@ -186,13 +198,23 @@ func (n *Node) Step(ctx context.Context) error {
 	in := n.input(now, p)
 	act := Decide(in)
 	if act == FenceThenPromote {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n.fence, n.fenceFor = FenceRunning, n.episode
 		n.publish(Promoting, false) // the peer treats a node that is fencing as active
 		// the fence has its own limits and does not stop with the step
 		if err := n.Fence(context.WithoutCancel(ctx)); err != nil {
 			n.fence = FenceFailed
+			if n.Logf != nil {
+				n.Logf("osbc-ha: the fence of node %d failed: %s", n.PeerID, oneLine(err.Error()))
+			}
 		} else {
 			n.fence = FenceDone
+		}
+		if err := ctx.Err(); err != nil {
+			n.publish(n.role, false) // stopped during the fence: nothing is taken, and the node says what it is
+			return err
 		}
 		now = n.Now()
 		p, seen = n.look(now) // the peer may have come back while the fence ran
@@ -325,4 +347,38 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 		add("ha.release.failed", fmt.Sprintf("node %d could not release the virtual addresses (as a standby, or to hand over to its peer): it keeps trying", n.ID))
 	}
 	return n.Alarms.Sync(haAlarmIDs, c)
+}
+
+// Stop is the stop hook, called by the goroutine of Step after its last Step. An active node gives its addresses up and, once that has worked, says it is a standby
+// that handed over (HandedOver: its peer takes over at once, without a fence); one that cannot release them stays active and says so, and its peer will find it
+// silent and fence it. A standby gives up what it holds and says nothing of a hand-over. The heartbeats must go on for a moment after this for the peer to hear it
+// (Service does that). An error is a release that failed: the caller reports it.
+func (n *Node) Stop(ctx context.Context) error {
+	if !n.started {
+		return nil
+	}
+	wasActive := n.role == Active
+	err := n.VIP.Release(ctx)
+	switch {
+	case wasActive && err != nil:
+		n.publish(Active, false)
+		return err
+	case wasActive:
+		n.role, n.handedOver, n.handoverTerm = Standby, true, n.term
+		n.pendRelease, n.announcePend = false, false
+	default:
+		if !n.stopped { // a second Stop must not end the hand-over the first one made
+			n.handedOver = false
+		}
+		n.pendRelease = err != nil
+	}
+	n.stopped = true
+	n.publish(Standby, false)
+	return err
+}
+
+// PeerTookOver says whether the peer is heard Active with a term above the one this node held when it handed over: the hand-over is done.
+func (n *Node) PeerTookOver() bool {
+	p := n.Peers.Peer(n.Now())
+	return (p.OnLink || p.OnSecond) && p.Role == Active && p.Term > n.handoverTerm
 }
