@@ -1787,6 +1787,8 @@ func TestTheCountersTableIsThereInEveryConfiguration(t *testing.T) {
 // A pair of SBCs is a paid feature: the HA section is refused, never dropped, without the license for it, and no other paid feature stands in for it.
 func TestAnHASectionIsRefusedWithoutTheLicense(t *testing.T) {
 	c := nicConfig()
+	c.Listen.Address = "192.0.2.20" // a pair listens and relays on its virtual addresses
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20"}
 	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
 		VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold"}
 	if _, err := Kamailio(c); !errors.Is(err, ErrNotLicensed) {
@@ -1801,7 +1803,7 @@ func TestAnHASectionIsRefusedWithoutTheLicense(t *testing.T) {
 	if _, err := KamailioFor(c, e); err != nil {
 		t.Fatalf("licensed: %v", err)
 	}
-	c.HA = nil
+	c = nicConfig()
 	if _, err := Kamailio(c); err != nil {
 		t.Fatalf("a single SBC needs no license for it: %v", err)
 	}

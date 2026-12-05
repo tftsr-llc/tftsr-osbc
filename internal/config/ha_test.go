@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,15 @@ import (
 // withHA is the configuration with interfaces and an HA section for node 1 of a pair: the HA link 172.16.0.1/30 to 172.16.0.2, the second heartbeat path on
 // the management network (10.0.0.5 to 10.0.0.6), two virtual addresses on the service link and the BMC of the peer.
 func withHA() Config {
+	c := withHAOwn()
+	c.Listen.Address = "192.0.2.20"
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "2001:db8::20"}
+	return c
+}
+
+// withHAOwn is withHA with the signalling and the media on the node's own addresses: not a pair that can share its configuration (Validate refuses it), and
+// the base of the tests of the other rules of the section.
+func withHAOwn() Config {
 	c := withNICs()
 	c.HA = &HA{
 		NodeID:         1,
@@ -51,7 +61,7 @@ func TestAnHASectionThatFollowsTheRulesIsAccepted(t *testing.T) {
 		t.Fatalf("node 2: %v", err)
 	}
 	// no ha section: as it always was
-	c = withHA()
+	c = withHAOwn()
 	c.HA = nil
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
@@ -161,7 +171,7 @@ func TestAnHASectionIsRefusedForTheRightReason(t *testing.T) {
 			c.HA.Second.Peer = "10.1.0.6"
 		}, "network of the local address"},
 	} {
-		cfg := withHA()
+		cfg := withHAOwn()
 		c.mut(&cfg)
 		err := cfg.Validate()
 		if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.why) {
@@ -210,8 +220,8 @@ func TestAVirtualAddressMayBeAListenAddressAndAMediaAddress(t *testing.T) {
 	// one of the node's own addresses beside it is as before
 	c.Listen.Addresses = []string{"192.0.2.10"}
 	c.Trunks[1].Host = "203.0.113.9" // a trunk with a host name needs sources when there are several listen addresses
-	if err := c.Validate(); err != nil {
-		t.Fatalf("a virtual and a real address: %v", err)
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "virtual address of the pair") {
+		t.Fatalf("a pair that also listens on a node's own address: %v", err)
 	}
 	// without a pair there are no virtual addresses
 	c = withNICs()
@@ -259,20 +269,106 @@ func TestTwoServiceLinksWithVirtualAddressesPairTheirMediaAddresses(t *testing.T
 	// a real SIP address goes with the virtual media address of its own link
 	c.Listen.Address = "192.0.2.10"
 	c.Listen.Addresses = []string{"198.51.100.10"}
-	if err := c.Validate(); err != nil {
-		t.Errorf("real SIP addresses and virtual media addresses of their links: %v", err)
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "virtual address of the pair") {
+		t.Errorf("real SIP addresses in a pair: %v", err)
 	}
 	// the trunk check follows a virtual local address to its link: a trunk behind the second link with no gateway of its family would be refused
 	c = withHA()
 	c.Interfaces = append(c.Interfaces, Interface{Name: "eno5", Kind: "ethernet", Role: RoleService, Addresses: []string{"198.51.100.10/24"}})
 	c.HA.VIPs = []string{"192.0.2.20/24", "198.51.100.20/24"}
-	c.Listen.Address = "192.0.2.10"
+	c.Listen.Address = "192.0.2.20"
 	c.Listen.Addresses = []string{"198.51.100.20"}
-	c.RTPEngine.MediaAddresses = []string{"192.0.2.11", "198.51.100.20"}
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20", "198.51.100.20"}
 	c.Trunks[0].LocalAddress = "198.51.100.20"
 	c.Trunks[0].Host = "203.0.113.5"
 	c.Trunks[1].Host = "203.0.113.9"
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "nothing routes it") {
 		t.Errorf("a trunk with no route from the virtual address' link: %v", err)
+	}
+}
+
+// The shared part of a real pair: the node 2 has its own addresses on the service link, and the configuration of node 1 joined to node 2's own part is valid
+// there, because the pair listens and relays on its virtual addresses.
+func TestTheSharedPartOfOneNodeIsValidOnTheOther(t *testing.T) {
+	s, _, err := Split(withHA())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2 := node2()
+	for i := range n2.Interfaces {
+		if n2.Interfaces[i].Role == RoleService {
+			n2.Interfaces[i].Addresses = []string{"192.0.2.12/24", "192.0.2.13/24", "2001:db8::12/64"}
+		}
+	}
+	_, l2, err := Split(n2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := Join(s, l2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joined.Validate(); err != nil {
+		t.Fatalf("node 1's shared part on node 2: %v", err)
+	}
+	// the own addresses of a node in the shared part are refused, whatever way they got there
+	for name, mut := range map[string]func(*Config){
+		"trunk local address": func(c *Config) { c.Trunks[0].LocalAddress = "192.0.2.10" },
+		"trunk media address": func(c *Config) { c.Trunks[0].MediaAddress = "192.0.2.11" },
+	} {
+		c := withHA()
+		mut(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: a node's own address in a pair was accepted", name)
+		}
+	}
+}
+
+// Every field of the configuration is in the shared part or in the node's own, and in one of them only: a field added to Config or to HA must be put in a part,
+// or it would never reach the standby (or be taken from the active node).
+func TestEveryFieldIsInOnePartAndOnlyOne(t *testing.T) {
+	tags := func(v any) map[string]bool {
+		out := map[string]bool{}
+		rt := reflect.TypeOf(v)
+		for i := 0; i < rt.NumField(); i++ {
+			if tag := strings.Split(rt.Field(i).Tag.Get("json"), ",")[0]; tag != "" && tag != "-" {
+				out[tag] = true
+			}
+		}
+		return out
+	}
+	union := func(a, b map[string]bool) (map[string]bool, []string) {
+		out, both := map[string]bool{}, []string{}
+		for k := range a {
+			out[k] = true
+		}
+		for k := range b {
+			if out[k] {
+				both = append(both, k)
+			}
+			out[k] = true
+		}
+		return out, both
+	}
+	for name, c := range map[string]struct{ whole, a, b any }{
+		"config": {Config{}, Shared{}, Local{}},
+		"ha":     {HA{}, SharedHA{}, LocalHA{}},
+	} {
+		a, b := tags(c.a), tags(c.b)
+		if name == "config" { // the section is in both, divided in itself (the "ha" case below)
+			delete(a, "ha")
+			delete(b, "ha")
+		}
+		u, both := union(a, b)
+		if len(both) > 0 {
+			t.Errorf("%s: %v are in both parts", name, both)
+		}
+		want := tags(c.whole)
+		if name == "config" {
+			delete(want, "ha")
+		}
+		if !reflect.DeepEqual(u, want) {
+			t.Errorf("%s: the parts have %v, the whole has %v", name, u, want)
+		}
 	}
 }

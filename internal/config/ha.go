@@ -264,5 +264,35 @@ func (c Config) validateHA() error {
 	if h.DeadMS != 0 && (h.DeadMS < 5*h.Heartbeat()+100 || h.DeadMS > MaxDeadMS) {
 		return bad("ha.dead_ms is at least five heartbeats and 100 ms, and at most %d", MaxDeadMS)
 	}
+	// What the pair shares (shared.go) names only addresses both nodes have: the signalling and the media of a pair are on its virtual addresses, never on a
+	// node's own, which the other node does not have and which the active node's configuration could not carry to it.
+	isVIP := func(a string) bool {
+		_, ok := seen[mustAddr(CanonicalHost(a))]
+		return ok
+	}
+	for _, a := range c.Listen.All() {
+		if !isVIP(a) {
+			return bad("listen: %s is not a virtual address of the pair (ha.vips): a pair listens on its virtual addresses, so that both nodes have the same configuration", show(a))
+		}
+	}
+	for _, a := range c.RTPEngine.MediaAddresses {
+		if !isVIP(a) {
+			return bad("rtpengine.media_addresses: %s is not a virtual address of the pair (ha.vips)", show(a))
+		}
+	}
+	for _, tr := range c.Trunks {
+		if tr.LocalAddress != "" && !isVIP(tr.LocalAddress) {
+			return bad("trunk %q: local_address %s is not a virtual address of the pair (ha.vips)", tr.Name, show(tr.LocalAddress))
+		}
+		if tr.MediaAddress != "" && !isVIP(tr.MediaAddress) {
+			return bad("trunk %q: media_address %s is not a virtual address of the pair (ha.vips)", tr.Name, show(tr.MediaAddress))
+		}
+	}
 	return nil
+}
+
+// mustAddr is the address of a text that is one (the zero address otherwise, which no virtual address is).
+func mustAddr(s string) netip.Addr {
+	a, _ := netip.ParseAddr(s)
+	return a
 }

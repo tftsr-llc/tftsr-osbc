@@ -118,9 +118,9 @@
       }
     ],
     "listen": {
-      "address": "192.0.2.10",
+      "address": "192.0.2.20",
       "addresses": [
-        "2001:db8::11"
+        "2001:db8::20"
       ],
       "udp_port": 5060,
       "tcp_port": 5060,
@@ -142,8 +142,8 @@
     "rtpengine": {
       "socket": "udp:127.0.0.1:22222",
       "media_addresses": [
-        "192.0.2.11",
-        "2001:db8::11"
+        "192.0.2.20",
+        "2001:db8::20"
       ]
     },
     "security": {
@@ -182,8 +182,8 @@
         "host": "203.0.113.5",
         "port": 5060,
         "transport": "udp",
-        "local_address": "192.0.2.10",
-        "media_address": "192.0.2.11",
+        "local_address": "192.0.2.20",
+        "media_address": "192.0.2.20",
         "sources": [
           "203.0.113.7"
         ],
