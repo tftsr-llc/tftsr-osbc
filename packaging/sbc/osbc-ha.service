@@ -1,0 +1,54 @@
+# Installed as /usr/lib/systemd/system/osbc-ha.service. The service of one node of the HA pair: heartbeats on two paths, the decision of which node is active,
+# the virtual addresses while it is, the fence of the peer before a take-over. It is enabled only on a pair (the management service enables it when the
+# configuration has an ha section: the applier writes the runtime file into /etc/osbc-ha-runtime; the key and the BMC credentials are in /etc/osbc-ha).
+#
+# It does not run as root: its user owns /etc/osbc-ha (the key and the BMC credentials) and /var/lib/osbc-ha (the epoch) and holds two
+# capabilities: CAP_NET_ADMIN (to add and remove the virtual addresses with ip) and CAP_NET_RAW (the gateway probe and the announcements of an address). The
+# programs it starts (ip, ipmitool) are looked for in a fixed path and must be owned by root; they get the capabilities as ambient ones.
+#
+# A stop is a planned one: the active node releases the addresses and says so in its heartbeats until the peer has taken over (a few seconds), so TimeoutStopSec is
+# the longest of everything a stop may wait for: the fence that may be running (45 s), the release (10 s), the hand-over (a heartbeat and the dead time, 65 s at
+# the most the configuration allows) and the end of the heartbeats (5 s). After that systemd ends it, and the peer fences it instead.
+
+[Unit]
+Description=OSBC high availability (heartbeats, active node, virtual addresses, fencing)
+After=network-online.target osbc-hostnet-boot.service
+Wants=network-online.target
+ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
+
+[Service]
+Type=simple
+User=osbc-ha
+Group=osbc-ha
+ExecStart=/usr/sbin/osbc-ha run
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=130s
+KillMode=control-group
+UMask=0077
+
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ReadWritePaths=/run/osbc-ha /var/lib/osbc-ha
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# netlink (ip), packet sockets (the announcements), the two IP families, and the unix sockets of the journal; the system call filter of a service, which is
+# enough for ip and ipmitool (lanplus talks UDP)
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

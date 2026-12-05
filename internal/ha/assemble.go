@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// HeartbeatPort is the UDP port of the heartbeats, on both paths. A node binds it to its own address on each path; the peer's address and this port are where it
+// sends.
+const HeartbeatPort = config.HAHeartbeatPort
+
+// Wiring is what the service of a node needs from the machine it runs on. Everything but Key, Epoch, Alarms and Logf has a real default (fill), so that a test can
+// put loopback sockets and fakes in their place.
+type Wiring struct {
+	Key     []byte // the shared key of the pair
+	Epoch   uint64 // this process's boot epoch (NextStoredEpoch)
+	Now     func() time.Time
+	Listen  func(netip.AddrPort) (*net.UDPConn, error) // binds a socket to the address and port
+	Net     Net                                        // the addresses of the machine
+	Gateway func(ctx context.Context) bool             // whether the upstream gateway answers
+	Alarms  Alarms
+	Logf    func(format string, args ...any)
+	// Fence powers the peer off; nil makes the Fencer of the runtime's fence section (nil with no such section).
+	Fence func(ctx context.Context) error
+}
+
+// fill puts the real thing where the wiring has nothing.
+func (w *Wiring) fill(rt Runtime) {
+	if w.Now == nil {
+		w.Now = time.Now
+	}
+	if w.Net == nil {
+		w.Net = &IPNet{}
+	}
+	if w.Gateway == nil {
+		g := &ICMPGateway{Addr: rt.Gateway, Timeout: probeTimeout(rt)}
+		w.Gateway = g.Reachable
+	}
+	if w.Listen == nil {
+		w.Listen = listenUDP
+	}
+}
+
+// probeTimeout is the time the gateway probe may take: less than a heartbeat interval (and 900 ms at most), so that a gateway that does not answer does not slow the
+// decisions of the node below the cadence its peer's hand-over and take-over timing rely on.
+func probeTimeout(rt Runtime) time.Duration {
+	d := rt.Heartbeat() * 8 / 10
+	if d > 900*time.Millisecond {
+		d = 900 * time.Millisecond
+	}
+	return d
+}
+
+// reporter turns the reports of the heartbeat runner into log lines: the same line is not written twice within a minute (a flood of foreign packets is one line),
+// and at most 16 different lines are kept in mind.
+func reporter(logf func(string, ...any), now func() time.Time) func(kind string, p Path, err error) {
+	rl := &rateLog{logf: logf, now: now}
+	var mu sync.Mutex // the senders and the receivers of both paths report at once
+	return func(kind string, p Path, err error) {
+		path := "link"
+		if p == PathSecond {
+			path = "second"
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		rl.err(fmt.Errorf("heartbeat %s on the %s path: %w", kind, path, err))
+	}
+}
+
+func listenUDP(a netip.AddrPort) (*net.UDPConn, error) {
+	network := "udp4"
+	if a.Addr().Is6() {
+		network = "udp6"
+	}
+	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), network, a.String())
+	if err != nil {
+		return nil, err
+	}
+	return pc.(*net.UDPConn), nil
+}
+
+type closers []io.Closer
+
+func (c closers) Close() error {
+	var first error
+	for _, x := range c {
+		if err := x.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Assemble makes the service of a node from its runtime: the tracker (key and epoch), the two heartbeat sockets, the holder of the virtual addresses, the fencer
+// and the node. The sockets are the closer's to close, after the service has ended. A socket that cannot be bound closes the ones that were.
+func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
+	if err := rt.check(); err != nil {
+		return nil, nil, err
+	}
+	w.fill(rt)
+	if len(w.Key) != KeySize || w.Epoch == 0 || w.Alarms == nil || w.Logf == nil {
+		return nil, nil, errors.New("ha: the service needs the key of the pair, an epoch, an alarm engine and a log")
+	}
+	tr, err := NewTracker(rt.NodeID, w.Key, w.Epoch, rt.Dead())
+	if err != nil {
+		return nil, nil, err
+	}
+	var cs closers
+	bind := func(a netip.Addr) (*net.UDPConn, error) {
+		c, err := w.Listen(netip.AddrPortFrom(a, HeartbeatPort))
+		if err != nil {
+			_ = cs.Close()
+			return nil, err
+		}
+		cs = append(cs, c)
+		return c, nil
+	}
+	link, err := bind(rt.Link.Local)
+	if err != nil {
+		return nil, nil, err
+	}
+	second, err := bind(rt.Second.Local)
+	if err != nil {
+		return nil, nil, err
+	}
+	fence := w.Fence
+	if fence == nil && rt.Fence != nil {
+		f := &Fencer{Address: rt.Fence.Address, User: rt.Fence.User, CredentialsFile: rt.Fence.CredentialsFile, SystemGUID: rt.Fence.SystemGUID}
+		fence = f.Fence
+	}
+	n := &Node{
+		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
+		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(),
+	}
+	report := reporter(w.Logf, w.Now)
+	r := &Runner{
+		Tracker: tr, State: n.State, Interval: rt.Heartbeat(),
+		Endpoints: []Endpoint{
+			{Path: PathLink, Conn: link, Peer: netip.AddrPortFrom(rt.Link.Peer, HeartbeatPort)},
+			{Path: PathSecond, Conn: second, Peer: netip.AddrPortFrom(rt.Second.Peer, HeartbeatPort)},
+		},
+		// a path that cannot send may still look alive through the echo of the other, and a packet that is refused is the sign of a host that is not the peer
+		OnSendError: func(p Path, err error) { report("could not be sent", p, err) },
+		OnRefused:   func(p Path, err error) { report("packet refused", p, err) },
+	}
+	return &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}, cs, nil
+}

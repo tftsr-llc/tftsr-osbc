@@ -48,7 +48,7 @@
         "method": "ipmi",
         "address": "10.0.0.60",
         "user": "fence",
-        "credentials_file": "/etc/osbc/ha/bmc-peer.cred",
+        "credentials_file": "/etc/osbc-ha/bmc-peer.cred",
         "system_guid": "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"
       },
       "on_fence_failure": "hold",

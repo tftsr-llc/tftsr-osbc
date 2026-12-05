@@ -19,7 +19,7 @@ func withHA() Config {
 		Second:         HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
 		VIPs:           []string{"192.0.2.20/24", "2001:db8::20/64"},
 		Gateway:        "192.0.2.1",
-		Fence:          &HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc/ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}, //nolint:gosec // a test value
+		Fence:          &HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}, //nolint:gosec // a test value
 		OnFenceFailure: "hold",
 	}
 	return c
@@ -104,9 +104,9 @@ func TestAnHASectionIsRefused(t *testing.T) {
 		"system guid all zero":                         func(c *Config) { c.HA.Fence.SystemGUID = "00000000-0000-0000-0000-000000000000" },
 		"system guid all f":                            func(c *Config) { c.HA.Fence.SystemGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff" },
 		"credentials file relative":                    func(c *Config) { c.HA.Fence.CredentialsFile = "bmc.cred" },
-		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/../shadow" },
-		"credentials file outside /etc/osbc/ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },
-		"credentials file with a newline":              func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/a\nb" },
+		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/../shadow" },
+		"credentials file outside /etc/osbc-ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },
+		"credentials file with a newline":              func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/a\nb" },
 		"policy missing":                               func(c *Config) { c.HA.OnFenceFailure = "" },
 		"policy unknown":                               func(c *Config) { c.HA.OnFenceFailure = "maybe" },
 		"heartbeat too fast":                           func(c *Config) { c.HA.HeartbeatMS = 50 },
@@ -151,9 +151,9 @@ func TestAnHASectionIsRefusedForTheRightReason(t *testing.T) {
 		{"a fence user that begins with a dash", func(c *Config) { c.HA.Fence.User = "-oFoo" }, "1 to 16"},
 		{"a fence user of two dots", func(c *Config) { c.HA.Fence.User = ".." }, "1 to 16"},
 		{"a fence user of 17 characters", func(c *Config) { c.HA.Fence.User = strings.Repeat("a", 17) }, "1 to 16"},
-		{"a credentials file that is the folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/.." }, "credentials_file"},
-		{"a credentials file of three dots is not a name here", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/..." }, "credentials_file"},
-		{"a credentials file in a sub folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc/ha/a/b" }, "credentials_file"},
+		{"a credentials file that is the folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/.." }, "credentials_file"},
+		{"a credentials file of three dots is not a name here", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/..." }, "credentials_file"},
+		{"a credentials file in a sub folder", func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/a/b" }, "credentials_file"},
 		{"a multicast link peer", func(c *Config) { c.HA.Link.Peer = "224.0.0.5" }, "other than the local"},
 		{"a loopback second peer", func(c *Config) { c.HA.Second.Peer = "127.0.0.1" }, "other than the local"},
 		{"a management link with two networks: the peer is in the other one", func(c *Config) {

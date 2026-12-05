@@ -23,7 +23,7 @@ const (
 	MaxDeadMS          = 60000
 	// HAHeartbeatPort is the UDP port of the heartbeats of the pair, on both paths: the service binds it, the firewall lets the peer in on it.
 	HAHeartbeatPort     = 7911
-	HACredentialsFolder = "/etc/osbc/ha/" //nolint:gosec // a folder name, not a credential
+	HACredentialsFolder = "/etc/osbc-ha/" //nolint:gosec // a folder name, not a credential
 
 	FenceIPMI = "ipmi"
 
@@ -34,7 +34,7 @@ const (
 var (
 	fenceUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
 	guidRe      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	credFileRe  = regexp.MustCompile(`^/etc/osbc/ha/[A-Za-z0-9._-]{1,64}$`)
+	credFileRe  = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
 )
 
 // HA is the pair as one node sees it.

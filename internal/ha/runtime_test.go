@@ -47,7 +47,7 @@ func TestTheRuntimeOfANodeFollowsFromTheConfiguration(t *testing.T) {
 	if len(rt.VIPs) != 2 || rt.VIPs[0] != (RuntimeVIP{Iface: "eno3.100", Prefix: netip.MustParsePrefix("192.0.2.20/24")}) || rt.VIPs[1] != (RuntimeVIP{Iface: "eno3.100", Prefix: netip.MustParsePrefix("2001:db8::20/64")}) {
 		t.Errorf("%+v", rt.VIPs)
 	}
-	if rt.Fence == nil || rt.Fence.Address != netip.MustParseAddr("10.0.0.60") || rt.Fence.User != "fence" || rt.Fence.CredentialsFile != "/etc/osbc/ha/bmc-peer.cred" ||
+	if rt.Fence == nil || rt.Fence.Address != netip.MustParseAddr("10.0.0.60") || rt.Fence.User != "fence" || rt.Fence.CredentialsFile != "/etc/osbc-ha/bmc-peer.cred" ||
 		rt.Fence.SystemGUID != "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" {
 		t.Errorf("%+v", rt.Fence)
 	}
@@ -125,7 +125,7 @@ func TestTheRuntimeFileRoundTripsAndIsStrict(t *testing.T) {
 		"an interface with a ;": func(s string) string { return strings.Replace(s, `"eno3.100"`, `"eno3;x"`, 2) },
 		"no vips":               func(s string) string { return strings.Replace(s, `"vips":[`, `"vips":[],"x":[`, 1) },
 		"a bad guid":            func(s string) string { return strings.Replace(s, `1111aaaa-bbbb`, `1111AAAA-bbbb`, 1) },
-		"a credentials file":    func(s string) string { return strings.Replace(s, `/etc/osbc/ha/bmc-peer.cred`, `/etc/shadow`, 1) },
+		"a credentials file":    func(s string) string { return strings.Replace(s, `/etc/osbc-ha/bmc-peer.cred`, `/etc/shadow`, 1) },
 		"no policy":             func(s string) string { return strings.Replace(s, `"policy":"hold"`, `"policy":""`, 1) },
 		"another policy":        func(s string) string { return strings.Replace(s, `"policy":"hold"`, `"policy":"maybe"`, 1) },
 		"a fast heartbeat":      func(s string) string { return strings.Replace(s, `"heartbeat_ms":500`, `"heartbeat_ms":10`, 1) },
@@ -226,6 +226,69 @@ func TestTheRuntimeFileRefusesWhatTheConfigurationRefuses(t *testing.T) {
 	} {
 		if _, err := ParseRuntime(strings.NewReader(doc)); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestLoadRuntimeRefusesALinkAndAFileOthersCanWrite(t *testing.T) {
+	rt, _ := RuntimeFrom(fullConfig(t))
+	b, _ := rt.Marshal()
+	dir := t.TempDir()
+	file := dir + "/runtime.json"
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRuntime(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, dir+"/link.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRuntime(dir + "/link.json"); err == nil {
+		t.Error("a link was followed")
+	}
+	for _, m := range []os.FileMode{0o620, 0o602, 0o666} {
+		if err := os.Chmod(file, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRuntime(file); err == nil {
+			t.Errorf("mode %o", m)
+		}
+	}
+	if _, err := LoadRuntime(dir); err == nil {
+		t.Error("a directory")
+	}
+	if _, err := LoadRuntime(dir + "/none"); err == nil {
+		t.Error("no file")
+	}
+}
+
+func TestLoadRuntimeRefusesADirectoryOthersCanWriteOrALinkedOne(t *testing.T) {
+	rt, _ := RuntimeFrom(fullConfig(t))
+	b, _ := rt.Marshal()
+	base := t.TempDir()
+	dir := base + "/d"
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/runtime.json", b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRuntime(dir + "/runtime.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, base+"/l"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRuntime(base + "/l/runtime.json"); err == nil {
+		t.Error("a linked directory")
+	}
+	for _, m := range []os.FileMode{0o770, 0o707, 0o777} {
+		if err := os.Chmod(dir, m); err != nil { //nolint:gosec // a test
+			t.Fatal(err)
+		}
+		if _, err := LoadRuntime(dir + "/runtime.json"); err == nil {
+			t.Errorf("directory mode %o", m)
 		}
 	}
 }

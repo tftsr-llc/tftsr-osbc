@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -23,7 +26,7 @@ const maxRuntimeBytes = 64 * 1024
 var (
 	runtimeGUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	runtimeUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
-	runtimeCredRe = regexp.MustCompile(`^/etc/osbc/ha/[A-Za-z0-9._-]{1,64}$`)
+	runtimeCredRe = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
 	runtimeIfRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
 )
 
@@ -266,4 +269,44 @@ func ParseRuntime(rd io.Reader) (Runtime, error) {
 		return Runtime{}, errors.New("the runtime file is not in the form this program writes")
 	}
 	return r, nil
+}
+
+// LoadRuntime reads the runtime file at path: a regular file (the checks are of the file that is open, and a link is not followed) that is owned by root or by
+// the user of the service and that no group or other user can write, in the form ParseRuntime accepts.
+func LoadRuntime(path string) (Runtime, error) {
+	if err := checkParent(path); err != nil {
+		return Runtime{}, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the runtime file, given by the unit
+	if err != nil {
+		return Runtime{}, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return Runtime{}, err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
+		return Runtime{}, errors.New("the runtime file is not a regular file that only its owner can write")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || (int(st.Uid) != os.Geteuid() && st.Uid != 0) { //nolint:gosec // a user id
+		return Runtime{}, errors.New("the runtime file is owned by neither root nor the user of the service")
+	}
+	return ParseRuntime(f)
+}
+
+// checkParent refuses a runtime file in a directory that is a link, that is not owned by root or the user of the service, or that group or others can write: whoever
+// can write there can replace the file. (The links above the directory are the system's: the paths are the unit's.)
+func checkParent(path string) error {
+	fi, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o022 != 0 {
+		return errors.New("the directory of the runtime file is not a real directory that only its owner can write")
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || (int(st.Uid) != os.Geteuid() && st.Uid != 0) { //nolint:gosec // a user id
+		return errors.New("the directory of the runtime file is owned by neither root nor the user of the service")
+	}
+	return nil
 }
