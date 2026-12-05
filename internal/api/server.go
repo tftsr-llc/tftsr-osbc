@@ -159,7 +159,10 @@ type Deps struct {
 	// Signalling, when set, gives the published state of the signalling service and the media relay (osbc-sigstatus); an error says there is
 	// no current one. TLSTrunks, when set, names the TLS trunks of the running configuration.
 	Signalling func() (sigstatus.Status, error)
-	TLSTrunks  func() []string
+	// HA, when set, gives the conditions the HA service published, and whether the running configuration has an HA pair at all; an error says there is no
+	// current status. The alarms of the service are raised from it (ha.*), and a status that is not current is itself an alarm.
+	HA        func() (conds []alarm.Condition, configured bool, err error)
+	TLSTrunks func() []string
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.
 	CRLContexts func() []string

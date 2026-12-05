@@ -319,7 +319,7 @@ func (n *Node) checkAddresses(ctx context.Context, now time.Time) []error {
 
 func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	var c []alarm.Condition
-	add := func(id, detail string) { c = append(c, alarm.Condition{ID: id, Key: "ha", Detail: detail}) }
+	add := func(id, detail string) { c = append(c, alarm.Condition{ID: id, Key: conditionKey, Detail: detail}) }
 	if settled {
 		switch {
 		case !seen:

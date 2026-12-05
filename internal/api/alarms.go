@@ -10,6 +10,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
 // AlarmsResponse is the alarms: those active now (the most severe first) and the newest that were cleared.
@@ -184,6 +185,11 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, sc...)
 		managed = append(managed, ids...)
 	}
+	if s.deps.HA != nil {
+		hc, ids := s.haConditions()
+		conds = append(conds, hc...)
+		managed = append(managed, ids...)
+	}
 	if s.deps.CRLContexts != nil && s.deps.CRLInstall != nil {
 		cc, ids, why := s.crlConditions()
 		conds = append(conds, cc...)
@@ -203,4 +209,24 @@ func (s *Server) SyncAlarms() error {
 		}
 	}
 	return err
+}
+
+// haConditions are the alarms of the HA service, from the status it published. A status that is not current (old, missing, not right) leaves the alarms that are
+// raised as they are, since it does not say they are over, and is itself an alarm; a node that is not in a pair has none of them.
+func (s *Server) haConditions() ([]alarm.Condition, []string) {
+	conds, configured, err := s.deps.HA()
+	switch {
+	case !configured:
+		return nil, ha.ManagedIDs()
+	case err != nil:
+		why := err.Error()
+		if len(why) > 200 {
+			why = why[:200] + "..."
+		}
+		if !errors.Is(err, ha.ErrStatusStale) {
+			s.deps.Logf("api: ha status: %s", why)
+		}
+		return []alarm.Condition{{ID: ha.StatusUnknownID, Detail: "the HA service's status is not current: " + why}}, []string{ha.StatusUnknownID}
+	}
+	return conds, ha.ManagedIDs()
 }
