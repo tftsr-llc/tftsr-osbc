@@ -205,6 +205,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	crlFetchFile := fs.String("crl-fetch-file", "/run/osbc-crl/fetch.json", "what the fetcher of the revocation lists published (alarms are raised from it)")
 	crlInstallFile := fs.String("crl-install-file", "/run/osbc-crl-installed/status.json", "what the installer of the revocation lists published (alarms are raised from it)")
 	haFile := fs.String("ha-status-file", "/run/osbc-ha/status.json", "the conditions of the HA service (osbc-ha), from which the ha.* alarms are raised on a node in a pair")
+	haUser := fs.String("ha-user", "osbc-ha", "the user of the HA service: the replication of the configuration talks to the programs of that user only (empty: no replication)")
+	haSyncSock := fs.String("ha-sync-socket", "/run/osbc-ha-sync/sync.sock", "the socket on which osbc-ha takes this service's offers for the standby")
+	replicaSock := fs.String("replica-socket", "/run/osbc-replica/replica.sock", "the socket this service serves to osbc-ha for what the active node pushes to this node when it is the standby")
 	sigFile := fs.String("sigstatus-file", sigstatus.DefaultFile, "the state of the signalling service and the media relay, published by osbc-sigstatus (alarms are raised from it)")
 	sysAddr := fs.String("syslog-addr", "", "forward the audit log to this collector (HOST:PORT, RFC 5424 over TLS)")
 	sysName := fs.String("syslog-server-name", "", "the name the collector's certificate must have (the host of -syslog-addr by default)")
@@ -257,6 +260,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer func() { _ = cs.Close() }()
+	var replConds func() []alarm.Condition
+	if *haUser != "" {
+		var stopRepl func()
+		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, uidOf: uidOf,
+			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})
+		defer stopRepl()
+	}
 	var fwd *auditfwd.Forwarder
 	if *sysAddr != "" {
 		stateFile := *sysState
@@ -353,7 +363,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)

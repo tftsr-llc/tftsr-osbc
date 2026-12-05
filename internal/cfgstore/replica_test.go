@@ -496,3 +496,51 @@ func TestApplyStagedChecksTheStagedDocumentAgainstItsDigest(t *testing.T) {
 		t.Fatalf("applied a document that is not its digest: %v", err)
 	}
 }
+
+func TestAnOfferOfWhatAlreadyRunsChangesNothing(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	b, d := offerOf(t, pairNode())
+	applied, versions := len(fa.applied), len(s.Versions())
+	// the node has a candidate of its own, as an operator editing its own part would have: a repeated offer must not be refused for it
+	if _, err := s.SetCandidate("op", s.CandidateRevision(), localChanged()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.Stage(b, d); err != nil {
+			t.Fatalf("offer %d: %v", i, err)
+		}
+		if err := s.ApplyStaged("replica", d); err != nil {
+			t.Fatalf("apply %d: %v", i, err)
+		}
+	}
+	if len(fa.applied) != applied || len(s.Versions()) != versions {
+		t.Fatalf("a repeated offer applied %d times and made %d versions", len(fa.applied)-applied, len(s.Versions())-versions)
+	}
+	if _, ok := s.Staged(); ok {
+		t.Fatal("what already runs was staged")
+	}
+	if _, _, ok := s.Candidate(); !ok {
+		t.Fatal("the node's own candidate was taken away")
+	}
+}
+
+func TestAnOfferOfWhatRunsAfterAnApplyIsStillNothing(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+	applied, versions := len(fa.applied), len(s.Versions())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.applied) != applied || len(s.Versions()) != versions {
+		t.Fatal("the second offer of the same version applied it again")
+	}
+}

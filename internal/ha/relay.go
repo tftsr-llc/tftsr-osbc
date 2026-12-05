@@ -64,6 +64,12 @@ func (r *Relay) check() error {
 	return nil
 }
 
+// What the relay puts before a reason it hands to the management service, so that the peer's refusal and a failure to reach the peer are not taken for each other.
+const (
+	RelayPeerPrefix        = "peer: "
+	RelayUnreachablePrefix = "unreachable: "
+)
+
 // Run serves both ways until ctx is done or one of them cannot go on. The socket is removed when it ends.
 func (r *Relay) Run(ctx context.Context) error {
 	if err := r.check(); err != nil {
@@ -82,7 +88,18 @@ func (r *Relay) Run(ctx context.Context) error {
 	rl := &rateLog{logf: r.Logf, now: time.Now}
 	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: defaultClientTime}
 	out := &LocalServer{UID: r.APIUID, HandleTimeout: forwardHandler, Logf: r.Logf,
-		Handle: func(ctx context.Context, req []byte) ([]byte, error) { return client.Call(ctx, req) }}
+		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			ans, err := client.Call(ctx, req)
+			var re *SyncRefused
+			switch {
+			case err == nil:
+				return ans, nil
+			case errors.As(err, &re):
+				return nil, errors.New(RelayPeerPrefix + re.Reason) // the peer's own answer
+			}
+			rl.err(fmt.Errorf("the peer could not be asked: %w", err)) // what the host said stays in this log, not in the answer
+			return nil, errors.New(RelayUnreachablePrefix + "the peer did not answer")
+		}}
 	in := &SyncServer{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer.Addr(), Logf: r.Logf, HandleTimeout: defaultHandleTime,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
 			out, err := LocalCall(ctx, r.InSocket, r.APIUID, req, peerHandlerWait)

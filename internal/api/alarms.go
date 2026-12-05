@@ -11,6 +11,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
 
 // AlarmsResponse is the alarms: those active now (the most severe first) and the newest that were cleared.
@@ -189,6 +190,10 @@ func (s *Server) SyncAlarms() error {
 		hc, ids := s.haConditions()
 		conds = append(conds, hc...)
 		managed = append(managed, ids...)
+	}
+	managed = append(managed, replica.IDs()...) // an alarm of an earlier run ends when replication is off
+	if s.deps.Replica != nil {
+		conds = append(conds, s.deps.Replica()...)
 	}
 	if s.deps.CRLContexts != nil && s.deps.CRLInstall != nil {
 		cc, ids, why := s.crlConditions()

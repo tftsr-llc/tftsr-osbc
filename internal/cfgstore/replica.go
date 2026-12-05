@@ -66,6 +66,15 @@ func (s *Store) standbyGateLocked(c config.Config, allowStaged bool) error {
 	return fmt.Errorf("%w; %s", ErrStandby, standbyHint)
 }
 
+// runsSharedLocked says whether the running configuration has the shared part with this digest.
+func (s *Store) runsSharedLocked(digest string) bool {
+	if s.run == nil {
+		return false
+	}
+	sh, _, err := config.Split(*s.run)
+	return err == nil && sh.Digest() == digest
+}
+
 // Staged is the digest of the shared part that waits to be applied.
 func (s *Store) Staged() (string, bool) {
 	s.mu.Lock()
@@ -97,6 +106,9 @@ func (s *Store) Stage(doc []byte, digest string) error {
 	}
 	if s.st.StagedShared == digest {
 		return nil
+	}
+	if s.runsSharedLocked(digest) {
+		return nil // what already runs is not staged: an offer of it again (the active node makes sure from time to time) changes nothing
 	}
 	_, local, err := config.Split(*s.run)
 	if err != nil {
@@ -132,13 +144,11 @@ func (s *Store) ApplyStaged(actor, digest string) error {
 		s.mu.Unlock()
 		return ErrNotStandby
 	}
+	if s.runsSharedLocked(digest) { // checked first: what already runs is not applied again, whatever else is staged or edited
+		s.mu.Unlock()
+		return nil
+	}
 	if s.st.StagedShared != digest {
-		if s.run != nil {
-			if sh, _, err := config.Split(*s.run); err == nil && sh.Digest() == digest {
-				s.mu.Unlock()
-				return nil
-			}
-		}
 		s.mu.Unlock()
 		return errNotStaged
 	}

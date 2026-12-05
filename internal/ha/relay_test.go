@@ -86,7 +86,7 @@ func TestRelayCarriesTheRefusalOfThePeer(t *testing.T) {
 	a, _ := twoRelays(t, k, k, func(context.Context, []byte) ([]byte, error) { return nil, errors.New("no: not the standby") })
 	_, err := LocalCall(context.Background(), a.out, 1234, []byte("offer"), 10*time.Second)
 	var re *SyncRefused
-	if !errors.As(err, &re) || !strings.Contains(re.Reason, "not the standby") {
+	if !errors.As(err, &re) || !strings.HasPrefix(re.Reason, RelayPeerPrefix) || !strings.Contains(re.Reason, "not the standby") {
 		t.Fatalf("%v", err)
 	}
 }
@@ -94,8 +94,10 @@ func TestRelayCarriesTheRefusalOfThePeer(t *testing.T) {
 func TestRelayWithAnotherKeyReachesNoOne(t *testing.T) {
 	called := make(chan struct{}, 1)
 	a, _ := twoRelays(t, syncKey(1), syncKey(2), func(context.Context, []byte) ([]byte, error) { called <- struct{}{}; return nil, nil })
-	if _, err := LocalCall(context.Background(), a.out, 1234, []byte("offer"), 10*time.Second); err == nil {
-		t.Fatal("a request got through with the wrong key")
+	_, err := LocalCall(context.Background(), a.out, 1234, []byte("offer"), 10*time.Second)
+	var re *SyncRefused
+	if !errors.As(err, &re) || !strings.HasPrefix(re.Reason, RelayUnreachablePrefix) || strings.ContainsAny(re.Reason, "0123456789") {
+		t.Fatalf("a failure to reach the peer is not told as one, or carries the host's text: %v", err)
 	}
 	select {
 	case <-called:

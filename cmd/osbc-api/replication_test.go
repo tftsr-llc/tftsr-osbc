@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+type nopApplier struct{}
+
+func (nopApplier) Apply(config.Config) error { return nil }
+
+func testStore(t *testing.T) *cfgstore.Store {
+	t.Helper()
+	d := filepath.Join(t.TempDir(), "cfg")
+	s, err := cfgstore.Open(d, nopApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func statusFile(t *testing.T, role string, age time.Duration) string {
+	t.Helper()
+	d := t.TempDir()
+	if err := os.Chmod(d, 0o755); err != nil { //nolint:gosec // a folder others read
+		t.Fatal(err)
+	}
+	p := filepath.Join(d, "status.json")
+	ts := time.Now().Add(-age).UTC().Format(time.RFC3339Nano)
+	body := `{"time":"` + ts + `","conditions":[],"role":"` + role + `","term":1}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil { //nolint:gosec // a status file others read
+		t.Fatal(err)
+	}
+	return p
+}
+
+func opts(t *testing.T, status string, uid int, uerr error) replicationOpts {
+	t.Helper()
+	return replicationOpts{statusFile: status, syncSock: filepath.Join(t.TempDir(), "s.sock"), replicaSock: filepath.Join(t.TempDir(), "r.sock"), haUser: "osbc-ha",
+		uidOf: func(string) (int, error) { return uid, uerr }, logf: func(string, ...any) {}}
+}
+
+func TestTheRoleOfTheNodeComesFromTheStatusOfItsServiceUser(t *testing.T) {
+	r := newReplicationRole(opts(t, statusFile(t, "standby", 0), os.Geteuid(), nil))
+	if got, err := r(); err != nil || got != "standby" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// the file of another user is not believed
+	r = newReplicationRole(opts(t, statusFile(t, "standby", 0), os.Geteuid()+1, nil))
+	if _, err := r(); err == nil {
+		t.Fatal("a status of another user was believed")
+	}
+}
+
+func TestOnlyAStandbyWithAFreshStatusOpensTheStore(t *testing.T) {
+	for role, want := range map[string]bool{"standby": true, "active": false, "promoting": false, "unknown": false} {
+		f := newStandbyGate(newReplicationRole(opts(t, statusFile(t, role, 0), os.Geteuid(), nil)))
+		if f() != want {
+			t.Errorf("%s: %v", role, !want)
+		}
+	}
+	old := newStandbyGate(newReplicationRole(opts(t, statusFile(t, "standby", time.Minute), os.Geteuid(), nil)))
+	if old() {
+		t.Error("a role that is a minute old opened the store")
+	}
+	none := newStandbyGate(newReplicationRole(opts(t, filepath.Join(t.TempDir(), "nothing"), os.Geteuid(), nil)))
+	if none() {
+		t.Error("no status opened the store")
+	}
+}
+
+func TestReplicationIsOffWithoutTheServiceUser(t *testing.T) {
+	var logged []string
+	for name, o := range map[string]replicationOpts{
+		"unknown user": opts(t, "x", 0, errors.New("no such user")),
+		"root":         opts(t, "x", 0, nil),
+		"unmapped":     opts(t, "x", 65534, nil),
+		"our own":      opts(t, "x", os.Geteuid(), nil),
+	} {
+		o.logf = func(f string, a ...any) { logged = append(logged, f) }
+		cs := testStore(t)
+		conds, stop := startReplication(context.Background(), cs, o)
+		stop()
+		if conds != nil {
+			t.Errorf("%s: replication started", name)
+		}
+	}
+	if len(logged) != 4 {
+		t.Errorf("it did not say why: %v", logged)
+	}
+}
+
+type fakeStaged struct {
+	staged  bool
+	dropped int
+	err     error
+}
+
+func (f *fakeStaged) Staged() (string, bool) { return "d", f.staged }
+func (f *fakeStaged) DropStaged() error {
+	f.dropped++
+	return f.err
+}
+
+func TestANodeThatIsActiveDropsWhatWasOfferedToItAndAStandbyKeepsIt(t *testing.T) {
+	for role, want := range map[string]int{"active": 1, "standby": 0, "promoting": 0, "unknown": 0} {
+		f := &fakeStaged{staged: true}
+		dropOnce(f, func() (string, error) { return role, nil }, func(string, ...any) {})
+		if f.dropped != want {
+			t.Errorf("%s: dropped %d", role, f.dropped)
+		}
+	}
+	f := &fakeStaged{staged: false}
+	dropOnce(f, func() (string, error) { return "active", nil }, func(string, ...any) {})
+	if f.dropped != 0 {
+		t.Error("dropped what was not there")
+	}
+	f = &fakeStaged{staged: true}
+	dropOnce(f, func() (string, error) { return "", errors.New("old") }, func(string, ...any) {})
+	if f.dropped != 0 {
+		t.Error("dropped on a status that is not known")
+	}
+}
+
+func TestTheUserThatWasCheckedIsTheOneThatIsTrusted(t *testing.T) {
+	n := 0
+	o := opts(t, statusFile(t, "standby", 0), os.Geteuid()+1, nil)
+	o.uidOf = func(string) (int, error) {
+		n++
+		if n == 1 {
+			return os.Geteuid() + 1, nil // the user at the start
+		}
+		return os.Geteuid(), nil // the name later resolves to the user that owns the file
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cs := testStore(t)
+	_, stop := startReplication(ctx, cs, o)
+	defer stop()
+	sh, err := config.ParseShared(strings.NewReader("{}"))
+	if err != nil {
+		t.Skipf("an empty shared part is not one: %v", err)
+	}
+	if err := cs.Stage([]byte("{}"), sh.Digest()); !errors.Is(err, cfgstore.ErrNotStandby) {
+		t.Fatalf("a status of another user than the one checked was believed: %v", err)
+	}
+}

@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package replica is the active node's side of the replication of the configuration (docs/HA-REPLICATION.md): it offers the shared part of what runs to the
+// standby, through the relay of osbc-ha, and tells it to apply.
+package replica
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+)
+
+// The alarms of the replication.
+const (
+	BehindID  = "ha.replica.behind"
+	RefusedID = "ha.replica.refused"
+)
+
+// IDs are the alarms this package decides.
+func IDs() []string { return []string{BehindID, RefusedID} }
+
+// The times: the first retry comes after retryMin and each failure doubles the wait up to retryMax; a standby that has not taken what runs for BehindAfter is behind.
+const (
+	retryMin    = 5 * time.Second
+	retryMax    = time.Minute
+	BehindAfter = time.Minute
+	// Tick is how often the owner of a Sender calls Step.
+	Tick = 5 * time.Second
+
+	// ReofferEvery is how often what the standby holds is made sure of again: the sender knows only what it sent, and a standby may have been rebuilt, restored or
+	// reverted since. An offer of what the standby already runs changes nothing there (the store answers it without staging or applying).
+	ReofferEvery = 5 * time.Minute
+
+	maxDetail = 300
+)
+
+// The relay of osbc-ha says what kind of failure it is by the start of the reason: the peer's own answer, or no answer from the peer.
+const (
+	PeerPrefix        = ha.RelayPeerPrefix
+	UnreachablePrefix = ha.RelayUnreachablePrefix
+)
+
+// Sender pushes the shared part of the running configuration to the standby while this node is the active one. Step is called by one goroutine; Conditions may be
+// called from another.
+type Sender struct {
+	// Running is the running configuration of this node, if there is one.
+	Running func() (config.Config, bool)
+	// Role is the role of this node as osbc-ha says it now (a status that is not fresh is an error, and then nothing is pushed).
+	Role func() (string, error)
+	// Call sends a request to the standby through the relay and returns the answer.
+	Call func(ctx context.Context, req []byte) ([]byte, error)
+	Now  func() time.Time
+	Logf func(format string, args ...any)
+
+	acked    string    // the shared digest the standby has taken
+	ackedAt  time.Time // when
+	tried    string    // the digest of the last attempt
+	dirty    time.Time // since when what runs differs from what the standby has taken
+	next     time.Time // not before
+	tries    int
+	refused  string
+	lastFail string
+	state    stateBox
+}
+
+// Step makes one attempt, if there is something to push and it is time.
+func (s *Sender) Step(ctx context.Context) {
+	now := s.Now()
+	role, err := s.Role()
+	run, ok := s.Running()
+	if err != nil || role != "active" || !ok || run.HA == nil {
+		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
+		s.acked, s.tried, s.dirty, s.next, s.tries, s.refused, s.lastFail = "", "", time.Time{}, time.Time{}, 0, "", ""
+		s.publish(now)
+		return
+	}
+	sh, _, err := config.Split(run)
+	if err != nil {
+		s.fail(now, "the shared part could not be made", false)
+		return
+	}
+	d := sh.Digest()
+	if d == s.acked && now.Sub(s.ackedAt) < ReofferEvery {
+		s.dirty, s.refused, s.lastFail, s.tries = time.Time{}, "", "", 0
+		s.publish(now)
+		return
+	}
+	if d != s.tried {
+		s.next, s.tries = time.Time{}, 0 // what is new is not held back by the failures of what was old
+	}
+	s.tried = d
+	if s.dirty.IsZero() {
+		s.dirty = now
+	}
+	if now.Before(s.next) {
+		s.publish(now)
+		return
+	}
+	doc, err := json.Marshal(sh)
+	if err != nil {
+		s.fail(now, "the shared part could not be made", false)
+		return
+	}
+	if err := s.send(ctx, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(doc)}); err != nil {
+		s.failWith(now, err)
+		return
+	}
+	// the role is read again: an apply is the active node's word, and a node that has lost the role since the offer says nothing
+	if role, err := s.Role(); err != nil || role != "active" {
+		s.publish(now)
+		return
+	}
+	if err := s.send(ctx, map[string]any{"op": "apply", "digest": d}); err != nil {
+		s.failWith(now, err)
+		return
+	}
+	s.acked, s.ackedAt, s.dirty, s.refused, s.lastFail, s.tries = d, now, time.Time{}, "", "", 0
+	s.publish(now)
+}
+
+func (s *Sender) send(ctx context.Context, m map[string]any) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	_, err = s.Call(ctx, b)
+	return err
+}
+
+func (s *Sender) failWith(now time.Time, err error) {
+	var re *ha.SyncRefused
+	if errors.As(err, &re) && strings.HasPrefix(re.Reason, PeerPrefix) {
+		why := strings.TrimPrefix(re.Reason, PeerPrefix)
+		// a standby that is busy, or whose answer did not come in time, has not refused anything
+		if !temporary(why) {
+			s.fail(now, why, true)
+			return
+		}
+	}
+	if s.Logf != nil {
+		s.Logf("replication: %v", err) // what the host said stays in the log
+	}
+	s.fail(now, "the standby could not be reached or did not answer in time", false)
+}
+
+func (s *Sender) fail(now time.Time, why string, refused bool) {
+	if len(why) > maxDetail {
+		why = why[:maxDetail]
+	}
+	if refused {
+		s.refused, s.lastFail = why, ""
+	} else {
+		s.refused, s.lastFail = "", why
+	}
+	wait := retryMin << min(s.tries, 8)
+	if wait > retryMax || wait <= 0 {
+		wait = retryMax
+	}
+	s.tries++
+	s.next = now.Add(wait)
+	s.publish(now)
+}
+
+// Conditions are the alarms that are true now.
+func (s *Sender) Conditions() []alarm.Condition { return s.state.get() }
+
+func (s *Sender) publish(now time.Time) {
+	var c []alarm.Condition
+	if s.refused != "" {
+		c = append(c, alarm.Condition{ID: RefusedID, Detail: "the standby refused the configuration: " + clean(s.refused)})
+	}
+	if !s.dirty.IsZero() && now.Sub(s.dirty) > BehindAfter && s.refused == "" {
+		d := "the standby could not be made sure of for " + now.Sub(s.dirty).Truncate(time.Second).String()
+		if s.lastFail != "" {
+			d += ": " + clean(s.lastFail)
+		}
+		c = append(c, alarm.Condition{ID: BehindID, Detail: d})
+	}
+	s.state.set(c)
+}
+
+// clean keeps a reason from the other node to printable ASCII.
+func clean(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 0x20 && r < 0x7f {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+	}
+	return b.String()
+}
+
+// Run calls Step every Tick until ctx is done.
+func (s *Sender) Run(ctx context.Context) {
+	t := time.NewTicker(Tick)
+	defer t.Stop()
+	for {
+		s.Step(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// temporary says whether a reason that came from the peer is a condition that passes (a busy node, an answer that did not come in time, a service that is not
+// there for the moment, a change being applied): the beginnings are the exact words of the relay, the sync server and the store, so that a refusal that only
+// has such a word inside it (a trunk called "busy-carrier") is still a refusal.
+func temporary(why string) bool {
+	for _, p := range []string{"busy: ", "timed out: the outcome is not known", "the management service of the standby ", "cfgstore: a configuration change is being applied", "cfgstore: the candidate was changed by someone else"} {
+		if strings.HasPrefix(why, p) {
+			return true
+		}
+	}
+	return false
+}

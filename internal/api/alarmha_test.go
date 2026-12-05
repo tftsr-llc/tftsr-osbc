@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,5 +62,53 @@ func TestTheHAAlarmsFollowTheStatusOfTheService(t *testing.T) {
 	_ = h.srv.SyncAlarms()
 	if got := active(); got != "" {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestTheReplicationAlarmsAreRaisedAndClearedFromTheSender(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conds := []alarm.Condition{{ID: "ha.replica.refused", Detail: "this node is not the standby"}}
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Alarms = e
+		d.Replica = func() []alarm.Condition { return conds }
+	})
+	active := func() string {
+		var out []string
+		for _, a := range e.Active() {
+			out = append(out, a.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	_ = h.srv.SyncAlarms()
+	if got := active(); got != "ha.replica.refused" {
+		t.Fatalf("%s", got)
+	}
+	conds = []alarm.Condition{{ID: "ha.replica.behind", Detail: "x"}}
+	_ = h.srv.SyncAlarms()
+	if got := active(); got != "ha.replica.behind" {
+		t.Fatalf("%s", got)
+	}
+	conds = nil
+	_ = h.srv.SyncAlarms()
+	if got := active(); got != "" {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestAReplicaAlarmOfAnEarlierRunEndsWhenReplicationIsOff(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Sync([]string{"ha.replica.refused"}, []alarm.Condition{{ID: "ha.replica.refused", Detail: "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms = e }) // no Replica: replication is off
+	_ = h.srv.SyncAlarms()
+	if len(e.Active()) != 0 {
+		t.Fatalf("%+v", e.Active())
 	}
 }

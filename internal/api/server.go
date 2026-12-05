@@ -161,7 +161,9 @@ type Deps struct {
 	Signalling func() (sigstatus.Status, error)
 	// HA, when set, gives the conditions the HA service published, and whether the running configuration has an HA pair at all; an error says there is no
 	// current status. The alarms of the service are raised from it (ha.*), and a status that is not current is itself an alarm.
-	HA        func() (conds []alarm.Condition, configured bool, err error)
+	HA func() (conds []alarm.Condition, configured bool, err error)
+	// Replica, when set, gives the alarms of the replication of the configuration (the active node's pushes to the standby).
+	Replica   func() []alarm.Condition
 	TLSTrunks func() []string
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.

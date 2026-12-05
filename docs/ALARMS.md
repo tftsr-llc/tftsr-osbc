@@ -121,6 +121,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `ha.gateway.lost` | major | This node cannot reach the upstream gateway: it never takes over while this lasts, and an active node hands over when its standby says, on both paths, that it reaches the gateway and can take over |
 | `ha.failover` | major | The active role changed from one node to the other: the node that took over and the reason are in the alarm text, with the result of the fence when there was one |
 | `ha.split.brain` | critical | Both nodes say they are active: the node with the higher term (then the lower node id) stays active and the other steps down, but calls and registrations may have been split in the meantime |
+| `ha.replica.refused` | major | The standby refused the configuration the active node pushed (the reason is in the alarm): the standby does not hold what the active node runs, and a failover now would run an older configuration |
+| `ha.replica.behind` | major | The standby has not taken the running configuration of the active node for a minute or more (it cannot be reached, or does not answer): a failover now would run an older configuration |
 | `ha.fence.hold` | major | The standby has found the active node silent and is not taking over: no BMC is configured, or the fence failed, and the site's choice is to wait for an operator |
 | `ha.fence.failed` | major | The attempt to power off the peer through its BMC failed: the standby has not taken over (or has, if the site chose to promote on a failed fence, with the risk of two active nodes) |
 | `ha.send.failing` | major | Heartbeats cannot be sent on a path to the peer: the route is gone or a firewall refuses them, and the peer sees this node as lost on it |
