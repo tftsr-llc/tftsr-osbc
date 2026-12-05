@@ -55,8 +55,10 @@ type Sender struct {
 	Role func() (string, error)
 	// Call sends a request to the standby through the relay and returns the answer.
 	Call func(ctx context.Context, req []byte) ([]byte, error)
-	Now  func() time.Time
-	Logf func(format string, args ...any)
+	// Alarms is the alarm state to tell the standby (the acknowledgements and the next number); nil sends none.
+	Alarms func() alarm.ReplicaState
+	Now    func() time.Time
+	Logf   func(format string, args ...any)
 
 	acked    string    // the shared digest the standby has taken
 	ackedAt  time.Time // when
@@ -67,6 +69,11 @@ type Sender struct {
 	refused  string
 	lastFail string
 	state    stateBox
+
+	alarmSent string    // the alarm state the standby was last told (as sent)
+	alarmAt   time.Time // when
+	alarmNext time.Time // not before, after a failure
+	alarmFail bool      // a failure was logged and no send has worked since
 }
 
 // Step makes one attempt, if there is something to push and it is time.
@@ -74,6 +81,11 @@ func (s *Sender) Step(ctx context.Context) {
 	now := s.Now()
 	role, err := s.Role()
 	run, ok := s.Running()
+	if err == nil && role == "active" && ok && run.HA != nil {
+		defer s.pushAlarms(ctx)
+	} else {
+		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
+	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
 		s.acked, s.tried, s.dirty, s.next, s.tries, s.refused, s.lastFail = "", "", time.Time{}, time.Time{}, 0, "", ""
@@ -122,6 +134,41 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	s.acked, s.ackedAt, s.dirty, s.refused, s.lastFail, s.tries = d, now, time.Time{}, "", "", 0
 	s.publish(now)
+}
+
+// alarmRetry is how long after a failed send of the alarm state the next try is made. That a node cannot be reached is the configuration's alarm to raise; a
+// failure to tell the alarm state raises none of its own.
+const alarmRetry = 15 * time.Second
+
+// pushAlarms tells the standby the alarm state when it changed, or after ReofferEvery.
+func (s *Sender) pushAlarms(ctx context.Context) {
+	if s.Alarms == nil {
+		return
+	}
+	now := s.Now()
+	if now.Before(s.alarmNext) {
+		return
+	}
+	doc, err := json.Marshal(s.Alarms())
+	if err != nil {
+		return
+	}
+	if string(doc) == s.alarmSent && now.Sub(s.alarmAt) < ReofferEvery {
+		return
+	}
+	// the role is read again: what is told is the active node's word
+	if role, err := s.Role(); err != nil || role != "active" {
+		return
+	}
+	if err := s.send(ctx, map[string]any{"op": "alarms", "alarms": json.RawMessage(doc)}); err != nil {
+		s.alarmNext = now.Add(alarmRetry)
+		if !s.alarmFail {
+			s.Logf("replica: the alarm state could not be told to the standby: %s", clean(err.Error()))
+		}
+		s.alarmFail = true
+		return
+	}
+	s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = string(doc), now, time.Time{}, false
 }
 
 func (s *Sender) send(ctx context.Context, m map[string]any) error {

@@ -260,10 +260,15 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer func() { _ = cs.Close() }()
+	eng, err := alarm.New(filepath.Join(*state, "alarms.json"), nil)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
 	var replConds func() []alarm.Condition
 	if *haUser != "" {
 		var stopRepl func()
-		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, uidOf: uidOf,
+		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, uidOf: uidOf,
 			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})
 		defer stopRepl()
 	}
@@ -281,11 +286,6 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	// The alarms are kept in the state directory. They go to the channels of the channels file (-alarm-channels) and, when there is a collector
 	// for the audit log (-syslog-addr), to it as well, as the channel "syslog" (RFC 5424 over TLS). With no channel nothing is delivered
 	// and the events are dropped as they are made, so the queue does not fill.
-	eng, err := alarm.New(filepath.Join(*state, "alarms.json"), nil)
-	if err != nil {
-		out(stderr, "osbc-api:", err)
-		return 1
-	}
 	host, _ := os.Hostname()
 	channels, err := alarm.LoadChannels(*alarmFile, host, version, *state)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -154,5 +155,34 @@ func TestTheUserThatWasCheckedIsTheOneThatIsTrusted(t *testing.T) {
 	}
 	if err := cs.Stage([]byte("{}"), sh.Digest()); !errors.Is(err, cfgstore.ErrNotStandby) {
 		t.Fatalf("a status of another user than the one checked was believed: %v", err)
+	}
+}
+
+func TestTheAlarmStateOfTheActiveNodeIsTakenStrictly(t *testing.T) {
+	eng, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.SetHeldGate(func() bool { return true })
+	adopt := adoptAlarmState(eng)
+	good := `{"next":5000,"acks":[{"id":"license.grace","by":"ann","at":"2026-12-05T12:00:00Z"}]}`
+	if err := adopt([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	_ = eng.Raise("license.grace", "", "x")
+	if a := eng.Active()[0]; !a.Acked || a.Seq < 5000 {
+		t.Fatalf("%+v", a)
+	}
+	for name, doc := range map[string]string{
+		"unknown field": `{"next":5,"x":1}`,
+		"trailing":      good + ` {}`,
+		"not json":      `nope`,
+		"wrong type":    `{"next":"5"}`,
+		"unknown alarm": `{"next":5,"acks":[{"id":"nope","by":"a","at":"2026-12-05T12:00:00Z"}]}`,
+	} {
+		err := adopt([]byte(doc))
+		if err == nil || !strings.HasPrefix(err.Error(), "alarm: ") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

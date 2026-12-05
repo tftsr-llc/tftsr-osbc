@@ -3,7 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/user"
 	"strconv"
@@ -22,6 +26,7 @@ type replicationOpts struct {
 	syncSock    string // osbc-ha's, which this service calls
 	replicaSock string // this service's, which osbc-ha calls
 	haUser      string
+	alarms      *alarm.Engine // the alarm engine of this node; nil keeps the alarm state out of the replication
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -46,6 +51,23 @@ func newStandbyGate(role func() (string, error)) func() bool {
 	return func() bool {
 		r, err := role()
 		return err == nil && r == "standby"
+	}
+}
+
+// adoptAlarmState is what the standby does with the alarm state the active node tells it: the document is read strictly (no unknown field, nothing after it)
+// and the engine checks what it says. Every refusal begins "alarm: " so that it is told to the active node as it is.
+func adoptAlarmState(eng *alarm.Engine) func(doc []byte) error {
+	return func(doc []byte) error {
+		var r alarm.ReplicaState
+		dec := json.NewDecoder(bytes.NewReader(doc))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&r); err != nil {
+			return errors.New("alarm: the alarm state is not in the form it should be")
+		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return errors.New("alarm: the alarm state has data after its document")
+		}
+		return eng.Adopt(r)
 	}
 }
 
@@ -89,6 +111,11 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		Call: func(ctx context.Context, req []byte) ([]byte, error) {
 			return ha.LocalCall(ctx, o.syncSock, uid, req, ha.ForwardWait)
 		},
+	}
+	if o.alarms != nil {
+		snd.Alarms = o.alarms.Replica
+		o.alarms.SetHeldGate(newStandbyGate(role))
+		cs.SetAlarmAdopter(adoptAlarmState(o.alarms))
 	}
 	wg.Add(3)
 	go func() { defer wg.Done(); snd.Run(ctx) }()

@@ -544,3 +544,43 @@ func TestAnOfferOfWhatRunsAfterAnApplyIsStillNothing(t *testing.T) {
 		t.Fatal("the second offer of the same version applied it again")
 	}
 }
+
+func TestTheReplicaHandlerTakesTheAlarmStateOnlyOnTheStandbyAndOnlyWhenItIsRight(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	var got [][]byte
+	var adoptErr error
+	s.SetAlarmAdopter(func(b []byte) error { got = append(got, append([]byte(nil), b...)); return adoptErr })
+	h := ReplicaHandler(s, "replica", nil)
+	doc := json.RawMessage(`{"next":9,"acks":[{"id":"license.grace","by":"ann","at":"2026-12-05T12:00:00Z"}]}`)
+	r, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": doc})
+	if err != nil || r["status"] != "adopted" || len(got) != 1 || string(got[0]) != string(doc) {
+		t.Fatalf("%v %v %q", r, err, got)
+	}
+	adoptErr = errors.New("alarm: the next number is too far ahead")
+	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": doc}); err == nil || !strings.Contains(err.Error(), "too far ahead") {
+		t.Fatalf("a refusal was not told: %v", err)
+	}
+	adoptErr = errors.New("/var/lib/osbc/alarms.json: disk full")
+	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": doc}); err == nil || strings.Contains(err.Error(), "/var/lib") {
+		t.Fatalf("the host's words went to the active node: %v", err)
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "alarms"}); err == nil {
+		t.Error("an alarms request with no state was taken")
+	}
+	n := len(got)
+	*on = false
+	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": doc}); err == nil || !strings.Contains(err.Error(), "not the standby") {
+		t.Errorf("an active node took the alarm state: %v", err)
+	}
+	if len(got) != n {
+		t.Error("an active node adopted the alarm state")
+	}
+}
+
+func TestWithNoAdopterTheAlarmsOpIsUnknown(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": json.RawMessage(`{"next":1}`)}); err == nil {
+		t.Fatal("taken")
+	}
+}

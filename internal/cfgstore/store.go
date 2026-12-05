@@ -143,8 +143,9 @@ type Store struct {
 	retryAt    time.Time
 	revertFail int // failed reverts of the pending commit (or of an interrupted change) so far
 	notify     func(Event)
-	standby    func() bool // says whether this node is the standby of its pair (replica.go)
-	stagingRev int         // the revision of the candidate that ApplyStaged commits (0: none)
+	standby    func() bool            // says whether this node is the standby of its pair (replica.go)
+	adopter    func(doc []byte) error // takes the alarm state of the active node (replica.go)
+	stagingRev int                    // the revision of the candidate that ApplyStaged commits (0: none)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved

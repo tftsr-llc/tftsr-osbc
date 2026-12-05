@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -34,6 +35,29 @@ func (s *Store) SetStandby(f func() bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.standby = f
+}
+
+// SetAlarmAdopter sets what takes the alarm state of the active node ("alarms" requests): it is given the state as the active node sent it and refuses what is
+// not right with an error whose text begins "alarm: ". With none set the request is not known.
+func (s *Store) SetAlarmAdopter(f func(doc []byte) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.adopter = f
+}
+
+// adoptAlarms hands the alarm state to the adopter if this node is the standby.
+func (s *Store) adoptAlarms(doc []byte) error {
+	s.mu.Lock()
+	f := s.adopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(doc)
 }
 
 func (s *Store) isStandbyLocked() bool { return s.standby != nil && s.standby() }
@@ -229,6 +253,7 @@ type replicaMsg struct {
 	Op     string          `json:"op"`
 	Digest string          `json:"digest"`
 	Shared json.RawMessage `json:"shared,omitempty"`
+	Alarms json.RawMessage `json:"alarms,omitempty"`
 }
 
 // ReplicaHandler is what answers the active node's requests as they come from the HA program: an offer (the shared part and its digest) is staged, an apply
@@ -258,6 +283,18 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				return nil, errors.New("the digest is 64 hexadecimal digits")
 			}
 			status, err = "applied", s.ApplyStaged(actor, m.Digest)
+		case "alarms":
+			if len(m.Alarms) == 0 {
+				return nil, errors.New("an alarms request holds the alarm state")
+			}
+			if err := s.adoptAlarms(m.Alarms); err != nil {
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "alarm: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the alarm state: %v", err)
+				return nil, errors.New("the alarm state was not taken (see the standby's log)")
+			}
+			return json.Marshal(map[string]string{"status": "adopted"})
 		default:
 			return nil, errors.New("the request is of a kind this node does not know")
 		}

@@ -175,6 +175,9 @@ type Engine struct {
 	sinks    []string          // the channels that take the events: an event is kept until every one of them has taken it
 	told     bool              // the first failure to write the state was logged
 	unsaved  error             // why the state is not on disk (nil when it is)
+	heldGate func() bool       // says whether this node is the standby: held acknowledgements are used only then
+	heldAt   time.Time
+	held     map[[2]string]AckNote // acknowledgements the active node of the pair holds (see Adopt); not kept on disk
 }
 
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{0,64}$`)
@@ -468,6 +471,10 @@ func (e *Engine) Raise(id, key, detail string) error {
 		return fmt.Errorf("alarm: %d alarms are active, no more can be raised", MaxActive)
 	}
 	a := Alarm{Seq: e.f.Next, ID: id, Key: key, Severity: d.Severity, Title: d.Title, Detail: detail, Raised: now, Updated: now, Sent: now}
+	if h, ok := e.heldFor(id, key, now); ok { // the alarm was acknowledged on the other node of the pair
+		at := h.At
+		a.Acked, a.AckedBy, a.AckedAt = true, h.By, &at
+	}
 	e.f.Next++
 	e.f.Active = append(e.f.Active, a)
 	e.queue("raised", a)
