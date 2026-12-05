@@ -21,10 +21,21 @@ import (
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: halab hold|release|held <iface> <prefix>... | listen <iface> <seconds>")
+		fmt.Fprintln(os.Stderr, "usage: halab hold|release|held <iface> <prefix>... | listen <iface> <seconds> | ping <address> <milliseconds>")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "ping": // halab ping <address> <milliseconds>: whether the gateway probe is answered
+		if len(os.Args) < 4 {
+			os.Exit(2)
+		}
+		a, err := netip.ParseAddr(os.Args[2])
+		ms, err2 := strconv.Atoi(os.Args[3])
+		if err != nil || err2 != nil {
+			os.Exit(2)
+		}
+		g := &ha.ICMPGateway{Addr: a, Timeout: time.Duration(ms) * time.Millisecond}
+		fmt.Println("reachable", g.Reachable(context.Background()))
 	case "listen":
 		if len(os.Args) < 4 {
 			os.Exit(2)

@@ -104,3 +104,83 @@ grep -q listening /work/listen.out`)
 	}
 	sh("/work/halab release v0 192.0.2.20/24 2001:db8::20/64") // releasing what is not held is not an error
 }
+
+// The gateway probe on a real Linux with a raw socket: a gateway in a namespace of its own on the other end of a veth pair answers (IPv4 and IPv6), and stops
+// answering when its link goes down or when nobody has the address.
+func TestLiveTheGatewayProbe(t *testing.T) {
+	if _, err := dockerOut(20*time.Second, "image", "inspect", "osbc-sbc:dev"); err != nil {
+		t.Skip("no image osbc-sbc:dev")
+	}
+	dir, err := os.MkdirTemp(".", "ha-run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir, _ = filepath.Abs(dir)
+	_ = os.Chmod(dir, 0o755)                                                                                             //nolint:gosec // read by a container
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", filepath.Join(dir, "halab"), "./test/halab") //nolint:gosec // a test
+	build.Dir = "../.."
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building halab: %v\n%s", err, out)
+	}
+	name := fmt.Sprintf("osbc-hagw-%d", time.Now().UnixNano()%1e9)
+	if out, err := dockerOut(120*time.Second, "run", "-d", "--rm", "--privileged", "--name", name, "-v", dir+":/work", "osbc-sbc:dev", "sleep", "120"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	t.Cleanup(func() { _, _ = dockerOut(30*time.Second, "rm", "-f", name) })
+	sh := func(script string) string {
+		t.Helper()
+		out, err := dockerOut(120*time.Second, "exec", name, "sh", "-c", script)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
+	sh(`set -e
+echo 0 > /proc/sys/net/ipv6/conf/all/disable_ipv6; echo 0 > /proc/sys/net/ipv6/conf/default/disable_ipv6
+ip netns add gw
+ip link add v0 type veth peer name v1
+ip link set v1 netns gw
+ip link set v0 up; ip addr add 192.0.2.5/24 dev v0; ip addr add 2001:db8::5/64 dev v0 nodad
+ip netns exec gw ip link set lo up
+ip netns exec gw ip link set v1 up
+ip netns exec gw ip addr add 192.0.2.1/24 dev v1
+ip netns exec gw ip addr add 2001:db8::1/64 dev v1 nodad
+sleep 1`)
+	ping := func(addr string) string { return sh("/work/halab ping " + addr + " 900") }
+	if got := ping("192.0.2.1"); !strings.Contains(got, "reachable true") {
+		t.Errorf("IPv4 gateway: %q", got)
+	}
+	if got := ping("2001:db8::1"); !strings.Contains(got, "reachable true") {
+		t.Errorf("IPv6 gateway: %q", got)
+	}
+	if got := ping("192.0.2.77"); !strings.Contains(got, "reachable false") {
+		t.Errorf("an address nobody has: %q", got)
+	}
+	sh("ip netns exec gw ip link set v1 down; sleep 1")
+	if got := ping("192.0.2.1"); !strings.Contains(got, "reachable false") {
+		t.Errorf("a gateway whose link is down: %q", got)
+	}
+	if got := ping("2001:db8::1"); !strings.Contains(got, "reachable false") {
+		t.Errorf("an IPv6 gateway whose link is down: %q", got)
+	}
+	// A probe that the routing would carry over another link must not be answered by a router that reaches the gateway: the service interface loses its address, the
+	// default route goes through a router (a namespace with forwarding) that reaches a namespace that has the gateway's address. A ping would be answered; the probe,
+	// limited to the first hop, is not.
+	sh(`set -e
+ip netns add mgmt; ip netns add gw2
+ip link add w0 type veth peer name w1; ip link set w1 netns mgmt
+ip link add x0 type veth peer name x1; ip link set x0 netns mgmt; ip link set x1 netns gw2
+ip addr flush dev v0
+ip link set w0 up; ip addr add 10.9.0.2/24 dev w0; ip route replace default via 10.9.0.1 dev w0
+ip netns exec mgmt sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward; ip link set lo up; ip link set w1 up; ip addr add 10.9.0.1/24 dev w1; ip link set x0 up; ip addr add 192.0.2.254/24 dev x0'
+ip netns exec gw2 sh -c 'ip link set lo up; ip link set x1 up; ip addr add 192.0.2.1/24 dev x1; ip route add default via 192.0.2.254'
+sleep 1`)
+	if out, err := dockerOut(30*time.Second, "exec", name, "sh", "-c", "command -v ping >/dev/null && ping -c 2 -W 2 192.0.2.1"); err == nil {
+		t.Logf("the routed path works (a ping is answered):\n%s", out) // the control: the probe's refusal below is the hop limit, not a broken lab
+	}
+	if got := ping("192.0.2.1"); !strings.Contains(got, "reachable false") {
+		t.Errorf("a gateway reached through a router was taken for one on the link: %q", got)
+	}
+}
