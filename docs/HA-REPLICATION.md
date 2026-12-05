@@ -37,14 +37,32 @@ standby's last acknowledged digest differs from the active node's running one fo
 
 ## Receive (standby)
 
-The standby's store is read-only while the HA status says it is the standby: `SetCandidate`, `Commit` and `Import` refuse with "this node is the standby of
-the pair; change the configuration on the active node". It accepts an `offer` only from the socket of osbc-ha (the uid of the caller is checked), and only while it is the standby (otherwise an offer that came back to the active node is a refusal and an alarm, not an acknowledgement), parses it with `config.ParseShared`, joins
-it with its own local part, validates, applies to it the same checks as to a local commit (the TLS paths stay inside the folders a local commit may name, so a pushed path cannot point at the pair key), and checks the rendered Kamailio configuration with `kamailio -c` on its own binaries. It keeps the result as the
-staged version and applies it only on `apply` (and, after a failover, when it becomes active and finds a staged version that the active node had told it to apply but whose apply did not finish; a version that was offered and never applied is dropped, because the active node never confirmed it). The certificate and key files behind the TLS paths are not replicated: they must exist on the standby, or every offer that names them is refused.
-After a failover its store is the owner.
+While the HA status says the node is the standby, its store refuses a configuration whose shared part differs from the running one (or the staged one): `SetCandidate`,
+`Import` that stores, and `Commit` answer "this node is the standby of the pair; change the shared part ... on the active node". The node's own part (interfaces,
+`ha.node_id`, heartbeat paths, BMC) stays editable here, since it is never replicated. A node with no configuration yet may make its first.
+
+The receiver (`cfgstore.ReplicaHandler`, behind the unix socket) takes two requests, only from the socket of osbc-ha (the uid of the caller is checked), and
+only while the node is the standby (an offer that came back to the active node is a refusal and an alarm, not an acknowledgement):
+
+- `offer {digest, shared}`: `config.ParseShared` (strict), the digest must be the document's, the shared part is joined with the node's own running part, and the result
+  passes the same validation as any commit (the TLS paths stay inside the folders a local commit may name, so a pushed path cannot point at the pair key). It is
+  kept as the staged version (a file named by its digest, in the state) and nothing runs. A second offer replaces the first.
+- `apply {digest}`: only the staged digest. The staged shared part is joined with the node's own part *as it is now*, made the candidate and committed through the
+  applier, which renders, installs and runs `kamailio -c` and rolls back on a failure (all or nothing). A failure is the answer to the active node (an alarm there) and the
+  version stays staged; a node with a candidate of its own is refused, so it is never overwritten. A repeated apply of what already runs is not an error.
+
+A node that becomes the active one drops a staged version (`DropStaged`): an offer that was never confirmed is not applied. The certificate and key files behind
+the TLS paths are not replicated: they must exist on the standby, or every offer that names them is refused. After a failover the new active node's store is the owner.
+
+### Limits that are known
+
+- A rollback on the standby is held to the same rule as a commit (the history holds what the node ran as the active one).
+- A commit with a time to confirm that was pending when the node turned into the standby is reverted by its timer to the previous version, which may have another shared part than the active node's: the sender (M4.5b3) offers again whenever the acknowledged digest is not the one the active node runs, so it heals; the revert is right, since keeping an unconfirmed network change is worse.
+- A candidate of the node's own blocks an apply (it is not overwritten): the active node's alarm for this case names it ("the standby has a candidate of its own").
+- An older active node (split brain) that offers and applies an older shared part is accepted as long as it holds the key: the offer will carry the pair's term and the receiver refuses a lower one than it has seen (M4.5b3, with the sender).
 
 ## Slices
 
 - M4.5b1 transport in `osbc-ha` (this document, `internal/ha/sync*.go`).
-- M4.5b2 the standby store: read-only mode and the receiver.
+- M4.5b2 the standby store: the gate on the shared part, `Stage`/`ApplyStaged`/`DropStaged` and the handler (`internal/cfgstore/replica.go`).
 - M4.5b3 the sender, alarms, firewall rule, `osbc-ha.service` and tmpfiles for the sockets, live two-node test.

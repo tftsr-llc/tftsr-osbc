@@ -121,6 +121,10 @@ type state struct {
 	// NetRender is the digest of the network files rendered for the configuration whose network was last confirmed. A commit whose files would differ
 	// (another interfaces section, or a SBC whose rendering changed since: an upgrade) is a change of the network and needs a time to confirm.
 	NetRender string `json:"net_render,omitempty"`
+	// Staged is the document (the shared part the active node offered, joined with this node's own part) that waits to be told to apply, and
+	// StagedShared the digest of that shared part (see replica.go).
+	Staged       string `json:"staged,omitempty"`
+	StagedShared string `json:"staged_shared,omitempty"`
 }
 
 // Store is the configuration store. One process owns a directory at a time.
@@ -139,6 +143,8 @@ type Store struct {
 	retryAt    time.Time
 	revertFail int // failed reverts of the pending commit (or of an interrupted change) so far
 	notify     func(Event)
+	standby    func() bool // says whether this node is the standby of its pair (replica.go)
+	stagingRev int         // the revision of the candidate that ApplyStaged commits (0: none)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -392,6 +398,18 @@ func (s *Store) load() error {
 		}
 		s.cand = &c
 	}
+	if (st.Staged == "") != (st.StagedShared == "") || (st.Staged != "" && (!validDigest(st.Staged) || !validDigest(st.StagedShared))) {
+		return errors.New("cfgstore: the staged version in the state file is not valid")
+	}
+	if st.Staged != "" {
+		sc, err := s.readDoc(st.Staged)
+		if err != nil {
+			return err
+		}
+		if sh, _, err := config.Split(sc); err != nil || sh.Digest() != st.StagedShared {
+			return errors.New("cfgstore: the staged document is not the one its digest names")
+		}
+	}
 	if st.Pending != nil {
 		if st.Pending.Previous == "" {
 			return errors.New("cfgstore: a pending commit has nothing to go back to")
@@ -443,7 +461,7 @@ func (s *Store) trimLocked() {
 // the history, an unfinished change's target or previous, nor the document a commit is applying right now. The caller holds s.mu and
 // has saved the state it is based on.
 func (s *Store) sweepLocked() {
-	keep := map[string]bool{s.st.Running: true, s.st.Candidate: true, s.applying: true}
+	keep := map[string]bool{s.st.Running: true, s.st.Candidate: true, s.applying: true, s.st.Staged: true}
 	if s.st.Pending != nil {
 		keep[s.st.Pending.Previous] = true
 	}
@@ -538,6 +556,9 @@ func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, e
 	if baseRev != s.st.CandRev {
 		return 0, ErrConflict
 	}
+	if err := s.standbyGateLocked(c, false); err != nil {
+		return 0, err
+	}
 	return s.setLocked(actor, c)
 }
 
@@ -612,6 +633,9 @@ func (s *Store) importLocked(actor string, baseRev int, store bool, merge func(b
 	c, err := merge(base)
 	if err == nil {
 		err = s.checkCandidate(c)
+	}
+	if err == nil && store {
+		err = s.standbyGateLocked(c, false)
 	}
 	if err != nil {
 		return ImportOutcome{}, nil, err
@@ -829,6 +853,10 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	case confirm == 0 && s.run != nil && s.managesNetwork() && (!sameInterfaces(*s.cand, *s.run) || netRenderDigest(*s.cand) != s.st.NetRender):
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
+	}
+	if err := s.standbyGateLocked(*s.cand, s.stagingRev != 0 && baseRev == s.stagingRev); err != nil {
+		s.mu.Unlock()
+		return Version{}, err
 	}
 	cand, digest, previous := *s.cand, s.st.Candidate, s.st.Running
 	if err := s.beginLocked("commit", digest, actor); err != nil {
@@ -1084,6 +1112,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		return Version{}, err
 	}
 	s.mu.Lock()
+	if err := s.standbyGateLocked(c, false); err != nil { // the history holds what the node ran as the active one or alone
+		s.mu.Unlock()
+		return Version{}, err
+	}
 	// a rollback is confirmed at once, because it goes back to a configuration that was confirmed; but the host may not fit it any more (a NIC was
 	// replaced, a subnet moved), so a rollback that changes the interfaces is not made this way
 	if s.run != nil && s.managesNetwork() && !sameInterfaces(c, *s.run) {

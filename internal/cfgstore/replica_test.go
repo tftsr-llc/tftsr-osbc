@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package cfgstore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// standbyStore is a store that runs pairNode and is the standby of its pair.
+func standbyStore(t *testing.T) (*Store, *fakeApplier, string, *bool) {
+	t.Helper()
+	s, fa, _, dir := newStore(t)
+	if _, err := commitCfg(t, s, pairNode(), 0); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	s.SetStandby(func() bool { return on })
+	return s, fa, dir, &on
+}
+
+// offerOf is what the active node sends for c: the shared part and its digest.
+func offerOf(t *testing.T, c config.Config) ([]byte, string) {
+	t.Helper()
+	sh, _, err := config.Split(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, sh.Digest()
+}
+
+func sharedChanged() config.Config {
+	c := pairNode()
+	c.Trunks[0].Port = 5070
+	return c
+}
+
+func localChanged() config.Config {
+	c := pairNode()
+	c.Interfaces[1].Addresses = []string{"192.0.2.12/24", "192.0.2.13/24"}
+	return c
+}
+
+func TestTheStandbyRefusesAChangeOfTheSharedPartButTakesItsOwn(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	_, err := s.SetCandidate("alice", s.CandidateRevision(), sharedChanged())
+	if !errors.Is(err, ErrStandby) || !strings.Contains(err.Error(), "active node") {
+		t.Fatalf("want ErrStandby that says where to change it, got %v", err)
+	}
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), localChanged()); err != nil {
+		t.Fatalf("a change of the node's own part: %v", err)
+	}
+	if _, err := s.Commit("alice", s.CandidateRevision(), 0); err != nil && errors.Is(err, ErrStandby) {
+		t.Fatalf("the node's own change was refused at the commit: %v", err)
+	}
+}
+
+func TestAnActiveNodeTakesEverything(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	*on = false
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), sharedChanged()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheStandbyRefusesImportAndCommitOfASharedChange(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	*on = false
+	rev, err := s.SetCandidate("alice", s.CandidateRevision(), sharedChanged())
+	if err != nil {
+		t.Fatal(err)
+	}
+	*on = true // the node became the standby after the candidate was made
+	if _, err := s.Commit("alice", rev, 0); !errors.Is(err, ErrStandby) {
+		t.Fatalf("commit: %v", err)
+	}
+	if err := s.DiscardCandidate("alice", rev); err != nil {
+		t.Fatalf("a candidate can always be dropped: %v", err)
+	}
+	_, err = s.Import("alice", s.CandidateRevision(), true, func(config.Config) (config.Config, error) { return sharedChanged(), nil })
+	if !errors.Is(err, ErrStandby) {
+		t.Fatalf("import: %v", err)
+	}
+	if _, err := s.Import("alice", s.CandidateRevision(), false, func(config.Config) (config.Config, error) { return sharedChanged(), nil }); err != nil {
+		t.Fatalf("a look at a change (nothing stored) is allowed: %v", err)
+	}
+}
+
+func TestStageThenApplyMakesTheActiveNodesSharedPartRunWithTheNodesOwnLocalPart(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(fa.applied); got != 1 {
+		t.Fatalf("staging applied something: %d", got)
+	}
+	// the node's own part changes after the offer came (the commit is taken: its shared part is the running one)
+	if _, err := commitCfg(t, s, localChanged(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := s.Running()
+	if run.Trunks[0].Port != 5070 {
+		t.Fatalf("the shared part did not arrive: %d", run.Trunks[0].Port)
+	}
+	if got := run.Interfaces[1].Addresses; len(got) != 2 || got[0] != "192.0.2.12/24" {
+		t.Fatalf("the node's own addresses were lost: %v", got)
+	}
+	if _, ok := s.Staged(); ok {
+		t.Fatal("still staged after it was applied")
+	}
+	if _, _, ok := s.Candidate(); ok {
+		t.Fatal("a candidate was left behind")
+	}
+}
+
+func TestStageRefusals(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	good, d := offerOf(t, sharedChanged())
+	bad := sharedChanged()
+	bad.Routes[0].Trunk = "nobody"
+	badB, badD := offerOf(t, bad)
+	withLocal := bytes.Replace(good, []byte(`"trunks"`), []byte(`"interfaces":[],"trunks"`), 1)
+	for name, tc := range map[string]struct {
+		b    []byte
+		d    string
+		want string
+	}{
+		"digest that is not the document's": {good, strings.Repeat("a", 64), "digest"},
+		"a node's own field":                {withLocal, d, "interfaces"},
+		"not json":                          {[]byte("{"), d, ""},
+		"does not validate":                 {badB, badD, "nobody"},
+	} {
+		err := s.Stage(tc.b, tc.d)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, ok := s.Staged(); ok {
+			t.Errorf("%s: something was staged", name)
+		}
+	}
+	*on = false
+	if err := s.Stage(good, d); !errors.Is(err, ErrNotStandby) {
+		t.Fatalf("an active node took an offer: %v", err)
+	}
+}
+
+func TestStageNeedsAConfigurationOfTheNodesOwn(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	s.SetStandby(func() bool { return true })
+	b, d := offerOf(t, pairNode())
+	if err := s.Stage(b, d); err == nil || !strings.Contains(err.Error(), "own") {
+		t.Fatalf("a node with no configuration of its own took an offer: %v", err)
+	}
+}
+
+func TestStagedSurvivesARestartAndIsNotSwept(t *testing.T) {
+	s, fa, dir, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s2.Close() }()
+	s2.SetStandby(func() bool { return true })
+	if got, ok := s2.Staged(); !ok || got != d {
+		t.Fatalf("staged after a restart: %q %v", got, ok)
+	}
+	if err := s2.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyStagedRefusals(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	if err := s.ApplyStaged("replica", strings.Repeat("a", 64)); err == nil {
+		t.Fatal("applied what was not staged")
+	}
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", strings.Repeat("b", 64)); err == nil {
+		t.Fatal("applied another digest than the staged one")
+	}
+	// a candidate of the node waits: the apply does not take its place
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), localChanged()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", d); err == nil || !strings.Contains(err.Error(), "candidate") {
+		t.Fatalf("an apply over a candidate: %v", err)
+	}
+	if err := s.DiscardCandidate("alice", s.CandidateRevision()); err != nil {
+		t.Fatal(err)
+	}
+	// the applier refuses: it stays staged, no candidate is left, and the same apply works later
+	fa.always = true
+	if err := s.ApplyStaged("replica", d); err == nil {
+		t.Fatal("applied although the applier refused")
+	}
+	if _, ok := s.Staged(); !ok {
+		t.Fatal("a failed apply dropped the staged version")
+	}
+	if _, _, ok := s.Candidate(); ok {
+		t.Fatal("a failed apply left a candidate")
+	}
+	fa.always = false
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+	// the same apply again (the active node did not hear the answer): nothing to do, no error
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatalf("a repeated apply: %v", err)
+	}
+}
+
+func TestStageIsRepeatableAndReplacesTheEarlier(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	for i := 0; i < 2; i++ {
+		if err := s.Stage(b, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := pairNode()
+	c.Trunks[0].Port = 5080
+	b2, d2 := offerOf(t, c)
+	if err := s.Stage(b2, d2); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Staged(); got != d2 {
+		t.Fatal("the later offer did not replace the earlier")
+	}
+	// the earlier document is gone from the folder
+	ents, _ := os.ReadDir(filepath.Dir(s.docPath("x")))
+	n := 0
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), cfgPrefix) {
+			n++
+		}
+	}
+	if n > 3 {
+		t.Fatalf("documents pile up: %d", n)
+	}
+}
+
+func TestDropStaged(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	if err := s.DropStaged(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Staged(); ok {
+		t.Fatal("still staged")
+	}
+	if err := s.DropStaged(); err != nil {
+		t.Fatal("dropping nothing is not an error")
+	}
+}
+
+func replicaCall(t *testing.T, h func(context.Context, []byte) ([]byte, error), m any) (map[string]string, error) {
+	t.Helper()
+	raw, _ := json.Marshal(m)
+	out, err := h(context.Background(), raw)
+	if err != nil {
+		return nil, err
+	}
+	var r map[string]string
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r, nil
+}
+
+func TestTheReplicaHandler(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	b, d := offerOf(t, sharedChanged())
+	r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)})
+	if err != nil || r["status"] != "staged" {
+		t.Fatalf("offer: %v %v", r, err)
+	}
+	r, err = replicaCall(t, h, map[string]any{"op": "apply", "digest": d})
+	if err != nil || r["status"] != "applied" {
+		t.Fatalf("apply: %v %v", r, err)
+	}
+	for name, m := range map[string]any{
+		"unknown op":    map[string]any{"op": "drop", "digest": d},
+		"unknown field": map[string]any{"op": "apply", "digest": d, "x": 1},
+		"no digest":     map[string]any{"op": "apply"},
+	} {
+		if _, err := replicaCall(t, h, m); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+	if _, err := h(context.Background(), []byte("not json")); err == nil {
+		t.Error("not json was taken")
+	}
+	if _, err := h(context.Background(), []byte(`{"op":"apply","digest":"`+d+`"} {}`)); err == nil {
+		t.Error("data after the document was taken")
+	}
+	*on = false
+	if _, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err == nil || !strings.Contains(err.Error(), "not the standby") {
+		t.Errorf("an active node answered an offer with %v", err)
+	}
+}
+
+func TestAnOfferThatChangesTheVirtualAddressesAppliesOnAHostThatManagesItsNetwork(t *testing.T) {
+	s, _, _ := newNetStore(t)
+	if _, err := commitCfg(t, s, pairNode(), 0); err != nil {
+		t.Fatal(err)
+	}
+	s.SetStandby(func() bool { return true })
+	c := pairNode()
+	c.HA.VIPs = []string{"192.0.2.20/24", "192.0.2.21/24"}
+	b, d := offerOf(t, c)
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatalf("a change of the virtual addresses could not be applied: %v", err)
+	}
+}
+
+func TestRollbackToAnotherSharedPartIsRefusedOnTheStandby(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	*on = false
+	if _, err := commitCfg(t, s, sharedChanged(), 0); err != nil { // the node, as the active one, ran another shared part
+		t.Fatal(err)
+	}
+	*on = true
+	if _, err := s.Rollback("alice", 1); !errors.Is(err, ErrStandby) {
+		t.Fatalf("a rollback to what the active node does not run: %v", err)
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port != 5070 {
+		t.Fatal("the rollback changed what runs")
+	}
+}
+
+func TestAnApplyThatComesAfterAFailoverIsRefused(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	*on = false
+	if err := s.ApplyStaged("replica", d); !errors.Is(err, ErrNotStandby) {
+		t.Fatalf("a late apply on the new active node: %v", err)
+	}
+	if run, _ := s.Running(); run.Trunks[0].Port == 5070 {
+		t.Fatal("it ran")
+	}
+}
+
+func TestAnOperatorCannotCommitTheStagedVersionHimself(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCandidate("alice", s.CandidateRevision(), sharedChanged()); !errors.Is(err, ErrStandby) {
+		t.Fatalf("the staged shared part as a candidate of the operator: %v", err)
+	}
+}
+
+func TestDroppingTheStagedVersionIsOfThatVersionOnly(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	if err := s.dropStagedIf(strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Staged(); !ok {
+		t.Fatal("another version's drop removed this one")
+	}
+	if err := s.dropStagedIf(d); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Staged(); ok {
+		t.Fatal("not dropped")
+	}
+}
+
+func TestTheHandlerKeepsTheHostsWordsInItsLog(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	var logged []string
+	h := ReplicaHandler(s, "replica", func(f string, a ...any) { logged = append(logged, f) })
+	b, d := offerOf(t, sharedChanged())
+	if _, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err != nil {
+		t.Fatal(err)
+	}
+	fa.always, fa.err = true, errors.New("kamailio -c: /etc/kamailio/secret-path.cfg line 3")
+	_, err := replicaCall(t, h, map[string]any{"op": "apply", "digest": d})
+	if err == nil || strings.Contains(err.Error(), "secret-path") || !strings.Contains(err.Error(), "see its log") || len(logged) == 0 {
+		t.Fatalf("the applier's words reached the peer, or no log: %v %v", err, logged)
+	}
+}
+
+func TestAStagedDocumentThatIsNotItsDigestIsNotLoaded(t *testing.T) {
+	s, fa, dir, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// the state now says the staged shared part is another one
+	p := filepath.Join(dir, stateFile)
+	var m map[string]any
+	if err := json.Unmarshal(mustRead(t, p), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["staged_shared"] = strings.Repeat("0", 64)
+	out, _ := json.Marshal(m)
+	if err := os.WriteFile(p, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, fa); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("opened a state whose staged document is not its digest: %v", err)
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p) //nolint:gosec // a test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestAnOfferThatComesWhileAnotherIsAppliedStaysStaged(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	fa.entered, fa.release = make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- s.ApplyStaged("replica", d) }()
+	<-fa.entered // the applier is at work
+	c := pairNode()
+	c.Trunks[0].Port = 5090
+	b2, d2 := offerOf(t, c)
+	if err := s.Stage(b2, d2); err != nil {
+		t.Fatal(err)
+	}
+	fa.release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.Staged(); !ok || got != d2 {
+		t.Fatalf("the newer offer was lost: %q %v", got, ok)
+	}
+}
+
+func TestApplyStagedChecksTheStagedDocumentAgainstItsDigest(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	other := pairNode()
+	other.Trunks[0].Port = 5099
+	doc, err := s.writeDoc(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.st.Staged = doc // a document that is not the one the digest names
+	s.mu.Unlock()
+	if err := s.ApplyStaged("replica", d); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("applied a document that is not its digest: %v", err)
+	}
+}
