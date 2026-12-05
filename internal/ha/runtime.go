@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// maxRuntimeBytes is the most the runtime file may hold: it is a few hundred bytes.
+const maxRuntimeBytes = 64 * 1024
+
+var (
+	runtimeGUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	runtimeUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	runtimeCredRe = regexp.MustCompile(`^/etc/osbc/ha/[A-Za-z0-9._-]{1,64}$`)
+	runtimeIfRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
+)
+
+// RuntimePath is the end of a heartbeat path as the HA program uses it: addresses, not text.
+type RuntimePath struct {
+	Local netip.Addr `json:"local"`
+	Peer  netip.Addr `json:"peer"`
+}
+
+// RuntimeVIP is a virtual address with the interface of the service link that carries it.
+type RuntimeVIP struct {
+	Iface  string       `json:"iface"`
+	Prefix netip.Prefix `json:"prefix"`
+}
+
+// RuntimeFence is the peer's BMC.
+type RuntimeFence struct {
+	Address         netip.Addr `json:"address"`
+	User            string     `json:"user"`
+	CredentialsFile string     `json:"credentials_file"`
+	SystemGUID      string     `json:"system_guid"`
+}
+
+// Runtime is what the HA program needs of the configuration, with the interfaces of the virtual addresses worked out: the program reads this file (made by
+// the management service from the validated configuration) and nothing else, so that it needs no parser of the whole configuration.
+type Runtime struct {
+	NodeID      int           `json:"node_id"`
+	Link        RuntimePath   `json:"link"`
+	Second      RuntimePath   `json:"second"`
+	Gateway     netip.Addr    `json:"gateway"`
+	VIPs        []RuntimeVIP  `json:"vips"`
+	Fence       *RuntimeFence `json:"fence,omitempty"`
+	PolicyName  string        `json:"policy"`
+	HeartbeatMS int           `json:"heartbeat_ms"`
+	DeadMS      int           `json:"dead_ms"`
+
+	// Policy is PolicyName as the arbiter takes it.
+	Policy FencePolicy `json:"-"`
+}
+
+// Heartbeat is the interval of the heartbeats.
+func (r Runtime) Heartbeat() time.Duration { return time.Duration(r.HeartbeatMS) * time.Millisecond }
+
+// Dead is how long a path may be silent before it is lost.
+func (r Runtime) Dead() time.Duration { return time.Duration(r.DeadMS) * time.Millisecond }
+
+// HolderVIPs is the virtual addresses as the holder takes them.
+func (r Runtime) HolderVIPs() []VIP {
+	out := make([]VIP, len(r.VIPs))
+	for i, v := range r.VIPs {
+		out[i] = VIP(v)
+	}
+	return out
+}
+
+// RuntimeFrom makes the runtime of this node from a configuration, which must be valid and have an HA section. The interface of a virtual address is the service
+// link whose network holds it.
+func RuntimeFrom(c config.Config) (Runtime, error) {
+	if c.HA == nil {
+		return Runtime{}, errors.New("the configuration has no ha section")
+	}
+	if err := c.Validate(); err != nil {
+		return Runtime{}, err
+	}
+	h := c.HA
+	addr := func(s string) netip.Addr { a, _ := netip.ParseAddr(s); return a }
+	r := Runtime{
+		NodeID:      h.NodeID,
+		Link:        RuntimePath{Local: addr(h.Link.Local), Peer: addr(h.Link.Peer)},
+		Second:      RuntimePath{Local: addr(h.Second.Local), Peer: addr(h.Second.Peer)},
+		Gateway:     addr(h.Gateway),
+		HeartbeatMS: h.Heartbeat(),
+		DeadMS:      h.Dead(),
+		PolicyName:  h.OnFenceFailure,
+	}
+	for _, s := range h.VIPs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return Runtime{}, fmt.Errorf("ha.vips: %w", err)
+		}
+		iface := ""
+		for _, n := range c.Interfaces {
+			if n.Role != config.RoleService {
+				continue
+			}
+			for _, a := range n.Addresses {
+				if sp, err := netip.ParsePrefix(a); err == nil && sp.Bits() == p.Bits() && sp.Masked() == p.Masked() {
+					iface = n.Name
+				}
+			}
+		}
+		if iface == "" {
+			return Runtime{}, fmt.Errorf("ha.vips: %s is on no service link", s)
+		}
+		r.VIPs = append(r.VIPs, RuntimeVIP{Iface: iface, Prefix: p})
+	}
+	if f := h.Fence; f != nil {
+		r.Fence = &RuntimeFence{Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID}
+	}
+	if err := r.check(); err != nil {
+		return Runtime{}, err
+	}
+	return r, nil
+}
+
+// unicastAddr says an address may be a node's, a peer's, a gateway's or a BMC's: the rule of the configuration (not unspecified, loopback, multicast, link-local,
+// zoned, IPv4-mapped, nor in 0.0.0.0/8 or 240.0.0.0/4, which holds the limited broadcast).
+func unicastAddr(a netip.Addr) bool {
+	if !a.IsValid() || a.Zone() != "" || a.Is4In6() || a.IsUnspecified() || a.IsMulticast() || a.IsLoopback() || a.IsLinkLocalUnicast() {
+		return false
+	}
+	if a.Is4() {
+		b := a.As4()
+		return b[0] != 0 && b[0] < 240
+	}
+	return true
+}
+
+// check refuses a runtime that could not come from a valid configuration: it holds the rules of the configuration for what the program does with the values
+// (which address it probes, takes, fences), so that a corrupt file cannot make a decision the configuration would not.
+func (r *Runtime) check() error {
+	if r.NodeID != 1 && r.NodeID != 2 {
+		return errors.New("node_id is 1 or 2")
+	}
+	// the four addresses of the heartbeat paths, then the gateway: each is a unicast address, and no two are the same
+	own := map[netip.Addr]string{}
+	for _, c := range []struct {
+		name string
+		a    netip.Addr
+	}{{"link.local", r.Link.Local}, {"link.peer", r.Link.Peer}, {"second.local", r.Second.Local}, {"second.peer", r.Second.Peer}, {"gateway", r.Gateway}} {
+		if !unicastAddr(c.a) {
+			return fmt.Errorf("%s is not a unicast address", c.name)
+		}
+		if prev, dup := own[c.a]; dup {
+			return fmt.Errorf("%s and %s are the same address", prev, c.name)
+		}
+		own[c.a] = c.name
+	}
+	if r.Link.Local.Is4() != r.Link.Peer.Is4() || r.Second.Local.Is4() != r.Second.Peer.Is4() {
+		return errors.New("the two ends of a heartbeat path are of one address family")
+	}
+	if len(r.VIPs) == 0 || len(r.VIPs) > config.MaxVIPs {
+		return fmt.Errorf("vips: 1 to %d", config.MaxVIPs)
+	}
+	for _, v := range r.VIPs {
+		a := v.Prefix.Addr()
+		if !runtimeIfRe.MatchString(v.Iface) || v.Iface == "lo" || !v.Prefix.IsValid() || !unicastAddr(a) {
+			return errors.New("a virtual address is not a unicast address with its prefix on a link")
+		}
+		if (a.Is4() && v.Prefix.Bits() < 8) || (a.Is6() && v.Prefix.Bits() < 48) || v.Prefix.Bits() > a.BitLen()-1 {
+			return errors.New("a virtual address has a prefix length that no service network has")
+		}
+		if v.Prefix.Masked().Addr() == a || (a.Is4() && v.Prefix.Bits() < 31 && a == lastAddr(v.Prefix)) {
+			return errors.New("a virtual address is the network or the broadcast address of its network")
+		}
+		if prev, dup := own[a]; dup {
+			return fmt.Errorf("a virtual address is the same as %s, or is in the file twice", prev)
+		}
+		own[a] = "a virtual address"
+	}
+	if f := r.Fence; f != nil {
+		if !unicastAddr(f.Address) {
+			return errors.New("fence.address is not a unicast address")
+		}
+		if prev, dup := own[f.Address]; dup {
+			return fmt.Errorf("fence.address is the same as %s: it is the peer's BMC, not a host of the pair", prev)
+		}
+		if !runtimeUserRe.MatchString(f.User) {
+			return errors.New("fence.user is not an IPMI user name")
+		}
+		if !runtimeGUIDRe.MatchString(f.SystemGUID) || f.SystemGUID == "00000000-0000-0000-0000-000000000000" || f.SystemGUID == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
+			return errors.New("fence.system_guid is the system GUID of the peer's BMC, in lower case")
+		}
+		if !runtimeCredRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
+			return fmt.Errorf("fence.credentials_file is a file directly in %s", config.HACredentialsFolder)
+		}
+	}
+	switch r.PolicyName {
+	case config.OnFenceFailureHold:
+		r.Policy = HoldOnFenceFailure
+	case config.OnFenceFailurePromote:
+		r.Policy = PromoteOnFenceFailure
+	default:
+		return errors.New("policy is hold or promote")
+	}
+	if r.HeartbeatMS < config.MinHeartbeatMS || r.HeartbeatMS > config.MaxHeartbeatMS {
+		return fmt.Errorf("heartbeat_ms is %d to %d", config.MinHeartbeatMS, config.MaxHeartbeatMS)
+	}
+	// the rule of the configuration, which is the rule of the runner of the heartbeats (five intervals and its margin)
+	if r.DeadMS < 5*r.HeartbeatMS+int(DeadMargin/time.Millisecond) || r.DeadMS > config.MaxDeadMS {
+		return fmt.Errorf("dead_ms is at least five heartbeats and %d ms, and at most %d", DeadMargin/time.Millisecond, config.MaxDeadMS)
+	}
+	return nil
+}
+
+// lastAddr is the last address of an IPv4 prefix (its broadcast address).
+func lastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	host := uint32(1)<<(32-p.Bits()) - 1 //nolint:gosec // a prefix length of 0 to 32
+	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]) | host
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}) //nolint:gosec // bytes of a 32-bit value
+}
+
+// Marshal is the file the HA program reads.
+func (r Runtime) Marshal() ([]byte, error) {
+	if err := r.check(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
+}
+
+// ParseRuntime reads the runtime file strictly: one JSON object, no unknown field, no trailing data, a bounded size, and every value checked.
+func ParseRuntime(rd io.Reader) (Runtime, error) {
+	raw, err := io.ReadAll(io.LimitReader(rd, maxRuntimeBytes+1))
+	if err != nil {
+		return Runtime{}, err
+	}
+	if len(raw) > maxRuntimeBytes {
+		return Runtime{}, errors.New("the runtime file is too big")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var r Runtime
+	if err := dec.Decode(&r); err != nil {
+		return Runtime{}, fmt.Errorf("the runtime file: %w", err)
+	}
+	if dec.More() {
+		return Runtime{}, errors.New("the runtime file has data after the object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Runtime{}, errors.New("the runtime file has data after the object")
+	}
+	if err := r.check(); err != nil {
+		return Runtime{}, err
+	}
+	// the file is the one this package writes: a key twice, a key in another case or an address written another way (what the decoder would take, the last one
+	// winning) is not read, so that what an auditor sees in the file is what the program does
+	canon, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(canon, bytes.TrimSpace(raw)) {
+		return Runtime{}, errors.New("the runtime file is not in the form this program writes")
+	}
+	return r, nil
+}
