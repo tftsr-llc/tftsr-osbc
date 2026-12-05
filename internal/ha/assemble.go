@@ -32,6 +32,8 @@ type Wiring struct {
 	Logf    func(format string, args ...any)
 	// Fence powers the peer off; nil makes the Fencer of the runtime's fence section (nil with no such section).
 	Fence func(ctx context.Context) error
+	// Relay, when set, makes the replication relay (relay.go) of the node run with the service.
+	Relay *RelaySetup
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -153,5 +155,11 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		OnSendError: func(p Path, err error) { report("could not be sent", p, err) },
 		OnRefused:   func(p Path, err error) { report("packet refused", p, err) },
 	}
-	return &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}, cs, nil
+	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
+	if w.Relay != nil {
+		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),
+			Peer: netip.AddrPortFrom(rt.Link.Peer, config.HASyncPort), Local: rt.Link.Local, OutSocket: w.Relay.OutSocket, InSocket: w.Relay.InSocket,
+			APIUID: w.Relay.APIUID, Logf: w.Logf}
+	}
+	return svc, cs, nil
 }

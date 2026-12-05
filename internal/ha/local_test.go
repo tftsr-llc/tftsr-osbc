@@ -339,3 +339,53 @@ func TestLocalServerRefusesTheOverflowUser(t *testing.T) {
 		_ = ln.Close()
 	}
 }
+
+func TestLocalAnotherRequestIsTurnedAwayAtOnceWhileOneRuns(t *testing.T) {
+	asUID(t, 1234)
+	release := make(chan struct{})
+	p := sockPath(t)
+	ln, _ := ListenLocal(p, 0o660)
+	s := &LocalServer{UID: 1234, HandleTimeout: 30 * time.Second, Handle: func(context.Context, []byte) ([]byte, error) { <-release; return nil, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, ln); close(done) }()
+	defer func() { cancel(); <-done }()
+	defer close(release)
+	first := make(chan error, 1)
+	go func() { _, err := LocalCall(context.Background(), p, 1234, []byte("a"), 20*time.Second); first <- err }()
+	time.Sleep(200 * time.Millisecond) // the first is being handled
+	start := time.Now()
+	_, err := LocalCall(context.Background(), p, 1234, []byte("b"), 5*time.Second)
+	var re *SyncRefused
+	if !errors.As(err, &re) || !strings.Contains(re.Reason, "busy") || time.Since(start) > 2*time.Second {
+		t.Fatalf("the second request was queued, not turned away: %v after %v", err, time.Since(start))
+	}
+}
+
+func TestLocalOnlyAFewConnectionsAreInHandAtOnce(t *testing.T) {
+	asUID(t, 1234)
+	p := startLocal(t, 1234, echo)
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}()
+	for i := 0; i < maxLocalConns; i++ { // each says nothing and holds a place
+		c, err := dialUnix(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	time.Sleep(200 * time.Millisecond)
+	extra, err := dialUnix(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = extra.Close() }()
+	_ = extra.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := extra.Read(make([]byte, 1)); err == nil || strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("a connection over the limit was kept: %v", err)
+	}
+}

@@ -28,6 +28,7 @@ const (
 	// MaxSyncFrame is the most a request, or the body of an answer, may hold: a configuration and some room.
 	MaxSyncFrame = config.MaxConfigBytes + 64*1024
 
+	defaultClientTime  = 150 * time.Second // longer than the server's longest: the handshake, a request, a handler and an answer
 	defaultSyncTimeout = 15 * time.Second
 	handshakeTime      = 3 * time.Second
 	defaultHandleTime  = 90 * time.Second
@@ -311,7 +312,7 @@ func (c *SyncClient) Call(ctx context.Context, req []byte) ([]byte, error) {
 	}
 	to := c.Timeout
 	if to <= 0 {
-		to = 150 * time.Second
+		to = defaultClientTime
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()

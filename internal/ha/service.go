@@ -25,6 +25,8 @@ type Service struct {
 	Runner *Runner
 	Tick   time.Duration // how often the node looks at the peer and the gateway
 	Logf   func(format string, args ...any)
+	// Relay, if set, runs with the service (it carries the replication of the configuration; it does not take part in the decisions).
+	Relay *Relay
 }
 
 // Run starts the node (it releases the addresses first: a node that cannot is not ready), runs the heartbeats and the decision loop until ctx is done, and then
@@ -44,6 +46,12 @@ func (s *Service) Run(ctx context.Context) error {
 	defer rcancel()
 	runErr := make(chan error, 1)
 	go func() { runErr <- s.Runner.Run(rctx) }()
+	relayDone := make(chan struct{})
+	if s.Relay != nil {
+		go func() { defer close(relayDone); s.Relay.Keep(ctx) }() // it stops with the signal to stop: a node that is handing over pushes nothing more
+	} else {
+		close(relayDone)
+	}
 	log := &rateLog{logf: s.Logf, now: time.Now}
 	tick := time.NewTicker(s.Tick)
 	defer tick.Stop()
@@ -89,13 +97,19 @@ loop:
 		}
 	}
 	rcancel()
+	waited := time.After(5 * time.Second) // one wait for both: the unit's stop time has room for five seconds
+	select {
+	case <-relayDone:
+	case <-waited:
+		out = errors.Join(out, errors.New("ha: the replication relay did not stop"))
+	}
 	if !runnerDone {
 		select {
 		case err := <-runErr:
 			if err != nil && !errors.Is(err, context.Canceled) {
 				out = errors.Join(out, err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-waited:
 			out = errors.Join(out, errors.New("ha: the heartbeats did not stop"))
 		}
 	}

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// The times of one replication request, from the inside out: the standby's management service has handlerTime to do what it is asked, the relay of the standby
+// waits for it a little less than the transport lets a handler run, the relay of the active node waits for the transport, and the active node's management
+// service waits for its relay (the callers of the socket use ForwardWait).
+const (
+	forwardHandler = 160 * time.Second // the active node's relay serves its management service's request for this long (the transport client waits 150 s)
+	// ForwardWait is how long the management service waits for the answer of its relay: longer than all of the above.
+	ForwardWait = 170 * time.Second
+)
+
+// peerHandlerWait is how long the standby's relay waits for its management service: less than the transport lets a handler run (90 s). A variable for tests.
+var peerHandlerWait = 80 * time.Second
+
+// Relay is the part of osbc-ha that carries the replication between the management service and the peer's: a request on OutSocket (the management service calls) is
+// sent to the peer over the link with the key of the pair, and a request that comes from the peer on the link is handed to the management service on InSocket.
+// It holds the key; the management service never does.
+type Relay struct {
+	Key          []byte
+	Self, PeerID int
+	// Listen is where this node listens for the peer (its own address on the link, port 7912); Peer is where the peer listens. Local, if set, is the source address
+	// of the requests to the peer.
+	Listen netip.AddrPort
+	Peer   netip.AddrPort
+	Local  netip.Addr
+	// OutSocket is made and served here (mode 0660); InSocket is the management service's, which it makes and serves.
+	OutSocket, InSocket string
+	// APIUID is the user of the management service: the only one that may call OutSocket, and the one that must be serving InSocket.
+	APIUID int
+	Logf   func(format string, args ...any)
+}
+
+func (r *Relay) check() error {
+	if err := checkKey(r.Key); err != nil {
+		return err
+	}
+	if err := checkIDs(r.Self, r.PeerID); err != nil {
+		return err
+	}
+	switch {
+	case !r.Listen.IsValid() || r.Listen.Port() == 0 || !r.Peer.IsValid() || r.Peer.Port() == 0:
+		return errors.New("ha: the relay needs its own address and the peer's, with ports")
+	case r.OutSocket == "" || r.InSocket == "" || filepath.Clean(r.OutSocket) == filepath.Clean(r.InSocket):
+		return errors.New("ha: the relay needs two different sockets")
+	case r.APIUID <= 0 || r.APIUID == overflowUID || r.APIUID == os.Geteuid():
+		return errors.New("ha: the relay needs the user of the management service (not root)")
+	case r.Logf == nil:
+		return errors.New("ha: the relay needs a log")
+	}
+	return nil
+}
+
+// Run serves both ways until ctx is done or one of them cannot go on. The socket is removed when it ends.
+func (r *Relay) Run(ctx context.Context) error {
+	if err := r.check(); err != nil {
+		return err
+	}
+	uln, err := ListenLocal(r.OutSocket, 0o660) //nolint:contextcheck // made once, nothing waits on it
+	if err != nil {
+		return err
+	}
+	tln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.Listen.String())
+	if err != nil {
+		_ = uln.Close()
+		return err
+	}
+	defer func() { _ = os.Remove(r.OutSocket) }()
+	rl := &rateLog{logf: r.Logf, now: time.Now}
+	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: defaultClientTime}
+	out := &LocalServer{UID: r.APIUID, HandleTimeout: forwardHandler, Logf: r.Logf,
+		Handle: func(ctx context.Context, req []byte) ([]byte, error) { return client.Call(ctx, req) }}
+	in := &SyncServer{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer.Addr(), Logf: r.Logf, HandleTimeout: defaultHandleTime,
+		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			out, err := LocalCall(ctx, r.InSocket, r.APIUID, req, peerHandlerWait)
+			var re *SyncRefused
+			if errors.As(err, &re) {
+				return nil, errors.New(re.Reason) // the management service's reason, as it gave it
+			}
+			if err != nil {
+				rl.err(fmt.Errorf("the management service did not take a request of the peer: %w", err)) // what the host said stays in this log, not in the answer
+				if errors.Is(err, ErrOutcomeUnknown) {
+					return nil, errors.New("the management service of the standby did not answer in time: the outcome is not known")
+				}
+				return nil, errors.New("the management service of the standby could not be reached")
+			}
+			return out, nil
+		}}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	go func() { defer wg.Done(); errs <- out.Serve(ctx, uln) }()
+	go func() { defer wg.Done(); errs <- in.Serve(ctx, tln) }()
+	first := <-errs
+	cancel()
+	wg.Wait()
+	return first
+}
+
+// RelaySetup is what the relay needs besides the runtime: who the management service is and where the sockets are.
+type RelaySetup struct {
+	APIUID              int
+	OutSocket, InSocket string
+}
+
+// retryRelayFor is how long the relay waits before it tries again after it could not go on (a folder that is not there yet, a socket that is taken).
+var retryRelayFor = 10 * time.Second
+
+// Keep runs the relay until ctx is done, starting it again after a failure: replication is not the heartbeats' business, and a relay that cannot run must not
+// stop a node from failing over.
+func (r *Relay) Keep(ctx context.Context) {
+	log := &rateLog{logf: r.Logf, now: time.Now}
+	for ctx.Err() == nil {
+		if err := r.Run(ctx); err != nil && ctx.Err() == nil {
+			log.err(fmt.Errorf("the replication relay: %w", err))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(retryRelayFor):
+		}
+	}
+}

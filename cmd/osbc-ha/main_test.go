@@ -22,7 +22,11 @@ type served struct {
 	rt     ha.Runtime
 	w      ha.Wiring
 	err    error
+	uid    int   // the user id the lookup gives
+	uidErr error // or the error
 }
+
+func (s *served) uidOf(string) (int, error) { return s.uid, s.uidErr }
 
 func (s *served) serve(_ context.Context, rt ha.Runtime, w ha.Wiring) error {
 	s.called, s.rt, s.w = true, rt, w
@@ -73,13 +77,13 @@ func lab(t *testing.T) (dir string, args []string) {
 func exec(t *testing.T, s *served, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve})
+	code := run(args, &out, &errb, env{now: time.Now, serve: s.serve, uidOf: s.uidOf})
 	return code, out.String() + errb.String()
 }
 
 func TestRunServesTheNodeOfTheRuntimeFile(t *testing.T) {
 	_, args := lab(t)
-	s := &served{}
+	s := &served{uid: 4242}
 	code, out := exec(t, s, args...)
 	if code != 0 || !s.called {
 		t.Fatalf("%d %s", code, out)
@@ -91,7 +95,7 @@ func TestRunServesTheNodeOfTheRuntimeFile(t *testing.T) {
 
 func TestEachStartHasAHigherEpoch(t *testing.T) {
 	_, args := lab(t)
-	s := &served{}
+	s := &served{uid: 4242}
 	exec(t, s, args...)
 	first := s.w.Epoch
 	exec(t, s, args...)
@@ -120,7 +124,7 @@ func TestRunRefusesWhatIsNotRight(t *testing.T) {
 	} {
 		dir, args := lab(t)
 		mut(dir)
-		s := &served{}
+		s := &served{uid: 4242}
 		if code, out := exec(t, s, args...); code != 1 || s.called {
 			t.Errorf("%s: %d %v %s", name, code, s.called, out)
 		}
@@ -128,7 +132,7 @@ func TestRunRefusesWhatIsNotRight(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	s := &served{}
+	s := &served{uid: 4242}
 	for _, a := range [][]string{{}, {"nothing"}, {"run", "-bogus"}, {"run", "extra"}, {"genkey"}, {"genkey", "a", "b"}} {
 		if code, _ := exec(t, s, a...); code != 2 {
 			t.Errorf("%v: %d", a, code)
@@ -145,7 +149,7 @@ func TestGenkeyMakesAKeyOnceAndNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := filepath.Join(dir, "key")
-	s := &served{}
+	s := &served{uid: 4242}
 	if code, out := exec(t, s, "genkey", k); code != 0 {
 		t.Fatalf("%d %s", code, out)
 	}
@@ -159,5 +163,31 @@ func TestGenkeyMakesAKeyOnceAndNeverOverwrites(t *testing.T) {
 	again, _ := ha.LoadKey(k)
 	if !bytes.Equal(first, again) {
 		t.Error("the key changed")
+	}
+}
+
+func TestTheRelayIsSetUpForTheManagementServiceUser(t *testing.T) {
+	_, args := lab(t)
+	s := &served{uid: 4242}
+	if code, out := exec(t, s, args...); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if s.w.Relay == nil || s.w.Relay.APIUID != 4242 || s.w.Relay.OutSocket != defaultOutSocket || s.w.Relay.InSocket != defaultInSocket {
+		t.Fatalf("%+v", s.w.Relay)
+	}
+}
+
+func TestWithoutTheUserTheNodeRunsWithoutTheRelay(t *testing.T) {
+	for name, s := range map[string]*served{"unknown": {uidErr: errors.New("unknown user")}, "root": {uid: 0}} {
+		_, args := lab(t)
+		code, out := exec(t, s, args...)
+		if code != 0 || !s.called || s.w.Relay != nil || !strings.Contains(out, "no replication relay") {
+			t.Errorf("%s: %d %v %+v %s", name, code, s.called, s.w.Relay, out)
+		}
+	}
+	_, args := lab(t)
+	s := &served{uid: 4242}
+	if code, _ := exec(t, s, append(args, "-api-user", "")...); code != 0 || s.w.Relay != nil {
+		t.Errorf("an empty user did not turn the relay off: %+v", s.w.Relay)
 	}
 }

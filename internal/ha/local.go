@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -62,6 +63,12 @@ func ownedByUid(fi os.FileInfo) bool { //nolint:revive,staticcheck // the name s
 // overflowUID is what the kernel reports for a process whose user has no mapping in a user namespace: trusting it would trust all of them.
 const overflowUID = 65534
 
+// ErrOutcomeUnknown is an error of a call that had sent its request: whether the other side did what was asked is not known.
+var ErrOutcomeUnknown = errors.New("ha: the request was sent and the answer did not come: the outcome is not known")
+
+// maxLocalConns is how many connections are in hand at once (each is a goroutine that reads a request; the handlers run one at a time, the others are told "busy").
+const maxLocalConns = 4
+
 // LocalServer answers the requests of the one user that may call it, one at a time.
 type LocalServer struct {
 	UID    int
@@ -90,7 +97,8 @@ func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 		logf = func(string, ...any) {}
 	}
 	stop := make(chan struct{})
-	defer close(stop)
+	var wg sync.WaitGroup
+	defer func() { close(stop); wg.Wait() }()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -98,6 +106,7 @@ func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 		case <-stop:
 		}
 	}()
+	var sem slots
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -114,12 +123,34 @@ func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			continue
 		}
-		if err := s.serveOne(ctx, c, to, hto); err != nil {
-			logf("ha: local socket: %v", err)
+		if !sem.acquire() { // more than are in hand: the caller sees the end of the connection and asks again
+			_ = c.Close()
+			continue
 		}
-		_ = c.Close()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer sem.release()
+			if err := s.serveOne(ctx, c, to, hto); err != nil {
+				logf("ha: local socket: %v", err)
+			}
+			_ = c.Close()
+		}()
 	}
 }
+
+// slots is a counter of the places in use.
+type slots struct{ n atomic.Int32 }
+
+func (s *slots) acquire() bool {
+	if s.n.Add(1) > maxLocalConns {
+		s.n.Add(-1)
+		return false
+	}
+	return true
+}
+
+func (s *slots) release() { s.n.Add(-1) }
 
 func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Duration) error {
 	uc, ok := c.(*net.UnixConn)
@@ -214,7 +245,7 @@ func LocalCall(ctx context.Context, path string, uid int, req []byte, timeout ti
 	}
 	ans, err := readPlain(c, MaxSyncFrame+1)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w (%w)", ErrOutcomeUnknown, err)
 	}
 	if len(ans) == 0 {
 		return nil, errors.New("ha: an empty answer")

@@ -9,7 +9,7 @@ pushed to the standby after each commit; the node-local part (interface addresse
 |---|---|---|
 | Authenticated transport (a request out, a request in, one answer back) | `osbc-ha` | it alone can read the pair key (`/etc/osbc-ha/key`, the folder is 0700 of its own user, the file 0400); it knows nothing of the configuration and carries bounded opaque frames |
 | Policy: what to send, validation, staging, applying | the management service (`osbc-api`) | it owns the store; it never sees the key |
-| The two meet | unix sockets | `/run/osbc-ha/sync.sock` (osbc-ha listens; the management service calls) and `/run/osbc-api/replica.sock` (the management service listens; osbc-ha calls). Each is mode 0660 in a 0750 folder of the listening service, with the other service's group only; every accept checks the peer's uid (`SO_PEERCRED`: the management service on `sync.sock`, `osbc-ha` on `replica.sock`) and logs a refusal; frames on them have the same size limit |
+| The two meet | unix sockets | `/run/osbc-ha-sync/sync.sock` (osbc-ha listens; the management service calls) and `/run/osbc-replica/replica.sock` (the management service listens; osbc-ha calls). Each is mode 0660 in a setgid 2750 folder of the listening service whose group is the other service's (tmpfiles), so only the two can reach it; every accept checks the peer's uid (`SO_PEERCRED`: the management service on `sync.sock`, `osbc-ha` on `replica.sock`) and logs a refusal; frames on them have the same size limit |
 
 ## Wire protocol (osbc-ha to osbc-ha)
 
@@ -60,6 +60,10 @@ the TLS paths are not replicated: they must exist on the standby, or every offer
 - A commit with a time to confirm that was pending when the node turned into the standby is reverted by its timer to the previous version, which may have another shared part than the active node's: the sender (M4.5b3) offers again whenever the acknowledged digest is not the one the active node runs, so it heals; the revert is right, since keeping an unconfirmed network change is worse.
 - A candidate of the node's own blocks an apply (it is not overwritten): the active node's alarm for this case names it ("the standby has a candidate of its own").
 - An older active node (split brain) that offers and applies an older shared part is accepted as long as it holds the key: the offer will carry the pair's term and the receiver refuses a lower one than it has seen (M4.5b3, with the sender).
+
+### The unix sockets
+
+`internal/ha/local.go`: the server reads the kernel's record of the caller's user (`SO_PEERCRED`) before reading a byte and serves one user only (never a negative one or 65534, the id of an unmapped user); the client checks the server's user before it sends one. The folder of a socket must be a real folder of the service that others cannot write to (checked), and a socket that is serving is not taken over. One handler runs at a time: after a timeout the answer says the outcome is not known, and until that handler is done every request is answered "busy", so the sender asks the standby what it holds before it decides a push failed. Callers wait longer than the server's handler time. The trust boundary is the user id: every process that runs as the management service's user (the helpers it starts included) can call `sync.sock`, so what `osbc-ha` carries onward is only what the peer will validate again.
 
 ### The unix sockets
 
