@@ -20,7 +20,7 @@ This page is the design of the whole item and says which part is built.
 | 2 | `nftables` rendered per role, installed and loaded with the configuration (and at boot), and a live test that scans each link from outside and finds only its role's ports. | built |
 | 3 | The host's network configured from the model (bonds, VLANs, addresses, gateways, MTU) through NetworkManager, applied with commit-confirm so a mistake reverts. | built |
 | 4 | Several service links in the signaling: a listener on each, a link chosen per trunk, media realms per link (the per-link source routing). **Built so far:** the listeners and the sending address per trunk (`listen.addresses`, `trunks[].local_address`); open: media realms, source routing. | built |
-| 5 | The HA link in the HA and replication work (M4). **Built so far:** the heartbeat rule on the HA link and on the management link (the second path); open: replication. | open |
+| 5 | The HA link in the HA and replication work (M4). **Built so far:** the heartbeat rule on the HA link and on the management link (the second path), the replication port (TCP 7912) and the virtual addresses; open: the encrypted HA link. | open |
 
 ## The configuration (slice 1)
 

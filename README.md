@@ -7,8 +7,8 @@ enterprise SBC features. It is meant for mission-critical sites such as 911 call
 Deliverables: bare-metal ISO, qcow2 VM image, web GUI, AudioCodes-style CLI, documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status (2026-12-04): **M1 Foundation is largely built and the management plane, licensing and alarms have been started ahead of the GUI, the NENA i3
-services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
+Status (2026-12-05): **M1 Foundation is largely built; the management plane, licensing, alarms, the network interface roles and most of active/standby HA
+are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
 ## What works today
 
@@ -20,7 +20,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
   the trunk passes it).
 - **Media anchoring:** RTPEngine relays every call's media; the SBC refuses any SDP (or other body) that would expose a media address other than its own,
   including ICE candidates, and fails closed ([the egress checker](docs/CONFIG.md#the-egress-checker-osbc-egressjs)). SRTP toward a trunk
-  (`media_security`). MSRP and nested multipart are refused until they are supported. A call that goes quiet is never released by the network
+  (`media_security`). SDP inside a nested multipart (up to three levels) is anchored and every other byte is kept; MSRP is refused until it is supported. A call that goes quiet is never released by the network
   ([EMERGENCY.md](docs/EMERGENCY.md)).
 - **TLS:** a TLS listener, TLS trunks with the server certificate's name checked, mutual TLS, a protocol floor, and a refusal to install a configuration while a
   private key is unsafe ([CONFIG.md](docs/CONFIG.md)).
@@ -29,6 +29,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 - **Network interface roles:** `interfaces[]` names the host's links (NIC, VLAN, bond) and their roles (management, service, HA); the listener and the media addresses must be on
   the links that may carry them, and the SBC renders a firewall per role keyed on the interface a packet comes in on, so a scan of each link finds only that role's ports; and the host's own network (bonds, VLANs, addresses, gateways, MTU) is configured from the model through
   NetworkManager, with a way back when a change cuts the SBC off; several service links carry signaling (a listener on each address, a sending address and a media realm per trunk, a routing table per link) ([NETWORK.md](docs/NETWORK.md)).
+- **High availability (active/standby pair, licensed):** the `ha` section, the failover decision with two heartbeat paths and a gateway tie-break, BMC fencing, the floating virtual addresses held by our own service (`osbc-ha`), graceful hand-over on a planned stop, replication of the shared configuration to the read-only standby (hash-acknowledged, audited, alarmed) and of the alarm state (acknowledgements and alarm numbers). Calls, media sessions and the live two-node tests are still open ([HA-REPLICATION.md](docs/HA-REPLICATION.md), [CONFIG.md](docs/CONFIG.md#ha-a-pair-of-sbcs-a-paid-feature)).
 - **Media relay hygiene:** `osbc-reaper` releases relay sessions that no dialog holds any more (what a restart of the signalling service leaves), and alarms say when 70% and 90% of the relay's ports are in use ([CONFIG.md](docs/CONFIG.md#the-relay-session-reaper-osbc-reaper)).
 - **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
@@ -45,7 +46,7 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 
 **Alarms and monitoring** ([ALARMS.md](docs/ALARMS.md), [MONITORING.md](docs/MONITORING.md))
 - A persistent alarm engine (a closed catalogue, acknowledgement by a named user, a 24-hour repeat of critical alarms) with alarms for the license, the clock, the signalling
-  service, the media relay, TLS trunks and refused emergency calls.
+  service, the media relay, TLS trunks, refused calls, certificates and revocation lists, disk space, logins and users, and the HA pair.
 - Delivery channels with a queue of their own and a severity floor each: TLS syslog, signed webhook, InfluxDB, OTLP (logs and metrics) and SNMPv3 (traps, or informs the receiver
   confirms; a MIB), plus a heartbeat to every channel so a silent SBC or a broken channel is noticed.
 - Prometheus metrics (`GET /v1/metrics`) and an importable Grafana dashboard.
@@ -53,8 +54,8 @@ services and HA.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item b
 **Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
 security-relevant scenarios.
 
-Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, active/standby HA (the `ha` configuration section, the failover decision, the heartbeat and the pairing key are built and tested; the virtual address holder with its announcements, the BMC fencer and the node controller that wires the decision, the fence, the addresses and the alarms are built and tested; the service core (heartbeats and decision loop, graceful hand-over on a planned stop) is built; the program around it (`osbc-ha`: sockets, key files, gateway probe, unit file), the applier that runs it, the virtual addresses on the service links and the split of the configuration into a shared and a node-local part are built; the authenticated transport between the nodes, the push of the shared part of the configuration to a read-only standby (with its alarms and firewall rule) are built and tested; the replication of calls and the live two-node tests are open) and state replication, the HA link,
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, and the MSRP relay.
+Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, the rest of active/standby HA (the replication of calls and media sessions, the encrypted HA link and the live two-node tests; see the roadmap),
+the in-place upgrade from a mounted ISO, the images (ISO, qcow2), topology hiding, OCSP, and the MSRP relay.
 
 ## Docs
 
@@ -63,7 +64,7 @@ the in-place upgrade from a mounted ISO, the images (ISO, qcow2), OCSP, and the 
 - [AudioCodes parity matrix](docs/PARITY-MATRIX.md) and the [gap analysis](docs/AUDIOCODES-GAP-ANALYSIS.md)
 - [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
-- [Network interfaces and their roles](docs/NETWORK.md) (the model, the firewall, the host network and the service links are built; the HA link is open)
+- [Network interfaces and their roles](docs/NETWORK.md) (the model, the firewall, the host network, the service links and the HA link's heartbeat and replication ports are built; the encrypted HA link is open)
 - [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md)
 - [Testing](docs/TESTING.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work
