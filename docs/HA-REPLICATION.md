@@ -106,6 +106,17 @@ Kamailio copies the dialogs; what the pair adds is a check that the copy keeps u
 
 Still to build: the failover tests with media (M4.7) and the media sessions (rtpengine's redis replication).
 
+## Media sessions over Valkey (M4.6c, spike 2026-12-06)
+
+A spike with two containers of the SBC image (rtpengine mr26.3.1.5) and Valkey 8.1 (`valkey` from Rocky 9's AppStream, BSD licensed and signed by the distribution; Redis 7.4 and later are not under a free licence, Redis 6.2 is in the AppStream too) found:
+
+- rtpengine keeps its sessions in Redis (`--redis`, `--redis-write`, `--subscribe-keyspace`) and a second rtpengine that reads the same database knows them (`list` and `query` on the standby answered for a call offered on the active node).
+- The obvious set-up, a replica of the active node's database on the standby, does not work: an rtpengine that reads from a replica and writes to it refuses to start ("connected to Redis in slave mode, but wanted mode is master"). What works, and needs no master and replica to be switched at a failover: **every node has its own standalone Valkey; each rtpengine reads its own (`--redis=127.0.0.1:6379/1`, `--subscribe-keyspace=1`) and writes to the peer's (`--redis-write=<peer on the HA link>:6379/1`)**. The active node's sessions then land in the standby's database and its rtpengine loads them; after a failover the new active node writes to the old one's database, whenever that node is back.
+- The keyspace events must be on in both (`notify-keyspace-events K$`).
+- The standby's rtpengine binds the sockets of a session it loads on the same address and port as the active node; with the virtual address as its interface it can do that only when it holds the address (or with `ip_nonlocal_bind`, which is on the open list): how the standby's relay takes over with the media going, and what the gap is, is for the failover tests (M4.7).
+
+To build (each its own PR, tests first, security review, live test): the package and its unit (Valkey bound to the node's HA address and loopback only, a password from a root-only file that both nodes share, a hardened unit like the others, no persistence), the renderer's `rtpengine.conf` lines for a node of a pair, the firewall rule for TCP 6379 from the peer on the HA link only, an alarm when the other node's database cannot be written, the pairing of the password (with the key pairing tooling, open), then the failover tests with media.
+
 ## Slices
 
 - M4.6a the alarm state (acknowledgements and numbers), `internal/alarm/replica.go`, op `alarms`.
