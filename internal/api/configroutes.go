@@ -431,12 +431,18 @@ func checkCandidateKeys(raw []byte) error {
 // revert that failed or was given up, a change an earlier run did not finish) a record in the audit log.
 func AuditConfigEvents(cs *cfgstore.Store, log *audit.Log, logf func(string, ...any)) {
 	cs.SetNotify(func(e cfgstore.Event) {
-		result := audit.ResultOK
-		if e.Kind == "revert.failed" || e.Kind == "revert.abandoned" || e.Kind == "reapply.failed" {
-			result = audit.ResultError
-		}
+		result := configEventResult(e.Kind)
 		if _, err := log.Append(audit.Event{Actor: "system", Action: "config." + e.Kind, Target: "config", Result: result, Detail: e.Detail}); err != nil {
 			logf("api: audit failed: %v", err)
 		}
 	})
+}
+
+// configEventResult is the result an audit record of a configuration event carries: a failure of any kind is an error.
+func configEventResult(kind string) string {
+	switch kind {
+	case "revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain":
+		return audit.ResultError
+	}
+	return audit.ResultOK
 }

@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -582,5 +585,262 @@ func TestWithNoAdopterTheAlarmsOpIsUnknown(t *testing.T) {
 	h := ReplicaHandler(s, "replica", nil)
 	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": json.RawMessage(`{"next":1}`)}); err == nil {
 		t.Fatal("taken")
+	}
+}
+
+func TestAConfigurationTakenFromTheActiveNodeIsToldAsAnEvent(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatalf("a staged offer is not an event: %+v", got)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != "replica.applied" || got[0].Detail["shared"] != d || got[0].Detail["version"] == "" {
+		t.Fatalf("%+v", got)
+	}
+	if err := s.ApplyStaged("replica", d); err != nil || len(got) != 1 { // what already runs is not told again
+		t.Fatalf("a repeat was told: %v %+v", err, got)
+	}
+}
+
+func TestAFailedApplyFromTheActiveNodeIsToldOnceUntilTheReasonChanges(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	fa.mu.Lock()
+	fa.always, fa.err = true, errors.New("render failed")
+	fa.mu.Unlock()
+	b, d := offerOf(t, sharedChanged())
+	if err := s.Stage(b, d); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.ApplyStaged("replica", d); err == nil {
+			t.Fatal("applied")
+		}
+	}
+	if len(got) != 1 || got[0].Kind != "replica.failed" || got[0].Detail["shared"] != d || got[0].Detail["reason"] == "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestABusyStandbyIsNotAnEvent(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	if err := s.ApplyStaged("replica", strings.Repeat("a", 64)); err == nil { // nothing staged
+		t.Fatal("applied")
+	}
+	if len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAVersionThatRunsButCouldNotBeSavedIsToldAsAppliedNotFailed(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	s.applier = failSaveAfterApply{s, s.applier}
+	_ = s.ApplyStaged("replica", d)
+	s.failSave = false
+	if len(got) != 1 || got[0].Kind != "replica.applied" || got[0].Detail["state_saved"] != "false" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAnApplyWhoseOutcomeIsUnknownIsToldAsUncertain(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	fa.mu.Lock()
+	fa.always, fa.err = true, uncertainErr{}
+	fa.mu.Unlock()
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	_ = s.ApplyStaged("replica", d)
+	if len(got) != 1 || got[0].Kind != "replica.uncertain" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestTheReasonOfAFailureIsPrintableTextTheAuditLogTakes(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	fa.mu.Lock()
+	fa.always, fa.err = true, errors.New("bad \x00 byte \x1b[31m and \xff invalid and a tab\t"+strings.Repeat("é", 300))
+	fa.mu.Unlock()
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	_ = s.ApplyStaged("replica", d)
+	if len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	r := got[0].Detail["reason"]
+	if len(r) > 256 || !utf8.ValidString(r) {
+		t.Fatalf("%d %q", len(r), r)
+	}
+	for _, c := range r {
+		if !unicode.IsPrint(c) {
+			t.Fatalf("%q", r)
+		}
+	}
+}
+
+func TestFailuresOfDifferentVersionsAreToldAtMostOnceAMinuteAndCounted(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	fa.mu.Lock()
+	fa.always, fa.err = true, errors.New("render failed")
+	fa.mu.Unlock()
+	cfgs := []config.Config{sharedChanged(), sharedChanged(), sharedChanged()}
+	cfgs[1].Trunks[0].Port = 5101
+	cfgs[2].Trunks[0].Port = 5102
+	for i := 0; i < 6; i++ { // alternating versions, each tried again
+		b, d := offerOf(t, cfgs[i%3])
+		if err := s.Stage(b, d); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.ApplyStaged("replica", d)
+		now = now.Add(5 * time.Second)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d events", len(got))
+	}
+	now = now.Add(2 * time.Minute)
+	b, d := offerOf(t, cfgs[1])
+	_ = s.Stage(b, d)
+	_ = s.ApplyStaged("replica", d)
+	if len(got) != 2 || got[1].Detail["suppressed"] != "5" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAReasonLongerThanAnAuditFieldIsCutToFit(t *testing.T) {
+	if got := clip(strings.Repeat("a", 400)); len(got) > 256 {
+		t.Fatalf("%d", len(got))
+	}
+}
+
+// failSaveAfterApply is an applier after whose run the store cannot save its state (the configuration is live, its record is not).
+type failSaveAfterApply struct {
+	s *Store
+	a Applier
+}
+
+func (f failSaveAfterApply) Apply(c config.Config) error {
+	err := f.a.Apply(c)
+	f.s.failSave = true
+	return err
+}
+
+func TestASuccessDoesNotMakeTheNextFailureFreeOrLoseTheCount(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	bad := func(port int, fail bool) {
+		fa.mu.Lock()
+		fa.always = fail
+		fa.err = errors.New("render failed")
+		fa.mu.Unlock()
+		c := sharedChanged()
+		c.Trunks[0].Port = port
+		b, d := offerOf(t, c)
+		if err := s.Stage(b, d); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.ApplyStaged("replica", d)
+		now = now.Add(5 * time.Second)
+	}
+	bad(5101, true) // told
+	bad(5102, false)
+	bad(5103, true) // within the minute: not told, counted
+	bad(5104, false)
+	bad(5105, true)
+	var failed []Event
+	for _, e := range got {
+		if e.Kind == "replica.failed" {
+			failed = append(failed, e)
+		}
+	}
+	if len(failed) != 1 {
+		t.Fatalf("%d failures told", len(failed))
+	}
+	now = now.Add(2 * time.Minute)
+	bad(5106, true)
+	failed = nil
+	for _, e := range got {
+		if e.Kind == "replica.failed" {
+			failed = append(failed, e)
+		}
+	}
+	if len(failed) != 2 || failed[1].Detail["suppressed"] != "2" {
+		t.Fatalf("%+v", failed)
+	}
+}
+
+func TestTheSameFailureIsToldAgainAfterAnHour(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	var got []Event
+	s.SetNotify(func(e Event) { got = append(got, e) })
+	fa.mu.Lock()
+	fa.always, fa.err = true, errors.New("render failed")
+	fa.mu.Unlock()
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	try := func(after time.Duration) {
+		now = now.Add(after)
+		_ = s.ApplyStaged("replica", d)
+	}
+	try(0)
+	try(10 * time.Minute)
+	if len(got) != 1 {
+		t.Fatalf("%d", len(got))
+	}
+	try(time.Hour)
+	if len(got) != 2 || got[1].Detail["suppressed"] != "1" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAnUncertainApplyKeepsTheCandidate(t *testing.T) {
+	s, fa, _, _ := standbyStore(t)
+	fa.mu.Lock()
+	fa.always, fa.err = true, uncertainErr{}
+	fa.mu.Unlock()
+	b, d := offerOf(t, sharedChanged())
+	_ = s.Stage(b, d)
+	_ = s.ApplyStaged("replica", d)
+	s.mu.Lock()
+	kept := s.cand != nil
+	s.mu.Unlock()
+	if !kept {
+		t.Fatal("the candidate of an apply whose outcome is unknown was discarded")
+	}
+}
+
+func TestAReasonIsOneLineAndTheCutKeepsWholeCharactersAndEndsInDots(t *testing.T) {
+	if got := clip("a\nb\tc\r\nd"); got != "a b c  d" {
+		t.Fatalf("%q", got)
+	}
+	got := clip(strings.Repeat("a", 252) + "ééé")
+	if len(got) > 256 || !strings.HasSuffix(got, "...") || !utf8.ValidString(got) {
+		t.Fatalf("%d %q", len(got), got)
 	}
 }

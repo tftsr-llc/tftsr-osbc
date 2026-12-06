@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -218,14 +221,25 @@ func (s *Store) ApplyStaged(actor, digest string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.Commit(actor, rev, 0)
+	v, err := s.Commit(actor, rev, 0)
 	s.mu.Lock()
 	s.stagingRev = 0
 	s.mu.Unlock()
-	if err != nil {
+	switch {
+	case err != nil && v.N != 0: // the version runs, only its record could not be saved (the staged document stays: the next offer is what runs, and is answered without a change)
+		s.clearReplicaFail()
+		s.emit(Event{Kind: "replica.applied", Detail: map[string]string{"shared": digest, "version": strconv.Itoa(v.N), "state_saved": "false"}})
+		return err
+	case err != nil && uncertain(err): // the outcome is not known: the candidate stays, as the store settles it
+		s.tellReplicaFailed("replica.uncertain", digest, err)
+		return err
+	case err != nil:
 		_ = s.DiscardCandidate(actor, rev)
+		s.tellReplicaFailed("replica.failed", digest, err)
 		return err
 	}
+	s.clearReplicaFail()
+	s.emit(Event{Kind: "replica.applied", Detail: map[string]string{"shared": digest, "version": strconv.Itoa(v.N)}})
 	return s.dropStagedIf(digest) // not an offer that came while this one was applied
 }
 
@@ -315,4 +329,59 @@ func replicaReason(err error, logf func(string, ...any)) error {
 	}
 	logf("replication: %v", err)
 	return errors.New("the change failed on the standby (see its log)")
+}
+
+// The failures of versions from the active node are told once for each digest and reason, and at most once a minute whatever they are (a faulty or hostile active
+// node can offer a new version every few seconds); what was left untold is counted in the next record.
+const (
+	replicaFailEvery  = time.Minute
+	replicaFailRepeat = time.Hour
+)
+
+func (s *Store) clearReplicaFail() {
+	s.mu.Lock()
+	s.lastReplicaFail = "" // the one-a-minute limit and the count of what was left untold stay: a version that works does not make the next failure free
+	s.mu.Unlock()
+}
+
+// tellReplicaFailed tells that a version taken from the active node could not be made to run (kind says whether it is known that it did not). A change that is only
+// waiting (another is being applied) is not told. The reason is the applier's own text as one line of printable text, as for the failures of a revert.
+func (s *Store) tellReplicaFailed(kind, digest string, err error) {
+	for _, wait := range []error{ErrBusy, ErrPending, ErrConflict} {
+		if errors.Is(err, wait) {
+			return
+		}
+	}
+	why := clip(err.Error())
+	key := kind + " " + digest + " " + why
+	now := s.now()
+	s.mu.Lock()
+	gap := now.Sub(s.lastFailAt)
+	if (key == s.lastReplicaFail && gap < replicaFailRepeat) || (!s.lastFailAt.IsZero() && gap < replicaFailEvery) {
+		s.suppressedFails++
+		s.mu.Unlock()
+		return
+	}
+	d := map[string]string{"shared": digest, "reason": why}
+	if s.suppressedFails > 0 {
+		d["suppressed"] = strconv.Itoa(s.suppressedFails)
+	}
+	s.lastReplicaFail, s.lastFailAt, s.suppressedFails = key, now, 0
+	s.mu.Unlock()
+	s.emit(Event{Kind: kind, Detail: d})
+}
+
+// printable makes s one line of printable text of valid UTF-8: whatever is not is a question mark.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToValidUTF8(s, "?") {
+		if r == '\n' || r == '\r' || r == '\t' {
+			b.WriteByte(' ')
+		} else if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+	}
+	return b.String()
 }

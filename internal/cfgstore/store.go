@@ -135,17 +135,20 @@ type Store struct {
 	now      func() time.Time
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
-	mu         sync.Mutex // the state
-	st         state
-	run, cand  *config.Config
-	applying   string // the digest of the document a commit is applying: its file must not be swept
-	revertErr  error
-	retryAt    time.Time
-	revertFail int // failed reverts of the pending commit (or of an interrupted change) so far
-	notify     func(Event)
-	standby    func() bool            // says whether this node is the standby of its pair (replica.go)
-	adopter    func(doc []byte) error // takes the alarm state of the active node (replica.go)
-	stagingRev int                    // the revision of the candidate that ApplyStaged commits (0: none)
+	mu              sync.Mutex // the state
+	st              state
+	run, cand       *config.Config
+	applying        string // the digest of the document a commit is applying: its file must not be swept
+	revertErr       error
+	retryAt         time.Time
+	revertFail      int // failed reverts of the pending commit (or of an interrupted change) so far
+	notify          func(Event)
+	lastFailAt      time.Time
+	suppressedFails int                    // failures not told since
+	lastReplicaFail string                 // the last failure told of a version from the active node (replica.go)
+	standby         func() bool            // says whether this node is the standby of its pair (replica.go)
+	adopter         func(doc []byte) error // takes the alarm state of the active node (replica.go)
+	stagingRev      int                    // the revision of the candidate that ApplyStaged commits (0: none)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -1040,9 +1043,11 @@ func (s *Store) Tick() bool {
 	return true
 }
 
+// clip makes a reason one line of printable text of at most what an audit field takes (256 bytes): the audit log refuses a record whose field is not.
 func clip(s string) string {
-	if len(s) > 300 {
-		return strings.ToValidUTF8(s[:300], "?")
+	s = printable(s)
+	if len(s) > 256 {
+		return strings.ToValidUTF8(s[:253], "?") + "..."
 	}
 	return s
 }

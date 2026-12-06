@@ -461,3 +461,16 @@ func TestTheStatusShowsTheLicenseStateWhenItIsKnown(t *testing.T) {
 		t.Errorf("the end of support is said, with the reassurance that nothing stops: %v", got)
 	}
 }
+
+func TestEveryFailureOfAConfigurationEventIsAnErrorRecord(t *testing.T) {
+	for _, k := range []string{"revert.failed", "revert.abandoned", "reapply.failed", "replica.failed", "replica.uncertain"} {
+		if configEventResult(k) != audit.ResultError {
+			t.Errorf("%s", k)
+		}
+	}
+	for _, k := range []string{"revert", "reapply", "replica.applied", "commit.interrupted"} {
+		if configEventResult(k) != audit.ResultOK {
+			t.Errorf("%s", k)
+		}
+	}
+}
