@@ -372,3 +372,23 @@ func TestEveryFieldIsInOnePartAndOnlyOne(t *testing.T) {
 		}
 	}
 }
+
+// The replication of the calls is told from the service's traffic by its port: a service on that port would be taken for it.
+func TestAServicePortOfThePairsReplicationIsRefused(t *testing.T) {
+	for name, set := range map[string]func(*Config){
+		"udp": func(c *Config) { c.Listen.UDPPort = HADMQPort },
+		"tcp": func(c *Config) { c.Listen.TCPPort = HADMQPort },
+		"tls": func(c *Config) { c.Listen.TLSPort = HADMQPort },
+	} {
+		c := withHA()
+		set(&c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "5090") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	c := valid()
+	c.Listen.UDPPort = HADMQPort
+	if err := c.Validate(); err != nil {
+		t.Errorf("a single SBC may use the port: %v", err)
+	}
+}

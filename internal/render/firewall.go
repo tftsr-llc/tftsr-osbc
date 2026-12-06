@@ -144,6 +144,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 		// a querier on a switch with MLD snooping must hear us, or it stops sending the neighbour solicitations for our addresses (RFC 4890)
 		"icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 ip6 hoplimit 1 accept",
 	}
+	rules = append(spoofGuard(c, l), rules...)
 	if l.Gateway6 != "" { // an IPv6 router is expected here; a router advertisement on any other link is not taken (it would give a default route)
 		rules = append(rules, "icmpv6 type nd-router-advert accept")
 	}
@@ -198,6 +199,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 		switch l.Role {
 		case config.RoleHA:
 			rules = append(rules, syncRule(c.HA.Link, own4, own6)...) // before the heartbeat rule, which stays the last
+			rules = append(rules, callRule(c.HA.Link, own4, own6)...)
 			rules = append(rules, heartbeatRule(c.HA.Link, own4, own6)...)
 		case config.RoleManagement:
 			rules = append(rules, heartbeatRule(c.HA.Second, own4, own6)...)
@@ -341,6 +343,17 @@ func weakHostGuard(link, family string, own []string) string {
 
 // heartbeatRule lets the peer's heartbeats in on one path: only when the local address of the path is one of the link's own, and only from the peer's address.
 func heartbeatRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	return peerUDPRule(p, own4, own6, config.HAHeartbeatPort)
+}
+
+// callRule lets the peer's copy of the calls (Kamailio's replication of dialogs and call slots) in on the HA link: the same shape as the heartbeat rule, on
+// the replication port.
+func callRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	return peerUDPRule(p, own4, own6, DMQPort)
+}
+
+// peerUDPRule is one UDP flow between the two ends of a path, from the peer's port to this node's, the same number on both.
+func peerUDPRule(p config.HAPath, own4, own6 []netip.Addr, port int) []string {
 	local, err1 := netip.ParseAddr(p.Local)
 	peer, err2 := netip.ParseAddr(p.Peer)
 	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() || local.Zone() != "" || peer.Zone() != "" { // a zone may hold any text: it is no part of a path
@@ -353,7 +366,7 @@ func heartbeatRule(p config.HAPath, own4, own6 []netip.Addr) []string {
 	if !contains(own, local) {
 		return nil
 	}
-	return []string{fmt.Sprintf("%s saddr %s %s daddr %s udp sport %d udp dport %d accept", fam, peer, fam, local, config.HAHeartbeatPort, config.HAHeartbeatPort)}
+	return []string{fmt.Sprintf("%s saddr %s %s daddr %s udp sport %d udp dport %d accept", fam, peer, fam, local, port, port)}
 }
 
 // syncRule lets the peer open the connection on which the pair's configuration travels (the HA link only): from the peer's address on the path to this node's
@@ -372,4 +385,28 @@ func syncRule(p config.HAPath, own4, own6 []netip.Addr) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("%s saddr %s %s daddr %s tcp dport %d ct state new accept", fam, peer, fam, local, config.HASyncPort)}
+}
+
+// spoofGuard drops, first in the chain of the link (a packet of an established flow has already been let in by the input chain, and the guard for another address of this host runs before that), a packet that claims an address of the peer on a link that is not the link of that path: the peer's replication and its
+// heartbeats are told from others by their source address, and a host on a service link could write it into its own packets.
+func spoofGuard(c config.Config, l config.Interface) []string {
+	if c.HA == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range []struct {
+		role string
+		path config.HAPath
+	}{{config.RoleHA, c.HA.Link}, {config.RoleManagement, c.HA.Second}} {
+		a, err := netip.ParseAddr(p.path.Peer)
+		if err != nil || a.Zone() != "" || l.Role == p.role {
+			continue
+		}
+		fam := "ip"
+		if a.Is6() {
+			fam = "ip6"
+		}
+		out = append(out, fmt.Sprintf("%s saddr %s drop", fam, a))
+	}
+	return out
 }

@@ -62,6 +62,10 @@ tls_connection_match_domain=1
 {{- range .TLS}}
 listen=tls:{{.}}
 {{- end}}
+{{- if .DMQ}}
+# The replication of the calls to the other node: this node's address on the HA link, nowhere else (the firewall lets only the peer in).
+listen=udp:{{.DMQHost}}:{{.DMQPort}}
+{{- end}}
 
 loadmodule "kex.so"
 loadmodule "corex.so"
@@ -78,6 +82,10 @@ loadmodule "siputils.so"
 loadmodule "xlog.so"
 loadmodule "sanity.so"
 loadmodule "ctl.so"
+{{- if .DMQ}}
+# Replication of the calls to the other node of the pair, over the HA link only. It is loaded before the modules that register with it.
+loadmodule "dmq.so"
+{{- end}}
 loadmodule "dialog.so"
 {{- if .Routes}}
 # The text database module must be loaded (and so initialised) before the module that reads the route table through it.
@@ -132,6 +140,17 @@ modparam("dialog", "early_timeout", {{.EarlySec}})
 modparam("dialog", "noack_timeout", 60)
 modparam("dialog", "default_timeout", {{.MaxCall}})
 modparam("dialog", "timeout_noreset", 1)
+{{- if .DMQ}}
+# Dialogs and call slots (the htable below) are copied to the other node as they change, so a call survives a failover. The messages are not
+# authenticated: request_route hears only the peer, on this listener (the firewall allows only the peer in). A call younger than the delay
+# of the copy at a failover may be lost.
+modparam("dmq", "server_address", "sip:{{.DMQHost}}:{{.DMQPort}}")
+modparam("dmq", "notification_address", "sip:{{.DMQPeerHost}}:{{.DMQPort}}")
+modparam("dmq", "num_workers", 2)
+modparam("dmq", "ping_interval", 5)
+modparam("dialog", "enable_dmq", 1)
+modparam("htable", "enable_dmq", 1)
+{{- end}}
 {{- if .CAC}}
 # One profile per capped trunk: the calls held to it (max_calls), counted from the INVITE to the end of the dialog.
 modparam("dialog", "profiles_no_value", "{{.CapProfiles}}")
@@ -141,7 +160,7 @@ modparam("dialog", "profiles_no_value", "{{.CapProfiles}}")
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
 # after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
 # after the dialog it protects. It is also removed when the call ends or fails.
-modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};")
+modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
@@ -588,6 +607,16 @@ route[EMERGENCY] {
 {{- end}}
 
 request_route {
+{{- if .DMQ}}
+	# The replication of the calls: only the peer's own messages, on the HA listener, and nothing else is let in on that listener.
+	if ($Rp == {{.DMQPort}} || $rm == "KDMQ") {
+		# compared as addresses, not as text: an IPv6 address is printed in more than one form
+		if ($rm == "KDMQ" && $Rp == {{.DMQPort}} && compare_ips("$si", "{{.DMQPeerAddr}}") && compare_ips("$Ri", "{{.DMQLocalAddr}}")) {
+			dmq_handle_message();
+		}
+		exit;
+	}
+{{- end}}
 	route(FLOOD);
 	if (!mf_process_maxfwd_header("10")) {
 		sl_send_reply("483", "Too Many Hops");
@@ -1659,6 +1688,11 @@ include_file "routes.cfg"
 `))
 
 type mainData struct {
+	// DMQ is on for a node of a pair: the calls are copied to the other node over the HA link (this node's address, the peer's, the port).
+	DMQ                       bool
+	DMQHost, DMQPeerHost      string // as written in a URI: an IPv6 address in brackets
+	DMQPeerAddr, DMQLocalAddr string // plain addresses, for the comparison with the source and the receiving address
+	DMQPort                   int
 	// Emergency turns on the emergency class (config.Emergency is set and licensed).
 	Emergency          bool
 	EmergencyMax       int
@@ -1729,6 +1763,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
 	d.EgressJS = EgressJSPath
+	if c.HA != nil {
+		d.DMQ, d.DMQPort = true, DMQPort
+		d.DMQHost, d.DMQPeerHost = uriHost(c.HA.Link.Local), uriHost(c.HA.Link.Peer)
+		d.DMQPeerAddr, d.DMQLocalAddr = c.HA.Link.Peer, c.HA.Link.Local
+	}
 	if c.Emergency != nil {
 		d.Emergency, d.EmergencyMax, d.EmergencyPerSource = true, c.Emergency.Max(), c.Emergency.PerSource()
 		d.EmergencyNumbers = append([]string(nil), c.Emergency.Numbers...)
@@ -2108,4 +2147,15 @@ func listenPort(l config.Listen, transport string) int {
 		return l.TLSPort
 	}
 	return 0
+}
+
+// DMQPort is the port of the replication of calls between the nodes of a pair, on the HA link.
+const DMQPort = config.HADMQPort
+
+// uriHost is an address as it is written in a SIP URI or a listen line: an IPv6 address in brackets.
+func uriHost(a string) string {
+	if strings.Contains(a, ":") {
+		return "[" + a + "]"
+	}
+	return a
 }

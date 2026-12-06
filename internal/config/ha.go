@@ -24,7 +24,10 @@ const (
 	// HAHeartbeatPort is the UDP port of the heartbeats of the pair, on both paths: the service binds it, the firewall lets the peer in on it.
 	HAHeartbeatPort = 7911
 	// HASyncPort is the TCP port of the configuration replication between the nodes, on the heartbeat link only.
-	HASyncPort          = 7912
+	HASyncPort = 7912
+	// HADMQPort is the UDP port of the replication of the calls (dialogs and call slots) between the nodes, on the HA link only. The signalling script tells
+	// that traffic by this port, so no listen port of the service may be it.
+	HADMQPort           = 5090
 	HACredentialsFolder = "/etc/osbc-ha/" //nolint:gosec // a folder name, not a credential
 
 	FenceIPMI = "ipmi"
@@ -157,6 +160,11 @@ func (c Config) validateHA() error {
 	}
 	if len(c.Interfaces) == 0 {
 		return bad("ha needs interfaces: the heartbeat paths are named by the links they run on")
+	}
+	for _, p := range []int{c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort} {
+		if p == HADMQPort {
+			return bad("a listen port of a pair cannot be %d: the nodes copy their calls to each other on it", HADMQPort)
+		}
 	}
 	ha, mgmt, svc := c.linkPrefixes(RoleHA), c.linkPrefixes(RoleManagement), c.linkPrefixes(RoleService)
 	routers := c.routers()

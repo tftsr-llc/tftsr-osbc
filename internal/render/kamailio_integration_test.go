@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // run executes name with args under a deadline and returns its combined output.
@@ -119,6 +120,8 @@ type sbc struct {
 	name string
 	ip   string
 	dir  string // fixture directory shared with the container as /work
+	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
+	ent *license.Entitlements
 }
 
 func (s *sbc) exec(args ...string) (string, error) {
@@ -268,6 +271,15 @@ func startSBCConfig(t *testing.T, cfg func(*config.Config), post func(Files)) *s
 // starts: it may put files in the work directory (the TLS tests place their certificates there, under tls/).
 func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), prep func(dir, ip string)) *sbc {
 	t.Helper()
+	s := newSBC(t)
+	s.boot(cfg, post, prep)
+	return s
+}
+
+// newSBC starts the container (and builds the probe for it); boot then renders the configuration and starts the relay and Kamailio in it. The two steps are
+// apart so that a pair can start both containers and learn both addresses before either is configured.
+func newSBC(t *testing.T) *sbc {
+	t.Helper()
 	dir := mkFixtureDir(t, "kamailio-run-")
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -297,6 +309,11 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 		t.Fatal(err)
 	}
 	s.ip = strings.Fields(ipOut)[0]
+	return s
+}
+
+func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip string)) {
+	t, dir := s.t, s.dir
 	if prep != nil {
 		prep(dir, s.ip)
 	}
@@ -308,7 +325,16 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 	if cfg != nil {
 		cfg(&c)
 	}
-	files := mustRender(t, c)
+	var files Files
+	if s.ent != nil {
+		f, err := KamailioFor(c, *s.ent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = f
+	} else {
+		files = mustRender(t, c)
+	}
 	if post != nil {
 		post(files)
 	}
@@ -349,7 +375,7 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && strings.Contains(out, "RESULT SIP/2.0 200") {
-			return s
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("kamailio never answered OPTIONS")
@@ -3209,4 +3235,14 @@ func TestNestedMultipartSDPInAPRACKIsAnchoredAndKeptAndAnAmbiguousOneIsNotRelaye
 			t.Errorf("%s: the PRACK was not refused with a 488 or a 503: %q", shape, got)
 		}
 	}
+}
+
+// The configuration of a node of a pair, with the replication of calls, is accepted by the real Kamailio.
+func TestRenderedConfigOfANodeOfAPairPassesKamailioCheck(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkWithKamailio(t, f)
 }

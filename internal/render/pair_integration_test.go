@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//go:build integration
+
+package render
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+)
+
+// startPair starts two SBCs that are the nodes of a pair: each is configured with the other's address as the peer on the HA link. The fixture's addresses of the
+// HA link and the virtual address are replaced by the containers' own after the rendering, since a container has one address.
+func startPair(t *testing.T) (a, b *sbc) {
+	t.Helper()
+	a, b = newSBC(t), newSBC(t)
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
+	a.ent, b.ent = &e, &e
+	node := func(self, other *sbc, id int) {
+		hc, _ := haPairConfig()
+		hc.HA.NodeID = id
+		local, peer := "172.16.0.1", "172.16.0.2"
+		if id == 2 {
+			local, peer = peer, local
+		}
+		hc.HA.Link = config.HAPath{Local: local, Peer: peer}
+		for i := range hc.Interfaces {
+			if hc.Interfaces[i].Role == "ha" {
+				hc.Interfaces[i].Addresses = []string{local + "/30"}
+			}
+		}
+		self.boot(func(c *config.Config) {
+			trunks, routes := c.Trunks, c.Routes
+			*c = hc
+			c.Trunks, c.Routes = trunks, routes
+		}, func(f Files) {
+			for name, text := range f {
+				text = strings.ReplaceAll(text, local, self.ip)
+				text = strings.ReplaceAll(text, peer, other.ip)
+				f[name] = strings.ReplaceAll(text, "192.0.2.20", self.ip) // the virtual address of the fixture
+			}
+		}, nil)
+	}
+	// both addresses are known before either node is configured
+	node(a, b, 1)
+	node(b, a, 2)
+	return a, b
+}
+
+// wait polls until what returns true, for up to d.
+func wait(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); ; time.Sleep(200 * time.Millisecond) {
+		if ok() {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("timed out: %s", what)
+		}
+	}
+}
+
+// A call set up through one node of a pair is held by the other as well, in the same state and with its call slot, and ends there when the call ends.
+func TestACallThroughOneNodeIsHeldByTheOtherToo(t *testing.T) {
+	a, b := startPair(t)
+	wait(t, 30*time.Second, "the nodes see each other", func() bool {
+		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
+	})
+	result := a.probeAsync("hold-call")
+	a.waitFor("established", 20*time.Second)
+	wait(t, 10*time.Second, "the other node holds the confirmed dialog and the call slot", func() bool {
+		st := b.dialogStates()
+		return len(st) == 1 && st[0] == "4" && b.callSlots() == 1
+	})
+	a.signal("continue")
+	if got := result(); got != "OK" {
+		t.Fatalf("the call did not end: %s", got)
+	}
+	wait(t, 10*time.Second, "the call is gone from both nodes", func() bool {
+		for _, n := range []*sbc{a, b} {
+			for _, st := range n.dialogStates() {
+				if st != "5" {
+					return false
+				}
+			}
+			if n.callSlots() != 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// ask sends one datagram from the container to its own address and reports whether anything came back within two seconds.
+func (s *sbc) ask(t *testing.T, port int, datagram string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(s.dir, "ask.txt"), []byte(datagram), 0o644); err != nil { //nolint:gosec // fixture read by a container
+		t.Fatal(err)
+	}
+	out, _ := s.exec("bash", "-c", fmt.Sprintf("exec 3<>/dev/udp/%s/%d; cat /work/ask.txt >&3; timeout 2 head -c 12 <&3", s.ip, port))
+	return strings.Contains(out, "SIP/2.0")
+}
+
+// The replication listener hears nothing but the peer's KDMQ, and the service listener takes no KDMQ: the other source, the other method and the other port get
+// no answer at all, while a plain OPTIONS to the service port is answered (the control).
+func TestTheReplicationListenerAnswersNoOneButThePeerAndTheServiceListenerTakesNoKDMQ(t *testing.T) {
+	a, _ := startPair(t)
+	req := func(method, uri string) string {
+		return method + " " + uri + " SIP/2.0\r\nVia: SIP/2.0/UDP 203.0.113.9:5060;rport;branch=z9hG4bK" + method + "\r\nMax-Forwards: 70\r\nFrom: <sip:x@203.0.113.9>;tag=1\r\nTo: <sip:911@" + a.ip +
+			">\r\nCall-ID: " + method + "@x\r\nCSeq: 1 " + method + "\r\nContent-Length: 0\r\n\r\n"
+	}
+	if !a.ask(t, 5060, req("OPTIONS", "sip:"+a.ip)) {
+		t.Fatal("the control: the service port does not answer an OPTIONS")
+	}
+	if a.ask(t, 5060, req("KDMQ", "sip:dmq@"+a.ip+":5060")) {
+		t.Error("the service port answered a KDMQ")
+	}
+	if a.ask(t, 5090, req("OPTIONS", "sip:"+a.ip+":5090")) {
+		t.Error("the replication port answered an OPTIONS")
+	}
+	if a.ask(t, 5090, req("KDMQ", "sip:dmq@"+a.ip+":5090")) {
+		t.Error("the replication port answered a KDMQ from a source that is not the peer")
+	}
+}

@@ -361,7 +361,7 @@ func TestThePairsHeartbeatsAreLetInFromThePeerOnTheirOwnPathOnly(t *testing.T) {
 		t.Errorf("the service link:\n%s", svc)
 	}
 	// the path of the other link is not let in on this one
-	if strings.Contains(ha, "10.0.0.6") || strings.Contains(mgmt, "172.16.0.2") {
+	if strings.Contains(ha, "10.0.0.6 ip daddr") || strings.Contains(mgmt, "172.16.0.2 ip daddr") {
 		t.Errorf("a path on the wrong link:\n%s\n%s", ha, mgmt)
 	}
 	// the rules of the management link for the API are as they were
@@ -550,5 +550,71 @@ func TestAPathWithAZoneInAnAddressGivesNoRule(t *testing.T) {
 		if r := heartbeatRule(p, nil, own6); r != nil {
 			t.Errorf("heartbeat %q: %v", p.Peer, r)
 		}
+	}
+}
+
+// The copy of the calls to the other node (dialogs and call slots, UDP port 5090) is let in on the HA link only, from the peer's address, before the heartbeat rule.
+func TestTheCallReplicationPortIsLetInOnTheHALinkFromThePeerOnly(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	ha, mgmt, svc := chainOf(t, r, "eno4"), chainOf(t, r, "bond0"), chainOf(t, r, "eno3.100")
+	if !strings.Contains(ha, "ip saddr 172.16.0.2 ip daddr 172.16.0.1 udp sport 5090 udp dport 5090 accept") {
+		t.Errorf("the HA link:\n%s", ha)
+	}
+	if strings.Contains(mgmt, "5090") || strings.Contains(svc, "5090") {
+		t.Errorf("the port is open on a link that is not the HA link:\n%s\n%s", mgmt, svc)
+	}
+	lines := strings.Split(strings.TrimSpace(ha), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) != "drop" || !strings.Contains(lines[len(lines)-2], "7911") {
+		t.Errorf("the heartbeat rule is no longer the last before the drop:\n%s", ha)
+	}
+	if i := strings.Index(r, "\tchain link_"); i < 0 || strings.Contains(r[:i], "5090") {
+		t.Errorf("the port is in the input chain")
+	}
+	if r := firewall(t, nicConfig()); strings.Contains(r, "5090") {
+		t.Errorf("a replication port without a pair:\n%s", r)
+	}
+}
+
+func TestTheCallReplicationRuleRefusesWhatCannotBeAPath(t *testing.T) {
+	own4 := []netip.Addr{netip.MustParseAddr("172.16.0.1")}
+	own6 := []netip.Addr{netip.MustParseAddr("fd00:1::1")}
+	for name, p := range map[string]config.HAPath{
+		"local not the link's": {Local: "172.16.0.9", Peer: "172.16.0.2"},
+		"mixed families":       {Local: "172.16.0.1", Peer: "fd00:1::2"},
+		"a text":               {Local: "172.16.0.1", Peer: "172.16.0.2; drop"},
+		"a zone":               {Local: "fd00:1::1", Peer: "fd00:1::2%x accept"},
+	} {
+		if r := callRule(p, own4, own6); r != nil {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	r := callRule(config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}, own4, own6)
+	if len(r) != 1 || r[0] != "ip6 saddr fd00:1::2 ip6 daddr fd00:1::1 udp sport 5090 udp dport 5090 accept" {
+		t.Errorf("%v", r)
+	}
+}
+
+// An address of the peer on a path is that peer's only on the link of that path: a packet that claims it on another link is spoofed and is dropped first,
+// before any rule that would take it (the replication and the heartbeats are told apart by their source address).
+func TestAPacketThatClaimsThePeersAddressOnAnotherLinkIsDroppedFirst(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	ha, mgmt, svc := chainOf(t, r, "eno4"), chainOf(t, r, "bond0"), chainOf(t, r, "eno3.100")
+	first := func(chain string) string { return strings.TrimSpace(strings.Split(strings.TrimSpace(chain), "\n")[0]) }
+	for name, chain := range map[string]string{"management": mgmt, "service": svc} {
+		if !strings.Contains(chain, "ip saddr 172.16.0.2 drop") {
+			t.Errorf("%s link does not drop the HA peer's address:\n%s", name, chain)
+		}
+		if !strings.HasPrefix(first(chain), "ip saddr 172.16.0.2 drop") {
+			t.Errorf("%s link: not the first rule: %q", name, first(chain))
+		}
+	}
+	if strings.Contains(ha, "ip saddr 172.16.0.2 drop") {
+		t.Errorf("the HA link drops its own peer:\n%s", ha)
+	}
+	if !strings.Contains(svc, "ip saddr 10.0.0.6 drop") || strings.Contains(mgmt, "ip saddr 10.0.0.6 drop") {
+		t.Errorf("the second path's peer is dropped on the links that are not the management link only")
+	}
+	if r := firewall(t, nicConfig()); strings.Contains(r, "saddr 172.16.0.2 drop") {
+		t.Errorf("a pair's rule without a pair")
 	}
 }

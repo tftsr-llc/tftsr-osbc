@@ -87,7 +87,13 @@ A spike with two Kamailio 6.1.5 containers (the image's own `dmq.so`, `dialog.so
 - Kept apart from the tables the node must not share: only `calls` (the call slots) is replicated; the flood, ban and rate tables stay on the node.
 - Decided by the owner (2026-12-05): a call younger than the replication delay at failover may be lost (best effort); the standby counts what it could not restore and alarms.
 
-Still to build: the DMQ settings in the renderer when an `ha` section is present (both nodes), the firewall rule for the DMQ port on the HA link, the alarm (a gap between the active node's dialog count and the standby's), and the two-node live test in `test/halab`.
+Built (M4.6b1, 2026-12-05): with an `ha` section the renderer writes the DMQ settings (`internal/render/kamailio.go`: `listen=udp:<this node's HA address>:5090`, `dmq.so` before `dialog.so` and `htable.so`, the server and notification addresses from `ha.link`, `enable_dmq` for the dialogs and the hash tables, `dmqreplicate=1` on the `calls` table only), the first lines of `request_route` hear a KDMQ request only from the peer's address on port 5090 and drop everything else that arrives on that port, and the firewall lets the peer's UDP 5090 in on the HA link only (`callRule`). A live test with two SBC containers (`internal/render/pair_integration_test.go`) shows a call through one node held by the other in the same state, with its slot, and gone from both after the BYE.
+
+Protections found by the security review of M4.6b1: no listen port of the service may be 5090 (`config.HADMQPort`; the script tells replication traffic by that port); the guard compares the source and the receiving address as addresses (`compare_ips`, since an IPv6 address is printed in more than one form), not as text; and a packet that claims the peer's address on any other link than the link of that path is dropped first (`spoofGuard`), so a host on a service link cannot pass for the peer. Live tests show that the replication port and the service port answer nothing they should not.
+
+Residual risk, open: DMQ has no authentication and encryption of its own. A host that can put packets on the HA link itself can add dialogs with any variables (the trunk and caller addresses a call is routed by), delete call slots, fill the slot table and add nodes that then receive every dialog. The HA link is a dedicated link between the two nodes (no other host on it); the encrypted and authenticated HA link (WireGuard, IPsec or MACsec) and an output rule that lets port 5090 leave only for the peer are on the list in the roadmap.
+
+Still to build: the alarm (a gap between the active node's dialog count and the standby's), the failover tests with media (M4.7), and the media sessions (rtpengine's redis replication).
 
 ## Slices
 

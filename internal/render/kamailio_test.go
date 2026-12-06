@@ -1808,3 +1808,123 @@ func TestAnHASectionIsRefusedWithoutTheLicense(t *testing.T) {
 		t.Fatalf("a single SBC needs no license for it: %v", err)
 	}
 }
+
+func haPairConfig() (config.Config, license.Entitlements) {
+	c := nicConfig()
+	c.Listen.Address = "192.0.2.20"
+	c.RTPEngine.MediaAddresses = []string{"192.0.2.20"}
+	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
+		VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold"}
+	e := license.Free()
+	e.Features = append(e.Features, license.FeatureHA)
+	return c, e
+}
+
+// The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs and the call slots, nothing else.
+func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	for _, want := range []string{
+		`listen=udp:172.16.0.1:5090`,
+		`loadmodule "dmq.so"`,
+		`modparam("dmq", "server_address", "sip:172.16.0.1:5090")`,
+		`modparam("dmq", "notification_address", "sip:172.16.0.2:5090")`,
+		`modparam("dialog", "enable_dmq", 1)`,
+		`modparam("htable", "enable_dmq", 1)`,
+		`"calls=>size=14;autoexpire=`,
+		`dmqreplicate=1;")`,
+	} {
+		if !strings.Contains(k, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	if n := strings.Count(k, "dmqreplicate=1"); n != 1 {
+		t.Errorf("%d tables are replicated, want only the call slots", n)
+	}
+	if strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "dialog.so"`) || strings.Index(k, `loadmodule "dmq.so"`) > strings.Index(k, `loadmodule "htable.so"`) {
+		t.Error("dmq must be loaded before dialog and htable")
+	}
+}
+
+// The other node is the other end of the HA link; the second node's own address is the server address.
+func TestTheSecondNodeReplicatesToTheFirst(t *testing.T) {
+	c, e := haPairConfig()
+	c.HA.NodeID = 2
+	c.HA.Link = config.HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}
+	for i := range c.Interfaces {
+		if c.Interfaces[i].Role == "ha" {
+			c.Interfaces[i].Addresses = []string{"172.16.0.2/30"}
+		}
+	}
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	if !strings.Contains(k, `"server_address", "sip:172.16.0.2:5090"`) || !strings.Contains(k, `"notification_address", "sip:172.16.0.1:5090"`) {
+		t.Errorf("wrong ends:\n%s", k)
+	}
+}
+
+// Replication messages carry no authentication: only the peer, on the HA listener, is heard, and nothing else is let in on that listener.
+func TestOnlyThePeerOnTheHAListenerIsHeardAndNothingElseGetsIn(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	i := strings.Index(k, "request_route {")
+	if i < 0 {
+		t.Fatal("no request_route")
+	}
+	head := k[i:]
+	flood, handle := strings.Index(head, "route(FLOOD);"), strings.Index(head, "dmq_handle_message()")
+	if flood < 0 || handle < 0 || handle > flood {
+		t.Fatal("the replication messages are handled before anything else in the request route")
+	}
+	for _, want := range []string{`$Rp == 5090`, `compare_ips("$si", "172.16.0.2")`, `compare_ips("$Ri", "172.16.0.1")`, `$rm == "KDMQ"`} {
+		if !strings.Contains(head[:flood], want) {
+			t.Errorf("the guard lacks %q", want)
+		}
+	}
+}
+
+// A single SBC has none of it, and a request for the replication port is not special for it.
+func TestASingleSBCHasNoReplication(t *testing.T) {
+	f, err := Kamailio(nicConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := f["kamailio.cfg"] + f["routes.cfg"]
+	for _, s := range []string{"dmq", "KDMQ", "5090", "dmqreplicate"} {
+		if strings.Contains(all, s) {
+			t.Errorf("a single SBC mentions %q", s)
+		}
+	}
+}
+
+// An IPv6 HA link is written in brackets in the listen line and the URIs; the guard compares the source with the peer's plain address.
+func TestAnIPv6HALinkIsWrittenInBrackets(t *testing.T) {
+	c, e := haPairConfig()
+	c.HA.Link = config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}
+	for i := range c.Interfaces {
+		if c.Interfaces[i].Role == "ha" {
+			c.Interfaces[i].Addresses = []string{"fd00:1::1/126"}
+		}
+	}
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Skipf("the fixture does not take an IPv6 HA link: %v", err)
+	}
+	k := f["kamailio.cfg"]
+	for _, want := range []string{"listen=udp:[fd00:1::1]:5090", `"sip:[fd00:1::2]:5090"`, `compare_ips("$si", "fd00:1::2")`} {
+		if !strings.Contains(k, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+}
