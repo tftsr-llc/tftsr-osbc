@@ -39,6 +39,9 @@ const (
 	// reverted since. An offer of what the standby already runs changes nothing there (the store answers it without staging or applying).
 	ReofferEvery = 5 * time.Minute
 
+	// HoldUnknown is how long a role that is not known leaves the sender's state as it is.
+	HoldUnknown = 30 * time.Second
+
 	maxDetail = 300
 )
 
@@ -72,16 +75,29 @@ type Sender struct {
 	lastFail string
 	state    stateBox
 
-	alarmSent string    // the alarm state the standby was last told (as sent)
-	alarmAt   time.Time // when
-	alarmNext time.Time // not before, after a failure
-	alarmFail bool      // a failure was logged and no send has worked since
+	unknownSince time.Time // since when the role has been unknown
+	alarmSent    string    // the alarm state the standby was last told (as sent)
+	alarmAt      time.Time // when
+	alarmNext    time.Time // not before, after a failure
+	alarmFail    bool      // a failure was logged and no send has worked since
 }
 
 // Step makes one attempt, if there is something to push and it is time.
 func (s *Sender) Step(ctx context.Context) {
 	now := s.Now()
 	role, err := s.Role()
+	if err != nil || role == "unknown" {
+		// the status is not current (osbc-ha restarting, a slow disk): for a short while nothing is done and nothing is forgotten, so that what the standby holds, the
+		// time it has been behind and the back-off stay; only a role that stays unknown is forgotten as one that is not active
+		if s.unknownSince.IsZero() {
+			s.unknownSince = now
+		}
+		if now.Sub(s.unknownSince) < HoldUnknown {
+			return
+		}
+	} else {
+		s.unknownSince = time.Time{}
+	}
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
 		defer s.pushAlarms(ctx)

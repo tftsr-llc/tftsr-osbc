@@ -186,7 +186,7 @@ func TestLocalHandlerThatIgnoresItsContextIsTimedOut(t *testing.T) {
 	defer close(release)
 	p := sockPath(t)
 	ln, _ := ListenLocal(p, 0o660)
-	s := &LocalServer{UID: 1234, HandleTimeout: 300 * time.Millisecond, Handle: func(context.Context, []byte) ([]byte, error) { <-release; return nil, nil }}
+	s := &LocalServer{UID: 1234, HandleTimeout: 300 * time.Millisecond, ShutdownWait: 50 * time.Millisecond, Handle: func(context.Context, []byte) ([]byte, error) { <-release; return nil, nil }}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = s.Serve(ctx, ln); close(done) }()
@@ -250,7 +250,7 @@ func TestLocalWhileAnEarlierHandlerRunsAnotherRequestIsTurnedAway(t *testing.T) 
 	var started atomicCount
 	p := sockPath(t)
 	ln, _ := ListenLocal(p, 0o660)
-	s := &LocalServer{UID: 1234, HandleTimeout: 200 * time.Millisecond, Handle: func(context.Context, []byte) ([]byte, error) {
+	s := &LocalServer{UID: 1234, HandleTimeout: 200 * time.Millisecond, ShutdownWait: 50 * time.Millisecond, Handle: func(context.Context, []byte) ([]byte, error) {
 		started.inc()
 		<-release
 		return nil, nil
@@ -387,5 +387,86 @@ func TestLocalOnlyAFewConnectionsAreInHandAtOnce(t *testing.T) {
 	_ = extra.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := extra.Read(make([]byte, 1)); err == nil || strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("a connection over the limit was kept: %v", err)
+	}
+}
+
+func TestLocalServeWaitsForARunningHandlerWhenItIsStopped(t *testing.T) {
+	asUID(t, 1234)
+	p := sockPath(t)
+	ln, _ := ListenLocal(p, 0o660)
+	started, finished := make(chan struct{}), make(chan struct{})
+	s := &LocalServer{UID: 1234, ShutdownWait: 5 * time.Second, Handle: func(context.Context, []byte) ([]byte, error) {
+		close(started)
+		time.Sleep(400 * time.Millisecond) // a change that is being applied: it does not look at its context
+		close(finished)
+		return nil, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, ln); close(done) }()
+	go func() { _, _ = LocalCall(context.Background(), p, 1234, []byte("x"), 5*time.Second) }()
+	<-started
+	cancel()
+	select {
+	case <-done:
+		select {
+		case <-finished:
+		default:
+			t.Fatal("Serve returned while the handler was still running")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+}
+
+func TestLocalServeDoesNotWaitForeverForAHandlerThatNeverEnds(t *testing.T) {
+	asUID(t, 1234)
+	p := sockPath(t)
+	ln, _ := ListenLocal(p, 0o660)
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var logged atomicCount
+	s := &LocalServer{UID: 1234, ShutdownWait: 300 * time.Millisecond, Logf: func(string, ...any) { logged.inc() }, Handle: func(context.Context, []byte) ([]byte, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, ln); close(done) }()
+	go func() { _, _ = LocalCall(context.Background(), p, 1234, []byte("x"), 5*time.Second) }()
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve waited for a handler that does not end")
+	}
+	if logged.get() == 0 {
+		t.Error("it did not say that it left a handler running")
+	}
+}
+
+func TestLocalARequestThatComesAfterTheStopIsNotHandled(t *testing.T) {
+	asUID(t, 1234)
+	p := sockPath(t)
+	ln, _ := ListenLocal(p, 0o660)
+	var started atomicCount
+	s := &LocalServer{UID: 1234, ShutdownWait: time.Second, Handle: func(context.Context, []byte) ([]byte, error) { started.inc(); return nil, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	// the connection is made and its request is in hand when the stop comes: the handler is not started for it
+	c, err := dialUnix(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	cancel()
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx, ln); close(done) }()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	_ = writePlain(c, []byte("x"))
+	<-done
+	if started.get() != 0 {
+		t.Fatal("a handler was started after the stop")
 	}
 }

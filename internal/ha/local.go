@@ -76,11 +76,15 @@ type LocalServer struct {
 	// Timeout bounds the reading of a request and the writing of the answer; HandleTimeout bounds Handle (a handler that ignores its context is left behind).
 	Timeout       time.Duration
 	HandleTimeout time.Duration
-	Logf          func(format string, args ...any)
-	busy          atomic.Bool // a handler that was timed out may still be running: it is the only one, and nothing else is started until it is done
+	// ShutdownWait is how long Serve, when it is stopped, waits for a handler that is still running (a change that is being applied is not cut off by the end of the
+	// service); a handler still running after that is left, and said so. Zero is 30 s.
+	ShutdownWait time.Duration
+	Logf         func(format string, args ...any)
+	handlers     sync.WaitGroup // the handlers that are running, those that were timed out and left behind included
+	busy         atomic.Bool    // a handler that was timed out may still be running: it is the only one, and nothing else is started until it is done
 }
 
-// Serve accepts on ln until ctx is done, then closes it. A listener that is closed by anyone else ends it with net.ErrClosed.
+// Serve accepts on ln until ctx is done, then closes it. A LocalServer is served once (its count of handlers is not reused). A listener that is closed by anyone else ends it with net.ErrClosed.
 func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 	if s.Handle == nil || s.UID < 0 || s.UID == overflowUID {
 		return errors.New("ha: the local server needs a handler and a user")
@@ -98,7 +102,11 @@ func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	defer func() { close(stop); wg.Wait() }()
+	defer func() {
+		close(stop)
+		wg.Wait()
+		s.waitHandlers(logf)
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -139,6 +147,23 @@ func (s *LocalServer) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
+// waitHandlers waits for the handlers that are running, for ShutdownWait at most.
+func (s *LocalServer) waitHandlers(logf func(string, ...any)) {
+	wait := s.ShutdownWait
+	if wait <= 0 {
+		wait = 30 * time.Second
+	}
+	done := make(chan struct{})
+	go func() { s.handlers.Wait(); close(done) }()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		logf("ha: local socket: a request was still being handled after %s and is left running", wait)
+	}
+}
+
 // slots is a counter of the places in use.
 type slots struct{ n atomic.Int32 }
 
@@ -169,6 +194,10 @@ func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Dur
 	if err != nil {
 		return err
 	}
+	if ctx.Err() != nil { // the service is stopping: nothing new is started that the stop would then wait for
+		_ = c.SetDeadline(time.Now().Add(to))
+		return writePlain(c, append([]byte{answerRefused}, "busy: the service is stopping"...))
+	}
 	if !s.busy.CompareAndSwap(false, true) {
 		_ = c.SetDeadline(time.Now().Add(to))
 		return writePlain(c, append([]byte{answerRefused}, "busy: an earlier request is still running"...))
@@ -180,7 +209,9 @@ func (s *LocalServer) serveOne(ctx context.Context, c net.Conn, to, hto time.Dur
 		err error
 	}
 	rc := make(chan result, 1)
+	s.handlers.Add(1)
 	go func() {
+		defer s.handlers.Done()
 		defer s.busy.Store(false)
 		o, e := s.Handle(hctx, req)
 		rc <- result{o, e}
