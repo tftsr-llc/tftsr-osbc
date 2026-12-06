@@ -76,6 +76,19 @@ The alarms themselves are not copied: each node raises its own from what it sees
 - Held acknowledgements are not written to disk: after a restart of the standby's service the next send (within 5 minutes) brings them back.
 - Held acknowledgements are used only while this node is the standby and for 15 minutes after they arrive (`HeldFor`): a node that has taken over never carries the old active node's acknowledgements into alarms nobody there has seen. The next number has a ceiling of 2^53.
 
+## Calls over DMQ (M4.6b, spike 2026-12-05)
+
+A spike with two Kamailio 6.1.5 containers (the image's own `dmq.so`, `dialog.so` and `htable.so`) and a plain UAS behind them showed that Kamailio's own replication carries what a failover needs, so nothing of ours sits between the two Kamailio processes:
+
+- A dialog made on node A (`dlg_manage()`, `modparam("dialog", "enable_dmq", 1)`) is on node B at once, and again with its confirmed state (4) after the ACK. A BYE sent to B ends the dialog on both nodes.
+- A call slot (an `htable` with `enable_dmq` and `dmqreplicate=1` on the table) appears on B when A sets it.
+- Order and settings that matter: `dmq.so` is loaded before `dialog.so` and `htable.so` (otherwise `register_dmq_peer(): peer list not initialized`); `dmq` `server_address` must be an address Kamailio listens on (not `0.0.0.0`); the other node is `notification_address`; `htable` needs `modparam("htable", "enable_dmq", 1)` as well as the per-table flag; an in-dialog request is only matched when `dlg_manage()` runs for it too; the UAS reply needs a Contact or the dialog cannot take the callee leg.
+- DMQ messages carry no authentication of their own. The DMQ listener is therefore bound to this node's address on the HA link only, the firewall lets only the peer reach it, and the script calls `dmq_handle_message()` only for a request from the peer (`dmq_is_from_node()`), never for any other source.
+- Kept apart from the tables the node must not share: only `calls` (the call slots) is replicated; the flood, ban and rate tables stay on the node.
+- Decided by the owner (2026-12-05): a call younger than the replication delay at failover may be lost (best effort); the standby counts what it could not restore and alarms.
+
+Still to build: the DMQ settings in the renderer when an `ha` section is present (both nodes), the firewall rule for the DMQ port on the HA link, the alarm (a gap between the active node's dialog count and the standby's), and the two-node live test in `test/halab`.
+
 ## Slices
 
 - M4.6a the alarm state (acknowledgements and numbers), `internal/alarm/replica.go`, op `alarms`.
