@@ -10,6 +10,8 @@
 //	OSBC_SMOKE_CALLING         calling number (default 5550100)
 //	OSBC_SMOKE_UNROUTABLE_URI  URI with no route; required by TestUnroutableCallFails (skipped when unset
 //	                           unless OSBC_SMOKE_REQUIRED is true)
+//	OSBC_SMOKE_CALLEE_URL      callgen API of the answering side; enables TestCalleeHangupEndsTheCallersCall
+//	OSBC_SMOKE_CONCURRENT      calls placed at once by TestConcurrentCalls (1 to 100, default 10)
 //	OSBC_SMOKE_REQUIRED        a true strconv.ParseBool value turns skips into failures; a non-boolean value is an error
 //
 // The callee side (another callgen with CALLGEN_AUTO_ANSWER=true, reachable from the SBC) must already exist.
@@ -20,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +164,9 @@ func TestUnroutableCallFails(t *testing.T) {
 				}
 				lastErr = gerr // transient (5xx, 408, 429, network): poll again
 			case cur.State == callgen.StateFailed:
+				if !notFound.MatchString(cur.Error) {
+					t.Fatalf("the call failed, but not with the SBC's 404 for a number with no route: %q", cur.Error)
+				}
 				return
 			case cur.State == callgen.StateNew || cur.State == callgen.StateRinging:
 				lastErr = nil // a good poll clears any earlier transient error
@@ -176,5 +183,159 @@ func TestUnroutableCallFails(t *testing.T) {
 	var cf *callgen.CallFailedError
 	if !errors.As(err, &cf) {
 		t.Fatalf("infrastructure error, not a SIP rejection: %v", err)
+	}
+	if !notFound.MatchString(cf.Info.Error) {
+		t.Fatalf("the call failed, but not with the SBC's 404 for a number with no route: %q", cf.Info.Error)
+	}
+}
+
+// notFound is the SIP status of a number no route covers, as a whole word.
+var notFound = regexp.MustCompile(`\b404\b`)
+
+// minPackets is how many RTP packets each way count as media (half a second at 20 ms).
+const minPackets = 25
+
+// TestConcurrentCalls: several calls at once, each answered and with media both ways, all ended afterwards.
+// OSBC_SMOKE_CONCURRENT is how many (default 10, at most 100).
+func TestConcurrentCalls(t *testing.T) {
+	c, req := env(t)
+	n := 10
+	if v := os.Getenv("OSBC_SMOKE_CONCURRENT"); v != "" {
+		k, err := strconv.Atoi(v)
+		if err != nil || k < 1 || k > 100 {
+			t.Fatalf("OSBC_SMOKE_CONCURRENT=%q is not a number from 1 to 100", v)
+		}
+		n = k
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	ids := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ci, err := c.PlaceCall(ctx, req)
+			ids[i] = ci.ID
+			if err != nil {
+				errs[i] = err
+			}
+		}()
+	}
+	wg.Wait()
+	t.Cleanup(func() {
+		var cw sync.WaitGroup
+		for _, id := range ids {
+			if id != "" {
+				cw.Add(1)
+				go func() { defer cw.Done(); hangup(c, id) }()
+			}
+		}
+		cw.Wait()
+	})
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	for i, id := range ids {
+		if _, err := c.WaitState(ctx, id, callgen.StateConnected, 250*time.Millisecond, 20*time.Second); err != nil {
+			t.Fatalf("call %d not answered: %v", i, err)
+		}
+	}
+	for i, id := range ids {
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+			ci, err := c.GetCall(ctx, id)
+			if err != nil {
+				t.Fatalf("call %d: %v", i, err)
+			}
+			if ci.State == callgen.StateConnected && ci.MediaFlowing() && ci.RTP.TxPackets >= minPackets && ci.RTP.RxPackets >= minPackets {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("call %d has no two-way media: %+v", i, ci.RTP)
+			}
+		}
+	}
+	// all of them were up together: every call is still connected after the last one was checked
+	for i, id := range ids {
+		ci, err := c.GetCall(ctx, id)
+		if err != nil || ci.State != callgen.StateConnected {
+			t.Fatalf("call %d did not stay up while the others were checked: %+v %v", i, ci, err)
+		}
+	}
+	for i, id := range ids {
+		if _, err := c.Hangup(ctx, id); err != nil {
+			t.Fatalf("hangup %d: %v", i, err)
+		}
+		if _, err := c.WaitState(ctx, id, callgen.StateEnded, 250*time.Millisecond, 10*time.Second); err != nil {
+			t.Fatalf("call %d did not end: %v", i, err)
+		}
+	}
+}
+
+// TestCalleeHangupEndsTheCallersCall: the BYE of the answering side crosses the SBC and ends the caller's call.
+// OSBC_SMOKE_CALLEE_URL is the callgen API of the callee (the one that answers).
+func TestCalleeHangupEndsTheCallersCall(t *testing.T) {
+	c, req := env(t)
+	base := os.Getenv("OSBC_SMOKE_CALLEE_URL")
+	if base == "" {
+		skipOrFail(t, "OSBC_SMOKE_CALLEE_URL not set")
+	}
+	callee, err := callgen.New(base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// what the callee held before: a call left from an earlier run is not this test's
+	before := map[string]bool{}
+	old, err := callee.ListCalls(ctx)
+	if err != nil {
+		t.Fatalf("callee calls: %v", err)
+	}
+	for _, ci := range old {
+		before[ci.ID] = true
+	}
+	placed, err := c.PlaceCall(ctx, req)
+	if placed.ID != "" {
+		id := placed.ID
+		t.Cleanup(func() { hangup(c, id) })
+	}
+	if err != nil {
+		t.Fatalf("place call: %v", err)
+	}
+	if _, err := c.WaitState(ctx, placed.ID, callgen.StateConnected, 250*time.Millisecond, 15*time.Second); err != nil {
+		t.Fatalf("not answered: %v", err)
+	}
+	// the callee's own record of this call: the one with the caller's SIP Call-ID is not told (the SBC makes its own), so the call
+	// that is connected and incoming on the callee, newest first, is taken; the test must be the only user of the callee
+	var mine string
+	for deadline := time.Now().Add(10 * time.Second); mine == ""; time.Sleep(500 * time.Millisecond) {
+		calls, err := callee.ListCalls(ctx)
+		if err != nil {
+			t.Fatalf("callee calls: %v", err)
+		}
+		for _, ci := range calls {
+			if ci.Direction == "incoming" && ci.State == callgen.StateConnected && !before[ci.ID] {
+				if mine != "" {
+					t.Fatal("the callee holds more than one new connected call: another user of the callee")
+				}
+				mine = ci.ID
+			}
+		}
+		if mine == "" && time.Now().After(deadline) {
+			t.Fatal("the callee never held the call")
+		}
+	}
+	if ci, err := c.GetCall(ctx, placed.ID); err != nil || ci.State != callgen.StateConnected {
+		t.Fatalf("the caller's call was no longer up before the callee hung up: %+v %v", ci, err)
+	}
+	if _, err := callee.Hangup(ctx, mine); err != nil {
+		t.Fatalf("callee hangup: %v", err)
+	}
+	if _, err := c.WaitState(ctx, placed.ID, callgen.StateEnded, 250*time.Millisecond, 15*time.Second); err != nil {
+		t.Fatalf("the callee's BYE did not end the caller's call: %v", err)
 	}
 }

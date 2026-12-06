@@ -11,3 +11,5 @@ snmptrapd-run-*/
 hostnet-run-*/
 firewall-run-*/
 ha-run-*/
+__pycache__/
+.ruff_cache/

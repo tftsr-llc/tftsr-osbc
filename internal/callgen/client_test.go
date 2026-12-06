@@ -499,3 +499,23 @@ func TestRetryableAllowsPerRequestClientTimeout(t *testing.T) {
 		t.Fatalf("per-request timeout with a live context must be retryable, got %v", err)
 	}
 }
+
+func TestListCallsReturnsTheCallsInTheOrderGiven(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/calls" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"calls":[{"id":"a","direction":"incoming","state":"connected"},{"id":"b","direction":"outgoing","state":"ended"}]}`))
+	})
+	got, err := c.ListCalls(context.Background())
+	if err != nil || len(got) != 2 || got[0].ID != "a" || got[0].Direction != "incoming" || got[1].ID != "b" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestListCallsRefusesAnErrorStatus(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+	if _, err := c.ListCalls(context.Background()); err == nil {
+		t.Fatal("a 500 must be an error")
+	}
+}

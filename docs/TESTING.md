@@ -86,7 +86,9 @@ go test ./test/smoke -count=1 -v
 | `OSBC_SMOKE_CALLER_URL` | callgen API that places the call (required) |
 | `OSBC_SMOKE_REQUEST_URI` | SIP URI dialed through the SBC (required) |
 | `OSBC_SMOKE_CALLING` | calling number, default `5550100` |
-| `OSBC_SMOKE_UNROUTABLE_URI` | enables the "no route is rejected" test |
+| `OSBC_SMOKE_UNROUTABLE_URI` | enables the "no route is rejected" test (the refusal must be the SBC's 404) |
+| `OSBC_SMOKE_CALLEE_URL` | callgen API of the answering side; enables the "callee hangs up" test |
+| `OSBC_SMOKE_CONCURRENT` | calls placed at once by the concurrency test, 1 to 100, default 10 |
 | `OSBC_SMOKE_REQUIRED` | `1` makes a missing variable fail instead of skip. **Set it in CI**, or a typo gives a green, empty run |
 
 Setting only one of the two required variables always fails. `TestUnroutableCallFails` passes only on a SIP
@@ -95,7 +97,9 @@ rejection, never on a network error or timeout.
 ## Scenarios
 
 - `TestBasicCall`: INVITE answered, two-way RTP, BYE ends the call.
-- `TestUnroutableCallFails`: a number with no route is rejected, not left hanging.
+- `TestUnroutableCallFails`: a number with no route is rejected with the SBC's 404, not left hanging.
+- `TestConcurrentCalls`: several calls at once, each answered with at least 25 RTP packets each way, all ended.
+- `TestCalleeHangupEndsTheCallersCall`: the callee's BYE crosses the SBC and ends the caller's call.
 
 More (TLS, SRTP, NENA i3 headers, SIPREC, license cap) arrive with their milestones.
 
@@ -103,7 +107,68 @@ More (TLS, SRTP, NENA i3 headers, SIPREC, license cap) arrive with their milesto
 
 - A single callgen calling **itself** (loopback) does not validate two-way RTP: both legs share one RTP engine, and
   the caller saw `rxPackets=0` while the answering leg stayed "ringing". Use two instances or the SBC path.
-- callgen's SIP listener is fixed at 5060 unless changed in its System > Connection settings, so two instances need
-  two hosts (or pods). In k3s, deploy two callgen pods and point the SBC trunk at B.
-- `internal/callgen` is covered by unit tests against a fake server; the real-callgen two-way RTP check is still
-  pending the first SBC deployment (M1 baseline).
+
+## The lab run (done 2026-12-06)
+
+(The lab's network is `172.0.0.0/16`, as the lab uses it; the addresses below are the lab's, not an example.)
+
+The three callgens of the lab run in k3s (A `172.0.0.90`, B `.91`, C `.92`, see `tftsr-infra` docs/runbooks/callgen*.md; their
+APIs are reached with `kubectl -n callgen[-b|-c] port-forward svc/callgen PORT:3100`). The SBC runs on `sbc-1`
+(`172.0.0.121`) and `sbc-2` (`.122`): the `osbc-sbc` image built for x86_64 on `tftsr-build-01` (`make sbc-image`), loaded into
+podman, run with host networking; the configuration is rendered inside it by `osbc-render` and the relay and Kamailio started
+as the units would start them.
+
+What the lab teaches about the configuration:
+
+- A pod's SIP leaves the cluster **from its node's address** (SNAT), not from the VIP: callgen A's INVITE reached the SBC from
+  `172.0.0.131`, and was refused (403, "not a trunk or an allowed source"). A trunk of such an endpoint needs `sources` with
+  the VIP **and** the addresses of the nodes it may run on. The VIP must be in the list too: with `sources` given, the host is
+  not trusted on its own, and the callee's BYE (from the VIP) was refused until it was added.
+- The Request-URI of a call to the SBC is rewritten to the trunk's address, and the callee sees the caller's Contact unchanged
+  (topology hiding is still open, see the roadmap).
+
+Run: `OSBC_SMOKE_REQUIRED=1 OSBC_SMOKE_CALLER_URL=http://localhost:13100 OSBC_SMOKE_CALLEE_URL=http://localhost:13101
+OSBC_SMOKE_REQUEST_URI=sip:5550101@172.0.0.121:5060 OSBC_SMOKE_UNROUTABLE_URI=sip:9990101@172.0.0.121:5060 go test ./test/smoke -count=1 -v`
+(route prefix `5` to callgen B, `6` to callgen A). Result without HA: all four scenarios pass; a single call carried
+310 packets one way and 309 the other in six seconds, through the relay on the VM.
+
+## The lab run with the pair (HA), 2026-12-06
+
+The same lab, with the full product instead of the two bare processes: on each VM the image runs under systemd in a podman container
+(`podman run --systemd=always --network lab`), `osbc-api` takes the configuration through its REST API (a commit with `confirm_seconds`,
+because the configuration changes `interfaces`), the helper `osbc-apply` renders it, the host network (NetworkManager), the firewall, `osbc-ha`,
+Valkey, the relay and Kamailio start from it. The scripts are in `test/lab`; the order is in the header of each.
+
+**The scripts in `test/lab` change the network of the machine they run on.** Copy the whole directory to the VM (they read `lab_guard.sh` and `links.sh` next to themselves); the scripts that run on the VM refuse to run unless the machine has `/etc/osbc-lab` or `OSBC_LAB=1` is set, as root, and check the node number (`links.sh` and `setup.sh` run inside the container and check that instead). Their working files are in a root-only directory `/run/osbc-lab`, the passwords and the token never appear in a command line, and the vxlan ports are opened to the peer VM only. `fo.py` and `fo10.py` need `OSBC_LAB_USER`, a user that may sudo on the VMs.
+
+What the lab needed, and why:
+
+- NetworkManager takes a veth for an ethernet NIC and refuses a macvlan or a vxlan device (`hostnet: nmcli ... No suitable device`). So each VM
+  has a bridge `br0` that holds its NIC and the address (`bridge.sh`, with a timer that puts the network back by itself: a bridge cannot take a
+  NIC that has macvlan children, which the first attempt had), the container's `eth0` is a veth on it, and the HA link `ha0` and the second path
+  `mg0` are veth ends in a bridge with a vxlan to the other VM. The vxlan devices are made on the VM and moved into the container
+  (`hostlinks.sh`), so that their encapsulation does not meet the container's firewall (which rightly lets only the service ports in on `eth0`).
+- A license with the `ha` feature is needed to commit a pair (`osbc-license-sign` with the development key, for each node's own host id).
+- `net.ipv4.ip_nonlocal_bind` is set on the VM side of the container's namespace (the image sets it for a real host; a container cannot).
+- The first commit of a node has no running configuration to go back to, so it is made without confirmation (a plain configuration); the pair's
+  configuration then goes with `confirm_seconds` and is confirmed.
+
+Results (a call from callgen A to callgen B through the virtual address `172.0.0.120`, RTP both ways, the active node taken away two seconds in;
+`test/lab/fo.py`):
+
+| Active node taken away | Call | Longest stall of the caller's RTP | Hang-up from the caller afterwards |
+|---|---|---|---|
+| power off (container killed), node 1 | stays connected | 3.37 s | ends the call cleanly |
+| power off (container killed), node 1 | stays connected | 2.99 s | ends the call cleanly |
+| planned stop of `osbc-ha` (graceful hand-over), node 2 | stays connected | 0.48 s | ends the call cleanly |
+
+With ten calls up (`test/lab/fo10.py`) a power-off of the active node left all ten connected with media flowing 23 s later (the standby held ten dialogs before it).
+
+Other cases seen (`ha.*` alarms by name): the HA link cut at the standby only, with the second path up: no promotion, `ha.path.lost` on both nodes, gone when the link was back. Both nodes cut off from each other and from the gateway for 20 s: the active node stayed active and the standby did not promote (`ha.peer.lost`, `ha.gateway.lost`); **after the heal the roles swapped** (the standby got the gateway back before the first heartbeat and took the role): a defect found here and fixed in the arbiter (`GatewayRecent`, see the ticket on the gateway return); the live repeat with the new image is open.
+
+At the start both nodes said "active" for a moment (neither had heard the other): the higher term, then the lower id, stayed active and the other
+dropped the virtual address and became standby (alarm `ha.split.brain`). A node that comes back after being killed is standby (no failback). The
+smoke suite passes against the virtual address with either node active. The target of the roadmap (media gap 2 to 3 s or less) is met by the
+hand-over and, narrowly, by the power-off; the first power-off was over it by 0.4 s. Not tested: the fence (there is no BMC: the site's choice is
+`promote`), a failure of the link between the nodes with both alive, a standby that cannot reach the gateway, a call younger than one second at the
+failover, calls through the pair with transcoding, SRTP or TLS.

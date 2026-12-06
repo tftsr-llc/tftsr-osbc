@@ -59,6 +59,7 @@ type MediaStats struct {
 type CallInfo struct {
 	ID         string            `json:"id"`
 	State      string            `json:"state"`
+	Direction  string            `json:"direction,omitempty"`
 	Error      string            `json:"error,omitempty"`
 	SIPCallID  string            `json:"sipCallId,omitempty"`
 	SIPHeaders map[string]string `json:"sipHeaders,omitempty"`
@@ -199,6 +200,21 @@ func (c *Client) GetCall(ctx context.Context, id string) (CallInfo, error) {
 	}
 	code, err := c.do(ctx, http.MethodGet, nil, &ci, "api", "v1", "calls", id)
 	return ci, checkCall("get call", id, code, ci, err)
+}
+
+// ListCalls returns the calls callgen holds, incoming and outgoing.
+func (c *Client) ListCalls(ctx context.Context) ([]CallInfo, error) {
+	var out struct {
+		Calls []CallInfo `json:"calls"`
+	}
+	code, err := c.do(ctx, http.MethodGet, nil, &out, "api", "v1", "calls")
+	switch {
+	case err != nil:
+		return nil, err
+	case code != http.StatusOK:
+		return nil, &HTTPError{Op: "list calls", Code: code}
+	}
+	return out.Calls, nil
 }
 
 // Hangup ends one call.
