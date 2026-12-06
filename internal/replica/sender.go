@@ -25,7 +25,7 @@ const (
 )
 
 // IDs are the alarms this package decides.
-func IDs() []string { return []string{BehindID, RefusedID, OffID} }
+func IDs() []string { return append([]string{BehindID, RefusedID, OffID}, CallIDs()...) }
 
 // The times: the first retry comes after retryMin and each failure doubles the wait up to retryMax; a standby that has not taken what runs for BehindAfter is behind.
 const (
@@ -62,8 +62,10 @@ type Sender struct {
 	Call func(ctx context.Context, req []byte) ([]byte, error)
 	// Alarms is the alarm state to tell the standby (the acknowledgements and the next number); nil sends none.
 	Alarms func() alarm.ReplicaState
-	Now    func() time.Time
-	Logf   func(format string, args ...any)
+	// Calls gives the count of dialogs this node holds, as published, and whether it is known; the active node tells it to the standby (CallWatch). Nil: not told.
+	Calls func() (int, bool)
+	Now   func() time.Time
+	Logf  func(format string, args ...any)
 
 	acked    string    // the shared digest the standby has taken
 	ackedAt  time.Time // when
@@ -80,6 +82,8 @@ type Sender struct {
 	alarmAt      time.Time // when
 	alarmNext    time.Time // not before, after a failure
 	alarmFail    bool      // a failure was logged and no send has worked since
+	callsNext    time.Time // the count of dialogs is told again not before
+	callsFail    bool      // a failure was logged and no send has worked since
 }
 
 // Step makes one attempt, if there is something to push and it is time.
@@ -101,7 +105,9 @@ func (s *Sender) Step(ctx context.Context) {
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
 		defer s.pushAlarms(ctx)
+		defer s.pushCalls(ctx)
 	} else {
+		s.callsNext, s.callsFail = time.Time{}, false
 		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
 	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
@@ -187,6 +193,36 @@ func (s *Sender) pushAlarms(ctx context.Context) {
 		return
 	}
 	s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = string(doc), now, time.Time{}, false
+}
+
+// pushCalls tells the standby how many dialogs this node holds, every CallsEvery. A failure raises no alarm of its own (the push of the configuration alarms for a
+// standby that cannot be reached) and is logged once.
+func (s *Sender) pushCalls(ctx context.Context) {
+	if s.Calls == nil {
+		return
+	}
+	now := s.Now()
+	if now.Before(s.callsNext) {
+		return
+	}
+	n, ok := s.Calls()
+	if !ok || n < 0 || n > MaxCalls {
+		return
+	}
+	if role, err := s.Role(); err != nil || role != "active" {
+		return
+	}
+	s.callsNext = now.Add(CallsEvery)
+	ctx, cancel := context.WithTimeout(ctx, CallsEvery) // a count that is late is dropped: it would be taken for a current one
+	defer cancel()
+	if err := s.send(ctx, map[string]any{"op": "calls", "dialogs": n}); err != nil {
+		if !s.callsFail {
+			s.Logf("replica: the count of dialogs could not be told to the standby: %s", clean(err.Error()))
+		}
+		s.callsFail = true
+		return
+	}
+	s.callsFail = false
 }
 
 func (s *Sender) send(ctx context.Context, m map[string]any) error {

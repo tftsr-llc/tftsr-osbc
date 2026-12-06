@@ -63,6 +63,28 @@ func (s *Store) adoptAlarms(doc []byte) error {
 	return f(doc)
 }
 
+// SetCallsAdopter sets what takes the count of dialogs the active node holds ("calls" requests). It refuses what is not right with an error whose text begins "calls: ".
+func (s *Store) SetCallsAdopter(f func(n int) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.callsAdopter = f
+}
+
+// adoptCalls hands the count of dialogs to the adopter if this node is the standby.
+func (s *Store) adoptCalls(n int) error {
+	s.mu.Lock()
+	f := s.callsAdopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(n)
+}
+
 func (s *Store) isStandbyLocked() bool { return s.standby != nil && s.standby() }
 
 // standbyGateLocked refuses a configuration that changes the shared part of what this node holds (the running one; the staged one only for the commit that ApplyStaged makes of it, not for an operator) while the node is the standby. A node that has no configuration yet is free to make its first. The caller holds s.mu.
@@ -268,6 +290,8 @@ type replicaMsg struct {
 	Digest string          `json:"digest"`
 	Shared json.RawMessage `json:"shared,omitempty"`
 	Alarms json.RawMessage `json:"alarms,omitempty"`
+	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
+	Dialogs *int `json:"dialogs,omitempty"`
 }
 
 // ReplicaHandler is what answers the active node's requests as they come from the HA program: an offer (the shared part and its digest) is staged, an apply
@@ -307,6 +331,18 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				}
 				logf("replication: the alarm state: %v", err)
 				return nil, errors.New("the alarm state was not taken (see the standby's log)")
+			}
+			return json.Marshal(map[string]string{"status": "adopted"})
+		case "calls":
+			if m.Dialogs == nil {
+				return nil, errors.New("a calls request holds the count of dialogs")
+			}
+			if err := s.adoptCalls(*m.Dialogs); err != nil {
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "calls: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the count of dialogs: %v", err)
+				return nil, errors.New("the count of dialogs was not taken (see the standby's log)")
 			}
 			return json.Marshal(map[string]string{"status": "adopted"})
 		default:

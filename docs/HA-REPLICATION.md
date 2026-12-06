@@ -93,7 +93,18 @@ Protections found by the security review of M4.6b1: no listen port of the servic
 
 Residual risk, open: DMQ has no authentication and encryption of its own. A host that can put packets on the HA link itself can add dialogs with any variables (the trunk and caller addresses a call is routed by), delete call slots, fill the slot table and add nodes that then receive every dialog. The HA link is a dedicated link between the two nodes (no other host on it); the encrypted and authenticated HA link (WireGuard, IPsec or MACsec) and an output rule that lets port 5090 leave only for the peer are on the list in the roadmap.
 
-Still to build: the alarm (a gap between the active node's dialog count and the standby's), the failover tests with media (M4.7), and the media sessions (rtpengine's redis replication).
+### The calls alarms (M4.6b2)
+
+Kamailio copies the dialogs; what the pair adds is a check that the copy keeps up, from counts alone (no call data goes through our services).
+
+- The active node tells the standby how many dialogs it holds (op `calls`, `{"dialogs": N}`, every 10 s; the count is the one `osbc-sigstatus` publishes every 30 s). The standby keeps it with the time it arrived by its own clock; a count older than two minutes is not compared, and a tell that is not through in 10 s is dropped, not delivered late.
+- `ha.calls.behind` (major): the standby holds more than 2 (or 5%) dialogs fewer than the active node said, for a minute or more. It ends when the gap closes.
+- `ha.calls.lost` (major): a node that was the standby and took over, holding fewer dialogs than the old active node last said (more than 2 or 5% fewer), judged 40 s after the take-over on a count published after it. The detail says the numbers; the alarm stays 15 minutes. A node that never heard from an active node, or whose last word is older than two minutes, judges nothing; the word is used for one take-over only, and a check that could not be made within about two minutes of the take-over (the helper's count did not come) is not made later.
+- The numbers are a measure of a gap, not an exact count of lost calls: calls that ended in the seconds before a failover are in the old count.
+- Only a standby takes a count (`ErrNotStandby` otherwise) and a bad count (negative, or beyond 200000, what the helper can list) is refused with a reason that begins `calls: `. A failure to tell it is logged once and raises no alarm of its own.
+- Limits, known: a count that the sender gave up on after 10 s may still reach the standby through the relay (up to about 150 s later) and is then stamped with the time it arrives; the effect is an alarm decided on an older count, nothing else. The check is by counts taken at different moments (the active node's about 10 s old, the standby's up to 75 s), so it is approximate; a node that is told nothing (the active node's service is down, or an older version that does not know the op) raises nothing; and whoever controls the count (a compromised active node, or a process running as the HA user) can hide a loss or raise a false alarm, which is within the trust of the pair and touches neither calls nor configuration.
+
+Still to build: the failover tests with media (M4.7) and the media sessions (rtpengine's redis replication).
 
 ## Slices
 

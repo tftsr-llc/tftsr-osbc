@@ -844,3 +844,45 @@ func TestAReasonIsOneLineAndTheCutKeepsWholeCharactersAndEndsInDots(t *testing.T
 		t.Fatalf("%d %q", len(got), got)
 	}
 }
+
+func TestTheReplicaHandlerTakesTheCountOfDialogsOnlyOnTheStandbyAndOnlyWhenItIsRight(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	var got []int
+	var callsErr error
+	s.SetCallsAdopter(func(n int) error { got = append(got, n); return callsErr })
+	h := ReplicaHandler(s, "replica", nil)
+	r, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 42})
+	if err != nil || r["status"] != "adopted" || len(got) != 1 || got[0] != 42 {
+		t.Fatalf("%v %v %v", r, err, got)
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 0}); err != nil || got[len(got)-1] != 0 {
+		t.Fatalf("a count of none was refused or not given on: %v %v", err, got)
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls"}); err == nil {
+		t.Error("a request with no count was taken")
+	}
+	callsErr = errors.New("calls: the count of dialogs is not a count")
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": -1}); err == nil || !strings.Contains(err.Error(), "not a count") {
+		t.Fatalf("a refusal was not told: %v", err)
+	}
+	callsErr = errors.New("/var/lib/osbc/x: broken")
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 1}); err == nil || strings.Contains(err.Error(), "/var/lib") {
+		t.Fatalf("the host's words went to the active node: %v", err)
+	}
+	n := len(got)
+	*on = false
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 5}); err == nil || !strings.Contains(err.Error(), "not the standby") {
+		t.Errorf("an active node took the count: %v", err)
+	}
+	if len(got) != n {
+		t.Error("an active node adopted the count")
+	}
+}
+
+func TestWithNoCallsAdopterTheCallsOpIsUnknown(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 1}); err == nil {
+		t.Fatal("taken")
+	}
+}

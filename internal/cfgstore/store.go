@@ -147,6 +147,7 @@ type Store struct {
 	suppressedFails int                    // failures not told since
 	lastReplicaFail string                 // the last failure told of a version from the active node (replica.go)
 	standby         func() bool            // says whether this node is the standby of its pair (replica.go)
+	callsAdopter    func(n int) error      // takes the count of dialogs of the active node (replica.go)
 	adopter         func(doc []byte) error // takes the alarm state of the active node (replica.go)
 	stagingRev      int                    // the revision of the candidate that ApplyStaged commits (0: none)
 

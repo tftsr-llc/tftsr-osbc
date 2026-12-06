@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 type nopApplier struct{}
@@ -213,5 +214,58 @@ func TestWhenReplicationCannotStartTheAlarmIsWhatIsReturned(t *testing.T) {
 	stop()
 	if c := conds(); len(c) != 1 || c[0].ID != replica.OffID {
 		t.Fatalf("a node that does not replicate says nothing: %+v", c)
+	}
+}
+
+func TestTheCountOfDialogsIsTheOneTheHelperPublishedAndOnlyWhenItIsKnown(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	good := sigstatus.Status{Dialogs: &sigstatus.DialogsInfo{Time: now.Add(-20 * time.Second), Count: 17}}
+	n, at, ok := ownDialogs(func() (sigstatus.Status, error) { return good, nil })
+	if !ok || n != 17 || !at.Equal(now.Add(-20*time.Second)) {
+		t.Fatalf("%d %v %v", n, at, ok)
+	}
+	for name, read := range map[string]func() (sigstatus.Status, error){
+		"an error":   func() (sigstatus.Status, error) { return good, errors.New("stale") },
+		"no listing": func() (sigstatus.Status, error) { return sigstatus.Status{}, nil },
+		"a negative one": func() (sigstatus.Status, error) {
+			return sigstatus.Status{Dialogs: &sigstatus.DialogsInfo{Count: -1}}, nil
+		},
+	} {
+		if _, _, ok := ownDialogs(read); ok {
+			t.Errorf("%s: taken", name)
+		}
+	}
+}
+
+func TestTheCountOfTheActiveNodeIsTakenAtTheTimeItArrivesAndABadOneIsRefusedInTheWordsTheActiveNodeKnows(t *testing.T) {
+	w := &replica.CallWatch{}
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	take := adoptCalls(w, func() time.Time { return now })
+	if err := take(30); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ { // this node holds none for long enough to be behind, so the count was taken
+		at := now.Add(time.Duration(i) * 10 * time.Second)
+		_ = w.Told(at, 30)
+		w.Step(at, "standby", 0, at, true)
+	}
+	if len(w.Conditions()) == 0 {
+		t.Fatal("the count was not taken")
+	}
+	if err := take(-5); err == nil || !strings.HasPrefix(err.Error(), "calls: ") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTheWatchOfTheCallsGivesItsAlarmsWithThoseOfTheSender(t *testing.T) {
+	ids := replica.IDs()
+	for _, want := range replica.CallIDs() {
+		found := false
+		for _, id := range ids {
+			found = found || id == want
+		}
+		if !found {
+			t.Errorf("%s is not among the alarms the replication decides: an alarm of an earlier run would not end when replication is off", want)
+		}
 	}
 }

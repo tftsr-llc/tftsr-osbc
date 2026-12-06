@@ -19,6 +19,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // replicationOpts is what the replication of the configuration needs (docs/HA-REPLICATION.md): the status file of the HA service and its user, and the two sockets.
@@ -27,8 +28,9 @@ type replicationOpts struct {
 	syncSock    string // osbc-ha's, which this service calls
 	replicaSock string // this service's, which osbc-ha calls
 	haUser      string
-	running     func() (config.Config, bool) // the running configuration for the alarm of a node that does not replicate; nil is the store's
-	alarms      *alarm.Engine                // the alarm engine of this node; nil keeps the alarm state out of the replication
+	running     func() (config.Config, bool)  // the running configuration for the alarm of a node that does not replicate; nil is the store's
+	alarms      *alarm.Engine                 // the alarm engine of this node; nil keeps the alarm state out of the replication
+	dialogs     func() (int, time.Time, bool) // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -71,6 +73,21 @@ func adoptAlarmState(eng *alarm.Engine) func(doc []byte) error {
 		}
 		return eng.Adopt(r)
 	}
+}
+
+// ownDialogs is the count of dialogs this node holds as the helper (osbc-sigstatus) published it, and when; not known when the status cannot be read or has no listing.
+func ownDialogs(read func() (sigstatus.Status, error)) (n int, at time.Time, ok bool) {
+	st, err := read()
+	if err != nil || st.Dialogs == nil || st.Dialogs.Count < 0 || st.Dialogs.Count > replica.MaxCalls {
+		return 0, time.Time{}, false
+	}
+	return st.Dialogs.Count, st.Dialogs.Time, true
+}
+
+// adoptCalls is what the standby does with the count of dialogs the active node tells it: it is kept with the time it arrived by this node's clock (never the
+// active node's). A refusal begins "calls: " so that it is told to the active node as it is.
+func adoptCalls(w *replica.CallWatch, now func() time.Time) func(n int) error {
+	return func(n int) error { return w.Told(now(), n) }
 }
 
 type stagedStore interface {
@@ -134,7 +151,34 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		o.alarms.SetHeldGate(newStandbyGate(role))
 		cs.SetAlarmAdopter(adoptAlarmState(o.alarms))
 	}
+	var watch *replica.CallWatch
+	if o.dialogs != nil {
+		watch = &replica.CallWatch{}
+		snd.Calls = func() (int, bool) { n, _, ok := o.dialogs(); return n, ok }
+		cs.SetCallsAdopter(adoptCalls(watch, time.Now))
+	}
 	wg.Add(3)
+	if watch != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(replica.Tick)
+			defer t.Stop()
+			for {
+				r, err := role()
+				if err != nil {
+					r = ""
+				}
+				n, at, ok := o.dialogs()
+				watch.Step(time.Now(), r, n, at, ok)
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+	}
 	go func() { defer wg.Done(); snd.Run(ctx) }()
 	go func() {
 		defer wg.Done()
@@ -165,7 +209,11 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 			}
 		}
 	}()
-	return snd.Conditions, func() { cancel(); wg.Wait() }
+	conds = snd.Conditions
+	if watch != nil {
+		conds = func() []alarm.Condition { return append(snd.Conditions(), watch.Conditions()...) }
+	}
+	return conds, func() { cancel(); wg.Wait() }
 }
 
 func uidOf(name string) (int, error) {
