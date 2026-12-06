@@ -121,6 +121,13 @@ RUN chown -R root:root /usr/share/licenses/osbc && chmod 0755 /usr/share/license
 # Drops the unit's CAP_CHOWN and makes the file system read-only for the service (see the file).
 COPY packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
 COPY packaging/sbc/osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf
+# The session database of the relay of a pair: not enabled here (the applier enables it with the HA service); the drop-in confines it and ties it to a pair.
+COPY packaging/sbc/valkey-osbc.conf /usr/lib/systemd/system/valkey.service.d/10-osbc.conf
+RUN chown root:root /usr/lib/systemd/system/valkey.service.d/10-osbc.conf && chmod 0644 /usr/lib/systemd/system/valkey.service.d/10-osbc.conf
+# The package makes /etc/valkey the service user's: the installer (root) owns the folder and its files, and the service reads them through its group (the deploy refuses a folder it
+# does not own, and the service must not be able to rewrite its own configuration).
+COPY packaging/sbc/valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf
+RUN chown root:root /etc/tmpfiles.d/valkey.conf && chmod 0644 /etc/tmpfiles.d/valkey.conf && chown root:valkey /etc/valkey && chmod 0750 /etc/valkey && find /etc/valkey -type f -exec chown root:root {} + -exec chmod 0644 {} +
 
 # The kamailio package makes /etc/kamailio owned by the service user, who could then rewrite its own
 # configuration (and the egress checker that polices what it sends). The configuration belongs to root and

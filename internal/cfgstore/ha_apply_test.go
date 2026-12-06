@@ -37,10 +37,14 @@ func pairNode() config.Config {
 type haCalls struct {
 	actions []string
 	err     error
+	failing map[string]error // an action that fails whatever err says
 }
 
 func (h *haCalls) do(_ context.Context, action string) error {
 	h.actions = append(h.actions, action)
+	if e, ok := h.failing[action]; ok {
+		return e
+	}
 	return h.err
 }
 
@@ -82,14 +86,14 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if fi, _ := os.Stat(runtimeFile(root)); fi.Mode().Perm() != 0o644 {
 		t.Errorf("mode %o: the service's user must read it and nobody else write it", fi.Mode().Perm())
 	}
-	if strings.Join(calls.actions, ",") != "enable" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable" {
 		t.Fatalf("%v", calls.actions)
 	}
 	// the same configuration again: the service is made sure of (enable is idempotent), and not restarted
 	if err := a.Apply(c); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,enable" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// a change of the section restarts the service
@@ -99,7 +103,7 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if err := a.Apply(c2); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,enable,enable,restart" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,restart,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// a change that is not in the HA section does not restart it
@@ -110,7 +114,7 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if err := a.Apply(c3); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,enable,enable,restart,enable" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,restart,database-enable,enable,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// no section: the file goes and the service stops (a planned stop: the active node hands over)
@@ -121,7 +125,7 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if _, err := os.Stat(runtimeFile(root)); !os.IsNotExist(err) {
 		t.Errorf("the file is still there: %v", err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,enable,enable,restart,enable,disable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable,enable,restart,database-enable,enable,database-enable,disable,database-disable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// and with no file and no section nothing is called again
@@ -195,7 +199,7 @@ func TestAnEnableOrADisableThatFailedIsTriedAgain(t *testing.T) {
 	if err := a.Apply(pairNode()); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,enable" {
+	if strings.Join(calls.actions, ",") != "enable,enable,database-enable" {
 		t.Fatalf("an enable that failed was not tried again: %v", calls.actions)
 	}
 	// the end of the pair with a disable that fails: the file stays (so the service is not left running with no file to say so), and the next apply tries again
@@ -210,7 +214,7 @@ func TestAnEnableOrADisableThatFailedIsTriedAgain(t *testing.T) {
 	if err := a.Apply(cfg(5071)); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,enable,disable,disable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,enable,database-enable,disable,disable,database-disable" {
 		t.Errorf("%v", calls.actions)
 	}
 	if _, err := os.Stat(runtimeFile(root)); !os.IsNotExist(err) {
@@ -226,7 +230,7 @@ func TestTheServiceIsStoppedBeforeItsFileGoes(t *testing.T) {
 	}
 	present := true
 	a.HAService = func(_ context.Context, action string) error {
-		if action == "disable" {
+		if action == "disable,database-disable" {
 			_, err := os.Stat(runtimeFile(root))
 			present = err == nil
 		}
@@ -274,5 +278,111 @@ func TestTheUnitOfTheApplierCanWriteTheFolderOfTheFile(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "/etc/osbc-ha-runtime") {
 		t.Error("osbc-apply.service cannot write /etc/osbc-ha-runtime")
+	}
+}
+
+// The session database of the relay listens on this node's address on the HA link, and a restart of it throws the sessions the peer wrote away: it is restarted
+// when that address changes and not for any other change of the section.
+func TestTheSessionDatabaseIsRestartedWhenTheNodesLinkAddressChangesOnly(t *testing.T) {
+	a, calls, _ := haApplier(t)
+	c := pairNode()
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	c2 := pairNode()
+	c2.HA.HeartbeatMS, c2.HA.DeadMS = 400, 2400
+	if err := a.Apply(c2); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,restart,database-enable" {
+		t.Fatalf("a change of the heartbeat touched the database: %s", got)
+	}
+	c3 := pairNode()
+	c3.HA.HeartbeatMS, c3.HA.DeadMS = 400, 2400
+	c3.HA.Link = config.HAPath{Local: "172.16.0.5", Peer: "172.16.0.6"}
+	c3.Interfaces[2].Addresses = []string{"172.16.0.5/30"}
+	if err := a.Apply(c3); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,restart,database-enable,enable,restart,database-enable,database-restart" {
+		t.Fatalf("%s", got)
+	}
+}
+
+// A database that will not start (the address of the link is not up yet is the usual reason) does not keep the HA service from the change that was written for it:
+// the file is already the new one, and the next apply would find nothing to restart.
+func TestADatabaseThatWillNotStartDoesNotKeepTheHAServiceFromItsRestart(t *testing.T) {
+	a, calls, _ := haApplier(t)
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	calls.failing = map[string]error{"database-enable": errors.New("start failed")}
+	c2 := pairNode()
+	c2.HA.HeartbeatMS, c2.HA.DeadMS = 400, 2400
+	calls.actions = nil
+	if err := a.Apply(c2); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,restart,database-enable" {
+		t.Fatalf("%s", got)
+	}
+}
+
+// The end of a pair: a database that will not stop is told and does not keep the file, or every apply would stop the HA service again.
+func TestADatabaseThatWillNotStopDoesNotKeepTheRuntimeFile(t *testing.T) {
+	a, calls, root := haApplier(t)
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	calls.failing = map[string]error{"database-disable": errors.New("stop failed")}
+	if err := a.Apply(cfg(5070)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(runtimeFile(root)); !os.IsNotExist(err) {
+		t.Errorf("the file is still there: %v", err)
+	}
+}
+
+// The applier's unit can write where the database's file goes, and the folder is the installer's (the deploy refuses one it does not own).
+func TestTheApplierCanWriteTheDatabasesFolderAndTheImageMakesItTheInstallers(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/osbc-apply.service") //nolint:gosec // fixed path of the repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "-/etc/valkey") {
+		t.Error("osbc-apply.service cannot write /etc/valkey")
+	}
+	c, err := os.ReadFile("../../packaging/sbc/Containerfile") //nolint:gosec // fixed path of the repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"chown root:valkey /etc/valkey", "chmod 0750 /etc/valkey", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
+		if !strings.Contains(string(c), want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+}
+
+// The package's tmpfiles line gives /etc/valkey to the service at every boot, which undoes the image and makes the deploy refuse the folder: the replacement keeps
+// it the installer's.
+func TestTheTmpfilesOfTheDatabaseKeepItsFolderTheInstallers(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/sbc/valkey-tmpfiles.conf") //nolint:gosec // fixed path of the repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 5 && f[1] == "/etc/valkey" {
+			found = true
+			// lower case: the folder only. A recursive line (Z) would change the mode of the file the deploy wrote (0644), the deploy would find it drifted at the
+			// first apply after a boot and rewrite it, and a changed file restarts the signalling service.
+			if f[0] != "z" || f[3] != "root" || f[4] != "valkey" || f[2] != "0750" {
+				t.Errorf("%q", l)
+			}
+		}
+	}
+	if !found {
+		t.Error("no line for /etc/valkey")
 	}
 }

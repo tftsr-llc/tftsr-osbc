@@ -5,6 +5,7 @@ package cfgstore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -32,6 +33,14 @@ var (
 	haEnableOnly      = []string{"/usr/bin/systemctl", "enable", haUnit}
 	haRestartCommand  = []string{"/usr/bin/systemctl", "restart", haUnit}
 	haDisableCommands = []string{"/usr/bin/systemctl", "disable", "--now", haUnit}
+
+	// The session database of the media relay (docs/HA-REPLICATION.md) runs on a pair only: its unit has a drop-in that needs the HA runtime file, and it is enabled and
+	// disabled with the HA service. It is not started before the HA service's file is there, and a failed start (the address of the link is not up yet) is tried again
+	// by systemd and by the next apply.
+	dbUnit            = "valkey.service"
+	dbEnableCommand   = []string{"/usr/bin/systemctl", "enable", "--now", dbUnit}
+	dbRestartCommand  = []string{"/usr/bin/systemctl", "restart", dbUnit}
+	dbDisableCommands = []string{"/usr/bin/systemctl", "disable", "--now", dbUnit}
 )
 
 // haService runs the commands of an action of the HA service.
@@ -39,6 +48,12 @@ func haService(ctx context.Context, action string) error {
 	switch action {
 	case "enable":
 		return run(ctx, haEnableCommand)
+	case "database-enable":
+		return run(ctx, dbEnableCommand)
+	case "database-disable":
+		return run(ctx, dbDisableCommands)
+	case "database-restart":
+		return run(ctx, dbRestartCommand)
 	case "restart":
 		if err := run(ctx, haEnableOnly); err != nil { // idempotent: a file that was written when the enable failed is enabled by the next change
 			return err
@@ -91,6 +106,7 @@ func (a *SystemApplier) syncHA(c config.Config) {
 		if service("disable") != nil {
 			return
 		}
+		_ = service("database-disable") // a database that will not stop is told and does not keep the file: the HA service is already stopped
 		if err := os.Remove(path); err != nil {
 			logf("the file could not be removed: %v", err)
 		}
@@ -121,6 +137,25 @@ func (a *SystemApplier) syncHA(c config.Config) {
 	if changed && hadOld {
 		_ = service("restart")
 	}
+	// the database after the HA service: a start that stalls must not use the time a hand-over needs, and its failure (the address of the link is not up yet) is told
+	// and does not keep the HA service from the change
+	_ = service("database-enable")
+	if changed && hadOld && linkAddressChanged(old, rt) { // the database is bound to that address
+		_ = service("database-restart")
+	}
+}
+
+// linkAddressChanged says whether the runtime in old (as it was written) has another address of this node on the HA link than rt. A file that cannot be read says yes.
+func linkAddressChanged(old []byte, rt ha.Runtime) bool {
+	var o struct {
+		Link struct {
+			Local string `json:"local"`
+		} `json:"link"`
+	}
+	if err := json.Unmarshal(old, &o); err != nil {
+		return true
+	}
+	return o.Link.Local != rt.Link.Local.String()
 }
 
 // readRuntimeFile reads the file the service reads. A path that is a link or not a regular file is an error (root must not write through it).
