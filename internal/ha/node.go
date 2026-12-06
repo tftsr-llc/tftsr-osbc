@@ -67,6 +67,11 @@ type Node struct {
 	fence        FenceState
 	fenceFor     uint64
 	gw           bool
+	gwLostAt     time.Time // when the gateway was last lost
+	silentAt     time.Time // when the peer last went silent
+	holdUntil    time.Time // a standby whose gateway came back waits to hear the peer until then
+	gwBackAt     time.Time // when the gateway last came back
+	holdFor      time.Time // the silence (silentAt) the wait was made for: one wait for each silence
 	lastChange   time.Time
 	pendRelease  bool // a release that failed and is retried while the node is not active
 	announcePend bool // the addresses are held but an announcement failed: it is retried
@@ -117,7 +122,7 @@ func (n *Node) publish(role Role, ready bool) {
 
 func (n *Node) input(now time.Time, p Peer) Input {
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
-		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
+		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
 		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID}
 }
 
@@ -140,6 +145,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		}
 	} else if !n.silent {
 		n.silent = true
+		n.silentAt = now
 		// a peer that was seen for a short time between two silences is the same loss: a flapping peer is not fenced at every flap. The tracker keeps a path
 		// alive for the dead time after the last heartbeat, so a sighting counts only when it lasted longer than twice that.
 		if n.episode == 0 || now.Sub(n.seenSince) >= 2*n.Dead {
@@ -152,6 +158,18 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		}
 	}
 	return p, seen
+}
+
+// holdAfterGateway starts the wait of a standby whose gateway came back: only when the peer went silent after the gateway was lost (the outage can then explain the
+// silence: the node was deaf as well as blind), and once for each silence of the peer (a new wait needs the peer to have been heard in between, which proves it is alive), so that a gateway that flaps cannot hold a takeover for ever.
+func (n *Node) holdAfterGateway(now time.Time) {
+	if !n.silent || n.silentAt.Before(n.gwLostAt) || n.holdFor.Equal(n.silentAt) {
+		return
+	}
+	n.holdFor, n.holdUntil = n.silentAt, n.gwBackAt.Add(n.Dead)
+	if n.Logf != nil {
+		n.Logf("osbc-ha: the gateway is back: waiting %s to hear node %d before taking its silence for a dead peer", n.Dead, n.PeerID)
+	}
 }
 
 // take takes the addresses; a failed announcement leaves them held and is retried.
@@ -186,6 +204,11 @@ func (n *Node) Step(ctx context.Context) error {
 			n.Peers.GatewayLost()
 		}
 		n.gw = gw
+		if !gw {
+			n.gwLostAt = n.Now()
+		} else {
+			n.gwBackAt = n.Now()
+		}
 	}
 	now := n.Now()
 	if n.pendRelease && n.role != Active {
@@ -196,6 +219,9 @@ func (n *Node) Step(ctx context.Context) error {
 		}
 	}
 	p, seen := n.look(now)
+	if n.gw && !n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead {
+		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
+	}
 	in := n.input(now, p)
 	act := Decide(in)
 	if act == FenceThenPromote {

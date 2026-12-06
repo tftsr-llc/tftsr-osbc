@@ -35,6 +35,7 @@ func TestTheDecisionTable(t *testing.T) {
 		{"standby, active peer seen only on the second path: stays (a cut cable is not a dead node)", sb(Peer{OnSecond: true, Role: Active, Term: 3}, FenceNotTried, HoldOnFenceFailure), Stay},
 		{"standby, peer silent on both, gateway reachable: fences before it promotes", sb(gone, FenceNotTried, HoldOnFenceFailure), FenceThenPromote},
 		{"standby, peer silent, fenced: promotes", sb(gone, FenceDone, HoldOnFenceFailure), Promote},
+		{"standby, peer silent, gateway only just back: waits to hear the peer", func() Input { in := sb(gone, FenceNotTried, HoldOnFenceFailure); in.GatewayRecent = true; return in }(), Stay},
 		{"standby, peer silent, fence failed, policy hold: waits", sb(gone, FenceFailed, HoldOnFenceFailure), Wait},
 		{"standby, peer silent, fence failed, policy promote: promotes", sb(gone, FenceFailed, PromoteOnFenceFailure), Promote},
 		{"standby, peer silent, fence failed, policy unset: waits", sb(gone, FenceFailed, PolicyUnset), Wait},

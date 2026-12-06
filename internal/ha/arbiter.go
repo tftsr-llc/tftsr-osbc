@@ -65,10 +65,13 @@ type Peer struct {
 
 // Input is everything the decision depends on.
 type Input struct {
-	Role           Role
-	Term           uint64 // this node's term while it is active
-	Peer           Peer
-	Gateway        bool // the upstream gateway answers
+	Role    Role
+	Term    uint64 // this node's term while it is active
+	Peer    Peer
+	Gateway bool // the upstream gateway answers
+	// GatewayRecent: the gateway came back less than the dead time ago. A node that had lost it was cut off from the peer as well, so what it has not heard from
+	// the peer in that time says nothing of the peer: it listens for one dead time before it takes silence for a dead peer.
+	GatewayRecent  bool
 	Settled        bool // this process has listened for at least the dead interval
 	PeerHeard      bool // the peer has been heard at least once since this process started
 	HandedOver     bool // this node handed over on gateway loss and has not since seen an active peer: it is the last active node
@@ -152,6 +155,10 @@ func Decide(in Input) Action {
 		if in.Peer.Role == Standby && ((in.ID < in.PeerID && !in.HoldDown) || in.Peer.HandedOver || in.Peer.GatewayKnown && !in.Peer.Gateway) {
 			return Promote
 		}
+		return Stay
+	}
+	// A node whose gateway has only just come back has been deaf as well as blind: the silence it saw is its own.
+	if in.GatewayRecent && (in.Fence != FenceDone || in.FenceFor != in.Episode) { // a peer confirmed powered off is not a silence of our own
 		return Stay
 	}
 	// The peer is silent on both paths and the gateway answers: the peer is fenced before the standby takes over. When both nodes start and neither has heard the

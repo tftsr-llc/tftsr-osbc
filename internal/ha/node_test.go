@@ -1138,3 +1138,131 @@ func TestAServiceThatEndsLeavesAStatusThatSaysUnknown(t *testing.T) {
 		t.Fatalf("after the end: %v %+v", err, ns)
 	}
 }
+
+// A standby that was cut off (no gateway, and so no heartbeat from the peer either) hears nothing: its silence is its own, not the peer's. When the gateway
+// answers again before the first heartbeat is back, it must wait the dead time to hear the peer before it takes the silence for a dead peer, or a healed
+// network makes the standby take the role from an active node that never failed (seen in the lab, 2026-12-06: the roles swapped after a common outage).
+func TestAStandbyWhoseGatewayCameBackWaitsToHearThePeerBeforeItTakesTheSilenceForDeath(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Dead = 3 * time.Second
+	r.n.Policy = PromoteOnFenceFailure
+	r.peers.p = Peer{OnLink: true, OnSecond: true, Role: Active, Term: 1, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}
+	_ = r.step(time.Second) // the active peer is heard
+	r.gw = false
+	r.peers.p = Peer{} // the node is cut off: silence and no gateway
+	r.settle()
+	if r.n.State().Role != Standby {
+		t.Fatalf("a standby with no gateway took over: %v", r.n.State())
+	}
+	r.gw = true // the gateway answers; the peer's heartbeat is not here yet
+	_ = r.step(time.Second)
+	_ = r.step(time.Second)
+	if r.n.State().Role != Standby || r.al.has("ha.failover") {
+		t.Fatalf("the standby took over within the dead time of its gateway coming back: %v %v", r.n.State(), r.log)
+	}
+	_ = r.step(2 * time.Second) // more than the dead time since the gateway came back, the peer still silent: now it is a dead peer
+	if r.n.State().Role != Active {
+		t.Fatalf("a peer that stays silent after the dead time with the gateway reachable is not taken over: %v", r.n.State())
+	}
+}
+
+func TestAStandbyThatNeverLostItsGatewayTakesOverAtOnce(t *testing.T) {
+	r := silentRig(t, nil, PromoteOnFenceFailure)
+	if r.n.State().Role != Active {
+		t.Fatalf("%v", r.n.State())
+	}
+}
+
+// The wait is for a silence the gateway outage can explain. A peer that was silent before the gateway was lost is not explained by it, and a gateway that
+// flaps must not hold a takeover for ever: the wait is once for each loss of the peer.
+func TestAPeerThatWasSilentBeforeTheGatewayWentIsNotWaitedFor(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Dead = 3 * time.Second
+	r.n.Policy = PromoteOnFenceFailure
+	r.peers.p = Peer{OnLink: true, OnSecond: true, Role: Active, Term: 1, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}
+	_ = r.step(time.Second)
+	r.peers.p = Peer{}
+	_ = r.step(500 * time.Millisecond) // the silence is seen (the node is not settled yet: nothing is done)
+	r.gw = false
+	_ = r.step(500 * time.Millisecond)
+	r.gw = true
+	_ = r.step(500 * time.Millisecond)
+	_ = r.step(2 * time.Second) // settled, and the gateway came back less than the dead time ago, but the peer was already silent: not explained by the gateway
+	if r.n.State().Role != Active {
+		t.Fatalf("a peer that was silent before the gateway went was waited for: %v", r.n.State())
+	}
+}
+
+func TestAFlappingGatewayHoldsATakeoverForOneDeadTimeOnly(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Dead = 3 * time.Second
+	r.n.Policy = PromoteOnFenceFailure
+	r.peers.p = Peer{OnLink: true, OnSecond: true, Role: Active, Term: 1, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}
+	_ = r.step(time.Second)
+	r.gw = false
+	r.peers.p = Peer{}
+	r.settle() // cut off: silence and no gateway
+	r.gw = true
+	_ = r.step(time.Second) // back: the hold starts (until 3 s from now)
+	r.gw = false
+	_ = r.step(500 * time.Millisecond)
+	r.gw = true
+	_ = r.step(500 * time.Millisecond) // a flap: no new hold
+	if r.n.State().Role != Standby {
+		t.Fatalf("held no longer: %v", r.n.State())
+	}
+	_ = r.step(2500 * time.Millisecond) // 3.5 s after the first return: the first hold is over
+	if r.n.State().Role != Active {
+		t.Fatalf("a flapping gateway kept holding a takeover: %v", r.n.State())
+	}
+}
+
+func TestAConfirmedFenceIsNotHeldBackByTheGatewayComingBack(t *testing.T) {
+	in := sb(gone, FenceDone, HoldOnFenceFailure)
+	in.GatewayRecent = true
+	if got := Decide(in); got != Promote {
+		t.Fatalf("a peer that is powered off was waited for: %v", got)
+	}
+}
+
+// The gateway comes back in the very step in which the peer's silence is first seen (an outage that ends about the dead time after it began): the wait applies.
+func TestAGatewayThatComesBackInTheStepOfTheFirstSilenceIsWaitedFor(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Policy = PromoteOnFenceFailure
+	r.peers.p = Peer{OnLink: true, OnSecond: true, Role: Active, Term: 1, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}
+	_ = r.step(4 * time.Second) // settled, the peer heard
+	r.gw = false
+	_ = r.step(500 * time.Millisecond) // the gateway is lost, the peer's paths are still alive
+	r.gw = true
+	r.peers.p = Peer{} // the paths expire in the step in which the gateway is back
+	_ = r.step(2 * time.Second)
+	if r.n.State().Role != Standby {
+		t.Fatalf("took over without waiting: %v", r.n.State())
+	}
+}
+
+// A second common outage soon after the first healed is a new silence, and is waited for too.
+func TestASecondOutageSoonAfterTheFirstIsWaitedForToo(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Policy = PromoteOnFenceFailure
+	live := Peer{OnLink: true, OnSecond: true, Role: Active, Term: 1, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}
+	r.peers.p = live
+	_ = r.step(4 * time.Second)
+	r.gw = false
+	r.peers.p = Peer{}
+	r.settle()
+	r.gw = true
+	_ = r.step(500 * time.Millisecond) // the first wait
+	r.peers.p = live
+	_ = r.step(time.Second) // the peer is heard again: healed
+	_ = r.step(time.Second)
+	r.gw = false
+	r.peers.p = Peer{}
+	_ = r.step(500 * time.Millisecond)
+	r.settle()
+	r.gw = true
+	_ = r.step(500 * time.Millisecond)
+	if r.n.State().Role != Standby {
+		t.Fatalf("the second outage was not waited for: %v", r.n.State())
+	}
+}
