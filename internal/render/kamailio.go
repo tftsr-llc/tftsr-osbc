@@ -1818,6 +1818,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if LocalRelay(c) {
 		files["rtpengine.conf"] = rtpengineConf(c)
+		if c.HA != nil {
+			files["valkey.conf"] = valkeyConf(c.HA.Link.Local)
+		}
 	}
 	if d.Routes {
 		files["routes.dbtext"] = routesTable(c)

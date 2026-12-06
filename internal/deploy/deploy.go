@@ -41,6 +41,7 @@ var targets = map[string]target{
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
 	"osbc.nft":           {path: "etc/osbc-firewall/osbc.nft", optional: true},               // the firewall rules of the interface roles; absent without interfaces
+	"valkey.conf":        {path: "etc/valkey/valkey.conf", optional: true, keep: true},       // the session database of a node of a pair; the package owns the file until a pair is configured
 	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true}, // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }
 

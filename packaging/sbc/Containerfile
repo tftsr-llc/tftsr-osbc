@@ -55,7 +55,7 @@ RUN set -eux; \
     [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
     dnf -y install "$1"; \
     dnf -y install chrony; \
-    dnf -y install nftables NetworkManager iproute ipmitool; \
+    dnf -y install nftables NetworkManager iproute ipmitool valkey; \
     dnf clean all; \
     rm -rf /tmp/rtpengine /var/cache/dnf; \
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \

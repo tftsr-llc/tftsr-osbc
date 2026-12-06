@@ -1,4 +1,6 @@
 # name	version-release	arch	license (as declared by the packager)	vendor
+NetworkManager	1.54.4-3.el9	aarch64	GPL-2.0-or-later AND LGPL-2.1-or-later	Rocky Enterprise Software Foundation
+NetworkManager-libnm	1.54.4-3.el9	aarch64	LGPL-2.1-or-later	Rocky Enterprise Software Foundation
 acl	2.4.0-2.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 alternatives	1.24-2.el9	aarch64	GPL-2.0-only	Rocky Enterprise Software Foundation
 attr	2.6.0-2.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
@@ -17,12 +19,15 @@ cracklib	2.9.6-28.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 cracklib-dicts	2.9.6-28.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 crypto-policies	20260714-1.git65b74f7.el9	noarch	LGPL-2.1-or-later	Rocky Enterprise Software Foundation
 crypto-policies-scripts	20260714-1.git65b74f7.el9	noarch	LGPL-2.1-or-later	Rocky Enterprise Software Foundation
+cryptsetup-libs	2.8.6-2.el9	aarch64	GPLv2+ and LGPLv2+	Rocky Enterprise Software Foundation
 curl-minimal	7.76.1-43.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 cyrus-sasl-lib	2.1.27-22.el9_7	aarch64	BSD with advertising	Rocky Enterprise Software Foundation
 dbus	1.12.20-10.el9	aarch64	(GPLv2+ or AFL) and GPLv2+	Rocky Enterprise Software Foundation
 dbus-broker	28-10.el9_9	aarch64	ASL 2.0	Rocky Enterprise Software Foundation
 dbus-common	1.12.20-10.el9	noarch	(GPLv2+ or AFL) and GPLv2+	Rocky Enterprise Software Foundation
 dbus-libs	1.12.20-10.el9	aarch64	(GPLv2+ or AFL) and GPLv2+	Rocky Enterprise Software Foundation
+device-mapper	1.02.207-6.el9	aarch64	GPL-2.0-only	Rocky Enterprise Software Foundation
+device-mapper-libs	1.02.207-6.el9	aarch64	LGPL-2.1-only	Rocky Enterprise Software Foundation
 dnf	4.14.0-37.el9.rocky.0.1	noarch	GPLv2+	Rocky Enterprise Software Foundation
 dnf-data	4.14.0-37.el9.rocky.0.1	noarch	GPLv2+	Rocky Enterprise Software Foundation
 dnf-plugins-core	4.3.0-27.el9	noarch	GPLv2+	Rocky Enterprise Software Foundation
@@ -54,13 +59,21 @@ gzip	1.12-2.el9_8	aarch64	GPLv3+ and GFDL	Rocky Enterprise Software Foundation
 hiredis	1.0.2-2.el9	aarch64	BSD	Fedora Project
 hostname	3.23-6.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 ima-evm-utils	1.6.2-4.el9.rocky.0.2	aarch64	GPLv2	Rocky Enterprise Software Foundation
+ipmitool	1.8.18-27.el9	aarch64	BSD	Rocky Enterprise Software Foundation
+iproute	6.17.0-3.el9	aarch64	GPL-2.0-or-later AND NIST-PD	Rocky Enterprise Software Foundation
+iptables-libs	1.8.10-11.el9_5	aarch64	GPLv2 and Artistic 2.0 and ISC	Rocky Enterprise Software Foundation
 iputils	20210202-15.el9	aarch64	BSD and GPLv2+	Rocky Enterprise Software Foundation
+jansson	2.14-1.el9.0.1	aarch64	MIT	Rocky Enterprise Software Foundation
 json-c	0.14-11.el9	aarch64	MIT	Rocky Enterprise Software Foundation
-json-glib	1.6.6-1.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
+json-glib	1.6.6-1.el9_9.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 kamailio	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
 kamailio-tls	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
+kbd	2.4.0-12.el9_8	aarch64	GPLv2+	Rocky Enterprise Software Foundation
+kbd-legacy	2.4.0-12.el9_8	noarch	GPLv2+	Rocky Enterprise Software Foundation
+kbd-misc	2.4.0-12.el9_8	noarch	GPLv2+	Rocky Enterprise Software Foundation
 keyutils	1.6.3-1.el9	aarch64	GPLv2+ and LGPLv2+	Rocky Enterprise Software Foundation
 keyutils-libs	1.6.3-1.el9	aarch64	GPLv2+ and LGPLv2+	Rocky Enterprise Software Foundation
+kmod	28-11.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 kmod-libs	28-11.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 krb5-libs	1.21.1-10.el9_9.2	aarch64	MIT	Rocky Enterprise Software Foundation
 less	590-6.el9	aarch64	GPLv3+ or BSD	Rocky Enterprise Software Foundation
@@ -69,6 +82,7 @@ libarchive	3.5.3-11.el9_8	aarch64	BSD	Rocky Enterprise Software Foundation
 libassuan	2.5.5-3.el9	aarch64	LGPLv2+ and GPLv3+	Rocky Enterprise Software Foundation
 libattr	2.6.0-2.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 libblkid	2.37.4-28.el9_9.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
+libbpf	1.5.0-3.el9	aarch64	LGPLv2 or BSD	Rocky Enterprise Software Foundation
 libcap	2.48-10.el9_7.1	aarch64	BSD or GPLv2	Rocky Enterprise Software Foundation
 libcap-ng	0.8.2-7.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 libcom_err	1.46.5-8.el9	aarch64	MIT	Rocky Enterprise Software Foundation
@@ -89,12 +103,18 @@ libgpg-error	1.42-5.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 libibverbs	61.0-3.el9	aarch64	GPLv2 or BSD	Rocky Enterprise Software Foundation
 libidn2	2.3.0-7.el9	aarch64	(GPLv2+ or LGPLv3+) and GPLv3+	Rocky Enterprise Software Foundation
 libksba	1.5.1-7.el9	aarch64	(LGPLv3+ or GPLv2+) and GPLv3+	Rocky Enterprise Software Foundation
+libmnl	1.0.4-16.el9_4	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 libmodulemd	2.13.0-2.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 libmount	2.37.4-28.el9_9.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
+libndp	1.9-1.el9	aarch64	LGPL-2.1-or-later	Rocky Enterprise Software Foundation
+libnetfilter_conntrack	1.0.9-1.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
+libnfnetlink	1.0.1-23.el9_5	aarch64	GPLv2+	Rocky Enterprise Software Foundation
+libnftnl	1.2.6-4.el9_4	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 libnghttp2	1.43.0-8.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 libnl3	3.11.0-1.el9	aarch64	LGPL-2.1-only	Rocky Enterprise Software Foundation
 libpcap	1.10.0-4.el9_9.2	aarch64	BSD with advertising	Rocky Enterprise Software Foundation
 libpwquality	1.4.4-8.el9	aarch64	BSD or GPLv2+	Rocky Enterprise Software Foundation
+librdmacm	61.0-3.el9	aarch64	GPLv2 or BSD	Rocky Enterprise Software Foundation
 librepo	1.19.0-1.el9	aarch64	LGPL-2.1-or-later	Rocky Enterprise Software Foundation
 libreport-filesystem	2.15.2-6.el9.rocky.0.2	noarch	GPLv2+	Rocky Enterprise Software Foundation
 libseccomp	2.5.6-1.el9	aarch64	LGPLv2	Rocky Enterprise Software Foundation
@@ -119,14 +139,16 @@ libxcrypt	4.4.18-3.el9	aarch64	LGPLv2+ and BSD and Public Domain	Rocky Enterpris
 libxml2	2.9.13-18.el9_9.1	aarch64	MIT	Rocky Enterprise Software Foundation
 libyaml	0.2.5-7.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 libzstd	1.5.5-1.el9	aarch64	BSD and GPLv2	Rocky Enterprise Software Foundation
+logrotate	3.18.0-12.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 lua-libs	5.4.4-4.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 lz4-libs	1.9.3-5.el9	aarch64	GPLv2+ and BSD	Rocky Enterprise Software Foundation
-mosquitto	2.0.22-1.el9	aarch64	EPL-2.0	Fedora Project
+mosquitto	2.0.23-1.el9	aarch64	EPL-2.0	Fedora Project
 mpfr	4.1.0-10.el9	aarch64	LGPLv3+	Rocky Enterprise Software Foundation
 ncurses	6.2-12.20210508.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 ncurses-base	6.2-12.20210508.el9	noarch	MIT	Rocky Enterprise Software Foundation
 ncurses-libs	6.2-12.20210508.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 nettle	3.10.1-1.el9	aarch64	LGPLv3+ or GPLv2+	Rocky Enterprise Software Foundation
+nftables	1.0.9-9.el9_8	aarch64	GPLv2	Rocky Enterprise Software Foundation
 ngcp-rtpengine	26.3.1.5-1.el9	aarch64	GPL-3.0-only	(none)
 nmap-ncat	7.92-5.el9	aarch64	Nmap	Rocky Enterprise Software Foundation
 npth	1.6-8.el9	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
@@ -201,6 +223,7 @@ perl-podlators	4.14-460.el9.0.1	noarch	(GPL+ or Artistic) and FSFAP	Rocky Enterp
 perl-subs	1.03-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 perl-vars	1.05-484.el9_8	noarch	GPL+ or Artistic	Rocky Enterprise Software Foundation
 popt	1.18-8.el9	aarch64	MIT	Rocky Enterprise Software Foundation
+psmisc	23.4-3.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 python3	3.9.25-16.el9_9	aarch64	Python	Rocky Enterprise Software Foundation
 python3-dateutil	2.9.0.post0-1.el9_7	noarch	(Apache-2.0 AND BSD-3-Clause) OR BSD-3-Clause	Rocky Enterprise Software Foundation
 python3-dbus	1.2.18-2.el9.0.1	aarch64	MIT	Rocky Enterprise Software Foundation
@@ -233,12 +256,15 @@ systemd	252-79.el9_9.rocky.0.1	aarch64	LGPLv2+ and MIT and GPLv2+	Rocky Enterpri
 systemd-libs	252-79.el9_9.rocky.0.1	aarch64	LGPLv2+ and MIT	Rocky Enterprise Software Foundation
 systemd-pam	252-79.el9_9.rocky.0.1	aarch64	LGPLv2+ and MIT and GPLv2+	Rocky Enterprise Software Foundation
 systemd-rpm-macros	252-79.el9_9.rocky.0.1	noarch	LGPLv2+ and MIT and GPLv2+	Rocky Enterprise Software Foundation
+systemd-udev	252-79.el9_9.rocky.0.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 tar	1.34-13.el9_8	aarch64	GPLv3+	Rocky Enterprise Software Foundation
 tpm2-tss	3.2.3-1.el9	aarch64	BSD	Rocky Enterprise Software Foundation
 tzdata	2026f-1.el9_8	noarch	Public Domain	Rocky Enterprise Software Foundation
 usermode	1.114-7.el9	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 util-linux	2.37.4-28.el9_9.1	aarch64	GPLv2 and GPLv2+ and LGPLv2+ and BSD with advertising and Public Domain	Rocky Enterprise Software Foundation
 util-linux-core	2.37.4-28.el9_9.1	aarch64	GPLv2 and GPLv2+ and LGPLv2+ and BSD with advertising and Public Domain	Rocky Enterprise Software Foundation
+valkey	8.1.10-1.el9_9	aarch64	BSD-3-Clause AND BSD-2-Clause AND MIT AND BSL-1.0	Rocky Enterprise Software Foundation
+valkey-rdma	8.1.10-1.el9_9	aarch64	BSD-3-Clause AND BSD-2-Clause AND MIT AND BSL-1.0	Rocky Enterprise Software Foundation
 vim-minimal	8.2.2637-43.el9_9	aarch64	Vim and MIT	Rocky Enterprise Software Foundation
 xz-libs	5.2.5-8.el9_8.1	aarch64	Public Domain	Rocky Enterprise Software Foundation
 yum	4.14.0-37.el9.rocky.0.1	noarch	GPLv2+	Rocky Enterprise Software Foundation

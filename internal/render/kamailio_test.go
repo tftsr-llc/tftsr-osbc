@@ -1855,6 +1855,7 @@ func TestTheSecondNodeReplicatesToTheFirst(t *testing.T) {
 	c, e := haPairConfig()
 	c.HA.NodeID = 2
 	c.HA.Link = config.HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}
+	c.Interfaces[5].Addresses = []string{"172.16.0.2/30"}
 	for i := range c.Interfaces {
 		if c.Interfaces[i].Role == "ha" {
 			c.Interfaces[i].Addresses = []string{"172.16.0.2/30"}
@@ -1925,6 +1926,125 @@ func TestAnIPv6HALinkIsWrittenInBrackets(t *testing.T) {
 	for _, want := range []string{"listen=udp:[fd00:1::1]:5090", `"sip:[fd00:1::2]:5090"`, `compare_ips("$si", "fd00:1::2")`} {
 		if !strings.Contains(k, want) {
 			t.Errorf("lacks %q", want)
+		}
+	}
+}
+
+// The sessions of the relay go to the other node's database and come from this node's own (docs/HA-REPLICATION.md, "Media sessions"): a node of a pair reads
+// its own Valkey and writes the peer's, and the relay starts whether or not they are there.
+func TestTheRelayOfANodeOfAPairReadsItsOwnDatabaseAndWritesThePeers(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f["rtpengine.conf"]
+	for _, want := range []string{
+		"redis = 127.0.0.1:6379/1\n",
+		"redis-write = 172.16.0.2:6379/1\n",
+		"subscribe-keyspace = 1\n",
+		"no-redis-required = true\n",
+		"redis-disable-time = 60\n",
+		"redis-allowed-errors = 3\n",
+		"redis-cmd-timeout = 150\n",
+		"redis-connect-timeout = 150\n",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("lacks %q:\n%s", want, r)
+		}
+	}
+	if !strings.HasPrefix(r, "# /etc/rtpengine/rtpengine.conf") || !strings.Contains(r, "timeout = ") {
+		t.Error("the rest of the file is no longer the packaged one")
+	}
+	c.HA.NodeID = 2
+	c.HA.Link = config.HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}
+	c.Interfaces[5].Addresses = []string{"172.16.0.2/30"}
+	f, err = KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f["rtpengine.conf"], "redis-write = 172.16.0.1:6379/1\n") {
+		t.Errorf("the second node writes to the first:\n%s", f["rtpengine.conf"])
+	}
+}
+
+func TestAnIPv6HALinkIsWrittenInBracketsInTheRelaysDatabaseLine(t *testing.T) {
+	c, e := haPairConfig()
+	c.HA.Link = config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}
+	c.Interfaces[5].Addresses = []string{"172.16.0.1/30", "fd00:1::1/126"}
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f["rtpengine.conf"], "redis-write = [fd00:1::2]:6379/1\n") || !strings.Contains(f["valkey.conf"], "bind 127.0.0.1 fd00:1::1\n") {
+		t.Errorf("%s\n%s", f["rtpengine.conf"], f["valkey.conf"])
+	}
+}
+
+func TestASingleSBCHasNoDatabaseForTheRelay(t *testing.T) {
+	f, err := Kamailio(nicConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f["valkey.conf"]; ok {
+		t.Error("a valkey.conf without a pair")
+	}
+	if strings.Contains(f["rtpengine.conf"], "redis") {
+		t.Errorf("the relay of a single SBC has a database:\n%s", f["rtpengine.conf"])
+	}
+}
+
+// The database listens on the loopback and on this node's address on the HA link, and nowhere else; nothing is kept on disk; and the sessions' deletions are
+// told as well as their making (the standby's relay learns that a call has ended from them).
+func TestTheDatabaseOfANodeOfAPairListensOnTheHALinkOnlyAndKeepsNothing(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := f["valkey.conf"]
+	for _, want := range []string{"bind 127.0.0.1 172.16.0.1\n", "port 6379\n", "protected-mode no\n", `save ""`, "appendonly no\n", "notify-keyspace-events KEA\n", "maxmemory-policy noeviction\n", "maxmemory "} {
+		if !strings.Contains(v, want) {
+			t.Errorf("lacks %q:\n%s", want, v)
+		}
+	}
+	acl := "user default on nopass ~* &* +@all -@admin -@dangerous -@scripting +info +role +ping +select +psubscribe +keys +scan\n"
+	if !strings.Contains(v, "\n"+acl) {
+		t.Errorf("the default user may do more than the relay needs:\n%s", v)
+	}
+	for _, bad := range []string{"+config", "+flushall", "+flushdb", "+shutdown", "+debug", "+eval", "+@admin", "+@dangerous"} {
+		if strings.Contains(v, bad) {
+			t.Errorf("allows %s", bad)
+		}
+	}
+	for _, want := range []string{"enable-protected-configs no\n", "enable-debug-command no\n", "enable-module-command no\n", "maxclients 64\n", "client-query-buffer-limit 8mb\n", "proto-max-bulk-len 8mb\n", "client-output-buffer-limit normal 32mb 8mb 60\n"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	for _, line := range strings.Split(v, "\n") {
+		if strings.HasPrefix(line, "bind ") && strings.Contains(line, "0.0.0.0") {
+			t.Errorf("listens on every address: %q", line)
+		}
+	}
+}
+
+// The relay writes to the peer's database as it handles an offer or an answer: a peer that does not answer must cost far less than the time Kamailio waits for the
+// relay (rtpengine_tout_ms, 1000 by default), or calls fail on the active node whenever the standby is down.
+func TestAPeerThatDoesNotAnswerCostsACallFarLessThanTheTimeKamailioWaits(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioFor(c, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"redis-cmd-timeout", "redis-connect-timeout"} {
+		i := strings.Index(f["rtpengine.conf"], key+" = ")
+		if i < 0 {
+			t.Fatalf("no %s", key)
+		}
+		var ms int
+		if _, err := fmt.Sscanf(f["rtpengine.conf"][i+len(key)+3:], "%d", &ms); err != nil || ms <= 0 || ms > 200 {
+			t.Errorf("%s = %d ms", key, ms)
 		}
 	}
 }
