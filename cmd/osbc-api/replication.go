@@ -16,6 +16,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
@@ -26,7 +27,8 @@ type replicationOpts struct {
 	syncSock    string // osbc-ha's, which this service calls
 	replicaSock string // this service's, which osbc-ha calls
 	haUser      string
-	alarms      *alarm.Engine // the alarm engine of this node; nil keeps the alarm state out of the replication
+	running     func() (config.Config, bool) // the running configuration for the alarm of a node that does not replicate; nil is the store's
+	alarms      *alarm.Engine                // the alarm engine of this node; nil keeps the alarm state out of the replication
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -90,16 +92,31 @@ func dropOnce(s stagedStore, role func() (string, error), logf func(string, ...a
 	}
 }
 
+// replicationOffConds is what a node that does not replicate says: if it is in a pair (the running configuration has the HA part), it says so, since what the
+// pair is meant to share is then not shared. A node that is not in a pair has nothing to say.
+func replicationOffConds(running func() (config.Config, bool)) func() []alarm.Condition {
+	return func() []alarm.Condition {
+		if c, ok := running(); ok && c.HA != nil {
+			return []alarm.Condition{{ID: replica.OffID, Detail: "the HA service's user is not set or cannot be trusted (-ha-user)"}}
+		}
+		return nil
+	}
+}
+
 const replicationRetry = 10 * time.Second
 
 // startReplication starts the node's side of the replication: the receiver (the standby's store opened to the active node's offers), the sender (the active
 // node's pushes) and the drop of a version that was never applied. It returns the alarms of the sender, and a function that stops it all and waits. With no
-// service user to trust it does nothing and says so (conds is nil).
+// service user to trust it does nothing and says so (conds gives the alarm `ha.replica.off` when the node is in a pair).
 func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts) (conds func() []alarm.Condition, stop func()) {
 	uid, err := o.uidOf(o.haUser)
 	if err != nil || uid <= 0 || uid == 65534 || uid == os.Geteuid() {
 		o.logf("osbc-api: no replication of the configuration: the user %q is not known, is root, the unmapped user or this service's own", o.haUser)
-		return nil, func() {}
+		run := o.running
+		if run == nil {
+			run = cs.Running
+		}
+		return replicationOffConds(run), func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	o.uidOf = func(string) (int, error) { return uid, nil } // the user that was checked is the one that is trusted from here on

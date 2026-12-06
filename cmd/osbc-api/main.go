@@ -265,7 +265,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
-	var replConds func() []alarm.Condition
+	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {
 		var stopRepl func()
 		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, uidOf: uidOf,

@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
 
 type nopApplier struct{}
@@ -90,11 +91,12 @@ func TestReplicationIsOffWithoutTheServiceUser(t *testing.T) {
 		"our own":      opts(t, "x", os.Geteuid(), nil),
 	} {
 		o.logf = func(f string, a ...any) { logged = append(logged, f) }
+		o.running = func() (config.Config, bool) { return config.Config{HA: &config.HA{NodeID: 1}}, true }
 		cs := testStore(t)
 		conds, stop := startReplication(context.Background(), cs, o)
 		stop()
-		if conds != nil {
-			t.Errorf("%s: replication started", name)
+		if c := conds(); len(c) != 1 || c[0].ID != replica.OffID { // a node in a pair that does not replicate says so
+			t.Errorf("%s: %+v", name, c)
 		}
 	}
 	if len(logged) != 4 {
@@ -184,5 +186,32 @@ func TestTheAlarmStateOfTheActiveNodeIsTakenStrictly(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "alarm: ") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestANodeInAPairThatDoesNotReplicateRaisesTheAlarm(t *testing.T) {
+	pair := config.Config{HA: &config.HA{NodeID: 1}}
+	conds := replicationOffConds(func() (config.Config, bool) { return pair, true })
+	if c := conds(); len(c) != 1 || c[0].ID != replica.OffID || c[0].Detail == "" {
+		t.Fatalf("%+v", c)
+	}
+	for name, run := range map[string]func() (config.Config, bool){
+		"no HA":      func() (config.Config, bool) { return config.Config{}, true },
+		"no running": func() (config.Config, bool) { return config.Config{}, false },
+	} {
+		if c := replicationOffConds(run)(); len(c) != 0 {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+func TestWhenReplicationCannotStartTheAlarmIsWhatIsReturned(t *testing.T) {
+	o := opts(t, "x", 0, errors.New("no such user"))
+	o.running = func() (config.Config, bool) { return config.Config{HA: &config.HA{NodeID: 1}}, true }
+	cs := testStore(t)
+	conds, stop := startReplication(context.Background(), cs, o)
+	stop()
+	if c := conds(); len(c) != 1 || c[0].ID != replica.OffID {
+		t.Fatalf("a node that does not replicate says nothing: %+v", c)
 	}
 }

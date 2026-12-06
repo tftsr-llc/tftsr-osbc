@@ -20,10 +20,12 @@ import (
 const (
 	BehindID  = "ha.replica.behind"
 	RefusedID = "ha.replica.refused"
+	// OffID is raised by a node that is in a pair but does not replicate (see cmd/osbc-api).
+	OffID = "ha.replica.off"
 )
 
 // IDs are the alarms this package decides.
-func IDs() []string { return []string{BehindID, RefusedID} }
+func IDs() []string { return []string{BehindID, RefusedID, OffID} }
 
 // The times: the first retry comes after retryMin and each failure doubles the wait up to retryMax; a standby that has not taken what runs for BehindAfter is behind.
 const (
