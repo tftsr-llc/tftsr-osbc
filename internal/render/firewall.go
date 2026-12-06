@@ -200,6 +200,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 		case config.RoleHA:
 			rules = append(rules, syncRule(c.HA.Link, own4, own6)...) // before the heartbeat rule, which stays the last
 			rules = append(rules, callRule(c.HA.Link, own4, own6)...)
+			rules = append(rules, sessionRule(c.HA.Link, own4, own6)...)
 			rules = append(rules, heartbeatRule(c.HA.Link, own4, own6)...)
 		case config.RoleManagement:
 			rules = append(rules, heartbeatRule(c.HA.Second, own4, own6)...)
@@ -372,6 +373,16 @@ func peerUDPRule(p config.HAPath, own4, own6 []netip.Addr, port int) []string {
 // syncRule lets the peer open the connection on which the pair's configuration travels (the HA link only): from the peer's address on the path to this node's
 // address on it, to the sync port. What comes back on a connection this node opened is let in as any established flow.
 func syncRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	return peerTCPRule(p, own4, own6, config.HASyncPort)
+}
+
+// sessionRule lets the peer's relay write its sessions into this node's database (the HA link only): the same shape as the sync rule, to the database's port.
+func sessionRule(p config.HAPath, own4, own6 []netip.Addr) []string {
+	return peerTCPRule(p, own4, own6, ValkeyPort)
+}
+
+// peerTCPRule is the opening of one TCP connection by the peer, on one path: from the peer's address to this node's address on it, to one port, new connections only.
+func peerTCPRule(p config.HAPath, own4, own6 []netip.Addr, port int) []string {
 	local, err1 := netip.ParseAddr(p.Local)
 	peer, err2 := netip.ParseAddr(p.Peer)
 	if err1 != nil || err2 != nil || local.Is4() != peer.Is4() || local.Zone() != "" || peer.Zone() != "" { // a zone may hold any text: it is no part of a path
@@ -384,7 +395,7 @@ func syncRule(p config.HAPath, own4, own6 []netip.Addr) []string {
 	if !contains(own, local) {
 		return nil
 	}
-	return []string{fmt.Sprintf("%s saddr %s %s daddr %s tcp dport %d ct state new accept", fam, peer, fam, local, config.HASyncPort)}
+	return []string{fmt.Sprintf("%s saddr %s %s daddr %s tcp dport %d ct state new accept", fam, peer, fam, local, port)}
 }
 
 // spoofGuard drops, first in the chain of the link (a packet of an established flow has already been let in by the input chain, and the guard for another address of this host runs before that), a packet that claims an address of the peer on a link that is not the link of that path: the peer's replication and its

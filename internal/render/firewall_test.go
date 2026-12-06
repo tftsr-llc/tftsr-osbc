@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -616,5 +617,53 @@ func TestAPacketThatClaimsThePeersAddressOnAnotherLinkIsDroppedFirst(t *testing.
 	}
 	if r := firewall(t, nicConfig()); strings.Contains(r, "saddr 172.16.0.2 drop") {
 		t.Errorf("a pair's rule without a pair")
+	}
+}
+
+// The peer's relay writes its sessions into this node's database (TCP 6379): the connection is let in on the HA link only, from the peer's address, new
+// connections only, before the heartbeat rule; no other link and no pair-less host has the port open.
+func TestTheSessionDatabasePortIsLetInOnTheHALinkFromThePeerOnly(t *testing.T) {
+	r := haFirewall(t, haNICConfig())
+	ha, mgmt, svc := chainOf(t, r, "eno4"), chainOf(t, r, "bond0"), chainOf(t, r, "eno3.100")
+	if !strings.Contains(ha, "ip saddr 172.16.0.2 ip daddr 172.16.0.1 tcp dport 6379 ct state new accept") {
+		t.Errorf("the HA link:\n%s", ha)
+	}
+	if strings.Contains(mgmt, "6379") || strings.Contains(svc, "6379") {
+		t.Errorf("the port is open on a link that is not the HA link:\n%s\n%s", mgmt, svc)
+	}
+	lines := strings.Split(strings.TrimSpace(ha), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) != "drop" || !strings.Contains(lines[len(lines)-2], "7911") {
+		t.Errorf("the heartbeat rule is no longer the last before the drop:\n%s", ha)
+	}
+	if i := strings.Index(r, "\tchain link_"); i < 0 || strings.Contains(r[:i], "6379") {
+		t.Errorf("the port is in the input chain")
+	}
+	if r := firewall(t, nicConfig()); strings.Contains(r, "6379") {
+		t.Errorf("a database port without a pair:\n%s", r)
+	}
+}
+
+func TestTheSessionDatabaseRuleRefusesWhatCannotBeAPath(t *testing.T) {
+	own4 := []netip.Addr{netip.MustParseAddr("172.16.0.1")}
+	own6 := []netip.Addr{netip.MustParseAddr("fd00:1::1")}
+	for name, p := range map[string]config.HAPath{
+		"local not the link's": {Local: "172.16.0.9", Peer: "172.16.0.2"},
+		"mixed families":       {Local: "172.16.0.1", Peer: "fd00:1::2"},
+		"a text":               {Local: "172.16.0.1", Peer: "172.16.0.2; drop"},
+		"a zone":               {Local: "fd00:1::1", Peer: "fd00:1::2%x accept"},
+	} {
+		if r := sessionRule(p, own4, own6); r != nil {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	r := sessionRule(config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}, own4, own6)
+	if len(r) != 1 || r[0] != "ip6 saddr fd00:1::2 ip6 daddr fd00:1::1 tcp dport 6379 ct state new accept" {
+		t.Errorf("%v", r)
+	}
+}
+
+func TestTheDatabasePortOfTheFirewallIsTheOneTheDatabaseListensOn(t *testing.T) {
+	if !strings.Contains(valkeyConf("172.16.0.1"), fmt.Sprintf("\nport %d\n", ValkeyPort)) {
+		t.Fatal("valkey.conf and the firewall name different ports")
 	}
 }
