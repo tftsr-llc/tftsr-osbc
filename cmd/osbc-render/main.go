@@ -33,8 +33,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", "", "configuration file, or - for standard input")
 	root := fs.String("root", "", "directory to install under (/ on the SBC)")
 	dry := fs.Bool("dry-run", false, "render and validate, list the files, write nothing")
+	repair := fs.Bool("repair-state", false, "only make the quiesce state under -root one the signalling service can start on (run by its unit)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *repair {
+		if *root == "" || *cfgPath != "" || fs.NArg() != 0 {
+			out(stderr, "usage: osbc-render -repair-state -root DIR")
+			return 2
+		}
+		replaced, err := deploy.RepairState(*root)
+		if err != nil {
+			out(stderr, "osbc-render:", err)
+			return 1
+		}
+		if replaced {
+			out(stderr, "osbc-render: the quiesce state was damaged and is replaced: the SBC takes calls. Quiesce it again if that was meant.")
+		}
+		return 0
 	}
 	if *cfgPath == "" || *root == "" || fs.NArg() != 0 {
 		out(stderr, "usage: osbc-render -config FILE|- -root DIR [-dry-run]")

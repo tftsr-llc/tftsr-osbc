@@ -56,12 +56,12 @@ func mustRender(t *testing.T, c config.Config) Files {
 
 func TestProducesAllFiles(t *testing.T) {
 	f := mustRender(t, base())
-	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh", "routes.dbtext", "rtpengine.conf"} {
+	for _, name := range []string{"kamailio.cfg", "routes.cfg", "osbc-egress.js", "kamailio.sysconfig", "osbc-dns.sh", "routes.dbtext", "maint.dbtext", "rtpengine.conf"} {
 		if strings.TrimSpace(f[name]) == "" {
 			t.Errorf("%s is empty", name)
 		}
 	}
-	if len(f) != 7 { // base() has a host name trunk, so there is a resolver script, and routes, so a route table
+	if len(f) != 8 { // base() has a host name trunk, so there is a resolver script, and routes, so a route table
 		t.Errorf("unexpected files: %v", keys(f))
 	}
 }

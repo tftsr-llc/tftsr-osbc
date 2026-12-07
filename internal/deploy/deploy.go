@@ -28,6 +28,7 @@ type target struct {
 	path     string
 	optional bool   // absent from the file set when the configuration does not need it
 	keep     bool   // a file of a package: when the file set lacks it, it is left as it is, never removed
+	once     bool   // state that starts as the generated file: created when missing, then never written, removed or put back
 	group    string // a file that holds a secret: readable by this group (mode 0640) and by nobody else; empty for a world readable file
 }
 
@@ -51,6 +52,7 @@ var targets = map[string]target{
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
+	"maint.dbtext":       {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
 	"osbc.nft":           {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
 	"valkey.conf":        {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
 	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
@@ -65,6 +67,9 @@ const maxInstalled = 8 << 20
 func Installed(root string) (render.Files, error) {
 	out := render.Files{}
 	for name, t := range targets {
+		if t.once {
+			continue
+		}
 		p := filepath.Join(root, t.path)
 		fi, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {
@@ -89,6 +94,9 @@ func Installed(root string) (render.Files, error) {
 // (a link, a directory), because Restore could not put that back as it was.
 func Snapshot(root string) (render.Files, error) {
 	for _, t := range targets {
+		if t.once {
+			continue // not part of a snapshot, so whatever it is does not stop one
+		}
 		fi, err := os.Lstat(filepath.Join(root, t.path))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -120,7 +128,7 @@ func Restore(root string, snap render.Files) error {
 	names := order()
 	for _, name := range names {
 		content, ok := snap[name]
-		if !ok {
+		if !ok || targets[name].once {
 			continue
 		}
 		dest := filepath.Join(root, targets[name].path)
@@ -142,7 +150,7 @@ func Restore(root string, snap render.Files) error {
 		}
 	}
 	for _, name := range names {
-		if _, ok := snap[name]; ok {
+		if _, ok := snap[name]; ok || targets[name].once {
 			continue
 		}
 		if err := os.Remove(filepath.Join(root, targets[name].path)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -271,12 +279,21 @@ func Install(root string, files render.Files) ([]string, error) {
 		sweep(filepath.Join(root, dir))
 	}
 
+	if _, ok := files["maint.dbtext"]; ok {
+		if _, err := RepairState(root); err != nil {
+			return fail(err)
+		}
+	}
+
 	var removals []step // done after every new file is in place: the old kamailio.cfg may still use them
 	for _, name := range order() {
 		dest := filepath.Join(root, targets[name].path)
 		content, ok := files[name]
 		if !ok && targets[name].keep {
 			continue
+		}
+		if targets[name].once {
+			continue // state, written by RepairState below and never reported as a change
 		}
 		if !ok { // an optional file the configuration no longer needs
 			fi, err := os.Lstat(dest)
@@ -527,4 +544,72 @@ func writeTemp(root, dir, name, content string) (string, error) {
 		return "", fmt.Errorf("deploy: %w", err)
 	}
 	return tmp, nil
+}
+
+// RepairState makes the file of the quiesce state one the signalling service can start on: a missing one, or one that is not a whole
+// table (damaged, or not a regular file), becomes the table that takes calls; a good one keeps its content and gets its mode and
+// owner back. replaced is true when a state that was there was thrown away. It does nothing without the directory of the tables.
+// A link is replaced, never written through.
+func RepairState(root string) (replaced bool, err error) {
+	const name = "maint.dbtext"
+	dir := filepath.Dir(targets[name].path)
+	if _, err := os.Lstat(filepath.Join(root, dir)); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if _, err := ensureDirs(root, filepath.ToSlash(dir)); err != nil { // refuses a directory someone else could write
+		return false, err
+	}
+	dest := filepath.Join(root, targets[name].path)
+	content, err := render.MaintenanceTable(0)
+	if err != nil {
+		return false, fmt.Errorf("deploy: %w", err)
+	}
+	fi, err := os.Lstat(dest)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return false, fmt.Errorf("deploy: %w", err)
+	case fi.Mode().IsRegular() && fi.Size() <= maxInstalled:
+		b, err := os.ReadFile(dest) //nolint:gosec // a path of the install table
+		if err != nil {
+			return false, fmt.Errorf("deploy: %w", err)
+		}
+		if render.ValidMaintenanceTable(string(b)) {
+			// never written again: writing back what was just read could undo a quiesce or a resume made in between
+			return false, restoreOwnership(dest, fi)
+		}
+		replaced = true
+	case fi.IsDir(): // a rename cannot replace it
+		if err := os.Rename(dest, fmt.Sprintf("%s.damaged-%d", dest, time.Now().UnixNano())); err != nil {
+			return false, fmt.Errorf("deploy: %w", err)
+		}
+		replaced = true
+	default:
+		replaced = true
+	}
+	tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
+	if err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmp, dest); err != nil { //nolint:gosec // a path of the install table under the installer's root
+		_ = os.Remove(tmp) //nolint:gosec // the file this function made
+		return false, fmt.Errorf("deploy: %w", err)
+	}
+	syncDir(filepath.Dir(dest))
+	return replaced, nil
+}
+
+// restoreOwnership gives a good state file its mode and owner back, leaving its content alone.
+func restoreOwnership(dest string, fi os.FileInfo) error {
+	if fi.Mode().Perm() != fileMode {
+		if err := os.Chmod(dest, fileMode); err != nil {
+			return fmt.Errorf("deploy: %w", err)
+		}
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != fileUID() {
+		if err := os.Lchown(dest, fileUID(), -1); err != nil {
+			return fmt.Errorf("deploy: %w", err)
+		}
+	}
+	return nil
 }

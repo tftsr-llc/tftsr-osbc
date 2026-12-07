@@ -214,3 +214,17 @@ func TestRenderRefusesAReadableTLSKeyAndWritesNothing(t *testing.T) {
 		t.Errorf("a 0640 key was refused: exit %d %s", code, errs)
 	}
 }
+
+// A damaged quiesce state must not keep the signalling service down: both units repair it before they start, as root, and start even
+// if the repair fails.
+func TestTheServiceUnitsRepairTheStateBeforeTheyStart(t *testing.T) {
+	for _, name := range []string{"osbc-hardening.conf", "osbc-hardening-instance.conf"} {
+		b, err := os.ReadFile("../../packaging/sbc/" + name) //nolint:gosec // one of two names of this test
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "\nExecStartPre=-+/usr/sbin/osbc-render -repair-state -root /\n") {
+			t.Errorf("%s does not repair the state", name)
+		}
+	}
+}

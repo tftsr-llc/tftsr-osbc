@@ -13,3 +13,6 @@ firewall-run-*/
 ha-run-*/
 __pycache__/
 .ruff_cache/
+
+# logs of local runs, and the cores of a crash in a test (a process's memory): never in the history
+/.logs/

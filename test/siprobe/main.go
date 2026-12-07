@@ -913,6 +913,53 @@ func (e *env) holdEmergencyCall() string {
 	return e.byeWorks(c, rr)
 }
 
+// quiesceHold keeps a call up while the test quiesces the SBC, then reports what OPTIONS, a new call and a new emergency call are
+// answered, whether any of them reached the trunk, and whether the call that is up can still be ended.
+func (e *env) quiesceHold() string {
+	c, rr, ok := e.establish("q1")
+	if !ok {
+		return "FAIL establish"
+	}
+	signal("established")
+	if !waitFor("continue", 30*time.Second) {
+		return "FAIL no-continue-signal"
+	}
+	answer := func(msg string) (string, string) {
+		e.caller.send(sbcPort, msg)
+		m := e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") })
+		return firstLine(m), strings.Join(headers(m, "Retry-After"), ",")
+	}
+	opts, optsAfter := answer(fmt.Sprintf("OPTIONS sip:%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKquiesceopt\r\nMax-Forwards: 70\r\n"+
+		"From: <sip:p@%s>;tag=o1\r\nTo: <sip:%s>\r\nCall-ID: qopt@probe\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n", e.ip, sbcPort, e.ip, callerPort, e.ip, e.ip))
+	_, plain := e.invite("q2")
+	invite, _ := answer(plain)
+	_, marked := e.invite("q3")
+	emergency, _ := answer(addHeader(marked, "Resource-Priority: esnet.1"))
+	trunk := trunkSaw(e)
+	return fmt.Sprintf("options=%q retry=%q invite=%q emergency=%q trunk=%s bye=%s", opts, optsAfter, invite, emergency, trunk, e.byeWorks(c, rr))
+}
+
+// quiesceRetransmit: an INVITE is admitted (the test holds the media relay, so it is not yet relayed), the SBC is quiesced, and the
+// caller sends the INVITE again. The copy must be absorbed, and the call it belongs to goes on.
+func (e *env) quiesceRetransmit() string {
+	c := &call{id: "qr1", fromTag: "fqr1", ip: e.ip}
+	msg := e.rawInvite(c)
+	e.caller.send(sbcPort, msg)
+	time.Sleep(100 * time.Millisecond)
+	signal("sent")
+	if !waitFor("continue", 10*time.Second) {
+		return "FAIL no-continue-signal"
+	}
+	e.caller.send(sbcPort, msg)
+	refused := func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") }
+	first := e.caller.recvMatching(300*time.Millisecond, refused)
+	signal("resent")
+	if first == "" {
+		first = e.caller.recvMatching(2*time.Second, refused)
+	}
+	return fmt.Sprintf("refused=%q trunk=%s", firstLine(first), trunkSaw(e))
+}
+
 // answerMediaFailure: the media relay dies between the INVITE and the answer.
 func (e *env) answerMediaFailure() string {
 	c := &call{id: "a1", fromTag: "fa1", ip: e.ip}
@@ -2533,6 +2580,10 @@ func main() {
 		res = e.callMedia()
 	case "hold-emergency-call":
 		res = e.holdEmergencyCall()
+	case "quiesce-retransmit":
+		res = e.quiesceRetransmit()
+	case "quiesce-hold":
+		res = e.quiesceHold()
 	case "answer-media-failure":
 		res = e.answerMediaFailure()
 	case "via-1", "via-2", "via-3":

@@ -90,10 +90,8 @@ loadmodule "ctl.so"
 loadmodule "dmq.so"
 {{- end}}
 loadmodule "dialog.so"
-{{- if .Routes}}
-# The text database module must be loaded (and so initialised) before the module that reads the route table through it.
+# The text database module must be loaded (and so initialised) before the module that reads the tables through it.
 loadmodule "db_text.so"
-{{- end}}
 loadmodule "htable.so"
 loadmodule "ipops.so"
 {{- if .Hosts}}
@@ -171,11 +169,13 @@ modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
 modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
+modparam("htable", "db_url", "text://{{.RoutesDir}}")
+# Whether the SBC is quiesced, and the answer it then gives: no entry is not quiesced (route[MAINT]). Never replicated to a peer.
+modparam("htable", "htable", "maint=>size=2;dbmode=0;dbtable={{.MaintTable}};")
 {{- if .Routes}}
 # The routes: number prefix -> the name of the trunk. The table is read from a file when Kamailio
 # starts (the module's text database), not written as script statements: the script parser keeps every statement in private memory
 # and ran out of it at about 1300 of them. Up to MaxRoutes entries, so 2^15 slots.
-modparam("htable", "db_url", "text://{{.RoutesDir}}")
 modparam("htable", "htable", "routes=>size=15;dbmode=0;dbtable={{.RoutesTable}};")
 {{- end}}
 modparam("htable", "htable", "trusted=>size=10;")
@@ -365,11 +365,14 @@ route[FLOOD] {
 			sl_send_reply("503", "Service Unavailable");
 			exit;
 		}
-		$var(sk) = "emergency_admitted";
-		route(STAT_INC);
-		route(LOG_OK_E);
-		if ($var(logok) == 1) {
-			xlog("L_INFO", "emergency INVITE from $si admitted\n");
+		# a quiesced SBC refuses it later (route[MAINT] says so): it is not counted as admitted
+		if ($sht(maint=>code) == $null) {
+			$var(sk) = "emergency_admitted";
+			route(STAT_INC);
+			route(LOG_OK_E);
+			if ($var(logok) == 1) {
+				xlog("L_INFO", "emergency INVITE from $si admitted\n");
+			}
 		}
 		setflag(2);
 		return;
@@ -539,6 +542,40 @@ route[ALT_RURI] {
 }
 
 {{- end}}
+# route[MAINT]: while the SBC is quiesced, refuse with the chosen answer and stop; otherwise return. Called for OPTIONS (so the other
+# side takes the SBC out of service) and for a new call, emergency calls included; never for a call that is up. An entry that is not
+# one of the allowed answers refuses with 503: the entry itself says the SBC is quiesced.
+route[MAINT] {
+	if ($sht(maint=>code) == $null) {
+		return;
+	}
+	$var(mcode) = 503;
+	$var(mreason) = "Service Unavailable";
+	if (is_method("INVITE")) {
+		$var(sk) = "maint_refused";
+		route(STAT_INC);
+	}
+{{- range .DrainAnswers}}
+	if ($sht(maint=>code) == "{{.Code}}") {
+		$var(mcode) = {{.Code}};
+		$var(mreason) = "{{.Reason}}";
+	}
+{{- end}}
+{{- if .Emergency}}
+	if (is_method("INVITE") && isflagset(2)) {
+		route(LOG_OK_EC);
+		if ($var(logok) == 1) {
+			xlog("L_CRIT", "emergency INVITE from $si refused with $var(mcode): the SBC is quiesced\n");
+		}
+	}
+{{- end}}
+	if ($var(mcode) == 503) {
+		append_to_reply("Retry-After: 60\r\n");
+	}
+	sl_send_reply("$var(mcode)", "$var(mreason)");
+	exit;
+}
+
 # route[STAT_INC]: adds one to the counter named by $var(sk) in the stats table (readable with kamcmd).
 route[STAT_INC] {
 	sht_lock("stats=>$var(sk)");
@@ -636,6 +673,7 @@ request_route {
 		exit;
 	}
 	if (is_method("OPTIONS") && uri == myself && $rU == $null) {
+		route(MAINT);
 		sl_send_reply("200", "OK");
 		exit;
 	}
@@ -787,6 +825,17 @@ request_route {
 		}
 		sht_unlock("calls=>$var(ckey)");
 		sl_send_reply("482", "Loop Detected");
+		exit;
+	}
+	# A quiesced SBC refuses here: a retransmission of a call admitted before the quiesce was absorbed above (a refusal would end the
+	# caller's side of a call that goes on), and nothing of a new call exists yet. The last lines are for a resume between this reading and
+	# the route's own: the slot's lock is given up, so the call is not taken; it is told to try again at once (over TCP or TLS nothing
+	# is retransmitted, so silence would hold the caller for 32 s).
+	if ($sht(maint=>code) != $null) {
+		sht_unlock("calls=>$var(ckey)");
+		route(MAINT);
+		append_to_reply("Retry-After: 1\r\n");
+		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
 	$sht(calls=>$var(ckey)) = $via0(branch);
@@ -1721,6 +1770,8 @@ type mainData struct {
 	Routes             bool     // the configuration has routes: the route table is loaded from a file
 	RoutesDir          string   // the directory of the text database that holds it
 	RoutesTable        string   // the table (the file) in that directory
+	MaintTable         string   // the table of the quiesce state, in the same directory
+	DrainAnswers       []answer // the refusals a quiesced SBC may give
 	TLSConfigPath      string
 	IPv6               bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
@@ -1813,6 +1864,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
+	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
 		return nil, err
@@ -1834,6 +1886,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 			files["valkey.conf"] = valkeyConf(c.HA.Link.Local, rt.SessionPassword)
 		}
 	}
+	notQuiesced, err := MaintenanceTable(0)
+	if err != nil {
+		return nil, err
+	}
+	files["maint.dbtext"] = notQuiesced
 	if d.Routes {
 		files["routes.dbtext"] = routesTable(c)
 	}

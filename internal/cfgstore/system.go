@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -236,6 +237,14 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 		if err := a.FirewallHostCheck(c); err != nil {
 			return err
 		}
+	}
+	// before Install, which would do the same without a word
+	replaced, err := deploy.RepairState(a.Root)
+	if err != nil {
+		return err
+	}
+	if replaced {
+		log.Print("cfgstore: the quiesce state was damaged and is replaced: the SBC takes calls. Quiesce it again if that was meant.")
 	}
 	changed, err := deploy.Install(a.Root, files)
 	if err != nil {

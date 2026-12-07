@@ -300,6 +300,10 @@ func newSBC(t *testing.T) *sbc {
 		if t.Failed() {
 			log, _ := os.ReadFile(filepath.Join(dir, "kamailio.log")) //nolint:gosec // path built from a directory this test created
 			t.Logf("kamailio log:\n%s", log)
+			// the work directory is removed after the test: a crash's core is kept beside the logs of the run
+			if kept := keepCores(dir, filepath.Join("..", "..", ".logs", "cores", s.name)); len(kept) > 0 {
+				t.Logf("cores of the crash: %v", kept)
+			}
 		}
 		_, _ = run(30*time.Second, "", nil, "docker", "rm", "-f", s.name)
 	})
@@ -361,6 +365,16 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 			t.Fatal(err)
 		}
 	}
+	quiesced := strings.Contains(files["maint.dbtext"], ":code:")
+	if tbl, ok := files["maint.dbtext"]; ok {
+		delete(files, "maint.dbtext")
+		if err := os.MkdirAll(filepath.Join(dir, "dbtext"), 0o755); err != nil { //nolint:gosec // fixture read by a container
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "dbtext", MaintenanceDBTable), []byte(tbl), 0o644); err != nil { //nolint:gosec // fixture read by a container
+			t.Fatal(err)
+		}
+	}
 	for fname, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, fname), []byte(content), 0o644); err != nil { //nolint:gosec // fixture read by a container
 			t.Fatal(err)
@@ -370,11 +384,12 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "kamailio -DD -E -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
 		t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && strings.Contains(out, "RESULT SIP/2.0 200") {
+		// a table that quiesces from the start answers OPTIONS with the refusal
+		if out, err := s.exec("/work/siprobe", s.ip, "options"); err == nil && (strings.Contains(out, "RESULT SIP/2.0 200") || quiesced && strings.Contains(out, "RESULT SIP/2.0 ")) {
 			return
 		}
 		if time.Now().After(deadline) {

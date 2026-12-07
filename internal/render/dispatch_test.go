@@ -88,8 +88,8 @@ func TestWithoutRoutesThereIsNoRouteTable(t *testing.T) {
 	c := base()
 	c.Routes = nil
 	f := mustRender(t, c)
-	if _, ok := f["routes.dbtext"]; ok || strings.Contains(f["kamailio.cfg"], "db_text") || strings.Contains(f["kamailio.cfg"], "routes=>") {
-		t.Error("no routes, so no table and no database module")
+	if _, ok := f["routes.dbtext"]; ok || strings.Contains(f["kamailio.cfg"], "routes=>") {
+		t.Error("no routes, so no route table")
 	}
 }
 
