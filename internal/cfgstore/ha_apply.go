@@ -5,7 +5,8 @@ package cfgstore
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -106,7 +107,11 @@ func (a *SystemApplier) syncHA(c config.Config) {
 		if service("disable") != nil {
 			return
 		}
-		_ = service("database-disable") // a database that will not stop is told and does not keep the file: the HA service is already stopped
+		// a database that will not stop is told and does not keep the file (the HA service is already stopped), and its marker stays: if the pair comes back while
+		// that database still runs on the old file, the marker is what tells that it must be restarted
+		if service("database-disable") == nil {
+			_ = os.Remove(filepath.Join(a.Root, databaseMarker))
+		}
 		if err := os.Remove(path); err != nil {
 			logf("the file could not be removed: %v", err)
 		}
@@ -140,22 +145,56 @@ func (a *SystemApplier) syncHA(c config.Config) {
 	// the database after the HA service: a start that stalls must not use the time a hand-over needs, and its failure (the address of the link is not up yet) is told
 	// and does not keep the HA service from the change
 	_ = service("database-enable")
-	if changed && hadOld && linkAddressChanged(old, rt) { // the database is bound to that address
-		_ = service("database-restart")
-	}
+	// the database reads its file when it starts: another file (the password, the address it is bound to) is in effect only after a restart. What it last started
+	// on is noted (a hash of the file) once the restart worked (a first start is noted as it is), so that a restart that could not be done in the apply that changed the file (the service did not
+	// enable, the file of the runtime could not be written) is still done by the next one; a file that is the one it started on leaves it alone, because a
+	// restart empties the sessions the peer's relay keeps there
+	a.restartDatabaseIfFileChanged(hadOld, service, logf)
 }
 
-// linkAddressChanged says whether the runtime in old (as it was written) has another address of this node on the HA link than rt. A file that cannot be read says yes.
-func linkAddressChanged(old []byte, rt ha.Runtime) bool {
-	var o struct {
-		Link struct {
-			Local string `json:"local"`
-		} `json:"link"`
+// databaseMarker is where the hash of the file the database last started on is kept (the state folder of the helper, which only root writes).
+const databaseMarker = "var/lib/osbc-apply/valkey.conf.sha256"
+
+// restartDatabaseIfFileChanged restarts the database when the installed file is not the one it started on, and notes the file it started on. Without a note
+// (the marker is missing) a pair that was already set up is restarted once (an upgrade: the database runs on a file from before this note, or an earlier apply never
+// got as far as the database), and a pair that is being set up now is only noted: "database-enable" has started the database on the file as it is. A marker that is
+// there, for a pair being set up again, means that the database of the earlier pair may still be running on its old file (its stop failed): it is restarted.
+func (a *SystemApplier) restartDatabaseIfFileChanged(hadOld bool, service func(string) error, logf func(string, ...any)) {
+	b, exists, err := readRuntimeFile(filepath.Join(a.Root, "etc/valkey/valkey.conf")) // the installed file: a regular file, never a link, read up to a limit
+	if err != nil {
+		logf("the file of the database could not be read, so whether it needs a restart is not known: %v", err)
+		return
 	}
-	if err := json.Unmarshal(old, &o); err != nil {
-		return true
+	if !exists {
+		return
 	}
-	return o.Link.Local != rt.Link.Local.String()
+	sum := sha256.Sum256(b)
+	now := hex.EncodeToString(sum[:])
+	marker := filepath.Join(a.Root, databaseMarker)
+	// a marker that is not a regular file (a link, a pipe) or cannot be read is as good as none: it is replaced below
+	had, noted, merr := readRuntimeFile(marker)
+	noted = noted && merr == nil
+	if noted && string(had) == now {
+		return
+	}
+	// a place to note it must be there before the restart: a database restarted by every apply, because the note cannot be kept, would never keep its sessions
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		logf("the database's marker could not be made, so it is not restarted: %v", err)
+		return
+	}
+	probe, err := os.CreateTemp(filepath.Dir(marker), ".osbc-probe-*")
+	if err != nil {
+		logf("the database's marker cannot be written, so it is not restarted: %v", err)
+		return
+	}
+	_ = probe.Close()
+	_ = os.Remove(probe.Name())
+	if (noted || hadOld) && service("database-restart") != nil {
+		return // not noted: the next apply tries again
+	}
+	if err := writeRuntimeFile(filepath.Dir(marker), marker, []byte(now)); err != nil { // a new file renamed over the old one, never written through a link
+		logf("the database's marker could not be written: %v", err)
+	}
 }
 
 // readRuntimeFile reads the file the service reads. A path that is a link or not a regular file is an error (root must not write through it).

@@ -202,7 +202,8 @@ func TestAnEnableOrADisableThatFailedIsTriedAgain(t *testing.T) {
 	if err := a.Apply(pairNode()); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,enable,database-enable" {
+	// the database was never started on its file by the apply that failed (nothing is noted), so the next one starts it and restarts it once, which empties nothing
+	if strings.Join(calls.actions, ",") != "enable,enable,database-enable,database-restart" {
 		t.Fatalf("an enable that failed was not tried again: %v", calls.actions)
 	}
 	// the end of the pair with a disable that fails: the file stays (so the service is not left running with no file to say so), and the next apply tries again
@@ -217,7 +218,7 @@ func TestAnEnableOrADisableThatFailedIsTriedAgain(t *testing.T) {
 	if err := a.Apply(cfg(5071)); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,enable,database-enable,disable,disable,database-disable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,enable,database-enable,database-restart,disable,disable,database-disable" {
 		t.Errorf("%v", calls.actions)
 	}
 	if _, err := os.Stat(runtimeFile(root)); !os.IsNotExist(err) {
@@ -387,5 +388,176 @@ func TestTheTmpfilesOfTheDatabaseKeepItsFolderTheInstallers(t *testing.T) {
 	}
 	if !found {
 		t.Error("no line for /etc/valkey")
+	}
+}
+
+// The database reads its file when it starts: a file that changed (the password, the address it listens on) is not in effect until it is restarted, and a file that did
+// not change is no reason to cut the sessions of the peer's relay.
+func TestTheSessionDatabaseIsRestartedWhenItsFileChangesAndNotOtherwise(t *testing.T) {
+	a, calls, root := haApplier(t)
+	pw := strings.Repeat("ab", 32)
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{SessionPassword: pw} }
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(pairNode()); err != nil { // the same again
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable" {
+		t.Fatalf("an apply that changed nothing: %s", got)
+	}
+	beforeB, _ := os.ReadFile(filepath.Join(root, "etc/valkey/valkey.conf")) //nolint:gosec // test path
+	before := string(beforeB)
+	pw = strings.Repeat("cd", 32) // another key: another password
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	afterB, _ := os.ReadFile(filepath.Join(root, "etc/valkey/valkey.conf")) //nolint:gosec // test path
+	if string(afterB) == before {
+		t.Fatal("the file did not change with the password")
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable,enable,database-enable,database-restart" {
+		t.Fatalf("a changed file of the database: %s", got)
+	}
+}
+
+// A change of the file whose restart could not be done in the apply that made it (the HA service would not enable) is done by the next apply, which finds the file
+// is not the one the database started on.
+func TestARestartOfTheDatabaseThatCouldNotBeDoneIsDoneByTheNextApply(t *testing.T) {
+	a, calls, _ := haApplier(t)
+	pw := strings.Repeat("ab", 32)
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{SessionPassword: pw} }
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	pw = strings.Repeat("cd", 32)
+	calls.failing = map[string]error{"enable": errors.New("timeout")}
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	calls.failing = nil
+	calls.actions = nil
+	if err := a.Apply(pairNode()); err != nil { // the file is already the new one
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,database-restart" {
+		t.Fatalf("the restart was lost: %s", got)
+	}
+	calls.actions = nil
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable" {
+		t.Fatalf("a restart again: %s", got)
+	}
+	// a restart that fails is not noted, so the next apply tries again
+	pw = strings.Repeat("ef", 32)
+	calls.failing = map[string]error{"database-restart": errors.New("stop failed")}
+	calls.actions = nil
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	calls.failing, calls.actions = nil, nil
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,database-restart" {
+		t.Fatalf("a failed restart was taken for done: %s", got)
+	}
+}
+
+// A pair that is taken away and comes back: a database that was stopped starts on the new file as it is; one whose stop failed may still run on the old file, and
+// is restarted. A node set up before the marker existed (a runtime file, no marker) and a marker that is garbage are restarted once.
+func TestTheDatabaseOfAPairThatIsRemovedAndComesBackIsOnTheNewFile(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failDisable  bool
+		wantRestarts int
+	}{{"stopped", false, 0}, {"its stop failed", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, calls, root := haApplier(t)
+			pw := strings.Repeat("ab", 32)
+			a.Runtime = func(config.Config) render.Runtime { return render.Runtime{SessionPassword: pw} }
+			if err := a.Apply(pairNode()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.failDisable {
+				calls.failing = map[string]error{"database-disable": errors.New("stop failed")}
+			}
+			if err := a.Apply(cfg(5070)); err != nil { // the pair ends
+				t.Fatal(err)
+			}
+			calls.failing, calls.actions = nil, nil
+			pw = strings.Repeat("cd", 32)
+			if err := a.Apply(pairNode()); err != nil {
+				t.Fatal(err)
+			}
+			n := strings.Count(strings.Join(calls.actions, ","), "database-restart")
+			if n != tc.wantRestarts {
+				t.Fatalf("%d restarts: %v", n, calls.actions)
+			}
+			if _, err := os.Stat(filepath.Join(root, databaseMarker)); err != nil {
+				t.Errorf("the file the database started on is not noted: %v", err)
+			}
+		})
+	}
+}
+
+func TestANodeWithoutAMarkerOrWithAGarbageOneIsRestartedOnceAndNotedAfterwards(t *testing.T) {
+	a, calls, root := haApplier(t)
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, databaseMarker)
+	for name, prep := range map[string]func(){
+		"no marker":  func() { _ = os.Remove(marker) },
+		"a garbage":  func() { _ = os.WriteFile(marker, []byte("not a hash"), 0o600) },
+		"an empty":   func() { _ = os.WriteFile(marker, nil, 0o600) },
+		"a longer":   func() { _ = os.WriteFile(marker, []byte(strings.Repeat("a", 5000)), 0o600) },
+		"a link one": func() { _ = os.Remove(marker); _ = os.Symlink("/nonexistent", marker) },
+	} {
+		prep()
+		calls.actions = nil
+		if err := a.Apply(pairNode()); err != nil {
+			t.Fatal(name, err)
+		}
+		if n := strings.Count(strings.Join(calls.actions, ","), "database-restart"); n != 1 {
+			t.Errorf("%s: %d restarts: %v", name, n, calls.actions)
+		}
+		calls.actions = nil
+		if err := a.Apply(pairNode()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(calls.actions, ","), "database-restart") {
+			t.Errorf("%s: restarted again: %v", name, calls.actions)
+		}
+	}
+}
+
+// A marker that cannot be kept must not make every apply restart the database (each restart empties the sessions the peer's relay keeps there).
+func TestADatabaseWhoseMarkerCannotBeKeptIsNotRestartedByEveryApply(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	a, calls, root := haApplier(t)
+	if err := a.Apply(pairNode()); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, filepath.Dir(databaseMarker))
+	if err := os.Remove(filepath.Join(root, databaseMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a test: a folder that cannot be written
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // the test's own folder
+	for i := 0; i < 3; i++ {
+		calls.actions = nil
+		if err := a.Apply(pairNode()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(calls.actions, ","), "database-restart") {
+			t.Fatalf("apply %d restarted the database: %v", i, calls.actions)
+		}
 	}
 }
