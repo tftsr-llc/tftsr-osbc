@@ -69,11 +69,11 @@ func TestRunHandlesTheRequestAndSaysSo(t *testing.T) {
 	f := &fake{}
 	done := make(chan error, 1)
 	go func() {
-		done <- (&applyspool.Client{Dir: dir, Timeout: 20 * time.Second, Poll: 5 * time.Millisecond}).Apply(cfg())
+		done <- (&applyspool.Client{Dir: dir, Timeout: patience, Poll: 5 * time.Millisecond}).Apply(cfg())
 	}()
 	var code int
 	var out, errs string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(dir, applyspool.RequestFile)); err == nil {
 			code, out, errs = runCmd(f, "run", "-spool", dir, "-owner", me(t), "-root", t.TempDir(), "-state-dir", t.TempDir(), "-min-interval", "0s")
 			break
@@ -99,11 +99,11 @@ func TestARefusedConfigurationIsAnAnswerAndAFailureOfTheRun(t *testing.T) {
 	f := &fake{err: errors.New("the kamailio check refused the configuration")}
 	done := make(chan error, 1)
 	go func() {
-		done <- (&applyspool.Client{Dir: dir, Timeout: 20 * time.Second, Poll: 5 * time.Millisecond}).Apply(cfg())
+		done <- (&applyspool.Client{Dir: dir, Timeout: patience, Poll: 5 * time.Millisecond}).Apply(cfg())
 	}()
 	var code int
 	var out string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(dir, applyspool.RequestFile)); err == nil {
 			code, out, _ = runCmd(f, "run", "-spool", dir, "-owner", me(t), "-root", t.TempDir(), "-state-dir", t.TempDir(), "-min-interval", "0s")
 			break
@@ -218,10 +218,10 @@ func TestTheJournalNamesTheConfigurationThatWasApplied(t *testing.T) {
 	dir := spool(t)
 	done := make(chan error, 1)
 	go func() {
-		done <- (&applyspool.Client{Dir: dir, Timeout: 20 * time.Second, Poll: 5 * time.Millisecond}).Apply(cfg())
+		done <- (&applyspool.Client{Dir: dir, Timeout: patience, Poll: 5 * time.Millisecond}).Apply(cfg())
 	}()
 	var out string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(dir, applyspool.RequestFile)); err == nil {
 			_, out, _ = runCmd(&fake{}, "run", "-spool", dir, "-owner", me(t), "-state-dir", t.TempDir())
 			break

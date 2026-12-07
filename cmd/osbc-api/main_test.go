@@ -270,7 +270,7 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 			strings.NewReader(""), out, errb)
 	}()
 	var addr string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
 			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
 			break
@@ -280,7 +280,7 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 		cancel()
 		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
 	}
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	cl := &http.Client{Timeout: patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	call := func(method, path, token string, body any) (int, map[string]any) {
 		var rd io.Reader
 		if body != nil {
@@ -345,7 +345,7 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 		if code != 0 {
 			t.Errorf("exit %d after a graceful stop: %s", code, errb.String())
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the service did not stop")
 	}
 	// the service held the stores, so the host commands could not run beside it; now they can
@@ -368,7 +368,7 @@ func TestHostCommandsCannotRunBesideTheService(t *testing.T) {
 			"-config-dir", filepath.Join(e.state, "config"), "-root", filepath.Join(e.state, "root")},
 			strings.NewReader(""), out, &safeBuf{})
 	}()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && !strings.Contains(out.String(), "listening on"); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline) && !strings.Contains(out.String(), "listening on"); time.Sleep(50 * time.Millisecond) {
 	}
 	code, _, errs := e.run(pw1+"\n", "user", "create", "-name", "bob", "-role", "viewer")
 	cancel()
@@ -479,7 +479,7 @@ func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
 			"-syslog-addr", collector, "-syslog-ca", cert}, strings.NewReader(""), out, errb)
 	}()
 	var addr string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
 			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
 			break
@@ -489,7 +489,7 @@ func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
 		cancel()
 		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
 	}
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	cl := &http.Client{Timeout: patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	post := func(path, token string, body any) map[string]any {
 		b, _ := json.Marshal(body)
 		req, _ := http.NewRequestWithContext(context.Background(), "POST", "https://"+addr+path, bytes.NewReader(b))
@@ -510,7 +510,7 @@ func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
 	tok := post("/v1/password", m["token"].(string), map[string]string{"old_password": pw1, "new_password": "a much better password"})["token"].(string)
 	want := func(sub string) {
 		t.Helper()
-		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			for _, msg := range messages() {
 				if strings.Contains(msg, sub) {
 					return
@@ -524,7 +524,7 @@ func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
 	req, _ := http.NewRequestWithContext(context.Background(), "GET", "https://"+addr+"/v1/status", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	var fw map[string]any
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		resp, err := cl.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -546,7 +546,7 @@ func TestServeForwardsTheAuditLogToACollectorAndReportsIt(t *testing.T) {
 		if code != 0 {
 			t.Errorf("exit %d: %s", code, errb.String())
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the service did not stop")
 	}
 	if _, err := os.Stat(filepath.Join(e.state, "forward.state")); err != nil {
@@ -609,7 +609,7 @@ func TestServeAsAnUnprivilegedServiceAppliesThroughTheSpool(t *testing.T) {
 			"-config-dir", filepath.Join(e.state, "config"), "-apply-spool", spool}, strings.NewReader(""), out, errb)
 	}()
 	var addr string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if _, a, ok := strings.Cut(out.String(), "listening on "); ok {
 			addr = strings.TrimSpace(strings.SplitN(a, "\n", 2)[0])
 			break
@@ -619,7 +619,7 @@ func TestServeAsAnUnprivilegedServiceAppliesThroughTheSpool(t *testing.T) {
 		cancel()
 		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
 	}
-	cl := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	cl := &http.Client{Timeout: patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	call := func(method, path, token string, body any) (int, map[string]any) {
 		var rd io.Reader
 		if body != nil {
@@ -669,7 +669,7 @@ func TestServeAsAnUnprivilegedServiceAppliesThroughTheSpool(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the service did not stop")
 	}
 }
@@ -724,7 +724,7 @@ func TestMetricsAreWrittenToAnInfluxChannelAndAFailureIsReportedOnce(t *testing.
 	// wait for the conditions, not for fixed times: a loaded machine (CI, -race) is slow to run a 10 ms ticker
 	waitFor := func(what string, cond func() bool) {
 		t.Helper()
-		for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(patience); !cond(); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatalf("timed out waiting for %s", what)
 			}
