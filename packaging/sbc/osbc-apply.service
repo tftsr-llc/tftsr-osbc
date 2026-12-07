@@ -7,7 +7,10 @@ Description=OSBC apply helper (installs the configuration the management service
 
 [Service]
 Type=oneshot
-SupplementaryGroups=osbc
+# osbc: the spool; osbc-ha: the derived password of the session database of a pair, which osbc-ha-password.service leaves in a file of that group (the key itself is
+# readable by that user alone); ngcp-rtpengine: the relay's configuration, which holds that password and is given to that group (a file may be given to a group its
+# owner is a member of; the unit has no capability to give it to any other)
+SupplementaryGroups=osbc osbc-ha ngcp-rtpengine
 # the time of the last apply (the limit on how often the signalling service is restarted) is kept here
 StateDirectory=osbc-apply
 StateDirectoryMode=0700

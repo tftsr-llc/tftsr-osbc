@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -44,7 +45,7 @@ func main() {
 }
 
 func usage(stderr io.Writer) int {
-	_, _ = fmt.Fprintln(stderr, "usage: osbc-ha run [-runtime FILE] [-key FILE] [-epoch FILE] [-status FILE]\n       osbc-ha genkey FILE   (makes the key of a pair: copy it to the peer over a channel you trust)")
+	_, _ = fmt.Fprintln(stderr, "usage: osbc-ha run [-runtime FILE] [-key FILE] [-epoch FILE] [-status FILE]\n       osbc-ha genkey FILE   (makes the key of a pair: copy it to the peer over a channel you trust)\n       osbc-ha session-password [-key FILE] [-out FILE]   (the password of the session database, for the installer)")
 	return 2
 }
 
@@ -85,10 +86,74 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		}
 		_, _ = fmt.Fprintln(stdout, "key written to", args[1])
 		return 0
+	case "session-password":
+		return sessionPassword(args[1:], stdout, stderr)
 	case "run":
 		return runService(args[1:], stderr, e)
 	}
 	return usage(stderr)
+}
+
+// sessionPassword derives the password of the session database of the pair from the key and prints it, or with -out writes it (mode 0640, to the group of the
+// user: the installer, which is a member of that group and has no other way to read it, takes it from there). The key itself is read by this program alone.
+func sessionPassword(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("session-password", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	keyPath := fs.String("key", defaultKey, "the key of the pair")
+	out := fs.String("out", "", "write the password to this file (mode 0640, replaced whole) instead of printing it")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	key, err := ha.LoadKey(*keyPath)
+	if err == nil {
+		var pw string
+		if pw, err = ha.SessionPassword(key); err == nil {
+			if *out == "" {
+				_, _ = fmt.Fprintln(stdout, pw)
+				return 0
+			}
+			if err = writePasswordFile(*out, pw+"\n"); err == nil {
+				return 0
+			}
+		}
+	}
+	if *out != "" {
+		_ = os.Remove(*out) // a password of an earlier key must not outlive the key it came from
+	}
+	_, _ = fmt.Fprintln(stderr, "osbc-ha:", err)
+	return 1
+}
+
+// writePasswordFile replaces the file whole: a new file in its directory, mode 0640 whatever the umask, synced, renamed.
+func writePasswordFile(path, content string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".osbc-pw-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	fail := func(err error) error {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(0o640); err != nil {
+		return fail(err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func runService(args []string, stderr io.Writer, e env) int {

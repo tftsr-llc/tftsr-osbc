@@ -814,3 +814,90 @@ func TestTheFirewallRulesAreInstalledWhereTheBootUnitLoadsThemAndAreOptional(t *
 		t.Error("a configuration without interfaces has no rules file")
 	}
 }
+
+// The relay's file holds the password of the session database of a pair, so it is readable by the relay's group and nobody else; every other file stays world readable.
+func TestTheRelaysFileIsReadableByTheRelaysGroupOnly(t *testing.T) {
+	var asked []string
+	old, oldRoot, oldHas := setGroup, groupRoot, hasGroup
+	t.Cleanup(func() { setGroup, groupRoot, hasGroup = old, oldRoot, oldHas })
+	setGroup = func(_ *os.File, group string) error { asked = append(asked, group); return nil }
+	hasGroup = func(os.FileInfo, string) bool { return true }
+	root := t.TempDir()
+	groupRoot = root
+	f := files()
+	f["rtpengine.conf"] = "redis = secret@127.0.0.1:6379/1\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != "ngcp-rtpengine" {
+		t.Fatalf("groups set: %v", asked)
+	}
+	for p, want := range map[string]os.FileMode{"etc/rtpengine/rtpengine.conf": 0o640, "etc/kamailio/routes.cfg": 0o644} {
+		fi, err := os.Stat(filepath.Join(root, p))
+		if err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", p, fi, err)
+		}
+	}
+	// a file that is there with the same content but readable by everyone is replaced
+	if err := os.Chmod(filepath.Join(root, "etc/rtpengine/rtpengine.conf"), 0o644); err != nil { //nolint:gosec // a test: the old, open mode
+		t.Fatal(err)
+	}
+	changed, err := Install(root, f)
+	if err != nil || len(changed) != 1 || changed[0] != "rtpengine.conf" {
+		t.Fatalf("%v %v", changed, err)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	// the same again changes nothing
+	if changed, err := Install(root, f); err != nil || len(changed) != 0 {
+		t.Errorf("%v %v", changed, err)
+	}
+	// a restore puts it back the same way
+	if err := os.Remove(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(root, render.Files{"rtpengine.conf": "back\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); fi.Mode().Perm() != 0o640 {
+		t.Errorf("restored with mode %v", fi.Mode().Perm())
+	}
+}
+
+func TestAFileThatCannotBeGivenToItsGroupIsNotInstalledAndNothingChanges(t *testing.T) {
+	old, oldRoot := setGroup, groupRoot
+	t.Cleanup(func() { setGroup, groupRoot = old, oldRoot })
+	setGroup = func(*os.File, string) error { return errors.New("no such group") }
+	root := t.TempDir()
+	groupRoot = root
+	f := files()
+	f["rtpengine.conf"] = "redis = secret@127.0.0.1:6379/1\n"
+	if _, err := Install(root, f); err == nil {
+		t.Fatal("installed")
+	}
+	for _, p := range []string{"etc/rtpengine/rtpengine.conf", "etc/kamailio/kamailio.cfg"} {
+		if _, err := os.Lstat(filepath.Join(root, p)); err == nil {
+			t.Errorf("%s was written", p)
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(root, "etc/*/.osbc-*")); len(m) != 0 {
+		t.Errorf("left over: %v", m)
+	}
+}
+
+// A tree that is not the host's (a build into a directory, a test) has the relay's file with its mode and without a group that belongs to another machine.
+func TestAnotherRootThanTheHostsGetsTheModeButNoGroup(t *testing.T) {
+	old := setGroup
+	t.Cleanup(func() { setGroup = old })
+	setGroup = func(*os.File, string) error { return errors.New("the group of this machine was asked for") }
+	root := t.TempDir()
+	f := files()
+	f["rtpengine.conf"] = "redis = secret@127.0.0.1:6379/1\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+}

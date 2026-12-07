@@ -72,3 +72,47 @@ func TestTheSessionDatabaseUnitIsAPairsAndIsHardened(t *testing.T) {
 		t.Error("the database must not be enabled in the image: only a pair has one")
 	}
 }
+
+// The relay's configuration is no longer world readable (it holds the password of the session database): the two helpers that read its ports are of the relay's
+// group, and no other unit of the image is given it by accident.
+func TestTheHelpersThatReadTheRelaysPortsAreOfTheRelaysGroup(t *testing.T) {
+	for _, f := range []string{"osbc-sigstatus.service", "osbc-reaper.service"} {
+		b, err := os.ReadFile("../../packaging/sbc/" + f) //nolint:gosec // a fixed list of files of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), " ngcp-rtpengine\n") && !strings.Contains(string(b), "\nSupplementaryGroups=ngcp-rtpengine\n") {
+			t.Errorf("%s cannot read the relay's configuration", f)
+		}
+	}
+}
+
+// The installer has no capability: it cannot become another user, nor give a file to a group it is not in. So the password of the session database is left for it by
+// a unit that runs as the key's user, in a file of that user's group, and the installer is a member of that group and of the relay's.
+func TestTheInstallerCanGetThePasswordAndGiveTheRelaysFileToItsGroupWithoutAnyCapability(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile("../../packaging/sbc/" + f) //nolint:gosec // a fixed list of files of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	apply := read("osbc-apply.service")
+	if !strings.Contains(apply, "\nSupplementaryGroups=osbc osbc-ha ngcp-rtpengine\n") || !strings.Contains(apply, "\nCapabilityBoundingSet=\n") {
+		t.Errorf("osbc-apply.service:\n%s", apply)
+	}
+	u := read("osbc-ha-password.service")
+	for _, want := range []string{
+		"\nUser=osbc-ha\n", "\nGroup=osbc-ha\n", "\nType=oneshot\n", "\nRuntimeDirectory=osbc-ha-password\n", "\nRuntimeDirectoryMode=0750\n", "\nRuntimeDirectoryPreserve=yes\n", "\nUMask=0027\n",
+		"\nExecStart=/usr/sbin/osbc-ha session-password -out /run/osbc-ha-password/password\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n", "\nPrivateNetwork=yes\n",
+		"\nProtectSystem=strict\n", "\nReadWritePaths=/run/osbc-ha-password\n", "\nRestrictAddressFamilies=AF_UNIX\n", "\nSystemCallFilter=@system-service\n",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("osbc-ha-password.service lacks %q", strings.TrimSpace(want))
+		}
+	}
+	cf := read("Containerfile")
+	if strings.Count(cf, "osbc-ha-password.service") < 3 {
+		t.Error("the Containerfile does not install, own and set the mode of osbc-ha-password.service")
+	}
+}

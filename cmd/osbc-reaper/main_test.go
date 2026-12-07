@@ -141,8 +141,10 @@ func TestTheShippedUnitsRunItAsAUserOfItsOwnWithNothingButTheLoopback(t *testing
 			t.Errorf("osbc-reaper.service lacks %q", strings.TrimSpace(want))
 		}
 	}
-	if strings.Contains(unit, "SupplementaryGroups") {
-		t.Error("the reaper is in no group of the signalling service: it reads a file the helper publishes, and deletes only relay sessions")
+	// no group of the signalling service (it reads a file the helper publishes, and deletes only relay sessions); the relay's group only reads the relay's
+	// configuration (its control port)
+	if strings.Count(unit, "SupplementaryGroups") != 1 || !strings.Contains(unit, "\nSupplementaryGroups=ngcp-rtpengine\n") {
+		t.Error("the reaper is in the relay's group and no other")
 	}
 	if timer := read("packaging/sbc/osbc-reaper.timer"); !strings.Contains(timer, "\nOnUnitActiveSec=60s\n") || !strings.Contains(timer, "\nUnit=osbc-reaper.service\n") {
 		t.Errorf("the timer:\n%s", timer)

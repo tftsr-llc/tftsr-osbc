@@ -81,7 +81,7 @@ func unitLines(t *testing.T, rel string) map[string]bool {
 // The helper runs as root, so its unit gives it nothing it does not need: no capabilities, no network, nothing writable but its own directory.
 func TestTheShippedUnitIsAsNarrowAsTheHelperIs(t *testing.T) {
 	svc := unitLines(t, "packaging/sbc/osbc-sigstatus.service")
-	for _, want := range []string{"ExecStart=/usr/sbin/osbc-sigstatus publish", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "IPAddressDeny=any", "ProtectSystem=strict", "User=osbc-sigstatus", "SupplementaryGroups=kamailio", "ReadWritePaths=/run/osbc-sigstatus",
+	for _, want := range []string{"ExecStart=/usr/sbin/osbc-sigstatus publish", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "IPAddressDeny=any", "ProtectSystem=strict", "User=osbc-sigstatus", "SupplementaryGroups=kamailio ngcp-rtpengine", "ReadWritePaths=/run/osbc-sigstatus",
 		"RestrictAddressFamilies=AF_UNIX", "MemoryDenyWriteExecute=yes", "PrivateDevices=yes", "TimeoutStartSec=60"} {
 		if !svc[want] {
 			t.Errorf("osbc-sigstatus.service lacks %q", want)

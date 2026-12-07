@@ -327,7 +327,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	}
 	var files Files
 	if s.ent != nil {
-		f, err := KamailioFor(c, *s.ent)
+		f, err := KamailioWith(c, *s.ent, Runtime{SessionPassword: testSessionPassword})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -3240,7 +3240,7 @@ func TestNestedMultipartSDPInAPRACKIsAnchoredAndKeptAndAnAmbiguousOneIsNotRelaye
 // The configuration of a node of a pair, with the replication of calls, is accepted by the real Kamailio.
 func TestRenderedConfigOfANodeOfAPairPassesKamailioCheck(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,8 @@ After=kamailio.service rtpengine.service
 Type=oneshot
 User=osbc-sigstatus
 Group=osbc-sigstatus
-SupplementaryGroups=kamailio
+# kamailio: the control socket; rtpengine: the relay's configuration (its ports; the file is readable by that group only, because it holds the password of the session database of a pair)
+SupplementaryGroups=kamailio ngcp-rtpengine
 TimeoutStartSec=60
 ExecStart=/usr/sbin/osbc-sigstatus publish
 # the directory is made by tmpfiles (osbc.conf) and belongs to the user: a unit that is done takes its RuntimeDirectory with it

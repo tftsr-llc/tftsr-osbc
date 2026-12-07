@@ -191,3 +191,85 @@ func TestWithoutTheUserTheNodeRunsWithoutTheRelay(t *testing.T) {
 		t.Errorf("an empty user did not turn the relay off: %+v", s.w.Relay)
 	}
 }
+
+// The password of the session database is derived here, by the one program that reads the key, and printed for the installer to put into the relay's file.
+func TestSessionPasswordPrintsTheDerivedPasswordAndNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory only the test user enters
+		t.Fatal(err)
+	}
+	k := filepath.Join(dir, "key")
+	s := &served{uid: 4242}
+	if code, out := exec(t, s, "genkey", k); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	key, err := ha.LoadKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := ha.SessionPassword(key)
+	code, out := exec(t, s, "session-password", "-key", k)
+	if code != 0 || out != want+"\n" {
+		t.Fatalf("%d %q", code, out)
+	}
+	if code, out := exec(t, s, "session-password", "-key", filepath.Join(dir, "nokey")); code != 1 || strings.Contains(out, want) {
+		t.Errorf("a missing key: %d %q", code, out)
+	}
+	if code, _ := exec(t, s, "session-password", "extra"); code != 2 {
+		t.Errorf("usage: %d", code)
+	}
+	if s.called {
+		t.Error("served")
+	}
+}
+
+func TestSessionPasswordCanBeWrittenToAFileOthersOfTheGroupRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory only the test user enters
+		t.Fatal(err)
+	}
+	k := filepath.Join(dir, "key")
+	s := &served{uid: 4242}
+	if code, out := exec(t, s, "genkey", k); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	key, _ := ha.LoadKey(k)
+	want, _ := ha.SessionPassword(key)
+	out := filepath.Join(dir, "pw")
+	if err := os.WriteFile(out, []byte("old\n"), 0o666); err != nil { //nolint:gosec // a test: an old file with a loose mode
+		t.Fatal(err)
+	}
+	if code, text := exec(t, s, "session-password", "-key", k, "-out", out); code != 0 || text != "" {
+		t.Fatalf("%d %q", code, text)
+	}
+	b, err := os.ReadFile(out) //nolint:gosec // test path
+	fi, _ := os.Stat(out)
+	if err != nil || string(b) != want+"\n" || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("%q %v %v", b, fi.Mode(), err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, ".osbc-pw-*")); len(m) != 0 {
+		t.Errorf("left over: %v", m)
+	}
+	if code, _ := exec(t, s, "session-password", "-key", k, "-out", filepath.Join(dir, "nodir", "pw")); code != 1 {
+		t.Errorf("an output that cannot be written: %d", code)
+	}
+}
+
+// A key that cannot be read leaves no password behind: a file from an earlier key would be taken for the password of this one.
+func TestSessionPasswordRemovesTheOldFileWhenTheKeyCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory only the test user enters
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "pw")
+	if err := os.WriteFile(out, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &served{uid: 4242}
+	if code, _ := exec(t, s, "session-password", "-key", filepath.Join(dir, "nokey"), "-out", out); code != 1 {
+		t.Fatalf("%d", code)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Error("the password of an earlier key is still there")
+	}
+}

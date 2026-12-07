@@ -479,3 +479,56 @@ func TestTheBootUnitRunsBeforeNetworkManagerWithNothingButTheFiles(t *testing.T)
 		}
 	}
 }
+
+// The password of the session database comes from the one program that reads the pair's key; without a good answer a pair gets none (and cannot be rendered).
+func TestTheSessionPasswordIsWhatTheKeyHolderSaysOrNone(t *testing.T) {
+	old := askPassword
+	t.Cleanup(func() { askPassword = old })
+	good := strings.Repeat("0123456789abcdef", 4)
+	var asked string
+	for name, c := range map[string]struct {
+		out  string
+		err  error
+		want string
+	}{
+		"good":           {good + "\n", nil, good},
+		"no newline":     {good, nil, good},
+		"failed":         {"", errors.New("no such user"), ""},
+		"short":          {"abc\n", nil, ""},
+		"two lines":      {good + "\n" + good + "\n", nil, ""},
+		"failed, saying": {good + "\n", errors.New("exit status 1"), ""},
+	} {
+		askPassword = func() ([]byte, error) { asked = "asked"; return []byte(c.out), c.err }
+		var log bytes.Buffer
+		got := sessionPassword(&log)
+		if asked != "asked" {
+			t.Errorf("%s: not asked", name)
+		}
+		if got != c.want || (c.want == "" && !strings.Contains(log.String(), "session database")) || strings.Contains(log.String(), good) {
+			t.Errorf("%s: %q %q", name, got, log.String())
+		}
+	}
+}
+
+func TestThePasswordFileIsReadOnlyWhenItIsARegularFileOfASaneSize(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "pw")
+	if err := os.WriteFile(good, []byte("abc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readPasswordFile(good); err != nil || string(b) != "abc\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if err := os.Symlink(good, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(dir, "big")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("a"), maxPassword+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(dir, "link"), big, dir, filepath.Join(dir, "none")} {
+		if b, err := readPasswordFile(p); err == nil {
+			t.Errorf("%s was read: %q", p, b)
+		}
+	}
+}

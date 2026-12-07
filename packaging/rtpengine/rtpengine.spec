@@ -94,7 +94,8 @@ mkdir -p %{buildroot}%{_var}/spool/%{binname}
 %dir %{_unitdir}/%{binname}.service.d
 %{_unitdir}/%{binname}.service.d/hardening.conf
 %config(noreplace) %{_sysconfdir}/sysconfig/%{binname}
-%config(noreplace) %{_sysconfdir}/%{binname}/%{binname}.conf
+# the SBC writes the password of the session database of a pair into this file: the relay's group reads it and nobody else
+%attr(0640,root,%{name}) %config(noreplace) %{_sysconfdir}/%{binname}/%{binname}.conf
 %attr(0750,%{name},%{name}) %dir %{_var}/spool/%{binname}
 %doc LICENSE README.md debian/changelog debian/copyright
 %{_mandir}/man8/%{binname}.8*

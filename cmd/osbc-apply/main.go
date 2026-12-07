@@ -17,10 +17,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
@@ -60,7 +62,11 @@ func main() {
 			for i := range srcs {
 				srcs[i].CAFile = filepath.Join(root, srcs[i].CAFile)
 			}
-			return render.Runtime{CRLKept: crl.Kept(filepath.Join(root, render.CRLDir), srcs, time.Now())}
+			rt := render.Runtime{CRLKept: crl.Kept(filepath.Join(root, render.CRLDir), srcs, time.Now())}
+			if c.HA != nil {
+				rt.SessionPassword = sessionPassword(log)
+			}
+			return rt
 		}
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {
 			var rendered []string
@@ -272,4 +278,55 @@ func entitlements(file string, pub ed25519.PublicKey, hostID func() (string, err
 		}
 		return st.Entitlements
 	}
+}
+
+// The password of the session database of a pair is derived from the pair's key, which only the user osbc-ha reads: osbc-ha-password.service, run as that user,
+// leaves the derived password (not the key) in a file of that user's group, which this helper is a member of. This helper has no capability, so it cannot become
+// that user, nor read its files by being root.
+const (
+	haPasswordUnit = "osbc-ha-password.service"
+	haPasswordFile = "/run/osbc-ha-password/password" //nolint:gosec // the path of a file, not a credential
+	maxPassword    = 256
+)
+
+// askPassword starts the unit and returns what it left. A variable so that the tests can answer instead.
+var askPassword = func() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "start", haPasswordUnit).CombinedOutput(); err != nil { //nolint:gosec // a fixed program and unit
+		return nil, fmt.Errorf("%s did not run: %w: %s", haPasswordUnit, err, strings.TrimSpace(string(out[:min(len(out), 200)])))
+	}
+	return readPasswordFile(haPasswordFile)
+}
+
+// readPasswordFile reads the file the unit made: a regular file (never a link), of a sane size.
+func readPasswordFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the fixed path of the unit's file
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxPassword {
+		return nil, errors.New("the password file is not a regular file of a sane size")
+	}
+	return io.ReadAll(io.LimitReader(f, maxPassword))
+}
+
+// sessionPassword is the password of the session database of a pair; empty, with the reason on the log, when it cannot be had: the configuration is then not
+// rendered (render.ErrSessionPassword) rather than made with a database anyone on the link can write.
+func sessionPassword(log io.Writer) string {
+	out, err := askPassword()
+	pw := strings.TrimSuffix(string(out), "\n")
+	if err == nil && len(pw) != 64 {
+		err = errors.New("the answer is not a password")
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(log, "osbc-apply: no password for the session database of the pair:", err)
+		return ""
+	}
+	return pw
 }

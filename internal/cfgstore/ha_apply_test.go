@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // pairNode is a configuration of node 1 of a pair, with the links the section needs.
@@ -56,6 +57,7 @@ func haApplier(t *testing.T) (*SystemApplier, *haCalls, string) {
 		e.Features = append(e.Features, license.FeatureHA)
 		return e
 	}
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{SessionPassword: strings.Repeat("ab", 32)} }
 	calls := &haCalls{}
 	a.HAService = calls.do
 	if err := os.MkdirAll(filepath.Join(root, "etc/osbc-ha-runtime"), 0o700); err != nil {
@@ -158,6 +160,7 @@ func TestWithoutTheFolderOfTheServiceNothingIsWrittenAndNothingFails(t *testing.
 		e.Features = append(e.Features, license.FeatureHA)
 		return e
 	}
+	a.Runtime = func(config.Config) render.Runtime { return render.Runtime{SessionPassword: strings.Repeat("ab", 32)} }
 	calls := &haCalls{}
 	a.HAService = calls.do
 	if err := a.Apply(pairNode()); err != nil {

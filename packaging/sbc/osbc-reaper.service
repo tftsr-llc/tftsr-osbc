@@ -13,6 +13,8 @@ After=rtpengine.service
 Type=oneshot
 User=osbc-reaper
 Group=osbc-reaper
+# the relay's configuration (its control port) is readable by the relay's group only, because it holds the password of the session database of a pair
+SupplementaryGroups=ngcp-rtpengine
 TimeoutStartSec=60
 ExecStart=/usr/sbin/osbc-reaper
 UMask=0077

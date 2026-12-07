@@ -153,7 +153,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("the full sample is not valid: %v", err)
 	}
-	want, err := render.KamailioFor(c, allFeatures())
+	want, err := render.KamailioWith(c, allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if !reflect.DeepEqual(res.Config, c) {
 		t.Fatalf("the imported configuration differs:\n%+v\n%+v", res.Config, c)
 	}
-	got, err := render.KamailioFor(res.Config, allFeatures())
+	got, err := render.KamailioWith(res.Config, allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}

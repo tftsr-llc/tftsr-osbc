@@ -330,7 +330,7 @@ func haFirewall(t *testing.T, c config.Config) string {
 	t.Helper()
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA)
-	files, err := KamailioFor(c, e)
+	files, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +663,7 @@ func TestTheSessionDatabaseRuleRefusesWhatCannotBeAPath(t *testing.T) {
 }
 
 func TestTheDatabasePortOfTheFirewallIsTheOneTheDatabaseListensOn(t *testing.T) {
-	if !strings.Contains(valkeyConf("172.16.0.1"), fmt.Sprintf("\nport %d\n", ValkeyPort)) {
+	if !strings.Contains(valkeyConf("172.16.0.1", testSessionPassword), fmt.Sprintf("\nport %d\n", ValkeyPort)) {
 		t.Fatal("valkey.conf and the firewall name different ports")
 	}
 }

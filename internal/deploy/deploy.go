@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,13 +26,22 @@ import (
 // target is where one generated file is installed, relative to the root.
 type target struct {
 	path     string
-	optional bool // absent from the file set when the configuration does not need it
-	keep     bool // a file of a package: when the file set lacks it, it is left as it is, never removed
+	optional bool   // absent from the file set when the configuration does not need it
+	keep     bool   // a file of a package: when the file set lacks it, it is left as it is, never removed
+	group    string // a file that holds a secret: readable by this group (mode 0640) and by nobody else; empty for a world readable file
+}
+
+// modeOf is the mode an installed file has.
+func modeOf(name string) os.FileMode {
+	if targets[name].group != "" {
+		return secretMode
+	}
+	return fileMode
 }
 
 // targets maps a generated file name to its installed location. Every file is world readable and owned by
-// the user that ran the installer (root on the SBC): none holds a secret, and Kamailio must be able to read
-// them once it runs unprivileged, but it must never be able to change them.
+// the user that ran the installer (root on the SBC): none holds a secret except the relay's file (the password of the session database of a pair: mode 0640,
+// the relay's group), and Kamailio must be able to read them once it runs unprivileged, but it must never be able to change them.
 var targets = map[string]target{
 	"kamailio.cfg":       {path: "etc/kamailio/kamailio.cfg"},
 	"routes.cfg":         {path: "etc/kamailio/routes.cfg"},
@@ -40,9 +51,9 @@ var targets = map[string]target{
 	"tls.cfg":            {path: "etc/kamailio/tls.cfg", optional: true},
 	"dispatcher.list":    {path: "etc/kamailio/dispatcher.list", optional: true},
 	"routes.dbtext":      {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
-	"osbc.nft":           {path: "etc/osbc-firewall/osbc.nft", optional: true},               // the firewall rules of the interface roles; absent without interfaces
-	"valkey.conf":        {path: "etc/valkey/valkey.conf", optional: true, keep: true},       // the session database of a node of a pair; the package owns the file until a pair is configured
-	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true}, // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
+	"osbc.nft":           {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
+	"valkey.conf":        {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
+	"rtpengine.conf":     {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }
 
 // maxInstalled bounds how much of an installed file Installed reads.
@@ -117,10 +128,10 @@ func Restore(root string, snap render.Files) error {
 			note(err)
 			continue
 		}
-		if same(dest, content) {
+		if same(root, dest, name, content) {
 			continue
 		}
-		tmp, err := writeTemp(filepath.Dir(dest), content)
+		tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
 		if err != nil {
 			note(err)
 			continue
@@ -157,7 +168,9 @@ func order() []string {
 
 const (
 	fileMode = 0o644
-	dirMode  = 0o755
+	// secretMode is the mode of a file that holds a secret: the owner writes, the group of the service that needs it reads.
+	secretMode = 0o640
+	dirMode    = 0o755
 	// Our working files (new content, copies of the old) are named .osbc-*. One older than this was left by
 	// a run that was killed, and is removed; a newer one may belong to a run in progress.
 	staleAfter = time.Hour
@@ -169,6 +182,30 @@ var (
 	restore = os.Rename  // putting an old file back
 	fileUID = os.Geteuid // the owner an installed file must have
 	dirUID  = os.Geteuid // the owner every directory on the way must have
+	// groupRoot is the only root whose files are given to their group: the host's. A tree that is built or tested somewhere else (osbc-render -root DIR, a test) has
+	// the mode but not the group, which belongs to the host that will run it.
+	groupRoot = "/"
+	// hasGroup says whether an installed file already belongs to the group.
+	hasGroup = func(fi os.FileInfo, group string) bool {
+		gr, err := user.LookupGroup(group)
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		return err == nil && ok && strconv.Itoa(int(st.Gid)) == gr.Gid
+	}
+	// setGroup gives an installed file to its group; run as root only (a test or a build as another user leaves the group the installer's).
+	setGroup = func(f *os.File, group string) error {
+		if os.Geteuid() != 0 {
+			return nil
+		}
+		g, err := user.LookupGroup(group)
+		if err != nil {
+			return err
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil {
+			return err
+		}
+		return f.Chown(-1, gid)
+	}
 )
 
 // step is one file being replaced (or, with tmp empty, removed).
@@ -260,13 +297,13 @@ func Install(root string, files render.Files) ([]string, error) {
 		if fi, err := os.Lstat(dest); err == nil && fi.IsDir() {
 			return fail(fmt.Errorf("deploy: %s is a directory", dest))
 		}
-		if same(dest, content) {
+		if same(root, dest, name, content) {
 			continue
 		}
 		if err := keptBackup(dest, name); err != nil {
 			return fail(err)
 		}
-		tmp, err := writeTemp(filepath.Dir(dest), content)
+		tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
 		if err != nil {
 			return fail(err)
 		}
@@ -435,12 +472,15 @@ func sweep(dir string) {
 // same reports whether dest is a regular file (not a symlink) owned by the installer, with exactly this
 // content and mode. A file the service user owns is replaced even when the content matches, so the service
 // cannot keep write access to its own configuration.
-func same(dest, content string) bool {
+func same(root, dest, name, content string) bool {
 	fi, err := os.Lstat(dest)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != fileMode {
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != modeOf(name) {
 		return false
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != fileUID() {
+		return false
+	}
+	if g := targets[name].group; g != "" && os.Geteuid() == 0 && filepath.Clean(root) == groupRoot && !hasGroup(fi, g) { // the group is the one the file is meant for
 		return false
 	}
 	have, err := os.ReadFile(dest) //nolint:gosec // fixed install path
@@ -456,29 +496,35 @@ func syncDir(dir string) {
 }
 
 // writeTemp writes content to a new file in dir with the final mode, whatever the umask.
-func writeTemp(dir, content string) (string, error) {
+func writeTemp(root, dir, name, content string) (string, error) {
 	f, err := os.CreateTemp(dir, ".osbc-tmp-*")
 	if err != nil {
 		return "", fmt.Errorf("deploy: %w", err)
 	}
-	name := f.Name()
+	tmp := f.Name()
 	fail := func(err error) (string, error) {
 		_ = f.Close()
-		_ = os.Remove(name)
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("deploy: %w", err)
 	}
 	if _, err := f.WriteString(content); err != nil {
 		return fail(err)
 	}
-	if err := f.Chmod(fileMode); err != nil {
+	// the group first, then the mode: the new file is 0600 until it is the group's, so no process of the installer's own group can open it in between
+	if g := targets[name].group; g != "" && filepath.Clean(root) == groupRoot {
+		if err := setGroup(f, g); err != nil {
+			return fail(fmt.Errorf("the group %s: %w", g, err))
+		}
+	}
+	if err := f.Chmod(modeOf(name)); err != nil {
 		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
 		return fail(err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("deploy: %w", err)
 	}
-	return name, nil
+	return tmp, nil
 }

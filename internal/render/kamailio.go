@@ -27,6 +27,9 @@ type Files map[string]string
 
 // ErrNotLicensed is returned when the configuration uses a paid feature the license does not carry. The section
 // is never dropped silently.
+// ErrSessionPassword is a pair whose session database has no good password (the key of the pair could not be read, or the value is not what ha.SessionPassword gives).
+var ErrSessionPassword = errors.New("render: a pair needs the password of its session database")
+
 var ErrNotLicensed = errors.New("render: the configuration uses a feature that needs a license")
 
 var mainTmpl = template.Must(template.New("kamailio.cfg").Parse(`#!KAMAILIO
@@ -1735,6 +1738,9 @@ func Kamailio(c config.Config) (Files, error) { return KamailioFor(c, license.Fr
 type Runtime struct {
 	// CRLKept names the TLS contexts that have a good revocation list on disk (internal/crl).
 	CRLKept map[string]bool
+	// SessionPassword is the password of the session database of a pair (ha.SessionPassword of the pair's key): 64 lower case hex characters. A pair cannot be
+	// rendered without it; it is in the relay's file, which is not world readable, and in the database's file only as a hash.
+	SessionPassword string
 }
 
 // KamailioFor is KamailioWith with nothing known of the host.
@@ -1753,6 +1759,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if c.HA != nil && !ent.Has(license.FeatureHA) {
 		return nil, fmt.Errorf("%w: a pair of SBCs needs the %q feature", ErrNotLicensed, license.FeatureHA)
+	}
+	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
+		return nil, ErrSessionPassword
 	}
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
@@ -1817,9 +1826,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		files["dispatcher.list"] = dispatcherList(c)
 	}
 	if LocalRelay(c) {
-		files["rtpengine.conf"] = rtpengineConf(c)
+		files["rtpengine.conf"] = rtpengineConf(c, rt.SessionPassword)
 		if c.HA != nil {
-			files["valkey.conf"] = valkeyConf(c.HA.Link.Local)
+			files["valkey.conf"] = valkeyConf(c.HA.Link.Local, rt.SessionPassword)
 		}
 	}
 	if d.Routes {

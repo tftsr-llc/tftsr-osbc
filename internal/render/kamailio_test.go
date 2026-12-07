@@ -4,6 +4,8 @@ package render
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -1800,7 +1802,7 @@ func TestAnHASectionIsRefusedWithoutTheLicense(t *testing.T) {
 		t.Fatalf("other paid features do not license a pair: %v", err)
 	}
 	e.Features = append(e.Features, license.FeatureHA)
-	if _, err := KamailioFor(c, e); err != nil {
+	if _, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword}); err != nil {
 		t.Fatalf("licensed: %v", err)
 	}
 	c = nicConfig()
@@ -1823,7 +1825,7 @@ func haPairConfig() (config.Config, license.Entitlements) {
 // The calls of a node are copied to its peer by Kamailio's own replication over the HA link: dialogs and the call slots, nothing else.
 func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1861,7 +1863,7 @@ func TestTheSecondNodeReplicatesToTheFirst(t *testing.T) {
 			c.Interfaces[i].Addresses = []string{"172.16.0.2/30"}
 		}
 	}
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1874,7 +1876,7 @@ func TestTheSecondNodeReplicatesToTheFirst(t *testing.T) {
 // Replication messages carry no authentication: only the peer, on the HA listener, is heard, and nothing else is let in on that listener.
 func TestOnlyThePeerOnTheHAListenerIsHeardAndNothingElseGetsIn(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1918,7 +1920,7 @@ func TestAnIPv6HALinkIsWrittenInBrackets(t *testing.T) {
 			c.Interfaces[i].Addresses = []string{"fd00:1::1/126"}
 		}
 	}
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Skipf("the fixture does not take an IPv6 HA link: %v", err)
 	}
@@ -1934,14 +1936,14 @@ func TestAnIPv6HALinkIsWrittenInBrackets(t *testing.T) {
 // its own Valkey and writes the peer's, and the relay starts whether or not they are there.
 func TestTheRelayOfANodeOfAPairReadsItsOwnDatabaseAndWritesThePeers(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := f["rtpengine.conf"]
 	for _, want := range []string{
-		"redis = 127.0.0.1:6379/1\n",
-		"redis-write = 172.16.0.2:6379/1\n",
+		"redis = " + testSessionPassword + "@127.0.0.1:6379/1\n",
+		"redis-write = " + testSessionPassword + "@172.16.0.2:6379/1\n",
 		"subscribe-keyspace = 1\n",
 		"no-redis-required = true\n",
 		"redis-disable-time = 60\n",
@@ -1959,11 +1961,11 @@ func TestTheRelayOfANodeOfAPairReadsItsOwnDatabaseAndWritesThePeers(t *testing.T
 	c.HA.NodeID = 2
 	c.HA.Link = config.HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}
 	c.Interfaces[5].Addresses = []string{"172.16.0.2/30"}
-	f, err = KamailioFor(c, e)
+	f, err = KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f["rtpengine.conf"], "redis-write = 172.16.0.1:6379/1\n") {
+	if !strings.Contains(f["rtpengine.conf"], "redis-write = "+testSessionPassword+"@172.16.0.1:6379/1\n") {
 		t.Errorf("the second node writes to the first:\n%s", f["rtpengine.conf"])
 	}
 }
@@ -1972,11 +1974,11 @@ func TestAnIPv6HALinkIsWrittenInBracketsInTheRelaysDatabaseLine(t *testing.T) {
 	c, e := haPairConfig()
 	c.HA.Link = config.HAPath{Local: "fd00:1::1", Peer: "fd00:1::2"}
 	c.Interfaces[5].Addresses = []string{"172.16.0.1/30", "fd00:1::1/126"}
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f["rtpengine.conf"], "redis-write = [fd00:1::2]:6379/1\n") || !strings.Contains(f["valkey.conf"], "bind 127.0.0.1 fd00:1::1\n") {
+	if !strings.Contains(f["rtpengine.conf"], "redis-write = "+testSessionPassword+"@[fd00:1::2]:6379/1\n") || !strings.Contains(f["valkey.conf"], "bind 127.0.0.1 fd00:1::1\n") {
 		t.Errorf("%s\n%s", f["rtpengine.conf"], f["valkey.conf"])
 	}
 }
@@ -1998,7 +2000,7 @@ func TestASingleSBCHasNoDatabaseForTheRelay(t *testing.T) {
 // told as well as their making (the standby's relay learns that a call has ended from them).
 func TestTheDatabaseOfANodeOfAPairListensOnTheHALinkOnlyAndKeepsNothing(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2008,7 +2010,8 @@ func TestTheDatabaseOfANodeOfAPairListensOnTheHALinkOnlyAndKeepsNothing(t *testi
 			t.Errorf("lacks %q:\n%s", want, v)
 		}
 	}
-	acl := "user default on nopass ~* &* +@all -@admin -@dangerous -@scripting +info +role +ping +select +psubscribe +keys +scan\n"
+	sum := sha256.Sum256([]byte(testSessionPassword))
+	acl := "user default on #" + hex.EncodeToString(sum[:]) + " ~* &* +@all -@admin -@dangerous -@scripting +info +role +ping +select +psubscribe +keys +scan\n"
 	if !strings.Contains(v, "\n"+acl) {
 		t.Errorf("the default user may do more than the relay needs:\n%s", v)
 	}
@@ -2033,7 +2036,7 @@ func TestTheDatabaseOfANodeOfAPairListensOnTheHALinkOnlyAndKeepsNothing(t *testi
 // relay (rtpengine_tout_ms, 1000 by default), or calls fail on the active node whenever the standby is down.
 func TestAPeerThatDoesNotAnswerCostsACallFarLessThanTheTimeKamailioWaits(t *testing.T) {
 	c, e := haPairConfig()
-	f, err := KamailioFor(c, e)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2046,5 +2049,45 @@ func TestAPeerThatDoesNotAnswerCostsACallFarLessThanTheTimeKamailioWaits(t *test
 		if _, err := fmt.Sscanf(f["rtpengine.conf"][i+len(key)+3:], "%d", &ms); err != nil || ms <= 0 || ms > 200 {
 			t.Errorf("%s = %d ms", key, ms)
 		}
+	}
+}
+
+// The session database of a pair has a password: the relay of each node uses it for its own database and for the peer's, the database keeps only its hash.
+const testSessionPassword = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestTheSessionDatabaseIsClosedWithAPasswordTheRelayKnowsAndTheDatabaseOnlyHashes(t *testing.T) {
+	c, e := haPairConfig()
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, v := f["rtpengine.conf"], f["valkey.conf"]
+	for _, want := range []string{"redis = " + testSessionPassword + "@127.0.0.1:6379/1\n", "redis-write = " + testSessionPassword + "@172.16.0.2:6379/1\n"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("lacks %q:\n%s", want, r)
+		}
+	}
+	sum := sha256.Sum256([]byte(testSessionPassword))
+	if !strings.Contains(v, "\nuser default on #"+hex.EncodeToString(sum[:])+" ~* &* +@all ") {
+		t.Errorf("the default user has no password hash:\n%s", v)
+	}
+	if strings.Contains(v, testSessionPassword) || strings.Contains(v, "nopass") || strings.Contains(v, "requirepass") {
+		t.Errorf("the database file holds the password or lets anyone in:\n%s", v)
+	}
+	if strings.Contains(f["kamailio.cfg"], testSessionPassword) || strings.Contains(f["routes.cfg"], testSessionPassword) {
+		t.Error("the password is in a file that is world readable")
+	}
+}
+
+func TestAPairCannotBeRenderedWithoutAGoodSessionPassword(t *testing.T) {
+	c, e := haPairConfig()
+	for name, pw := range map[string]string{"none": "", "short": "abc", "not hex": strings.Repeat("g", 64), "a line break": strings.Repeat("a", 63) + "\n", "upper case": strings.Repeat("A", 64), "too long": strings.Repeat("a", 65)} {
+		if _, err := KamailioWith(c, e, Runtime{SessionPassword: pw}); !errors.Is(err, ErrSessionPassword) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// a single SBC needs none
+	if _, err := Kamailio(nicConfig()); err != nil {
+		t.Error(err)
 	}
 }
