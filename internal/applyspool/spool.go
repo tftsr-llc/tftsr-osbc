@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,8 @@ const (
 	// DefaultTimeout is how long the service waits for the answer. It is longer than the helper's own limit (osbc-apply.service:
 	// TimeoutStartSec=600), so that a helper that is slow answers before the service gives up on it.
 	DefaultTimeout = 11 * time.Minute
+	// MaintTimeout is how long it waits for a quiesce or a resume: longer than the helper's own limit (osbc-maint.service).
+	MaintTimeout = 6 * time.Minute
 )
 
 // ErrNoRequest is what Handle returns when there is nothing to do. ErrSpool marks a fault of the spool itself (its directory is not what
@@ -88,6 +91,27 @@ type Request struct {
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
 const OpConfirmNetwork = "confirm-network"
 
+// OpQuiesce (Tag: the refusal) and OpResume are the operations of maintenance (docs/MAINTENANCE.md). They have a spool of their own,
+// so that they never wait behind an apply.
+const (
+	OpQuiesce = "quiesce"
+	OpResume  = "resume"
+)
+
+// Maintainer is what the maintenance helper offers (internal/maint).
+type Maintainer interface {
+	Quiesce(code int) error
+	Resume() error
+}
+
+// ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
+var ErrRefused = errors.New("applyspool: refused")
+
+type refusedError struct{ text string }
+
+func (e *refusedError) Error() string        { return e.text }
+func (e *refusedError) Is(target error) bool { return target == ErrRefused }
+
 // NetworkConfirmer is what the helper's Applier offers when it manages the host's network (cfgstore.SystemApplier).
 type NetworkConfirmer interface {
 	ConfirmNetwork(tag string) error
@@ -106,6 +130,8 @@ type Result struct {
 	// NotLicensed is set when the configuration was refused because it uses a feature the host's license does not carry: the service tells
 	// that apart from other refusals (402, not 422).
 	NotLicensed bool `json:"not_licensed,omitempty"`
+	// Refused is set for ErrRefused (409, not 500).
+	Refused bool `json:"refused,omitempty"`
 }
 
 // notLicensedError is the error of a refusal for want of a license, as it comes back through the spool: the helper's text, and
@@ -215,6 +241,9 @@ func (c *Client) do(req Request, timeout, poll time.Duration) error {
 				if res.NotLicensed {
 					return &notLicensedError{text: res.Error}
 				}
+				if res.Refused {
+					return &refusedError{text: res.Error}
+				}
 				return errors.New(res.Error)
 			}
 			return nil
@@ -224,6 +253,25 @@ func (c *Client) do(req Request, timeout, poll time.Duration) error {
 		}
 		time.Sleep(poll)
 	}
+}
+
+// Quiesce asks the maintenance helper to refuse new calls with this code.
+func (c *Client) Quiesce(code int) error {
+	return c.short(Request{Op: OpQuiesce, Tag: strconv.Itoa(code)})
+}
+
+// Resume asks the maintenance helper to take calls again.
+func (c *Client) Resume() error { return c.short(Request{Op: OpResume}) }
+
+func (c *Client) short(req Request) error {
+	timeout, poll := c.Timeout, c.Poll
+	if timeout <= 0 {
+		timeout = MaintTimeout
+	}
+	if poll <= 0 {
+		poll = 100 * time.Millisecond
+	}
+	return c.do(req, timeout, poll)
 }
 
 // Check says whether the spool directory is one the service can use safely: a real directory of the user the service runs as, closed to others.
@@ -325,6 +373,9 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
+	if req.Op == OpQuiesce || req.Op == OpResume {
+		return handleMaintenance(root, ap, req)
+	}
 	if req.Op != "" || req.Tag != "" {
 		return handleConfirm(root, ap, req)
 	}
@@ -350,6 +401,41 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	}
 	if perr != nil {
 		return res, fmt.Errorf("applyspool: the configuration in the request is not valid: %w", perr)
+	}
+	return res, nil
+}
+
+// handleMaintenance answers a quiesce or a resume. Only a code of render.DrainCodes, written the one way, is acted on.
+func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
+	code := 0
+	if req.Op == OpQuiesce {
+		for _, c := range render.DrainCodes {
+			if req.Tag == strconv.Itoa(c) {
+				code = c
+			}
+		}
+	}
+	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op == OpResume && req.Tag != "") {
+		return Result{}, errors.New("applyspool: the request is not a valid maintenance operation")
+	}
+	res := Result{ID: req.ID}
+	m, ok := ap.(Maintainer)
+	var err error
+	switch {
+	case !ok:
+		err = errors.New("this helper does not do maintenance")
+	case req.Op == OpQuiesce:
+		err = m.Quiesce(code)
+	default:
+		err = m.Resume()
+	}
+	res.OK = err == nil
+	if err != nil {
+		res.Error = clip(err.Error())
+		res.Refused = errors.Is(err, ErrRefused)
+	}
+	if werr := writeResult(root, res); werr != nil {
+		return res, werr
 	}
 	return res, nil
 }

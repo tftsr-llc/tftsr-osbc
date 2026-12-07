@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,32 @@ func TestPublishAlsoWritesTheCallIDsOfTheDialogsForTheReaper(t *testing.T) {
 	}
 	if _, err := os.Stat(dlg); err == nil {
 		t.Error("a listing that failed was published as if it were empty")
+	}
+}
+
+// "Drained" rests on this order (internal/maint): the quiesce is read before the calls are listed, so a count of none was taken while
+// new calls were already refused.
+func TestTheQuiesceIsReadBeforeTheDialogsAreListed(t *testing.T) {
+	var asked []string
+	runner := func(name string, args ...string) ([]byte, error) {
+		asked = append(asked, strings.Join(args, " "))
+		if name == "systemctl" {
+			return []byte("LoadState=loaded\nActiveState=active\nNRestarts=0\n"), nil
+		}
+		if strings.Contains(strings.Join(args, " "), "stats.get_statistics dialog:") {
+			return []byte("dialog:active_dialogs = 0\ndialog:early_dialogs = 0\n"), nil
+		}
+		return nil, nil
+	}
+	dir := t.TempDir()
+	var out, errs bytes.Buffer
+	if code := run([]string{"publish", "-out", filepath.Join(dir, "s.json"), "-dialogs-out", filepath.Join(dir, "d.json")}, &out, &errs, runner, time.Now, 1000); code != 0 {
+		t.Fatalf("%d %s", code, errs.String())
+	}
+	at := func(sub string) int {
+		return slices.IndexFunc(asked, func(a string) bool { return strings.HasSuffix(a, sub) })
+	}
+	if q, l := at("htable.dump maint"), at("dlg.briefing"); q < 0 || l < 0 || q > l {
+		t.Errorf("%v", asked)
 	}
 }

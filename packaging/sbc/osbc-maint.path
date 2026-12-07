@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-maint.path and enabled in the image: starts osbc-maint.service whenever the management
+# service has left a request. The helper removes the request before it acts on it, so this does not loop.
+[Unit]
+Description=OSBC maintenance helper: a request from the management service is waiting
+
+[Path]
+PathExists=/var/spool/osbc-maint/request.json
+Unit=osbc-maint.service
+
+[Install]
+WantedBy=multi-user.target

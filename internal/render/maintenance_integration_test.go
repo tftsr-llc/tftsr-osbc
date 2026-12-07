@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // setMaintenance quiesces (or, with 0, resumes) a running SBC the way its helper will: the entry is set in the running service; the
@@ -77,4 +78,28 @@ func TestAQuiesceDoesNotRefuseTheRetransmissionOfACallAlreadyAdmitted(t *testing
 	s.waitFor("resent", 20*time.Second)
 	s.signalRTPEngine("CONT")
 	mustContain(t, result(), `refused=""`, "trunk=INVITE")
+}
+
+// The status an operator is shown is read from the running service (internal/sigstatus), and the helper confirms a quiesce with it.
+func TestTheRunningQuiesceIsReadBackFromTheService(t *testing.T) {
+	s := startSBC(t, nil)
+	running := func() int {
+		code, err := sigstatus.RunningMaintenance(func(_ string, args ...string) ([]byte, error) {
+			return []byte(s.kamcmd(args[2:]...)), nil // without -s: the harness names its own socket
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	for _, code := range []int{0, 503, 486, 0} {
+		if code == 0 {
+			s.kamcmd("htable.delete", "maint", "code") // "not found" when there is none
+		} else {
+			s.setMaintenance(code)
+		}
+		if got := running(); got != code {
+			t.Errorf("set %d, read %d", code, got)
+		}
+	}
 }

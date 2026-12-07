@@ -181,6 +181,9 @@ func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
 	return err
 }
 
+// pairLockWait is how long an apply of a pair waits for a quiesce command that is running.
+const pairLockWait = 30 * time.Second
+
 // ConfirmNetwork confirms the change of the host's network that belongs to the configuration with this digest. An applier with no host network
 // has nothing to confirm.
 func (a *SystemApplier) ConfirmNetwork(tag string) error {
@@ -193,6 +196,18 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 }
 
 func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) error {
+	if c.HA != nil {
+		// Until a quiesced standby is kept from taking over, a node of a pair is never quiesced (docs/MAINTENANCE.md). The lock keeps a
+		// quiesce from starting while this host becomes one.
+		unlock, err := deploy.LockPair(a.Root, pairLockWait)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if code, err := deploy.ReadMaintenance(a.Root); err != nil || code != 0 {
+			return fmt.Errorf("this SBC is quiesced (or its quiesce state cannot be read): cancel the quiesce before it is a node of a pair")
+		}
+	}
 	var rt render.Runtime
 	if a.Runtime != nil {
 		rt = a.Runtime(c)

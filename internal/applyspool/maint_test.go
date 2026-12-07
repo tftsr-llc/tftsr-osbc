@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package applyspool
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type maintaining struct {
+	fakeApplier
+	got []int // the code of each quiesce, 0 for a resume
+	err error
+}
+
+func (m *maintaining) Quiesce(code int) error { m.got = append(m.got, code); return m.err }
+func (m *maintaining) Resume() error          { m.got = append(m.got, 0); return m.err }
+
+type paired struct{ error }
+
+func (paired) Is(target error) bool { return target == ErrRefused }
+
+func TestQuiesceAndResumeGoThroughTheSpool(t *testing.T) {
+	dir := newSpool(t)
+	ap := &maintaining{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if err := c.Quiesce(486); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.got) != 2 || ap.got[0] != 486 || ap.got[1] != 0 || ap.n() != 0 {
+		t.Fatalf("%v, %d applies", ap.got, ap.n())
+	}
+	ap.err = errors.New("the signalling service did not confirm it")
+	if err := c.Quiesce(503); err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "did not confirm") {
+		t.Errorf("%v", err)
+	}
+	// a refusal (a node of a pair) is told apart from a failure
+	ap.err = paired{errors.New("this host is a node of a pair")}
+	if err := c.Quiesce(503); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "pair") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAHelperThatDoesNotMaintainRefusesAQuiesce(t *testing.T) {
+	dir := newSpool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, &fakeApplier{})
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 5 * time.Millisecond}
+	if err := c.Quiesce(503); err == nil {
+		t.Fatal("taken for success")
+	}
+}
+
+func TestAMaintenanceRequestThatIsNotOneIsRefused(t *testing.T) {
+	id := `{"id":"` + strings.Repeat("a", 32) + `",`
+	for name, body := range map[string]string{
+		"quiesce with a configuration": id + `"op":"quiesce","tag":"503","config":{}}`,
+		"quiesce without a code":       id + `"op":"quiesce"}`,
+		"quiesce with another code":    id + `"op":"quiesce","tag":"200"}`,
+		"quiesce with a padded code":   id + `"op":"quiesce","tag":"0503"}`,
+		"resume with a code":           id + `"op":"resume","tag":"503"}`,
+	} {
+		dir := newSpool(t)
+		if err := os.WriteFile(filepath.Join(dir, RequestFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ap := &maintaining{}
+		if _, err := Handle(dir, ap, os.Geteuid()); err == nil || len(ap.got) != 0 || ap.n() != 0 {
+			t.Errorf("%s: accepted (%v, %v)", name, err, ap.got)
+		}
+	}
+}

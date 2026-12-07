@@ -1,0 +1,46 @@
+# Installed as /usr/lib/systemd/system/osbc-maint.service. The root helper of maintenance (docs/MAINTENANCE.md): it takes the quiesce
+# or resume request the unprivileged service left in /var/spool/osbc-maint, saves the state, tells the signalling service through its
+# control socket and writes the answer back. It has a spool of its own so that it never waits behind an apply. Started by
+# osbc-maint.path; it is never enabled by itself.
+[Unit]
+Description=OSBC maintenance helper (quiesce and resume)
+
+[Service]
+Type=oneshot
+# osbc: the spool; kamailio: the control socket of the signalling service (root with no capability is bound by its mode)
+SupplementaryGroups=osbc kamailio
+ExecStart=/usr/sbin/osbc-maint run -spool /var/spool/osbc-maint -owner osbc
+# one request takes about 100 s at the very worst (the waits for the locks and for the service to confirm, and as much again to take a
+# quiesce back), and two may be handled in one start: the helper always answers before this
+TimeoutStartSec=300
+UMask=0022
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+PrivateNetwork=yes
+ProtectSystem=strict
+# "-": a directory that has gone must not keep the unit from starting, since a resume still has the running service to tell
+ReadWritePaths=-/etc/kamailio/dbtext /var/spool/osbc-maint -/var/lib/osbc-maint
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

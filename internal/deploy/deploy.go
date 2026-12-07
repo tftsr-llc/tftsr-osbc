@@ -564,6 +564,11 @@ func RepairState(root string) (replaced bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("deploy: %w", err)
 	}
+	unlock, err := lockFile(root, stateLock, lockWait)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	fi, err := os.Lstat(dest)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -587,15 +592,9 @@ func RepairState(root string) (replaced bool, err error) {
 	default:
 		replaced = true
 	}
-	tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
-	if err != nil {
+	if err := replaceState(root, content); err != nil {
 		return false, err
 	}
-	if err := os.Rename(tmp, dest); err != nil { //nolint:gosec // a path of the install table under the installer's root
-		_ = os.Remove(tmp) //nolint:gosec // the file this function made
-		return false, fmt.Errorf("deploy: %w", err)
-	}
-	syncDir(filepath.Dir(dest))
 	return replaced, nil
 }
 

@@ -8,6 +8,9 @@
 4. **Cancel** at any time. **Force** (administrator only, typed confirmation, audited) ends the calls that remain, emergency calls included.
 5. The active node of a pair is never drained: it fails over with its calls.
 6. A quiesced standby **stays quiesced and never takes over**. Consequence: if the active node fails while the standby is quiesced, neither node takes calls, emergency calls included, until an operator resumes the standby.
+7. Only an administrator starts or cancels a quiesce; every role may see the state.
+8. Until decision 6 is built, a node of a pair (active or standby) cannot be quiesced.
+9. While a single SBC is quiesced a **critical** alarm is raised.
 
 ## Built: the signalling behaviour (M4.8a)
 
@@ -19,11 +22,27 @@ The state is the file `/etc/kamailio/dbtext/osbc_maint`. The installer creates i
 
 **Known limit.** SIP OPTIONS is answered to any source, as before, so anyone who can reach the SBC can see that it is quiesced.
 
+## Built: the root helper (M4.8b)
+
+`osbc-maint` (started by `osbc-maint.path`) takes a quiesce or resume request from the spool `/var/spool/osbc-maint`, with the same checks as the apply spool, so a taken-over management service can at most quiesce and resume. It:
+
+1. refuses a quiesce on a node of a pair (decision 8), told by `/etc/osbc-ha-runtime/runtime.json`; anything but "not there" refuses too;
+2. writes the state file and its record `/var/lib/osbc-maint/state.json` (what was asked, and since when);
+3. if the signalling service runs, sets the entry and reads it back. A quiesce that is not confirmed in about 20 s is **taken back**, so a command that failed never comes into force at a later start. A stopped service takes the state up at its start.
+
+A **resume** is told to the running service whatever else fails (a full disk, a held lock); if saving failed it says so, because a restart would bring the quiesce back. Without the management service, root can run `osbc-maint resume` on the host; it first waits, up to 2 minutes, for a request that is being handled.
+
+The state file and the repair before a start share a lock. A second lock keeps a quiesce and an apply that makes the host a node of a pair from crossing; such an apply is refused while the SBC is quiesced.
+
+**What is shown** (`internal/maint`): `in-service`; `quiescing` (with the number of calls when known); `drained` (quiesced, the service confirms it, a count taken at least 5 s after the quiesce began says no call is up, and no media is left); `not-in-effect` (the service does not do what was last asked). The status is published every 30 s, so `drained` follows the last call by up to that.
+
+**Why media is looked at.** A signalling service that restarts (a crash, an apply) forgets its calls while the relay may still carry their audio. With the relay on the same host, which a reboot would cut, `drained` also needs its ports to be free. A relay on **another host** is not affected by what is done to this one: `drained` follows the count, and says that calls made before a restart of the signalling service are not counted.
+
 ## Not built yet
 
-There is **no operator command yet**: nothing in the product writes the file or sets the entry.
+There is **no operator command yet**: the helper is there and nothing asks it.
 
-- The command: API and CLI (quiesce, status, cancel), a privileged helper that writes the file and sets the entry, the drained state, the audit records, an alarm, the refusal on the active node of a pair.
+- The command: API and CLI (quiesce, status, cancel), the audit records and the alarm (decision 9).
 - Force.
 - A pair (decision 6): the HA service neither promotes nor fences while its node is quiesced. Proposed with it: a critical alarm for as long as a standby is quiesced, because the pair then has no failover.
 - Manual switchover and the rolling upgrade.

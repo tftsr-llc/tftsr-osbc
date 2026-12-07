@@ -53,6 +53,8 @@ type Status struct {
 	// that showed a certificate naming the trunk.
 	TLSKnown bool     `json:"tls_known"`
 	TLSOK    []string `json:"tls_ok,omitempty"`
+	// Maintenance is the refusal the running service gives while quiesced, 0 when it takes calls; nil when it is not known.
+	Maintenance *int `json:"maintenance,omitempty"`
 	// Dialogs says when the call IDs of the dialogs were last listed (and how many there were): the listing is what keeps the relay's sessions from
 	// being released, so a listing that stops being made is something to alarm on. Nil when the last attempt failed or Kamailio is not running.
 	Dialogs *DialogsInfo `json:"dialogs,omitempty"`
@@ -116,6 +118,9 @@ type Dialogs struct {
 type Run func(name string, args ...string) ([]byte, error)
 
 const kamailioCtl = "unix:/run/kamailio/kamailio_ctl"
+
+// ControlSocket is the control socket of the signalling service, as kamcmd takes it.
+const ControlSocket = kamailioCtl
 
 // a name is at most a trunk name, "|", a host name (253) and a port: 32 + 1 + 253 + 1 + 5, with room
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.:|\[\]-]{1,320}$`)
@@ -213,6 +218,9 @@ func Collect(run Run, now time.Time) Status {
 		st.CountersOK, st.Counters = true, stats
 	}
 	st.Shmem = shmem(run)
+	if code, err := RunningMaintenance(run); err == nil {
+		st.Maintenance = &code
+	}
 	if tls, err := table(run, "tlsok"); err == nil {
 		st.TLSKnown = true
 		for k := range tls {
@@ -364,6 +372,34 @@ func CollectDialogs(run Run, now time.Time) (Dialogs, error) {
 		return Dialogs{}, fmt.Errorf("sigstatus: the listing has %d dialogs and the service says it has at least %d", len(ids), floor)
 	}
 	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids}, nil
+}
+
+// RunningMaintenance asks the signalling service whether it is quiesced: the refusal it gives, or 0 (docs/MAINTENANCE.md).
+func RunningMaintenance(run Run) (int, error) {
+	b, err := run("kamcmd", "-s", kamailioCtl, "htable.dump", "maint")
+	if err != nil {
+		return 0, err
+	}
+	out := strings.TrimSpace(string(b))
+	if out == "" {
+		return 0, nil // an empty table
+	}
+	named := false
+	for _, line := range strings.Split(out, "\n") {
+		switch k, v, _ := strings.Cut(strings.TrimSpace(line), ": "); k {
+		case "name":
+			named = v == "code"
+		case "value":
+			if !named {
+				continue
+			}
+			if n, err := strconv.Atoi(v); err == nil && n >= 400 && n < 600 {
+				return n, nil
+			}
+			return 0, errors.New("sigstatus: the maintenance table does not hold a refusal")
+		}
+	}
+	return 0, errors.New("sigstatus: the signalling service did not give the maintenance table")
 }
 
 func table(run Run, name string) (map[string]int64, error) {

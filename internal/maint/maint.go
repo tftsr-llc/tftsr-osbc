@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package maint is the maintenance of an SBC (docs/MAINTENANCE.md): what the root helper does to quiesce and resume, what it
+// records, and what an operator is shown of it.
+package maint
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+)
+
+const (
+	// DefaultStateDir holds the record of the helper: root's, readable by the management service.
+	DefaultStateDir = "/var/lib/osbc-maint"
+	// RecordFile is the record in it.
+	RecordFile = "state.json"
+	// settle is how long after a quiesce began a count of the calls must be taken to say the SBC is drained: a call admitted just
+	// before may not have its dialog yet.
+	settle = 5 * time.Second
+	// tries, pause and budget bound the wait for the running service to confirm (it may be starting), and lockWait the wait for whoever
+	// holds a lock: together they stay inside the unit's start limit, so that the helper always answers.
+	tries    = 15
+	pause    = time.Second
+	budget   = 20 * time.Second
+	lockWait = 10 * time.Second
+)
+
+// pairFile is there on a node of a pair (cfgstore writes it).
+const pairFile = "etc/osbc-ha-runtime/runtime.json"
+
+// Record is what was asked for: the refusal (0: take calls) and since when.
+type Record struct {
+	Code  int       `json:"code"`
+	Since time.Time `json:"since"`
+}
+
+// Helper does what the operator asked, as root.
+type Helper struct {
+	Root     string
+	StateDir string
+	Run      sigstatus.Run
+	Now      func() time.Time
+	Sleep    func(time.Duration)
+	LockWait time.Duration // lockWait when zero
+	Budget   time.Duration // budget when zero
+}
+
+func (h *Helper) lock() (func(), error) {
+	wait := h.LockWait
+	if wait == 0 {
+		wait = lockWait
+	}
+	return deploy.LockPair(h.Root, wait)
+}
+
+// Apply refuses: the spool of this helper takes no configurations.
+func (h *Helper) Apply(config.Config) error {
+	return errors.New("this helper does not apply configurations")
+}
+
+type refusal struct{ text string }
+
+func (r refusal) Error() string        { return r.text }
+func (r refusal) Is(target error) bool { return target == applyspool.ErrRefused }
+
+// Quiesce saves the state and tells the running service to refuse new calls with code. A node of a pair is refused until a
+// quiesced standby is kept from taking over. A quiesce the service does not confirm is taken back: one that was reported as failed must
+// not come into force at a later start.
+func (h *Helper) Quiesce(code int) error {
+	if !slices.Contains(render.DrainCodes, code) {
+		return refusal{fmt.Sprintf("%d is not a refusal of a quiesced SBC (one of %v)", code, render.DrainCodes)}
+	}
+	unlock, err := h.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = os.Lstat(filepath.Join(h.Root, pairFile))
+	switch {
+	case err == nil:
+		return refusal{"this SBC is a node of a pair: quiescing a node of a pair is not supported yet"}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("maint: cannot tell whether this SBC is a node of a pair: %w", err)
+	}
+	old, oldErr := ReadRecord(h.record())
+	before, beforeErr := deploy.ReadMaintenance(h.Root)
+	now := h.Now().UTC()
+	rec := Record{Code: code, Since: now}
+	if oldErr == nil && old.Code != 0 {
+		rec.Since = old.Since // the same quiesce with another answer
+	}
+	err = h.save(rec)
+	if err == nil {
+		err = h.tell(code)
+	}
+	if err == nil {
+		return nil
+	}
+	back := Record{Since: now}
+	if beforeErr == nil && before != 0 {
+		back = Record{Code: before, Since: rec.Since}
+	}
+	if undo := errors.Join(h.save(back), h.tell(back.Code)); undo != nil {
+		return fmt.Errorf("maint: the quiesce was not made (%w), and taking it back failed too: %w", err, undo)
+	}
+	return fmt.Errorf("maint: the quiesce was not made: %w", err)
+}
+
+// Resume takes calls again. It is never refused for what the host is, and the running service is told whatever else fails: an SBC
+// that refuses emergency calls must not stay so because a disk is full or a lock is held.
+func (h *Helper) Resume() error {
+	unlock, err := h.lock()
+	if err == nil {
+		defer unlock() // without it, nothing is at risk: taking calls is allowed on any host
+	}
+	return errors.Join(h.save(Record{Since: h.Now().UTC()}), h.tell(0))
+}
+
+func (h *Helper) record() string { return filepath.Join(h.StateDir, RecordFile) }
+
+// save writes the state (a service that starts reads it), then the record of what was asked.
+func (h *Helper) save(rec Record) error {
+	serr := deploy.SetMaintenance(h.Root, rec.Code)
+	if serr != nil {
+		// the record stays as it was: the status then goes on saying that the host is not as it should be
+		return fmt.Errorf("maint: the state was not saved, so a restart would bring back what it was: %w", serr)
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if err := writeRecord(h.record(), b); err != nil {
+		return fmt.Errorf("maint: the record was not written: %w", err)
+	}
+	return nil
+}
+
+// tell sets the entry of the running service and reads it back: kamcmd exits 0 when the service refused a command.
+func (h *Helper) tell(code int) error {
+	args := []string{"-s", sigstatus.ControlSocket, "htable.delete", "maint", "code"}
+	if code != 0 {
+		args = []string{"-s", sigstatus.ControlSocket, "htable.sets", "maint", "code", "s:" + strconv.Itoa(code)}
+	}
+	limit := h.Budget
+	if limit == 0 {
+		limit = budget
+	}
+	var last error
+	for i, end := 0, time.Now().Add(limit); i < tries && (i == 0 || time.Now().Before(end)); i++ {
+		if i > 0 {
+			h.Sleep(pause)
+		}
+		out, err := h.Run("systemctl", "show", "kamailio", "-p", "ActiveState")
+		if err != nil {
+			last = err
+			continue
+		}
+		if s := strings.TrimSpace(string(out)); s == "ActiveState=inactive" || s == "ActiveState=failed" {
+			return nil // nothing is running: its next start reads the file
+		}
+		if _, last = h.Run("kamcmd", args...); last != nil {
+			continue
+		}
+		var running int
+		if running, last = sigstatus.RunningMaintenance(h.Run); last == nil {
+			if running == code {
+				return nil
+			}
+			last = fmt.Errorf("it answers %d", running)
+		}
+	}
+	return fmt.Errorf("maint: the signalling service did not confirm it: %w", last)
+}
+
+// writeRecord replaces the record whole, readable by the management service.
+func writeRecord(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".record-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err = f.Chmod(0o644); err == nil { //nolint:gosec // the record holds no secret and the management service reads it
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil { //nolint:gosec // the helper's own directory
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// ReadRecord reads the record; none is an SBC that was never quiesced. A link, a file others can write, or content that is not a
+// record is an error.
+func ReadRecord(path string) (Record, error) {
+	var rec Record
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the helper's own file, checked below
+	if errors.Is(err, fs.ErrNotExist) {
+		return rec, nil
+	}
+	if err != nil {
+		return rec, fmt.Errorf("maint: the record: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
+		return rec, errors.New("maint: the record is not a file only its owner can write")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return rec, fmt.Errorf("maint: the record: %w", err)
+	}
+	if err := json.Unmarshal(b, &rec); err != nil || (rec.Code != 0 && !slices.Contains(render.DrainCodes, rec.Code)) {
+		return Record{}, errors.New("maint: the record is damaged")
+	}
+	return rec, nil
+}
+
+// State is what an operator is shown.
+type State string
+
+const (
+	InService State = "in-service"
+	// Quiescing: new calls are refused and calls may still be up.
+	Quiescing State = "quiescing"
+	// Drained: new calls are refused and none is up.
+	Drained State = "drained"
+	// NotInEffect: the running service does not do what was last asked.
+	NotInEffect State = "not-in-effect"
+)
+
+// Report is the state of the maintenance of this SBC.
+type Report struct {
+	State State `json:"state"`
+	// Code is the refusal asked for, or the one the service gives when none was asked; 0 in service.
+	Code  int        `json:"code,omitempty"`
+	Since *time.Time `json:"since,omitempty"`
+	// Calls is the number of calls that are up, absent when it is not known (a count made before the quiesce does not count).
+	Calls     *int       `json:"calls,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	// Detail says why the state is not the one an operator may be waiting for.
+	Detail string `json:"detail,omitempty"`
+}
+
+// Evaluate puts the record beside the published status of the services (nil when there is none, or it is stale).
+func Evaluate(rec Record, st *sigstatus.Status) Report {
+	r := Report{State: InService, Code: rec.Code}
+	from := time.Time{}
+	if rec.Code != 0 {
+		r.State, r.Since = Quiescing, &rec.Since
+		from = rec.Since.Add(settle)
+	}
+	// a status published before the last request says nothing of what it did
+	if st == nil || st.Time.Before(rec.Since) {
+		return r
+	}
+	r.CheckedAt = &st.Time
+	if d := st.Dialogs; d != nil && !d.Time.Before(from) {
+		n := d.Count
+		r.Calls = &n
+	}
+	if st.Maintenance == nil {
+		if rec.Code != 0 && st.Kamailio.Active {
+			r.State, r.Detail = NotInEffect, "the signalling service runs and does not say whether it is quiesced"
+		}
+		return r
+	}
+	switch running := *st.Maintenance; {
+	case running != rec.Code:
+		r.State = NotInEffect
+		if rec.Code == 0 {
+			r.Code = running
+		}
+	case running != 0 && r.Calls != nil && *r.Calls == 0:
+		r.State, r.Detail = drained(st)
+	}
+	return r
+}
+
+// drained decides on a quiesced SBC with no call counted. A signalling service that restarted has forgotten its calls while the relay
+// may still carry their audio: with the relay on this host, which a reboot would cut, its ports must be free. A relay on another host
+// is not touched by what is done to this one, so the count is believed and the limit of it is said.
+func drained(st *sigstatus.Status) (State, string) {
+	switch {
+	case !st.Relay.Present:
+		return Drained, "the media relay is on another host: calls made before a restart of the signalling service are not counted"
+	case st.Ports == nil:
+		return Quiescing, "no call is counted, and the use of the media relay is not known"
+	case st.Ports.Used != 0:
+		return Quiescing, "no call is counted, and the media relay is still carrying media"
+	}
+	return Drained, ""
+}
