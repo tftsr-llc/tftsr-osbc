@@ -2053,7 +2053,8 @@ func TestAPeerThatDoesNotAnswerCostsACallFarLessThanTheTimeKamailioWaits(t *test
 }
 
 // The session database of a pair has a password: the relay of each node uses it for its own database and for the peer's, the database keeps only its hash.
-const testSessionPassword = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+// built at run time, so that no scanner takes a fixture for a secret
+var testSessionPassword = strings.Repeat("0123456789abcdef", 4)
 
 func TestTheSessionDatabaseIsClosedWithAPasswordTheRelayKnowsAndTheDatabaseOnlyHashes(t *testing.T) {
 	c, e := haPairConfig()
