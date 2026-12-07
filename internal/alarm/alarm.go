@@ -106,6 +106,7 @@ var Catalogue = []Def{
 	{"ha.fence.failed", Major, "The attempt to power off the peer through its BMC failed: the standby has not taken over (or has, if the site chose to promote on a failed fence, with the risk of two active nodes)"},
 	{"ha.send.failing", Major, "Heartbeats cannot be sent on a path to the peer: the route is gone or a firewall refuses them, and the peer sees this node as lost on it"},
 	{"ha.heartbeat.refused", Minor, "Packets on a heartbeat path were refused: from an address that is not the peer, not authentic, or sent for the other path (a probe, a misconfigured key, or a copied configuration with the same node id)"},
+	{"ha.sessions.unwritable", Major, "This node cannot write to the session database of its peer (the peer's address on the HA link does not answer, refuses the password, or refuses the write): the media sessions of calls made from now on do not reach the peer, so a failover would lose their media; the reason is in the alarm"},
 	{"ha.release.failed", Major, "A node could not remove the virtual addresses (as a standby, or to hand over to its peer): both nodes may answer for them until it succeeds; it keeps trying"},
 	{"ha.status.unknown", Major, "The state of the HA service is unknown: its status file is old, missing or not right, so the service is not running or cannot publish; the pair may have no failover"},
 	{"ha.key.invalid", Critical, "The shared key of the pair is missing, unreadable or unsafe: this node cannot authenticate its peer, it will not take over, and the peer sees it as lost"},

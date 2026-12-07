@@ -27,6 +27,8 @@ type Service struct {
 	Logf   func(format string, args ...any)
 	// Relay, if set, runs with the service (it carries the replication of the configuration; it does not take part in the decisions).
 	Relay *Relay
+	// Sessions, if set, probes the session database of the peer on a loop of its own (SetSessionsWritable tells the node what it found).
+	Sessions func(ctx context.Context) error
 }
 
 // Run starts the node (it releases the addresses first: a node that cannot is not ready), runs the heartbeats and the decision loop until ctx is done, and then
@@ -52,6 +54,17 @@ func (s *Service) Run(ctx context.Context) error {
 	} else {
 		close(relayDone)
 	}
+	sessionsDone := make(chan struct{})
+	pctx, pcancel := context.WithCancel(ctx) // the probe ends with the loop below, whatever ends it
+	defer pcancel()
+	if s.Sessions != nil {
+		go func() {
+			defer close(sessionsDone)
+			keepSessions(pctx, s.Sessions, sessionProbeEvery, s.Node.SetSessionsWritable)
+		}()
+	} else {
+		close(sessionsDone)
+	}
 	log := &rateLog{logf: s.Logf, now: time.Now}
 	tick := time.NewTicker(s.Tick)
 	defer tick.Stop()
@@ -75,6 +88,7 @@ loop:
 	}
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), stopTime)
 	defer scancel()
+	pcancel()
 	stopErr := s.Node.Stop(sctx)
 	if stopErr != nil {
 		out = errors.Join(out, fmt.Errorf("ha: the addresses could not be released at stop: %w", stopErr))
@@ -102,11 +116,17 @@ loop:
 			out = errors.Join(out, fmt.Errorf("ha: the status could not be written at the end: %w", err))
 		}
 	}
-	waited := time.After(5 * time.Second) // one wait for both: the unit's stop time has room for five seconds
+	deadline := time.Now().Add(5 * time.Second) // one wait for all: the unit's stop time has room for five seconds
+	waitedFor := func() <-chan time.Time { return time.After(time.Until(deadline)) }
 	select {
 	case <-relayDone:
-	case <-waited:
+	case <-waitedFor():
 		out = errors.Join(out, errors.New("ha: the replication relay did not stop"))
+	}
+	select {
+	case <-sessionsDone:
+	case <-waitedFor():
+		out = errors.Join(out, errors.New("ha: the probe of the peer's database did not stop"))
 	}
 	if !runnerDone {
 		select {
@@ -114,7 +134,7 @@ loop:
 			if err != nil && !errors.Is(err, context.Canceled) {
 				out = errors.Join(out, err)
 			}
-		case <-waited:
+		case <-waitedFor():
 			out = errors.Join(out, errors.New("ha: the heartbeats did not stop"))
 		}
 	}

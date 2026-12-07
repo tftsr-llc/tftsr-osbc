@@ -712,3 +712,20 @@ func TestTheStatusFileIsWrittenWhenTheClockStepsBack(t *testing.T) {
 		t.Error("a clock that stepped back left the old time in the file")
 	}
 }
+
+// A service whose heartbeat runner ends under it stops the probe of the peer's database too, and returns.
+func TestAServiceWithAProbeReturnsWhenItsRunnerEnds(t *testing.T) {
+	p := newLoopPair(t, true)
+	p.svc[0].Runner.Interval = time.Millisecond
+	p.svc[0].Sessions = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	done := make(chan error, 1)
+	go func() { done <- p.svc[0].Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "heartbeats stopped") {
+			t.Errorf("%v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the service did not return")
+	}
+}

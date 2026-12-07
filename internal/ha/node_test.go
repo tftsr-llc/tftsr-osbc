@@ -1266,3 +1266,62 @@ func TestASecondOutageSoonAfterTheFirstIsWaitedForToo(t *testing.T) {
 		t.Fatalf("the second outage was not waited for: %v", r.n.State())
 	}
 }
+
+// A peer whose database does not take what this node writes (the session database, written by the relay) is an alarm of its own while the peer is heard; a peer
+// that is not heard is the alarm of the lost peer, which says more.
+func TestAPeersDatabaseThatCannotBeWrittenIsAnAlarmWhileThePeerIsHeard(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	if r.al.has("ha.sessions.unwritable") {
+		t.Fatalf("no probe yet: %v", r.al.conds)
+	}
+	r.n.SetSessionsWritable(false, "the database of the peer refused AUTH: -WRONGPASS")
+	_ = r.step(time.Second)
+	if !r.al.has("ha.sessions.unwritable") {
+		t.Fatalf("not raised: %v", r.al.conds)
+	}
+	found := false
+	for _, c := range r.al.conds {
+		if c.ID == "ha.sessions.unwritable" && strings.Contains(c.Detail, "WRONGPASS") && strings.Contains(c.Detail, "node 1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the reason is not in the alarm: %v", r.al.conds)
+	}
+	r.n.SetSessionsWritable(true, "")
+	_ = r.step(time.Second)
+	if r.al.has("ha.sessions.unwritable") {
+		t.Errorf("stayed: %v", r.al.conds)
+	}
+	// the peer is gone: the database is not the news
+	r.n.SetSessionsWritable(false, "x")
+	r.peers.p = Peer{}
+	r.settle()
+	if r.al.has("ha.sessions.unwritable") || !r.al.has("ha.peer.lost") {
+		t.Errorf("%v", r.al.conds)
+	}
+}
+
+// A finding made while the peer was away is not news about the database of a peer that is back: the alarm waits for a probe made after.
+func TestAFindingFromWhileThePeerWasAwayDoesNotRaiseTheAlarmWhenItReturns(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.peers.p = Peer{}
+	r.settle()
+	r.n.SetSessionsWritable(false, "the database of the peer cannot be reached")
+	r.now = r.now.Add(time.Second)
+	r.peers.p = seenStandby()
+	_ = r.step(time.Second)
+	if r.al.has("ha.sessions.unwritable") {
+		t.Fatalf("raised on a finding from before: %v", r.al.conds)
+	}
+	r.now = r.now.Add(time.Second)
+	r.n.SetSessionsWritable(false, "the database of the peer refused AUTH: -WRONGPASS")
+	_ = r.step(time.Second)
+	if !r.al.has("ha.sessions.unwritable") {
+		t.Errorf("not raised by a probe made after: %v", r.al.conds)
+	}
+}

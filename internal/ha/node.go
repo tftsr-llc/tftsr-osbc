@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -41,6 +41,11 @@ const (
 // heartbeat senders read it). Now must be the process clock with its monotonic reading (time.Now, not rounded or converted): a wall clock that jumps would make a
 // fresh process settled at once, or never. Fence runs inside Step and may take a while (it is bounded): the heartbeats go on meanwhile, because they do not wait for Step.
 type Node struct {
+	sessMu      sync.Mutex // the probe of the peer's session database runs on its own loop
+	sessBad     bool
+	sessWhy     string
+	sessAt      time.Time // when the probe found it
+	heardSince  time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
 	ID, PeerID  int
 	Peers       Peers
 	VIP         Addresses
@@ -344,6 +349,22 @@ func (n *Node) checkAddresses(ctx context.Context, now time.Time) []error {
 	return errs
 }
 
+// SetSessionsWritable is what the probe of the peer's session database found (the probe runs on a loop of its own, not in a step): false with the reason when the
+// database does not take a write. It is told as an alarm while the peer is heard.
+func (n *Node) SetSessionsWritable(ok bool, why string) {
+	n.sessMu.Lock()
+	defer n.sessMu.Unlock()
+	n.sessBad, n.sessWhy, n.sessAt = !ok, clipReply(why), n.Now()
+}
+
+// sessionsState is what the probe found, as long as it found it after the peer was last heard again: a finding made while the peer was away (the database was
+// away with it) is not news about the database of a peer that is back.
+func (n *Node) sessionsState(seenSince time.Time) (bool, string) {
+	n.sessMu.Lock()
+	defer n.sessMu.Unlock()
+	return n.sessBad && !seenSince.IsZero() && !n.sessAt.Before(seenSince), n.sessWhy
+}
+
 func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	var c []alarm.Condition
 	add := func(id, detail string) { c = append(c, alarm.Condition{ID: id, Key: conditionKey, Detail: detail}) }
@@ -353,6 +374,16 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 			add("ha.peer.lost", fmt.Sprintf("node %d cannot hear node %d on either path", n.ID, n.PeerID))
 		case !p.OnLink || !p.OnSecond:
 			add("ha.path.lost", fmt.Sprintf("node %d hears node %d on one path only", n.ID, n.PeerID))
+		}
+	}
+	if !seen {
+		n.heardSince = time.Time{}
+	} else if n.heardSince.IsZero() {
+		n.heardSince = now
+	}
+	if seen {
+		if bad, why := n.sessionsState(n.heardSince); bad {
+			add("ha.sessions.unwritable", fmt.Sprintf("node %d cannot write to the session database of node %d, so the media of calls made from now on would be lost in a failover: %s", n.ID, n.PeerID, why))
 		}
 	}
 	if !n.gw {

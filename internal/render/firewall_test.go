@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -665,5 +666,12 @@ func TestTheSessionDatabaseRuleRefusesWhatCannotBeAPath(t *testing.T) {
 func TestTheDatabasePortOfTheFirewallIsTheOneTheDatabaseListensOn(t *testing.T) {
 	if !strings.Contains(valkeyConf("172.16.0.1", testSessionPassword), fmt.Sprintf("\nport %d\n", ValkeyPort)) {
 		t.Fatal("valkey.conf and the firewall name different ports")
+	}
+}
+
+// The probe of the peer's database (internal/ha) and the relay, the database's file and the firewall name one port.
+func TestTheHAServiceProbesThePortTheDatabaseListensOn(t *testing.T) {
+	if ha.SessionDBPort != ValkeyPort {
+		t.Fatalf("the probe uses %d, the database listens on %d", ha.SessionDBPort, ValkeyPort)
 	}
 }
