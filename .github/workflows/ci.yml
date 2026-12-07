@@ -45,7 +45,7 @@ jobs:
           set -eu
           gopath="$(go env GOPATH)"
           export PATH="$PATH:${gopath}/bin"
-          set -o pipefail; make test 2>&1 | tee unit.log
+          set -o pipefail; make test TEST_FLAGS=-p=1 2>&1 | tee unit.log
           make lint
       # The log of a job needs a login to read; an annotation does not.
       - name: Say which tests failed

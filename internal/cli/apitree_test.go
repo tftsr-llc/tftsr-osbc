@@ -496,7 +496,8 @@ func TestPaddedAndSecretLookingSchemasAreWithheldInBoundedTime(t *testing.T) {
 	paths.WriteString("}")
 	start := time.Now()
 	ops, _, err := parseOpenAPI([]byte(`{"openapi":"3.1.0","paths":` + paths.String() + `,"components":{"schemas":` + b.String() + `}}`))
-	if d := time.Since(start); d > 5*time.Second {
+	// a parser that follows the cycle or the padding without bound takes minutes; the CI runner has taken 5.1 s on healthy code
+	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	if err == nil && len(ops) != 0 {

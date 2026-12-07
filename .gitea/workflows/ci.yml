@@ -51,5 +51,5 @@ jobs:
         run: |
           set -eu
           export PATH="$PATH:$(go env GOPATH)/bin"
-          make test
+          make test TEST_FLAGS=-p=1
           make lint
