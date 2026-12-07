@@ -150,6 +150,9 @@ modparam("dialog", "timeout_noreset", 1)
 modparam("dmq", "server_address", "sip:{{.DMQHost}}:{{.DMQPort}}")
 modparam("dmq", "notification_address", "sip:{{.DMQPeerHost}}:{{.DMQPort}}")
 modparam("dmq", "num_workers", 2)
+# The workers look for messages every millisecond instead of sleeping on a lock that the receiving process releases. Releasing another
+# process's lock is not allowed for a pthread mutex, which the aarch64 package locks with: a worker aborted, and the service with it.
+modparam("dmq", "worker_usleep", 1000)
 modparam("dmq", "ping_interval", 5)
 modparam("dialog", "enable_dmq", 1)
 modparam("htable", "enable_dmq", 1)

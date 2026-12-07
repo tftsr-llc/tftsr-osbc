@@ -130,3 +130,21 @@ func TestTheReplicationListenerAnswersNoOneButThePeerAndTheServiceListenerTakesN
 		t.Error("the replication port answered a KDMQ from a source that is not the peer")
 	}
 }
+
+// The workers that take the peer's messages must be asleep on a timer (Kamailio's short sleep is a select with a timeout), never waiting for a lock that another process would release
+// (see TestTheReplicationWorkersOfAPairDoNotSleepOnALock).
+func TestTheReplicationWorkersWaitOnATimer(t *testing.T) {
+	a, b := startPair(t)
+	for _, n := range []*sbc{a, b} {
+		out, err := n.exec("sh", "-c", `kamcmd core.psx | tr '\n' ' ' | sed 's/{/\n/g' | grep 'DMQ WORKER' | sed 's/.*PID: \([0-9]*\).*/\1/' | while read p; do for i in 1 2 3 4 5; do cat /proc/$p/wchan; echo; done; echo END; done`)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		// A worker that sleeps on its lock is never seen in a select; one that polls may now and then be seen waiting for the lock of
+		// its queue, which it takes and releases itself.
+		workers := strings.Split(strings.TrimSpace(out), "END")
+		if len(workers) != 3 || !strings.Contains(workers[0], "do_select") || !strings.Contains(workers[1], "do_select") {
+			t.Errorf("the two DMQ workers wait in:\n%s", out)
+		}
+	}
+}

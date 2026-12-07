@@ -93,6 +93,14 @@ Protections found by the security review of M4.6b1: no listen port of the servic
 
 Residual risk, open: DMQ has no authentication and encryption of its own. A host that can put packets on the HA link itself can add dialogs with any variables (the trunk and caller addresses a call is routed by), delete call slots, fill the slot table and add nodes that then receive every dialog. The HA link is a dedicated link between the two nodes (no other host on it); the encrypted and authenticated HA link (WireGuard, IPsec or MACsec) and an output rule that lets port 5090 leave only for the peer are on the list in the roadmap.
 
+### The DMQ workers poll (2026-12-07)
+
+`modparam("dmq", "worker_usleep", 1000)`. Left alone, an idle DMQ worker of Kamailio 6.1.5 sleeps by taking its own lock, and the process that receives a message wakes it by releasing that lock, which it never took. The official aarch64 package locks with pthread mutexes (`kamailio -V`: `USE_PTHREAD_MUTEX`), for which that is undefined: a narrow race ends the worker with `pthread_mutex_lock.c:95: assertion failed: mutex->__data.__owner == 0`, and Kamailio then stops the whole service. The x86_64 package locks with futexes (`USE_FUTEX`) and does not have the fault; the setting is the same on both so that what is tested is what ships. It costs at most 1 ms of replication delay and two idle processes waking a thousand times a second.
+
+Found as a crash in one integration run (aarch64), then reproduced: pairs of replication messages a random 0 to 50 microseconds apart ended an unchanged node after about 1 and about 3 minutes (two runs of two), and a node with the setting took 2.4 million messages without it.
+
+Seen on the way and left open: a peer that sends faster than the workers read fills the shared memory with queued messages (calls then fail to be set up). Only the peer's address on the HA link is heard.
+
 ### The calls alarms (M4.6b2)
 
 Kamailio copies the dialogs; what the pair adds is a check that the copy keeps up, from counts alone (no call data goes through our services).
