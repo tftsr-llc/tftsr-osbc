@@ -446,3 +446,30 @@ func TestAStatusWithAFieldThisVersionDoesNotKnowIsReadAndNonsenseUsesAreNot(t *t
 		}
 	}
 }
+
+// Kamailio 6.1 answers the brief listing of no dialogs with an error instead of an empty list (seen on the lab pair, 2026-12-06): that is an empty listing
+// when the service's own count says none before and after, and still a refusal when it says some.
+func TestAnIdleServiceGivesAnEmptyFreshListing(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	const empty = "error: 400 - error at parameter 0: expected string type but end of packet encountered\n"
+	cmds := func(count string) map[string]string {
+		return map[string]string{
+			"kamcmd -s unix:/run/kamailio/kamailio_ctl dlg.briefing":                 empty,
+			"kamcmd -s unix:/run/kamailio/kamailio_ctl stats.get_statistics dialog:": count,
+		}
+	}
+	d, err := CollectDialogs(fakeRun(cmds("dialog:active_dialogs = 0\ndialog:early_dialogs = 0\n"), nil), now)
+	if err != nil || len(d.CallIDs) != 0 || !d.Time.Equal(now) {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if _, err := CollectDialogs(fakeRun(cmds("dialog:active_dialogs = 1\ndialog:early_dialogs = 0\n"), nil), now); err == nil {
+		t.Error("the error was taken for an empty listing while the service holds a dialog")
+	}
+	other := map[string]string{
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl dlg.briefing":                 "error: 500 - reply too big\n",
+		"kamcmd -s unix:/run/kamailio/kamailio_ctl stats.get_statistics dialog:": "dialog:active_dialogs = 0\ndialog:early_dialogs = 0\n",
+	}
+	if _, err := CollectDialogs(fakeRun(other, nil), now); err == nil {
+		t.Error("another error was taken for an empty listing")
+	}
+}

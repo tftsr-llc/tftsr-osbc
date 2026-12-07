@@ -335,6 +335,9 @@ func dialogCount(run Run) (int, error) {
 	return n, nil
 }
 
+// noDialogs is what `kamcmd dlg.briefing` prints, exactly, when the service holds no dialog (Kamailio 6.1).
+const noDialogs = "error: 400 - error at parameter 0: expected string type but end of packet encountered"
+
 // CollectDialogs asks the signalling service for its dialogs: the brief listing (`dlg.briefing`: the call ID and the parties of each, none of the
 // variables of the dialog that carry SDP). It fails, and gives no list, when it cannot, and when the list has fewer dialogs than the service says it
 // had both before and after the listing was made (a listing that was cut short is not the dialogs there are: an empty one says no call is up).
@@ -347,9 +350,11 @@ func CollectDialogs(run Run, now time.Time) (Dialogs, error) {
 	if err != nil {
 		return Dialogs{}, err
 	}
-	ids, err := ParseDialogs(b)
-	if err != nil {
-		return Dialogs{}, err
+	var ids []string
+	if strings.TrimSpace(string(b)) != noDialogs { // Kamailio 6.1 answers a listing of no dialogs with this error; the count below must agree
+		if ids, err = ParseDialogs(b); err != nil {
+			return Dialogs{}, err
+		}
 	}
 	after, err := dialogCount(run)
 	if err != nil {
