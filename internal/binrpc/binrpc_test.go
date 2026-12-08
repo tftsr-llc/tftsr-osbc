@@ -117,7 +117,7 @@ func TestABrokenReplyIsRefused(t *testing.T) {
 		"a string longer than the reply": {0x91, 0xff, 'a'},
 		"a struct without an end":        {0x03, 0x25, 's', 0, 0x10, 1},
 		"an end without a struct":        {0x83},
-		"a value without its name":       {0x03, 0x10, 1, 0x83},
+		"an unknown type in a struct":    {0x03, 0x0f, 0x83},
 		"nesting without end":            bytes.Repeat([]byte{0x04}, 10000),
 		"a length of lengths too long":   {0xf1, 1, 1, 1, 1, 1, 1, 1},
 		"an unknown type":                {0x0f},
@@ -153,6 +153,20 @@ func TestAnArrayInsideAStructAsKamailioSendsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []any{Struct{{"h_id", int64(6524)}, {"variables", Struct{{"", Struct{{"media", "1"}}}, {"", Struct{{"init_cseq", "7"}}}}}, {"profiles", Struct(nil)}, {"flags", int64(0)}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%#v", got)
+	}
+}
+
+// The plain values of an array inside a struct are put in the struct with no name too: a dialog in a profile says so this way. Without this a
+// call to a trunk with a cap could not be read, and a force ended none.
+func TestPlainValuesOfAnArrayInsideAStruct(t *testing.T) {
+	body := []byte("\x03\x95\tprofiles\x00\x03\x91\x09licensed\x00\x61cap_1\x00\x10\x07\x83eflags\x00\x00\x83")
+	got, _, err := call(t, 1, body, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{Struct{{"profiles", Struct{{"", "licensed"}, {"", "cap_1"}, {"", int64(7)}}}, {"flags", int64(0)}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%#v", got)
 	}

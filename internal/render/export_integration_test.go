@@ -35,6 +35,11 @@ type ForcedSBC struct {
 // StartForForce starts an SBC for it.
 func StartForForce(t *testing.T) ForcedSBC { return forced(startSBC(t, nil)) }
 
+// StartForForceWithACap is StartForForce with a trunk that caps its calls: its calls are in a dialog profile, which the details of a call name.
+func StartForForceWithACap(t *testing.T) ForcedSBC {
+	return forced(startSBCConfig(t, func(c *config.Config) { c.Trunks[0].MaxCalls = 10 }, nil))
+}
+
 // StartForManyCalls is StartForForce for thousands of calls: new calls are let in quickly.
 func StartForManyCalls(t *testing.T) ForcedSBC {
 	return forced(startSBCConfig(t, func(c *config.Config) {

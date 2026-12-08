@@ -297,8 +297,8 @@ func value(r record, b []byte, depth int) (any, []byte, error) {
 				list, b = append(list, v), rest
 				continue
 			}
-			// Kamailio puts the structs of an array that is inside a struct into the struct itself, with no name
-			if item.kind == typeStruct || item.kind == typeArray {
+			// Kamailio puts the items of an array that is inside a struct, structs and plain values alike, into the struct itself, with no name
+			if item.kind != typeName {
 				v, rest, err := value(item, b, depth+1)
 				if err != nil {
 					return nil, nil, err
@@ -306,7 +306,7 @@ func value(r record, b []byte, depth int) (any, []byte, error) {
 				members, b = append(members, Member{"", v}), rest
 				continue
 			}
-			if item.kind != typeName || len(item.content) == 0 {
+			if len(item.content) == 0 {
 				return nil, nil, errBroken
 			}
 			name := string(item.content[:len(item.content)-1])

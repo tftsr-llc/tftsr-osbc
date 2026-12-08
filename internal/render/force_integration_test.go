@@ -63,6 +63,17 @@ func TestAForceHangsUpAnAnsweredCallOnBothSides(t *testing.T) {
 	gone(t, s)
 }
 
+func TestAForceHangsUpACallToACappedTrunk(t *testing.T) {
+	s := render.StartForForceWithACap(t)
+	result := s.Probe("forced-end")
+	s.WaitFor("established", 20*time.Second)
+	force(t, s)
+	if got := result(); got != "trunk=BYE caller=BYE" {
+		t.Errorf("%s", got)
+	}
+	gone(t, s)
+}
+
 func TestAForceCancelsARingingCall(t *testing.T) {
 	for _, scenario := range []string{"forced-ringing", "forced-ringing-update"} {
 		t.Run(scenario, func(t *testing.T) {
