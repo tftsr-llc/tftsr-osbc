@@ -247,7 +247,7 @@ func TestCallIDReuseIsRejected(t *testing.T) {
 	for _, want := range []string{
 		`loadmodule "htable.so"`,
 		// fixed-length key made of two hashes: no length-based memory abuse, no "a::b" collisions
-		`$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});`,
+		`$var(ckey) = $(ci{s.md5});`,
 		// check-and-set under the slot's lock: concurrent INVITEs cannot both pass
 		`sht_lock("calls=>$var(ckey)");`,
 		`$sht(calls=>$var(ckey)) != $null`,

@@ -32,3 +32,10 @@ func TestAReplyCannotNameTheMediaOfAnotherCall(t *testing.T) {
 		})
 	}
 }
+
+// The relay knows a call by its Call-ID alone: a second call under the Call-ID of one that is up would act on that one's media, with a
+// From-tag that is the far side's there. There is one call for a Call-ID.
+func TestASecondCallCannotShareTheCallIDOfALiveOne(t *testing.T) {
+	s := startSBC(t, nil)
+	mustContain(t, s.probe("shared-call-id"), `refused "SIP/2.0 482`, "redirected=false", "victim=true")
+}

@@ -861,7 +861,7 @@ func TestProbeDetectsSlotNotReleasedAtDialogEnd(t *testing.T) {
 
 func TestProbeDetectsSlotNotReleasedWhenTrunkRejects(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weaken(t, f, "$var(ckey) = $(ci{s.md5}) + \"-\" + $(ft{s.md5});\n\t$sht(calls=>$var(ckey)) = $null;\n}", "$var(noop) = 0;\n}")
+		weaken(t, f, "$var(ckey) = $(ci{s.md5});\n\t$sht(calls=>$var(ckey)) = $null;\n}", "$var(noop) = 0;\n}")
 	})
 	_ = s.probe("reject-initial")
 	if n := s.callSlots(); n == 0 {
@@ -930,7 +930,7 @@ func TestProbeDetectsMissingCallIDCheck(t *testing.T) {
 
 func TestProbeDetectsSlotNotReleasedWhenACallIsCancelled(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weaken(t, f, "$var(ckey) = $(ci{s.md5}) + \"-\" + $(ft{s.md5});\n\t$sht(calls=>$var(ckey)) = $null;\n}", "$var(noop) = 0;\n}")
+		weaken(t, f, "$var(ckey) = $(ci{s.md5});\n\t$sht(calls=>$var(ckey)) = $null;\n}", "$var(noop) = 0;\n}")
 	})
 	_ = s.probe("cancel-early")
 	time.Sleep(time.Second)

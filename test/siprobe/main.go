@@ -1491,6 +1491,28 @@ func ngAsk(command string) string {
 	return string(buf[:n])
 }
 
+// sharedCallID: a new call under a live call's Call-ID, whose From tag is the far side's tag of that call; it then hangs up.
+func (e *env) sharedCallID() string {
+	if _, _, ok := e.establish("victim1"); !ok {
+		return "FAIL establish"
+	}
+	query := func() string {
+		return ngAsk(fmt.Sprintf("d7:command5:query7:call-id%d:%se", len("victim1@probe"), "victim1@probe"))
+	}
+	c := &call{id: "victim1", fromTag: "ttvictim1", ip: e.ip}
+	via := strings.Replace(e.rawInvite(c), "branch=z9hG4bK", "branch=z9hG4bKsecond", 1)
+	e.caller.send(sbcPort, claiming(via, sdp(e.ip, 45996), nil))
+	inv := e.trunk.recvMatching(2*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		answer := firstLine(e.caller.recvMatching(time.Second, isStatus("4")))
+		return fmt.Sprintf("refused %q redirected=%v victim=%v", answer, sendsTo(query(), "45996"), strings.Contains(ngList(), "victim1@probe"))
+	}
+	redirected := sendsTo(query(), "45996")
+	e.trunkReply(inv, "486 Busy Here", "ttsecond", false)
+	time.Sleep(time.Second)
+	return fmt.Sprintf("admitted redirected=%v victim-media-after-refusal=%v", redirected, strings.Contains(ngList(), "victim1@probe"))
+}
+
 // optionsSDP: an in-dialog OPTIONS that carries an SDP is not part of offer/answer.
 func (e *env) optionsSDP() string {
 	c, rr, ok := e.establish("os1")
@@ -2927,6 +2949,8 @@ func main() {
 		res = e.replyNamesAnotherCall()
 	case "answer-names-another-call":
 		res = e.answerNamesAnotherCall()
+	case "shared-call-id":
+		res = e.sharedCallID()
 	case "late-offer-call-sbc":
 		res = e.lateOfferCall("sbc")
 	case "lateoffer-183-other-tag":

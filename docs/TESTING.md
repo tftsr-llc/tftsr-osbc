@@ -21,7 +21,7 @@ image. The tests then run the **real** Kamailio and RTPEngine inside a container
     to the peers stored when the dialog was created;
   - a third party at another source address cannot end or hijack a live call (forged BYE, forged callee re-INVITE: 403,
     and the call survives);
-  - a new INVITE reusing a live call's Call-ID and From-tag is refused (482) and cannot rebind its peers or media;
+  - a new INVITE reusing a live call's Call-ID, with any From-tag, is refused (482) and cannot touch its peers or media;
   - a request for another host gets 403; an unroutable number gets 404;
   - with the media relay down, an INVITE gets 503 instead of being relayed unanchored.
 - Resources are released on the paths that are tested: the dialog is confirmed (state 4) after the ACK and ended after the BYE;

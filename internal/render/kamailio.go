@@ -330,7 +330,7 @@ route[FLOOD] {
 		return;
 	}
 	# No transaction yet while the media relay is still working on it: the call slot already holds this branch.
-	$var(fk) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+	$var(fk) = $(ci{s.md5});
 	if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {
 {{- if or .CAC .CPS}}
 		$var(retx) = 1;
@@ -817,14 +817,15 @@ request_route {
 		sl_send_reply("404", "No route");
 		exit;
 	}
-	# A new call may not reuse the Call-ID and From-tag of one that is active. The
-	# key is two fixed-length hashes (no length abuse, no "a::b" ambiguity) and the
+	# One call for a Call-ID: the media relay knows a call by its Call-ID alone, and its sides by their tags, so a second call under the
+	# Call-ID of one that is up could act on that one's media (a From-tag that is the far side's there redirects its audio). The
+	# key is a fixed-length hash (no length abuse) and the
 	# check-and-set happens under the slot's lock, so two simultaneous INVITEs
 	# cannot both pass. It runs after routing, so a number nobody routes is a 404
 	# for everyone. The slot remembers the owning INVITE's Via branch: a
 	# retransmission of that INVITE carries the same branch and is absorbed instead
 	# of being refused, which would make the caller abandon a call that succeeds.
-	$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+	$var(ckey) = $(ci{s.md5});
 	sht_lock("calls=>$var(ckey)");
 	if ($sht(calls=>$var(ckey)) != $null) {
 		if ($sht(calls=>$var(ckey)) == $via0(branch)) {
@@ -1742,7 +1743,7 @@ failure_route[MEDIA_FAIL] {
 {{- end}}
 	# Recompute the key from the original request instead of trusting a dialog
 	# variable that may never have been set.
-	$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+	$var(ckey) = $(ci{s.md5});
 	$sht(calls=>$var(ckey)) = $null;
 }
 
@@ -1753,11 +1754,11 @@ event_route[dialog:start] {
 
 # A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
 # when such a BYE is answered before it has finished sending, so what the event releases is released here too, before anything is sent. The
-# two BYEs of a call carry one of its tags each as From: the caller's names the slot and the early-offer session, the callee's a
+# two BYEs of a call carry one of its tags each as From: the caller's names the early-offer session, the callee's a
 # late-offer session. A name that matches nothing releases nothing.
 event_route[tm:local-request] {
 	if (is_method("BYE")) {
-		$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+		$var(ckey) = $(ci{s.md5});
 		$sht(calls=>$var(ckey)) = $null;
 		# the From of the BYE to the caller holds the far side's tag
 		if (!($ft =~ "[^!-~]")) {
