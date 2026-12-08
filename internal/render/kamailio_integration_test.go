@@ -387,7 +387,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -m "+strconv.Itoa(c.Security.Limits.SharedMemory())+" -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
 		t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
