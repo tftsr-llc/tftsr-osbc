@@ -91,17 +91,19 @@ type Request struct {
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
 const OpConfirmNetwork = "confirm-network"
 
-// OpQuiesce (Tag: the refusal) and OpResume are the operations of maintenance (docs/MAINTENANCE.md). They have a spool of their own,
+// OpQuiesce (Tag: the refusal), OpResume and OpForce (end the calls that are left) are the operations of maintenance (docs/MAINTENANCE.md). They have a spool of their own,
 // so that they never wait behind an apply.
 const (
 	OpQuiesce = "quiesce"
 	OpResume  = "resume"
+	OpForce   = "force"
 )
 
 // Maintainer is what the maintenance helper offers (internal/maint).
 type Maintainer interface {
 	Quiesce(code int) error
 	Resume() error
+	Force() error
 }
 
 // ErrRefused marks an operation the helper will not do on this host (rather than one that failed).
@@ -263,6 +265,9 @@ func (c *Client) Quiesce(code int) error {
 // Resume asks the maintenance helper to take calls again.
 func (c *Client) Resume() error { return c.short(Request{Op: OpResume}) }
 
+// Force asks for the calls that are left of a quiesce to be ended.
+func (c *Client) Force() error { return c.short(Request{Op: OpForce}) }
+
 func (c *Client) short(req Request) error {
 	timeout, poll := c.Timeout, c.Poll
 	if timeout <= 0 {
@@ -373,7 +378,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if !idRE.MatchString(req.ID) {
 		return Result{}, errors.New("applyspool: the request has no valid id")
 	}
-	if req.Op == OpQuiesce || req.Op == OpResume {
+	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce {
 		return handleMaintenance(root, ap, req)
 	}
 	if req.Op != "" || req.Tag != "" {
@@ -405,7 +410,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	return res, nil
 }
 
-// handleMaintenance answers a quiesce or a resume. Only a code of render.DrainCodes, written the one way, is acted on.
+// handleMaintenance answers a quiesce, a resume or a force. Only a code of render.DrainCodes, written the one way, is acted on.
 func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 	code := 0
 	if req.Op == OpQuiesce {
@@ -415,7 +420,7 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 			}
 		}
 	}
-	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op == OpResume && req.Tag != "") {
+	if len(req.Config) != 0 || (req.Op == OpQuiesce && code == 0) || (req.Op != OpQuiesce && req.Tag != "") {
 		return Result{}, errors.New("applyspool: the request is not a valid maintenance operation")
 	}
 	res := Result{ID: req.ID}
@@ -426,6 +431,8 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 		err = errors.New("this helper does not do maintenance")
 	case req.Op == OpQuiesce:
 		err = m.Quiesce(code)
+	case req.Op == OpForce:
+		err = m.Force()
 	default:
 		err = m.Resume()
 	}

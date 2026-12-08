@@ -67,6 +67,9 @@ func (j journal) Quiesce(code int) error {
 	return j.done("quiesce "+strconv.Itoa(code), j.Helper.Quiesce(code))
 }
 func (j journal) Resume() error { return j.done("resume", j.Helper.Resume()) }
+func (j journal) Force() error {
+	return j.done("force (ending the calls that are left)", j.Helper.Force())
+}
 
 // run returns the exit status: 0 done (also a request that was refused: that is an answer), 1 the spool could not be used, 2 bad usage.
 func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
@@ -77,7 +80,8 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, Now: time.Now, Sleep: time.Sleep}, stdout}
+		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, Now: time.Now, Sleep: time.Sleep, Logf: logf}, stdout}
 	}
 	if len(args) > 0 && args[0] == "resume" {
 		fs := flag.NewFlagSet("osbc-maint resume", flag.ContinueOnError)

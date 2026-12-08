@@ -27,6 +27,9 @@
 //	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
 //	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
 //	many-calls       400 calls, one after another, each hung up at once
+//	forced-end       a call is up, signal /work/established; the SBC is expected to end it with a BYE to both sides
+//	forced-ringing   a call is ringing, signal /work/established; report what each side then gets
+//	forced-ringing-update the same, after an UPDATE of the caller in the early dialog
 //	hold-call        establish a call, signal /work/established, wait for /work/continue, then hang up
 //	hold-emergency-call  the same with an emergency marker (Resource-Priority) on the INVITE
 //	answer-media-failure  relay an INVITE, signal /work/invite-seen, wait for /work/go (the test stops the
@@ -874,6 +877,65 @@ func (e *env) manyCalls(n int) string {
 		time.Sleep(25 * time.Millisecond)
 	}
 	return "OK"
+}
+
+// forcedEnd: a call that the SBC itself ends; each side must get a BYE.
+func (e *env) forcedEnd() string {
+	if _, _, ok := e.establish("fe1"); !ok {
+		return "FAIL establish"
+	}
+	signal("established")
+	end := func(p *peer) string {
+		bye := p.recvMatching(10*time.Second, isRequest("BYE"))
+		if bye == "" {
+			return "none"
+		}
+		p.send(sbcPort, reply(bye, "200 OK", "", false))
+		return "BYE"
+	}
+	trunk := end(e.trunk)
+	return fmt.Sprintf("trunk=%s caller=%s", trunk, end(e.caller))
+}
+
+// forcedRinging: a call that rings when the SBC is told to end what is left.
+func (e *env) forcedRinging(update bool) string {
+	c, invite := e.invite("fr1")
+	e.caller.send(sbcPort, invite)
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL no-invite"
+	}
+	e.trunkReply(inv, "180 Ringing", "ttfr1", true)
+	ringing := e.caller.recvMatching(3*time.Second, isStatus("180"))
+	if ringing == "" {
+		return "FAIL no-ringing"
+	}
+	if update { // the caller's CSeq is then no longer that of the INVITE
+		e.caller.send(sbcPort, c.request("UPDATE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttfr1", 2, headers(ringing, "Record-Route"), ""))
+		u := e.trunk.recvMatching(3*time.Second, isRequest("UPDATE"))
+		if u == "" {
+			return "FAIL no-update"
+		}
+		e.trunk.send(sbcPort, reply(u, "200 OK", "ttfr1", false))
+		if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+			return "FAIL update-not-answered"
+		}
+	}
+	signal("established")
+	trunk := "none"
+	if m := e.trunk.recvMatching(6*time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0") }); m != "" {
+		trunk = strings.Fields(m)[0]
+		e.trunk.send(sbcPort, reply(m, "200 OK", "ttfr1", false))
+		if trunk == "CANCEL" {
+			e.trunkReply(inv, "487 Request Terminated", "ttfr1", true)
+		}
+	}
+	final := e.caller.recvMatching(6*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") })
+	other := ""
+	if final != "" && !strings.HasPrefix(final, "SIP/2.0") {
+		other = strings.Fields(final)[0]
+	}
+	return fmt.Sprintf("trunk=%s caller=%q%s", trunk, firstLine(final), other)
 }
 
 // holdCall keeps an established call open so the test can inspect the SBC's state.
@@ -2600,6 +2662,12 @@ func main() {
 		res = e.holdEmergencyCall()
 	case "quiesce-retransmit":
 		res = e.quiesceRetransmit()
+	case "forced-end":
+		res = e.forcedEnd()
+	case "forced-ringing":
+		res = e.forcedRinging(false)
+	case "forced-ringing-update":
+		res = e.forcedRinging(true)
 	case "quiesce-hold":
 		res = e.quiesceHold()
 	case "answer-media-failure":

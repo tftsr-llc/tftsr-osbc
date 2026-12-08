@@ -11,6 +11,7 @@
 7. Only an administrator starts or cancels a quiesce; every role may see the state.
 8. Until decision 6 is built, a node of a pair (active or standby) cannot be quiesced.
 9. While a single SBC is quiesced a **critical** alarm is raised.
+10. Admin **API tokens** may quiesce, cancel and force, like an administrator who logged in.
 
 ## Built: the signalling behaviour (M4.8a)
 
@@ -24,7 +25,7 @@ The state is the file `/etc/kamailio/dbtext/osbc_maint`. The installer creates i
 
 ## Built: the root helper (M4.8b)
 
-`osbc-maint` (started by `osbc-maint.path`) takes a quiesce or resume request from the spool `/var/spool/osbc-maint`, with the same checks as the apply spool, so a taken-over management service can at most quiesce and resume. It:
+`osbc-maint` (started by `osbc-maint.path`) takes a quiesce or resume request from the spool `/var/spool/osbc-maint`, with the same checks as the apply spool, so a taken-over management service can at most quiesce, resume and (since force) end the calls of the SBC it quiesced. The typed confirmation and the administrator check are the management service's, not the helper's. For a quiesce it:
 
 1. refuses a quiesce on a node of a pair (decision 8), told by `/etc/osbc-ha-runtime/runtime.json`; anything but "not there" refuses too;
 2. writes the state file and its record `/var/lib/osbc-maint/state.json` (what was asked, and since when);
@@ -51,12 +52,28 @@ api maintenance cancel
 
 The same through the API ([API.md](API.md)). Both writes are audited with the user; the first time a quiesce is seen drained the audit log gets `maintenance.drained` (once more after a restart of the management service during the same quiesce). While calls are refused, or a request is not in effect, the **critical** alarm `maintenance.quiesced` stands (raised within 30 s). One maintenance request is handled at a time.
 
-If the management service is down, root ends a quiesce on the host with `osbc-maint resume`. A cancel is not held up by the write limit or by an audit log that cannot take records. A cancel the signalling service does not confirm stays on the record, so the alarm stands. Admin API tokens hold the permission like admin sessions.
+If the management service is down, root ends a quiesce on the host with `osbc-maint resume`. A cancel is not held up by the write limit or by an audit log that cannot take records. A cancel the signalling service does not confirm stays on the record, so the alarm stands. Admin API tokens hold the permission like admin sessions (decision 10).
 
 **An upgraded host** needs the new image's `/var/spool/osbc-maint` and `osbc-maint.path`; without the spool the service starts, shows the state and answers quiesce and cancel with 404. The spool is looked for at the start of the service only.
 
+## Built: force (M4.8d)
+
+```
+api maintenance force {"confirm":"END ALL CALLS"}
+```
+
+(`POST /v1/maintenance/force`.) It ends what is left of a quiesce, **emergency calls included**: a BYE to both sides of an answered call (`dlg.end_dlg`), a CANCEL of one that is still ringing (`tm.cancel`). It is refused unless the running service confirms the quiesce, and stops if the SBC takes calls again while it runs.
+
+**It says done only when no call is left.** What a command answers is not proof: a CANCEL reports success when the call was answered a moment before, and that call then gets a BYE on the next round. What the caller of a cancelled call hears is the final answer of the other side (normally 487).
+
+The audit log has who asked, the number of calls last counted and whether it failed; the journal of `osbc-maint` names each call and what was sent to it.
+
+**Limits.**
+- One run works for 45 s and then says how many calls are still there: force again. A side that does not answer its BYE keeps its call for about half a minute. While a run goes on (about a minute at the very worst) a cancel through the API is answered `busy`; root's `osbc-maint resume` is not held up.
+- The calls are listed with `kamcmd`, which reads 128 KB of a reply: roughly a thousand ordinary calls, far fewer if their identifiers are very long. Beyond that force fails and says so. (`osbc-reaper` and the dialog count of the status list the calls the same way.)
+- Calls the signalling service forgot at a restart have no dialog, so force does not end them; their media keeps the SBC from being shown `drained` until the relay lets go.
+
 ## Not built yet
 
-- Force.
 - A pair (decision 6): the HA service neither promotes nor fences while its node is quiesced. Proposed with it: a critical alarm for as long as a standby is quiesced, because the pair then has no failover.
 - Manual switchover and the rolling upgrade.

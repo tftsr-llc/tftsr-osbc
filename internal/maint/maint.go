@@ -52,13 +52,15 @@ type Record struct {
 
 // Helper does what the operator asked, as root.
 type Helper struct {
-	Root     string
-	StateDir string
-	Run      sigstatus.Run
-	Now      func() time.Time
-	Sleep    func(time.Duration)
-	LockWait time.Duration // lockWait when zero
-	Budget   time.Duration // budget when zero
+	Root        string
+	StateDir    string
+	Run         sigstatus.Run
+	Now         func() time.Time
+	Sleep       func(time.Duration)
+	LockWait    time.Duration                 // lockWait when zero
+	Budget      time.Duration                 // budget when zero
+	ForceBudget time.Duration                 // forceBudget when zero
+	Logf        func(format string, a ...any) // what a force did, call by call
 }
 
 func (h *Helper) lock() (func(), error) {

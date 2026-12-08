@@ -350,8 +350,8 @@ func TestTheRoutesThatApplyAConfigurationHaveALongerWriteDeadline(t *testing.T) 
 			long[rt.OperationID] = true
 		}
 	}
-	// and the two that wait for the maintenance helper (applyspool.MaintTimeout, minutes)
-	if len(long) != 4 || !long["config.commit"] || !long["config.rollback"] || !long["maintenance.quiesce"] || !long["maintenance.cancel"] {
+	// and the three that wait for the maintenance helper (applyspool.MaintTimeout, minutes)
+	if len(long) != 5 || !long["config.commit"] || !long["config.rollback"] || !long["maintenance.quiesce"] || !long["maintenance.cancel"] || !long["maintenance.force"] {
 		t.Errorf("%v", long)
 	}
 }

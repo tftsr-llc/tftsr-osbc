@@ -42,6 +42,11 @@ func (f *fakeSBC) Quiesce(code int) error {
 	return f.err
 }
 
+func (f *fakeSBC) Force() error {
+	f.asked = append(f.asked, -1)
+	return f.err
+}
+
 func (f *fakeSBC) Resume() error {
 	f.asked = append(f.asked, 0)
 	if f.err == nil {
@@ -309,5 +314,34 @@ func TestWhatWasDoneIsNotReportedAsFailedAndATimeoutSaysItIsUncertain(t *testing
 	}
 	if !strings.Contains(r.auditText(), "uncertain") {
 		t.Error("the audit log does not say the outcome is not known")
+	}
+}
+
+// Force ends the calls that are left, emergency calls included: an administrator, a typed confirmation, an audit record.
+func TestForceNeedsTheTypedConfirmationAndAnAdministrator(t *testing.T) {
+	r := newMaintRig(t)
+	admin := r.login("alice")
+	if res := r.do("POST", "/v1/maintenance/quiesce", admin, map[string]any{}); res.status != 200 {
+		t.Fatal(string(res.body))
+	}
+	r.sbc.published(3)
+	n := len(r.sbc.asked)
+	for _, body := range []map[string]any{{}, {"confirm": "yes"}, {"confirm": "end all calls"}} {
+		if res := r.do("POST", "/v1/maintenance/force", admin, body); res.status != 422 || !strings.Contains(string(res.body), "END ALL CALLS") {
+			t.Errorf("%v: %d %s", body, res.status, res.body)
+		}
+	}
+	ok := map[string]any{"confirm": "END ALL CALLS"}
+	if res := r.do("POST", "/v1/maintenance/force", r.login("oscar"), ok); res.status != 403 {
+		t.Errorf("an operator: %d %s", res.status, res.body)
+	}
+	if len(r.sbc.asked) != n {
+		t.Fatalf("calls were ended: %v", r.sbc.asked)
+	}
+	if res := r.do("POST", "/v1/maintenance/force", admin, ok); res.status != 200 || r.sbc.asked[len(r.sbc.asked)-1] != -1 {
+		t.Fatalf("%d %s %v", res.status, res.body, r.sbc.asked)
+	}
+	if text := r.auditText(); !strings.Contains(text, "maintenance.force") || !strings.Contains(text, `"calls":"3"`) {
+		t.Error("the audit log does not say how many calls there were")
 	}
 }

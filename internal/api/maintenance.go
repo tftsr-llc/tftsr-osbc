@@ -33,6 +33,13 @@ type MaintenanceRequest struct {
 	Code int `json:"code,omitempty"`
 }
 
+// ForceRequest ends the calls that are left. Confirm is typed by the one who asks.
+type ForceRequest struct {
+	Confirm string `json:"confirm"`
+}
+
+const forceConfirmation = "END ALL CALLS"
+
 // MaintenanceResponse is the state of the maintenance of the SBC (maint.Report).
 type MaintenanceResponse maint.Report
 
@@ -45,6 +52,9 @@ func (s *Server) maintenanceRoutes() []Route {
 		{Method: http.MethodPost, Path: "/v1/maintenance/quiesce", OperationID: "maintenance.quiesce",
 			Summary: "Refuse new calls, EMERGENCY CALLS INCLUDED, with the SIP answer code (480, 486, 488, 500, 502, 503 or 504; default 503); calls that are up go on",
 			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: MaintenanceRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.maintenanceQuiesce},
+		{Method: http.MethodPost, Path: "/v1/maintenance/force", OperationID: "maintenance.force",
+			Summary: "End the calls that are left of a quiesce, EMERGENCY CALLS INCLUDED; confirm must be \"" + forceConfirmation + "\"",
+			Auth:    AuthPermission, Permission: auth.PermMaintenance, Request: ForceRequest{}, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, Handler: s.maintenanceForce},
 		{Method: http.MethodPost, Path: "/v1/maintenance/cancel", OperationID: "maintenance.cancel", Summary: "Take calls again",
 			Auth: AuthPermission, Permission: auth.PermMaintenance, Response: MaintenanceResponse{}, Audited: true, LongRunning: true, RestoresService: true, Handler: s.maintenanceCancel},
 	}
@@ -117,6 +127,21 @@ func (s *Server) maintenanceCancel(c *Call) (any, error) {
 	}
 	c.Target("maintenance")
 	return s.maintain(c, m, m.Helper.Resume)
+}
+
+func (s *Server) maintenanceForce(c *Call) (any, error) {
+	m, err := s.asking()
+	if err != nil {
+		return nil, err
+	}
+	c.Target("maintenance")
+	if c.Body.(*ForceRequest).Confirm != forceConfirmation {
+		return nil, errf(http.StatusUnprocessableEntity, "invalid", "this ends every call that is up, emergency calls included: confirm must be %q", forceConfirmation)
+	}
+	if r, err := s.report(); err == nil && r.Calls != nil {
+		c.Note("calls", strconv.Itoa(*r.Calls)) // as last counted
+	}
+	return s.maintain(c, m, m.Helper.Force)
 }
 
 func (s *Server) maintain(c *Call, m *Maintenance, do func() error) (any, error) {

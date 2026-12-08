@@ -343,6 +343,9 @@ func dialogCount(run Run) (int, error) {
 	return n, nil
 }
 
+// DialogCount is how many dialogs the signalling service says it holds.
+func DialogCount(run Run) (int, error) { return dialogCount(run) }
+
 // noDialogs is what `kamcmd dlg.briefing` prints, exactly, when the service holds no dialog (Kamailio 6.1).
 const noDialogs = "error: 400 - error at parameter 0: expected string type but end of packet encountered"
 

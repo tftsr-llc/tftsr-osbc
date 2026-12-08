@@ -20,6 +20,7 @@ type maintaining struct {
 
 func (m *maintaining) Quiesce(code int) error { m.got = append(m.got, code); return m.err }
 func (m *maintaining) Resume() error          { m.got = append(m.got, 0); return m.err }
+func (m *maintaining) Force() error           { m.got = append(m.got, -1); return m.err }
 
 type paired struct{ error }
 
@@ -35,10 +36,13 @@ func TestQuiesceAndResumeGoThroughTheSpool(t *testing.T) {
 	if err := c.Quiesce(486); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.Force(); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Resume(); err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.got) != 2 || ap.got[0] != 486 || ap.got[1] != 0 || ap.n() != 0 {
+	if len(ap.got) != 3 || ap.got[0] != 486 || ap.got[1] != -1 || ap.got[2] != 0 || ap.n() != 0 {
 		t.Fatalf("%v, %d applies", ap.got, ap.n())
 	}
 	ap.err = errors.New("the signalling service did not confirm it")

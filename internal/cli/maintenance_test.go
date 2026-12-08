@@ -13,13 +13,17 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 )
 
-type helper struct{ rec maint.Record }
+type helper struct {
+	rec    maint.Record
+	forced int
+}
 
 func (h *helper) Quiesce(code int) error {
 	h.rec = maint.Record{Code: code, Since: time.Now()}
 	return nil
 }
 func (h *helper) Resume() error { h.rec = maint.Record{}; return nil }
+func (h *helper) Force() error  { h.forced++; return nil }
 
 // The owner's requirement: the quiesce, its answer code and the cancel are there on the command line.
 func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
@@ -37,6 +41,11 @@ func TestAnAdministratorQuiescesFromTheCommandLine(t *testing.T) {
 	run(t, s, `api maintenance quiesce {"code":486}`)
 	if h.rec.Code != 486 || !strings.Contains(out.String(), "quiescing") {
 		t.Fatalf("%d %s", h.rec.Code, out)
+	}
+	fails(t, s, `api maintenance force {"confirm":"yes"}`, "END ALL CALLS")
+	run(t, s, `api maintenance force {"confirm":"END ALL CALLS"}`)
+	if h.forced != 1 {
+		t.Fatalf("forced %d times", h.forced)
 	}
 	run(t, s, "api maintenance cancel")
 	if h.rec.Code != 0 {
