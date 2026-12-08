@@ -37,6 +37,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -200,6 +201,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	root := fs.String("root", "", "single-process mode: install the generated configuration under this directory from this process (it must then run as root; for tests and development)")
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
+	maintSpool := fs.String("maint-spool", "/var/spool/osbc-maint", "the directory in which quiesce and resume requests are left for the root helper (osbc-maint)")
+	maintRecord := fs.String("maint-record", filepath.Join(maint.DefaultStateDir, maint.RecordFile), "what the maintenance helper last recorded")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
 	alarmFile := fs.String("alarm-channels", defaultAlarmChannels, "the file that says where alarms are delivered (syslog and webhook channels; none when the file is absent)")
 	crlFetchFile := fs.String("crl-fetch-file", "/run/osbc-crl/fetch.json", "what the fetcher of the revocation lists published (alarms are raised from it)")
@@ -365,7 +368,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -630,6 +633,22 @@ func publishedLicense(file string) func() api.LicenseStatus {
 // clockAcker leaves a request to acknowledge a clock rollback for the root helper that keeps the guard (this service cannot write its state).
 func clockAcker(dir string) func(by string) error {
 	return func(by string) error { return license.WriteAckRequest(dir, by, time.Now()) }
+}
+
+// maintenanceOf is how this host quiesces: through the spool of its root helper. Without a usable spool nothing can be asked, and the
+// state is still watched, so that an SBC left quiesced goes on alarming.
+func maintenanceOf(spool, record string, log io.Writer) *api.Maintenance {
+	if spool == "" {
+		return nil
+	}
+	m := &api.Maintenance{Record: func() (maint.Record, error) { return maint.ReadRecord(record) }}
+	client := &applyspool.Client{Dir: spool}
+	if err := client.Check(); err != nil {
+		_, _ = fmt.Fprintln(log, "osbc-api: the maintenance helper cannot be asked:", err)
+		return m
+	}
+	m.Helper = client
+	return m
 }
 
 // crlContextNames names the TLS contexts of the running configuration that have addresses for revocation lists.

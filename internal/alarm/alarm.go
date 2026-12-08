@@ -70,6 +70,7 @@ var Catalogue = []Def{
 	{"audit.rotation.failing", Major, "The audit log cannot be rotated"},
 	{"trunk.tls", Major, "A TLS trunk has no address with a verified certificate that names it"},
 	{"signalling.down", Critical, "The signalling service is not running"},
+	{"maintenance.quiesced", Critical, "The SBC is quiesced and refuses new calls"},
 	{"signalling.restarting", Critical, "The signalling service keeps restarting"},
 	{"media.relay.down", Critical, "The media relay is not running"},
 	{"tls.cert.expiring", Major, "A TLS certificate or CA file ends within 30 days"},

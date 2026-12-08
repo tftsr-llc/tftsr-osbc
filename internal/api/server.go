@@ -85,6 +85,9 @@ type Route struct {
 	CheckBody func(raw []byte) error
 	// LongRunning gives the response a longer write deadline (longRunningWrite): the handler may take minutes (a commit checks and restarts a service).
 	LongRunning bool
+	// RestoresService marks a change that puts the SBC back into service: it is never held up by the write limit or by an audit log
+	// that cannot take records, which would leave the SBC refusing calls.
+	RestoresService bool
 }
 
 // Call is what a handler gets.
@@ -180,6 +183,8 @@ type Deps struct {
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
 	// process: the request is carried out within a minute or so).
 	AckClock func(by string) error
+	// Maintenance, when set, quiesces the SBC through its root helper.
+	Maintenance *Maintenance
 }
 
 // LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked.
@@ -375,7 +380,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -779,7 +784,7 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 				return
 			}
 		}
-		if limitedWrite(rt) {
+		if limitedWrite(rt) && !rt.RestoresService {
 			if wait, ok := s.takeWrite(writeKey(c.P)); !ok {
 				_ = s.record(c, rt, audit.ResultDenied, "rate_limited")
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
@@ -793,7 +798,7 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		c.Body = body
-		if rt.Audited && rt.Method != http.MethodGet {
+		if rt.Audited && rt.Method != http.MethodGet && !rt.RestoresService {
 			// nothing is changed that cannot be recorded
 			if err := s.deps.Audit.Ready(); err != nil {
 				s.deps.Logf("api: %v", err)
@@ -815,7 +820,7 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		if rt.Audited && !c.skipAudit {
-			if aerr := s.record(c, rt, audit.ResultOK, ""); aerr != nil && rt.Method != http.MethodGet {
+			if aerr := s.record(c, rt, audit.ResultOK, ""); aerr != nil && rt.Method != http.MethodGet && !rt.RestoresService {
 				writeError(w, errf(http.StatusInternalServerError, "audit_failed", "the request was carried out but could not be recorded"))
 				return
 			}

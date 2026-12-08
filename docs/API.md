@@ -50,8 +50,8 @@ Fixed roles first (custom roles later), each a set of permissions; a route names
 | --- | --- |
 | `viewer` | read the running configuration, the status, the counters |
 | `operator` | viewer, and edit the candidate configuration (not commit it) |
-| `admin` | operator, commit and roll back the configuration, manage users and tokens, read the audit log |
-| `auditor` | read the audit log and verify it; nothing else |
+| `admin` | operator, commit and roll back the configuration, manage users and tokens, read the audit log, quiesce the SBC (`maintenance.manage`) |
+| `auditor` | read the audit log and verify it, and see whether the SBC is quiesced; nothing else |
 
 An administrator cannot remove the last administrator, cannot raise a user above their own role, and cannot read another user's tokens.
 
@@ -185,6 +185,9 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/metrics` | `status.read` | the state of the SBC as Prometheus metrics (text, not JSON); see [MONITORING.md](MONITORING.md) |
+| `GET /v1/maintenance` | `maintenance.read` (every role) | whether the SBC is quiesced: `state` (`in-service`, `quiescing`, `drained`, `not-in-effect`), `code`, `since`, `calls` (absent when not known), `checked_at`, `detail`; 404 on a host without maintenance (with a helper that cannot be asked, the state is still shown and quiesce and cancel answer 404); see [MAINTENANCE.md](MAINTENANCE.md) |
+| `POST /v1/maintenance/quiesce` | `maintenance.manage` (admin) | refuses new calls, **emergency calls included**, with `code` (480, 486, 488, 500, 502, 503, 504; default 503; 422 otherwise); calls that are up go on; 409 `refused` on a node of a pair, 409 `busy` while another maintenance request is handled, 500 when the signalling service does not confirm (the quiesce is then not made); audited |
+| `POST /v1/maintenance/cancel` | `maintenance.manage` (admin) | takes calls again; audited, and never held up by the write limit or by an audit log that cannot take records (so a full disk cannot keep the SBC refusing calls); 504 `timeout` when the helper does not answer, saying whether the request may still be carried out |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

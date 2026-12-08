@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -281,5 +282,22 @@ func TestRelayRefusesItsOwnUserAndTheSameSocketWrittenTwoWays(t *testing.T) {
 	same.InSocket = "/x/./a.sock"
 	if same.check() == nil {
 		t.Error("two spellings of one socket were taken for two")
+	}
+}
+
+// The port for the peer is opened before the socket of the management service is made: whoever finds the socket (a test that waits for
+// two relays, as much as the service) can count on this node answering its peer. A test failed because it could not.
+func TestTheRelayListensForItsPeerBeforeItOffersItsSocket(t *testing.T) {
+	ln, err := listenUnixTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	taken := netip.MustParseAddrPort(ln.Addr().String())
+	r := &Relay{Key: syncKey(1), Self: 1, PeerID: 2, Listen: taken, Peer: netip.MustParseAddrPort("127.0.0.1:2"),
+		OutSocket: filepath.Join(t.TempDir(), "missing", "out.sock"), InSocket: sockPath(t), APIUID: 1234, Logf: func(string, ...any) {}}
+	// both cannot be had: the error is that of what is tried first
+	if err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Errorf("%v", err)
 	}
 }

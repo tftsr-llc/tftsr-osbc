@@ -94,6 +94,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `audit.rotation.failing` | major | The audit log cannot be rotated |
 | `trunk.tls` | major | A TLS trunk has no address with a verified certificate that names it |
 | `signalling.down` | critical | The signalling service is not running |
+| `maintenance.quiesced` | critical | The SBC is quiesced and refuses new calls |
 | `signalling.restarting` | critical | The signalling service keeps restarting |
 | `media.relay.down` | critical | The media relay is not running |
 | `tls.cert.expiring` | major | A TLS certificate or CA file ends within 30 days |

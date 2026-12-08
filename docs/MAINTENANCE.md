@@ -38,11 +38,25 @@ The state file and the repair before a start share a lock. A second lock keeps a
 
 **Why media is looked at.** A signalling service that restarts (a crash, an apply) forgets its calls while the relay may still carry their audio. With the relay on the same host, which a reboot would cut, `drained` also needs its ports to be free. A relay on **another host** is not affected by what is done to this one: `drained` follows the count, and says that calls made before a restart of the signalling service are not counted.
 
+## Built: the operator command (M4.8c)
+
+On the command line (`osbc-cli`), as an administrator:
+
+```
+api maintenance status
+api maintenance quiesce {}              503; asks for confirmation at a terminal
+api maintenance quiesce {"code":486}    another answer
+api maintenance cancel
+```
+
+The same through the API ([API.md](API.md)). Both writes are audited with the user; the first time a quiesce is seen drained the audit log gets `maintenance.drained` (once more after a restart of the management service during the same quiesce). While calls are refused, or a request is not in effect, the **critical** alarm `maintenance.quiesced` stands (raised within 30 s). One maintenance request is handled at a time.
+
+If the management service is down, root ends a quiesce on the host with `osbc-maint resume`. A cancel is not held up by the write limit or by an audit log that cannot take records. A cancel the signalling service does not confirm stays on the record, so the alarm stands. Admin API tokens hold the permission like admin sessions.
+
+**An upgraded host** needs the new image's `/var/spool/osbc-maint` and `osbc-maint.path`; without the spool the service starts, shows the state and answers quiesce and cancel with 404. The spool is looked for at the start of the service only.
+
 ## Not built yet
 
-There is **no operator command yet**: the helper is there and nothing asks it.
-
-- The command: API and CLI (quiesce, status, cancel), the audit records and the alarm (decision 9).
 - Force.
 - A pair (decision 6): the HA service neither promotes nor fences while its node is quiesced. Proposed with it: a critical alarm for as long as a standby is quiesced, because the pair then has no failover.
 - Manual switchover and the rolling upgrade.

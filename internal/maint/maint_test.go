@@ -22,12 +22,16 @@ type service struct {
 	unit    string
 	running string // the entry "code", empty when there is none
 	deaf    bool   // takes the command and does not do it
+	mute    bool   // its control socket does not answer
 	cmds    []string
 }
 
 func (s *service) run(name string, args ...string) ([]byte, error) {
 	if name == "systemctl" {
 		return []byte("ActiveState=" + s.unit + "\n"), nil
+	}
+	if s.mute {
+		return nil, errors.New("no answer")
 	}
 	a := args[2:] // after -s <socket>
 	switch a[0] {
@@ -350,5 +354,24 @@ func TestAResumeThatCouldNotBeSavedIsNotRecordedAsDone(t *testing.T) {
 	}
 	if rec := r.record(t); rec.Code != 503 || r.svc.running != "" {
 		t.Errorf("%+v running %q", rec, r.svc.running)
+	}
+}
+
+// A resume the service does not confirm is not recorded as done: the record is what keeps the alarm up and the status saying that
+// calls may still be refused.
+func TestAResumeThatIsNotConfirmedStaysOnTheRecord(t *testing.T) {
+	r := newRig(t)
+	if err := r.h.Quiesce(503); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.mute = true
+	if err := r.h.Resume(); err == nil {
+		t.Fatal("confirmed")
+	}
+	if rec := r.record(t); rec.Code != 503 {
+		t.Errorf("%+v", rec)
+	}
+	if r.saved(t) != 0 {
+		t.Errorf("the next start takes calls: %d", r.saved(t))
 	}
 }

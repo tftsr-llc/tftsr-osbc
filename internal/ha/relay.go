@@ -75,13 +75,14 @@ func (r *Relay) Run(ctx context.Context) error {
 	if err := r.check(); err != nil {
 		return err
 	}
-	uln, err := ListenLocal(r.OutSocket, 0o660) //nolint:contextcheck // made once, nothing waits on it
+	// the peer's port first: once the socket is there, this node can answer its peer
+	tln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.Listen.String())
 	if err != nil {
 		return err
 	}
-	tln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.Listen.String())
+	uln, err := ListenLocal(r.OutSocket, 0o660) //nolint:contextcheck // made once, nothing waits on it
 	if err != nil {
-		_ = uln.Close()
+		_ = tln.Close()
 		return err
 	}
 	defer func() { _ = os.Remove(r.OutSocket) }()

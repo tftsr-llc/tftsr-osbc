@@ -116,7 +116,7 @@ func (h *Helper) Quiesce(code int) error {
 	if beforeErr == nil && before != 0 {
 		back = Record{Code: before, Since: rec.Since}
 	}
-	if undo := errors.Join(h.save(back), h.tell(back.Code)); undo != nil {
+	if undo := h.restore(back); undo != nil {
 		return fmt.Errorf("maint: the quiesce was not made (%w), and taking it back failed too: %w", err, undo)
 	}
 	return fmt.Errorf("maint: the quiesce was not made: %w", err)
@@ -129,26 +129,43 @@ func (h *Helper) Resume() error {
 	if err == nil {
 		defer unlock() // without it, nothing is at risk: taking calls is allowed on any host
 	}
-	return errors.Join(h.save(Record{Since: h.Now().UTC()}), h.tell(0))
+	return h.restore(Record{Since: h.Now().UTC()})
 }
 
-func (h *Helper) record() string { return filepath.Join(h.StateDir, RecordFile) }
-
-// save writes the state (a service that starts reads it), then the record of what was asked.
-func (h *Helper) save(rec Record) error {
-	serr := deploy.SetMaintenance(h.Root, rec.Code)
+// restore goes back to taking calls, or to the quiesce that was in force. The state is saved and the running service told whatever
+// the other does, and the record is changed only when both are done: until then it keeps the alarm up and the status saying that calls
+// may still be refused.
+func (h *Helper) restore(to Record) error {
+	serr := deploy.SetMaintenance(h.Root, to.Code)
 	if serr != nil {
-		// the record stays as it was: the status then goes on saying that the host is not as it should be
-		return fmt.Errorf("maint: the state was not saved, so a restart would bring back what it was: %w", serr)
+		serr = fmt.Errorf("maint: the state was not saved, so a restart would bring back what it was: %w", serr)
 	}
+	if err := errors.Join(serr, h.tell(to.Code)); err != nil {
+		return err
+	}
+	return h.writeRecord(to)
+}
+
+func (h *Helper) writeRecord(rec Record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	if err := writeRecord(h.record(), b); err != nil {
+	if err := writeFile(h.record(), b); err != nil {
 		return fmt.Errorf("maint: the record was not written: %w", err)
 	}
 	return nil
+}
+
+func (h *Helper) record() string { return filepath.Join(h.StateDir, RecordFile) }
+
+// save writes the state of a quiesce (a service that starts reads it), then the record of what was asked: a record of a quiesce that
+// is not confirmed keeps the alarm up.
+func (h *Helper) save(rec Record) error {
+	if err := deploy.SetMaintenance(h.Root, rec.Code); err != nil {
+		return fmt.Errorf("maint: the state was not saved: %w", err)
+	}
+	return h.writeRecord(rec)
 }
 
 // tell sets the entry of the running service and reads it back: kamcmd exits 0 when the service refused a command.
@@ -188,8 +205,8 @@ func (h *Helper) tell(code int) error {
 	return fmt.Errorf("maint: the signalling service did not confirm it: %w", last)
 }
 
-// writeRecord replaces the record whole, readable by the management service.
-func writeRecord(path string, b []byte) error {
+// writeFile replaces the record whole, readable by the management service.
+func writeFile(path string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".record-*")
 	if err != nil {
 		return err
@@ -255,6 +272,8 @@ const (
 	Drained State = "drained"
 	// NotInEffect: the running service does not do what was last asked.
 	NotInEffect State = "not-in-effect"
+	// Unknown: a request was carried out and its state cannot be read.
+	Unknown State = "unknown"
 )
 
 // Report is the state of the maintenance of this SBC.

@@ -39,16 +39,20 @@ const (
 	PermAuditRead    Permission = "audit.read"
 	// PermLicenseManage is what an administrator may do about the license (acknowledging a clock rollback).
 	PermLicenseManage Permission = "license.manage"
+	// PermMaintenance is quiescing the SBC and taking it back into service (docs/MAINTENANCE.md): a quiesced SBC refuses emergency calls.
+	PermMaintenance Permission = "maintenance.manage"
+	// PermMaintenanceRead is seeing whether the SBC is quiesced: every role has it.
+	PermMaintenanceRead Permission = "maintenance.read"
 	// PermAlarmAck is what an operator may do about an alarm: say that they have seen it.
 	PermAlarmAck Permission = "alarms.ack"
 )
 
 var rolePermissions = map[Role]map[Permission]bool{
-	RoleViewer:   {PermStatusRead: true, PermConfigRead: true},
-	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true},
+	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true},
+	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true},
-	RoleAuditor: {PermAuditRead: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true},
+	RoleAuditor: {PermAuditRead: true, PermMaintenanceRead: true},
 }
 
 // Valid reports whether r is one of the roles.
