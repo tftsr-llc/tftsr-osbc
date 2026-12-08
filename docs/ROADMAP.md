@@ -141,6 +141,7 @@ Slices (each its own PR with tests first, a security review and a live test; the
 ## M5 Images and hardening [ ]
 
 Rocky 9 ISO (Kickstart) and qcow2 (Packer) for SBC and license server; RHEL opt-in workflow; SELinux/CIS; upgrades.
+  - qcow2 done 2026-12-08 without Packer ([packaging/appliance](../packaging/appliance/README.md)); the ISO is not done.
 
 - [ ] **ACTION ITEM (own PR + security review): in-place upgrade from a mounted ISO, without rebuilding the SBC.** There is **no internet-based upgrade**: the SBC never reaches out for software. A new OSBC ISO is mounted on the host (a virtual CD in a VM, a loop-mounted file, or a USB stick on bare metal) and `osbc-upgrade --iso <device or file>` (also reachable from the CLI, API and GUI) upgrades the OSBC, Kamailio and RTPEngine packages from the repository the ISO carries. The same ISO that installs a new SBC is the upgrade medium.
   - Trust: the ISO carries a signed manifest (version, the oldest version it can upgrade from, file hashes) and signed packages; the tool verifies both against a key already on the host before it changes anything, and refuses an unsigned, tampered, wrong-architecture or older (downgrade) ISO. The key is part of the installed image, never fetched. Needs the RPM signing item.

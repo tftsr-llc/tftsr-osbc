@@ -1,0 +1,92 @@
+# The OSBC appliance: the product image with what a machine needs to boot it from its own disk. build.sh passes PRODUCT_IMAGE as the
+# image ID of the product it built (packaging/sbc/Containerfile, osbc-sbc:dev), so the appliance is made from exactly that product.
+#
+# This layer adds a kernel and its initramfs, GRUB (SeaBIOS), dracut, sshd and cloud-init (the Proxmox cloud-init drive gives the
+# first-boot address and SSH key), the QEMU guest agent and xfsprogs (to grow the root file system at first boot). It changes no file
+# the product installs: the units, drop-ins, sysctl.d, modules-load.d and tmpfiles.d files are the ones of the product image, which
+# check-appliance.sh compares with the repository.
+ARG PRODUCT_IMAGE
+FROM ${PRODUCT_IMAGE}
+
+COPY dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
+
+# Everything but the kernel. Scriptlets run normally here.
+RUN set -eux; \
+    dnf -y --setopt=install_weak_deps=False install \
+        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server \
+        cloud-init cloud-utils-growpart xfsprogs qemu-guest-agent; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf
+
+# The kernel without its scriptlets: kernel-install would write boot entries named after /etc/machine-id, which is empty in this image.
+# The kernel, its initramfs and the GRUB configuration are written below instead, for the one kernel installed. The transaction must add
+# nothing but kernel packages: anything else would be installed without its scriptlets.
+RUN set -eux; \
+    rpm -qa | sort > /var/tmp/packages.before; \
+    dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install kernel kernel-core kernel-modules kernel-modules-core; \
+    rpm -qa | sort > /var/tmp/packages.after; \
+    added="$(comm -13 /var/tmp/packages.before /var/tmp/packages.after)"; \
+    if [ -n "${added}" ] && printf '%s\n' "${added}" | grep -qv '^kernel'; then \
+        echo "the kernel transaction added packages that are not kernel packages:" >&2; \
+        printf '%s\n' "${added}" | grep -v '^kernel' >&2; \
+        exit 1; \
+    fi; \
+    rm -f /var/tmp/packages.before /var/tmp/packages.after; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf; \
+    kver="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
+    test -n "${kver}"; \
+    test -f "/usr/lib/modules/${kver}/vmlinuz"; \
+    depmod -a "${kver}"; \
+    install -d -m 0700 /boot/grub2; \
+    install -m 0600 "/usr/lib/modules/${kver}/vmlinuz" "/boot/vmlinuz-${kver}"; \
+    dracut --force --kver "${kver}" "/boot/initramfs-${kver}.img"; \
+    test -f "/boot/initramfs-${kver}.img"
+
+COPY grub-osbc-appliance.cfg.in /tmp/grub-osbc-appliance.cfg.in
+RUN set -eux; \
+    kver="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
+    sed "s/@KVER@/${kver}/g" /tmp/grub-osbc-appliance.cfg.in > /boot/grub2/grub.cfg; \
+    chmod 0600 /boot/grub2/grub.cfg; \
+    rm -f /tmp/grub-osbc-appliance.cfg.in; \
+    grep -q "linux /boot/vmlinuz-${kver} " /boot/grub2/grub.cfg
+
+# dnf upgrades must not take the kernel or GRUB out of step with the boot entry this image writes: a kernel or GRUB update is an image
+# rebuild. (The cloud-init of Proxmox must not upgrade either: the VM is set with ciupgrade 0, see README.md.)
+RUN set -eux; \
+    printf 'exclude=kernel* grub2*\n' >> /etc/dnf/dnf.conf; \
+    grep -qx 'exclude=kernel\* grub2\*' /etc/dnf/dnf.conf
+
+COPY fstab-osbc-appliance /etc/fstab
+COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
+COPY cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
+
+# SELinux enforcing with the targeted policy. build.sh labels the disk with the policy's file contexts after it is written.
+RUN set -eux; \
+    sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config; \
+    sed -i 's/^SELINUXTYPE=.*/SELINUXTYPE=targeted/' /etc/selinux/config; \
+    grep -qx 'SELINUX=enforcing' /etc/selinux/config; \
+    grep -qx 'SELINUXTYPE=targeted' /etc/selinux/config
+
+# Boot services. The product's own units are already enabled by packaging/sbc/Containerfile; osbc-api stays for the operator.
+RUN set -eux; \
+    systemctl enable sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
+
+# No host identity, no secret: the root account is locked, the SSH host keys and the cloud-init state of a build are removed (the
+# first boot makes them), and the machine id stays empty so that the first boot makes one.
+RUN set -eux; \
+    passwd -l root; \
+    rm -f /etc/ssh/ssh_host_*; \
+    rm -rf /var/lib/cloud; \
+    rm -f /var/lib/dbus/machine-id; \
+    : > /etc/machine-id; \
+    find /var/log -type f -delete; \
+    rm -rf /root/.bash_history /root/.ssh /var/cache/dnf /var/tmp/* /tmp/*; \
+    rm -f /.dockerenv
+# /run/.containerenv is a bind mount of podman during a RUN (it cannot be removed here): build.sh removes it from the exported tree.
+
+# The manifest of the image, copied next to the disk by build.sh: every installed package, and the kernel the boot entry names.
+RUN set -eux; \
+    rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1 > /etc/osbc-appliance-kernel; \
+    rpm -qa | sort > /etc/osbc-appliance-packages.txt; \
+    test -s /etc/osbc-appliance-packages.txt

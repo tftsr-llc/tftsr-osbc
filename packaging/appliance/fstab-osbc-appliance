@@ -1,0 +1,2 @@
+# Installed as /etc/fstab. The root file system is found by its label, which build.sh sets (mkfs.xfs -L osbc-root).
+LABEL=osbc-root  /  xfs  defaults  0 0
