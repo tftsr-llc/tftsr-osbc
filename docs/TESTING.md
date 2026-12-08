@@ -64,6 +64,8 @@ under the package directory because VM-backed Docker (Colima, Docker Desktop) on
 - Still not exercised: a hung (not dead) RTPEngine blocking workers, TCP and TLS flows, shared-memory exhaustion, Kamailio
   restarts, and anything that needs waiting for the 12 h call cap.
 
+**Load testing** (capacity, on a lab SBC from another machine): [LOADTEST.md](LOADTEST.md).
+
 ## Smoke topology
 
 ```
