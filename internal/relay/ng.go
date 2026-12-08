@@ -21,7 +21,7 @@ import (
 
 // Limits on what is read from the relay: it is a local process, but its answer is parsed by a service that must not be taken down by it.
 const (
-	maxAnswer = 4 << 20
+	maxAnswer = 16 << 20
 	maxDepth  = 32
 	maxItems  = 1 << 16
 )

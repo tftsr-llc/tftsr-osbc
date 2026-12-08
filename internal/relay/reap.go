@@ -33,9 +33,12 @@ type Relay interface {
 	Delete(ctx context.Context, callID string) error
 }
 
-// List returns the call IDs of the sessions the relay holds (at most 10000: more than the ports of the largest range can carry).
+// listLimit is the most sessions asked for: well above what the port range can carry.
+const listLimit = 20000
+
+// List returns the call IDs of the sessions the relay holds (at most listLimit).
 func (c *Client) List(ctx context.Context) ([]string, error) {
-	ans, err := c.Do(ctx, map[string]any{"command": "list", "limit": int64(10000)})
+	ans, err := c.Do(ctx, map[string]any{"command": "list", "limit": int64(listLimit)})
 	if err != nil {
 		return nil, err
 	}

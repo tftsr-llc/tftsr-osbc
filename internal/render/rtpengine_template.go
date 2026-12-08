@@ -40,7 +40,7 @@ listen-tcp-ng = 127.0.0.1:22222
 
 # Relay RTP port range (open these in the firewall).
 port-min = 16384
-port-max = 32767
+port-max = 57343
 
 # Seconds without media before a call leg is torn down (no RTP at all), and
 # before a leg with only silence/hold is torn down. Long on purpose: an

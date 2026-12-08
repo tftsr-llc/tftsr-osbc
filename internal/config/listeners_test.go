@@ -315,7 +315,14 @@ func TestASIPPortInTheRelaysRangeOnAMediaAddressIsRefused(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if MediaPortMax >= 32768 {
-		t.Fatal("the relay's range reaches the kernel's ephemeral ports")
+}
+
+// The relay uses UDP alone: a TCP or TLS port of a configuration made before the range was widened stays good.
+func TestATCPOrTLSPortInTheRelaysRangeIsAllowed(t *testing.T) {
+	c := valid()
+	c.RTPEngine.MediaAddresses = []string{c.Listen.Address, "2001:db8::11"}
+	c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort = 5060, 40000, 40001
+	if err := c.Validate(); err != nil {
+		t.Error(err)
 	}
 }

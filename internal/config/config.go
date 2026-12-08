@@ -135,7 +135,7 @@ func (l Listen) All() []string {
 // address the relay also uses.
 const (
 	MediaPortMin = 16384
-	MediaPortMax = 32767
+	MediaPortMax = 57343 // 40960 ports, four a call: 10240 calls on one media address
 )
 
 // Realms are the media addresses of the relay in canonical form, in the order they are written: the relay's interfaces, one realm for each.
@@ -431,15 +431,13 @@ func (c Config) Validate() error {
 	if err := c.RTPEngine.validate(); err != nil {
 		return err
 	}
-	// a SIP port inside the relay's range, on an address the relay binds media on, would be taken by one or the other
+	// a SIP port inside the relay's range, on an address the relay binds media on, would be taken by one or the other (the relay uses UDP alone)
 	for _, a := range c.Listen.All() {
 		if !slices.Contains(c.Realms(), a) {
 			continue
 		}
-		for _, p := range []int{c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort} {
-			if p >= MediaPortMin && p <= MediaPortMax {
-				return bad("listen port %d is in the relay's media port range %d-%d and %s is also a media address", p, MediaPortMin, MediaPortMax, a)
-			}
+		if p := c.Listen.UDPPort; p >= MediaPortMin && p <= MediaPortMax {
+			return bad("listen port %d is in the relay's media port range %d-%d and %s is also a media address", p, MediaPortMin, MediaPortMax, a)
 		}
 	}
 	// every family the SIP listens on needs a media address of that family: an IPv6 trunk is given the relay's address in the SDP

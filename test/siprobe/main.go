@@ -462,8 +462,11 @@ func ngMoved(callID, port string) string {
 	if q == "error" {
 		return "unknown"
 	}
-	return fmt.Sprint(strings.Contains(q, "porti"+port+"e"))
+	return fmt.Sprint(sendsTo(q, port))
 }
+
+// sendsTo says whether a relay's answer about a call has this port in an address it sends to: the key "port", not "local port".
+func sendsTo(query, port string) bool { return strings.Contains(query, "4:porti"+port+"e") }
 
 // byeWorks ends the call the legitimate way and reports whether it still works end to end.
 func (e *env) byeWorks(c *call, rr string) string {
@@ -1465,7 +1468,7 @@ func (e *env) answerNamesAnotherCall() string {
 	e.caller.send(sbcPort, claiming(r, sdp(e.ip, 45998), e.victimAs("ttvictim1", "fvictim1")))
 	time.Sleep(time.Second)
 	query := ngAsk(fmt.Sprintf("d7:command5:query7:call-id%d:%se", len("victim1@probe"), "victim1@probe"))
-	return fmt.Sprintf("known=%v redirected=%v", strings.Contains(query, "6:result2:ok"), strings.Contains(query, "i45998e"))
+	return fmt.Sprintf("known=%v redirected=%v", strings.Contains(query, "6:result2:ok"), sendsTo(query, "45998"))
 }
 
 // ngAsk sends the relay one bencoded command and returns its answer.

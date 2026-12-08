@@ -134,8 +134,8 @@ func TestAServiceLinkAcceptsTheSignalingAndMediaOnTheAddressesThatCarryThem(t *t
 	for _, s := range []string{
 		"ip daddr { 192.0.2.10 } udp dport 5060 accept",
 		"ip daddr { 192.0.2.10 } tcp dport 5060 accept",
-		"ip daddr { 192.0.2.11 } udp dport 16384-32767 accept",
-		"ip6 daddr { 2001:db8::11 } udp dport 16384-32767 accept",
+		"ip daddr { 192.0.2.11 } udp dport 16384-57343 accept",
+		"ip6 daddr { 2001:db8::11 } udp dport 16384-57343 accept",
 	} {
 		if !strings.Contains(c, s) {
 			t.Errorf("missing %q in:\n%s", s, c)
@@ -165,7 +165,7 @@ func TestALinkThatCarriesOnlyOneKindOpensOnlyItsPorts(t *testing.T) {
 	if !strings.Contains(sig, "5060") || strings.Contains(sig, "16384") {
 		t.Errorf("signaling link:\n%s", sig)
 	}
-	if strings.Contains(media, "5060") || !strings.Contains(media, "16384-32767") {
+	if strings.Contains(media, "5060") || !strings.Contains(media, "16384-57343") {
 		t.Errorf("media link:\n%s", media)
 	}
 }
@@ -211,12 +211,12 @@ func TestEachRoledLinkHasAChainAndAnythingElseFallsToThePolicy(t *testing.T) {
 }
 
 func TestTheMediaPortRangeOfTheFirewallIsTheRelaysRange(t *testing.T) {
-	for _, s := range []string{"port-min = 16384", "port-max = 32767"} {
+	for _, s := range []string{"port-min = 16384", "port-max = 57343"} {
 		if !strings.Contains(rtpengineTemplate, s) {
 			t.Fatalf("the relay's range changed (%s): change MediaPortMin and MediaPortMax with it", s)
 		}
 	}
-	if MediaPortMin != 16384 || MediaPortMax != 32767 {
+	if MediaPortMin != 16384 || MediaPortMax != 57343 {
 		t.Fatal("the firewall's range is not the relay's")
 	}
 }
@@ -284,7 +284,7 @@ func TestAnEmptyCarriesListMeansBothHereAsInTheValidation(t *testing.T) {
 	cfg := nicConfig()
 	cfg.Interfaces[4].Carries = []string{}
 	c := chainOf(t, firewall(t, cfg), "eno3.100")
-	if !strings.Contains(c, "5060") || !strings.Contains(c, "16384-32767") {
+	if !strings.Contains(c, "5060") || !strings.Contains(c, "16384-57343") {
 		t.Errorf("carries [] drops the signaling and the media of the link:\n%s", c)
 	}
 }
