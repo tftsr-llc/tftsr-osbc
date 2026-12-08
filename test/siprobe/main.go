@@ -26,6 +26,7 @@
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
 //	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
 //	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
+//	many-calls       400 calls, one after another, each hung up at once
 //	hold-call        establish a call, signal /work/established, wait for /work/continue, then hang up
 //	hold-emergency-call  the same with an emergency marker (Resource-Priority) on the INVITE
 //	answer-media-failure  relay an INVITE, signal /work/invite-seen, wait for /work/go (the test stops the
@@ -858,6 +859,21 @@ func waitFor(name string, d time.Duration) bool {
 		}
 	}
 	return false
+}
+
+// manyCalls makes calls one after another, each hung up at once, slowly enough to stay under the limit on new calls per second.
+func (e *env) manyCalls(n int) string {
+	for i := range n {
+		c, rr, ok := e.establish(fmt.Sprintf("many%d", i))
+		if !ok {
+			return fmt.Sprintf("FAIL establish %d", i)
+		}
+		if r := e.byeWorks(c, rr); r != "OK" {
+			return fmt.Sprintf("%s %d", r, i)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return "OK"
 }
 
 // holdCall keeps an established call open so the test can inspect the SBC's state.
@@ -2576,6 +2592,8 @@ func main() {
 		res = e.freshAbuse()
 	case "hold-call":
 		res = e.holdCall()
+	case "many-calls":
+		res = e.manyCalls(400)
 	case "call-media":
 		res = e.callMedia()
 	case "hold-emergency-call":

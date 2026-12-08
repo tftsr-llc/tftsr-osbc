@@ -14,8 +14,8 @@ func TestTheUnitTestsHaveTimeToFinishInCI(t *testing.T) {
 		t.Error("make test does not give a package 25 minutes")
 	}
 	for _, f := range []string{".gitea/workflows/ci.yml", ".github/workflows/ci.yml"} {
-		if !strings.Contains(read(t, f), "\n    timeout-minutes: 40\n") {
-			t.Errorf("%s does not give the unit job 40 minutes", f)
+		if !strings.Contains(read(t, f), "\n    timeout-minutes: 60\n") {
+			t.Errorf("%s does not give the unit job 60 minutes", f)
 		}
 	}
 }

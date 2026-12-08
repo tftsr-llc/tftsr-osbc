@@ -20,7 +20,7 @@ env:
 jobs:
   go:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     container:
       # Digest-pinned: this image runs our code and holds the job token.
       # Bump the tag and digest together (docker pull golang:1.27-bookworm).

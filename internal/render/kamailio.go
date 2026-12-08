@@ -67,6 +67,8 @@ listen=tls:{{.}}
 {{- end}}
 {{- if .DMQ}}
 # The replication of the calls to the other node: this node's address on the HA link, nowhere else (the firewall lets only the peer in).
+# One process reads it, so that the copies are queued in the order they arrive. The setting applies to the next listen line only.
+socket_workers=1
 listen=udp:{{.DMQHost}}:{{.DMQPort}}
 {{- end}}
 
@@ -147,8 +149,10 @@ modparam("dialog", "timeout_noreset", 1)
 # of the copy at a failover may be lost.
 modparam("dmq", "server_address", "sip:{{.DMQHost}}:{{.DMQPort}}")
 modparam("dmq", "notification_address", "sip:{{.DMQPeerHost}}:{{.DMQPort}}")
-modparam("dmq", "num_workers", 2)
-# The workers look for messages every millisecond instead of sleeping on a lock that the receiving process releases. Releasing another
+# One worker, so that the copies are applied in the order they came: with two, a dialog's later state was applied before the dialog
+# itself and was lost to the other node.
+modparam("dmq", "num_workers", 1)
+# The worker looks for messages every millisecond instead of sleeping on a lock that the receiving process releases. Releasing another
 # process's lock is not allowed for a pthread mutex, which the aarch64 package locks with: a worker aborted, and the service with it.
 modparam("dmq", "worker_usleep", 1000)
 modparam("dmq", "ping_interval", 5)

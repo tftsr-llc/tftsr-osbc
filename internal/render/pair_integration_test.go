@@ -99,6 +99,29 @@ func TestACallThroughOneNodeIsHeldByTheOtherToo(t *testing.T) {
 	})
 }
 
+// Every update of a dialog reaches the other node in an order it can use: a state that is applied before the dialog it belongs to is
+// lost ("dialog not found"), and the node that takes over would not have the call as it is.
+func TestTheOtherNodeAppliesEveryUpdateOfManyCalls(t *testing.T) {
+	a, b := startPair(t)
+	wait(t, 30*time.Second, "the nodes see each other", func() bool {
+		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
+	})
+	if got := a.probeAsyncFor(3*time.Minute, "many-calls")(); got != "OK" {
+		t.Fatalf("the calls: %s", got)
+	}
+	time.Sleep(2 * time.Second)                                   // the last copies
+	log, err := os.ReadFile(filepath.Join(b.dir, "kamailio.log")) //nolint:gosec // a directory this test created
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "dlg_dmq_handle_msg(): dialog ["); n != 0 {
+		t.Errorf("the other node lost %d updates of dialogs", n)
+	}
+	if n := b.callSlots(); n != 0 {
+		t.Errorf("%d call slots are left on the other node", n)
+	}
+}
+
 // ask sends one datagram from the container to its own address and reports whether anything came back within two seconds.
 func (s *sbc) ask(t *testing.T, port int, datagram string) bool {
 	t.Helper()
@@ -131,7 +154,7 @@ func TestTheReplicationListenerAnswersNoOneButThePeerAndTheServiceListenerTakesN
 	}
 }
 
-// The workers that take the peer's messages must be asleep on a timer (Kamailio's short sleep is a select with a timeout), never waiting for a lock that another process would release
+// The worker that takes the peer's messages must be asleep on a timer (Kamailio's short sleep is a select with a timeout), never waiting for a lock that another process would release
 // (see TestTheReplicationWorkersOfAPairDoNotSleepOnALock).
 func TestTheReplicationWorkersWaitOnATimer(t *testing.T) {
 	a, b := startPair(t)
@@ -143,8 +166,8 @@ func TestTheReplicationWorkersWaitOnATimer(t *testing.T) {
 		// A worker that sleeps on its lock is never seen in a select; one that polls may now and then be seen waiting for the lock of
 		// its queue, which it takes and releases itself.
 		workers := strings.Split(strings.TrimSpace(out), "END")
-		if len(workers) != 3 || !strings.Contains(workers[0], "do_select") || !strings.Contains(workers[1], "do_select") {
-			t.Errorf("the two DMQ workers wait in:\n%s", out)
+		if len(workers) != 2 || !strings.Contains(workers[0], "do_select") { // one worker, and what follows its END
+			t.Errorf("the one DMQ worker waits in:\n%s", out)
 		}
 	}
 }
