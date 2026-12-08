@@ -246,7 +246,7 @@ func TestCallIDReuseIsRejected(t *testing.T) {
 	m := mustRender(t, base())["kamailio.cfg"]
 	for _, want := range []string{
 		`loadmodule "htable.so"`,
-		// fixed-length key made of two hashes: no length-based memory abuse, no "a::b" collisions
+		// a fixed-length key, a hash of the Call-ID: no length-based memory abuse
 		`$var(ckey) = $(ci{s.md5});`,
 		// check-and-set under the slot's lock: concurrent INVITEs cannot both pass
 		`sht_lock("calls=>$var(ckey)");`,

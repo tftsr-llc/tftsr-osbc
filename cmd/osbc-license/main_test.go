@@ -7,8 +7,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -512,5 +514,190 @@ func TestADamagedVendorKeyStopsTheCommand(t *testing.T) {
 	code := run([]string{"show"}, &out, &errb, host, bad, time.Now, 0)
 	if code != 1 || !strings.Contains(errb.String(), "vendor.pub") {
 		t.Errorf("exit %d, stderr %q", code, errb.String())
+	}
+}
+
+// The running signalling service is told the number of calls at every publishing: a license installed, or one that ran out, holds without a
+// change of the configuration.
+func TestPublishingTellsTheSignallingServiceTheNumberOfCalls(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	file := filepath.Join(t.TempDir(), "license.lic")
+	var told []int
+	var tellErr error
+	old := tellSignalling
+	t.Cleanup(func() { tellSignalling = old })
+	tellSignalling = func(n int, _ time.Duration) error { told = append(told, n); return tellErr }
+	publish := func(key ed25519.PublicKey) (int, string) {
+		code, _, errs := runCmd(host, key, now, "publish", "-file", file, "-out", filepath.Join(t.TempDir(), "status.json"), "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir())
+		return code, errs
+	}
+	publish(pub) // no license
+	blob, _ := license.Sign(priv, license.Entitlements{Version: 1, ID: "l", Edition: license.EditionEnterprise, HostID: "0123456789abcdef0123456789abcdef", MaxSessions: 6000,
+		Features: []license.Feature{license.FeatureCore}, IssuedAt: now.Add(-time.Hour), Expires: now.Add(time.Hour)})
+	if err := os.WriteFile(file, []byte(blob), 0o644); err != nil { //nolint:gosec // a license is not secret
+		t.Fatal(err)
+	}
+	publish(pub)
+	other, _, _ := ed25519.GenerateKey(rand.Reader)
+	publish(other) // a refused license is the free tier
+	if want := []int{license.FreeSessions, 6000, license.FreeSessions}; !slices.Equal(told, want) {
+		t.Errorf("told %v, want %v", told, want)
+	}
+	// a signalling service that is down is no failure of the publishing: it starts with the configuration's number and is told next time
+	tellErr = errors.New("no socket")
+	if code, errs := publish(pub); code != 0 || !strings.Contains(errs, "no socket") {
+		t.Errorf("%d %q", code, errs)
+	}
+}
+
+// The publisher reaches the signalling service's control socket (group kamailio: root with no capability is bound by its mode), and pushes
+// the published number again when that service starts, which starts with the number of its configuration.
+func TestThePublisherCanTellTheSignallingServiceAndDoesWhenItStarts(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile("../../packaging/sbc/" + name) //nolint:gosec // a file of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if unit := read("osbc-license-publish.service"); !strings.Contains(unit, "\nSupplementaryGroups=osbc kamailio\n") {
+		t.Error("the publisher is not in the group of the control socket")
+	}
+	// as the signalling service's own user (the socket is its own), and for the service whose socket it is: not for further instances
+	if strings.Contains(read("osbc-hardening-instance.conf"), "osbc-license") {
+		t.Error("a further instance pushes to the first one's socket")
+	}
+	for _, name := range []string{"osbc-hardening.conf"} {
+		if !strings.Contains(read(name), "\nExecStartPost=-/usr/sbin/osbc-license push\n") {
+			t.Errorf("%s does not publish at the start of the signalling service", name)
+		}
+	}
+}
+
+// The control socket is reached by its path: the address is written as kamcmd takes it, with "unix:" before it.
+func TestTheNumberOfCallsReachesTheControlSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "ctl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	asked := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		b := make([]byte, 512)
+		n, _ := c.Read(b)
+		asked <- string(b[:n])
+		_ = c.Close()
+	}()
+	old := controlSocket
+	t.Cleanup(func() { controlSocket = old })
+	controlSocket = "unix:" + filepath.Join(dir, "ctl")
+	_ = tellSignalling(6000, time.Second) // the listener gives no answer: that the request arrives is the point
+	select {
+	case got := <-asked:
+		for _, want := range []string{"htable.seti", "lic", "cap"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%q not asked: %q", want, got)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("nothing reached the socket")
+	}
+}
+
+// push is what the start of the signalling service runs: it says the published number, trying again until the control socket is there.
+func TestPushSaysThePublishedNumberOnceTheSignallingServiceAnswers(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	out := filepath.Join(t.TempDir(), "status.json")
+	var told []int
+	fails := 2
+	oldTell, oldPause, oldWait := tellSignalling, pushPause, pushWait
+	t.Cleanup(func() { tellSignalling, pushPause, pushWait = oldTell, oldPause, oldWait })
+	pushPause, pushWait = time.Millisecond, 5*time.Second
+	tellSignalling = func(n int, _ time.Duration) error {
+		if fails > 0 {
+			fails--
+			return errors.New("no socket yet")
+		}
+		told = append(told, n)
+		return nil
+	}
+	// with nothing published there is nothing to say: it does not hold up the start of the service
+	pushPause = time.Hour
+	if code, _, errs := runCmd(host, pub, now, "push", "-out", out); code != 1 || errs == "" || len(told) != 0 || fails != 2 {
+		t.Errorf("nothing published: %d %q %v", code, errs, told)
+	}
+	pushPause = time.Millisecond
+	for _, e := range []license.Entitlements{{Edition: "enterprise", MaxSessions: 80}, {Edition: "enterprise", Unlimited: true, MaxSessions: license.UnlimitedSessions}} {
+		if err := license.Publish(out, license.Status{State: license.StateActive, Entitlements: e, Expires: now.Add(time.Hour)}, now); err != nil {
+			t.Fatal(err)
+		}
+		fails = 2
+		if code, _, errs := runCmd(host, pub, now, "push", "-out", out); code != 0 {
+			t.Errorf("%d %q", code, errs)
+		}
+	}
+	if want := []int{80, 0}; !slices.Equal(told, want) {
+		t.Errorf("told %v, want %v", told, want)
+	}
+}
+
+// The state is written before the signalling service is told: a push made at its start meanwhile then reads the new state, or is followed by
+// this one.
+func TestTheStateIsPublishedBeforeTheSignallingServiceIsTold(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	host := func() (string, error) { return "0123456789abcdef0123456789abcdef", nil }
+	dir := t.TempDir()
+	out := filepath.Join(dir, "status.json")
+	old := tellSignalling
+	t.Cleanup(func() { tellSignalling = old })
+	seen := false
+	tellSignalling = func(int, time.Duration) error { _, err := os.Stat(out); seen = err == nil; return nil }
+	runCmd(host, pub, time.Now(), "publish", "-file", filepath.Join(dir, "none.lic"), "-out", out, "-clock-dir", t.TempDir(), "-ack-dir", t.TempDir())
+	if !seen {
+		t.Error("told before the state was written")
+	}
+}
+
+// The start of the signalling service waits for push: a service that takes the connection and does not answer yet (its socket is there before
+// it serves it) may not hold it long, or the service manager stops a service that is carrying calls.
+func TestPushGivesUpInTimeOnASocketThatDoesNotAnswer(t *testing.T) {
+	dir, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "ctl")) // never accepts
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if pushWait > 15*time.Second {
+		t.Errorf("push may take %s: it must stay well inside the 90 s of a start", pushWait)
+	}
+	oldSocket, oldPause, oldWait := controlSocket, pushPause, pushWait
+	t.Cleanup(func() { controlSocket, pushPause, pushWait = oldSocket, oldPause, oldWait })
+	controlSocket, pushPause, pushWait = "unix:"+filepath.Join(dir, "ctl"), 10*time.Millisecond, 1500*time.Millisecond
+	now := time.Now()
+	out := filepath.Join(dir, "status.json")
+	if err := license.Publish(out, license.Status{State: license.StateActive, Entitlements: license.Entitlements{Edition: license.EditionEnterprise, MaxSessions: 80}, Expires: now.Add(time.Hour)}, now); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	code, _, errs := runCmd(func() (string, error) { return "", nil }, pub, now, "push", "-out", out)
+	if took := time.Since(now); code != 1 || errs == "" || took > 4*time.Second {
+		t.Errorf("%d after %s: %q", code, took, errs)
 	}
 }

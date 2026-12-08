@@ -40,10 +40,17 @@ writable by others, or the file is refused. `osbc-license publish` (root; `osbc-
 every five minutes) writes the state to `/run/osbc-license/status.json` for the management service, which cannot work out the host id itself; a state not
 refreshed for twenty minutes is shown as `unknown`. `make release-check VERSION=X.Y.Z RELEASE_DATE=YYYY-MM-DD` fails while `vendor.pub` is the development key, and unless a binary built with that version and release date says so: run it in the release pipeline. The image build takes the same values as `OSBC_VERSION`, `OSBC_RELEASE_DATE` and `OSBC_RELEASE=1`, which a release build must set exactly to `1`; a release date in the future fails the build (`osbc-api version`), and the date of a release is the day it was released: a past date that is a typo cannot be told from a rebuild of an old release, so the pipeline must take it from the release tag. Every commit reads the file afresh (the root helper renders with what the license allows: a
 configuration that uses a paid feature the license does not carry is refused with 402 `not_licensed`), so a new license takes effect at the
-next commit; a refused file (another issuer, another host, a bad signature) is the free tier, with the reason in the journal
+next commit (the number of calls sooner: see below); a refused file (another issuer, another host, a bad signature) is the free tier, with the reason in the journal
 (`journalctl -u osbc-apply`). `GET /v1/status` shows `license` (`state` free, active, grace, expired, support_ended, build_grace, build_not_covered, clock_locked or unknown, `edition`, `max_sessions` (0 with `unlimited`), `updates_until`, dates and,
-while expired, a `notice`). Not done yet: the alarms and banners listed above (the status, the CLI and the journal carry the notices); the license server; enforcing
-the session cap at run time in the signalling path.
+while expired, a `notice`). Not done yet: the alarms and banners listed above (the status, the CLI and the journal carry the notices); the license server.
+
+**The number of calls (enforced 2026-12-08).** The SBC holds no more calls at once than the license allows, counted from the INVITE to the end
+of the call, **emergency calls included**. A call over the number is answered `503` and counted (`license_refused`, or
+`license_refused_emergency`, which raises `emergency.refused`). The number of the license at the last commit is part of the configuration;
+the publisher tells the running signalling service the one in force at every run (at boot, when the license file changes and every five
+minutes), and the start of the signalling service pushes the published one (`osbc-license push`), so a license installed or run out needs no commit. A host without a license, or with one that is refused,
+holds **5 calls**. INVITEs handled at the same instant can exceed the number by at most the number of workers. On a pair each node needs
+its own license for the whole load; replicated calls count on the node that holds them.
 
 Development licenses are signed with `osbc-license-sign` (not in the image; the seed file stays on the developer's machine, mode 0600).
 

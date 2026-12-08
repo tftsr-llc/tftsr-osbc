@@ -177,7 +177,7 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 
 ## Refused calls
 
-`invite.refused` (major) is raised when `cac_refused` or `cps_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, which is lost traffic of a peer. `invite.ratelimited`
+`invite.refused` (major) is raised when `cac_refused`, `cps_refused` or `license_refused` rose between two looks of the management service (30 s apart): a trunk over its call limit or its rate of calls, or the SBC at the number of calls its license allows, which is lost traffic of a peer. `invite.ratelimited`
 (minor) is the same for `rate_refused_source` (a source over `trusted_invite_per_sec`) and `rate_refused_global` (over `global_invite_per_sec`): a flood, which a spoofed source address in a UDP trunk's range can cause without being
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
 alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets

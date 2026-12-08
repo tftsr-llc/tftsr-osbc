@@ -80,6 +80,12 @@ func TestACallThroughOneNodeIsHeldByTheOtherToo(t *testing.T) {
 		st := b.dialogStates()
 		return len(st) == 1 && st[0] == "4" && b.callSlots() == 1
 	})
+	// the node that takes over counts the call against the license's number as the node that admitted it does
+	for name, n := range map[string]*sbc{"admitting": a, "other": b} {
+		if got := strings.TrimSpace(n.kamcmd("dlg.profile_get_size", "licensed")); got != "1" {
+			t.Errorf("the %s node counts %q calls, want 1", name, got)
+		}
+	}
 	a.signal("continue")
 	if got := result(); got != "OK" {
 		t.Fatalf("the call did not end: %s", got)

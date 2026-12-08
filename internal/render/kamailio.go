@@ -161,11 +161,9 @@ modparam("dmq", "ping_interval", 5)
 modparam("dialog", "enable_dmq", 1)
 modparam("htable", "enable_dmq", 1)
 {{- end}}
-{{- if .CAC}}
-# One profile per capped trunk: the calls held to it (max_calls), counted from the INVITE to the end of the dialog.
+# The calls held, from the INVITE to the end of the dialog: all of them (the license's number), and those to each capped trunk (max_calls).
 modparam("dialog", "profiles_no_value", "{{.CapProfiles}}")
-{{- end}}
-# Call slots, keyed by Call-ID and From-tag: a second initial INVITE for a key in use is
+# Call slots, keyed by Call-ID: a second initial INVITE for a key in use is
 # refused, so it cannot rebind another call's peers or media session. A slot lives
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
 # after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
@@ -178,6 +176,8 @@ modparam("htable", "htable", "ban=>size=16;autoexpire={{.Ban}};")
 modparam("htable", "db_url", "text://{{.RoutesDir}}")
 # Whether the SBC is quiesced, and the answer it then gives: no entry is not quiesced (route[MAINT]). Never replicated to a peer.
 modparam("htable", "htable", "maint=>size=2;dbmode=0;dbtable={{.MaintTable}};")
+# The number of calls the license in force allows, as the license publisher last said it. This node's own: a license is bound to a host.
+modparam("htable", "htable", "lic=>size=2;")
 {{- if .Routes}}
 # The routes: number prefix -> the name of the trunk. The table is read from a file when Kamailio
 # starts (the module's text database), not written as script statements: the script parser keeps every statement in private memory
@@ -847,6 +847,34 @@ request_route {
 		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
+	# The license's number of calls (see licensecap.go): no call over it, an emergency call included.
+	$var(licap) = {{.LicenseCap}};
+	if ($sht(lic=>cap) != $null) {
+		$var(licap) = $sht(lic=>cap);
+	}
+	$var(licn) = 0;
+	if ($var(licap) > 0) {
+		get_profile_size("licensed", "$var(licn)");
+	}
+	if ($var(licap) > 0 && $var(licn) >= $var(licap)) {
+		sht_unlock("calls=>$var(ckey)");
+{{- if .Emergency}}
+		if (isflagset(2)) {
+			$var(sk) = "license_refused_emergency";
+		} else {
+			$var(sk) = "license_refused";
+		}
+{{- else}}
+		$var(sk) = "license_refused";
+{{- end}}
+		route(STAT_INC);
+		route(LOG_OK_T);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "call refused: $var(licn) calls are held and the license allows $var(licap)\n");
+		}
+		sl_send_reply("503", "Service Unavailable");
+		exit;
+	}
 	$sht(calls=>$var(ckey)) = $via0(branch);
 	$shtex(calls=>$var(ckey)) = {{.PreSlot}};
 	sht_unlock("calls=>$var(ckey)");
@@ -856,6 +884,7 @@ request_route {
 		sl_send_reply("500", "Server Error");
 		exit;
 	}
+	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
 	# Remember both peers, and where the caller is, for the life of the dialog.
@@ -1807,7 +1836,8 @@ type mainData struct {
 	TLSAlt             bool     // a TLS trunk has alternate addresses: each address has its own certificate check
 	CAC                bool     // a trunk has max_calls
 	CPS                bool     // a trunk has max_cps
-	CapProfiles        string   // the dialog profiles of the capped trunks
+	CapProfiles        string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
+	LicenseCap         int      // the calls the license allows at once; 0 is no bound
 	CapSet             string   // the statements that put a call in its trunk's profile
 	BlockRedirects     string   // the condition that names the trunks whose 3xx answers are refused
 	DispatcherList     string   // where dispatcher.list is installed
@@ -1905,6 +1935,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
+	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable

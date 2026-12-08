@@ -725,3 +725,17 @@ func firstKey(m map[string]string) string {
 	}
 	return ""
 }
+
+// A call the license has no room for is lost traffic like any refused one, and an emergency call among them is its own alarm.
+func TestCallsRefusedForTheLicenseAreAlarms(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var tr sigTracker
+	st := up()
+	st.Counters = map[string]int64{"license_refused": 0, "license_refused_emergency": 0}
+	tr.conditions(now, st, nil, nil)
+	st.Counters = map[string]int64{"license_refused": 1, "license_refused_emergency": 1}
+	c, _ := tr.conditions(now.Add(30*time.Second), st, nil, nil)
+	if got := ids(c); !strings.Contains(got, "emergency.refused") || !strings.Contains(got, "invite.refused") {
+		t.Errorf("%s %+v", got, c)
+	}
+}

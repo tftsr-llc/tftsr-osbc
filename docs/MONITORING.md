@@ -52,7 +52,7 @@ scrape_configs:
 | `osbc_signalling_restarts_total` | counter | | restarts systemd made of the signalling service |
 | `osbc_media_relay_up` | gauge | | 1 while the media relay of this host runs (only when there is one) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
-| `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault) and the like; they restart from zero with the service |
+| `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
 
 ## InfluxDB
@@ -90,7 +90,7 @@ groups:
         for: 2m
         labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

@@ -41,7 +41,7 @@ const (
 
 var errBroken = errors.New("binrpc: the reply is not whole or not well formed")
 
-// Struct is a record of named values, in the order they came.
+// Struct is a record of values; the name is empty for the items of an array that was inside it.
 type Struct []Member
 
 // Member is one named value of a Struct.

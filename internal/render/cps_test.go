@@ -84,7 +84,7 @@ func TestACapAndARateLimitAreBothAppliedAndTheCapComesFirst(t *testing.T) {
 	if a < 0 || b < 0 || a > b {
 		t.Errorf("a call refused by the cap must not spend a token: cap at %d, rate at %d", a, b)
 	}
-	if !strings.Contains(f["kamailio.cfg"]+f["routes.cfg"], `"profiles_no_value", "cap_1"`) {
+	if !strings.Contains(f["kamailio.cfg"]+f["routes.cfg"], `"profiles_no_value", "licensed;cap_1"`) {
 		t.Error("the cap lost its profile")
 	}
 }

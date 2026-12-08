@@ -46,11 +46,11 @@ const (
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
-var emergencyCounters = []string{"cac_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
+var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
 
 // refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
 // source's rate or the global rate.
-var refusalCounters = []string{"cac_refused", "cps_refused"}
+var refusalCounters = []string{"cac_refused", "cps_refused", "license_refused"}
 
 // rateCounters are the refusals over the rate of INVITEs of a source or of all sources together: a flood, which a spoofed source address can cause without being a
 // trusted peer, so it is an alarm of its own (and a lesser one).

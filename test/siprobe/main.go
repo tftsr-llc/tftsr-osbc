@@ -2949,6 +2949,8 @@ func main() {
 		res = e.replyNamesAnotherCall()
 	case "answer-names-another-call":
 		res = e.answerNamesAnotherCall()
+	case "license-cap":
+		res = e.licenseCap()
 	case "shared-call-id":
 		res = e.sharedCallID()
 	case "late-offer-call-sbc":
@@ -3331,4 +3333,43 @@ func (e *env) dialogEndMedia() string {
 	}
 	time.Sleep(1500 * time.Millisecond)
 	return fmt.Sprintf("before=%s after=%s", before, ngCount())
+}
+
+// licenseCap holds the five calls of the free tier, then tries more: a regular and an emergency one, one after a call has ended, and some
+// after the license publisher's push of another bound.
+func (e *env) licenseCap() string {
+	plain := func(m string) string { return m }
+	emergency := func(m string) string { return addHeader(m, "Resource-Priority: esnet.1") }
+	attempt := func(id string, tweak func(string) string) string {
+		if _, _, ok := e.establishWith(id, tweak); ok {
+			return "up"
+		}
+		answer := e.caller.recvMatching(time.Second, func(m string) bool {
+			return strings.HasPrefix(m, "SIP/2.0") && !strings.HasPrefix(m, "SIP/2.0 100") && strings.Contains(m, id+"@probe")
+		})
+		return strings.Join(strings.Fields(firstLine(answer) + " none")[1:2], "")
+	}
+	push := func(n string) {
+		if out, err := exec.CommandContext(context.Background(), "kamcmd", "htable.seti", "lic", "cap", n).CombinedOutput(); err != nil { //nolint:gosec // fixed program, a number of this file
+			fmt.Println("FAIL htable.seti", string(out))
+		}
+	}
+	first, rr, ok := e.establish("lc1")
+	if !ok {
+		return "FAIL establish"
+	}
+	for _, id := range []string{"lc2", "lc3", "lc4", "lc5"} {
+		if _, _, ok := e.establish(id); !ok {
+			return "FAIL establish " + id
+		}
+	}
+	res := "sixth=" + attempt("lc6", plain) + " emergency=" + attempt("lc7", emergency)
+	res += " bye=" + e.byeWorks(first, rr)
+	time.Sleep(500 * time.Millisecond)
+	res += " after-bye=" + attempt("lc8", plain)
+	push("6")
+	res += " pushed-6=" + attempt("lc9", plain) + "," + attempt("lc10", plain)
+	push("0")
+	res += " pushed-none=" + attempt("lc11", plain)
+	return res
 }

@@ -50,7 +50,7 @@ func TestACappedTrunkRefusesACallOverItsCapBeforeAnythingIsSent(t *testing.T) {
 func TestACallToACappedTrunkIsCountedForTheLifeOfItsDialog(t *testing.T) {
 	f := renderEmergency(t, withCap())
 	k := f["kamailio.cfg"] + f["routes.cfg"]
-	for _, want := range []string{`modparam("dialog", "profiles_no_value", "cap_1")`, `set_dlg_profile("cap_1");`, `"stats=>size=`} {
+	for _, want := range []string{`modparam("dialog", "profiles_no_value", "licensed;cap_1")`, `set_dlg_profile("cap_1");`, `"stats=>size=`} {
 		if !strings.Contains(k, want) {
 			t.Errorf("lacks %q", want)
 		}
@@ -60,7 +60,7 @@ func TestACallToACappedTrunkIsCountedForTheLifeOfItsDialog(t *testing.T) {
 func TestNothingOfTheCapWithoutOne(t *testing.T) {
 	f := mustRender(t, base())
 	k := f["kamailio.cfg"] + f["routes.cfg"]
-	for _, s := range []string{"get_profile_size", "set_dlg_profile", "profiles_no_value", "cac_refused"} {
+	for _, s := range []string{`get_profile_size("cap_`, `set_dlg_profile("cap_`, "cap_1", "cac_refused"} {
 		if strings.Contains(k, s) {
 			t.Errorf("%q appears without a cap", s)
 		}

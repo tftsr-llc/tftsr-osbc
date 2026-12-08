@@ -122,6 +122,8 @@ type sbc struct {
 	dir  string // fixture directory shared with the container as /work
 	// ent is what the host's license carries when it is not the usual one of these tests (a pair needs the HA feature)
 	ent *license.Entitlements
+	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
+	capped bool
 }
 
 func (s *sbc) exec(args ...string) (string, error) {
@@ -329,15 +331,16 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	if cfg != nil {
 		cfg(&c)
 	}
-	var files Files
+	ent, rt := nenaLicense(), Runtime{}
 	if s.ent != nil {
-		f, err := KamailioWith(c, *s.ent, Runtime{SessionPassword: testSessionPassword})
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = f
-	} else {
-		files = mustRender(t, c)
+		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword}
+	}
+	if !s.capped {
+		ent.Unlimited = true
+	}
+	files, err := KamailioWith(c, ent, rt)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if post != nil {
 		post(files)

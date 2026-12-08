@@ -16,8 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // newGuard makes the clock guard that keeps its state in dir (a test replaces it).
@@ -38,6 +40,39 @@ var ackOwnerIDs = func(name string) []int {
 	return []int{n}
 }
 
+// tellSignalling puts the number of calls the license allows into the running signalling service (0: no bound), where it takes over from the
+// one of the configuration.
+var tellSignalling = func(calls int, timeout time.Duration) error {
+	_, err := binrpc.Call(strings.TrimPrefix(controlSocket, "unix:"), timeout, "htable.seti", "lic", "cap", calls)
+	return err
+}
+
+var (
+	controlSocket = sigstatus.ControlSocket
+	// push is waited for by the start of the signalling service, which the service manager gives 90 s: it takes at most pushWait in all, a try at
+	// most pushTry (the socket is there before the service answers on it), with pushPause between two
+	pushWait  = 10 * time.Second
+	pushTry   = time.Second
+	pushPause = 500 * time.Millisecond
+)
+
+// push says the published number of calls to the signalling service. With nothing published there is nothing to say: the publisher says it
+// itself once it has run.
+func push(outFile string, now func() time.Time) error {
+	end := time.Now().Add(pushWait)
+	for {
+		p, err := license.ReadPublished(outFile, now())
+		if err != nil {
+			return err
+		}
+		err = tellSignalling(license.Entitlements{Unlimited: p.Unlimited, MaxSessions: p.MaxSessions}.SessionCap(), min(pushTry, time.Until(end)))
+		if err == nil || time.Until(end) <= pushPause {
+			return err
+		}
+		time.Sleep(pushPause)
+	}
+}
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, license.HostID, license.VendorKey, time.Now, os.Geteuid()))
 }
@@ -50,9 +85,10 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		out(stderr, "usage: osbc-license host-id")
 		out(stderr, "       osbc-license show [-file FILE] [-chrony-conf FILE]")
 		out(stderr, "       osbc-license publish [-file FILE] [-out FILE] [-clock-dir DIR] [-ack-dir DIR] [-ack-owner USER] [-chrony-conf FILE]   (root: writes the state the services show)")
+		out(stderr, "       osbc-license push [-out FILE]   (says the published number of calls to the signalling service)")
 		return 2
 	}
-	if len(args) == 0 || (args[0] != "host-id" && args[0] != "show" && args[0] != "publish") {
+	if len(args) == 0 || (args[0] != "host-id" && args[0] != "show" && args[0] != "publish" && args[0] != "push") {
 		return usage()
 	}
 	fs := flag.NewFlagSet("osbc-license "+args[0], flag.ContinueOnError)
@@ -75,6 +111,13 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		}
 		printState(stdout, p, nil)
 		printBuild(stdout, buildinfo.Version, buildinfo.ReleaseDate)
+		return 0
+	}
+	if args[0] == "push" {
+		if err := push(*outFile, now); err != nil {
+			out(stderr, "osbc-license: the signalling service was not told the number of calls (it has the one of its configuration until the next publishing):", err)
+			return 1
+		}
 		return 0
 	}
 	if (args[0] == "host-id" || args[0] == "publish") && euid != 0 {
@@ -107,7 +150,12 @@ func run(args []string, stdout, stderr io.Writer, hostID func() (string, error),
 		if n := license.TimeSourcesNotice(license.PublishedTimeSourcesOf(stOrig, ts)); n != "" { // the license as it was made decides, not the one a lock made
 			out(stderr, "osbc-license: time configuration:", n)
 		}
-		if perr := license.PublishFull(*outFile, stOrig, now(), rep, ts); perr != nil {
+		perr := license.PublishFull(*outFile, stOrig, now(), rep, ts)
+		// after the state is written (a push at the start of the signalling service reads it), and also when it could not be
+		if terr := tellSignalling(st.Entitlements.SessionCap(), 5*time.Second); terr != nil {
+			out(stderr, "osbc-license: the signalling service was not told the number of calls (it keeps the one it has):", terr)
+		}
+		if perr != nil {
 			out(stderr, "osbc-license:", perr)
 			return 1
 		}

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//go:build integration
+
+package render
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+)
+
+// The license bounds the calls held at once, emergency calls included (owner decision, 2026-12-08). The bound the publisher pushes into the
+// running service takes over from the one of the configuration.
+func TestNoMoreCallsAreHeldThanTheLicenseHas(t *testing.T) {
+	s := newSBC(t)
+	e := nenaLicense()
+	s.ent, s.capped = &e, true
+	s.boot(func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911"}} }, nil, nil)
+	mustContain(t, s.probe("license-cap"), "sixth=503", "emergency=503", "bye=OK", "after-bye=up", "pushed-6=up,503", "pushed-none=up")
+	for name, want := range map[string]string{"license_refused": "value: 2", "license_refused_emergency": "value: 1"} {
+		if got := s.kamcmd("htable.get", "stats", name); !strings.Contains(got, want) {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// The shipped program says the published number to a running signalling service, over its real control socket.
+func TestTheLicenseProgramPushesThePublishedNumberToARunningSBC(t *testing.T) {
+	s := startSBC(t, nil)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"),
+		"go", "build", "-o", filepath.Join(s.dir, "osbc-license"), "./cmd/osbc-license"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	status := filepath.Join(s.dir, "status.json")
+	if err := license.Publish(status, license.Status{State: license.StateActive, Entitlements: license.Entitlements{Edition: license.EditionEnterprise, MaxSessions: 6000},
+		Expires: time.Now().Add(time.Hour)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// a copy in the container, so that it belongs to its root
+	if out, err := s.exec("sh", "-c", "cp /work/status.json /root/status.json && chmod 0644 /root/status.json && /work/osbc-license push -out /root/status.json"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := s.kamcmd("htable.get", "lic", "cap"); !strings.Contains(got, "value: 6000") {
+		t.Errorf("the signalling service has %q", got)
+	}
+}
