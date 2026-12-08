@@ -2095,3 +2095,10 @@ func TestAPairCannotBeRenderedWithoutAGoodSessionPassword(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Kamailio raises the receive buffer of its UDP sockets up to maxbuffer: the default of 256 KB overflows in a burst of thousands of calls.
+func TestTheSignallingSocketsHaveARoomyReceiveBuffer(t *testing.T) {
+	if f := mustRender(t, base()); !strings.Contains(f["kamailio.cfg"], "\nmaxbuffer=16777216\n") {
+		t.Error("maxbuffer is not set")
+	}
+}

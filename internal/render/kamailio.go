@@ -39,6 +39,8 @@ debug=2
 log_stderror=no
 fork=yes
 children=16
+# the receive buffer of the UDP sockets is raised up to this (the kernel allows it: net.core.rmem_max)
+maxbuffer=16777216
 tcp_connection_lifetime={{.SlotAfter}}
 tcp_max_connections=4096
 tcp_accept_iplimit={{.TCPLimit}}
