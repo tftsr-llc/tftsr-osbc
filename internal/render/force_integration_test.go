@@ -40,19 +40,14 @@ func forcer(t *testing.T, s render.ForcedSBC) *maint.Helper {
 
 func gone(t *testing.T, s render.ForcedSBC) {
 	t.Helper()
-	emptied(t, s, s.Slots)
-}
 
-// emptied waits until the service has no dialog, and the count of call slots given is none.
-func emptied(t *testing.T, s render.ForcedSBC, slots func() int) {
-	t.Helper()
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		stats := s.Kamcmd("stats.get_statistics", "dialog:")
-		if slots() == 0 && strings.Contains(stats, "dialog:active_dialogs = 0") && strings.Contains(stats, "dialog:early_dialogs = 0") {
+		if s.Slots() == 0 && strings.Contains(stats, "dialog:active_dialogs = 0") && strings.Contains(stats, "dialog:early_dialogs = 0") {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatalf("%d call slots, and:\n%s", slots(), stats)
+			t.Fatalf("%d call slots, and:\n%s", s.Slots(), stats)
 		}
 	}
 }
@@ -113,7 +108,5 @@ func TestThousandsOfCallsAreListedAndForced(t *testing.T) {
 	if got := result(); got != "byes=3000" {
 		t.Errorf("%s", got)
 	}
-	// Not the call slots: Kamailio 6.1.5 reads the state of a dialog after it has sent the two BYEs, and skips event_route[dialog:end]
-	// when an answer came first (a few calls in thousands here). To be patched; then this is gone() again.
-	emptied(t, s, func() int { return 0 })
+	gone(t, s) // the slots too, although Kamailio skips the end event for a few of this many (endevent_integration_test.go)
 }

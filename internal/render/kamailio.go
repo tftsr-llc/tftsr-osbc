@@ -1727,6 +1727,18 @@ event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 }
 
+# A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
+# when such a BYE is answered before it has finished sending, so what the event releases is released here too, before anything is sent. The
+# two BYEs of a call carry one of its tags each as From: the caller's names the slot and the early-offer session, the callee's a
+# late-offer session. A name that matches nothing releases nothing.
+event_route[tm:local-request] {
+	if (is_method("BYE")) {
+		$var(ckey) = $(ci{s.md5}) + "-" + $(ft{s.md5});
+		$sht(calls=>$var(ckey)) = $null;
+		rtpengine_delete("call-id=$ci from-tag=$ft");
+	}
+}
+
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the

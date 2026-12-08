@@ -580,6 +580,10 @@ func (e *env) lateOfferCall(byer string) string {
 	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
 		return "FAIL ack-not-relayed"
 	}
+	if byer == "sbc" { // the SBC is told to end it
+		signal("established")
+		return e.byesFromTheSBC()
+	}
 	if byer == "caller" {
 		e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttlc"+byer, 2, []string{rr}, ""))
 		if bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE")); bye != "" {
@@ -887,6 +891,11 @@ func (e *env) forcedEnd() string {
 		return "FAIL establish"
 	}
 	signal("established")
+	return e.byesFromTheSBC()
+}
+
+// byesFromTheSBC answers the BYE each side gets, and says which side got one.
+func (e *env) byesFromTheSBC() string {
 	end := func(p *peer) string {
 		bye := p.recvMatching(10*time.Second, isRequest("BYE"))
 		if bye == "" {
@@ -2756,6 +2765,8 @@ func main() {
 		res = e.lateOfferCall("caller")
 	case "lateoffer-call-bye-trunk":
 		res = e.lateOfferCall("trunk")
+	case "late-offer-call-sbc":
+		res = e.lateOfferCall("sbc")
 	case "lateoffer-183-other-tag":
 		res = e.lateOffer183Then("other-tag")
 	case "lateoffer-183-timeout":

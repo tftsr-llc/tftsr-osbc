@@ -1561,9 +1561,10 @@ func TestTheEndOfADialogReleasesTheMediaOfAnEarlyOfferCall(t *testing.T) {
 	if got := s.probe("dialog-end-media"); got != "before=calls=1 after=calls=0" && got != "before=1 after=0" {
 		t.Errorf("the media of a call whose dialog was ended is still in the relay: %q", got)
 	}
-	// without the release the session stays
+	// without the releases the session stays: that of the end event, and that of the BYE the SBC makes (endevent_integration_test.go)
 	weak := startSBC(t, func(f Files) {
 		weaken(t, f, `if ($dlg_var(media) == "1" && $dlg_var(media_end) == $null) {`, `if (false) {`)
+		weaken(t, f, `rtpengine_delete("call-id=$ci from-tag=$ft");`, ``)
 	})
 	if got := weak.probe("dialog-end-media"); strings.HasSuffix(got, "after=calls=0") || strings.HasSuffix(got, "after=0") || strings.HasPrefix(got, "FAIL") {
 		t.Errorf("the probe cannot tell a released session from one that stays: %q", got)
