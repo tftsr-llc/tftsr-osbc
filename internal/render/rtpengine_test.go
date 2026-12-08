@@ -138,3 +138,11 @@ func TestAnEarlyOfferSessionIsReleasedWhenItsDialogEndsUnlessABYEDidIt(t *testin
 		t.Errorf("only route[ENDCALL] marks the dialog (%d marks)", n)
 	}
 }
+
+// The relay keeps the ports of an ended call for delete-delay seconds, 30 by default. With calls under a minute at
+// 140 a second that is thousands of ended calls holding ports: a load test of 6000 calls ran out of the 40960.
+func TestAnEndedCallGivesItsPortsBackQuickly(t *testing.T) {
+	if got := mustRender(t, base())["rtpengine.conf"]; strings.Count(got, "\ndelete-delay = 5\n") != 1 {
+		t.Errorf("want delete-delay = 5:\n%s", got)
+	}
+}
