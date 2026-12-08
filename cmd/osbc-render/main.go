@@ -6,7 +6,7 @@
 //
 // It validates first and writes nothing for an invalid configuration. -root is required (use / on the SBC)
 // so a mistyped invocation can never write into the system directories by default. After a run that
-// changed files, test them with `kamailio -c -f /etc/kamailio/kamailio.cfg` and reload Kamailio.
+// changed files, test them with `kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg` and restart Kamailio.
 package main
 
 import (

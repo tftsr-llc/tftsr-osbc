@@ -129,14 +129,14 @@ func TestTheDefaultCommandsAreFixedArgumentListsNotShellStrings(t *testing.T) {
 	if a.Check == nil || a.Restart == nil || a.Root != "/" {
 		t.Fatalf("%+v", a)
 	}
-	if got := strings.Join(checkCommand("/"), " "); got != "/usr/sbin/kamailio -c -f /etc/kamailio/kamailio.cfg" {
+	if got := strings.Join(checkCommand("/"), " "); got != "/usr/sbin/kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg" {
 		t.Errorf("%q", got)
 	}
 	if got := strings.Join(restartCommand, " "); got != "/usr/bin/systemctl restart kamailio" {
 		t.Errorf("%q", got)
 	}
 	// a root with shell syntax in it stays one argument
-	if got := checkCommand("/tmp/x; rm -rf /"); len(got) != 4 || !strings.HasPrefix(got[3], "/tmp/x; rm -rf /") {
+	if got := checkCommand("/tmp/x; rm -rf /"); len(got) != 6 || !strings.HasPrefix(got[5], "/tmp/x; rm -rf /") {
 		t.Errorf("%v", got)
 	}
 }

@@ -1319,12 +1319,21 @@ func ngDelete(callID, fromTag, toTag string) string {
 
 // ngCount: how many calls RTPEngine holds right now.
 func ngCount() string {
+	list := ngList()
+	if list == "" {
+		return "error"
+	}
+	return fmt.Sprintf("calls=%d", strings.Count(list, "@probe"))
+}
+
+// ngList is the relay's answer to a listing of its calls, empty when there is none to be had.
+func ngList() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
 	if err != nil {
-		return "error"
+		return ""
 	}
 	defer func() { _ = conn.Close() }()
 	_, _ = fmt.Fprintf(conn, "q%d d7:command4:list5:limiti1000ee", time.Now().UnixNano())
@@ -1332,9 +1341,151 @@ func ngCount() string {
 	buf := make([]byte, 65536)
 	n, err := conn.Read(buf)
 	if err != nil || !strings.Contains(string(buf[:n]), "6:result2:ok") {
-		return "error"
+		return ""
 	}
-	return fmt.Sprintf("calls=%d", strings.Count(string(buf[:n]), "@probe"))
+	return string(buf[:n])
+}
+
+// tagWithParameters: while a call is up, another caller uses a From tag, quoted, that reads as parameters of a media relay command and
+// names the first call; it then hangs up. It says what the other caller was answered and whether the first call still has its session.
+func (e *env) tagWithParameters() string {
+	if _, _, ok := e.establish("victim1"); !ok {
+		return "FAIL establish"
+	}
+	c := &call{id: "other1", fromTag: `"z call-id=victim1@probe from-tag=fvictim1"`, ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	answer := "forwarded"
+	if inv := e.trunk.recvMatching(2*time.Second, isRequest("INVITE")); inv == "" {
+		answer = firstLine(e.caller.recvMatching(time.Second, isStatus("400")))
+	} else {
+		e.trunkReply(inv, "200 OK", "ttother1", true)
+		ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+		if rrs := headers(ok200, "Record-Route"); len(rrs) > 0 {
+			uri := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+			e.caller.send(sbcPort, c.request("ACK", uri, "ttother1", 1, rrs[:1], ""))
+			time.Sleep(200 * time.Millisecond)
+			e.caller.send(sbcPort, c.request("BYE", uri, "ttother1", 2, rrs[:1], ""))
+			if bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE")); bye != "" {
+				e.trunkReply(bye, "200 OK", "", false)
+			}
+		}
+	}
+	time.Sleep(time.Second)
+	return fmt.Sprintf("other=%q victim=%v", answer, strings.Contains(ngList(), "victim1@probe"))
+}
+
+// trunkTagWithParameters is the same from the far side: a late-offer call, whose media session is known by the tag of the answer, is
+// answered with such a tag, and then ends.
+func (e *env) trunkTagWithParameters() string {
+	if _, _, ok := e.establish("victim1"); !ok {
+		return "FAIL establish"
+	}
+	const tag = `"z call-id=victim1@probe from-tag=fvictim1"`
+	c := &call{id: "other2", fromTag: "fother2", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunkReply(inv, "200 OK", tag, true)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if len(rrs) == 0 {
+		return "FAIL no-200"
+	}
+	uri := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+	ack := strings.Replace(c.request("ACK", uri, tag, 1, rrs[:1], "Content-Type: application/sdp\r\n"),
+		"Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp(e.ip, 40000)), sdp(e.ip, 40000)), 1)
+	e.caller.send(sbcPort, ack)
+	time.Sleep(200 * time.Millisecond)
+	e.caller.send(sbcPort, c.request("BYE", uri, tag, 2, rrs[:1], ""))
+	if bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE")); bye != "" {
+		e.trunkReply(bye, "200 OK", "", false)
+	}
+	time.Sleep(time.Second)
+	return fmt.Sprintf("victim=%v", strings.Contains(ngList(), "victim1@probe"))
+}
+
+// claiming replaces the headers named and the body of a message.
+func claiming(msg, body string, headers map[string]string) string {
+	head, _, _ := strings.Cut(msg, "\r\n\r\n")
+	lines := strings.Split(head, "\r\n")
+	for i, l := range lines {
+		name, _, _ := strings.Cut(l, ":")
+		if v, ok := headers[name]; ok {
+			lines[i] = name + ": " + v
+		}
+	}
+	if !strings.Contains(head, "Content-Type:") {
+		lines = append(lines, "Content-Type: application/sdp")
+	}
+	return fixLength(strings.Join(lines, "\r\n") + "\r\n\r\n" + body)
+}
+
+// victimAs is the Call-ID, From and To of the call "victim1", for a reply that claims to belong to it.
+func (e *env) victimAs(from, to string) map[string]string {
+	return map[string]string{"Call-ID": "victim1@probe", "From": fmt.Sprintf("<sip:a@%s>;tag=%s", e.ip, from), "To": fmt.Sprintf("<sip:b@%s>;tag=%s", e.ip, to)}
+}
+
+// replyNamesAnotherCall: the far side answers a new late-offer call with the Call-ID and tags of a call that is up, and an SDP the
+// relay cannot take.
+func (e *env) replyNamesAnotherCall() string {
+	if _, _, ok := e.establish("victim1"); !ok {
+		return "FAIL establish"
+	}
+	c := &call{id: "other3", fromTag: "fother3", ip: e.ip, noSDP: true}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	r := strings.ReplaceAll(reply(inv, "200 OK", "ttother3", true), "TRUNKIP", e.ip)
+	e.trunk.send(sbcPort, claiming(r, "v=0\r\no=- 1 1 IN IP4 "+e.ip+"\r\ns=-\r\nt=0 0\r\nm=audio x RTP/AVP 0\r\n", e.victimAs("fvictim1", "ttvictim1")))
+	time.Sleep(time.Second)
+	return fmt.Sprintf("victim=%v", strings.Contains(ngList(), "victim1@probe"))
+}
+
+// answerNamesAnotherCall: a caller answers a re-INVITE in its own call with the Call-ID and tags of another call, and its own address.
+func (e *env) answerNamesAnotherCall() string {
+	if _, _, ok := e.establish("victim1"); !ok {
+		return "FAIL establish"
+	}
+	c, rr, ok := e.establish("other4")
+	if !ok {
+		return "FAIL establish-other"
+	}
+	e.trunk.send(sbcPort, claiming(fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKother4re\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+		"From: <sip:callee@%s>;tag=ttother4\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 INVITE\r\nContact: <sip:trunk@%s:%d>\r\nContent-Length: 0\r\n\r\n",
+		e.ip, callerPort, e.ip, trunkPort, rr, e.ip, e.ip, c.fromTag, c.id, e.ip, trunkPort), sdp(e.ip, 41000), nil))
+	got := e.caller.recvMatching(3*time.Second, isRequest("INVITE"))
+	if got == "" {
+		return "FAIL reinvite-not-relayed"
+	}
+	r := strings.ReplaceAll(reply(got, "200 OK", "", false), "TRUNKIP", e.ip)
+	e.caller.send(sbcPort, claiming(r, sdp(e.ip, 45998), e.victimAs("ttvictim1", "fvictim1")))
+	time.Sleep(time.Second)
+	query := ngAsk(fmt.Sprintf("d7:command5:query7:call-id%d:%se", len("victim1@probe"), "victim1@probe"))
+	return fmt.Sprintf("known=%v redirected=%v", strings.Contains(query, "6:result2:ok"), strings.Contains(query, "i45998e"))
+}
+
+// ngAsk sends the relay one bencoded command and returns its answer.
+func ngAsk(command string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp", rtpengineNG)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "q%d %s", time.Now().UnixNano(), command)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 65536)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return ""
+	}
+	return string(buf[:n])
 }
 
 // optionsSDP: an in-dialog OPTIONS that carries an SDP is not part of offer/answer.
@@ -2765,6 +2916,14 @@ func main() {
 		res = e.lateOfferCall("caller")
 	case "lateoffer-call-bye-trunk":
 		res = e.lateOfferCall("trunk")
+	case "tag-with-parameters":
+		res = e.tagWithParameters()
+	case "trunk-tag-with-parameters":
+		res = e.trunkTagWithParameters()
+	case "reply-names-another-call":
+		res = e.replyNamesAnotherCall()
+	case "answer-names-another-call":
+		res = e.answerNamesAnotherCall()
 	case "late-offer-call-sbc":
 		res = e.lateOfferCall("sbc")
 	case "lateoffer-183-other-tag":

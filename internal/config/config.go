@@ -853,6 +853,10 @@ func (l Limits) Ban() int { return orDefault(l.BanSeconds, DefaultBanSeconds) }
 // TCPLimit returns the TCP connection limit per address, applying the default.
 func (l Limits) TCPLimit() int { return orDefault(l.TCPPerSource, DefaultTCPPerSource) }
 
+// PrivateMemoryMB is the private memory of each Kamailio process (-M), which holds the loaded configuration. The default of 8 MB is just
+// too little for the largest allow list; the service, the check of a configuration and the tests all use this.
+const PrivateMemoryMB = 32
+
 // SharedMemory returns the shared memory size in megabytes, applying the default.
 func (l Limits) SharedMemory() int { return orDefault(l.SharedMemoryMB, DefaultSharedMemory) }
 

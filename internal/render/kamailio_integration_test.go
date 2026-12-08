@@ -80,7 +80,7 @@ func runKamailioCheck(t *testing.T, f Files) (string, error) {
 		}
 	}
 	return run(60*time.Second, "", nil, "docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--read-only",
-		"-v", dir+":/etc/kamailio:ro", image, "kamailio", "-c", "-f", "/etc/kamailio/kamailio.cfg")
+		"-v", dir+":/etc/kamailio:ro", image, "kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", "/etc/kamailio/kamailio.cfg")
 }
 
 func TestRenderedConfigPassesKamailioCheck(t *testing.T) {
@@ -384,7 +384,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 		t.Fatalf("%v\n%s", err, out)
 	}
 	s.startRTPEngine()
-	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "-d", s.name, "sh", "-c", "ulimit -c unlimited; kamailio -M "+strconv.Itoa(config.PrivateMemoryMB)+" -DD -E -w /work -f /work/kamailio.cfg >/work/kamailio.log 2>&1"); err != nil {
 		t.Fatalf("starting kamailio: %v\n%s", err, out)
 	}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
@@ -827,7 +827,7 @@ func TestCancelledCallReleasesItsSlot(t *testing.T) {
 
 func TestProbeDetectsMissingFromTagCheck(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weaken(t, f, `if ($ft == $null || $ft == "" || $ci =~ "^[ \t]*$" || $ci =~ "[^!-~]") {`, "if (false) {")
+		weaken(t, f, `if ($ft == $null || $ft == "" || $ft =~ "[^!-~]" || $ci =~ "^[ \t]*$" || $ci =~ "[^!-~]") {`, "if (false) {")
 	})
 	if got := s.probe("no-from-tag"); strings.HasPrefix(got, "SIP/2.0 400") {
 		t.Fatalf("probe failed to detect the missing From-tag check, got %q", got)
@@ -1564,7 +1564,7 @@ func TestTheEndOfADialogReleasesTheMediaOfAnEarlyOfferCall(t *testing.T) {
 	// without the releases the session stays: that of the end event, and that of the BYE the SBC makes (endevent_integration_test.go)
 	weak := startSBC(t, func(f Files) {
 		weaken(t, f, `if ($dlg_var(media) == "1" && $dlg_var(media_end) == $null) {`, `if (false) {`)
-		weaken(t, f, `rtpengine_delete("call-id=$ci from-tag=$ft");`, ``)
+		weaken(t, f, `rtpengine_delete("call-id=$ci from-tag=$ft");`, `xlog("L_INFO", "weakened\n");`)
 	})
 	if got := weak.probe("dialog-end-media"); strings.HasSuffix(got, "after=calls=0") || strings.HasSuffix(got, "after=0") || strings.HasPrefix(got, "FAIL") {
 		t.Errorf("the probe cannot tell a released session from one that stays: %q", got)
@@ -2692,7 +2692,7 @@ func TestWarningsFromOutsideTrafficAreRateLimitedInTheLog(t *testing.T) {
 }
 
 // A configuration that validates must also load: the largest allow list (256 networks) with 20 trunks of 8
-// sources each must pass the real parser with its default private memory.
+// sources each must pass the real parser with the private memory the service has.
 func TestTheLargestAllowListStillLoads(t *testing.T) {
 	c := base()
 	c.Trunks = nil

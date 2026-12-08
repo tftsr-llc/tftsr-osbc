@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -51,7 +52,7 @@ var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", 
 
 // checkCommand is Kamailio's own syntax check of the installed configuration.
 func checkCommand(root string) []string {
-	return []string{"/usr/sbin/kamailio", "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
+	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
 }
 
 // The firewall of the network interface roles (docs/NETWORK.md). The rules belong to the unit osbc-firewall.service, which checks them (nft -c) and
