@@ -5,8 +5,16 @@
 package render
 
 import (
+	"context"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // ForcedSBC is the harness as the test of the maintenance helper needs it. That test is in the external package render_test, because
@@ -16,10 +24,69 @@ type ForcedSBC struct {
 	Probe   func(scenario string) func() string
 	WaitFor func(name string, d time.Duration)
 	Slots   func() int
+	// ProbeFor is Probe with a longer allowance
+	ProbeFor func(limit time.Duration, scenario string) func() string
+	// RPC runs a command on the control socket with the product's client
+	RPC binrpc.RPC
+	// ToolLists says whether the shipped control tool can give the listing of the dialogs
+	ToolLists func() bool
 }
 
 // StartForForce starts an SBC for it.
-func StartForForce(t *testing.T) ForcedSBC {
-	s := startSBC(t, nil)
-	return ForcedSBC{Kamcmd: s.kamcmd, Probe: s.probeAsync, WaitFor: s.waitFor, Slots: s.callSlots}
+func StartForForce(t *testing.T) ForcedSBC { return forced(startSBC(t, nil)) }
+
+// StartForManyCalls is StartForForce for thousands of calls: new calls are let in quickly.
+func StartForManyCalls(t *testing.T) ForcedSBC {
+	return forced(startSBCConfig(t, func(c *config.Config) {
+		c.Security.Limits = config.Limits{TrustedInvitePerSec: 5000, GlobalInvitePerSec: 5000}
+	}, nil))
+}
+
+func forced(s *sbc) ForcedSBC {
+	tool := func() bool {
+		out, err := s.exec("kamcmd", "dlg.briefing")
+		return err == nil && !strings.Contains(out, "error")
+	}
+	return ForcedSBC{ToolLists: tool, Kamcmd: s.kamcmd, Probe: s.probeAsync, ProbeFor: s.probeAsyncFor, WaitFor: s.waitFor, Slots: s.callSlots, RPC: s.rpc}
+}
+
+// ctlPipes holds, per container, the one connection to its control socket that the test's commands go over: starting a process in the
+// container for each would take longer than the command.
+var ctlPipes sync.Map
+
+type ctlPipe struct {
+	mu sync.Mutex
+	rw io.ReadWriter
+}
+
+// rpc runs a command on the control socket of the SBC with the product's own client, over a pipe through the container.
+func (s *sbc) rpc(method string, args ...any) ([]any, error) {
+	v, _ := ctlPipes.LoadOrStore(s.name, &ctlPipe{})
+	p := v.(*ctlPipe)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rw == nil {
+		cmd := exec.CommandContext(context.Background(), "docker", "exec", "-i", s.name, "/work/siprobe", s.ip, "ctl-pipe") //nolint:gosec // fixed arguments
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		s.t.Cleanup(func() {
+			_ = in.Close() // the pipe then ends in the container too
+			_ = cmd.Wait()
+			ctlPipes.Delete(s.name)
+		})
+		p.rw = struct {
+			io.Reader
+			io.Writer
+		}{out, in}
+	}
+	return binrpc.Do(p.rw, method, args...)
 }

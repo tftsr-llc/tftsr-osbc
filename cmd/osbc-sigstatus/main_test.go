@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -28,18 +30,32 @@ func fake(name string, args ...string) ([]byte, error) {
 	return nil, errors.New("unexpected " + key)
 }
 
+// rpcOf is the control socket of a service with these calls.
+func rpcOf(ids ...string) binrpc.RPC {
+	return func(method string, _ ...any) ([]any, error) {
+		if method == "stats.get_statistics" {
+			return []any{fmt.Sprintf("dialog:active_dialogs = %d", len(ids)), "dialog:early_dialogs = 0"}, nil
+		}
+		var out []any
+		for i, id := range ids {
+			out = append(out, binrpc.Struct{{Name: "h_entry", Value: int64(1)}, {Name: "h_id", Value: int64(i + 1)}, {Name: "call-id", Value: id}})
+		}
+		return out, nil
+	}
+}
+
 func TestPublishRefusesRootAndWritesTheStatus(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "status.json")
 	var so, se bytes.Buffer
 	now := func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
-	if code := run([]string{"publish", "-out", out}, &so, &se, fake, now, 0); code != 1 || !strings.Contains(se.String(), "not run as root") {
+	if code := run([]string{"publish", "-out", out}, &so, &se, fake, rpcOf(), now, 0); code != 1 || !strings.Contains(se.String(), "not run as root") {
 		t.Errorf("as root: %d %q", code, se.String())
 	}
 	if _, err := os.Stat(out); err == nil {
 		t.Error("root published")
 	}
 	so.Reset()
-	if code := run([]string{"publish", "-out", out}, &so, &se, fake, now, 1000); code != 0 || !strings.Contains(so.String(), "kamailio=active relay=absent") {
+	if code := run([]string{"publish", "-out", out}, &so, &se, fake, rpcOf(), now, 1000); code != 0 || !strings.Contains(so.String(), "kamailio=active relay=absent") {
 		t.Fatalf("as its user: %d %q %q", code, so.String(), se.String())
 	}
 	st, err := sigstatus.Read(out, now())
@@ -47,7 +63,7 @@ func TestPublishRefusesRootAndWritesTheStatus(t *testing.T) {
 		t.Errorf("%v %+v", err, st)
 	}
 	for _, bad := range [][]string{nil, {"show"}, {"publish", "extra"}, {"publish", "-x"}} {
-		if code := run(bad, &so, &se, fake, now, 1000); code != 2 {
+		if code := run(bad, &so, &se, fake, rpcOf(), now, 1000); code != 2 {
 			t.Errorf("%v: %d", bad, code)
 		}
 	}
@@ -150,17 +166,8 @@ func TestPublishAlsoWritesTheCallIDsOfTheDialogsForTheReaper(t *testing.T) {
 	dir := t.TempDir()
 	status, dlg := filepath.Join(dir, "status.json"), filepath.Join(dir, "dialogs.json")
 	now := func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }
-	withDialogs := func(name string, args ...string) ([]byte, error) {
-		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dlg.briefing" {
-			return []byte("{\n\tcall-id: abc@host\n}\n{\n\tcall-id: def@host\n}\n"), nil
-		}
-		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dialog:" {
-			return []byte("dialog:active_dialogs = 2\ndialog:early_dialogs = 0\n"), nil
-		}
-		return fake(name, args...)
-	}
 	var so, se bytes.Buffer
-	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, withDialogs, now, 1000); code != 0 {
+	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, fake, rpcOf("abc@host", "def@host"), now, 1000); code != 0 {
 		t.Fatalf("%d %s", code, se.String())
 	}
 	d, err := sigstatus.ReadDialogs(dlg, now())
@@ -169,14 +176,14 @@ func TestPublishAlsoWritesTheCallIDsOfTheDialogsForTheReaper(t *testing.T) {
 	}
 	// a listing that fails leaves the old file to grow stale: the reaper then does nothing, and the status is published all the same
 	_ = os.Remove(dlg)
-	failing := func(name string, args ...string) ([]byte, error) {
-		if name == "kamcmd" && len(args) > 0 && args[len(args)-1] == "dlg.briefing" {
+	failing := func(method string, args ...any) ([]any, error) {
+		if method == "dlg.briefing" {
 			return nil, errors.New("refused")
 		}
-		return fake(name, args...)
+		return rpcOf()(method, args...)
 	}
 	so.Reset()
-	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, failing, now, 1000); code != 0 {
+	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, fake, failing, now, 1000); code != 0 {
 		t.Fatalf("%d %s", code, se.String())
 	}
 	if _, err := os.Stat(dlg); err == nil {
@@ -193,14 +200,15 @@ func TestTheQuiesceIsReadBeforeTheDialogsAreListed(t *testing.T) {
 		if name == "systemctl" {
 			return []byte("LoadState=loaded\nActiveState=active\nNRestarts=0\n"), nil
 		}
-		if strings.Contains(strings.Join(args, " "), "stats.get_statistics dialog:") {
-			return []byte("dialog:active_dialogs = 0\ndialog:early_dialogs = 0\n"), nil
-		}
 		return nil, nil
+	}
+	rpc := func(method string, args ...any) ([]any, error) {
+		asked = append(asked, method)
+		return rpcOf()(method, args...)
 	}
 	dir := t.TempDir()
 	var out, errs bytes.Buffer
-	if code := run([]string{"publish", "-out", filepath.Join(dir, "s.json"), "-dialogs-out", filepath.Join(dir, "d.json")}, &out, &errs, runner, time.Now, 1000); code != 0 {
+	if code := run([]string{"publish", "-out", filepath.Join(dir, "s.json"), "-dialogs-out", filepath.Join(dir, "d.json")}, &out, &errs, runner, rpc, time.Now, 1000); code != 0 {
 		t.Fatalf("%d %s", code, errs.String())
 	}
 	at := func(sub string) int {

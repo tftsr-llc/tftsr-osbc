@@ -12,8 +12,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -26,7 +28,7 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execRun, time.Now, os.Geteuid()))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execRun, binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), runTimeout), time.Now, os.Geteuid()))
 }
 
 func usage(stderr io.Writer) int {
@@ -34,7 +36,7 @@ func usage(stderr io.Writer) int {
 	return 2
 }
 
-func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, now func() time.Time, euid int) int {
+func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binrpc.RPC, now func() time.Time, euid int) int {
 	if len(args) == 0 || args[0] != "publish" {
 		return usage(stderr)
 	}
@@ -55,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, now func
 	// management service alarms when that stops.
 	var dlg *sigstatus.Dialogs
 	if st.Kamailio.Active {
-		if d, err := sigstatus.CollectDialogs(runner, now()); err != nil {
+		if d, err := sigstatus.CollectDialogs(rpc, now()); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the dialogs were not listed:", err)
 		} else {
 			dlg = &d

@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
 
 // DefaultFile is where the helper publishes.
@@ -284,49 +286,58 @@ func ports() *PortUsage {
 	return &PortUsage{Used: u.Used, Total: u.Total, Percent: u.Percent()}
 }
 
-// ParseDialogs reads the call IDs from the output of `kamcmd dlg.briefing`. A call ID is printable ASCII without white space, at most 256 bytes: anything
-// else is an error, because the listing decides which relay sessions are released.
-func ParseDialogs(b []byte) ([]string, error) {
-	var out []string
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "error: ") { // anywhere: a listing that ends in an error is not a listing
-			return nil, errors.New("sigstatus: the signalling service refused the listing of the dialogs")
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok || k != "call-id" {
-			continue
-		}
-		v = strings.TrimPrefix(v, " ")
-		if v == "" || len(v) > maxCallID {
-			return nil, errors.New("sigstatus: a dialog has a call id that is empty or too long")
-		}
-		for i := 0; i < len(v); i++ {
-			if v[i] < 0x21 || v[i] > 0x7e {
-				return nil, errors.New("sigstatus: a dialog has a call id with a character that does not belong in one")
-			}
-		}
-		if len(out) >= maxDialogs {
-			return nil, errors.New("sigstatus: too many dialogs")
-		}
-		out = append(out, v)
+// Dialog is a dialog of the signalling service: its own numbers, by which it is ended, and its Call-ID and From-tag, by which it is asked for.
+type Dialog struct {
+	Entry, ID       int64
+	CallID, FromTag string
+}
+
+// ListDialogs asks the signalling service for its dialogs: the brief listing with the Call-ID and the From-tag (`dlg.briefing cF`: none
+// of the variables of the dialog that carry SDP). It is read from the control socket itself (internal/binrpc): the shipped tool stops at
+// 128 KB, which is a few hundred to a thousand calls. What a Call-ID holds is not judged here: a force ends every call there is
+// (CollectDialogs judges it, for the reaper).
+func ListDialogs(rpc binrpc.RPC) ([]Dialog, error) {
+	values, err := rpc("dlg.briefing", "cF")
+	if err != nil {
+		return nil, fmt.Errorf("sigstatus: the dialogs were not listed: %w", err)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
+	if len(values) > maxDialogs {
+		return nil, errors.New("sigstatus: too many dialogs")
+	}
+	out := make([]Dialog, 0, len(values))
+	for _, v := range values {
+		s, ok := v.(binrpc.Struct)
+		d := Dialog{Entry: s.Int("h_entry"), ID: s.Int("h_id"), CallID: s.String("call-id"), FromTag: s.String("from_tag")}
+		if !ok || d.ID == 0 {
+			return nil, errors.New("sigstatus: the listing of the dialogs is not understood")
+		}
+		out = append(out, d)
 	}
 	return out, nil
 }
 
-// dialogCount reads how many dialogs the signalling service says it holds (active and early): `kamcmd stats.get_statistics dialog:`.
-func dialogCount(run Run) (int, error) {
-	b, err := run("kamcmd", "-s", kamailioCtl, "stats.get_statistics", "dialog:")
+// safeCallID says whether a Call-ID is printable ASCII without white space, at most maxCallID bytes.
+func safeCallID(id string) bool {
+	if id == "" || len(id) > maxCallID {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// DialogCount is how many dialogs the signalling service says it holds (active and early): `stats.get_statistics dialog:`.
+func DialogCount(rpc binrpc.RPC) (int, error) {
+	values, err := rpc("stats.get_statistics", "dialog:")
 	if err != nil {
 		return 0, err
 	}
 	n, found := 0, 0
-	for _, line := range strings.Split(string(b), "\n") {
+	for _, v := range values {
+		line, _ := v.(string)
 		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
 		if !ok || (k != "dialog:active_dialogs" && k != "dialog:early_dialogs") {
 			continue
@@ -343,36 +354,31 @@ func dialogCount(run Run) (int, error) {
 	return n, nil
 }
 
-// DialogCount is how many dialogs the signalling service says it holds.
-func DialogCount(run Run) (int, error) { return dialogCount(run) }
-
-// noDialogs is what `kamcmd dlg.briefing` prints, exactly, when the service holds no dialog (Kamailio 6.1).
-const noDialogs = "error: 400 - error at parameter 0: expected string type but end of packet encountered"
-
-// CollectDialogs asks the signalling service for its dialogs: the brief listing (`dlg.briefing`: the call ID and the parties of each, none of the
-// variables of the dialog that carry SDP). It fails, and gives no list, when it cannot, and when the list has fewer dialogs than the service says it
-// had both before and after the listing was made (a listing that was cut short is not the dialogs there are: an empty one says no call is up).
-func CollectDialogs(run Run, now time.Time) (Dialogs, error) {
-	before, err := dialogCount(run)
+// CollectDialogs lists the Call-IDs of the dialogs. It fails, and gives no list, when it cannot, when a Call-ID is not one to trust (the
+// listing decides which relay sessions are released), and when the list has fewer dialogs than the service says it
+// had both before and after the listing was made (an incomplete listing is not the dialogs there are: an empty one says no call is up).
+func CollectDialogs(rpc binrpc.RPC, now time.Time) (Dialogs, error) {
+	before, err := DialogCount(rpc)
 	if err != nil {
 		return Dialogs{}, err
 	}
-	b, err := run("kamcmd", "-s", kamailioCtl, "dlg.briefing")
+	listed, err := ListDialogs(rpc)
 	if err != nil {
 		return Dialogs{}, err
 	}
-	var ids []string
-	if strings.TrimSpace(string(b)) != noDialogs { // Kamailio 6.1 answers a listing of no dialogs with this error; the count below must agree
-		if ids, err = ParseDialogs(b); err != nil {
-			return Dialogs{}, err
+	after, err := DialogCount(rpc)
+	if err != nil {
+		return Dialogs{}, err
+	}
+	if floor := min(before, after); len(listed) < floor {
+		return Dialogs{}, fmt.Errorf("sigstatus: the listing has %d dialogs and the service says it has at least %d", len(listed), floor)
+	}
+	ids := make([]string, len(listed))
+	for i, d := range listed {
+		if !safeCallID(d.CallID) {
+			return Dialogs{}, errors.New("sigstatus: a dialog has a call id that is empty, too long or has a character that does not belong in one")
 		}
-	}
-	after, err := dialogCount(run)
-	if err != nil {
-		return Dialogs{}, err
-	}
-	if floor := min(before, after); len(ids) < floor {
-		return Dialogs{}, fmt.Errorf("sigstatus: the listing has %d dialogs and the service says it has at least %d", len(ids), floor)
+		ids[i] = d.CallID
 	}
 	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids}, nil
 }

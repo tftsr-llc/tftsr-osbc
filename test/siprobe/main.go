@@ -69,6 +69,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -76,6 +77,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -936,6 +938,46 @@ func (e *env) forcedRinging(update bool) string {
 		other = strings.Fields(final)[0]
 	}
 	return fmt.Sprintf("trunk=%s caller=%q%s", trunk, firstLine(final), other)
+}
+
+// holdMany establishes n calls and keeps them; it then answers every BYE until each side of each call has had one.
+func (e *env) holdMany(n int) string {
+	for _, p := range []*peer{e.caller, e.trunk} {
+		if u, ok := p.conn.(*net.UDPConn); ok {
+			_ = u.SetReadBuffer(16 << 20)
+		}
+	}
+	for i := range n {
+		if _, _, ok := e.establish(fmt.Sprintf("many%d", i)); !ok {
+			return fmt.Sprintf("FAIL establish %d", i)
+		}
+	}
+	signal("established")
+	seen := map[string]bool{} // by side and Call-ID: a BYE sent again counts once
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for side, p := range []*peer{e.caller, e.trunk} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for got := 0; got < n; {
+				bye := p.recvMatching(60*time.Second, isRequest("BYE"))
+				if bye == "" {
+					return
+				}
+				p.send(sbcPort, reply(bye, "200 OK", "", false))
+				key := fmt.Sprint(side, headers(bye, "Call-ID"))
+				mu.Lock()
+				if !seen[key] {
+					seen[key] = true
+					got++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return fmt.Sprintf("byes=%d", len(seen))
 }
 
 // holdCall keeps an established call open so the test can inspect the SBC's state.
@@ -2600,6 +2642,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: siprobe SBC_IP SCENARIO")
 		os.Exit(2)
 	}
+	if os.Args[2] == "ctl-pipe" { // the control socket on stdin and stdout, for a test outside the container; binds no SIP port
+		var d net.Dialer
+		conn, err := d.DialContext(context.Background(), "unix", "/run/kamailio/kamailio_ctl")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		go func() {
+			_, _ = io.Copy(conn, os.Stdin)
+			_ = conn.Close() // the test has gone: so does this
+		}()
+		_, _ = io.Copy(os.Stdout, conn)
+		return
+	}
 	e, err := newEnv(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -2613,6 +2669,14 @@ func main() {
 			after = parts[4]
 		}
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
+		return
+	}
+	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 1 || n > 20000 {
+			os.Exit(2)
+		}
+		fmt.Println("RESULT " + e.holdMany(n))
 		return
 	}
 	if rest, ok := strings.CutPrefix(os.Args[2], "nested-"); ok { // nested-reinvite:SHAPE and nested-update:SHAPE

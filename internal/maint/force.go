@@ -10,18 +10,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // forceBudget bounds one force. A cancel asked through the management service waits for the request before it, so one run is short:
 // it says what is left, and is run again.
-const forceBudget = 45 * time.Second
+const forceBudget = 60 * time.Second
 
-// maxCSeqs bounds the CSeq numbers one CANCEL is tried with.
-const maxCSeqs = 32
+// forceRate is how many calls a second are ended at most. Every call takes memory of the signalling service for the two hang-ups it
+// sends, and a burst of thousands exhausts it: the service then drops them, and says it did not.
+const forceRate = 200
 
-// listed is a dialog of the brief listing of the signalling service.
-type listed struct{ entry, id, call string }
+// resendAfter is how long a call may stay up after its BYE before it gets another.
+const resendAfter = 10 * time.Second
 
 // Force ends the calls that are left of a quiesce, emergency calls included (docs/MAINTENANCE.md): a BYE to both sides of an answered
 // call, a CANCEL of one that rings. It is refused unless the running service confirms the quiesce, or new calls would keep coming while
@@ -40,19 +42,17 @@ func (h *Helper) Force() error {
 		limit = forceBudget
 	}
 	end := time.Now().Add(limit)
-	byed := map[string]bool{} // a BYE is sent once: the dialog stays until it is answered
+	byed := map[[2]int64]time.Time{} // when each was asked: the dialog stays until its BYE is answered
 	for {
 		if err := h.stillQuiesced(rec.Code); err != nil {
 			return err
 		}
-		// the Call-ID and the dialog's own numbers only: kamcmd reads 128 KB of a reply and no more, and the Call-ID is the one
-		// value of a caller that the configuration keeps to printable characters without blanks, so no line can be made up
-		out, err := h.kamcmd("dlg.briefing", "s:c")
+		dialogs, err := sigstatus.ListDialogs(h.RPC)
 		if err != nil {
-			return fmt.Errorf("maint: the calls could not be listed (more than kamcmd can read?): %w", err)
+			return fmt.Errorf("maint: the calls could not be listed: %w", err)
 		}
-		left := 0
-		for _, d := range parseBriefing(out) {
+		left, unreached := 0, 0
+		for i, d := range dialogs {
 			there, err := h.endCall(d, rec.Code, byed)
 			if err != nil {
 				return err
@@ -61,29 +61,39 @@ func (h *Helper) Force() error {
 				left++
 			}
 			if !time.Now().Before(end) {
+				unreached = len(dialogs) - i - 1
 				break
 			}
 		}
-		count, err := sigstatus.DialogCount(h.Run)
+		count, err := sigstatus.DialogCount(h.RPC)
 		if err != nil {
 			return err
 		}
-		if left == 0 && count == 0 {
+		// a call that was not looked at is not known to be over (one that rings without an answer is in no count)
+		if left == 0 && unreached == 0 && count == 0 {
 			return nil
 		}
 		if !time.Now().Before(end) {
-			return fmt.Errorf("maint: %d calls are still there after %s: look at the status, and force again", max(left, count), limit)
+			return fmt.Errorf("maint: %d calls are still there after %s (and %d listed ones were not looked at in the last round): look at the status, and force again", max(left, count), limit, unreached)
 		}
 		h.Sleep(pause)
 	}
 }
 
+// stillQuiesced asks the running service for the answer it refuses new calls with.
 func (h *Helper) stillQuiesced(code int) error {
-	running, err := sigstatus.RunningMaintenance(h.Run)
-	if err != nil {
+	running := ""
+	values, err := h.RPC("htable.get", "maint", "code")
+	var fault *binrpc.Fault
+	switch {
+	case errors.As(err, &fault) && strings.Contains(fault.Reason, "exist"): // there is no entry: it takes calls
+	case err != nil:
 		return fmt.Errorf("maint: cannot tell whether the signalling service is quiesced: %w", err)
+	case len(values) == 1:
+		s, _ := values[0].(binrpc.Struct)
+		running = s.Struct("item").String("value")
 	}
-	if running != code {
+	if running != strconv.Itoa(code) {
 		return refusal{"the signalling service does not refuse new calls as asked: quiesce again first"}
 	}
 	return nil
@@ -95,129 +105,81 @@ func (h *Helper) logf(format string, a ...any) {
 	}
 }
 
-// kamcmd runs a command of the signalling service. It exits 0 when the service refused the command, and says so in what it prints.
-func (h *Helper) kamcmd(args ...string) (string, error) {
-	b, err := h.Run("kamcmd", append([]string{"-s", sigstatus.ControlSocket}, args...)...)
-	out := string(b)
-	if err == nil && strings.HasPrefix(strings.TrimSpace(out), "error: ") {
-		line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-		err = errors.New("maint: " + line)
+// state asks for the state of a dialog and the CSeq numbers its INVITE may have had; state 0 is a dialog that was not found. It is
+// asked for by the Call-ID and the From-tag: by the Call-ID alone, a peer with many calls under one Call-ID would have every question
+// answered with all of them. The one meant is the one with the same numbers. The CSeq
+// of the INVITE is in a variable of the dialog (init_cseq); the CSeq of the caller is another one after a PRACK or an UPDATE, and is
+// tried when there is no such variable.
+func (h *Helper) state(d sigstatus.Dialog) (state int64, cseqs []string, err error) {
+	args := []any{d.CallID}
+	if d.FromTag != "" { // a caller of the old kind has none
+		args = append(args, d.FromTag)
 	}
-	return out, err
-}
-
-func parseBriefing(out string) []listed {
-	var all []listed
-	for _, line := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), ": ")
-		if !ok {
-			continue
-		}
-		if k == "h_entry" {
-			all = append(all, listed{entry: v})
-			continue
-		}
-		if len(all) == 0 {
-			continue
-		}
-		d := &all[len(all)-1]
-		switch {
-		case k == "h_id" && d.id == "":
-			d.id = v
-		case k == "call-id" && d.call == "":
-			d.call = v
-		}
-	}
-	return all
-}
-
-// state asks for the state of a dialog and the CSeq numbers its INVITE may have had; an empty state is a dialog that was not found.
-// It is asked for by the Call-ID alone (a From-tag is the caller's to choose, and may not survive a listing), which gives every dialog
-// with that Call-ID: the one meant is the one with the same numbers. Its state and the CSeq of the caller come before anything the
-// network filled in. The CSeq of the INVITE is in the variables of the dialog (init_cseq), beside values that could imitate it, and the
-// CSeq of the caller is another one after a PRACK or an UPDATE: every candidate is tried, which can only reach an INVITE of this same
-// Call-ID, and every call is being ended.
-func (h *Helper) state(d listed) (state string, cseqs []string, err error) {
-	out, err := h.kamcmd("dlg.dlg_list", "s:"+d.call) // s: keeps an id that looks like a number or an option a string
+	values, err := h.RPC("dlg.dlg_list", args...)
 	if err != nil {
-		return "", nil, err
+		return 0, nil, err
 	}
-	entry, ours, found, caller, own := "", false, false, false, ""
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "caller: {" {
-			caller = true
-		}
-		k, v, ok := strings.Cut(line, ": ")
-		if !ok {
+	for _, v := range values {
+		s, _ := v.(binrpc.Struct)
+		if s.Int("h_entry") != d.Entry || s.Int("h_id") != d.ID {
 			continue
 		}
-		switch k {
-		case "h_entry":
-			entry = v
-			continue
-		case "h_id": // the head of a dialog
-			if ours = !found && entry == d.entry && v == d.id; ours {
-				found, caller = true, false
+		for _, m := range s.Struct("variables") {
+			one, _ := m.Value.(binrpc.Struct)
+			if c := one.String("init_cseq"); c != "" {
+				cseqs = append(cseqs, c)
 			}
-			continue
 		}
-		if !ours {
-			continue
+		if c := s.Struct("caller").String("cseq"); c != "" && !slices.Contains(cseqs, c) {
+			cseqs = append(cseqs, c)
 		}
-		switch {
-		case k == "state" && state == "":
-			state = v
-		case k == "cseq" && caller && own == "":
-			own = v
-		case k == "init_cseq" && isNumber(v) && len(cseqs) < maxCSeqs && !slices.Contains(cseqs, v):
-			cseqs = append(cseqs, v)
-		}
+		return s.Int("state"), cseqs, nil
 	}
-	if isNumber(own) && !slices.Contains(cseqs, own) {
-		cseqs = append(cseqs, own)
-	}
-	return state, cseqs, nil
-}
-
-func isNumber(s string) bool {
-	_, err := strconv.ParseUint(s, 10, 32)
-	return err == nil
+	return 0, nil, nil
 }
 
 // endCall sends what ends one call, by its state, and says whether the call may still be there: only a dialog that is seen to have
-// ended is not (one that is not found is looked for in the next listing). An error is a reason to stop the force;
-// a call that cannot be ended is not one.
-func (h *Helper) endCall(d listed, code int, byed map[string]bool) (there bool, stop error) {
+// ended is not (one that is not found is looked for in the next listing). An error is a reason to stop the force; a call that cannot be
+// ended is not one.
+func (h *Helper) endCall(d sigstatus.Dialog, code int, byed map[[2]int64]time.Time) (there bool, stop error) {
 	state, cseqs, err := h.state(d)
 	if err != nil {
-		h.logf("force: call %q: %v", d.call, err)
+		h.logf("force: call %q: %v", d.CallID, err)
 		return true, nil
 	}
 	switch state {
-	case "":
+	case 0:
 		return true, nil
-	case "5":
+	case 5:
 		return false, nil
 	}
 	if err := h.stillQuiesced(code); err != nil {
 		return true, err
 	}
 	switch state {
-	case "1", "2": // not answered yet
+	case 1, 2: // not answered yet
 		for _, cseq := range cseqs {
-			if _, err := h.kamcmd("tm.cancel", "s:"+d.call, "s:"+cseq); err == nil {
-				h.logf("force: call %q: CANCEL asked", d.call)
+			if _, err := h.RPC("tm.cancel", d.CallID, cseq); err == nil {
+				h.logf("force: call %q: CANCEL asked", d.CallID)
+				break
 			}
 		}
-	case "3", "4": // answered
-		if key := d.entry + ":" + d.id; !byed[key] {
-			_, err := h.kamcmd("dlg.end_dlg", d.entry, d.id)
-			byed[key] = err == nil
-			h.logf("force: call %q: BYE asked: %v", d.call, errOrOK(err))
+		h.Sleep(time.Second / forceRate)
+	case 3, 4: // answered
+		again := h.ResendAfter
+		if again == 0 {
+			again = resendAfter
+		}
+		if key := [2]int64{d.Entry, d.ID}; time.Since(byed[key]) >= again {
+			_, err := h.RPC("dlg.end_dlg", int(d.Entry), int(d.ID))
+			if err == nil {
+				byed[key] = time.Now()
+			}
+			h.logf("force: call %q: BYE asked: %v", d.CallID, errOrOK(err))
+			h.Sleep(time.Second / forceRate)
 		}
 	default:
-		h.logf("force: call %q: a state that is not known: %q", d.call, state)
+		h.logf("force: call %q: a state that is not known: %d", d.CallID, state)
 	}
 	return true, nil
 }

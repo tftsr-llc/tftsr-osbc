@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
@@ -55,10 +56,12 @@ type Helper struct {
 	Root        string
 	StateDir    string
 	Run         sigstatus.Run
+	RPC         binrpc.RPC // the control socket, for the calls a force ends
 	Now         func() time.Time
 	Sleep       func(time.Duration)
 	LockWait    time.Duration                 // lockWait when zero
 	Budget      time.Duration                 // budget when zero
+	ResendAfter time.Duration                 // resendAfter when zero
 	ForceBudget time.Duration                 // forceBudget when zero
 	Logf        func(format string, a ...any) // what a force did, call by call
 }

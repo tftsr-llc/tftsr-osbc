@@ -37,7 +37,8 @@ func TestTheReaperKeepsTheSessionOfADialogAndReleasesOneWithoutIt(t *testing.T) 
 	}
 	result := s.probeAsync("hold-call")
 	s.waitFor("established", 20*time.Second)
-	ids, err := sigstatus.ParseDialogs([]byte(s.kamcmd("dlg.briefing")))
+	listing, err := sigstatus.CollectDialogs(s.rpc, time.Now())
+	ids := listing.CallIDs
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("the dialogs of a held call: %v %v\n%s", ids, err, s.kamcmd("dlg.briefing"))
 	}
@@ -109,7 +110,8 @@ func TestTheSessionOfAnEmergencyCallIsLabelledAndNeverReaped(t *testing.T) {
 	}
 	result := s.probeAsync("hold-emergency-call")
 	s.waitFor("established", 20*time.Second)
-	ids, err := sigstatus.ParseDialogs([]byte(s.kamcmd("dlg.briefing")))
+	listing, err := sigstatus.CollectDialogs(s.rpc, time.Now())
+	ids := listing.CallIDs
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("%v %v", ids, err)
 	}

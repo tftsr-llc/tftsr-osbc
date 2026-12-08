@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
 
 type dialog struct {
@@ -19,8 +20,8 @@ type dialog struct {
 	state int
 }
 
-// calls plays the dialogs of the signalling service as Kamailio 6.1.5 answers, behind the service's other commands. The INVITE of
-// dialog n had CSeq n; the caller has sent something since, so the CSeq of the caller is 100+n.
+// calls plays the control socket of the signalling service as Kamailio 6.1.5 answers on it, beside the service's other commands. The
+// INVITE of dialog n had CSeq n; the caller has sent something since, so the CSeq of the caller is 100+n.
 type calls struct {
 	*service
 	dialogs []dialog
@@ -29,22 +30,22 @@ type calls struct {
 	refuse  map[string]bool // calls whose command fails
 	hidden  int             // dialogs the count has and the listing does not
 	answers bool            // a ringing call is answered while it is being cancelled
-	tooLong bool
+	broken  bool            // the listing cannot be read
 	unfound map[string]bool // calls the listing has and the lookup does not find
+	lost    map[string]int  // BYEs of a call that the service says it sent and did not (it was short of memory)
 }
 
-func (c *calls) run(name string, args ...string) ([]byte, error) {
-	if name != "kamcmd" || c.mute {
-		return c.service.run(name, args...)
+func (c *calls) rpc(method string, args ...any) ([]any, error) {
+	if c.mute {
+		return nil, errors.New("no answer")
 	}
-	a := args[2:]
-	find := func(call string) int {
-		return slices.IndexFunc(c.dialogs, func(d dialog) bool { return d.call == call })
-	}
-	byID := func(id string) int {
-		return slices.IndexFunc(c.dialogs, func(d dialog) bool { return fmt.Sprint(d.id) == id })
-	}
-	switch a[0] {
+	find := func(ok func(dialog) bool) int { return slices.IndexFunc(c.dialogs, ok) }
+	switch method {
+	case "htable.get":
+		if c.running == "" {
+			return nil, &binrpc.Fault{Code: 500, Reason: "Key name doesn't exist in htable."}
+		}
+		return []any{binrpc.Struct{{Name: "item", Value: binrpc.Struct{{Name: "name", Value: "code"}, {Name: "value", Value: c.running}}}}}, nil
 	case "stats.get_statistics":
 		early, active := 0, c.hidden
 		for _, d := range c.dialogs {
@@ -55,49 +56,51 @@ func (c *calls) run(name string, args ...string) ([]byte, error) {
 				active++
 			}
 		}
-		return fmt.Appendf(nil, "dialog:active_dialogs = %d\ndialog:early_dialogs = %d\n", active, early), nil
+		return []any{fmt.Sprintf("dialog:active_dialogs = %d", active), fmt.Sprintf("dialog:early_dialogs = %d", early)}, nil
 	case "dlg.briefing":
-		if len(a) != 2 || a[1] != "s:c" {
-			return nil, errors.New("the whole listing does not fit what kamcmd reads")
+		if c.broken {
+			return nil, errors.New("the reply is not whole")
 		}
-		if c.tooLong {
-			return nil, errors.New("exit status 255")
-		}
-		var b strings.Builder
+		var out []any
 		for _, d := range c.dialogs {
-			fmt.Fprintf(&b, "{\n\th_entry: 7\n\th_id: %d\n\tcall-id: %s\n}\n", d.id, d.call)
+			out = append(out, binrpc.Struct{{Name: "h_entry", Value: int64(7)}, {Name: "h_id", Value: int64(d.id)}, {Name: "call-id", Value: d.call}, {Name: "from_tag", Value: fmt.Sprintf("tag%d", d.id)}})
 		}
-		return []byte(b.String()), nil
+		return out, nil
 	case "dlg.dlg_list":
-		if len(a) != 2 {
-			return nil, nil // a From-tag, which the caller chooses, may not survive the listing: it is not asked with
-		}
-		var b strings.Builder
+		var out []any // every dialog with the Call-ID, or the one with the From-tag too; none is an empty reply, not a refusal
 		for _, d := range c.dialogs {
-			if d.call != strings.TrimPrefix(a[1], "s:") || c.unfound[d.call] {
-				continue // an empty reply, not an error
+			if d.call != args[0] || (len(args) == 2 && args[1] != fmt.Sprintf("tag%d", d.id)) || c.unfound[d.call] {
+				continue
 			}
-			// the variables carry what came from the network: it must not be taken for the state
-			fmt.Fprintf(&b, "{\n\th_entry: 7\n\th_id: %d\n\tstate: %d\n\tcaller: {\n\t\ttag: ft\n\t\tcseq: %d\n\t}\n\tvariables: {\n\t\t{\n\t\t\tsdp: v=0\nstate: 5\ninit_cseq: 999\n\t\t}\n\t\t{\n\t\t\tinit_cseq: %d\n\t\t}\n\t}\n}\n", d.id, d.state, 100+d.id, d.id)
+			variable := func(k, v string) binrpc.Member { return binrpc.Member{Value: binrpc.Struct{{Name: k, Value: v}}} }
+			out = append(out, binrpc.Struct{
+				{Name: "h_entry", Value: int64(7)}, {Name: "h_id", Value: int64(d.id)}, {Name: "state", Value: int64(d.state)},
+				{Name: "caller", Value: binrpc.Struct{{Name: "cseq", Value: fmt.Sprint(100 + d.id)}}},
+				{Name: "variables", Value: binrpc.Struct{variable("sdp", "v=0\r\nstate: 5\r\ninit_cseq: 999\r\n"), variable("init_cseq", fmt.Sprint(d.id))}},
+			})
 		}
-		return []byte(b.String()), nil
+		return out, nil
 	case "dlg.end_dlg":
-		i := byID(a[2])
+		i := find(func(d dialog) bool { return d.id == args[1].(int) })
 		if i < 0 {
-			return []byte("error: 404 - Dialog not found\n"), nil
+			return nil, &binrpc.Fault{Code: 404, Reason: "Dialog not found"}
 		}
 		if c.refuse[c.dialogs[i].call] {
-			return []byte("error: 500 - no\n"), nil
+			return nil, &binrpc.Fault{Code: 500, Reason: "no"}
 		}
 		c.ended = append(c.ended, "BYE "+c.dialogs[i].call)
+		if c.lost[c.dialogs[i].call] > 0 {
+			c.lost[c.dialogs[i].call]--
+			return nil, nil
+		}
 		if !c.deafTo[c.dialogs[i].call] {
 			c.dialogs[i].state = 5
 		}
 		return nil, nil
 	case "tm.cancel":
-		i := find(strings.TrimPrefix(a[1], "s:"))
-		if i < 0 || a[2] != fmt.Sprintf("s:%d", c.dialogs[i].id) || c.refuse[c.dialogs[i].call] {
-			return []byte("error: 400 - Transaction not found\n"), nil
+		i := find(func(d dialog) bool { return d.call == args[0] })
+		if i < 0 || args[1] != fmt.Sprint(c.dialogs[i].id) || c.refuse[c.dialogs[i].call] {
+			return nil, &binrpc.Fault{Code: 400, Reason: "Transaction not found"}
 		}
 		c.ended = append(c.ended, "CANCEL "+c.dialogs[i].call)
 		switch {
@@ -106,16 +109,16 @@ func (c *calls) run(name string, args ...string) ([]byte, error) {
 		case !c.deafTo[c.dialogs[i].call]:
 			c.dialogs[i].state = 5
 		}
-		return []byte("1\nbranches remaining (waiting for timeout)\n"), nil
+		return []any{int64(1), "branches remaining (waiting for timeout)"}, nil
 	}
-	return c.service.run(name, args...)
+	return nil, &binrpc.Fault{Code: 500, Reason: "no such command"}
 }
 
 func forceRig(t *testing.T, ds ...dialog) (*rig, *calls) {
 	t.Helper()
 	r := newRig(t)
 	c := &calls{service: r.svc, dialogs: ds, deafTo: map[string]bool{}, refuse: map[string]bool{}}
-	r.h.Run = c.run
+	r.h.RPC = c.rpc
 	r.h.ForceBudget = 100 * time.Millisecond
 	if err := r.h.Quiesce(503); err != nil {
 		t.Fatal(err)
@@ -170,10 +173,9 @@ func TestForceIsRefusedUnlessTheServiceIsQuiesced(t *testing.T) {
 // root's resume does not wait for a force: the force stops, and cuts no call that came in after it.
 func TestForceStopsWhenTheSBCTakesCallsAgain(t *testing.T) {
 	r, c := forceRig(t, dialog{1, "a@x", 4}, dialog{2, "b@x", 4})
-	run := r.h.Run
-	r.h.Run = func(name string, args ...string) ([]byte, error) {
-		out, err := run(name, args...)
-		if len(args) > 2 && args[2] == "dlg.end_dlg" {
+	r.h.RPC = func(method string, args ...any) ([]any, error) {
+		out, err := c.rpc(method, args...)
+		if method == "dlg.end_dlg" {
 			r.svc.running = ""
 		}
 		return out, err
@@ -221,7 +223,7 @@ func TestForceSaysWhenTheServiceCountsMoreThanItLists(t *testing.T) {
 
 func TestForceSaysWhenTheCallsCannotBeListed(t *testing.T) {
 	r, c := forceRig(t, dialog{1, "a@x", 4})
-	c.tooLong = true
+	c.broken = true
 	if err := r.h.Force(); err == nil || !strings.Contains(err.Error(), "list") {
 		t.Errorf("%v", err)
 	}
@@ -243,5 +245,65 @@ func TestForceDoesNotTakeACallItCannotFindForOneThatEnded(t *testing.T) {
 	c.unfound = map[string]bool{"a@x": true}
 	if err := r.h.Force(); err == nil || !strings.Contains(err.Error(), "1 calls") {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestForceEndsThousandsOfCalls(t *testing.T) {
+	ds := make([]dialog, 6000)
+	for i := range ds {
+		ds[i] = dialog{i + 1, fmt.Sprintf("c%d@x", i), 4}
+	}
+	r, c := forceRig(t, ds...)
+	r.h.ForceBudget = time.Minute
+	if err := r.h.Force(); err != nil || len(c.ended) != len(ds) {
+		t.Errorf("%v: %d of %d", err, len(c.ended), len(ds))
+	}
+}
+
+// Kamailio answers ok to a BYE it could not send: a call that is still up a while later gets another.
+func TestAByeThatDidNotLeaveIsSentAgain(t *testing.T) {
+	r, c := forceRig(t, dialog{1, "a@x", 4})
+	c.lost = map[string]int{"a@x": 1}
+	r.h.ResendAfter, r.h.ForceBudget = 20*time.Millisecond, 2*time.Second
+	if err := r.h.Force(); err != nil || len(c.ended) != 2 {
+		t.Errorf("%v %v", err, c.ended)
+	}
+}
+
+// Thousands of hang-ups at once exhaust the memory of the signalling service: they go out at a bounded rate.
+func TestTheCallsAreEndedAtABoundedRate(t *testing.T) {
+	r, c := forceRig(t, dialog{1, "a@x", 4}, dialog{2, "b@x", 2}, dialog{3, "c@x", 4}, dialog{4, "d@x", 5})
+	var paced time.Duration
+	r.h.Sleep = func(d time.Duration) {
+		if d < pause {
+			paced += d
+		}
+	}
+	if err := r.h.Force(); err != nil || len(c.ended) != 3 || paced != 3*time.Second/forceRate {
+		t.Errorf("%v %v %s", err, c.ended, paced)
+	}
+}
+
+// A peer can open many calls with one Call-ID: each is asked for by its From-tag too, or every question is answered with all of them.
+func TestEachCallIsAskedForByItsFromTagToo(t *testing.T) {
+	r, c := forceRig(t, dialog{1, "same@x", 4}, dialog{2, "same@x", 4}, dialog{3, "same@x", 4})
+	most := 0
+	r.h.RPC = func(method string, args ...any) ([]any, error) {
+		out, err := c.rpc(method, args...)
+		if method == "dlg.dlg_list" {
+			most = max(most, len(out))
+		}
+		return out, err
+	}
+	if err := r.h.Force(); err != nil || len(c.ended) != 3 || most != 1 {
+		t.Errorf("%v %v: %d dialogs in one answer", err, c.ended, most)
+	}
+}
+
+// Force is the last resort: a Call-ID the reaper would not trust does not keep any call up.
+func TestAnOddCallIDDoesNotStopForce(t *testing.T) {
+	r, c := forceRig(t, dialog{1, "a b", 4}, dialog{2, strings.Repeat("x", 2000), 4}, dialog{3, "c@x", 4})
+	if err := r.h.Force(); err != nil || len(c.ended) != 3 {
+		t.Errorf("%v: %d ended", err, len(c.ended))
 	}
 }

@@ -69,8 +69,10 @@ api maintenance force {"confirm":"END ALL CALLS"}
 The audit log has who asked, the number of calls last counted and whether it failed; the journal of `osbc-maint` names each call and what was sent to it.
 
 **Limits.**
-- One run works for 45 s and then says how many calls are still there: force again. A side that does not answer its BYE keeps its call for about half a minute. While a run goes on (about a minute at the very worst) a cancel through the API is answered `busy`; root's `osbc-maint resume` is not held up.
-- The calls are listed with `kamcmd`, which reads 128 KB of a reply: roughly a thousand ordinary calls, far fewer if their identifiers are very long. Beyond that force fails and says so. (`osbc-reaper` and the dialog count of the status list the calls the same way.)
+- Calls are ended at no more than 200 a second. A burst of thousands exhausts the memory of the signalling service, which then drops the hang-ups and answers `ok` all the same; for that reason too, a call still up 10 s after its BYE gets another.
+- One run works for 60 s and then says how many calls are still there: force again. At 200 a second that is not far above 6000 calls, so **expect to run it twice on a full SBC**. A side that does not answer its BYE keeps its call for about half a minute. While a run goes on a cancel through the API is answered `busy`; root's `osbc-maint resume` is not held up.
+- The calls are listed over the control socket itself (`internal/binrpc`), up to 16 MB of reply, and each is then asked for by its Call-ID and From-tag; `kamcmd` stops at 128 KB, which is about a thousand calls. `osbc-reaper` and the dialog count of the status list them the same way. Proved against a real SBC with 1500 calls and 64 MB of shared memory; 6000 has not been load tested.
+- **Known fault (Kamailio 6.1.5), to be patched:** when a BYE is answered before Kamailio has finished sending, it skips the end event of that call (a few in thousands). The call has ended, but its slot stays until it expires and its media session is left to `osbc-reaper`. The same applies to a call ended by the timers.
 - Calls the signalling service forgot at a restart have no dialog, so force does not end them; their media keeps the SBC from being shown `drained` until the relay lets go.
 
 ## Not built yet

@@ -15,9 +15,11 @@ import (
 	"os/exec"
 	"os/user"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -81,7 +83,8 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	}
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, Now: time.Now, Sleep: time.Sleep, Logf: logf}, stdout}
+		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf}, stdout}
 	}
 	if len(args) > 0 && args[0] == "resume" {
 		fs := flag.NewFlagSet("osbc-maint resume", flag.ContinueOnError)
