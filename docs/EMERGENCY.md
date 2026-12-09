@@ -101,6 +101,11 @@ anchor the media on the relay. The script has no statement that edits any header
   (`0x0a000001`, `0xa000001`, `0xa.0.5`), the three-group form with a last group up to 65535, with any number of leading zeros (octal, as `inet_aton` reads
   them: `0012.0.5`), with or without a dot after it, IPv6, `IN IP4/IP6` lines and candidates are refused. Groups above 255 (before the last of three), and groups
   that are not numbers (`09`), are not an address, so a dotted phone number (`319.555.0101`) and a date (`12.09.2026`) cross.
+  Hexadecimal numbers of any length over 6 digits, and an empty hexadecimal group (`10.0x.0.1`, which BSD and macOS read as 10.0.0.1), are refused.
+- Known limits of the same rule, beside an SDP the relay reads itself: a host name in a plain sibling line (`pbx1.corp.internal`, `host.local`, `nas.lan`,
+  `localhost`) is not refused (it is, inside a candidate); a four-group address with leading zeros that only older Java runtimes (before 8u331, 11.0.15, 17.0.3) read
+  as decimal (`0192.168.1.1`, `0169.254.1.1`, `10.0.0.0009`) is not refused, as other readers take it as octal. The three-group rule accepts false positives on
+  `x=` style sibling lines: `Version 2.4.138`, `Room 1.2.3`, `Mile marker 127.0.5` and dates like `01.02.03` are refused.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 

@@ -471,7 +471,7 @@ func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) 
 	}
 	var cases []tc
 	for line, refuse := range map[string]bool{
-		"x=0xa000001": true, "x=0012.0.0.1": true, "x=00000010.0.0.1": true, "x=10.000000.0.1": true, "x=10.0.000005": true, "x=0x00000000a.0.0.1": true,
+		"x=0xa000001": true, "x=10.0x.0.1": true, "x=127.0x.1": true, "x=0x7f.0x.1": true, "x=0x10a000001": true, "x=0x0010a000001": true, "x=0012.0.0.1": true, "x=00000010.0.0.1": true, "x=10.000000.0.1": true, "x=10.0.000005": true, "x=0x00000000a.0.0.1": true,
 		"x=10.0.5.": true, "x=0xa000001.": true, "x=0012.0.5": true, "x=192.168.65535": true, "s=see 10.0.5.": true,
 		"s=319.555.0101": false, "s=12.09.2026": false, "s=42.3601 -71.0589": false, "s=210 5th Ave. Apt 3.": false, "s=https://example.com/a/b.c": false, "s=Floor 2.5.": false, "s=call 555.0100.": false, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
 		"T=12:30:05 floor 2.5": false, "P=5551234567": false, "N=0x1F": false, "N=0xFFFF": false, "T=12:30:05": false, "V=1.2": false, "P=555-0100 ext 12": false,

@@ -598,11 +598,11 @@ function edgeSiblingBad(s) {
 
 // The numbers inet_aton reads, as groups of an address: decimal without a leading zero, octal with one (so "09" is not a number, which keeps a date such as
 // 12.09.2026 out), and 0x hexadecimal, with any number of leading zeros. SIB_B is one byte, SIB_W the last group of three (16 bits).
-var SIB_B = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]\\d?|0+[0-3]?[0-7]{0,2}|0x0*[0-9a-f]{1,2})";
-var SIB_W = "(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d\\d|6[0-4]\\d{3}|[1-5]\\d{4}|[1-9]\\d{0,3}|0+[0-7]{0,6}|0x0*[0-9a-f]{1,4})";
+var SIB_B = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]\\d?|0+[0-3]?[0-7]{0,2}|0x0*[0-9a-f]{0,2})";
+var SIB_W = "(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d\\d|6[0-4]\\d{3}|[1-5]\\d{4}|[1-9]\\d{0,3}|0+[0-7]{0,6}|0x0*[0-9a-f]{0,4})";
 // a dot that ends a sentence after the address is no part of it; a dot followed by more of a token is
 var SIB_END = "(?![\\w]|\\.\\w)";
-var SIB_ADDR = new RegExp("(?:^|[^\\w.])(?:0x0*[0-9a-f]{7,8}|" + SIB_B + "\\." + SIB_B + "\\.(?:" + SIB_B + "\\." + SIB_B + "|" + SIB_W + "))" + SIB_END, "i");
+var SIB_ADDR = new RegExp("(?:^|[^\\w.])(?:0x0*[0-9a-f]{7,}|" + SIB_B + "\\." + SIB_B + "\\.(?:" + SIB_B + "\\." + SIB_B + "|" + SIB_W + "))" + SIB_END, "i");
 function edgeSiblingLinesBad(lines) {
   for (var i = 0; i < lines.length; i++) {
     var m = LINE.exec(lines[i]);
