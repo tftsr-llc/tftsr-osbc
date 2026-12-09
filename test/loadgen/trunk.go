@@ -131,6 +131,7 @@ func (g *generator) serve(c *uasCall, invite *message) {
 		}
 		g.mu.Lock()
 		delete(g.answeringStreams, callID)
+		delete(g.trunkKeys, callID)
 		g.mu.Unlock()
 		time.AfterFunc(g.cfg.timeout(), func() {
 			g.mu.Lock()
@@ -150,20 +151,37 @@ func (g *generator) serve(c *uasCall, invite *message) {
 		return
 	}
 
+	offered, keys, wrong := g.trunkSRTP(invite.body)
+	if wrong != "" {
+		g.stats.unexpected(wrong)
+		g.untilACK(c, response(invite, "488 Not Acceptable Here", c.tag, "", nil))
+		return
+	}
+
 	local := netip.AddrPortFrom(g.cfg.LocalIP, 41000)
 	if g.cfg.Media {
-		s, err := openStream(g.cfg.LocalIP, g.ssrc(), g.allowed...)
+		s, err := openStreamVia(g.batch, g.cfg.LocalIP, g.ssrc(), g.allowed...)
 		if err != nil {
 			g.untilACK(c, response(invite, "500 Server Internal Error", c.tag, "", nil))
 			g.stats.unexpected("cannot open a media socket: " + err.Error())
 			return
 		}
 		audio, local = s, s.addr()
+		if len(keys) > 0 {
+			audio.protect(keys[0].key, keys[0].suite)
+			audio.verify(offered.key, offered.suite)
+		}
 		g.mu.Lock()
 		if far := g.pairs[callID]; far != nil {
 			audio.expectSSRC(far.ssrc)
 		}
 		g.answeringStreams[callID] = audio
+		g.mu.Unlock()
+	}
+
+	if len(keys) > 0 {
+		g.mu.Lock()
+		g.trunkKeys[callID] = trunkKeys{offered: offered.key, own: keys[0].key}
 		g.mu.Unlock()
 	}
 
@@ -185,7 +203,7 @@ ringing:
 	}
 
 	answered = true
-	switch g.untilACK(c, response(invite, "200 OK", c.tag, contact, buildSDP(local))) {
+	switch g.untilACK(c, response(invite, "200 OK", c.tag, contact, buildSDP(local, keys...))) {
 	case "BYE", "stopped":
 		return
 	case "":
@@ -213,6 +231,28 @@ ringing:
 			return
 		}
 	}
+}
+
+// trunkSRTP chooses the media security of the trunk's answer: the offered key it takes and its own (none for plain
+// RTP). An offer that is not what the run is meant to test is refused with the reason, which is one of fixed texts:
+// a run must not quietly measure something else.
+func (g *generator) trunkSRTP(sdp []byte) (offered sdpCrypto, answer []sdpCrypto, wrong string) {
+	if g.cfg.SRTP == "" {
+		return offered, nil, ""
+	}
+	savp, keys := audioCrypto(sdp)
+	if g.cfg.SRTP == "caller" {
+		if savp {
+			return offered, nil, "trunk offered SRTP: -srtp caller needs media_security off on the SBC's trunk"
+		}
+		return offered, nil, ""
+	}
+	for _, k := range keys {
+		if savp && k.suite == g.cfg.TrunkSuite {
+			return k, []sdpCrypto{{tag: k.tag, suite: k.suite, key: newSRTPKey()}}, ""
+		}
+	}
+	return offered, nil, "trunk not offered SRTP with " + g.cfg.TrunkSuite.name + ": is media_security unset on the SBC's trunk?"
 }
 
 // hangUp is the trunk's BYE, for an answer nobody acknowledged (RFC 3261, 13.3.1.4).

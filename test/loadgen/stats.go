@@ -62,10 +62,22 @@ func (s *stats) media(m streamStats, expected bool) {
 		r.RTP.Foreign += m.foreign
 		r.RTP.Duplicates += m.duplicates
 		r.RTP.SendErrors += m.sendErrors
+		addCounts(&r.RTP.SendErrorCauses, m.causes)
+		addCounts(&r.RTP.SendRetries, m.retries)
+		r.RTP.AuthFailures += m.authFailures
 		if expected && m.received == 0 {
 			r.SilentStreams++
 		}
 	})
+}
+
+func addCounts(total *map[string]uint64, more map[string]uint64) {
+	for k, n := range more {
+		if *total == nil {
+			*total = map[string]uint64{}
+		}
+		(*total)[k] += n
+	}
 }
 
 func (s *stats) report() *Report {
@@ -79,9 +91,15 @@ func (s *stats) report() *Report {
 	if r.Unexpected == nil {
 		r.Unexpected = map[string]int{}
 	}
+	if r.SRTP != nil {
+		keys := *r.SRTP
+		r.SRTP = &keys
+	}
+	r.RTP.SendErrorCauses, r.RTP.SendRetries = maps.Clone(r.RTP.SendErrorCauses), maps.Clone(r.RTP.SendRetries)
 	r.Setup = percentiles(s.setup)
-	if r.RTP.Sent > r.RTP.Received {
-		r.RTP.LostPercent = 100 * float64(r.RTP.Sent-r.RTP.Received) / float64(r.RTP.Sent)
+	// a packet that failed authentication arrived: it is not lost, and is counted on its own
+	if arrived := r.RTP.Received + r.RTP.AuthFailures; r.RTP.Sent > arrived {
+		r.RTP.LostPercent = 100 * float64(r.RTP.Sent-arrived) / float64(r.RTP.Sent)
 	}
 	return &r
 }

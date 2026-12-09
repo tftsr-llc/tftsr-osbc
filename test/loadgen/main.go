@@ -2,7 +2,7 @@
 
 // Command loadgen loads an SBC with calls and measures what it carries. It plays both ends on one machine: the caller
 // sends INVITEs to the SBC, and the trunk (which the SBC must have configured as a trunk) answers them. With media on,
-// both send G.711 audio through the SBC. It is a test tool and is not part of the SBC image. See docs/LOADTEST.md.
+// both send G.711 audio through the SBC, as RTP or as SRTP (-srtp). It is a test tool and is not part of the SBC image. See docs/LOADTEST.md.
 //
 // Exit status: 0 every call worked and every stream heard something; 1 not so; 2 the generator could not be started.
 package main
@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +27,8 @@ const (
 	maxRate       = 10000
 	maxConcurrent = 100000
 	// one stream of G.711 at 20 ms on Ethernet: 200 bytes of IP and 38 of frame, preamble and gap, 50 times a second
-	streamBitsPerSecond = (200 + 38) * 8 * 50
+	streamBytes       = 200 + 38
+	streamBitsPerByte = 8 * 50
 )
 
 var numberPattern = regexp.MustCompile(`^\+?[0-9*#]{1,32}$`)
@@ -36,7 +36,8 @@ var numberPattern = regexp.MustCompile(`^\+?[0-9*#]{1,32}$`)
 func parseFlags(args []string, errOut io.Writer) (cfg Config, asJSON bool, err error) {
 	fs := flag.NewFlagSet("loadgen", flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	var sbc, local, also string
+	var sbc, local, also, secure, suite string
+
 	fs.StringVar(&sbc, "sbc", "", "address the SBC listens on, IP or IP:port (required)")
 	fs.StringVar(&local, "local", "", "this host's IP address, which the SBC has as a trunk (required)")
 	fs.StringVar(&also, "sbc-also", "", "other addresses of the SBC (signalling or media), comma separated")
@@ -50,7 +51,10 @@ func parseFlags(args []string, errOut io.Writer) (cfg Config, asJSON bool, err e
 	fs.DurationVar(&cfg.Duration, "duration", 0, "start calls for this long (calls then run out their hold time)")
 	fs.IntVar(&cfg.Calls, "calls", 0, "start this many calls (with -duration, whichever ends first)")
 	fs.BoolVar(&cfg.Media, "media", true, "send and check G.711 audio")
-	fs.IntVar(&cfg.Senders, "senders", min(runtime.NumCPU(), 8), "goroutines that send the audio")
+	fs.StringVar(&secure, "srtp", "off", "SRTP with SDES keys: off, caller (the caller leg only) or both (legs)")
+	fs.StringVar(&suite, "srtp-trunk-suite", suiteSHA1_80.name, "suite the trunk answers with when -srtp both: "+suiteSHA1_80.name+" or "+suiteSHA1_32.name)
+	fs.IntVar(&cfg.Senders, "senders", 0, "goroutines that send the audio (batched: as many receive it); 0 chooses")
+	fs.StringVar(&cfg.IO, "io", "auto", "how audio is carried: batch (Linux, CAP_NET_RAW), socket (one system call a packet) or auto")
 	fs.DurationVar(&cfg.Drain, "drain", 500*time.Millisecond, "silence before the BYE, for audio still on its way")
 	fs.DurationVar(&cfg.T1, "t1", 500*time.Millisecond, "SIP timer T1; a transaction is given up after 64 of them")
 	fs.DurationVar(&cfg.SetupTimeout, "setup-timeout", time.Minute, "a call still ringing after this is cancelled")
@@ -68,6 +72,20 @@ func parseFlags(args []string, errOut io.Writer) (cfg Config, asJSON bool, err e
 			return bad("-sbc must be an IP address, with or without a port: %q", sbc)
 		}
 		cfg.SBC = netip.AddrPortFrom(a, 5060)
+	}
+	if cfg.IO != "auto" && cfg.IO != "batch" && cfg.IO != "socket" {
+		return bad("-io must be auto, batch or socket: %q", cfg.IO)
+	}
+	switch secure {
+	case "off":
+	case "caller", "both":
+		cfg.SRTP = secure
+	default:
+		return bad("-srtp must be off, caller or both: %q", secure)
+	}
+	cfg.TrunkSuite = suiteNamed(suite)
+	if cfg.TrunkSuite == nil || cfg.TrunkSuite != suiteSHA1_80 && cfg.SRTP != "both" {
+		return bad("-srtp-trunk-suite is %s or %s, and needs -srtp both", suiteSHA1_80.name, suiteSHA1_32.name)
 	}
 	cfg.LocalIP, err = netip.ParseAddr(local)
 	switch {
@@ -87,7 +105,7 @@ func parseFlags(args []string, errOut io.Writer) (cfg Config, asJSON bool, err e
 		return bad("give -calls or -duration")
 	case cfg.CallerPort < 1 || cfg.CallerPort > 65535 || cfg.TrunkPort < 1 || cfg.TrunkPort > 65535 || cfg.CallerPort == cfg.TrunkPort:
 		return bad("-caller-port and -trunk-port must be two different ports")
-	case cfg.T1 < time.Millisecond || cfg.T1 > 10*time.Second || cfg.Drain < 0 || cfg.SetupTimeout <= 0 || cfg.Senders < 1 || cfg.Senders > 1024:
+	case cfg.T1 < time.Millisecond || cfg.T1 > 10*time.Second || cfg.Drain < 0 || cfg.SetupTimeout <= 0 || cfg.Senders < 0 || cfg.Senders > 1024:
 		return bad("-t1, -drain, -setup-timeout or -senders is out of range")
 	}
 	if also != "" {
@@ -110,9 +128,22 @@ func planNotes(c Config) []string {
 		notes = append(notes, fmt.Sprintf("the target of %d concurrent calls is never reached: %g calls a second held %v are about %.0f",
 			c.Concurrent, c.CPS, c.Hold, reached))
 	}
-	// the SBC's interface receives two streams a call and sends two
-	if gbit := min(reached, float64(c.Concurrent)) * 2 * streamBitsPerSecond / 1e9; c.Media && gbit > 0.9 {
-		notes = append(notes, fmt.Sprintf("this audio needs %.2f Gbit/s each way: a 1 GbE link carries about 5200 G.711 calls, and loss beyond that is the link's", gbit))
+	// the SBC's interface receives two streams a call, one from each leg, and sends two; SRTP adds its tag to each
+	callerBytes, trunkBytes := streamBytes, streamBytes
+	if c.SRTP != "" {
+		callerBytes += suiteSHA1_80.tagLen
+	}
+	if c.SRTP == "both" && c.TrunkSuite != nil {
+		trunkBytes += c.TrunkSuite.tagLen
+	}
+	perCall := float64((callerBytes + trunkBytes) * streamBitsPerByte)
+	if gbit := min(reached, float64(c.Concurrent)) * perCall / 1e9; c.Media && gbit > 0.9 {
+		notes = append(notes, fmt.Sprintf("this audio needs %.2f Gbit/s each way: a 1 GbE link carries about %d of these calls, and loss beyond that is the link's",
+			gbit, int(1e9/perCall)/100*100))
+	}
+	if c.SRTP == "both" && c.TrunkSuite != suiteSHA1_32 {
+		notes = append(notes, "the same suite on both legs: an SBC with RTPEngine passes the keys on and forwards the audio without decrypting it; "+
+			"to make it decrypt and encrypt, use -srtp-trunk-suite "+suiteSHA1_32.name)
 	}
 	return notes
 }
@@ -132,6 +163,9 @@ func realMain(ctx context.Context, args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	defer g.close()
+	if g.ioNote != "" {
+		_, _ = fmt.Fprintln(errOut, "note:", g.ioNote)
+	}
 	for _, n := range planNotes(cfg) {
 		_, _ = fmt.Fprintln(errOut, "note:", n)
 	}

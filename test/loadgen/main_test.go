@@ -21,7 +21,7 @@ func TestFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.SBC.String() != "192.0.2.10:5060" || cfg.LocalIP.String() != "192.0.2.20" || cfg.CallerPort != 5070 || cfg.TrunkPort != 5080 ||
-		cfg.Number != "+15551234567" || cfg.Calls != 10 || !cfg.Media || asJSON || cfg.CPS <= 0 || cfg.Concurrent <= 0 || cfg.Hold <= 0 || cfg.Senders <= 0 || cfg.Drain <= 0 {
+		cfg.Number != "+15551234567" || cfg.Calls != 10 || !cfg.Media || asJSON || cfg.CPS <= 0 || cfg.Concurrent <= 0 || cfg.Hold <= 0 || cfg.Senders != 0 || cfg.Drain <= 0 {
 		t.Fatalf("%+v", cfg)
 	}
 	cfg, asJSON, err = parseFlags(append(goodArgs, "-sbc", "[2001:db8::1]:5062", "-local", "2001:db8::2", "-media=false", "-json",

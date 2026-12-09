@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -29,15 +30,18 @@ func TestStreamsExchangePacedRTP(t *testing.T) {
 	a, b := newTestStream(t, 11), newTestStream(t, 22)
 	a.expectSSRC(22)
 	b.expectSSRC(11)
+	began := time.Now()
 	p.start(a, b.addr())
 	p.start(b, a.addr())
 	time.Sleep(500 * time.Millisecond)
 	a.stop()
 	b.stop()
+	// one packet each 20 ms for as long as the streams really ran: a slow machine runs them longer, never faster
+	most := uint64(time.Since(began)/ptime) + 2 //nolint:gosec // time since is not negative
 	time.Sleep(50 * time.Millisecond)
 	as, bs := a.close(), b.close()
-	if as.sent < 18 || as.sent > 27 {
-		t.Errorf("sent %d packets in 500 ms, want about 25", as.sent)
+	if as.sent < 18 || as.sent > most {
+		t.Errorf("sent %d packets in about 500 ms, want 18 to %d", as.sent, most)
 	}
 	if as.received != bs.sent || bs.received != as.sent {
 		t.Errorf("a sent %d got %d, b sent %d got %d", as.sent, as.received, bs.sent, bs.received)
@@ -129,5 +133,35 @@ func TestPacerReportsFallingBehind(t *testing.T) {
 	}
 	if time.Duration(h.maxLag.Load()) != 500*time.Millisecond {
 		t.Error("worst lag")
+	}
+}
+
+// What is queued on the socket when a stream is closed has arrived, however late its reader gets to run: a stalled
+// reader must not turn it into loss.
+func TestCloseCountsWhatIsAlreadyQueued(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("close can only drain the socket on Linux and macOS")
+	}
+	s := newTestStream(t, 1)
+	c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(s.addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	s.rmu.Lock() // the reader stops at its first packet
+	for seq := range uint16(5) {
+		var b [packetSize]byte
+		b[0] = 0x80
+		binary.BigEndian.PutUint16(b[2:], seq)
+		if _, err := c.Write(b[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := make(chan streamStats)
+	go func() { closed <- s.close() }()
+	time.Sleep(100 * time.Millisecond) // well past what close gives the reader
+	s.rmu.Unlock()
+	if got := <-closed; got.received != 5 || got.foreign != 0 {
+		t.Errorf("%+v", got)
 	}
 }

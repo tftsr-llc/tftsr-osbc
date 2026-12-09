@@ -12,12 +12,16 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// trunkKeys is what the trunk was offered and what it answered with, for the caller to see what the SBC did.
+type trunkKeys struct{ offered, own srtpKey }
 
 // packetConn is a SIP socket.
 type packetConn interface {
@@ -42,6 +46,9 @@ type Config struct {
 	Drain                 time.Duration
 	SetupTimeout          time.Duration
 	Media                 bool
+	IO                    string     // how audio is carried: "" or "socket", "batch", or "auto" (batch if the host allows)
+	SRTP                  string     // "" plain, "caller" or "both" legs
+	TrunkSuite            *srtpSuite // what the trunk answers with, when SRTP is "both"
 
 	// for the tests
 	reject    int
@@ -64,6 +71,9 @@ func (c *Config) defaults() {
 	if c.SetupTimeout <= 0 {
 		c.SetupTimeout = time.Minute
 	}
+	if c.TrunkSuite == nil {
+		c.TrunkSuite = suiteSHA1_80
+	}
 }
 
 // timeout is how long a transaction is tried (timers B and F), and how long a finished one is remembered.
@@ -73,6 +83,8 @@ type generator struct {
 	cfg     Config
 	stats   stats
 	pacer   *pacer
+	batch   batcher // nil: every stream uses its own socket
+	ioNote  string  // why not batched, when that was hoped for
 	allowed []netip.Addr
 
 	caller, trunk       packetConn
@@ -88,7 +100,8 @@ type generator struct {
 	incoming            map[string]*uasCall
 	pairs               map[string]*stream // the caller's stream of a call, for the trunk to find
 	answeringStreams    map[string]*stream // and the trunk's, for the caller
-	trunkUp             int                // calls the trunk is serving
+	trunkKeys           map[string]trunkKeys
+	trunkUp             int // calls the trunk is serving
 	shuttingDown        bool
 }
 
@@ -100,7 +113,10 @@ func newGenerator(cfg Config) (*generator, error) {
 	}
 	g := &generator{cfg: cfg, runID: hex.EncodeToString(seed[:4]), ssrcBase: binary.BigEndian.Uint32(seed[4:]),
 		quit: make(chan struct{}), outgoing: map[string]*uacCall{}, incoming: map[string]*uasCall{},
-		pairs: map[string]*stream{}, answeringStreams: map[string]*stream{}}
+		pairs: map[string]*stream{}, answeringStreams: map[string]*stream{}, trunkKeys: map[string]trunkKeys{}}
+	if cfg.SRTP != "" {
+		g.stats.r.SRTP = &SRTPReport{}
+	}
 	// without an SBC (the tests) the far side is this host itself
 	first := cfg.LocalIP
 	if cfg.SBC.IsValid() {
@@ -115,11 +131,37 @@ func newGenerator(cfg Config) (*generator, error) {
 		_ = g.caller.Close()
 		return nil, err
 	}
-	g.pacer = newPacer(cfg.Senders)
+	if cfg.Media && (cfg.IO == "batch" || cfg.IO == "auto") {
+		b, err := openBatch(cfg.LocalIP, senders(true, cfg))
+		switch {
+		case err == nil:
+			g.batch = b
+		case cfg.IO == "auto":
+			g.ioNote = "audio is not batched, which costs much more CPU: " + err.Error()
+		default:
+			_ = g.caller.Close()
+			_ = g.trunk.Close()
+			return nil, err
+		}
+	}
+	g.pacer = newPacer(senders(g.batch != nil, cfg), g.batch)
 	g.readers.Add(2)
 	go g.read(g.caller, g.callerReceives)
 	go g.read(g.trunk, g.trunkReceives)
 	return g, nil
+}
+
+// senderCount is how many goroutines send: what was asked for, or else one per CPU up to 8. Batched, one for every
+// 500 calls (at least 2, at most 16 or the CPUs): with one for every 2000, three of them were each busy all the time at
+// 6000 calls in the lab and fell behind while the machine was mostly idle; 12 to 16 kept up.
+func senderCount(batched bool, asked, concurrent, cpus int) int {
+	switch {
+	case asked > 0:
+		return asked
+	case batched:
+		return min(max((concurrent+499)/500, 2), 16, cpus)
+	}
+	return min(cpus, 8)
 }
 
 func (g *generator) listen(role string, port int) (packetConn, netip.AddrPort, error) {
@@ -274,6 +316,17 @@ start:
 	if after, ok := hostUDPDrops(); ok && dropsKnown {
 		gen.UDPReceiveBufferErrors = after - dropsBefore
 	}
+	gen.IO = "socket"
+	if g.batch != nil {
+		gen.IO = "batch"
+		// the capture's drops are this host's want of buffer too, and are in no counter of /proc/net/snmp
+		gen.CaptureDrops = g.batch.drops()
+		gen.CaptureBehind = g.batch.behind()
+		gen.FellBehind = gen.FellBehind || gen.CaptureBehind > 0
+		if gen.UDPReceiveBufferErrors >= 0 {
+			gen.UDPReceiveBufferErrors += int64(gen.CaptureDrops) //nolint:gosec // a count
+		}
+	}
 	return r
 }
 
@@ -327,4 +380,12 @@ func (g *generator) close() {
 	_ = g.trunk.Close()
 	g.readers.Wait()
 	g.pacer.close()
+	if g.batch != nil {
+		g.batch.close()
+	}
+}
+
+// senders is senderCount for this process, whose GOMAXPROCS is within the CPU quota of its container.
+func senders(batched bool, cfg Config) int {
+	return senderCount(batched, cfg.Senders, cfg.Concurrent, runtime.GOMAXPROCS(0))
 }

@@ -96,13 +96,21 @@ func (g *generator) call(ctx context.Context, hold time.Duration) {
 	var audio *stream
 	offer := netip.AddrPortFrom(g.cfg.LocalIP, 40000)
 	if g.cfg.Media {
-		s, err := openStream(g.cfg.LocalIP, g.ssrc(), g.allowed...)
+		s, err := openStreamVia(g.batch, g.cfg.LocalIP, g.ssrc(), g.allowed...)
 		if err != nil {
 			g.stats.add(func(r *Report) { r.Failed++; r.LocalErrors++ })
 			g.stats.unexpected("cannot open a media socket: " + err.Error())
 			return
 		}
 		audio, offer = s, s.addr()
+	}
+	var keys []sdpCrypto // what the INVITE offers
+	if g.cfg.SRTP != "" {
+		keys = []sdpCrypto{{tag: 1, suite: suiteSHA1_80, key: newSRTPKey()}}
+		if audio != nil {
+			audio.protect(keys[0].key, keys[0].suite)
+			audio.requireSRTP()
+		}
 	}
 	g.mu.Lock()
 	g.outgoing[callID] = c
@@ -132,7 +140,7 @@ func (g *generator) call(ctx context.Context, hold time.Duration) {
 	invite := request{method: "INVITE", ruri: "sip:" + g.cfg.Number + "@" + g.cfg.SBC.String(),
 		via:  "SIP/2.0/UDP " + g.callerAt.String() + ";rport;branch=" + g.branch(),
 		from: "<sip:loadgen@" + g.callerAt.String() + ">;tag=" + g.tag(), to: "<sip:" + g.cfg.Number + "@" + g.cfg.SBC.String() + ">",
-		callID: callID, cseq: 1, contact: "<sip:loadgen@" + g.callerAt.String() + ">", contentType: "application/sdp", body: buildSDP(offer)}
+		callID: callID, cseq: 1, contact: "<sip:loadgen@" + g.callerAt.String() + ">", contentType: "application/sdp", body: buildSDP(offer, keys...)}
 
 	started := time.Now()
 	final, cancelled := g.inviteTransaction(ctx, c, invite)
@@ -169,6 +177,14 @@ func (g *generator) call(ctx context.Context, hold time.Duration) {
 		g.stats.unexpected("answer without a Contact")
 		d.target = invite.ruri
 	}
+	// the key of the audio to come is needed before the ACK, which is what makes the trunk talk
+	var answerKey sdpCrypto
+	secured := len(keys) == 0
+	if !secured {
+		if answerKey, secured = answerTo(keys[0], final.body); secured && audio != nil {
+			audio.verify(answerKey.key, answerKey.suite)
+		}
+	}
 	ack := g.inDialog(d, "ACK", 1)
 	c.mu.Lock()
 	c.ack, c.toTag = ack, tagOf(d.to)
@@ -188,8 +204,19 @@ func (g *generator) call(ctx context.Context, hold time.Duration) {
 		return
 	}
 
+	if !secured {
+		g.stats.add(func(r *Report) { r.Failed++; r.SRTPRefused++ })
+		if !g.bye(c, d) {
+			g.stats.add(func(r *Report) { r.BYEsFailed++ })
+		}
+		return
+	}
+
 	answered = true
 	g.stats.answered(time.Since(started))
+	if len(keys) > 0 {
+		g.noteKeys(callID, keys[0].key, answerKey.key)
+	}
 	if audio != nil {
 		g.mu.Lock()
 		far := g.answeringStreams[callID]
@@ -221,6 +248,33 @@ func (g *generator) call(ctx context.Context, hold time.Duration) {
 	}
 	if !g.bye(c, d) {
 		g.stats.add(func(r *Report) { r.Failed++; r.BYEsFailed++ })
+	}
+}
+
+// answerTo finds the key of an answer to an SRTP offer: SRTP, with the offered tag and suite (RFC 4568 5.1.2).
+func answerTo(offer sdpCrypto, sdp []byte) (sdpCrypto, bool) {
+	savp, keys := audioCrypto(sdp)
+	for _, k := range keys {
+		if savp && k.tag == offer.tag && k.suite == offer.suite {
+			return k, true
+		}
+	}
+	return sdpCrypto{}, false
+}
+
+// noteKeys compares the keys of the two legs: whether the SBC put its own between them.
+func (g *generator) noteKeys(callID string, offered, answered srtpKey) {
+	g.mu.Lock()
+	far, ok := g.trunkKeys[callID]
+	g.mu.Unlock()
+	switch {
+	case !ok: // the trunk leg is plain RTP
+	case far.offered == offered && far.own == answered:
+		g.stats.add(func(r *Report) { r.SRTP.PassedThrough++ })
+	case far.offered != offered && far.own != answered:
+		g.stats.add(func(r *Report) { r.SRTP.Rekeyed++ })
+	default:
+		g.stats.unexpected("SBC re-keyed one direction only")
 	}
 }
 

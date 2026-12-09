@@ -185,14 +185,19 @@ func uriOf(v string) string {
 	return strings.TrimSpace(u)
 }
 
-// buildSDP is a G.711 µ-law offer or answer with 20 ms packets.
-func buildSDP(ap netip.AddrPort) []byte {
+// buildSDP is a G.711 µ-law offer or answer with 20 ms packets; with keys it is SRTP (SDES).
+func buildSDP(ap netip.AddrPort, keys ...sdpCrypto) []byte {
+	profile, lines := "RTP/AVP", ""
+	for _, k := range keys {
+		profile = "RTP/SAVP"
+		lines += k.line()
+	}
 	family := "IP4"
 	if ap.Addr().Is6() {
 		family = "IP6"
 	}
-	return fmt.Appendf(nil, "v=0\r\no=- 1 1 IN %[1]s %[2]s\r\ns=-\r\nc=IN %[1]s %[2]s\r\nt=0 0\r\nm=audio %[3]d RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\n",
-		family, ap.Addr(), ap.Port())
+	return fmt.Appendf(nil, "v=0\r\no=- 1 1 IN %[1]s %[2]s\r\ns=-\r\nc=IN %[1]s %[2]s\r\nt=0 0\r\nm=audio %[3]d %[4]s 0\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\n%[5]s",
+		family, ap.Addr(), ap.Port(), profile, lines)
 }
 
 // mediaAddress returns where the first audio stream of an SDP is to be sent. Addresses nobody can mean (unspecified,
