@@ -1,0 +1,46 @@
+# Installed as /usr/lib/systemd/system/rtpengine-forwarding.service. Decides, before the media relay starts, whether it forwards media in the
+# kernel (the nft_rtpengine module, built for the running kernel and installed with it) or in userspace. rtpengine.service pulls it in (see
+# rtpengine-forwarding.conf) and restarts it with the relay. It never stops a call: a module that does not load leaves the relay in
+# userspace, and the reason goes to the journal (forwarding.sh).
+[Unit]
+Description=RTPEngine forwarding mode (kernel module, or userspace when it cannot be used)
+Before=rtpengine.service
+PartOf=rtpengine.service
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=rtpengine-forwarding
+# the decision of a fallback outlives the stop that PartOf makes with each restart of the relay (a boot clears /run)
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/libexec/rtpengine/forwarding start
+# A start runs under one deadline of 20 seconds (forwarding.sh), so the unit's limit is well above it.
+TimeoutStartSec=30
+# Loading and unloading the module needs CAP_SYS_MODULE (modprobe, rmmod); the nftables rules and tables need CAP_NET_ADMIN. Nothing else is
+# granted, and the unit does not run the relay. The module's control files are group-writable by the daemon's group, so the root step joins
+# that group (SupplementaryGroups) to write "del 0" and "kill 0" to them, instead of holding CAP_DAC_OVERRIDE.
+CapabilityBoundingSet=CAP_SYS_MODULE CAP_NET_ADMIN
+SupplementaryGroups=ngcp-rtpengine
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# ProtectKernelModules is not set: this unit loads the module.
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @module
+SystemCallErrorNumber=EPERM
+UMask=0077

@@ -81,6 +81,13 @@ Packages produced (`ngcp-rtpengine`, with `Provides: rtpengine`):
   snippets, the SBC `/etc/rtpengine/rtpengine.conf` and `/etc/sysconfig/rtpengine`.
 - `ngcp-rtpengine-utils`: `rtpengine-ctl`, `rtpengine-ng-client` and
   `rtpengine-get-table`.
+- The forwarding units and scripts (see Kernel forwarding below):
+  `rtpengine-forwarding.service`, `/usr/libexec/rtpengine/forwarding` and
+  `/usr/libexec/rtpengine/start`, and the drop-in that orders the daemon after
+  the forwarding unit.
+- `ngcp-rtpengine-kmod-src` (noarch): the source of the `nft_rtpengine` kernel
+  module under `/usr/src/ngcp-rtpengine-kmod-<version>`. The RPM does not contain a
+  built module; the appliance image builds one for its kernel.
 - `-debuginfo` and `-debugsource` packages, generated automatically.
 
 ### Service account
@@ -96,7 +103,8 @@ silently building version 0.
 ### SBC configuration
 
 `packaging/rtpengine/rtpengine.conf` replaces upstream's example and is
-installed as `%config(noreplace)`: `table=-1`, `interface=127.0.0.1` as a
+installed as `%config(noreplace)`: `table=-1` (the forwarding mode is chosen at
+start, see Kernel forwarding below), `interface=127.0.0.1` as a
 documented placeholder (the config engine renders the real interface),
 `listen-ng=127.0.0.1:22222` (matches the Kamailio `rtpengine_sock`), no CLI or
 HTTP listener, no transcode sections, `timeout=60`.
@@ -115,9 +123,17 @@ RestrictRealtime, RestrictSUIDSGID, LockPersonality, MemoryDenyWriteExecute and
 - `AF_NETLINK` must stay in `RestrictAddressFamilies`: with only
   INET/INET6/UNIX the daemon segfaults at startup (found by testing under
   systemd).
-- `CAP_NET_ADMIN` is dropped (ambient and bounding); only `CAP_SYS_NICE` is
-  kept. **When the kernel module is built and `table` becomes >= 0, restore
-  `CAP_NET_ADMIN` in both capability lists in the drop-in.**
+- The daemon holds only `CAP_SYS_NICE` (ambient and bounding), in both forwarding
+  modes. It does not hold `CAP_NET_ADMIN`: the daemon is the network-facing
+  process, so it must not. In kernel mode it is started with `--table=0
+  --xtables --nftables-chain=` (see Kernel forwarding), so it runs no nftables
+  command; the nftables rules are made and removed by root steps of the unit
+  (`ExecStartPre=-+`, `ExecStartPost=+` and `ExecStop=+` in the forwarding
+  drop-in). No `setpriv` step is needed. The unit
+  `rtpengine-forwarding.service` holds `CAP_SYS_MODULE`, `CAP_NET_ADMIN` (to load
+  and unload the module and to make its rules). The unit joins the daemon's group
+  (`SupplementaryGroups=ngcp-rtpengine`) to write the module's control files; it
+  holds no `CAP_DAC_OVERRIDE`. These are the only grants beyond the daemon's.
 - `RestrictRealtime=yes` blocks realtime scheduling; relax it if `scheduling`
   or `priority` are ever set to a realtime policy.
 - `systemd-analyze security` reports an exposure of 2.1 (OK). The remaining
@@ -130,13 +146,10 @@ generated from the verified checkout.
 
 ## What is not included
 
-- **Kernel forwarding module** (`nft_rtpengine`): optional. It must be built
-  against a specific running kernel (DKMS or a per-kernel build), so it is left
-  for later. Without it the daemon forwards media in userspace, which is fine
-  for this stage. The daemon must be started with `--table=-1`, otherwise it
-  tries to create nftables rules for the kernel module and exits with a fatal
-  error (see verification below). The upstream `-kernel` and `-dkms` subpackages
-  are not built.
+- **Kernel forwarding module** (`nft_rtpengine`) is not in the RPM. It is built
+  per kernel by the appliance image (`packaging/appliance`) and loaded at start
+  when it works. Without it the daemon forwards media in userspace. The upstream
+  `-kernel` and `-dkms` subpackages are not built.
 - **Transcoding**: built with `with_transcoding=no`. Transcoding needs
   `ffmpeg-devel` (libavcodec, libavformat, libavutil, libswresample, libswscale,
   libavfilter) and `spandsp-devel`, none of which are in Rocky 9 BaseOS,
@@ -146,6 +159,120 @@ generated from the verified checkout.
   and the codec chain are likewise not built.
 - **Recording daemon** (`rtpengine-recording`) and `rtpengine-perftest`: these
   require the transcoding libraries.
+
+## Kernel forwarding
+
+The forwarding unit (`rtpengine-forwarding.service`, run before the daemon) and
+the root steps of the daemon's unit are all `/usr/libexec/rtpengine/forwarding`.
+Every run has one overall deadline (`budget`): each command gets what is left of
+it, so a slow `nft` cannot hold a unit past its timeout. The budgets are 8 seconds
+for `clear-rules` and `make-rules` and 20 seconds for `start`, `fallback` and
+`reset`. The unit timeouts are explicit: `TimeoutStartSec=30` for the forwarding
+unit, `TimeoutStartSec=60` and `TimeoutStopSec=60` for the daemon (replacing the
+base unit's `TimeoutSec=15s`). The paths are fixed in the scripts: the daemon's
+unit reads `/etc/sysconfig/rtpengine`, so nothing takes a path from the environment.
+
+The scripts signal no process. systemd stops the daemon (SIGTERM after `ExecStop`),
+and the script's `ExecStop` only removes the rules first. The PID file belongs to
+the daemon's user, so root never sends a signal based on it.
+
+- `start` (forwarding unit, before the daemon): clears the earlier kernel state,
+  loads the module (`modprobe nft_rtpengine proc_uid=... proc_gid=...`), checks
+  the nftables `ip` and `ip6` filter tables, and records `RTPENGINE_FORWARDING=kernel`.
+  A step that fails records `userspace` with the reason in the journal
+  (`KERNEL FORWARDING NOT USED`). `start` always exits 0.
+- `clear_kernel` (used by `start`, `fallback` and `reset`): removes the module's
+  jump rule (by handle; it is tagged `rtpengine-media`), then the rules (the
+  daemon's `--nftables-stop`, and a flush when the chain is still there). A rule
+  that survives the flush is killed with its table (`kill 0` to the control file,
+  logged at crit). The table is deleted (`del 0`) only at a reference count of 2,
+  which is a table without rules, and then the module is unloaded (`rmmod`). A
+  module that stays loaded forwards nothing once its rules are gone, so the relay
+  runs in userspace, with the reason logged.
+- `clear-rules` (daemon `ExecStartPre=-+`, and `ExecStop=+`): removes the rules
+  before the daemon starts or stops. It does nothing when there are no rules. The
+  `-` prefix means a failure never fails the unit. When the rules cannot be
+  removed, the start is userspace and the table is killed.
+- `make-rules` (daemon `ExecStartPost=+`, after the daemon is ready): in kernel
+  mode, makes the rules. It refuses unless `/proc/rtpengine` belongs to the
+  daemon's user. The module's rules are reached only through a jump from the
+  INPUT chain (`udp dport <port-min>-<port-max> jump rtpengine_0`, the range of
+  `/etc/rtpengine/rtpengine.conf`, or the daemon's defaults 30000-39999), so
+  5060, DNS and other UDP ports are not taken by the module. The daemon runs with
+  `--nftables-base-chain=none`, so it makes the chain and the module's rule without
+  a jump of its own. A failure fails the unit: the fallback then runs, and the next
+  start is userspace. No call can use the kernel path before its rules exist.
+  The port range of the jump is read from `/etc/rtpengine/rtpengine.conf` only, not
+  from `CFG_FILE` in `/etc/sysconfig/rtpengine`.
+- `fallback` (daemon `ExecStopPost=+`, after every stop): clears the kernel state
+  (`clear_kernel`), also after a clean stop, so that the module does not keep
+  forwarding to the peers of the last calls while no daemon runs. After a failure
+  (`SERVICE_RESULT` is not `success`) a kernel mode becomes userspace.
+- `reset` (operator, as root): clears the kernel state and forgets the decision.
+  Then `systemctl restart rtpengine` decides again.
+
+The control files of the module belong to the daemon's user and are
+group-writable by its group. The forwarding unit joins that group
+(`SupplementaryGroups=ngcp-rtpengine`) to write `del 0` and `kill 0`; it holds no
+`CAP_DAC_OVERRIDE`.
+
+The userspace decision is sticky: a daemon that fell back is not sent back into
+kernel mode by the next restart, which is what the unit's `Restart=on-failure`
+and `PartOf` would otherwise do. The decision stands until `reset`, or until a
+boot. The unit has `RuntimeDirectoryPreserve=yes`: without it, systemd removes the
+state file at the stop that `PartOf` makes with each restart of the relay. (This
+was found on sbc-2: the state was gone after a crash and the restart went back to
+kernel mode.)
+
+In kernel mode the daemon runs with `--table=0 --xtables --nftables-chain=`
+(`/usr/libexec/rtpengine/start`). The empty chain means the daemon runs no nftables
+command, so it needs no `CAP_NET_ADMIN`. `--xtables` only makes the daemon create
+kernel table 0 itself (`kernel_create_table`): the daemon deletes table 0 at its
+start, and without a rule nothing else creates it. Without it the daemon cannot
+open table 0 and falls back to userspace inside itself while the state says
+kernel. It does not change the rules, which `make-rules` makes with the nftables
+expression. (Found on sbc-2 after a fresh boot; the earlier round had worked only
+with a table left over from an earlier run.)
+
+### Blocked state: answer
+
+There is no blocked state any more, and no kernel state stops a start. A
+`blocked` state used to refuse the daemon's start when the module could not be
+cleared. That refusal could stop the relay on an appliance (a failed restart, a
+crash, a config apply), so it was removed. Now every failure of the kernel path
+ends in userspace, and the daemon always starts:
+
+- the module does not load, its procfs tree or nftables tables are missing;
+- the module stays loaded (references left by an earlier delete);
+- the rules cannot be removed (flushed, and the start is userspace);
+- the daemon crashes or fails to start in kernel mode (`fallback`).
+
+Residual risk: when rules cannot be removed or flushed, the module's rules may still
+forward media to the peers of an earlier call until a boot. The journal line says
+so. The relay itself is not blocked.
+
+### The module's reference leak: cause
+
+Measured on sbc-2 (a fresh boot, rules present, refcount 4 with rules and the daemon
+running, 2 without):
+
+- A `del 0` written while rules refer to table 0 returns EBUSY, and each refused
+  delete raises the refcount by one. The module's `del` handler (`nft_rtpengine.c`,
+  `proc_main_control_write`) takes a table reference with `get_table()` and, when
+  `unlink_table()` fails, returns without dropping it. Removing the rules afterwards
+  leaves the extra reference: 4 to 5, then 5 to 3 after the rule removal, and
+  `rmmod` reports the module in use.
+- The daemon's own delete (at its start, and at its exit, `kernel_delete_table`)
+  retries five times on EBUSY, so a daemon start or exit with rules present leaks
+  five references. An earlier stop of this kind left the refcount at 7.
+- A module with leaked references cannot be unloaded, and a reboot clears it.
+
+Our side avoids the leak: the delete is tried only at a refcount of 2 (no rules),
+and the rules go before the daemon exits (`ExecStop=+clear-rules`). The module bug itself is
+upstream (see Open items).
+
+The module is unsigned, so loading it taints the kernel
+(`nft_rtpengine: loading out-of-tree module taints kernel`).
 
 ## Verification performed
 
@@ -175,9 +302,85 @@ Also verified on aarch64:
   is `active`, answers the ping, and the main process has `NoNewPrivs: 1`,
   `Seccomp: 2` and only `CAP_SYS_NICE`.
 
-Not verified: real media forwarding and the amd64
-build. The `ngcp-rtpengine-utils` package was built and installed but its
-commands were not exercised.
+Not verified: forwarding under load (the target is 6000+ concurrent calls), and
+the `ngcp-rtpengine-utils` commands, which were built and installed but not
+exercised.
+
+### Kernel forwarding on sbc-2 (x86_64, Rocky 9.9, kernel 5.14.0-741.29.1.el9_9)
+
+Tested on one appliance (sbc-2, 172.0.0.122) with a second host on the same
+LAN as the media client. Each run sent 300 RTP packets each way through the
+relay over the NIC.
+
+- Kernel mode: 300 of 300 packets relayed in each direction. The module's own
+  stream counters show 300 packets per stream and 0 errors, and the relay's
+  userspace media sockets had an empty receive queue, so the packets were
+  forwarded in the kernel.
+- Userspace fallback (module file moved aside, then the relay restarted): the
+  wrapper logged the `KERNEL FORWARDING NOT USED` line, the daemon ran with
+  `--table=-1`, and 300 of 300 packets were relayed in each direction over the
+  NIC.
+- Same host: when both endpoints use the host's own address, kernel mode relayed
+  0 of 300 in each direction, while the same call over the NIC worked. This
+  path is not a production path and its cause is not isolated. A veth and network
+  namespace test also relayed nothing in kernel mode, which is also unexplained.
+- A test client that sent a constant SSRC of 0 produced `SSRC mismatch` kernel
+  log errors. With a fixed nonzero SSRC they did not occur.
+- SELinux was enforcing. No AVC records appeared in the journal or the kernel
+  log. `auditd` is not installed on sbc-2, so the audit log was not available.
+- No kernel oops was logged.
+
+Third round (the daemon without `CAP_NET_ADMIN`; the kernel-mode start with
+`--xtables`; a fresh boot of sbc-2 with `rtpengine` enabled as a test, then
+disabled again). Traffic: 300 RTP packets each way from a client on the same LAN,
+through the relay over the NIC.
+
+- Fresh boot with `rtpengine` enabled: the unit comes up in kernel mode
+  (`RTPENGINE_FORWARDING=kernel`, daemon `--table=0 --xtables --nftables-chain=`,
+  rules present, no `FAILED TO OPEN KERNEL TABLE` line). Before the fix below, the
+  same boot had the state `kernel` and the daemon in userspace inside itself.
+- Kernel forwarding with the unprivileged daemon (`CapEff` `0x800000`, that is
+  `CAP_SYS_NICE` only): 300 of 300 in each direction. The module shows `Targets: 2`
+  and the daemon logs `Kernelizing media stream` for both legs.
+- SIGSEGV to the daemon during a held kernel call: the state became `userspace`
+  (`KERNEL FORWARDING NOT USED: rtpengine stopped (core-dump) in kernel mode`), the
+  module was unloaded (refcount 5 to 0), the restarted daemon ran with `--table=-1`,
+  and `modprobe` was not run. 0 of 100 packets each way came back on the old
+  call's relay ports (no stale targets). A new call relayed 300 of 300 in each
+  direction in userspace.
+- `forwarding reset`, then a restart: the state became `kernel` again.
+- Restart and stop/start cycles: the refcount stays at 5 through restarts (2 for the
+  table, 2 for the rules, 1 for the daemon's open control file). A clean stop
+  unloads the module (`lsmod` 0, refcount gone), and each start loads it again in
+  kernel mode. No warnings in the journal.
+- Before the fixes of this round the sbc-2 module could not be unloaded (see the
+  leak above). Its references were cleared by a reboot.
+- Not proven: forwarding under load (the target is 6000+ calls); a same-host call
+  (both endpoints on the relay's own address), which relayed nothing in kernel mode
+  in the second round and was not investigated further.
+
+Fourth round (security review of the third round; the changes are in Kernel
+forwarding): fresh boot with `rtpengine` enabled, then disabled again.
+
+- Fresh boot: kernel mode, the module's INPUT jump present
+  (`udp dport 16384-65535 jump rtpengine_0 comment "rtpengine-media"`), no
+  unknown-key or failure lines in the journal, daemon CapEff `0x800000`,
+  `/proc/rtpengine` owned by the daemon's uid.
+- Kernel forwarding through the restricted jump: 300 of 300 each way over the NIC,
+  `Targets: 2`. 100 datagrams sent to UDP 5060 on the same address (outside the
+  media range) all reached a socket on 5060, and the module's targets did not
+  change.
+- SIGSEGV during the held kernel call: the state became `userspace` and stayed so,
+  the module unloaded (refcount to 0), the jump and the rules were gone, the daemon
+  ran with `--table=-1`, and 0 of 100 packets each way came back on the old call's
+  relay ports.
+- `forwarding reset`, then restart: kernel mode again. Restart and stop/start
+  cycles: refcount 5 through restarts; a clean stop removed the jump and rules and
+  unloaded the module with no leak.
+- Not proven live in this round: `kill 0` on a table whose rules cannot be removed
+  (covered by unit tests only), a run that exceeds its deadline on a real `nft`
+  (covered by a test with a moving clock), and `make-rules` refusal on a foreign
+  procfs owner (covered by a unit test; the live owner was the daemon's uid).
 
 ## Follow-ups
 
@@ -186,10 +389,31 @@ commands were not exercised.
    (and matching runtime libraries) from an approved source, or build them
    in-house. Then build with transcoding enabled and add the `recording` and
    `perftest` packages back to the spec.
-3. Build the kernel module per target kernel (DKMS or a prebuilt kmod) when
-   in-kernel forwarding is wanted, then drop `--table=-1` and set the table in
-   the service configuration.
+3. Sign the kernel module for the appliance. It is unsigned and taints the
+   kernel. Check the appliance build's per-kernel output against the running
+   kernel before a release.
 4. Sign the RPMs and publish them to the internal repository; the current
    packages are unsigned.
 5. Review `/etc/sysconfig/rtpengine` for the SBC deployment (the config engine renders the `interface` line of `rtpengine.conf` from
    `media_addresses` and restarts the relay when they change).
+
+## Open items (recorded, not in this change)
+
+- Module signing and Secure Boot: the module is unsigned and taints the kernel.
+- An alarm when kernel forwarding is not in use (the journal line
+  `KERNEL FORWARDING NOT USED` is the only signal today).
+- kdump and `panic_on_oops`: the module has not been tested for oopses under load.
+- Malformed-RTP testing of the module.
+- The module's reference leak (see The module's reference leak above): our side
+  no longer triggers it (the delete is gated on a refcount of 2, and the rules go
+  before the daemon exits). The module's own `del` failure path still leaks one
+  reference per refused delete, so a leak from another source (a daemon crash
+  inside a delete, a manual `del` while rules exist) is not prevented here. The
+  upstream fix (drop the table reference on the `unlink_table()` failure path) is
+  to be reported upstream; until then a reboot clears a leak.
+- The daemon's shutdown path: systemd sends SIGTERM after `ExecStop` removed the
+  rules, and kills the daemon after `TimeoutStopSec=60` if it does not exit. The
+  rules are gone before the daemon exits either way.
+- The fresh-boot enablement of `rtpengine` is not decided here: the appliance
+  ships with the service disabled, and the test enabled it only for the boot test.
+- Kernel forwarding under load (the target is 6000+ concurrent calls).

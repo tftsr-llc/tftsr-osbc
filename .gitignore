@@ -16,3 +16,6 @@ __pycache__/
 
 # logs of local runs, and the cores of a crash in a test (a process's memory): never in the history
 /.logs/
+
+# kernel modules built in the worktree (the appliance build makes them in a container): never in the history
+*.ko

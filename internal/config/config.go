@@ -135,7 +135,14 @@ func (l Listen) All() []string {
 // address the relay also uses.
 const (
 	MediaPortMin = 16384
-	MediaPortMax = 57343 // 40960 ports, four a call: 10240 calls on one media address
+	MediaPortMax = 65535 // 49152 ports, four a call: 12288 calls on one media address
+)
+
+// The kernel's ephemeral port range (net.ipv4.ip_local_port_range in packaging/sbc/sysctl-osbc.conf; a test keeps them equal). A fixed listener may
+// not use a port inside it: an outgoing connection the kernel gave the port to first would keep the service from binding it.
+const (
+	EphemeralPortMin = 10000
+	EphemeralPortMax = 16383
 )
 
 // Realms are the media addresses of the relay in canonical form, in the order they are written: the relay's interfaces, one realm for each.
@@ -595,6 +602,9 @@ func (l Listen) validate() error {
 	for _, p := range []int{l.UDPPort, l.TCPPort, l.TLSPort} {
 		if p != 0 && !validPort(p) {
 			return bad("listen port %d out of range", p)
+		}
+		if p >= EphemeralPortMin && p <= EphemeralPortMax {
+			return bad("listen port %d is in the kernel's ephemeral port range %d-%d: an outgoing connection could take it before the service binds it", p, EphemeralPortMin, EphemeralPortMax)
 		}
 	}
 	if l.UDPPort == 0 && l.TCPPort == 0 && l.TLSPort == 0 {

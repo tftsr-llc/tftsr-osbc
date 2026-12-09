@@ -11,6 +11,7 @@
 #   IMAGE_NAME.qcow2.sha256    its checksum (sha256sum -c)
 #   IMAGE_NAME.packages.txt    every package of the image (rpm -qa)
 #   IMAGE_NAME.kernel          the kernel the boot entry names
+#   IMAGE_NAME.kernel-module  the kernel module of the media relay: its SHA-256, the kernel it is built for and its source package
 #
 # Needs root on a Linux x86_64 host with the tools of the check (cpio, zstd, xz, gzip, ssh-keygen, od, cmp, awk and the core utilities)
 # and unshare, losetup, sfdisk, mkfs.xfs, mount, chroot, qemu-img, setfiles, blkid, rpm, and a container engine that holds the product
@@ -70,7 +71,7 @@ mkdir -p "$out"
 phys=$(cd -P "$out" && pwd -P)
 logi=$(cd "$out" && pwd)
 [ "$phys" = "$logi" ] || die "OUT_DIR $out has a symbolic link in its path: refusing to write through it"
-for f in "$name.qcow2" "$name.qcow2.sha256" "$name.packages.txt" "$name.kernel"; do
+for f in "$name.qcow2" "$name.qcow2.sha256" "$name.packages.txt" "$name.kernel" "$name.kernel-module"; do
     [ ! -L "$out/$f" ] || die "$out/$f is a symbolic link: refusing to write through it"
 done
 
@@ -183,6 +184,7 @@ sh "$here/check-appliance.sh" "$mnt" "$dev"
 
 cp "$mnt/etc/osbc-appliance-packages.txt" "$work/packages.txt"
 cp "$mnt/etc/osbc-appliance-kernel" "$work/kernel"
+cp "$mnt/etc/osbc-appliance-kernel-module" "$work/kernel-module"
 
 sync
 umount "$mnt"
@@ -193,11 +195,12 @@ echo "converting to qcow2"
 qemu-img convert -f raw -O qcow2 "$raw" "$work/$name.qcow2"
 qemu-img check "$work/$name.qcow2"
 qemu-img info "$work/$name.qcow2"
-for f in "$name.qcow2" "$name.qcow2.sha256" "$name.packages.txt" "$name.kernel"; do
+for f in "$name.qcow2" "$name.qcow2.sha256" "$name.packages.txt" "$name.kernel" "$name.kernel-module"; do
     [ ! -L "$out/$f" ] || die "$out/$f became a symbolic link during the build"
 done
 mv -f "$work/$name.qcow2" "$out/$name.qcow2"
 cp "$work/packages.txt" "$out/$name.packages.txt"
 cp "$work/kernel" "$out/$name.kernel"
+cp "$work/kernel-module" "$out/$name.kernel-module"
 (cd "$out" && sha256sum "$name.qcow2" > "$name.qcow2.sha256" && sha256sum -c "$name.qcow2.sha256")
 echo "built from product image $image_id, kernel $(cat "$out/$name.kernel")"

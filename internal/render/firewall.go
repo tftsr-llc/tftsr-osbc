@@ -41,7 +41,10 @@ func Firewall(c config.Config) string {
 	b.WriteString("table inet " + FirewallTable + "\n")
 	b.WriteString("delete table inet " + FirewallTable + "\n")
 	b.WriteString("table inet " + FirewallTable + " {\n")
-	b.WriteString("\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n")
+	// priority -100, ahead of the media relay's input chain (priority 0): with the relay's kernel module it takes its packets in the kernel, and
+	// a packet that this chain drops must not reach it. A chain at priority 0 would run in the order the two tables were loaded in, and that
+	// changes each time this file is reloaded.
+	b.WriteString("\tchain input {\n\t\ttype filter hook input priority -100; policy drop;\n")
 	b.WriteString("\t\tiifname \"lo\" accept\n\t\tct state invalid drop\n")
 	// before the established rule: a session that was open when the sources changed is not kept by it
 	for _, l := range c.Interfaces {

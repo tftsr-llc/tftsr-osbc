@@ -6,6 +6,25 @@
 # the product installs: the units, drop-ins, sysctl.d, modules-load.d and tmpfiles.d files are the ones of the product image, which
 # check-appliance.sh compares with the repository.
 ARG PRODUCT_IMAGE
+
+# The kernel module of the media relay (nft_rtpengine, in-kernel media forwarding), built for the kernel this image installs (the main stage
+# below checks that it is the same one). It is built from the source the product image carries (ngcp-rtpengine-kmod-src) in a stage of its
+# own, so that the compiler and the kernel headers do not reach the image. The recipe is kmod-build.sh.
+FROM ${PRODUCT_IMAGE} AS kmod
+COPY kmod-build.sh /tmp/kmod-build.sh
+RUN set -eux; \
+    dnf -y --setopt=install_weak_deps=False install gcc make elfutils-libelf-devel kmod kernel-core; \
+    kv="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
+    test -n "${kv}"; \
+    dnf -y --setopt=install_weak_deps=False install "kernel-devel-${kv}"; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf; \
+    kver="$(ls /usr/src/kernels | sort -V | tail -n 1)"; \
+    test -n "${kver}"; \
+    test "${kver}" = "${kv}"; \
+    mkdir -p /out; \
+    sh /tmp/kmod-build.sh "${kver}" /usr/src/ngcp-rtpengine-kmod-*  /out
+
 FROM ${PRODUCT_IMAGE}
 
 COPY dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
@@ -50,6 +69,23 @@ RUN set -eux; \
     chmod 0600 /boot/grub2/grub.cfg; \
     rm -f /tmp/grub-osbc-appliance.cfg.in; \
     grep -q "linux /boot/vmlinuz-${kver} " /boot/grub2/grub.cfg
+
+# The media relay's kernel module, for the kernel above. It is installed in the module tree of that kernel and depmod makes it known, but it
+# is NOT loaded here: the relay's forwarding unit loads it at start and falls back to userspace forwarding when it does not load (see
+# packaging/rtpengine). The module must be the kernel's: a kernel built by the stage of its own is refused otherwise.
+COPY --from=kmod /out/ /tmp/kmod/
+RUN set -eux; \
+    kver="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
+    test -n "${kver}"; \
+    built="$(cat /tmp/kmod/kernel-release)"; \
+    [ "${built}" = "${kver}" ] || { echo "the module was built for ${built}, and this image has the kernel ${kver}" >&2; exit 1; }; \
+    install -d -m 0755 "/usr/lib/modules/${kver}/extra"; \
+    install -m 0644 /tmp/kmod/nft_rtpengine.ko "/usr/lib/modules/${kver}/extra/nft_rtpengine.ko"; \
+    depmod -a "${kver}"; \
+    modinfo -F vermagic "/usr/lib/modules/${kver}/extra/nft_rtpengine.ko" | grep -q "^${kver} "; \
+    [ "$(readlink -f "$(modinfo -k "${kver}" -n nft_rtpengine)")" = "/usr/lib/modules/${kver}/extra/nft_rtpengine.ko" ]; \
+    printf 'nft_rtpengine %s built for %s from the source package ngcp-rtpengine-kmod-src\n' "$(sha256sum /tmp/kmod/nft_rtpengine.ko | cut -d' ' -f1)" "${kver}" > /etc/osbc-appliance-kernel-module; \
+    rm -rf /tmp/kmod
 
 # dnf upgrades must not take the kernel or GRUB out of step with the boot entry this image writes: a kernel or GRUB update is an image
 # rebuild. (The cloud-init of Proxmox must not upgrade either: the VM is set with ciupgrade 0, see README.md.)

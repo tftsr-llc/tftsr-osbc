@@ -32,15 +32,53 @@ func TestTheKernelKeepsOffTheRelaysPorts(t *testing.T) {
 	if got, want := set["net.ipv4.ip_local_reserved_ports"], fmt.Sprintf("%d-%d", MediaPortMin, MediaPortMax); got != want {
 		t.Errorf("reserved %q, the relay uses %s", got, want)
 	}
-	f := strings.Fields(set["net.ipv4.ip_local_port_range"])
-	if len(f) != 2 {
-		t.Fatalf("no ephemeral range: %q", set["net.ipv4.ip_local_port_range"])
+	lo, hi := ephemeralRange(t)
+	if lo != EphemeralPortMin || hi != EphemeralPortMax {
+		t.Errorf("the sysctl file sets %d to %d: the constants EphemeralPortMin and EphemeralPortMax say %d to %d", lo, hi, EphemeralPortMin, EphemeralPortMax)
 	}
-	lo, _ := strconv.Atoi(f[0])
-	hi, _ := strconv.Atoi(f[1])
-	if lo <= MediaPortMax || hi > 65535 || hi-lo < 8000 {
-		t.Errorf("ephemeral ports %d to %d", lo, hi)
+	if hi >= MediaPortMin || lo < 1024 || hi-lo < 4000 {
+		t.Errorf("ephemeral ports %d to %d: they must be below the relay's %d, above the well-known ports, and at least 4000 wide", lo, hi, MediaPortMin)
 	}
+}
+
+// The relay's range runs to the last port: the kernel's ephemeral ports are below it.
+func TestTheMediaRangeEndsAtTheLastPort(t *testing.T) {
+	if MediaPortMax != 65535 {
+		t.Errorf("the media range ends at %d, not at 65535", MediaPortMax)
+	}
+}
+
+// The ephemeral range holds none of the appliance's fixed listeners: SIP (5060, 5061), the HA sync (7912), the API (8443) and valkey (6379).
+// A socket an outgoing connection takes first would otherwise keep a service from binding its port at start.
+func TestTheEphemeralRangeHoldsNoFixedListener(t *testing.T) {
+	lo, hi := ephemeralRange(t)
+	for _, p := range []int{5060, 5061, 6379, HAHeartbeatPort, HASyncPort, HADMQPort, DefaultHTTPSPort} {
+		if p >= lo && p <= hi {
+			t.Errorf("port %d is a fixed listener inside the ephemeral range %d to %d", p, lo, hi)
+		}
+	}
+}
+
+// ephemeralRange reads the kernel's ephemeral range from the packaged sysctl file.
+func ephemeralRange(t *testing.T) (int, int) {
+	t.Helper()
+	b, err := os.ReadFile("../../packaging/sbc/sysctl-osbc.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") && strings.TrimSpace(k) == "net.ipv4.ip_local_port_range" {
+			f := strings.Fields(v)
+			if len(f) != 2 {
+				t.Fatalf("no ephemeral range: %q", v)
+			}
+			lo, _ := strconv.Atoi(f[0])
+			hi, _ := strconv.Atoi(f[1])
+			return lo, hi
+		}
+	}
+	t.Fatal("the sysctl file sets no ephemeral range")
+	return 0, 0
 }
 
 func packaged(t *testing.T, name string) string {

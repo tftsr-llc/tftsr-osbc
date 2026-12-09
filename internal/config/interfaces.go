@@ -468,6 +468,9 @@ func (n Interface) validateManagement() error {
 		if port.v < 0 || port.v > 65535 {
 			return bad("interface %q: %s is 1 to 65535", n.Name, port.field)
 		}
+		if port.v >= EphemeralPortMin && port.v <= EphemeralPortMax {
+			return bad("interface %q: %s %d is in the kernel's ephemeral port range %d-%d: an outgoing connection could take it before the service binds it", n.Name, port.field, port.v, EphemeralPortMin, EphemeralPortMax)
+		}
 	}
 	if n.HTTPSPortOrDefault() == n.SSHPortOrDefault() {
 		return bad("interface %q: https_port and ssh_port are the same port", n.Name)

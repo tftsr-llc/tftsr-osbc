@@ -71,8 +71,11 @@ func TestTheRulesReplaceOurTableAtomicallyAndDropWhatIsNotAllowed(t *testing.T) 
 	if !strings.Contains(r, want) {
 		t.Fatalf("the table is not replaced in one step:\n%s", r)
 	}
+	// the input chain runs before the media relay's own input chain (priority 0, in the table ip filter): with the kernel forwarding module the relay
+	// takes a packet in the kernel, so a packet this chain drops must be dropped before the relay sees it; the priority is set, not left to the order
+	// in which the two tables were loaded
 	for _, s := range []string{
-		"type filter hook input priority filter; policy drop;",
+		"type filter hook input priority -100; policy drop;",
 		`iifname "lo" accept`,
 		"ct state invalid drop",
 		"ct state established,related accept",
@@ -134,8 +137,8 @@ func TestAServiceLinkAcceptsTheSignalingAndMediaOnTheAddressesThatCarryThem(t *t
 	for _, s := range []string{
 		"ip daddr { 192.0.2.10 } udp dport 5060 accept",
 		"ip daddr { 192.0.2.10 } tcp dport 5060 accept",
-		"ip daddr { 192.0.2.11 } udp dport 16384-57343 accept",
-		"ip6 daddr { 2001:db8::11 } udp dport 16384-57343 accept",
+		"ip daddr { 192.0.2.11 } udp dport 16384-65535 accept",
+		"ip6 daddr { 2001:db8::11 } udp dport 16384-65535 accept",
 	} {
 		if !strings.Contains(c, s) {
 			t.Errorf("missing %q in:\n%s", s, c)
@@ -165,7 +168,7 @@ func TestALinkThatCarriesOnlyOneKindOpensOnlyItsPorts(t *testing.T) {
 	if !strings.Contains(sig, "5060") || strings.Contains(sig, "16384") {
 		t.Errorf("signaling link:\n%s", sig)
 	}
-	if strings.Contains(media, "5060") || !strings.Contains(media, "16384-57343") {
+	if strings.Contains(media, "5060") || !strings.Contains(media, "16384-65535") {
 		t.Errorf("media link:\n%s", media)
 	}
 }
@@ -211,12 +214,12 @@ func TestEachRoledLinkHasAChainAndAnythingElseFallsToThePolicy(t *testing.T) {
 }
 
 func TestTheMediaPortRangeOfTheFirewallIsTheRelaysRange(t *testing.T) {
-	for _, s := range []string{"port-min = 16384", "port-max = 57343"} {
+	for _, s := range []string{"port-min = 16384", "port-max = 65535"} {
 		if !strings.Contains(rtpengineTemplate, s) {
 			t.Fatalf("the relay's range changed (%s): change MediaPortMin and MediaPortMax with it", s)
 		}
 	}
-	if MediaPortMin != 16384 || MediaPortMax != 57343 {
+	if MediaPortMin != 16384 || MediaPortMax != 65535 {
 		t.Fatal("the firewall's range is not the relay's")
 	}
 }
@@ -284,7 +287,7 @@ func TestAnEmptyCarriesListMeansBothHereAsInTheValidation(t *testing.T) {
 	cfg := nicConfig()
 	cfg.Interfaces[4].Carries = []string{}
 	c := chainOf(t, firewall(t, cfg), "eno3.100")
-	if !strings.Contains(c, "5060") || !strings.Contains(c, "16384-57343") {
+	if !strings.Contains(c, "5060") || !strings.Contains(c, "16384-65535") {
 		t.Errorf("carries [] drops the signaling and the media of the link:\n%s", c)
 	}
 }

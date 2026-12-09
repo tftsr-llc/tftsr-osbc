@@ -44,7 +44,7 @@ RUN rpmdev-setuptree
 COPY --from=source /out/ /tmp/src/
 COPY rtpengine-mr26.3.1.5-tcp-close-race.patch /root/rpmbuild/SOURCES/
 COPY rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
-COPY rtpengine.conf rtpengine-hardening.conf /root/rpmbuild/SOURCES/
+COPY rtpengine.conf rtpengine-hardening.conf forwarding.sh start.sh rtpengine-forwarding.service rtpengine-forwarding.conf /root/rpmbuild/SOURCES/
 RUN set -eux; \
     version="$(cat /tmp/src/version)"; \
     cp "/tmp/src/ngcp-rtpengine-${version}.tar.gz" /tmp/src/rtpengine.sysusers /root/rpmbuild/SOURCES/; \

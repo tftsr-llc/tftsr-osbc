@@ -22,9 +22,13 @@ URL:            https://github.com/sipwise/rtpengine
 Source0:        %{name}-%{version}.tar.gz
 # Copied from the verified upstream checkout (el/rtpengine.sysusers).
 Source1:        rtpengine.sysusers
-# SBC-specific configuration and unit hardening (see docs/RTPENGINE-BUILD.md).
+# SBC-specific configuration, unit hardening and the forwarding mode (see docs/RTPENGINE-BUILD.md).
 Source2:        rtpengine.conf
 Source3:        rtpengine-hardening.conf
+Source4:        forwarding.sh
+Source5:        start.sh
+Source6:        rtpengine-forwarding.service
+Source7:        rtpengine-forwarding.conf
 
 BuildRequires:  gcc make pkgconfig redhat-rpm-config
 BuildRequires:  glib2-devel libcurl-devel openssl-devel pcre2-devel zlib-devel
@@ -37,6 +41,9 @@ BuildRequires:  gperf perl-IPC-Cmd perl-podlators libatomic ncurses-devel pandoc
 Requires(pre):  systemd
 Requires:       perl-Config-Tiny
 Requires:       nc
+# rtpengine-forwarding.service loads the module (modprobe, rmmod: kmod) and makes its nftables rules (nft: nftables)
+Requires:       kmod
+Requires:       nftables
 Provides:       rtpengine = %{version}-%{release}
 
 %description
@@ -44,8 +51,10 @@ The Sipwise NGCP rtpengine is a proxy for RTP traffic and other UDP based
 media traffic. It is meant to be used with the Kamailio SIP proxy and forms a
 drop-in replacement for other RTP and media proxies.
 
-This build contains the userspace daemon only. Transcoding is compiled out,
-and in-kernel packet forwarding is not packaged.
+This build contains the daemon only. Transcoding is compiled out. Media is forwarded
+in the kernel when the nft_rtpengine module is installed and loads (rtpengine-forwarding),
+and in userspace otherwise. The module is not built here: ngcp-rtpengine-kmod-src has its
+source, built for one kernel at image build time.
 
 %package utils
 Summary:        Utilities for NGCP rtpengine
@@ -53,6 +62,17 @@ Requires:       perl-interpreter
 
 %description utils
 Command line helpers for NGCP rtpengine (rtpengine-ctl, rtpengine-ng-client).
+
+%package kmod-src
+Summary:        Source of the nft_rtpengine kernel module (in-kernel media forwarding)
+License:        GPL-3.0-only
+BuildArch:      noarch
+
+%description kmod-src
+The source of the nft_rtpengine kernel module of NGCP rtpengine, from the same
+upstream tree as the daemon (kernel-module/). The module is built against the
+kernel of an image (kernel-devel of that kernel) when the image is made, see
+packaging/appliance and docs/RTPENGINE-BUILD.md. Nothing is built from it here.
 
 %global binname rtpengine
 
@@ -73,7 +93,18 @@ install -D -p -m644 el/%{binname}.service %{buildroot}%{_unitdir}/%{binname}.ser
 install -D -p -m644 el/%{binname}.sysconfig %{buildroot}%{_sysconfdir}/sysconfig/%{binname}
 install -D -p -m644 %{SOURCE2} %{buildroot}%{_sysconfdir}/%{binname}/%{binname}.conf
 install -D -p -m644 %{SOURCE3} %{buildroot}%{_unitdir}/%{binname}.service.d/hardening.conf
+install -D -p -m755 %{SOURCE4} %{buildroot}%{_libexecdir}/%{binname}/forwarding
+install -D -p -m755 %{SOURCE5} %{buildroot}%{_libexecdir}/%{binname}/start
+install -D -p -m644 %{SOURCE6} %{buildroot}%{_unitdir}/%{binname}-forwarding.service
+install -D -p -m644 %{SOURCE7} %{buildroot}%{_unitdir}/%{binname}.service.d/forwarding.conf
 mkdir -p %{buildroot}%{_var}/spool/%{binname}
+
+# Source of the kernel module, as the kmod-src package (the same files as the upstream DKMS package, without the DKMS parts).
+KMOD_SRC=%{buildroot}%{_usrsrc}/%{name}-kmod-%{version}
+install -d -m755 $KMOD_SRC
+install -p -m644 kernel-module/Makefile kernel-module/extmap_filter.inc.c kernel-module/nft_rtpengine.c kernel-module/nft_rtpengine.h kernel-module/common_stats.h kernel-module/*.inc $KMOD_SRC/
+install -p -m755 kernel-module/gen-rtpengine-kmod-flags $KMOD_SRC/
+install -p -m644 LICENSE $KMOD_SRC/LICENSE
 
 %pre
 %sysusers_create_package %{binname} %{SOURCE1}
@@ -100,7 +131,15 @@ mkdir -p %{buildroot}%{_var}/spool/%{binname}
 %attr(0640,root,%{name}) %config(noreplace) %{_sysconfdir}/%{binname}/%{binname}.conf
 %attr(0750,%{name},%{name}) %dir %{_var}/spool/%{binname}
 %doc LICENSE README.md debian/changelog debian/copyright
+%{_libexecdir}/%{binname}/forwarding
+%{_libexecdir}/%{binname}/start
+%{_unitdir}/%{binname}-forwarding.service
+%{_unitdir}/%{binname}.service.d/forwarding.conf
 %{_mandir}/man8/%{binname}.8*
+
+%files kmod-src
+%dir %{_usrsrc}/%{name}-kmod-%{version}
+%{_usrsrc}/%{name}-kmod-%{version}/*
 
 %files utils
 %{_bindir}/%{binname}-ctl

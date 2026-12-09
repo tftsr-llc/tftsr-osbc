@@ -4,7 +4,7 @@ package main
 
 import "testing"
 
-// The relay's own ports are in the same answer as the addresses media is sent to, and may be any of 16384 to 57343: only the latter says
+// The relay's own ports are in the same answer as the addresses media is sent to, and may be any of 16384 to 65535: only the latter says
 // where a call's media goes.
 func TestOnlyAnAddressMediaIsSentToCountsAsItsPort(t *testing.T) {
 	const own = "d7:streamsld10:local porti40002e8:endpointd7:address7:1.2.3.45:porti30000eee"

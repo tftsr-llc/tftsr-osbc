@@ -41,7 +41,8 @@ ARG RTPENGINE_VERSION=26.3.1.5
 # libjwt, mosquitto). Only the daemon package is installed, not utils or debug.
 # The build fails unless exactly one RPM of the pinned version and this image's
 # architecture is present, so a stale or foreign RPM in out/ cannot slip in.
-COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm /tmp/rtpengine/
+# The kernel module's source (ngcp-rtpengine-kmod-src) comes with the daemon: the appliance image builds the module from it for its kernel.
+COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm packaging/rtpengine/out/ngcp-rtpengine-kmod-src-2*.rpm /tmp/rtpengine/
 RUN set -eux; \
     dnf -y install epel-release; \
     arch="$(rpm --eval '%{_arch}')"; \
@@ -51,9 +52,17 @@ RUN set -eux; \
         ls -l /tmp/rtpengine >&2; \
         exit 1; \
     fi; \
-    got="$(rpm -qp --qf '%{VERSION}' "$1")"; \
+    daemon="$1"; \
+    set -- /tmp/rtpengine/ngcp-rtpengine-kmod-src-"${RTPENGINE_VERSION}"-*.noarch.rpm; \
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then \
+        echo "expected exactly one ngcp-rtpengine-kmod-src ${RTPENGINE_VERSION} noarch RPM, found: $*" >&2; \
+        ls -l /tmp/rtpengine >&2; \
+        exit 1; \
+    fi; \
+    src="$1"; \
+    got="$(rpm -qp --qf '%{VERSION}' "$daemon")"; \
     [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
-    dnf -y install "$1"; \
+    dnf -y install "$daemon" "$src"; \
     dnf -y install chrony; \
     dnf -y install nftables NetworkManager iproute ipmitool valkey; \
     dnf clean all; \

@@ -33,7 +33,7 @@ func TestTheImageReservesTheRelaysPortsFromTheKernel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, got)
 	}
-	want := "net.ipv4.ip_local_reserved_ports = 16384-57343\nnet.ipv4.ip_local_port_range = 57344 65535\n"
+	want := "net.ipv4.ip_local_reserved_ports = 16384-65535\nnet.ipv4.ip_local_port_range = 10000 16383\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("the sysctl file of the image:\n%s", got)
 	}

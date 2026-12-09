@@ -12,9 +12,9 @@ stamp="${out}/.inputs"
 
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | sha256sum | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | sha256sum | cut -d' ' -f1
     else
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | shasum -a 256 | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine-forwarding.conf" "${here}/rtpengine-forwarding.service" "${here}/forwarding.sh" "${here}/start.sh" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | shasum -a 256 | cut -d' ' -f1
     fi
 }
 
