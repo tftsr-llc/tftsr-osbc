@@ -135,7 +135,7 @@ func TestTheLastResortTierIsTakenOnlyWhenNoOrdinaryCallIsLeft(t *testing.T) {
 	if pos("$var(be) > 0") >= pos("$var(bx) > 0") || pos("$var(bx) > 0") >= pos("$var(le) > 0") || pos("$var(le) > 0") >= pos("$var(lx) > 0") {
 		t.Errorf("the order of the tiers is wrong:\n%s", sel)
 	}
-	claim := between(k, "route[PV_CLAIM_1] {", "\n}\n")
+	claim := between(k, "route[PV_LASTRESORT_1] {", "\n}\n")
 	for _, want := range []string{`$var(sk) = "preempt_lastresort";`, `$sht(pvlog=>`, "last resort"} {
 		if !strings.Contains(claim, want) {
 			t.Errorf("the claim lacks %q:\n%s", want, claim)
@@ -336,5 +336,43 @@ func TestANumberIsWrittenBeforeTheCounterIsUnlocked(t *testing.T) {
 	}
 	if !strings.Contains(add, `$var(sk) = "preempt_unregistered";`) {
 		t.Errorf("a call left out of the registry is not counted:\n%s", add)
+	}
+}
+
+// The flags of a claim come from the value read under the lock of the entry, not from the scan: a call answered between the two is claimed as an answered call.
+func TestTheClaimReadsTheTierUnderItsLock(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	claim := between(f["kamailio.cfg"], "route[PV_CLAIM_1] {", "\n}\n")
+	lock, read, clear := strings.Index(claim, `sht_lock("pv_1=>$var(pvk)");`), strings.Index(claim, "$var(pvv) = $sht(pv_1=>$var(pvk));"), strings.Index(claim, "$sht(pv_1=>$var(pvk)) = $null;")
+	unlock := strings.Index(claim, `sht_unlock("pv_1=>$var(pvk)");`)
+	if lock < 0 || read < lock || clear < read || unlock < clear {
+		t.Fatalf("the value is not read under the lock before the entry is taken:\n%s", claim)
+	}
+	flags := claim[read:unlock]
+	for _, want := range []string{"$var(pvearly) = 1;", "$var(pvlast) = 1;", "$var(pvv) == 3"} {
+		if !strings.Contains(flags, want) {
+			t.Errorf("the flags are not derived from the value (%q):\n%s", want, flags)
+		}
+	}
+}
+
+// The last-resort counter and log follow the end that was made: after the CANCEL succeeded, or once the BYE of an answered call is queued, never before.
+func TestTheLastResortIsCountedOnlyOnceTheCallIsEnded(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	claim := between(f["kamailio.cfg"], "route[PV_CLAIM_1] {", "\n}\n")
+	if strings.Count(claim, `$var(sk) = "preempt_lastresort";`) != 1 && !strings.Contains(claim, "route(PV_LASTRESORT_1);") {
+		t.Fatalf("the counter is not in one place:\n%s", claim)
+	}
+	cancel := strings.Index(claim, "if (t_cancel_callid(")
+	queue := strings.Index(claim, "$sht(pvq=>$var(pk)) = 1;")
+	if cancel < 0 || queue < 0 {
+		t.Fatalf("shape changed:\n%s", claim)
+	}
+	first := strings.Index(claim, "route(PV_LASTRESORT_1);")
+	if first < cancel || strings.Count(claim, "route(PV_LASTRESORT_1);") != 2 || strings.LastIndex(claim, "route(PV_LASTRESORT_1);") < queue {
+		t.Errorf("the count is not after the CANCEL and after the queueing:\n%s", claim)
+	}
+	if lr := between(f["kamailio.cfg"], "route[PV_LASTRESORT_1] {", "\n}\n"); !strings.Contains(lr, `$var(sk) = "preempt_lastresort";`) || !strings.Contains(lr, "$var(pvlast) == 1") {
+		t.Errorf("the route that counts is missing:\n%s", lr)
 	}
 }

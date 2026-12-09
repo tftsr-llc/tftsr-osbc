@@ -223,3 +223,14 @@ func TestAnEmergencyCallEndsALastResortCallWhenNothingElseIsLeft(t *testing.T) {
 		t.Errorf("preempt_lastresort = %q", out)
 	}
 }
+
+// An older answered ordinary call goes before a newer ringing last-resort call, whatever the state of each.
+func TestAnAnsweredOrdinaryCallGoesBeforeANewerRingingLastResortCall(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		preemptConfig(c)
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+	}, nil)
+	if got, want := s.probe("preempt-tiers"), "byeB=true,noByeA=true,noCancelS=true,eAtTrunk=true"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

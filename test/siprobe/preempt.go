@@ -354,3 +354,19 @@ func (e *env) preemptLastResort() string {
 	return fmt.Sprintf("E1:cancelS3=%v,cancelS2=%v,e1AtTrunk=%v E2:cancelS2=%v,noByeS1=%v,e2AtTrunk=%v", p1.trunkFirst("CANCEL ", "pvS3") != "", p1.trunkFirst("CANCEL ", "pvS2") != "", p1.trunkFirst("INVITE ", "pvE1") != "",
 		p2.trunkFirst("CANCEL ", "pvS2") != "", p2.trunkFirst("BYE ", "pvS1") == "", p2.trunkFirst("INVITE ", "pvE2") != "")
 }
+
+// preemptTiers: two ordinary calls answered (pvA, pvB) and, newer, a call with a strong marker from a source that may not mark that rings (pvS). An emergency call ends
+// the newest ordinary one (BYE), not the last-resort one (no CANCEL).
+func (e *env) preemptTiers() string {
+	for _, id := range []string{"pvA", "pvB"} {
+		if _, _, ok := e.establish(id); !ok {
+			return "FAIL setup"
+		}
+	}
+	held, ring := map[string]string{}, map[string]bool{"pvS": true}
+	e.attack.send(sbcPort, e.emergencyInvite("pvS", "number"))
+	e.pump(500*time.Millisecond, ring, held)
+	e.caller.send(sbcPort, e.emergencyInvite("pvE", "number"))
+	p := e.pump(3500*time.Millisecond, ring, held)
+	return fmt.Sprintf("byeB=%v,noByeA=%v,noCancelS=%v,eAtTrunk=%v", p.trunkFirst("BYE ", "pvB") != "", p.trunkFirst("BYE ", "pvA") == "", p.trunkFirst("CANCEL ", "pvS") == "", p.trunkFirst("INVITE ", "pvE") != "")
+}

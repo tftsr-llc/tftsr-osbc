@@ -208,7 +208,17 @@ route[PREEMPT_%[1]d] {
 route[PV_CLAIM_%[1]d] {
 	$var(pvgot) = 0;
 	sht_lock("pv_%[1]d=>$var(pvk)");
-	if ($sht(pv_%[1]d=>$var(pvk)) != $null) {
+	$var(pvv) = $sht(pv_%[1]d=>$var(pvk));
+	if ($var(pvv) != $null) {
+		# The state of the call is the one read here, under the lock: a call answered since the scan is ended as an answered call.
+		$var(pvearly) = 0;
+		$var(pvlast) = 0;
+		if ($var(pvv) == 1 || $var(pvv) == 3) {
+			$var(pvearly) = 1;
+		}
+		if ($var(pvv) == 3 || $var(pvv) == 4) {
+			$var(pvlast) = 1;
+		}
 		$sht(pv_%[1]d=>$var(pvk)) = $null;
 		$var(pvgot) = 1;
 	}
@@ -225,6 +235,25 @@ route[PV_CLAIM_%[1]d] {
 		route(PV_CLR);
 		return;
 	}
+	if ($var(pvearly) == 1) {
+		route(PV_CLR);
+		if (t_cancel_callid("$var(qc)", "$var(qq)", 0)) {
+			$var(sk) = "preempt_early";
+			route(STAT_INC);
+			$var(pvdone) = 1;
+			route(PV_LASTRESORT_%[1]d);
+			route(PV_LOG);
+		}
+		return;
+	}
+	$sht(pvq=>$var(pk)) = 1;
+	$var(pvdone) = 1;
+	route(PV_LASTRESORT_%[1]d);
+	route(PV_LOG);
+}
+
+# A call of the last-resort tier was ended (the CANCEL went, or the BYE of an answered call is queued): count it, and say so at most once a minute for the trunk.
+route[PV_LASTRESORT_%[1]d] {
 	if ($var(pvlast) == 1) {
 		$var(sk) = "preempt_lastresort";
 		route(STAT_INC);
@@ -233,19 +262,6 @@ route[PV_CLAIM_%[1]d] {
 			xlog("L_WARN", "trunk %[2]s: a call with an emergency marker from a source that may not mark was ended to make room (last resort)\n");
 		}
 	}
-	if ($var(pvearly) == 1) {
-		route(PV_CLR);
-		if (t_cancel_callid("$var(qc)", "$var(qq)", 0)) {
-			$var(sk) = "preempt_early";
-			route(STAT_INC);
-			$var(pvdone) = 1;
-			route(PV_LOG);
-		}
-		return;
-	}
-	$sht(pvq=>$var(pk)) = 1;
-	$var(pvdone) = 1;
-	route(PV_LOG);
 }
 `
 

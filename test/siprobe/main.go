@@ -2903,6 +2903,8 @@ func main() {
 		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
 	case "preempt-lastresort":
 		res = e.preemptLastResort()
+	case "preempt-tiers":
+		res = e.preemptTiers()
 	case "preempt-protect":
 		res = e.preemptProtect()
 	case "preempt-seqstale":
