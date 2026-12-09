@@ -1,5 +1,5 @@
-# The OSBC appliance: the product image with what a machine needs to boot it from its own disk. build.sh passes PRODUCT_IMAGE as the
-# image ID of the product it built (packaging/sbc/Containerfile, osbc-sbc:dev), so the appliance is made from exactly that product.
+# The OSBC appliance: the product image with what a machine needs to boot it from its own disk. build.sh passes PRODUCT_IMAGE as a local tag of the
+# image ID of the product it built (packaging/sbc/Containerfile, osbc-sbc:dev; the tag is checked to name that ID), so the appliance is made from exactly that product.
 #
 # This layer adds a kernel and its initramfs, GRUB (SeaBIOS), dracut, sshd and cloud-init (the Proxmox cloud-init drive gives the
 # first-boot address and SSH key), the QEMU guest agent and xfsprogs (to grow the root file system at first boot). It changes no file

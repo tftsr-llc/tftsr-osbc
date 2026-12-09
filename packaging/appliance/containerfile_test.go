@@ -39,3 +39,23 @@ func TestAModulePathIsResolvedBeforeItIsCompared(t *testing.T) {
 		}
 	}
 }
+
+// A bare image ID as the base of a build is looked up as a registry name by newer Docker (the containerd image store): "failed to
+// resolve source metadata for docker.io/library/sha256:...". build.sh gives the product image a local tag named after its ID and builds
+// on that tag, which names the same image and resolves locally.
+func TestTheBuildScriptBuildsOnATagNotABareImageID(t *testing.T) {
+	b, err := os.ReadFile("build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if strings.Contains(s, `PRODUCT_IMAGE=$image_id`) {
+		t.Error("build.sh passes the bare image ID as the base image")
+	}
+	if !regexp.MustCompile(`"\$engine" tag "\$image_id" "\$product_tag"`).MatchString(s) {
+		t.Error("build.sh does not tag the product image before building on it")
+	}
+	if !strings.Contains(s, `PRODUCT_IMAGE=$product_tag`) {
+		t.Error("build.sh does not build on the tag")
+	}
+}
