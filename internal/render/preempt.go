@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// Preemption. A trunk with preemption on (it has max_calls and the emergency class is configured) lets an emergency call that finds
+// the trunk at max_calls end a regular call to make room. The emergency call goes on at once (it may take the count over max_calls until the
+// victim's dialog has ended); it never waits for the place.
+//
+// Who may be ended: only regular calls to that trunk, from a registry kept for the trunk (table pv_N: the number of the call, in the order calls
+// came, to 1 while it rings and 2 once it is answered). An emergency call is never put in the registry, and the kill checks the dialog's own flag once more.
+// The newest call goes first, and a call still ringing before an answered one. A call that rings is cancelled toward the trunk (a plain CANCEL: tm builds it
+// and the script has no hook on it, so it carries no Reason; tm sends it once the trunk has sent a provisional reply, and the trunk's 487 reaches the caller, who sees "Request Terminated"). An answered call is queued (table pvq) and a timer
+// route (PREEMPT_TIMER, every second) sends the BYE to both legs with the Reason: the dialog must be loaded by dlg_get, which cannot be done in the route of the emergency INVITE
+// without the dialog module taking the victim for the emergency call's own dialog. Reason (RFC 4411 section 5, RFC 3326): protocol "preemption",
+// cause 3 "Generic Preemption" (cause 2 says a reserved resource was preempted: it is the case of a resource reservation made by RSVP, and a call limit is a policy, so the generic one);
+// the text names nothing of the SBC.
+//
+// A registry entry whose call is over is left behind by some paths that end a call without a dialog event: the call slot (table calls) tells, so such an
+// entry is dropped when it is chosen, and every table expires its entries. Nothing preempts when nothing is chosen: 503 "Emergency Call Failed" with Retry-After 1.
+// Counters (stats): preempt_early, preempt_established (a victim was ended; the BYE is sent by the timer), preempt_failed (nothing could be preempted, the emergency call was refused).
+
+const preemptReason = `Reason: preemption ;cause=3 ;text=\"Generic Preemption\"`
+
+func preemptNumbers(c config.Config) []int {
+	var ns []int
+	for i, t := range cappedTrunks(c) {
+		if t.Preemption && c.Emergency != nil {
+			ns = append(ns, i+1)
+		}
+	}
+	return ns
+}
+
+func preemptOn(c config.Config) bool { return len(preemptNumbers(c)) > 0 }
+
+// preemptTables is the htable parameters of the registry.
+func preemptTables(c config.Config, slotAfter int, dmq bool) string {
+	if !preemptOn(c) {
+		return ""
+	}
+	rep := ""
+	if dmq {
+		rep = "dmqreplicate=1;"
+	}
+	var b strings.Builder
+	b.WriteString("# Preemption: the regular calls of each trunk that may be ended for an emergency call (pv_N), their details, the answered ones queued to be ended, and the BYEs that carry the Reason.\n")
+	for _, n := range preemptNumbers(c) {
+		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pv_%d=>size=10;autoexpire=%d;%s\")\n", n, slotAfter, rep)
+	}
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvd=>size=12;autoexpire=%d;%s\")\n", slotAfter, rep)
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvq=>size=6;autoexpire=%d;\")\n", slotAfter)
+	b.WriteString("modparam(\"htable\", \"htable\", \"pvm=>size=8;autoexpire=30;\")\n")
+	b.WriteString("modparam(\"htable\", \"htable\", \"pvseq=>size=2;\")\n")
+	b.WriteString("modparam(\"rtimer\", \"timer\", \"name=preempt;interval=1;mode=1;\")\n")
+	b.WriteString("modparam(\"rtimer\", \"exec\", \"timer=preempt;route=PREEMPT_TIMER;\")\n")
+	return b.String()
+}
+
+// preemptSet is the statements, in a capped trunk's block of capSet, that register a regular call as a victim.
+func preemptSet(c config.Config, t config.Trunk, n int) string {
+	if !t.Preemption || c.Emergency == nil {
+		return ""
+	}
+	return fmt.Sprintf("\t\tif (!isflagset(2)) {\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
+}
+
+// preemptCheck is the statements, in an emergency call's branch of the cap check, that preempt when the cap is reached, and refuse when nothing was.
+func preemptCheck(t config.Trunk, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\tif ($var(pvdone) == 0) {\n", n)
+	b.WriteString("\t\t\t\t\t\t$var(sk) = \"cac_refused_emergency\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\t$var(sk) = \"preempt_failed\";\n\t\t\t\t\t\troute(STAT_INC);\n")
+	b.WriteString("\t\t\t\t\t\troute(LOG_OK_T);\n\t\t\t\t\t\tif ($var(logok) == 1) {\n")
+	fmt.Fprintf(&b, "\t\t\t\t\t\t\txlog(\"L_CRIT\", \"trunk %s: emergency call refused, $var(capn) calls are held (cap %d) and none could be preempted\\n\");\n", t.Name, t.MaxCalls)
+	b.WriteString("\t\t\t\t\t\t}\n\t\t\t\t\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\t\t\t\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\t\t\t\t\texit;\n\t\t\t\t\t}\n")
+	return b.String()
+}
+
+// preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
+func preemptRoutes(c config.Config) string {
+	ns := preemptNumbers(c)
+	if len(ns) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, n := range ns {
+		fmt.Fprintf(&b, preemptTrunkTmpl, n)
+	}
+	b.WriteString(preemptTimerRoutes)
+	return b.String()
+}
+
+// preemptTrunkTmpl is the routes of one trunk, N the number of its profile (all the verbs are the trunk's number).
+const preemptTrunkTmpl = `
+# Preemption of trunk %[1]d: register a regular call in the order the calls came (the caller registers no emergency call).
+route[PV_ADD_%[1]d] {
+	if ($(ci{s.len}) <= 255) {
+		sht_lock("pvseq=>seq");
+		if ($sht(pvseq=>seq) == $null) {
+			$sht(pvseq=>seq) = 0;
+		}
+		$var(pvs) = $shtinc(pvseq=>seq);
+		if ($var(pvs) > 2000000000) {
+			$sht(pvseq=>seq) = 1;
+			$var(pvs) = 1;
+		}
+		sht_unlock("pvseq=>seq");
+		$var(pk) = "%[1]d_" + $var(pvs);
+		$sht(pvd=>$var(pk)_c) = $ci;
+		$sht(pvd=>$var(pk)_f) = $ft;
+		$sht(pvd=>$var(pk)_q) = $cs;
+		$sht(pvd=>$var(pk)_k) = $dlg_var(ckey);
+		$sht(pv_%[1]d=>$var(pvs)) = 1;
+		$dlg_var(pvn) = "%[1]d";
+		$dlg_var(pvs) = $var(pvs);
+	}
+}
+
+# Preemption of trunk %[1]d: $var(pvdone) = 1 when a regular call was ended to make room. The newest call that rings first (CANCEL), else the
+# newest answered one (queued: the timer sends its BYE). A call that is already over, or taken by another worker, is passed over (at most 8 tries).
+route[PREEMPT_%[1]d] {
+	$var(pvdone) = 0;
+	$var(pvtry) = 0;
+	$var(pvmore) = 1;
+	while ($var(pvmore) == 1 && $var(pvdone) == 0 && $var(pvtry) < 8) {
+		$var(pvtry) = $var(pvtry) + 1;
+		$var(be) = 0;
+		$var(bx) = 0;
+		sht_iterator_start("pvit", "pv_%[1]d");
+		while (sht_iterator_next("pvit")) {
+			$var(kn) = $(shtitkey(pvit){s.int});
+			if ($shtitval(pvit) == 1) {
+				if ($var(kn) > $var(be)) {
+					$var(be) = $var(kn);
+				}
+			} else {
+				if ($var(kn) > $var(bx)) {
+					$var(bx) = $var(kn);
+				}
+			}
+		}
+		sht_iterator_end("pvit");
+		$var(pvk) = 0;
+		$var(pvearly) = 0;
+		if ($var(be) > 0) {
+			$var(pvk) = $var(be);
+			$var(pvearly) = 1;
+		} else {
+			if ($var(bx) > 0) {
+				$var(pvk) = $var(bx);
+			}
+		}
+		if ($var(pvk) == 0) {
+			$var(pvmore) = 0;
+		} else {
+			route(PV_CLAIM_%[1]d);
+		}
+	}
+}
+
+# Takes the victim $var(pvk) of trunk %[1]d (under the lock of its entry: one worker only), and ends it.
+route[PV_CLAIM_%[1]d] {
+	$var(pvgot) = 0;
+	sht_lock("pv_%[1]d=>$var(pvk)");
+	if ($sht(pv_%[1]d=>$var(pvk)) != $null) {
+		$sht(pv_%[1]d=>$var(pvk)) = $null;
+		$var(pvgot) = 1;
+	}
+	sht_unlock("pv_%[1]d=>$var(pvk)");
+	if ($var(pvgot) == 0) {
+		return;
+	}
+	$var(pk) = "%[1]d_" + $var(pvk);
+	$var(qc) = $sht(pvd=>$var(pk)_c);
+	$var(qq) = $sht(pvd=>$var(pk)_q);
+	$var(qk) = $sht(pvd=>$var(pk)_k);
+	# the call slot is held while the call lives: an entry whose slot is gone is a call that has ended
+	if ($var(qk) == $null || $sht(calls=>$var(qk)) == $null) {
+		route(PV_CLR);
+		return;
+	}
+	if ($var(pvearly) == 1) {
+		route(PV_CLR);
+		if (t_cancel_callid("$var(qc)", "$var(qq)", 0)) {
+			$var(sk) = "preempt_early";
+			route(STAT_INC);
+			$var(pvdone) = 1;
+			route(PV_LOG);
+		}
+		return;
+	}
+	$sht(pvq=>$var(pk)) = 1;
+	$var(sk) = "preempt_established";
+	route(STAT_INC);
+	$var(pvdone) = 1;
+	route(PV_LOG);
+}
+`
+
+const preemptTimerRoutes = `
+# Removes the details of the call $var(pk) from the registry.
+route[PV_CLR] {
+	$sht(pvd=>$var(pk)_c) = $null;
+	$sht(pvd=>$var(pk)_f) = $null;
+	$sht(pvd=>$var(pk)_t) = $null;
+	$sht(pvd=>$var(pk)_q) = $null;
+	$sht(pvd=>$var(pk)_k) = $null;
+}
+
+route[PV_LOG] {
+	route(LOG_OK_T);
+	if ($var(logok) == 1) {
+		xlog("L_WARN", "an emergency call preempted a regular call\n");
+	}
+}
+
+# Every second: ends the answered calls queued for preemption (BYE to both legs; the BYE carries the Reason, see event_route[tm:local-request]). At most 16 a pass.
+route[PREEMPT_TIMER] {
+	$var(pn) = 0;
+	$var(pmore) = 1;
+	while ($var(pmore) == 1 && $var(pn) < 16) {
+		$var(pn) = $var(pn) + 1;
+		$var(pk) = "";
+		sht_iterator_start("pvqi", "pvq");
+		if (sht_iterator_next("pvqi")) {
+			$var(pk) = $shtitkey(pvqi);
+		}
+		sht_iterator_end("pvqi");
+		if ($var(pk) == "") {
+			$var(pmore) = 0;
+		} else {
+			$sht(pvq=>$var(pk)) = $null;
+			route(PV_KILL);
+		}
+	}
+}
+
+route[PV_KILL] {
+	$var(qc) = $sht(pvd=>$var(pk)_c);
+	$var(qf) = $sht(pvd=>$var(pk)_f);
+	$var(qt) = $sht(pvd=>$var(pk)_t);
+	$var(qk) = $sht(pvd=>$var(pk)_k);
+	route(PV_CLR);
+	if ($var(qc) == $null || $var(qf) == $null || $var(qt) == $null || $var(qk) == $null) {
+		return;
+	}
+	if (!dlg_get("$var(qc)", "$var(qf)", "$var(qt)")) {
+		return;
+	}
+	# an emergency call is never ended, whatever the registry says
+	if ($dlg_var(emergency) == "1") {
+		return;
+	}
+	$sht(pvm=>$var(qk)) = 1;
+	dlg_bye("all");
+}
+`
+
+// preemptStart is the statements of event_route[dialog:start] for a registered call: it is answered, so it is ended by a BYE now and not by a CANCEL.
+// The answer's To tag is kept (dlg_get needs it). The entry is only changed while it exists: one that was taken meanwhile stays taken.
+func preemptStart(c config.Config) string {
+	var b strings.Builder
+	b.WriteString("\tif ($dlg_var(pvn) != $null) {\n\t\t$var(pvs) = $dlg_var(pvs);\n\t\t$var(pk) = $dlg_var(pvn) + \"_\" + $var(pvs);\n\t\t$sht(pvd=>$var(pk)_t) = $tt;\n")
+	for _, n := range preemptNumbers(c) {
+		fmt.Fprintf(&b, "\t\tif ($dlg_var(pvn) == \"%[1]d\") {\n\t\t\tsht_lock(\"pv_%[1]d=>$var(pvs)\");\n\t\t\tif ($sht(pv_%[1]d=>$var(pvs)) != $null) {\n\t\t\t\t$sht(pv_%[1]d=>$var(pvs)) = 2;\n\t\t\t}\n\t\t\tsht_unlock(\"pv_%[1]d=>$var(pvs)\");\n\t\t}\n", n)
+	}
+	b.WriteString("\t}")
+	return b.String()
+}
+
+// preemptEnd is the statements, when a dialog ends or fails, that take its call out of the registry.
+func preemptEnd(c config.Config) string {
+	var b strings.Builder
+	b.WriteString("\tif ($dlg_var(pvn) != $null) {\n\t\t$var(pvs) = $dlg_var(pvs);\n\t\t$var(pk) = $dlg_var(pvn) + \"_\" + $var(pvs);\n")
+	for _, n := range preemptNumbers(c) {
+		fmt.Fprintf(&b, "\t\tif ($dlg_var(pvn) == \"%[1]d\") {\n\t\t\t$sht(pv_%[1]d=>$var(pvs)) = $null;\n\t\t}\n", n)
+	}
+	b.WriteString("\t\troute(PV_CLR);\n\t}")
+	return b.String()
+}

@@ -35,6 +35,15 @@ func sortedTrunks(c config.Config) []config.Trunk {
 
 // capProfile names the dialog profile of a capped trunk: the module allows only letters, digits and "_" in a profile name, and a trunk
 // name may hold "-", so the profile is numbered by the trunk's place among the capped trunks.
+func capIndex(c config.Config, t config.Trunk) int {
+	for i, x := range cappedTrunks(c) {
+		if x.Name == t.Name {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func capProfile(c config.Config, t config.Trunk) string {
 	for i, x := range cappedTrunks(c) {
 		if x.Name == t.Name {
@@ -57,7 +66,7 @@ func capProfiles(c config.Config) string {
 func capSet(c config.Config) string {
 	var b strings.Builder
 	for _, t := range cappedTrunks(c) {
-		fmt.Fprintf(&b, "\tif ($var(trunkid) == \"%s\") {\n\t\tset_dlg_profile(\"%s\");\n\t}\n", t.Name, capProfile(c, t))
+		fmt.Fprintf(&b, "\tif ($var(trunkid) == \"%s\") {\n\t\tset_dlg_profile(\"%s\");\n%s\t}\n", t.Name, capProfile(c, t), preemptSet(c, t, capIndex(c, t)))
 	}
 	return b.String()
 }
@@ -76,8 +85,13 @@ func capCheck(c config.Config, t config.Trunk) string {
 	}
 	if c.Emergency != nil {
 		// An emergency call may use the whole cap; a regular call the cap less the reserve.
+		atCap := refuse("\t\t\t\t\t", "cac_refused_emergency")
+		if t.Preemption {
+			// At the whole cap an emergency call ends a regular call, and is refused with "Emergency Call Failed" only when none can be ended.
+			atCap = preemptCheck(t, capIndex(c, t))
+		}
 		fmt.Fprintf(&b, "\t\t\tif (isflagset(2)) {\n\t\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t\t}\n\t\t\t} else if ($var(capn) >= %d) {\n%s\t\t\t}\n",
-			t.MaxCalls, refuse("\t\t\t\t\t", "cac_refused_emergency"), t.MaxCalls-t.EmergencyReserved, refuse("\t\t\t\t", "cac_refused"))
+			t.MaxCalls, atCap, t.MaxCalls-t.EmergencyReserved, refuse("\t\t\t\t", "cac_refused"))
 	} else {
 		fmt.Fprintf(&b, "\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t}\n", t.MaxCalls, refuse("\t\t\t\t", "cac_refused"))
 	}

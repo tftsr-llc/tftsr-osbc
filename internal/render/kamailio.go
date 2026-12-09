@@ -101,7 +101,7 @@ loadmodule "ipops.so"
 {{- if .Hosts}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks .Failover}}
+{{- if or .Hosts .TLSTrunks .Failover .Preempt}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
@@ -211,6 +211,9 @@ modparam("htable", "htable", "cpsts=>size=6;")
 {{- end}}
 # The counters the API will read (kept for the life of the process, not expired). Always there: the refusals over the rate limits are counted.
 modparam("htable", "htable", "stats=>size=8;")
+{{- if .Preempt}}
+{{.PreemptTables}}
+{{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
 # is up is decided by the script (route[DSPROBE], every 5 s: an OPTIONS to each address, two misses mark it down, one answer up):
@@ -1779,6 +1782,9 @@ failure_route[MEDIA_FAIL] {
 # The call is established: keep its slot for the whole dialog lifetime.
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
+{{- if .Preempt}}
+{{.PreemptStart}}
+{{- end}}
 }
 
 # A BYE the SBC makes itself (a force, the cap on the length of a call, no ACK, route[ENDCALL]). Kamailio 6.1.5 skips the end event below
@@ -1789,6 +1795,12 @@ event_route[tm:local-request] {
 	if (is_method("BYE")) {
 		$var(ckey) = $(ci{s.md5});
 		$sht(calls=>$var(ckey)) = $null;
+{{- if .Preempt}}
+		# A call ended to make room for an emergency call: RFC 4411 section 5, protocol "preemption", the generic cause; the text names nothing of the SBC.
+		if ($sht(pvm=>$var(ckey)) != $null) {
+			append_hf("{{.PreemptReason}}\r\n");
+		}
+{{- end}}
 		# the From of the BYE to the caller holds the far side's tag
 		if (!($ft =~ "[^!-~]")) {
 			rtpengine_delete("call-id=$ci from-tag=$ft");
@@ -1810,7 +1822,18 @@ event_route[dialog:end] {
 		rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg_var(m_tag)");
 	}
 	$sht(calls=>$dlg_var(ckey)) = $null;
+{{- if .Preempt}}
+{{.PreemptEnd}}
+{{- end}}
 }
+{{- if .Preempt}}
+
+# A call that failed before it was answered leaves the registry of the calls that may be preempted.
+event_route[dialog:failed] {
+{{.PreemptEnd}}
+}
+{{.PreemptRoutes}}
+{{- end}}
 
 include_file "routes.cfg"
 `))
@@ -1822,32 +1845,34 @@ type mainData struct {
 	DMQPeerAddr, DMQLocalAddr string // plain addresses, for the comparison with the source and the receiving address
 	DMQPort                   int
 	// Emergency turns on the emergency class (config.Emergency is set and licensed).
-	Emergency          bool
-	EmergencyMax       int
-	EmergencyPerSource int
-	EmergencyNumbers   []string
-	RTPEngine          string
-	UDP, TCP, TLS      []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
-	Realms             bool     // the media addresses are realms of the relay with names: each side of a call has its own
-	Multi              bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
-	UseTLS             bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
-	TLSTrunks          bool     // a trunk uses TLS: probe it and check its certificate's name
-	Failover           bool     // a trunk has alternate addresses: the dispatcher module
-	TLSAlt             bool     // a TLS trunk has alternate addresses: each address has its own certificate check
-	CAC                bool     // a trunk has max_calls
-	CPS                bool     // a trunk has max_cps
-	CapProfiles        string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
-	LicenseCap         int      // the calls the license allows at once; 0 is no bound
-	CapSet             string   // the statements that put a call in its trunk's profile
-	BlockRedirects     string   // the condition that names the trunks whose 3xx answers are refused
-	DispatcherList     string   // where dispatcher.list is installed
-	Routes             bool     // the configuration has routes: the route table is loaded from a file
-	RoutesDir          string   // the directory of the text database that holds it
-	RoutesTable        string   // the table (the file) in that directory
-	MaintTable         string   // the table of the quiesce state, in the same directory
-	DrainAnswers       []answer // the refusals a quiesced SBC may give
-	TLSConfigPath      string
-	IPv6               bool
+	Emergency                                                             bool
+	EmergencyMax                                                          int
+	EmergencyPerSource                                                    int
+	EmergencyNumbers                                                      []string
+	RTPEngine                                                             string
+	UDP, TCP, TLS                                                         []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
+	Realms                                                                bool     // the media addresses are realms of the relay with names: each side of a call has its own
+	Multi                                                                 bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
+	UseTLS                                                                bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	TLSTrunks                                                             bool     // a trunk uses TLS: probe it and check its certificate's name
+	Failover                                                              bool     // a trunk has alternate addresses: the dispatcher module
+	TLSAlt                                                                bool     // a TLS trunk has alternate addresses: each address has its own certificate check
+	CAC                                                                   bool     // a trunk has max_calls
+	Preempt                                                               bool     // a capped trunk has preemption
+	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
+	CPS                                                                   bool     // a trunk has max_cps
+	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
+	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
+	CapSet                                                                string   // the statements that put a call in its trunk's profile
+	BlockRedirects                                                        string   // the condition that names the trunks whose 3xx answers are refused
+	DispatcherList                                                        string   // where dispatcher.list is installed
+	Routes                                                                bool     // the configuration has routes: the route table is loaded from a file
+	RoutesDir                                                             string   // the directory of the text database that holds it
+	RoutesTable                                                           string   // the table (the file) in that directory
+	MaintTable                                                            string   // the table of the quiesce state, in the same directory
+	DrainAnswers                                                          []answer // the refusals a quiesced SBC may give
+	TLSConfigPath                                                         string
+	IPv6                                                                  bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
 	Ring, RingMS, EarlySec, PreSlot, MaxCall, SlotAfter int
 	// NulChecked lists the identity values checked for embedded NUL bytes.
@@ -1933,6 +1958,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0
+	d.Preempt = preemptOn(c)
+	if d.Preempt {
+		d.PreemptTables, d.PreemptReason = preemptTables(c, d.SlotAfter, d.DMQ), preemptReason
+		d.PreemptStart, d.PreemptEnd, d.PreemptRoutes = preemptStart(c), preemptEnd(c), preemptRoutes(c)
+	}
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
