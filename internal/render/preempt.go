@@ -71,15 +71,9 @@ func preemptSet(c config.Config, t config.Trunk, n int) string {
 	return fmt.Sprintf("\t\tif (!isflagset(2)) {\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
 }
 
-// preemptCheck is the statements, in an emergency call's branch of the cap check, that preempt when the cap is reached, and refuse when nothing was.
-func preemptCheck(t config.Trunk, n int) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\tif ($var(pvdone) == 0) {\n", n)
-	b.WriteString("\t\t\t\t\t\t$var(sk) = \"cac_refused_emergency\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\t$var(sk) = \"preempt_failed\";\n\t\t\t\t\t\troute(STAT_INC);\n")
-	b.WriteString("\t\t\t\t\t\troute(LOG_OK_T);\n\t\t\t\t\t\tif ($var(logok) == 1) {\n")
-	fmt.Fprintf(&b, "\t\t\t\t\t\t\txlog(\"L_CRIT\", \"trunk %s: emergency call refused, $var(capn) calls are held (cap %d) and none could be preempted\\n\");\n", t.Name, t.MaxCalls)
-	b.WriteString("\t\t\t\t\t\t}\n\t\t\t\t\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\t\t\t\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\t\t\t\t\texit;\n\t\t\t\t\t}\n")
-	return b.String()
+// preemptCheck is the statements, in an emergency call's branch of the cap check: a call with a strong marker notes that it needs room (route[PREEMPT_GATE] makes it, once the call is accepted); one with only a weak marker is refused as without preemption (weak).
+func preemptCheck(n int, weak string) string {
+	return fmt.Sprintf("\t\t\t\t\tif (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, weak)
 }
 
 // preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
@@ -92,6 +86,8 @@ func preemptRoutes(c config.Config) string {
 	for _, n := range ns {
 		fmt.Fprintf(&b, preemptTrunkTmpl, n)
 	}
+	b.WriteString(preemptGate(ns))
+	b.WriteString(preemptSeqInit(ns))
 	b.WriteString(preemptTimerRoutes)
 	return b.String()
 }
@@ -103,7 +99,7 @@ route[PV_ADD_%[1]d] {
 	if ($(ci{s.len}) <= 255) {
 		sht_lock("pvseq=>seq");
 		if ($sht(pvseq=>seq) == $null) {
-			$sht(pvseq=>seq) = 0;
+			route(PV_SEQINIT);
 		}
 		$var(pvs) = $shtinc(pvseq=>seq);
 		if ($var(pvs) > 2000000000) {
@@ -196,8 +192,6 @@ route[PV_CLAIM_%[1]d] {
 		return;
 	}
 	$sht(pvq=>$var(pk)) = 1;
-	$var(sk) = "preempt_established";
-	route(STAT_INC);
 	$var(pvdone) = 1;
 	route(PV_LOG);
 }
@@ -248,9 +242,11 @@ route[PV_KILL] {
 	$var(qk) = $sht(pvd=>$var(pk)_k);
 	route(PV_CLR);
 	if ($var(qc) == $null || $var(qf) == $null || $var(qt) == $null || $var(qk) == $null) {
+		xlog("L_ERR", "a call chosen for preemption could not be ended: its details are missing\n");
 		return;
 	}
 	if (!dlg_get("$var(qc)", "$var(qf)", "$var(qt)")) {
+		xlog("L_WARN", "a call chosen for preemption could not be ended: its dialog is gone\n");
 		return;
 	}
 	# an emergency call is never ended, whatever the registry says
@@ -258,7 +254,12 @@ route[PV_KILL] {
 		return;
 	}
 	$sht(pvm=>$var(qk)) = 1;
-	dlg_bye("all");
+	if (dlg_bye("all")) {
+		$var(sk) = "preempt_established";
+		route(STAT_INC);
+	} else {
+		xlog("L_ERR", "a call chosen for preemption could not be ended\n");
+	}
 }
 `
 
@@ -282,5 +283,33 @@ func preemptEnd(c config.Config) string {
 		fmt.Fprintf(&b, "\t\tif ($dlg_var(pvn) == \"%[1]d\") {\n\t\t\t$sht(pv_%[1]d=>$var(pvs)) = $null;\n\t\t}\n", n)
 	}
 	b.WriteString("\t\troute(PV_CLR);\n\t}")
+	return b.String()
+}
+
+// preemptGate is route[PREEMPT_GATE], run once the call is accepted (its slot is taken and its dialog made, so no refusal of the INVITE is left but
+// this one, and a retransmission is absorbed by the slot): an emergency call that found a trunk at the cap ends a regular call, or frees its slot and is
+// refused with 503 "Emergency Call Failed".
+func preemptGate(ns []int) string {
+	var b strings.Builder
+	b.WriteString("\n# Run once the call is accepted: an emergency call that needs room ends a call, or is refused.\nroute[PREEMPT_GATE] {\n\tif ($var(pvneed) == 0) {\n\t\treturn;\n\t}\n\t$var(pvdone) = 0;\n")
+	for _, n := range ns {
+		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
+	}
+	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\t$sht(calls=>$var(ckey)) = $null;\n")
+	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
+	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
+	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\texit;\n\t}\n}\n")
+	return b.String()
+}
+
+// preemptSeqInit is route[PV_SEQINIT]: with the counter empty (a restart, or a node that has just taken over from its peer, which copied the registry but not
+// the counter) it starts from the highest number in the registries, under the counter's lock.
+func preemptSeqInit(ns []int) string {
+	var b strings.Builder
+	b.WriteString("\n# The call counter was lost (restart, failover): start from the highest number of the copied registries. Called with the counter's lock held.\nroute[PV_SEQINIT] {\n\t$var(sm) = 0;\n")
+	for _, n := range ns {
+		fmt.Fprintf(&b, "\tsht_iterator_start(\"pvsi\", \"pv_%d\");\n\twhile (sht_iterator_next(\"pvsi\")) {\n\t\t$var(sn) = $(shtitkey(pvsi){s.int});\n\t\tif ($var(sn) > $var(sm)) {\n\t\t\t$var(sm) = $var(sn);\n\t\t}\n\t}\n\tsht_iterator_end(\"pvsi\");\n", n)
+	}
+	b.WriteString("\t$sht(pvseq=>seq) = $var(sm);\n}\n")
 	return b.String()
 }

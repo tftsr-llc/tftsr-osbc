@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -125,4 +127,131 @@ func (e *env) preempt() string {
 	h := p.callerFirst("SIP/2.0 503", "pvH")
 	add("H:first=%q,retryAfter=%v,hAtTrunk=%v", firstLine(h), strings.Join(headers(h, "Retry-After"), ","), p.trunkFirst("INVITE ", "pvH") != "")
 	return strings.Join(out, " ")
+}
+
+// kc runs kamcmd in the probe's container (a fixed program, arguments of this file) and returns its output.
+func kc(args ...string) string {
+	out, _ := exec.CommandContext(context.Background(), "kamcmd", args...).CombinedOutput() //nolint:gosec // fixed program, arguments of this file
+	return string(out)
+}
+
+// preemptFull fills the capped trunk: two regular calls answered (pvA, pvB) and a third that rings (pvC).
+func (e *env) preemptFull() (ring map[string]bool, held map[string]string, ok bool) {
+	for _, id := range []string{"pvA", "pvB"} {
+		if _, _, ok := e.establish(id); !ok {
+			return nil, nil, false
+		}
+	}
+	held, ring = map[string]string{}, map[string]bool{"pvC": true}
+	_, c := e.invite("pvC")
+	e.caller.send(sbcPort, c)
+	e.pump(500*time.Millisecond, ring, held)
+	return ring, held, true
+}
+
+// ended counts what the trunk was told to end: the CANCELs and the BYEs it received.
+func (p pumped) ended() (cancels, byes int) {
+	for _, m := range p.trunk {
+		switch {
+		case strings.HasPrefix(m, "CANCEL "):
+			cancels++
+		case strings.HasPrefix(m, "BYE "):
+			byes++
+		}
+	}
+	return cancels, byes
+}
+
+func (p pumped) invites(id string) (n int) {
+	for _, m := range p.trunk {
+		if strings.HasPrefix(m, "INVITE ") && strings.Contains(m, "Call-ID: "+id+"@probe") {
+			n++
+		}
+	}
+	return n
+}
+
+// preemptRefused: with the trunk full, an emergency INVITE that the SBC refuses for another reason (kind: quiesce, license, loop) must end no call; "retx" sends
+// the same emergency INVITE twice at once and exactly one call may be ended.
+func (e *env) preemptRefused(kind string) string {
+	ring, held, ok := e.preemptFull()
+	if !ok {
+		return "FAIL setup"
+	}
+	msg := e.emergencyInvite("pvX", "number")
+	switch kind {
+	case "quiesce":
+		kc("htable.sets", "maint", "code", "s:503")
+	case "license":
+		kc("htable.seti", "lic", "cap", "3")
+	case "loop":
+		msg = strings.Replace(e.emergencyInvite("pvA", "number"), "branch=z9hG4bK", "branch=z9hG4bKother", 1)
+	}
+	e.caller.send(sbcPort, msg)
+	if kind == "retx" {
+		e.caller.send(sbcPort, msg)
+	}
+	id := "pvX"
+	if kind == "loop" {
+		id = "pvA"
+	}
+	p := e.pump(3500*time.Millisecond, ring, held)
+	switch kind {
+	case "quiesce":
+		kc("htable.delete", "maint", "code")
+	case "license":
+		kc("htable.seti", "lic", "cap", "0")
+	}
+	cancels, byes := p.ended()
+	final := ""
+	for _, m := range p.caller {
+		if strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") && strings.Contains(m, "Call-ID: "+id+"@probe") && final == "" {
+			final = strings.Fields(m)[1]
+		}
+	}
+	return fmt.Sprintf("final=%s cancels=%d byes=%d invitesAtTrunk=%d", final, cancels, byes, p.invites(id))
+}
+
+// preemptSeq: two regular calls are registered, the call counter is lost (as on a node that has taken over from its peer with the copied registry), and a
+// third regular call is registered: its number must follow the highest one.
+func (e *env) preemptSeq() string {
+	for _, id := range []string{"pvA", "pvB"} {
+		if _, _, ok := e.establish(id); !ok {
+			return "FAIL setup"
+		}
+	}
+	kc("htable.delete", "pvseq", "seq")
+	if _, _, ok := e.establish("pvC"); !ok {
+		return "FAIL setup C"
+	}
+	return strings.Join(strings.Fields(kc("htable.dump", "pv_1")), " ")
+}
+
+// preemptMarker: with the trunk full, one emergency INVITE with the marker variant v. A weak marker (Priority: emergency, the Resource-Priority namespace
+// emergency) is refused as without preemption and ends nothing; a strong one (a dialled number, Resource-Priority esnet.*) ends the call that rings.
+func (e *env) preemptMarker(v string) string {
+	ring, held, ok := e.preemptFull()
+	if !ok {
+		return "FAIL setup"
+	}
+	var msg string
+	switch v {
+	case "both": // a weak marker and a strong one
+		msg = addHeader(e.emergencyInvite("pvX", "number"), "Priority: emergency")
+	case "weak-then-strong": // two Resource-Priority lines: the first is the weak namespace
+		_, plain := e.invite("pvX")
+		msg = fixLength(addHeader(addHeader(plain, "Resource-Priority: emergency.0"), "Resource-Priority: esnet.1"))
+	default:
+		msg = e.emergencyInvite("pvX", v)
+	}
+	e.caller.send(sbcPort, msg)
+	p := e.pump(3500*time.Millisecond, ring, held)
+	cancels, byes := p.ended()
+	final := ""
+	for _, m := range p.caller {
+		if strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") && strings.Contains(m, "Call-ID: pvX@probe") && final == "" {
+			final = strings.Join(strings.Fields(firstLine(m))[1:], " ")
+		}
+	}
+	return fmt.Sprintf("final=%s cancels=%d byes=%d", strings.ReplaceAll(final, " ", "_"), cancels, byes)
 }

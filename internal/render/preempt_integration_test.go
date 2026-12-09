@@ -89,3 +89,83 @@ func TestThePreemptProbeSeesAMissingReason(t *testing.T) {
 		t.Errorf("the probe does not see the Reason missing:\n%s", got)
 	}
 }
+
+// A call is ended only once the SBC has accepted the emergency call. With the trunk full (two answered calls and one that rings), an emergency INVITE that
+// the SBC refuses for another reason ends none of them: a quiesced SBC (503), the license's limit (503), a Call-ID of a call that is up (482).
+func TestAnEmergencyCallThatIsRefusedForAnotherReasonEndsNoCall(t *testing.T) {
+	cases := map[string]string{
+		"quiesce": "final=503 cancels=0 byes=0 invitesAtTrunk=0",
+		"license": "final=503 cancels=0 byes=0 invitesAtTrunk=0",
+		"loop":    "final=482 cancels=0 byes=0 invitesAtTrunk=0",
+	}
+	for kind, want := range cases {
+		t.Run(kind, func(t *testing.T) {
+			s := startSBCConfig(t, preemptConfig, nil)
+			if got := s.probe("preempt-" + kind); got != want {
+				t.Errorf("%s: got %q, want %q", kind, got, want)
+			}
+			if out := s.kamcmd("htable.get", "stats", "preempt_early"); strings.Contains(out, "value: 1") {
+				t.Errorf("a ringing call was counted as preempted: %s", out)
+			}
+		})
+	}
+}
+
+// An emergency INVITE and its immediate retransmission end exactly one call: the slot of the first is taken before the call is ended.
+func TestARetransmittedEmergencyInviteEndsExactlyOneCall(t *testing.T) {
+	s := startSBCConfig(t, preemptConfig, nil)
+	if got, want := s.probe("preempt-retx"), "final=200 cancels=1 byes=0 invitesAtTrunk=1"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// Mutation: with the gate moved before the slot (the old order), an emergency call that the quiesce refuses ends a call, and the probe sees it.
+func TestThePreemptProbeSeesACallEndedByARefusedEmergencyCall(t *testing.T) {
+	s := startSBCConfig(t, preemptConfig, func(f Files) {
+		f["kamailio.cfg"] = strings.Replace(f["kamailio.cfg"], "route(PREEMPT_GATE);", "", 1)
+		f["kamailio.cfg"] = strings.Replace(f["kamailio.cfg"], "remove_hf(\"Route\");\n", "remove_hf(\"Route\");\n\t$var(pvneed) = 1;\n\troute(PREEMPT_GATE);\n", 1)
+	})
+	if got := s.probe("preempt-quiesce"); strings.Contains(got, "cancels=0 byes=0") {
+		t.Errorf("the probe does not see a call ended by a refused emergency call: %s", got)
+	}
+}
+
+// After the call counter is lost the next number follows the highest one of the registry: the three calls keep three entries.
+func TestTheCallCounterRestartsFromTheRegistry(t *testing.T) {
+	s := startSBCConfig(t, preemptConfig, nil)
+	got := s.probe("preempt-seq")
+	for _, k := range []string{"name: 1 ", "name: 2 ", "name: 3 "} {
+		if strings.Count(got, k) != 1 {
+			t.Errorf("want one entry %q in %s", k, got)
+		}
+	}
+}
+
+// Only a strong marker preempts. With the trunk full: a call known as an emergency call only by Priority: emergency or the Resource-Priority namespace
+// emergency is refused with the plain 503 and ends nothing; a dialled number, Resource-Priority esnet.* (also a list, also after a weak line) and a call
+// with a weak and a strong marker end the call that rings and go through.
+func TestOnlyAStrongMarkerPreemptsAtTheCap(t *testing.T) {
+	weak := "final=503_Service_Unavailable cancels=0 byes=0"
+	strong := "final=200_OK cancels=1 byes=0"
+	for v, want := range map[string]string{
+		"priority": weak, "rph-emergency": weak,
+		"number": strong, "rph": strong, "rph-list": strong, "both": strong, "weak-then-strong": strong,
+	} {
+		t.Run(v, func(t *testing.T) {
+			s := startSBCConfig(t, preemptConfig, nil)
+			if got := s.probe("preempt-marker-" + v); got != want {
+				t.Errorf("%s: got %q, want %q", v, got, want)
+			}
+		})
+	}
+}
+
+// Mutation: with every emergency call taken as strong, the weak-marker call ends a call, and the probe sees it.
+func TestThePreemptProbeSeesAWeakMarkerPreempt(t *testing.T) {
+	s := startSBCConfig(t, preemptConfig, func(f Files) {
+		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "if (isflagset(3)) {", "if (isflagset(2)) {")
+	})
+	if got := s.probe("preempt-marker-priority"); !strings.Contains(got, "cancels=1") {
+		t.Errorf("the probe does not see a weak marker end a call: %s", got)
+	}
+}

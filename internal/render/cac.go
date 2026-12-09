@@ -88,7 +88,7 @@ func capCheck(c config.Config, t config.Trunk) string {
 		atCap := refuse("\t\t\t\t\t", "cac_refused_emergency")
 		if t.Preemption {
 			// At the whole cap an emergency call ends a regular call, and is refused with "Emergency Call Failed" only when none can be ended.
-			atCap = preemptCheck(t, capIndex(c, t))
+			atCap = preemptCheck(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
 		}
 		fmt.Fprintf(&b, "\t\t\tif (isflagset(2)) {\n\t\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t\t}\n\t\t\t} else if ($var(capn) >= %d) {\n%s\t\t\t}\n",
 			t.MaxCalls, atCap, t.MaxCalls-t.EmergencyReserved, refuse("\t\t\t\t", "cac_refused"))

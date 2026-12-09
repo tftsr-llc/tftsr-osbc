@@ -384,6 +384,10 @@ route[FLOOD] {
 			}
 		}
 		setflag(2);
+		# Only a strong marker (the service URN, Resource-Priority esnet.*, a dialled emergency number) lets the call end another call at the cap.
+		if ($var(strong) == 1) {
+			setflag(3);
+		}
 		return;
 	}
 {{- end}}
@@ -609,9 +613,11 @@ route[STAT_INC] {
 route[EMERGENCY] {
 	$var(emerg) = 0;
 	$var(mark) = 0;
+	$var(strong) = 0;
 	$var(ruri) = $(ru{s.tolower});
 	if ($var(ruri) =~ "^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$") {
 		$var(mark) = 1;
+		$var(strong) = 1;
 	}
 	# The configured numbers are matched on the Request-URI text, never through the parsed user variable: a Request-URI Kamailio cannot
 	# parse would log an error for each number, before any rate limit. "sip:911@host", "sip:911;phone-context=+1@host"
@@ -619,6 +625,7 @@ route[EMERGENCY] {
 {{- range .EmergencyNumbers}}
 	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}([;]|$)")) {
 		$var(mark) = 1;
+		$var(strong) = 1;
 	}
 {{- end}}
 	# Resource-Priority (RFC 4412): a comma list of namespace.priority values and nothing else; each header line is
@@ -626,11 +633,14 @@ route[EMERGENCY] {
 	# Only existing header lines are indexed: a transformation on a missing one logs errors on every packet.
 	$var(hc) = $hdrc(Resource-Priority);
 	$var(i) = 0;
-	while ($var(mark) == 0 && $var(i) < 3 && $var(i) < $var(hc)) {
+	while ($var(strong) == 0 && $var(i) < 3 && $var(i) < $var(hc)) {
 		$var(rph) = $(hdr(Resource-Priority)[$var(i)]{s.tolower});
 		if ($var(rph) != $null && $var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
 				&& $var(rph) =~ "(^|,)[[:space:]]*(esnet|emergency)[.][0-9]") {
 			$var(mark) = 1;
+			if ($var(rph) =~ "(^|,)[[:space:]]*esnet[.][0-9]") {
+				$var(strong) = 1;
+			}
 		}
 		$var(i) = $var(i) + 1;
 	}
@@ -814,6 +824,9 @@ request_route {
 		exit;
 	}
 	remove_hf("Route");
+{{- if .Preempt}}
+	$var(pvneed) = 0;
+{{- end}}
 	route(DISPATCH);
 	# Fail closed: a call that no route took (or a script error inside the dispatch) names no trunk, and must not go on to be relayed.
 	if ($var(trunkid) == "") {
@@ -887,6 +900,11 @@ request_route {
 		sl_send_reply("500", "Server Error");
 		exit;
 	}
+{{- if .Preempt}}
+	# An emergency call that found its trunk at the cap ends a regular call only now, when nothing is left that could refuse the call (and a
+	# retransmission is absorbed by the slot above); if no call can be ended the slot is freed and the call refused.
+	route(PREEMPT_GATE);
+{{- end}}
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
