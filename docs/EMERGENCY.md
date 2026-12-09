@@ -10,7 +10,7 @@ An initial INVITE that carries an emergency marker **and comes from an eligible 
 - It has caps of its own. `emergency.max_invite_per_sec` (default 500, 1 to 10000) bounds all emergency INVITEs together: the physical limit that keeps the exemption from being abused with a stolen trunk address. `emergency.max_invite_per_source_per_sec` (default half the cap, at least 1, never above the cap) bounds one source address, so a single eligible source cannot use up the cap of every other trunk. The per-source limit is counted first and is keyed by the configured entry that matched: an address, or an allowed range as a whole (so inside a range all addresses share one sub-limit, and a spoofer cannot create a counter per address). Above either, the INVITE gets `503` with `Retry-After: 1` and a critical log line. Everything that passes the flood stage counts, including a call that is refused later (an unrouted number, a request that fails the sanity checks): `emergency_admitted` means "passed the flood stage", not "was answered".
 - It is never banned (trusted sources never are) and is logged at INFO when admitted. 
 - The log has a budget of 20 lines a second for each of: admitted calls, ignored markers, and refusals (source limit and cap), so none can hide another. Refusals are logged at CRITICAL.
-- Its dialog is flagged (`$dlg_var(emergency) = "1"`) so later work (preemption, CDR, recording, alarms) can see it.
+- Its dialog is flagged (`$dlg_var(emergency) = "1"`) so that preemption (below) and later work (CDR, recording, alarms) can see it.
 - It is counted in the `stats` table (`emergency_admitted`, `emergency_refused_cap`), readable with `kamcmd htable.get stats <name>`. `emergency_admitted` counts calls that passed the emergency caps, not calls that connected: one that a TLS trunk's gate then refuses is also counted in `tls_gate_refused_emergency`.
 
 It changes nothing else: the egress checks, the media policing, the ACL and the dialog checks apply to emergency calls exactly as to any other, and a marker never opens anything for a source that is not eligible.
@@ -111,7 +111,18 @@ epilogue handling out each make a test fail). Run with `make integration`.
 
 ## Not in this slice
 
-Preemption, reserved CAC capacity, DSCP marking, LoST routing, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is detected as a marker, but the call's routing still needs a route for it (the relay refuses a Request-URI that is not the SBC's own address); that belongs to the routing work.
+DSCP marking, LoST routing, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is detected as a marker, but the call's routing still needs a route for it (the relay refuses a Request-URI that is not the SBC's own address); that belongs to the routing work.
+
+## Preemption (per trunk, off by default)
+
+A trunk with `"preemption": true` (it needs `max_calls` and the emergency class; [CONFIG.md](CONFIG.md)) lets an emergency call that finds the trunk at `max_calls` end a regular call to make room. Without it the emergency call is refused at the cap with the plain 503, as before.
+
+- **Who may be ended:** only regular calls to that trunk. An emergency call is never put in the list of calls that may be ended, and the kill checks the dialog's own emergency flag once more, so an established or ringing emergency call is never touched.
+- **Order:** a call that rings before an answered one, and the newest first inside each. A ringing call is cancelled toward the trunk (CANCEL; the trunk's 487 reaches the caller). An answered call gets a BYE on both legs carrying `Reason: preemption ;cause=3 ;text="Generic Preemption"` (RFC 4411 section 5: the protocol is `preemption`, cause 3 is the generic one; cause 2 means a reserved resource was preempted, which a call limit is not). The text names nothing of the SBC. The CANCEL carries no Reason (the transaction module builds it and the script has no hook on it).
+- **The emergency call goes on at once.** It never waits for the place: the count may exceed `max_calls` until the victim's dialog has ended. The BYE of an answered call is sent by a timer that runs every second, so it can be up to a second late. Several emergency calls arriving together may end more regular calls than they need (each looks at a count that the earlier victims have not yet left).
+- **Nothing to end** (only emergency calls, or none of the calls can be reached): `503 Emergency Call Failed` with `Retry-After: 1`, counted in `cac_refused_emergency` and `preempt_failed`, logged at CRITICAL (with the usual log budget).
+- **Counters** (`stats` table): `preempt_early` (a ringing call cancelled), `preempt_established` (an answered call queued to be ended), `preempt_failed`. Alarms and CDR fields are separate items.
+- **Limits:** the list is kept in shared memory per trunk (an entry expires with its call slot; a call number is bounded to 255 bytes of Call-ID or the call is not in the list). Choosing a victim reads the whole list of the trunk. Under HA the list and the dialogs are copied by DMQ, so the standby can preempt after a failover; this is not tested on a pair. Over TCP and TLS the script is the same; the live test runs over UDP.
 
 ## Trunks with several addresses
 
