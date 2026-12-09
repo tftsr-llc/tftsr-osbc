@@ -238,7 +238,7 @@ func TestRenderInstallsTheJournalRetentionAndSaysJournaldMustRestart(t *testing.
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	b, err := os.ReadFile(filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")) //nolint:gosec // test path
+	b, err := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention.conf")) //nolint:gosec // test path
 	if err != nil || !strings.Contains(string(b), "MaxRetentionSec=90day") {
 		t.Fatalf("%v %q", err, b)
 	}

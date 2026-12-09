@@ -317,6 +317,20 @@ func changedLines(d string) int {
 	return n
 }
 
+// retentionDays is how long the running configuration keeps the journal, in days.
+func (h *configHandlers) retentionDays() int {
+	run, _ := h.cs.Running()
+	return run.Logging.Retention()
+}
+
+// noteRetention records a change of the retention of the journal: lowering it deletes the older entries when journald restarts, and the sealing of the
+// journal cannot show that they were deleted.
+func (c *Call) noteRetention(before, after int) {
+	if before != after {
+		c.Note("retention_days", strconv.Itoa(before)+"->"+strconv.Itoa(after))
+	}
+}
+
 func (h *configHandlers) commit(c *Call) (any, error) {
 	req := c.Body.(*CommitRequest)
 	c.Target("running")
@@ -334,7 +348,11 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	if req.ConfirmSeconds > 0 {
 		c.Note("confirm_seconds", strconv.Itoa(req.ConfirmSeconds))
 	}
+	retention := h.retentionDays()
 	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
+	if v.N != 0 {
+		c.noteRetention(retention, h.retentionDays())
+	}
 	if v.N != 0 {
 		c.Note("version", strconv.Itoa(v.N))
 		c.Note("after", short(v.Digest))
@@ -361,7 +379,11 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 	req := c.Body.(*RollbackRequest)
 	c.Target("running")
 	c.Note("to", strconv.Itoa(req.Version))
+	retention := h.retentionDays()
 	v, err := h.cs.Rollback(c.P.Name, req.Version)
+	if v.N != 0 {
+		c.noteRetention(retention, h.retentionDays())
+	}
 	if v.N != 0 {
 		c.Note("version", strconv.Itoa(v.N))
 		c.Note("after", short(v.Digest))

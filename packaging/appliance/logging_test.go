@@ -157,3 +157,13 @@ func TestTheAdministratorReadsTheJournalWithSudoOnly(t *testing.T) {
 		t.Error("the administrator has no sudo")
 	}
 }
+
+// check-appliance.sh checks the image for these as well.
+func TestTheApplianceCheckLooksAtTheJournal(t *testing.T) {
+	b, _ := os.ReadFile("check-appliance.sh")
+	for _, want := range []string{"journal_sealed_on_disk", "journal_has_no_group_acls", "journal_drop_in_link", "journal_acl_unit_enabled"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("check-appliance.sh lacks %s", want)
+		}
+	}
+}

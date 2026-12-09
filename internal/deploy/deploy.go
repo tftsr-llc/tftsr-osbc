@@ -54,7 +54,7 @@ var targets = map[string]target{
 	"routes.dbtext":           {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
 	"maint.dbtext":            {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
 	"osbc.nft":                {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
-	"journald-retention.conf": {path: "etc/systemd/journald.conf.d/61-osbc-retention.conf", optional: true},                // how long the journal is kept; absent without a logging section (the image's 30 days apply)
+	"journald-retention.conf": {path: "etc/osbc-journal/retention.conf", optional: true},                                   // how long the journal is kept; absent without a logging section (the image's 30 days apply)
 	"valkey.conf":             {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
 	"rtpengine.conf":          {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }

@@ -381,7 +381,7 @@ func TestAChangeOfTheLogRetentionRestartsJournaldAndNothingElse(t *testing.T) {
 	if journal != 1 || st.restarts != 1 || st.checks != 1 {
 		t.Fatalf("journald restarts %d, signalling restarts %d, checks %d: only journald is to be restarted", journal, st.restarts, st.checks)
 	}
-	b, _ := os.ReadFile(filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")) //nolint:gosec // test path
+	b, _ := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention.conf")) //nolint:gosec // test path
 	if !strings.Contains(string(b), "MaxRetentionSec=90day") {
 		t.Errorf("drop-in: %q", b)
 	}

@@ -99,6 +99,16 @@ COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appli
 # The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
 # (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
 COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
+# The retention of the journal (logging.retention_days) is written by the helper that installs the configuration into /etc/osbc-journal, a directory of its own,
+# and not into the drop-ins of journald, where it could also switch off Seal= and Storage=. The drop-in is a link to that file: journald reads it when the file is
+# there, and a link that leads nowhere is no drop-in.
+RUN set -eux; \
+    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
+    ln -s /etc/osbc-journal/retention.conf /etc/systemd/journald.conf.d/61-osbc-retention.conf
+# The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).
+COPY osbc-journal-acl /usr/sbin/
+COPY osbc-journal-acl.service /usr/lib/systemd/system/
+RUN chmod 0755 /usr/sbin/osbc-journal-acl && chmod 0644 /usr/lib/systemd/system/osbc-journal-acl.service
 COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/
 COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
@@ -113,7 +123,7 @@ RUN set -eux; \
 
 # Boot services. The product's own units are already enabled by packaging/sbc/Containerfile; osbc-api stays for the operator.
 RUN set -eux; \
-    systemctl enable osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
+    systemctl enable osbc-journal-acl.service osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
 
 # No host identity, no secret: the root account is locked, the SSH host keys and the cloud-init state of a build are removed (the
 # first boot makes them), and the machine id stays empty so that the first boot makes one.

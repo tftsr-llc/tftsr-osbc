@@ -85,7 +85,7 @@ always leaving 2 GB of the disk free, so plan for a root disk of at least 20 GB.
 
 For a longer retention add a second disk for the journal (`osbc-logdisk`, see
 `packaging/appliance/README.md`): the journal then uses 90% of it. How long it is
-kept is `logging.retention_days` (default 30, 1 to 3650; `docs/CONFIG.md`) with or
+kept is `logging.retention_days` (default 30, 7 to 3650; `docs/CONFIG.md`) with or
 without the drive, and whichever limit is reached first, the age or the size, removes
 the oldest entries. Size it for the retention the
 deployment must keep: a busy SBC at warning level wrote about 7 relay lines in

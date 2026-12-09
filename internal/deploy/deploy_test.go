@@ -918,7 +918,7 @@ func TestTheJournalRetentionIsInstalledAsAnOptionalJournaldDropIn(t *testing.T) 
 	if _, err := Install(root, withJournal()); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")
+	p := filepath.Join(root, "etc/osbc-journal/retention.conf")
 	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), "90day") { //nolint:gosec // test path
 		t.Fatalf("%v %q", err, b)
 	}

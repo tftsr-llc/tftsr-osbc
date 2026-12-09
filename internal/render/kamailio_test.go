@@ -2128,7 +2128,7 @@ func TestTheJournalRetentionIsRenderedOnlyWithALoggingSection(t *testing.T) {
 	if !strings.Contains(files["journald-retention.conf"], "MaxRetentionSec=30day\n") {
 		t.Errorf("an empty logging section must give the default:\n%s", files["journald-retention.conf"])
 	}
-	if JournalRetentionPath != "/etc/systemd/journald.conf.d/61-osbc-retention.conf" {
-		t.Errorf("path %s", JournalRetentionPath)
+	if JournalRetentionPath != "/etc/osbc-journal/retention.conf" || JournalDropInLink != "/etc/systemd/journald.conf.d/61-osbc-retention.conf" {
+		t.Errorf("paths %s, %s", JournalRetentionPath, JournalDropInLink)
 	}
 }

@@ -475,3 +475,39 @@ func TestEveryFailureOfAConfigurationEventIsAnErrorRecord(t *testing.T) {
 		}
 	}
 }
+
+// Lowering the retention of the journal deletes older entries when journald restarts, and sealing cannot show it: the audit record of a commit or
+// a rollback that changes it says from what to what.
+func TestTheAuditRecordNamesAChangeOfTheLogRetention(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	op, admin := h.login("oscar"), h.login("alice")
+	put := func(rev int, days int) {
+		c := testCfg(5060)
+		if days > 0 {
+			c.Logging = &config.Logging{RetentionDays: days}
+		}
+		if r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Revision: rev, Config: c}); r.status != 200 {
+			t.Fatalf("%d %s", r.status, r.body)
+		}
+	}
+	put(0, 0)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
+	if _, ok := h.records(1)[0].Detail["retention_days"]; ok {
+		t.Errorf("a commit that leaves the retention alone names it: %+v", h.records(1)[0])
+	}
+	put(1, 90)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2})
+	if got := h.records(1)[0].Detail["retention_days"]; got != "30->90" {
+		t.Errorf("retention_days %q, want 30->90: %+v", got, h.records(1)[0])
+	}
+	put(2, 7)
+	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 3})
+	if got := h.records(1)[0].Detail["retention_days"]; got != "90->7" {
+		t.Errorf("retention_days %q, want 90->7", got)
+	}
+	h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: 2})
+	rec := h.records(1)[0]
+	if rec.Action != "config.rollback" || rec.Detail["retention_days"] != "7->90" {
+		t.Errorf("a rollback: %+v", rec)
+	}
+}
