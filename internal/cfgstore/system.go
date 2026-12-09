@@ -47,6 +47,10 @@ var reloadCommand = []string{"/usr/bin/systemctl", "reload-or-restart", "kamaili
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 
+// restartJournalCommand makes journald read its drop-ins again: it does not on SIGHUP, which only rotates the files. A restart keeps the journal files and
+// the streams of the services (systemd keeps their descriptors), and takes a moment.
+var restartJournalCommand = []string{"/usr/bin/systemctl", "restart", "systemd-journald.service"}
+
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
@@ -107,6 +111,10 @@ type SystemApplier struct {
 	// this applier writes into /etc/osbc-ha, appears, changes or goes. It runs after the configuration is live and cannot fail the apply: the signalling is what
 	// makes a configuration live, and a service that is not running is the alarm ha.status.unknown. Nil does nothing.
 	HAService func(ctx context.Context, action string) error
+	// RestartJournal makes journald read the retention drop-in (logging.retention_days) when an apply installed, changed or removed it. It runs last,
+	// after the services came up on the new files, and cannot fail the apply (the age of the journal is not what makes a configuration live: a restart
+	// that fails is on the log, and the file is read when journald next starts). Nil does nothing.
+	RestartJournal func(context.Context) error
 }
 
 // NewSystemApplier is a SystemApplier with the real commands.
@@ -123,6 +131,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		FirewallLoad:      func(ctx context.Context) error { return run(ctx, firewallLoadCommand) },
 		FirewallUnload:    func(ctx context.Context) error { return run(ctx, firewallUnloadCommand) },
 		HAService:         haService,
+		RestartJournal:    func(ctx context.Context) error { return run(ctx, restartJournalCommand) },
 	}
 }
 
@@ -223,7 +232,27 @@ func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) 
 	return err
 }
 
+// journalFile is the generated name of the retention drop-in of journald.
+const journalFile = "journald-retention.conf"
+
+// applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
+// nothing of the signalling, and journald is restarted only once everything else has succeeded.
 func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
+	var journal bool
+	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
+	if err != nil || !journal || a.RestartJournal == nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	defer cancel()
+	if rerr := a.RestartJournal(ctx); rerr != nil {
+		log.Printf("cfgstore: journald did not restart; the new log retention is read when it next starts: %v", rerr)
+	}
+	return nil
+}
+
+// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
 	ent := license.Free()
 	if a.Entitlements != nil {
 		ent = a.Entitlements()
@@ -265,6 +294,11 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 	changed, err := deploy.Install(a.Root, files)
 	if err != nil {
 		return err
+	}
+	// the drop-in of journald is not a file of the services: it does not make them restart, and it is not put back with theirs
+	if i := slices.Index(changed, journalFile); i >= 0 {
+		*journal = true
+		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
 	localRelay := a.RestartMedia != nil && render.LocalRelay(c) // a relay on another host is not ours to restart
 	relayDown := func() bool {

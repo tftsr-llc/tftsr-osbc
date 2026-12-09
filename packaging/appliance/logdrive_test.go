@@ -226,13 +226,61 @@ func TestTheJournalGetsTheSizeOfTheLogDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"[Journal]\n", "SystemMaxUse=900000000000\n", "SystemKeepFree=50000000000\n", "SystemMaxFileSize=536870912\n", "SystemMaxFiles=1686\n", "MaxRetentionSec=0\n"} {
+	for _, want := range []string{"[Journal]\n", "SystemMaxUse=900000000000\n", "SystemKeepFree=50000000000\n", "SystemMaxFileSize=536870912\n", "SystemMaxFiles=1686\n"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("lacks %q:\n%s", want, b)
 		}
 	}
 	if !strings.Contains(e.calls(), "systemctl restart systemd-journald.service") {
 		t.Error("journald was not restarted to read it")
+	}
+	// the age limit is the configured one (logging.retention_days, 30 days by default: the drop-in /etc/systemd/journald.conf.d/61-osbc-retention.conf
+	// and the image's default): with a log drive the size caps apply as well, and whichever limit is hit first rotates
+	if strings.Contains(string(b), "MaxRetentionSec") {
+		t.Errorf("the sizing sets the age limit of the journal, which is the configuration's:\n%s", b)
+	}
+	s, _ := os.ReadFile("osbc-journal-sizing") //nolint:gosec // our own script
+	if strings.Contains(string(s), "MaxRetentionSec=") {
+		t.Error("osbc-journal-sizing still writes MaxRetentionSec")
+	}
+}
+
+// The journal is for root: a fresh log drive has the owner and mode of the journal directory of the image (root:systemd-journal 2755) and no ACL
+// is added to it, and the ones that came with the copy are removed, so that a user who is not in the group systemd-journal cannot read it.
+func TestALogDriveHoldsNoGroupReadACLs(t *testing.T) {
+	e := newScriptEnv(t)
+	rw := logdiskFakes(t, e, 2)
+	e.fake(t, "setfacl", ``)
+	if out, rc := e.run(t, "osbc-logdisk", rw, "/dev/sdb"); rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	calls := e.calls()
+	for _, want := range []string{"chown root:systemd-journal", "chmod 2755", "setfacl -R -b "} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("did not run %q:\n%s", want, calls)
+		}
+	}
+	// after the copy (cp -a keeps ACLs), before the drive is unmounted from its temporary place
+	if i, j, k := strings.Index(calls, "cp -a"), strings.Index(calls, "setfacl -R -b"), strings.Index(calls, "umount"); i > j || j > k {
+		t.Errorf("the ACLs must be removed after the copy and before the unmount:\n%s", calls)
+	}
+	s, _ := os.ReadFile("osbc-logdisk") //nolint:gosec // our own script
+	for _, bad := range []string{"setfacl -m", "setfacl -R -m", "setfacl --modify", "-M ", "d:group", "group:adm", "group:wheel"} {
+		if strings.Contains(string(s), bad) {
+			t.Errorf("osbc-logdisk gives a group read access to the journal (%q)", bad)
+		}
+	}
+}
+
+func TestALogDriveIsMadeWithoutSetfaclToo(t *testing.T) {
+	e := newScriptEnv(t)
+	rw := logdiskFakes(t, e, 2)
+	// no setfacl in the fake PATH or the host's: the drive has no ACL to remove, and the run goes on
+	if _, err := exec.LookPath("setfacl"); err == nil {
+		t.Skip("the host has setfacl")
+	}
+	if out, rc := e.run(t, "osbc-logdisk", rw, "/dev/sdb"); rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
 	}
 }
 

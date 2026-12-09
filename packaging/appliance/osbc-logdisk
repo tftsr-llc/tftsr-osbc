@@ -7,8 +7,8 @@
 # The drive is formatted (xfs), the journal that is on the root disk is moved to it, and it is mounted on /var/log/journal: the entry is
 # added to /etc/fstab here, by the UUID of the new file system and with nosuid,nodev,noexec (a disk that someone else attached is not mounted
 # over the journal because of its label). There is no entry in the image: a machine without a log drive must not wait for one at every boot
-# (the journal flush requires the mount). From then on the journal may use 90% of the drive and is kept until the space is needed
-# (osbc-journal-sizing.service sets it at every boot).
+# (the journal flush requires the mount). From then on the journal may use 90% of the drive and is kept until the space is needed or the retention is over
+# (osbc-journal-sizing.service sets it at every boot) or for the retention that is configured (logging.retention_days, 30 days by default), whichever comes first.
 #
 # It refuses anything but a whole disk with nothing on it and no partitions, a disk that is mounted or is the disk of the root file system,
 # a drive that holds anything (a file system, a partition table, any signature: it is formatted only when blank), and a second log drive.
@@ -81,6 +81,11 @@ chmod 2755 "$tmp"
 flush=1
 journalctl --relinquish-var
 cp -a "$mp/." "$tmp/"
+# The journal is for root and the group systemd-journal: no group is given read access with an ACL (the image has none; a copy made on a machine that had
+# them would carry them over). Nothing here adds one.
+if command -v setfacl >/dev/null 2>&1; then
+    setfacl -R -b "$tmp"
+fi
 umount "$tmp"
 rmdir "$tmp" || true
 tmp=

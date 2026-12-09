@@ -32,7 +32,7 @@ COPY dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
 # Everything but the kernel. Scriptlets run normally here.
 RUN set -eux; \
     dnf -y --setopt=install_weak_deps=False install \
-        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server \
+        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server acl \
         cloud-init cloud-utils-growpart xfsprogs qemu-guest-agent; \
     dnf clean all; \
     rm -rf /var/cache/dnf
@@ -96,6 +96,9 @@ RUN set -eux; \
 COPY fstab-osbc-appliance /etc/fstab
 COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
 COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
+# The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
+# (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
+COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
 COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/
 COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
@@ -122,6 +125,8 @@ RUN set -eux; \
     : > /etc/machine-id; \
     find /var/log -type f -delete; \
     install -d -m 2755 -o root -g systemd-journal /var/log/journal; \
+    [ ! -d /var/log/journal ] || setfacl -R -b /var/log/journal; \
+    [ ! -d /run/log/journal ] || setfacl -R -b /run/log/journal; \
     rm -rf /root/.bash_history /root/.ssh /var/cache/dnf /var/tmp/* /tmp/*; \
     rm -f /.dockerenv
 # /run/.containerenv is a bind mount of podman during a RUN (it cannot be removed here): build.sh removes it from the exported tree.

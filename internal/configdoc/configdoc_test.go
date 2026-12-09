@@ -65,6 +65,7 @@ func full() config.Config {
 		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
+	c.Logging = &config.Logging{RetentionDays: 90}
 	return c
 }
 
@@ -698,5 +699,22 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 				t.Errorf("host-bound %v: the interfaces were skipped as a section the document names", withHost)
 			}
 		}
+	}
+}
+
+func TestTheLoggingSectionTravelsAndIsEmptyWhenAbsent(t *testing.T) {
+	src := sample()
+	src.Logging = &config.Logging{RetentionDays: 90}
+	res, err := Import(mustExport(t, src, []string{"logging"}), sample(), ImportOptions{})
+	if err != nil || res.Config.Logging == nil || res.Config.Logging.RetentionDays != 90 {
+		t.Fatalf("%v %+v", err, res.Config.Logging)
+	}
+	e := decode(t, mustExport(t, sample(), []string{"logging"}))
+	if string(e.Config["logging"]) != "null" {
+		t.Errorf("absent logging section exported as %s", e.Config["logging"])
+	}
+	res, err = Import(mustExport(t, sample(), []string{"logging"}), src, ImportOptions{})
+	if err != nil || res.Config.Logging != nil {
+		t.Fatalf("an import of an absent section must empty it: %v %+v", err, res.Config.Logging)
 	}
 }

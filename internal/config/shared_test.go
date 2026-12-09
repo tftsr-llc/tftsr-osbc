@@ -28,7 +28,7 @@ func node2() Config {
 }
 
 func TestSplitAndJoinGiveBackTheConfiguration(t *testing.T) {
-	for _, c := range []Config{withHA(), node2(), withNICs(), {}} {
+	for _, c := range []Config{withHA(), node2(), withNICs(), {}, {Logging: &Logging{RetentionDays: 90}}} {
 		s, l, err := Split(c)
 		if err != nil {
 			t.Fatal(err)

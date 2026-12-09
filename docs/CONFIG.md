@@ -37,6 +37,16 @@ The routes are not in the Kamailio script: they are a table file (`/etc/kamailio
 
 The dialog timer starts at the 200 OK, not the ACK; a call whose ACK never arrives is ended after about 70 to 160 s (Kamailio sweeps every 90 s).
 
+## `logging` (how long the journal is kept)
+
+An optional section. Without it the journal is kept 30 days, as the image sets it.
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `retention_days` | 30 | 1..3650 | Age at which journald removes an entry. A value outside the bounds is refused (`retention_days must be 1-3650`); 0 or an empty section is the default. |
+
+`osbc-render` (and the apply of the management service) writes it as the journald drop-in `/etc/systemd/journald.conf.d/61-osbc-retention.conf` (`MaxRetentionSec=<n>day`); the file is removed when the section is, and the 30 days of the image apply again. journald reads its configuration when it starts (SIGHUP only rotates the files), so an apply that installs, changes or removes the file runs `systemctl restart systemd-journald` after the services are up; `osbc-render` run by hand prints the command. The restart keeps the journal files and the output of the services. A restart that fails does not fail the apply: it is on the log of `osbc-apply`, and the file is read when journald next starts. The size limits apply as well: the journal of the root disk is limited to 1 GB (`50-osbc-appliance.conf`), that of a log drive to 90% of the drive (`osbc-journal-sizing`), and whichever limit is reached first removes the oldest entries. A long retention on the root disk is therefore a smaller journal in practice: add a log drive. The section is part of the shared configuration of a pair and of the exchange document (section `logging`; an absent section is exported as `null`).
+
 ## `security` (source ACL and flood limits)
 
 ```json
@@ -238,4 +248,4 @@ section, must keep importing); a document of a newer version is refused. Every s
 document holds no secret; the private keys, API tokens and the license file are not part of it and are moved by hand until an encrypted bundle exists.
 The sections `listen` and `rtpengine` are host-bound and are not taken by an import unless asked.
 
-**Logging.** The media relay logs warnings and errors only (`log-level = 4` in the packaged `rtpengine.conf`): at the default level it wrote a line for every call event, thousands a second at 6,000 calls, and the journal discarded most of them. The appliance keeps its journal on disk (`/usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf`): at most 1 GB, always leaving 2 GB of the disk free, kept 30 days, and a burst of 20,000 messages per 30 seconds per service (journald raises this with the free disk space) before any is dropped. The journal of an appliance upgraded from an earlier image stays in memory until the next boot after the new image is installed. A relay's own call lines are no longer in the journal: the signalling log and the dialog list (`osbc-sigstatus`) are the record of a call. A drive of its own for the journal (longer retention) and the sealing of the journal are described in `packaging/appliance/README.md`: `osbc-logdisk`, `osbc-journal-seal`.
+**Logging.** The media relay logs warnings and errors only (`log-level = 4` in the packaged `rtpengine.conf`): at the default level it wrote a line for every call event, thousands a second at 6,000 calls, and the journal discarded most of them. The appliance keeps its journal on disk (`/usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf`): at most 1 GB, always leaving 2 GB of the disk free, kept 30 days (`logging.retention_days` changes that, see above), and a burst of 20,000 messages per 30 seconds per service (journald raises this with the free disk space) before any is dropped. Only root reads the journal: `sudo journalctl` (see `docs/OPERATIONS.md`). The journal of an appliance upgraded from an earlier image stays in memory until the next boot after the new image is installed. A relay's own call lines are no longer in the journal: the signalling log and the dialog list (`osbc-sigstatus`) are the record of a call. A drive of its own for the journal (longer retention) and the sealing of the journal are described in `packaging/appliance/README.md`: `osbc-logdisk`, `osbc-journal-seal`.

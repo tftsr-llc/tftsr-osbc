@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,5 +358,75 @@ func TestTheConfirmationOfTheNetworkGoesToTheManager(t *testing.T) {
 	b := &SystemApplier{}
 	if err := b.ConfirmNetwork("abc"); err != nil {
 		t.Errorf("an applier with no host network has nothing to confirm: %v", err)
+	}
+}
+
+// The retention of the journal: journald does not read its configuration again on SIGHUP, so it is restarted (its files and the streams of the
+// services are kept). A change of it alone does not touch the signalling.
+func TestAChangeOfTheLogRetentionRestartsJournaldAndNothingElse(t *testing.T) {
+	a, st, root := newApplier(t)
+	var journal int
+	a.RestartJournal = func(context.Context) error { journal++; return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if journal != 0 {
+		t.Fatal("journald was restarted for a configuration without a logging section")
+	}
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 90}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if journal != 1 || st.restarts != 1 || st.checks != 1 {
+		t.Fatalf("journald restarts %d, signalling restarts %d, checks %d: only journald is to be restarted", journal, st.restarts, st.checks)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")) //nolint:gosec // test path
+	if !strings.Contains(string(b), "MaxRetentionSec=90day") {
+		t.Errorf("drop-in: %q", b)
+	}
+	if err := a.Apply(c); err != nil || journal != 1 {
+		t.Errorf("an unchanged apply restarted journald (%d): %v", journal, err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 2 {
+		t.Errorf("removing the section must restart journald to go back to the default (%d): %v", journal, err)
+	}
+}
+
+func TestAJournaldThatDoesNotRestartDoesNotFailTheApply(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.RestartJournal = func(context.Context) error { return errors.New("systemctl: timed out") }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatalf("the signalling is what makes a configuration live: %v", err)
+	}
+}
+
+func TestTheJournaldRestartIsAFixedCommandAndRunsAfterTheServicesCameUp(t *testing.T) {
+	if strings.Join(restartJournalCommand, " ") != "/usr/bin/systemctl restart systemd-journald.service" {
+		t.Errorf("%v", restartJournalCommand)
+	}
+	a, st, _ := newApplier(t)
+	var order []string
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartJournal = func(context.Context) error { order = append(order, "journald"); return nil }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "kamailio,journald" {
+		t.Errorf("order %v", order)
+	}
+	st.restartErrs = []error{errors.New("boom")}
+	order = nil
+	c.Logging.RetentionDays = 8
+	c.Trunks[0].Port = 5070
+	if err := a.Apply(c); err == nil {
+		t.Fatal("a failed restart was taken for success")
+	}
+	if slices.Contains(order, "journald") {
+		t.Errorf("journald was restarted for a change that was put back: %v", order)
 	}
 }
