@@ -89,6 +89,8 @@ func bodyOf(m string) string { _, b, _ := strings.Cut(m, "\r\n\r\n"); return b }
 //	foldb64  the candidate part is base64 with the Content-Transfer-Encoding value folded onto the next line
 //	gzip     the candidate part has a Content-Encoding header
 //	xcte     the candidate part has an unknown Content-Transfer-Encoding
+//	foldcolon, paren, dupcte  the same part with a fold between the name and the colon, a comment before the value, a repeated header (last one 7bit)
+//	many     seventeen parts: sixteen plain ones, and the candidate part last (a reader that stops at 16 parts never reaches it)
 //	note     a text/plain part of free text that only looks like an SDP line ("T=12:30:05 caller on floor 2.5")
 //	retx     the trunk sends its 200 a second time, and the second copy is compared with the first
 //	big      a PIDF-LO of about 20 KB (over the 8 KB the checks once could not read)
@@ -147,8 +149,21 @@ func nenaBody(shape, sdpText string) (ct, body string) {
 		}
 		cmt += part("Content-Type: text/plain\r\n", "a=candidate:1 1 UDP 2130706431 "+host+" 40000 typ host\r\n")
 	}
-	if has("foldb64") || has("gzip") || has("xcte") {
+	if has("foldb64") || has("gzip") || has("xcte") || has("foldcolon") || has("paren") || has("dupcte") {
 		h := "Content-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\tbase64\r\n"
+		switch {
+		case has("foldcolon"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding\r\n\t: base64\r\n"
+		case has("paren"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: (x) base64\r\n"
+		case has("dupcte"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\nContent-Transfer-Encoding: 7bit\r\n"
+		}
+		if has("many") {
+			for i := 0; i < 16; i++ {
+				cmt = part("Content-Type: text/plain\r\n", "x") + cmt
+			}
+		}
 		if has("gzip") {
 			h = "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
 		} else if has("xcte") {

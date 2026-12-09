@@ -137,7 +137,7 @@ func TestNENAFinalAnswersKeepGeolocationErrorAndCallInfo(t *testing.T) {
 // mDNS name), in a text/plain part beside the SDP, would cross as it was sent. It is refused (488), with the SDP first or last, and nothing reaches the trunk.
 func TestNENAACandidateInASiblingPartIsRefusedWithNoEpilogue(t *testing.T) {
 	s := startSBC(t, nil)
-	for _, sh := range []string{"cand", "last+cand", "mdns", "last+mdns", "cand+quoted+pre", "foldb64", "last+foldb64", "gzip", "xcte"} {
+	for _, sh := range []string{"cand", "last+cand", "mdns", "last+mdns", "cand+quoted+pre", "foldb64", "last+foldb64", "gzip", "xcte", "foldcolon", "paren", "dupcte", "foldcolon+many", "paren+many"} {
 		if got := s.probe("nena-shape:" + sh); !strings.HasPrefix(got, "invite=refused") || !strings.Contains(got, "488") {
 			t.Errorf("%s: %q", sh, got)
 		}

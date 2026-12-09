@@ -425,8 +425,37 @@ function mpMediaType(v) {
 // set when a part's header says its content is encoded (a Content-Encoding, a Content-Transfer-Encoding other than 7bit/8bit/binary): nobody can read
 // the content for an address, so the body is refused rather than passed (see osbc_mp_split)
 var mpEnc = false;
+
+// an encoding value as a MIME reader takes it: folded lines joined, (comments) and quotes dropped; true for 7bit, 8bit, binary and identity only
+function mpPlainEnc(v) {
+  var w = v, prev;
+  do { prev = w; w = w.replace(/\([^()]*\)/g, " "); } while (w !== prev);
+  w = w.replace(/["']/g, " ").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "").toLowerCase();
+  return w === "7bit" || w === "8bit" || w === "binary" || w === "identity";
+}
+
+// Is there, anywhere in the body, a header line that says its content is encoded? This does not depend on the structure reader getting as far as the part
+// (a part it gave up before, more than 16 parts, a part nested deeper than it reads): a fold between the name and the colon, a comment before the value, a
+// quoted value are all read. One pass, linear: the header name must start a line.
+function mpEncodedAnywhere(body) {
+  var re = /(?:^|[\r\n])(?:content-transfer-encoding|content-encoding)[ \t\r\n]*:/gi, m, at, nl, v, n = 0;
+  while ((m = re.exec(body)) !== null) {
+    if (++n > 64) { return true; }
+    at = m.index + m[0].length; v = "";
+    for (;;) {
+      nl = body.indexOf("\n", at);
+      if (nl < 0) { v += body.substring(at); break; }
+      v += body.substring(at, nl) + " ";
+      at = nl + 1;
+      if (!/^[ \t]/.test(body.charAt(at))) { break; }
+    }
+    if (v.length > 512 || !mpPlainEnc(v)) { return true; }
+    re.lastIndex = at;
+  }
+  return false;
+}
 function mpHeaders(body, at, limit) {
-  var i = at, ct = null, sawCT = false, cur = null, nl, line, h, enc = false, cte = null;
+  var i = at, ct = null, sawCT = false, cur = null, nl, line, h, enc = false, cte = null, cenc = null;
   while (i < limit) {
     nl = body.indexOf("\n", i);
     if (nl < 0 || nl >= limit) { return null; }
@@ -435,7 +464,7 @@ function mpHeaders(body, at, limit) {
     i = nl + 1;
     if (line === "") {
       // the value of a header is known only when its folded lines are in: Content-Transfer-Encoding:<CRLF><TAB>base64 is base64
-      if (cte !== null && !/^[ \t]*(7bit|8bit|binary)[ \t]*$/i.test(cte.value)) { enc = true; }
+      if ((cte !== null && !mpPlainEnc(cte.value)) || (cenc !== null && !mpPlainEnc(cenc.value))) { enc = true; }
       if (enc) { mpEnc = true; return null; }
       return { ct: ct, start: i };
     }
@@ -455,9 +484,11 @@ function mpHeaders(body, at, limit) {
       sawCT = true;
       ct = cur.value;
     } else if (cur.name === "content-transfer-encoding") {
+      if (cte !== null) { enc = true; } // a repeated header: readers differ on which one counts
       cte = cur;
     } else if (cur.name === "content-encoding" || cur.name === "e") {
-      enc = true;
+      if (cenc !== null) { enc = true; }
+      cenc = cur;
     }
   }
   return null;
@@ -570,7 +601,9 @@ function edgeSiblingLinesBad(lines) {
     var m = LINE.exec(lines[i]);
     if (m === null) { continue; }
     IN_RE.lastIndex = 0;
-    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0) { return true; }
+    // beside the dotted address: the hexadecimal form (0x0a000001) and the three-group short form (10.0.5). The decimal form and the two-group short form
+    // are not read: they cannot be told from a phone number and from "floor 2.5" (docs/EMERGENCY.md)
+    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0 || /(?:^|[^\w.])0x[0-9a-f]{8}(?![\w])/i.test(m[2]) || /(?:^|[^\w.])\d{1,3}\.\d{1,3}\.\d{1,3}(?![\w.])/.test(m[2])) { return true; }
   }
   return false;
 }
@@ -594,6 +627,7 @@ function osbc_mp_split() {
     var body = bodyBytes();
     var ct = KSR.pv.get("$cT");
     if (typeof body !== "string" || typeof ct !== "string") { return 1; }
+    if (mpBoundary(ct) !== null && mpEncodedAnywhere(body)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
     var r = mpSplit(body, ct);
     if (r === null) {
       var d = mpSiblings(body, ct);

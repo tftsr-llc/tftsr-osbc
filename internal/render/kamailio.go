@@ -1060,7 +1060,7 @@ route[HAS_SDP] {
 	}
 	if (has_body("application/sdp")) {
 		$var(sdp) = 1;
-	} else if ($(rb{s.len}) > 0 && ($cT == $null || $cT =~ "application/sdp" || $cT =~ "," || $(hdr(Content-Type)[1]) != $null || $(cT{s.encode.hexa}) =~ "^(..)*00" || $rb =~ "application/sdp" || $var(bodyhex) =~ "^(..)*00" || $var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)" || $var(bodyhex) =~ "^(..)*(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)" || $rb =~ "content-transfer-encoding[ \t]*:[ \t\r\n]*(base64|quoted-printable)|content-encoding[ \t]*:" || $(hdr(Content-Encoding)[1]) != $null || $(hdr(e)[1]) != $null || ($hdr(Content-Encoding) != $null && !($hdr(Content-Encoding) =~ "^[ \t]*identity[ \t]*$")) || ($hdr(e) != $null && !($hdr(e) =~ "^[ \t]*identity[ \t]*$")))) {
+	} else if ($(rb{s.len}) > 0 && ($cT == $null || $cT =~ "application/sdp" || $cT =~ "," || $(hdr(Content-Type)[1]) != $null || $(cT{s.encode.hexa}) =~ "^(..)*00" || $rb =~ "application/sdp" || $var(bodyhex) =~ "^(..)*00" || $var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)" || $var(bodyhex) =~ "^(..)*(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)" || $rb =~ "content-transfer-encoding[ \t\r\n]*:[ \t\r\n]*([(][^)]*[)][ \t\r\n]*)*(base64|quoted-printable)|content-encoding[ \t\r\n]*:" || $(hdr(Content-Encoding)[1]) != $null || $(hdr(e)[1]) != $null || ($hdr(Content-Encoding) != $null && !($hdr(Content-Encoding) =~ "^[ \t]*identity[ \t]*$")) || ($hdr(e) != $null && !($hdr(e) =~ "^[ \t]*identity[ \t]*$")))) {
 		# Logged apart from the generic 503 so an operator can see an emergency call refused for this.
 		route(LOG_OK);
 		if ($var(logok) == 1) {
@@ -1071,7 +1071,7 @@ route[HAS_SDP] {
 	# RTPEngine rewrites only the first SDP part of a multipart body, and cannot read an encoded one; a
 	# second or encoded SDP would cross the SBC with the sender's real media address. One plain SDP per
 	# message is the offer/answer rule: refuse the rest (488; media-less SDP in a reply).
-	if ($var(sdp) == 1 && ($var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(..)*(0a|0d|20|09)763d30(0d|0a)" || $rb =~ "application/sdp.*application/sdp" || $rb =~ "content-transfer-encoding[ \t]*:[ \t\r\n]*(base64|quoted-printable)|content-encoding[ \t]*:" || $(hdr(Content-Encoding)[1]) != $null || $(hdr(e)[1]) != $null || ($hdr(Content-Encoding) != $null && !($hdr(Content-Encoding) =~ "^[ \t]*identity[ \t]*$")) || ($hdr(e) != $null && !($hdr(e) =~ "^[ \t]*identity[ \t]*$")))) {
+	if ($var(sdp) == 1 && ($var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(..)*(0a|0d|20|09)763d30(0d|0a)" || $rb =~ "application/sdp.*application/sdp" || $rb =~ "content-transfer-encoding[ \t\r\n]*:[ \t\r\n]*([(][^)]*[)][ \t\r\n]*)*(base64|quoted-printable)|content-encoding[ \t\r\n]*:" || $(hdr(Content-Encoding)[1]) != $null || $(hdr(e)[1]) != $null || ($hdr(Content-Encoding) != $null && !($hdr(Content-Encoding) =~ "^[ \t]*identity[ \t]*$")) || ($hdr(e) != $null && !($hdr(e) =~ "^[ \t]*identity[ \t]*$")))) {
 		$var(multisdp) = 1;
 	}
 }

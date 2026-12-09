@@ -93,7 +93,12 @@ anchor the media on the relay. The script has no statement that edits any header
   A PIDF-LO or EmergencyCallData part with no such line still crosses byte for byte, and so does free text that only looks like an SDP line (`T=12:30:05 caller
   on floor 2.5`): beside an SDP the relay reads itself, only a candidate, an `IN IP4/IP6` line or a token that is an address is refused.
 - A part of a multipart body whose header says its content is encoded (`Content-Transfer-Encoding` other than 7bit, 8bit or binary, also with the value folded onto
-  the next line, or a `Content-Encoding`): nobody can read it for an address or a candidate, so the INVITE is refused with 488 rather than passed.
+  the next line or between the name and the colon, with a comment or quotes around the value, repeated, or a `Content-Encoding` other than identity): nobody can read it
+  for an address or a candidate, so the INVITE is refused with 488 rather than passed. The whole body is searched for such a header line, so it makes no difference
+  how many parts there are or how deep the part is nested.
+- Known limit: beside an SDP the relay reads itself, a sibling line that names an address as a decimal number (`x=167772161`) or in the two-group short form (`x=10.1`)
+  is not refused, because it cannot be told from a phone number or from "floor 2.5". The dotted form, the three-group short form, the hexadecimal form
+  (`0x0a000001`), IPv6, `IN IP4/IP6` lines and candidates are refused.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 
