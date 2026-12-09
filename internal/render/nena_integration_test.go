@@ -116,7 +116,7 @@ func TestNENAARetransmittedAnswerKeepsItsPartsUpToTheStoredSize(t *testing.T) {
 // refused (503), as it was before the epilogue was read.
 func TestProbeDetectsAnEpilogueNotBeingHandledAround(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weakenJS(t, f, "found.depth === 1 && !found.epi", "found.depth === 1")
+		weakenJS(t, f, "l.found.depth === 1 && !l.found.epi", "l.found.depth === 1")
 	})
 	if got := s.probe("nena-shape:epi"); !strings.Contains(got, "invite=refused") {
 		t.Errorf("the probe did not see the epilogue refused, got %q", got)

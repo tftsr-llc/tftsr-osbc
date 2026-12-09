@@ -1438,6 +1438,9 @@ func TestARepeatedFinalReplyWithANonSDPBodyNamingACandidateIsNotRelayed(t *testi
 	}
 	w := startSBC(t, func(f Files) {
 		weaken(t, f, "} else if ($(rb{s.len}) > 0) {\n\t\t# A body the screens judged not to be SDP gets the same checks as everywhere else.\n\t\troute(NONSDP_CHECK);", "} else if ($(rb{s.len}) > 0) {\n\t\t# A body the screens judged not to be SDP gets the same checks as everywhere else.\n\t\troute(SDP_PRECHECK);\n\t\tif ($var(egress) == 0) {\n\t\t\troute(SDP_EGRESS);\n\t\t}")
+
+		// the check of the body that is sent now refuses a candidate on its own: the probe sees the missing non-SDP check only with that one out as well
+		weakenJS(t, f, `if (mode === "post" && hasCandidate(body))`, "if (false)")
 	})
 	if got := w.probe("late-trickle"); !strings.Contains(got, "leaked=true") {
 		t.Fatalf("probe failed to detect the late-reply path skipping the non-SDP check, got %q", got)
@@ -1945,7 +1948,7 @@ func TestProbeDetectsTheRelaxedLineStartAndEncodedPartRules(t *testing.T) {
 	vline := `$var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)" ||`
 	inip := `|| $var(bodyhex) =~ "^(..)*(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)"`
 	two := `$var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(..)*(0a|0d|20|09)763d30(0d|0a)" ||`
-	cte := ` || $rb =~ "content-transfer-encoding[ \t]*:[ \t]*(base64|quoted-printable)"`
+	cte := ` || $rb =~ "content-transfer-encoding[ \t\r\n]*:[ \t\r\n]*([(][^)]*[)][ \t\r\n]*)*(base64|quoted-printable)|content-encoding[ \t\r\n]*:"`
 	for name, c := range map[string]struct {
 		mut      func(Files)
 		scenario string
@@ -1953,8 +1956,13 @@ func TestProbeDetectsTheRelaxedLineStartAndEncodedPartRules(t *testing.T) {
 		"cr before v=0": {func(f Files) {
 			weaken(t, f, strings.TrimSuffix(vline, " ||")+" || "+strings.TrimPrefix(inip, "|| "), `false`)
 		}, "xo-cr-part"},
-		"nul and cr":       {func(f Files) { weaken(t, f, two, ``) }, "xo-nul-cr-two"},
-		"quoted-printable": {func(f Files) { weakenAll(t, f, cte, ``) }, "xo-spaced-qp-two"},
+		"nul and cr": {func(f Files) { weaken(t, f, two, ``) }, "xo-nul-cr-two"},
+		// the structure reader now refuses an encoded part on its own (a multipart body): the probe sees the missing config rule only with that out too
+		"quoted-printable": {func(f Files) {
+			weakenAll(t, f, cte, ``)
+			weakenJS(t, f, `if (mpBoundary(ct) !== null && mpEncodedAnywhere(body))`, "if (false)")
+			weakenJS(t, f, `if (d === null && mpEnc && mpBoundary(ct) !== null)`, "if (false)")
+		}, "xo-spaced-qp-two"},
 	} {
 		s := startSBC(t, func(f Files) { noEgress(t, f); c.mut(f) })
 		got := s.probe(c.scenario)
