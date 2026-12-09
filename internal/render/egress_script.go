@@ -465,6 +465,8 @@ function mpWalk(body, from, to, ct, depth, found) {
     i = lineEnd + 1;
   }
   if (marks.length < 2 || !marks[marks.length - 1].close) { return false; }
+  // text after the closing delimiter of the top level body (the epilogue, RFC 2046 5.1.1): the relay's own reader takes it for the header of a part and fails
+  if (depth === 1) { found.epi = /[^ \t\r\n]/.test(body.substring(marks[marks.length - 1].next, to)); }
   for (k = 0; k + 1 < marks.length; k++) {
     if (marks[k].close) { return false; }
     found.parts++;
@@ -491,11 +493,11 @@ function mpWalk(body, from, to, ct, depth, found) {
 function mpSplit(body, ct) {
   var top = mpBoundary(ct);
   if (top === null) { return null; }
-  var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0 };
+  var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false };
   if (!mpWalk(body, 0, body.length, ct, 1, found)) { return null; }
   if (found.n !== 1) { return null; }
-  // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts
-  if (top.type === "mixed" && found.depth === 1) { return null; }
+  // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
+  if (top.type === "mixed" && found.depth === 1 && !found.epi) { return null; }
   var sdp = body.substring(found.start, found.end);
   if (sdp.length === 0 || sdp.indexOf("\u0000") >= 0) { return null; }
   return { pre: body.substring(0, found.start), sdp: sdp, post: body.substring(found.end) };

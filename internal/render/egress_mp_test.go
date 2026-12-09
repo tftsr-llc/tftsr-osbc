@@ -40,6 +40,10 @@ func mpCases() []mpCase {
 		{Name: "mixed with the SDP as a part: the relay reads it", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + "--b--\r\n", Want: "none"},
 		{Name: "mixed with a nested alternative", CT: "multipart/mixed;boundary=bnd1",
 			Body: mp("bnd1", "multipart/alternative;boundary=alt1", mp("alt1", "text/plain", "hi")+mp("alt1", "application/sdp", mpSDP)+"--alt1--") + mp("bnd1", "application/pidf+xml", "<p/>") + "--bnd1--\r\n", Want: "split", SDP: mpSDP},
+		// the relay's own reader fails on text after the closing delimiter of a top-level multipart/mixed (it takes it for a part header): the SDP is handed over alone
+		{Name: "mixed with an epilogue: the relay cannot read it", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/pidf+xml", "<p/>") + mp("b", "application/sdp", mpSDP) + "--b--\r\nepilogue\r\n", Want: "split", SDP: mpSDP},
+		{Name: "mixed with an SDP part first and an epilogue", CT: "multipart/mixed;boundary=b", Body: "preamble\r\n" + mp("b", "application/sdp", mpSDP) + mp("b", "application/pidf+xml", "<p/>") + "--b--\r\nepilogue\r\n", Want: "split", SDP: mpSDP},
+		{Name: "mixed with only line ends after the closing delimiter: the relay reads it", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + "--b--\r\n\r\n", Want: "none"},
 		{Name: "bare line feeds", CT: "multipart/alternative;boundary=alt1", Body: strings.ReplaceAll(alt, "\r\n", "\n"), Want: "split", SDP: strings.ReplaceAll(mpSDP, "\r\n", "\n")},
 		{Name: "a preamble and an epilogue are kept", CT: "multipart/alternative;boundary=alt1", Body: "preamble\r\n" + alt + "epilogue\r\n", Want: "split", SDP: mpSDP},
 		{Name: "folded part header", CT: "multipart/alternative;boundary=alt1", Body: "--alt1\r\nContent-Type: application/sdp;\r\n charset=utf-8\r\n\r\n" + mpSDP + "\r\n--alt1--\r\n", Want: "split", SDP: mpSDP},
