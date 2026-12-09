@@ -471,7 +471,9 @@ func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) 
 	}
 	var cases []tc
 	for line, refuse := range map[string]bool{
-		"x=0xa000001": true, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
+		"x=0xa000001": true, "x=0012.0.0.1": true, "x=00000010.0.0.1": true, "x=10.000000.0.1": true, "x=10.0.000005": true, "x=0x00000000a.0.0.1": true,
+		"x=10.0.5.": true, "x=0xa000001.": true, "x=0012.0.5": true, "x=192.168.65535": true, "s=see 10.0.5.": true,
+		"s=319.555.0101": false, "s=12.09.2026": false, "s=42.3601 -71.0589": false, "s=210 5th Ave. Apt 3.": false, "s=https://example.com/a/b.c": false, "s=Floor 2.5.": false, "s=call 555.0100.": false, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
 		"T=12:30:05 floor 2.5": false, "P=5551234567": false, "N=0x1F": false, "N=0xFFFF": false, "T=12:30:05": false, "V=1.2": false, "P=555-0100 ext 12": false,
 	} {
 		cases = append(cases, tc{Name: line, Fn: "split", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + mp("b", "text/plain", line+"\r\n") + "--b--\r\n", Refuse: refuse})
@@ -496,6 +498,64 @@ func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) 
 	for i, c := range cases {
 		if refused := got[i].Edge != nil && *got[i].Edge == 1; refused != c.Refuse {
 			t.Errorf("%s: refused=%v, want %v", c.Name, refused, c.Refuse)
+		}
+	}
+}
+
+// A header at offset 0 of the body (no delimiter before it) is found: the pattern's "^" does the work, and the matrix above never starts a body that way.
+func TestAnEncodingHeaderAtTheStartOfTheBodyIsFoundAndTheStartAnchorMatters(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name string `json:"name"`
+		Fn   string `json:"fn"`
+		CT   string `json:"ct"`
+		Body string `json:"body"`
+	}
+	cases := []tc{
+		{Name: "at offset 0", Fn: "split", CT: "multipart/mixed;boundary=b", Body: "Content-Transfer-Encoding: base64\r\n" + mp("b", "application/sdp", mpSDP) + "--b--\r\n"},
+		{Name: "at offset 0, folded before the colon", Fn: "split", CT: "multipart/mixed;boundary=b", Body: "content-encoding\r\n\t: gzip\r\n" + mp("b", "application/sdp", mpSDP) + "--b--\r\n"},
+	}
+	run := func(script string) []bool {
+		dir := t.TempDir()
+		b, _ := json.Marshal(cases)
+		for name, content := range map[string]string{"egress.js": script, "cases.json": string(b), "driver.js": mpSplitDriver} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		var got []struct {
+			Edge *int `json:"edge"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		var r []bool
+		for _, g := range got {
+			r = append(r, g.Edge != nil && *g.Edge == 1)
+		}
+		return r
+	}
+	script := egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}})
+	for i, r := range run(script) {
+		if !r {
+			t.Errorf("%s: not refused", cases[i].Name)
+		}
+	}
+	const anchor = "(?:^|[\\r\\n])(?:content-transfer-encoding"
+	if !strings.Contains(script, anchor) {
+		t.Fatalf("%q not in the script; update this test", anchor)
+	}
+	// mutation: without the "^" the header at offset 0 is not seen, and this test would see it
+	for i, r := range run(strings.Replace(script, anchor, "(?:[\\r\\n])(?:content-transfer-encoding", 1)) {
+		if r {
+			t.Errorf("%s: still refused with the anchor taken out, so the test does not depend on it", cases[i].Name)
 		}
 	}
 }

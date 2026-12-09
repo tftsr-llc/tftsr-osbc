@@ -98,7 +98,9 @@ anchor the media on the relay. The script has no statement that edits any header
   how many parts there are or how deep the part is nested.
 - Known limit: beside an SDP the relay reads itself, a sibling line that names an address as a decimal number (`x=167772161`) or in the two-group short form (`x=10.1`)
   is not refused, because it cannot be told from a phone number or from "floor 2.5". The dotted form, the three-group short form, the hexadecimal form
-  (`0x0a000001`, `0xa000001`, with leading zeros, `0xa.0.5`), the three-group form with a last group up to 65535, IPv6, `IN IP4/IP6` lines and candidates are refused.
+  (`0x0a000001`, `0xa000001`, `0xa.0.5`), the three-group form with a last group up to 65535, with any number of leading zeros (octal, as `inet_aton` reads
+  them: `0012.0.5`), with or without a dot after it, IPv6, `IN IP4/IP6` lines and candidates are refused. Groups above 255 (before the last of three), and groups
+  that are not numbers (`09`), are not an address, so a dotted phone number (`319.555.0101`) and a date (`12.09.2026`) cross.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 
