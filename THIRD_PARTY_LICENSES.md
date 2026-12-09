@@ -25,7 +25,7 @@ one image (an "aggregate"), each under its own license.
 | Component | Version in the image | License (as declared) | Source |
 |---|---|---|---|
 | Kamailio (SIP server) | 6.1.5 | GPL-2.0-or-later per the upstream file headers checked (see the notes below; the RPM field declares the narrower `GPL-2.0`, which we also meet); the project's own statement is in [COPYING](https://github.com/kamailio/kamailio/blob/6.1/COPYING) | Project: https://www.kamailio.org, source: https://github.com/kamailio/kamailio (tag 6.1), and the source RPMs |
-| RTPEngine (media relay, userspace only) | mr26.3.1.5 | GPL-3.0-only | https://github.com/sipwise/rtpengine (we build an RPM from the pinned, hash-verified tag, unmodified) |
+| RTPEngine (media relay, userspace only) | mr26.3.1.5 | GPL-3.0-only | https://github.com/sipwise/rtpengine (we build an RPM from the pinned, hash-verified tag, **modified**: upstream master fixes are backported in `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch`; see docs/RTPENGINE-BUILD.md) |
 | chrony (NTP client, installed in the image with a configuration of ours) | 4.8 | GPL-2.0-only | https://chrony-project.org (and the Rocky source RPM) |
 | Valkey (the session database of the media relay on a pair, from Rocky's AppStream, unmodified, with a configuration of ours) | 8.1.10 | BSD-3-Clause (the package declares BSD-3-Clause AND BSD-2-Clause AND MIT AND BSL-1.0) | https://valkey.io (and the Rocky source RPM); its license files are in `/usr/share/licenses/valkey/` |
 | Rocky Linux 9 base system | 9.9 | many (see the TSV: mostly GPL, LGPL, MIT, BSD) | https://rockylinux.org, https://download.rockylinux.org/pub/sources/9/ |
@@ -42,8 +42,10 @@ one image (an "aggregate"), each under its own license.
   or a written offer (GPLv2 section 3(b); a link to a download site is not enough, and Rocky removes superseded versions). **Before
   the first image is published:** mirror the exact source RPMs of every release (Kamailio, RTPEngine, the Rocky and EPEL packages) next
   to the image, and ship a `WRITTEN-OFFER` file in it, valid three years. Until then the image must not be distributed outside the project.
-- *No modification, no linking.* We do not modify Kamailio or RTPEngine (a modified GPL component would carry its own source),
-  we ship no custom Kamailio module, and our programs do not link with them. Our generated `osbc-egress.js` runs inside Kamailio's
+- *Modification, no linking.* We do not modify Kamailio. We do modify RTPEngine: the package is the upstream tag plus
+  `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch` (upstream commits, GPL-3.0, listed in its header, applied 2026-12-08). The
+  corresponding source of the package is therefore the tag **and** the patch and spec: they must be in the source mirror above.
+  We ship no custom Kamailio module, and our programs do not link with them. Our generated `osbc-egress.js` runs inside Kamailio's
   JavaScript module and calls Kamailio through its KEMI bindings (`KSR.*`); the FSF treats such bindings as a possible form of linking.
   This is harmless when the Kamailio modules involved are GPL-2.0-or-later. Checked against upstream's 6.1 tree on 2026-11-28: `COPYING` says "The GPL applies to this copy of Kamailio software",
   and the core (`src/main.c`, `src/core/kemi.c`, the KEMI binding layer our script uses), the `pv` module (the `KSR.pv.*` calls our script makes), the `dialog` module and the `app_jsdt` module carry "either version 2 of the License, or (at your option) any later version" notices (SPDX `GPL-2.0-or-later` where

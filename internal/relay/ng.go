@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -171,6 +172,29 @@ type Client struct {
 	// 1500 sessions), and the relay then does not answer over UDP at all.
 	TCP     bool
 	Timeout time.Duration // 3 s when zero
+
+	// Over TCP the commands share one connection (until Close, or an answer that cannot be read): a connection for each command is what set off the
+	// relay's double close of control connections (docs/RTPENGINE-BUILD.md), and a run of the reaper makes a thousand commands.
+	mu   sync.Mutex
+	conn net.Conn
+	br   *bufio.Reader
+}
+
+// Close ends the TCP connection, if there is one. The client may be used again.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.drop()
+}
+
+// drop closes and forgets the TCP connection. The caller holds c.mu.
+func (c *Client) drop() error {
+	if c.conn == nil {
+		return nil
+	}
+	err := c.conn.Close()
+	c.conn, c.br = nil, nil
+	return err
 }
 
 // Check refuses an address outside the host: the ng protocol has no authentication.
@@ -206,12 +230,12 @@ func (c *Client) Do(ctx context.Context, cmd map[string]any) (map[string]any, er
 		return nil, err
 	}
 	cookie := hex.EncodeToString(raw)
-	network := "udp"
+	payload := cookie + " " + string(body)
 	if c.TCP {
-		network = "tcp"
+		return c.doTCP(ctx, cookie, payload)
 	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, network, c.Addr)
+	conn, err := d.DialContext(ctx, "udp", c.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
 	}
@@ -219,15 +243,8 @@ func (c *Client) Do(ctx context.Context, cmd map[string]any) (map[string]any, er
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	payload := cookie + " " + string(body)
-	if c.TCP {
-		payload = strconv.Itoa(len(payload)) + ":" + payload + ","
-	}
 	if _, err := conn.Write([]byte(payload)); err != nil {
 		return nil, fmt.Errorf("relay: %w", err)
-	}
-	if c.TCP {
-		return c.readTCP(conn, cookie)
 	}
 	buf := make([]byte, 65536)
 	for {
@@ -250,6 +267,36 @@ func (c *Client) Do(ctx context.Context, cmd map[string]any) (map[string]any, er
 	}
 }
 
+// doTCP sends one command on the shared connection, making it first if there is none. A command is never sent a second time here (a delete is not to
+// be repeated blindly): a connection that fails is dropped, and the next command makes a new one.
+func (c *Client) doTCP(ctx context.Context, cookie, payload string) (map[string]any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, "tcp", c.Addr)
+		if err != nil {
+			return nil, fmt.Errorf("relay: %w", err)
+		}
+		c.conn, c.br = conn, bufio.NewReader(conn)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.conn.SetDeadline(dl)
+	}
+	// The length and colon of a netstring, and NOT its closing comma: the relay takes everything up to the next space as the next cookie, so a comma
+	// would start the cookie of the following request and be echoed in front of its answer.
+	if _, err := c.conn.Write([]byte(strconv.Itoa(len(payload)) + ":" + payload)); err != nil {
+		_ = c.drop()
+		return nil, fmt.Errorf("relay: %w", err)
+	}
+	v, err := readTCP(c.br, cookie)
+	if err != nil {
+		_ = c.drop() // what is left on the connection is not known
+		return nil, err
+	}
+	return result(v)
+}
+
 // result checks an answer: a dictionary whose result is ok.
 func result(v any) (map[string]any, error) {
 	m, ok := v.(map[string]any)
@@ -266,8 +313,11 @@ func result(v any) (map[string]any, error) {
 // readTCP reads the answer on the relay's TCP control port. The relay's answer starts with a number and a colon, like a netstring, but the number is
 // the length of the REQUEST (this version of the relay copies it), so it says nothing about the answer: the answer is read until the bencoded
 // dictionary that follows the cookie is complete.
-func (c *Client) readTCP(conn net.Conn, cookie string) (map[string]any, error) {
-	br := bufio.NewReader(conn)
+func readTCP(br *bufio.Reader, cookie string) (any, error) {
+	// a relay that frames its answers as netstrings closes them with a comma, which may arrive after the answer has been taken
+	if b, err := br.Peek(1); err == nil && b[0] == ',' {
+		_, _ = br.Discard(1)
+	}
 	digits := 0
 	for { // the header: digits and a colon
 		b, err := br.ReadByte()
@@ -300,7 +350,7 @@ func (c *Client) readTCP(conn net.Conn, cookie string) (map[string]any, error) {
 				if len(rest) != 0 && string(rest) != "," {
 					return nil, errors.New("relay: data after the answer")
 				}
-				return result(v)
+				return v, nil
 			} else if !errors.Is(err, errShort) {
 				return nil, err
 			}

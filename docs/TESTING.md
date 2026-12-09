@@ -47,6 +47,12 @@ cannot be processed, 481 for a stray CANCEL, and the "unroutable number is 404" 
 generated config but no behavioural probe or mutation test yet; and the concurrent Call-ID check (two simultaneous
 INVITEs) is covered only by the lock being present in the config, not by a race test.
 
+The media relay on its own (`internal/relay`): tens of thousands of short TCP control connections must each be closed
+exactly once and leave the relay running (the package carries a fix for that, [RTPENGINE-BUILD.md](RTPENGINE-BUILD.md)), and a
+run of the reaper must use one connection. No calls are made. `OSBC_SBC_IMAGE` selects an image other than `osbc-sbc:dev`:
+
+    go test -count=1 -tags integration -run ControlConnection ./internal/relay/
+
 They are tagged `integration`, so `make test` and CI stay hermetic (CI has no Docker). The fixture directories are created
 under the package directory because VM-backed Docker (Colima, Docker Desktop) only shares the home directory.
 

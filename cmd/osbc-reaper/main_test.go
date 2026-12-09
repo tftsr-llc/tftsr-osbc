@@ -194,3 +194,22 @@ func TestTheReaperDoesNothingWhileTheRelayIsNotRunning(t *testing.T) {
 		t.Fatalf("%d %q", code, out)
 	}
 }
+
+type closingRelay struct {
+	fakeRelay
+	closed int
+}
+
+func (c *closingRelay) Close() error { c.closed++; return nil }
+
+func TestTheReaperClosesItsConnectionToTheRelayAtTheEndOfARun(t *testing.T) {
+	args, f := lab(t, []string{"live"}, 10)
+	rl := &closingRelay{fakeRelay: *f}
+	var so, se bytes.Buffer
+	if code := run(args, &so, &se, func(string) relay.Relay { return rl }, func() time.Time { return now }, 1000); code != 0 {
+		t.Fatalf("%d %s", code, se.String())
+	}
+	if rl.closed != 1 {
+		t.Errorf("closed %d times", rl.closed)
+	}
+}

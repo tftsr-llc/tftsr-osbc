@@ -7,6 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 out="${here}/out"
 
 mkdir -p "${out}"
+# an RPM of an earlier release left here would make the image build find two
+rm -f "${out}"/*.rpm
 docker build \
     --file "${here}/Containerfile" \
     --target export \

@@ -31,6 +31,22 @@ the recorded commit, so a moved or re-pushed tag cannot change the result
 unnoticed. To upgrade, change both build arguments (`RTPENGINE_TAG`,
 `RTPENGINE_COMMIT`) together and re-verify.
 
+## Patches
+
+The package is **not** unmodified upstream. `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch` (applied by the
+spec, release `-2`) backports seven commits that are only on upstream master; their ids are in the patch header.
+
+- Why: mr26.3.1.5 can close one TCP ng control connection twice (two poller threads). The second `close()` hits whatever has
+  been given the file descriptor since, a media socket among others (one-way audio). Clients that hang up without reading the
+  answer, or reset the connection, crash the daemon (segmentation fault).
+- Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
+  while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
+  not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes
+  the socket, so a stream seen by the notifier stays open while it holds that lock.
+- Source obligations (GPL-3.0): whoever gets the binary gets the tag, this patch and the spec (THIRD_PARTY_LICENSES.md).
+- Test: `internal/relay` (`-tags integration`) opens tens of thousands of short control connections and counts the closes.
+- Upgrading: drop the patch when the new tag contains the commits. The build fails if it no longer applies.
+
 ## Reproducibility
 
 - The base image is pinned by digest in the Containerfile (`ROCKY_IMAGE`):

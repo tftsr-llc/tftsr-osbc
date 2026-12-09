@@ -88,8 +88,12 @@ func run(args []string, stdout, stderr io.Writer, newRelay func(addr string) rel
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	rl := newRelay(addr)
+	if c, ok := rl.(io.Closer); ok { // the real client keeps one connection to the relay for the run
+		defer func() { _ = c.Close() }()
+	}
 	res, err := relay.Reap(ctx, relay.Options{
-		Relay:      newRelay(addr),
+		Relay:      rl,
 		Dialogs:    func(context.Context) (map[string]bool, error) { return known, nil },
 		Now:        now,
 		Idle:       wait,

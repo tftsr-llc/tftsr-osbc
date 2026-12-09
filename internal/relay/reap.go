@@ -141,8 +141,8 @@ func (s Session) plausible(now time.Time) bool {
 	return true
 }
 
-// query asks about a session, and asks once more when the answer is an error: a query changes nothing, and the relay now and then drops a connection (about one
-// in two thousand under a rapid run of them). A session that cannot be asked about after that is left alone.
+// query asks about a session, and asks once more when the answer is an error: a query changes nothing, and a connection to the relay can be lost (the
+// client then makes a new one). A session that cannot be asked about after that is left alone.
 func query(ctx context.Context, rl Relay, id string) (Session, error) {
 	s, err := rl.Query(ctx, id)
 	if err != nil && ctx.Err() == nil {

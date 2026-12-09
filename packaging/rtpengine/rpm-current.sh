@@ -1,5 +1,5 @@
 #!/bin/sh
-# Says whether the RTPEngine RPM in ./out was built from the files that go into it now: the packaged configuration, the hardening drop-in and the spec.
+# Says whether the RTPEngine RPM in ./out was built from the files that go into it now: the packaged configuration, the hardening drop-in, the spec and its patch.
 # A stale RPM would put an old rtpengine.conf into every image of the SBC.
 #
 #   rpm-current.sh VERSION       exit 0 when ./out has the RPM of that version and it was built from the current files, 1 otherwise
@@ -12,9 +12,9 @@ stamp="${out}/.inputs"
 
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" | sha256sum | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | sha256sum | cut -d' ' -f1
     else
-        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" | shasum -a 256 | cut -d' ' -f1
+        cat "${here}/rtpengine.conf" "${here}/rtpengine-hardening.conf" "${here}/rtpengine.spec" "${here}/rtpengine-mr26.3.1.5-tcp-close-race.patch" | shasum -a 256 | cut -d' ' -f1
     fi
 }
 

@@ -1,0 +1,522 @@
+Backport to sipwise rtpengine mr26.3.1.5 (commit 1bbbe15c5d7646a02a38fbbb75cd83c3306956ae) of upstream master commits that stop a TCP control
+connection from being closed twice. Two poller threads could both find the connection open; the second close() hit whatever had been given the file
+descriptor since (a media socket: one-way audio), and hang-ups with unread data crashed the daemon.
+
+Upstream: https://github.com/sipwise/rtpengine (GPL-3.0). Author of the commits: Richard Fuchs (Sipwise). Each cherry-picks cleanly and is unchanged.
+Upstream commit ids, in the order applied:
+
+  1c9b95f2e31c2621abe8eb49f1a00e3dff732c8f MT#55283 streambuf: use lock guards
+  558793726956632146060fffadce084a4861095e MT#55283 add missing lock
+  342c08d36299ec6be61553352d318ae1db6dc3c1 MT#55283 add locking to streambuf_stream
+  c65401cda92822f70dbbd3e2bc63526d4da3a1d7 MT#55283 additional streambuf locking
+  07c4095d59f7219e9020d136c3f86e7c5594defb MT#55283 reverse function wrappers
+  082aa9f4379ad31eba44aaba6ce33b548fdbbcc8 MT#55283 fix double lock
+  9cdfac1a752a99e1652fc4228ae886c97666f67e MT#55283 protect NG callbacks from closed sockets
+
+Left out on purpose: 9aa4cd06ee488dfc2549740d94ae962e00c750d6 (missing lock in notify_tcp_client). It takes tcp_connections_lock then the stream
+lock, while closing a stream takes them in the other order, so DTMF notification to TCP clients (--dtmf-log-ng-tcp) could deadlock. Its lock is not
+needed: closing removes the stream under tcp_connections_lock before it closes the socket. See docs/RTPENGINE-BUILD.md.
+
+From 1c9b95f2e31c2621abe8eb49f1a00e3dff732c8f Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Fri, 4 Dec 2026 08:12:13 -0400
+Subject: [PATCH 1/7] MT#55283 streambuf: use lock guards
+
+Change-Id: I276db9a0a1755ea87aaee70026955682287d4eb4
+---
+ daemon/control_ng.c |  3 +--
+ lib/streambuf.c     | 19 +++++--------------
+ 2 files changed, 6 insertions(+), 16 deletions(-)
+
+diff --git a/daemon/control_ng.c b/daemon/control_ng.c
+index df76a0c5e..ac6b17e61 100644
+--- a/daemon/control_ng.c
++++ b/daemon/control_ng.c
+@@ -1042,7 +1042,7 @@ static str *chunk_message(struct streambuf *b) {
+ 	int len, to_del, bsize;
+ 	str *ret = NULL;
+ 
+-	mutex_lock(&b->lock);
++	LOCK(&b->lock);
+ 
+ 	for (;;) {
+ 		if (b->eof)
+@@ -1073,7 +1073,6 @@ static str *chunk_message(struct streambuf *b) {
+ 		break;
+ 	}
+ 
+-	mutex_unlock(&b->lock);
+ 	return ret;
+ }
+ 
+diff --git a/lib/streambuf.c b/lib/streambuf.c
+index d02594969..a66d42a61 100644
+--- a/lib/streambuf.c
++++ b/lib/streambuf.c
+@@ -60,7 +60,7 @@ int streambuf_writeable(struct streambuf *b) {
+ 	int ret;
+ 	unsigned int out;
+ 
+-	mutex_lock(&b->lock);
++	LOCK(&b->lock);
+ 
+ 	for (;;) {
+ 		if (!b->buf->len)
+@@ -72,10 +72,8 @@ int streambuf_writeable(struct streambuf *b) {
+ 		if (ret < 0) {
+ 			if (errno == EINTR)
+ 				continue;
+-			if (errno != EAGAIN && errno != EWOULDBLOCK) {
+-				mutex_unlock(&b->lock);
++			if (errno != EAGAIN && errno != EWOULDBLOCK)
+ 				return -1;
+-			}
+ 			ret = 0;
+ 		}
+ 
+@@ -90,7 +88,6 @@ int streambuf_writeable(struct streambuf *b) {
+ 		}
+ 	}
+ 
+-	mutex_unlock(&b->lock);
+ 	return 0;
+ }
+ 
+@@ -98,7 +95,7 @@ int streambuf_readable(struct streambuf *b) {
+ 	int ret;
+ 	char buf[1024];
+ 
+-	mutex_lock(&b->lock);
++	LOCK(&b->lock);
+ 
+ 	for (;;) {
+ 		ret = b->funcs->read(b->fd_ptr, buf, 1024);
+@@ -107,7 +104,6 @@ int streambuf_readable(struct streambuf *b) {
+ 			// don't discard already read data in the buffer
+ 			b->eof = 1;
+ 			ret = b->buf->len ? -2 : -1;
+-			mutex_unlock(&b->lock);
+ 			return ret;
+ 		}
+ 		if (ret < 0) {
+@@ -115,7 +111,6 @@ int streambuf_readable(struct streambuf *b) {
+ 				continue;
+ 			if (errno == EAGAIN || errno == EWOULDBLOCK)
+ 				break;
+-			mutex_unlock(&b->lock);
+ 			return -1;
+ 		}
+ 
+@@ -123,7 +118,6 @@ int streambuf_readable(struct streambuf *b) {
+ 		b->active_us = rtpe_now;
+ 	}
+ 
+-	mutex_unlock(&b->lock);
+ 	return 0;
+ }
+ 
+@@ -133,7 +127,7 @@ char *streambuf_getline(struct streambuf *b) {
+ 	int len, to_del;
+ 	char *s = NULL;
+ 
+-	mutex_lock(&b->lock);
++	LOCK(&b->lock);
+ 
+ 	for (;;) {
+ 		if (s) {
+@@ -175,7 +169,6 @@ char *streambuf_getline(struct streambuf *b) {
+ 		break;
+ 	}
+ 
+-	mutex_unlock(&b->lock);
+ 	return s;
+ }
+ 
+@@ -214,7 +207,7 @@ void streambuf_write(struct streambuf *b, const char *s, unsigned int len) {
+ 	if (!b)
+ 		return;
+ 
+-	mutex_lock(&b->lock);
++	LOCK(&b->lock);
+ 
+ 	while (len && !rtpe_poller_isblocked(b->poller, b->fd_ptr)) {
+ 		out = (len > 1024) ? 1024 : len;
+@@ -242,6 +235,4 @@ void streambuf_write(struct streambuf *b, const char *s, unsigned int len) {
+ 		rtpe_poller_error(b->poller, b->fd_ptr);
+ 	else if (len)
+ 		g_string_append_len(b->buf, s, len);
+-
+-	mutex_unlock(&b->lock);
+ }
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 558793726956632146060fffadce084a4861095e Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Fri, 4 Dec 2026 08:13:02 -0400
+Subject: [PATCH 2/7] MT#55283 add missing lock
+
+Change-Id: Ia73dcf8625d0cd0b19ea8c2042a27546652508ba
+---
+ lib/streambuf.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/lib/streambuf.c b/lib/streambuf.c
+index a66d42a61..dc13c6a50 100644
+--- a/lib/streambuf.c
++++ b/lib/streambuf.c
+@@ -173,6 +173,7 @@ char *streambuf_getline(struct streambuf *b) {
+ }
+ 
+ size_t streambuf_bufsize(struct streambuf *b) {
++	LOCK(&b->lock);
+ 	return b->buf->len;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 342c08d36299ec6be61553352d318ae1db6dc3c1 Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Fri, 4 Dec 2026 08:53:30 -0400
+Subject: [PATCH 3/7] MT#55283 add locking to streambuf_stream
+
+Protects socket access from racing the closing of the socket
+
+Change-Id: I3459b4bd38c08a42bf0d854d26560a30acc9c3d4
+---
+ daemon/control_ng.c    |  6 +++++-
+ daemon/tcp_listener.c  | 49 +++++++++++++++++++++++++++++++-----------
+ include/tcp_listener.h |  1 +
+ 3 files changed, 42 insertions(+), 14 deletions(-)
+
+diff --git a/daemon/control_ng.c b/daemon/control_ng.c
+index ac6b17e61..cc9b56e1f 100644
+--- a/daemon/control_ng.c
++++ b/daemon/control_ng.c
+@@ -1082,7 +1082,11 @@ static void control_stream_readable(struct streambuf_stream *s) {
+ 	ilog(LOG_DEBUG, "Got %zu bytes from %s", s->inbuf->buf->len, s->addr);
+ 	while ((data = chunk_message(s->inbuf))) {
+ 		ilog(LOG_DEBUG, "Got control ng message from %s", s->addr);
+-		control_ng_process(data, &s->sock.remote, s->addr, NULL, control_ng_send, &s->sock, s->parent);
++		{
++			LOCK(&s->lock);
++			control_ng_process(data, &s->sock.remote, s->addr, NULL,
++					control_ng_send, &s->sock, s->parent);
++		}
+ 		free(data);
+ 	}
+ 
+diff --git a/daemon/tcp_listener.c b/daemon/tcp_listener.c
+index 9a694ddad..4e040864d 100644
+--- a/daemon/tcp_listener.c
++++ b/daemon/tcp_listener.c
+@@ -105,34 +105,51 @@ static void streambuf_stream_free(struct streambuf_stream *s) {
+ 	obj_put(s->cb);
+ 	obj_put_o(s->parent);
+ 	free(s->addr);
++	mutex_destroy(&s->lock);
+ }
+ 
+ static void streambuf_stream_closed(int fd, void *p) {
+ 	struct streambuf_stream *s = p;
++	bool ret;
+ 
+-	if (s->sock.fd == -1)
+-		return;
++	{
++		LOCK(&s->lock);
++
++		if (s->sock.fd == -1)
++			return;
+ 
+-	if (s->cb->closed_func)
+-		s->cb->closed_func(s);
++		if (s->cb->closed_func)
++			s->cb->closed_func(s);
++
++		struct streambuf_listener *l = s->listener;
++		mutex_lock(&l->lock);
++		ret = t_hash_table_remove(l->streams, s);
++		mutex_unlock(&l->lock);
++		rtpe_poller_del_item(rtpe_control_poller, s->sock.fd);
++		reset_socket(&s->sock);
++	}
+ 
+-	struct streambuf_listener *l = s->listener;
+-	mutex_lock(&l->lock);
+-	bool ret = t_hash_table_remove(l->streams, s);
+-	mutex_unlock(&l->lock);
+-	rtpe_poller_del_item(rtpe_control_poller, s->sock.fd);
+-	reset_socket(&s->sock);
+ 	if (ret)
+ 		obj_put(s);
+ }
+ 
+ static void streambuf_stream_readable(int fd, void *p) {
+ 	struct streambuf_stream *s = p;
++	int ret;
++
++	{
++		LOCK(&s->lock);
++
++		if (s->sock.fd == -1)
++			return;
++
++		ret = streambuf_readable(s->inbuf);
++		if (ret == -1)
++			goto close;
++	}
+ 
+-	int ret = streambuf_readable(s->inbuf);
+-	if (ret == -1)
+-		goto close;
+ 	s->cb->newdata_func(s);
++
+ 	if (ret == -2)
+ 		goto close;
+ 
+@@ -147,6 +164,11 @@ close:
+ static void streambuf_stream_writeable(int fd, void *p) {
+ 	struct streambuf_stream *s = p;
+ 
++	LOCK(&s->lock);
++
++	if (s->sock.fd == -1)
++		return;
++
+ 	if (streambuf_writeable(s->outbuf))
+ 		streambuf_stream_closed(fd, s);
+ }
+@@ -168,6 +190,7 @@ static void streambuf_listener_newconn(struct obj *p, socket_t *newsock, char *a
+ 	s->cb = obj_get(cb);
+ 	s->parent = obj_get_o(cb->parent);
+ 	s->addr = strdup(addr);
++	mutex_init(&s->lock);
+ 
+ 	ZERO(i);
+ 	i.u.fd = newsock->fd;
+diff --git a/include/tcp_listener.h b/include/tcp_listener.h
+index 7d244a759..8147b1674 100644
+--- a/include/tcp_listener.h
++++ b/include/tcp_listener.h
+@@ -23,6 +23,7 @@ struct streambuf_listener {
+ };
+ struct streambuf_stream {
+ 	struct obj obj;
++	mutex_t lock;
+ 	socket_t sock;
+ 	struct streambuf_listener *listener;
+ 	struct streambuf_callback *cb;
+-- 
+2.54.0 (Apple Git-157)
+
+
+From c65401cda92822f70dbbd3e2bc63526d4da3a1d7 Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Mon, 7 Dec 2026 08:54:14 -0400
+Subject: [PATCH 4/7] MT#55283 additional streambuf locking
+
+Change-Id: I0822bb0c78cfc6383bfc0a65bd9283a99ec90411
+---
+ daemon/tcp_listener.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/tcp_listener.c b/daemon/tcp_listener.c
+index 4e040864d..34c678fc1 100644
+--- a/daemon/tcp_listener.c
++++ b/daemon/tcp_listener.c
+@@ -272,5 +272,7 @@ void streambuf_stream_close(struct streambuf_stream *s) {
+ 	streambuf_stream_closed(s->sock.fd, s);
+ }
+ void streambuf_stream_shutdown(struct streambuf_stream *s) {
+-	shutdown(s->sock.fd, SHUT_WR);
++	LOCK(&s->lock);
++	if (s->sock.fd != -1)
++		shutdown(s->sock.fd, SHUT_WR);
+ }
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 07c4095d59f7219e9020d136c3f86e7c5594defb Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Mon, 7 Dec 2026 08:56:40 -0400
+Subject: [PATCH 5/7] MT#55283 reverse function wrappers
+
+Makes more sense this way
+
+Change-Id: I094f8178aee8cf79c2e3d5bc78ceca20f6114cd1
+---
+ daemon/tcp_listener.c | 49 +++++++++++++++++++++----------------------
+ 1 file changed, 24 insertions(+), 25 deletions(-)
+
+diff --git a/daemon/tcp_listener.c b/daemon/tcp_listener.c
+index 34c678fc1..c7037836b 100644
+--- a/daemon/tcp_listener.c
++++ b/daemon/tcp_listener.c
+@@ -109,28 +109,7 @@ static void streambuf_stream_free(struct streambuf_stream *s) {
+ }
+ 
+ static void streambuf_stream_closed(int fd, void *p) {
+-	struct streambuf_stream *s = p;
+-	bool ret;
+-
+-	{
+-		LOCK(&s->lock);
+-
+-		if (s->sock.fd == -1)
+-			return;
+-
+-		if (s->cb->closed_func)
+-			s->cb->closed_func(s);
+-
+-		struct streambuf_listener *l = s->listener;
+-		mutex_lock(&l->lock);
+-		ret = t_hash_table_remove(l->streams, s);
+-		mutex_unlock(&l->lock);
+-		rtpe_poller_del_item(rtpe_control_poller, s->sock.fd);
+-		reset_socket(&s->sock);
+-	}
+-
+-	if (ret)
+-		obj_put(s);
++	streambuf_stream_close(p);
+ }
+ 
+ static void streambuf_stream_readable(int fd, void *p) {
+@@ -158,7 +137,7 @@ static void streambuf_stream_readable(int fd, void *p) {
+ 	return;
+ 
+ close:
+-	streambuf_stream_closed(fd, s);
++	streambuf_stream_close(s);
+ }
+ 
+ static void streambuf_stream_writeable(int fd, void *p) {
+@@ -170,7 +149,7 @@ static void streambuf_stream_writeable(int fd, void *p) {
+ 		return;
+ 
+ 	if (streambuf_writeable(s->outbuf))
+-		streambuf_stream_closed(fd, s);
++		streambuf_stream_close(s);
+ }
+ 
+ 
+@@ -269,7 +248,27 @@ void streambuf_listener_shutdown(struct streambuf_listener *listener) {
+ }
+ 
+ void streambuf_stream_close(struct streambuf_stream *s) {
+-	streambuf_stream_closed(s->sock.fd, s);
++	bool ret;
++
++	{
++		LOCK(&s->lock);
++
++		if (s->sock.fd == -1)
++			return;
++
++		if (s->cb->closed_func)
++			s->cb->closed_func(s);
++
++		struct streambuf_listener *l = s->listener;
++		mutex_lock(&l->lock);
++		ret = t_hash_table_remove(l->streams, s);
++		mutex_unlock(&l->lock);
++		rtpe_poller_del_item(rtpe_control_poller, s->sock.fd);
++		reset_socket(&s->sock);
++	}
++
++	if (ret)
++		obj_put(s);
+ }
+ void streambuf_stream_shutdown(struct streambuf_stream *s) {
+ 	LOCK(&s->lock);
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 082aa9f4379ad31eba44aaba6ce33b548fdbbcc8 Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Mon, 7 Dec 2026 09:14:13 -0400
+Subject: [PATCH 6/7] MT#55283 fix double lock
+
+Change-Id: Id3275b0e2315b8caecfc0752e2177102d1b9e7e0
+---
+ daemon/tcp_listener.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/daemon/tcp_listener.c b/daemon/tcp_listener.c
+index c7037836b..7bc1e7395 100644
+--- a/daemon/tcp_listener.c
++++ b/daemon/tcp_listener.c
+@@ -142,13 +142,18 @@ close:
+ 
+ static void streambuf_stream_writeable(int fd, void *p) {
+ 	struct streambuf_stream *s = p;
++	int ret;
+ 
+-	LOCK(&s->lock);
++	{
++		LOCK(&s->lock);
+ 
+-	if (s->sock.fd == -1)
+-		return;
++		if (s->sock.fd == -1)
++			return;
+ 
+-	if (streambuf_writeable(s->outbuf))
++		ret = streambuf_writeable(s->outbuf);
++	}
++
++	if (ret)
+ 		streambuf_stream_close(s);
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 9cdfac1a752a99e1652fc4228ae886c97666f67e Mon Sep 17 00:00:00 2001
+From: Richard Fuchs <rfuchs@sipwise.com>
+Date: Fri, 4 Dec 2026 08:54:25 -0400
+Subject: [PATCH 7/7] MT#55283 protect NG callbacks from closed sockets
+
+Callbacks fired from TCP might race a shutdown in a different thread
+
+Change-Id: Iabc8a6718c967cf06e56f140a93756161d155c3a
+---
+ daemon/control_ng.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/daemon/control_ng.c b/daemon/control_ng.c
+index cc9b56e1f..d893d2927 100644
+--- a/daemon/control_ng.c
++++ b/daemon/control_ng.c
+@@ -923,6 +923,10 @@ int control_ng_process(str *buf, const endpoint_t *sin, char *addr, const endpoi
+ 		void (*cb)(str *, str *, const endpoint_t *, const endpoint_t *, ng_cb_arg),
+ 		ng_cb_arg a, struct obj *ref)
+ {
++	// catches callbacks firing on already-closed sockets
++	if (!sin->address.family)
++		return -1;
++
+ 	str data;
+ 	str_chr_str(&data, buf, ' ');
+ 	if (!data.s || data.s == buf->s) {
+@@ -989,6 +993,10 @@ int control_ng_process_plain(str *data, const endpoint_t *sin, char *addr, const
+ INLINE void control_ng_send_generic(str *cookie, str *body, const endpoint_t *sin, const endpoint_t *from,
+ 		socket_t *ul)
+ {
++	// requires that either `ul` is static/read-only, thread-local, or locked by whoever owns it
++	if (ul->fd == -1)
++		return;
++
+ 	struct iovec iov[3];
+ 	unsigned int iovlen;
+ 
+-- 
+2.54.0 (Apple Git-157)
+
