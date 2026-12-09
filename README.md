@@ -39,6 +39,7 @@ are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMA
 - **Configuration:** a validated JSON document rendered into Kamailio files and checked with the real `kamailio -c`; candidate, diff, commit, commit-confirm and rollback;
   export and import of a versioned document (`osbc-render` installs the files atomically).
 - **Audit log:** tamper-evident, chained, rotated, and forwarded to a collector as RFC 5424 over TLS.
+- **System logs:** the systemd journal can be shipped to an OpenTelemetry collector as OTLP logs over HTTPS (Elasticsearch/Kibana, Loki), an optional service that does nothing until it is configured ([MONITORING.md](docs/MONITORING.md#shipping-the-journal-opentelemetry-elasticsearchkibana-loki)).
 - **Licensing:** a free tier (5 concurrent calls), signed offline licenses with entitlements (unlimited PSAP capacity, editions, perpetual licenses, HA pairs), a grace
   period, a clock-rollback defence ([LICENSING.md](docs/LICENSING.md)).
 

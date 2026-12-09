@@ -1,0 +1,69 @@
+# Installed as /usr/lib/systemd/system/osbc-logfwd.service. Ships the systemd journal (the signalling service, the media relay, the management service, the kernel, sshd,
+# sudo) to an OpenTelemetry collector as OTLP logs over HTTPS (docs/MONITORING.md, "Shipping the journal"). It is enabled in the image and stays inert until the operator writes
+# /etc/osbc-logfwd/logship.json (the condition below). A new or changed file takes effect at `systemctl restart osbc-logfwd`.
+#
+# It does not run as root: its user has no shell and no home, and its one extra group is the journal's (systemd-journal), which is what lets journalctl read the system journal
+# (the journal is readable by root and that group only; nobody who logs in is a member). It must not get the group kamailio: that is the signalling service's control socket
+# and the private keys of its TLS contexts. Its own files: the saved position and status in /var/lib/osbc-logfwd (StateDirectory), the configuration in /etc/osbc-logfwd
+# (root's, read by the service's group; the token and the client key are files of the service user, mode 0600). It can write nowhere else, and nothing is written to the journal's
+# files.
+#
+# The network: it connects to the one collector the configuration names, over HTTPS (TCP, usually 4318). systemd cannot limit a service to one destination port, so the
+# operator allows that egress on the firewall in front of the machine; the SBC's own nftables rules (osbc-firewall) have no output chain and do not block it.
+
+[Unit]
+Description=OSBC journal shipper (OpenTelemetry logs)
+Documentation=file:///usr/share/doc/osbc/MONITORING.md
+After=network-online.target systemd-journald.service
+Wants=network-online.target
+ConditionPathExists=/etc/osbc-logfwd/logship.json
+
+[Service]
+Type=simple
+User=osbc-logfwd
+Group=osbc-logfwd
+SupplementaryGroups=systemd-journal
+ExecStart=/usr/sbin/osbc-logfwd run
+Restart=on-failure
+RestartSec=5s
+# a stop is a normal one: the batch in flight is not acknowledged, so it is sent again at the next start
+TimeoutStopSec=20s
+StateDirectory=osbc-logfwd
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=256M
+TasksMax=64
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+# the collector (IPv4 or IPv6), and the unix sockets of the journal; no raw or packet sockets, no netlink
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# it only connects out
+SocketBindDeny=any
+
+[Install]
+WantedBy=multi-user.target

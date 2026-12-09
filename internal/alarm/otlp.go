@@ -150,6 +150,12 @@ func (o *OTLP) WriteMetrics(ctx context.Context, body []byte) error {
 	return o.post(ctx, "/v1/metrics", body)
 }
 
+// SendLogs posts an ExportLogsServiceRequest (JSON) built by the caller to <URL>/v1/logs, with the same TLS checks and token as the alarm events (the
+// journal shipper, internal/logfwd, builds its own records). An answer that is not a 2xx is an error; one that says the request itself is refused is a *Rejected.
+func (o *OTLP) SendLogs(ctx context.Context, body []byte) error {
+	return o.post(ctx, "/v1/logs", body)
+}
+
 func (o *OTLP) post(ctx context.Context, path string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.base+path, bytes.NewReader(body))
 	if err != nil {
