@@ -422,15 +422,23 @@ function mpMediaType(v) {
 
 // the headers of the part that starts at "at" (a part is its header lines, an empty line, its content); {ct, start} where start is the first byte of the content,
 // or null when the headers are not plain (no empty line, a line that is no header, a repeated Content-Type, an encoding other than the identity ones)
+// set when a part's header says its content is encoded (a Content-Encoding, a Content-Transfer-Encoding other than 7bit/8bit/binary): nobody can read
+// the content for an address, so the body is refused rather than passed (see osbc_mp_split)
+var mpEnc = false;
 function mpHeaders(body, at, limit) {
-  var i = at, ct = null, sawCT = false, cur = null, nl, line, h;
+  var i = at, ct = null, sawCT = false, cur = null, nl, line, h, enc = false, cte = null;
   while (i < limit) {
     nl = body.indexOf("\n", i);
     if (nl < 0 || nl >= limit) { return null; }
     line = body.substring(i, nl);
     if (line.charAt(line.length - 1) === "\r") { line = line.substring(0, line.length - 1); }
     i = nl + 1;
-    if (line === "") { return { ct: ct, start: i }; }
+    if (line === "") {
+      // the value of a header is known only when its folded lines are in: Content-Transfer-Encoding:<CRLF><TAB>base64 is base64
+      if (cte !== null && !/^[ \t]*(7bit|8bit|binary)[ \t]*$/i.test(cte.value)) { enc = true; }
+      if (enc) { mpEnc = true; return null; }
+      return { ct: ct, start: i };
+    }
     if (/^[ \t]/.test(line)) {
       if (cur === null) { return null; }
       cur.value += " " + line.replace(/^[ \t]+/, "");
@@ -446,10 +454,10 @@ function mpHeaders(body, at, limit) {
       if (sawCT) { return null; }
       sawCT = true;
       ct = cur.value;
-    } else if (cur.name === "content-transfer-encoding" && !/^[ \t]*(7bit|8bit|binary)[ \t]*$/i.test(cur.value)) {
-      return null;
+    } else if (cur.name === "content-transfer-encoding") {
+      cte = cur;
     } else if (cur.name === "content-encoding" || cur.name === "e") {
-      return null;
+      enc = true;
     }
   }
   return null;
@@ -496,6 +504,7 @@ function mpWalk(body, from, to, ct, depth, found) {
 
 // where the message's one SDP part is, and the top level: {top, found}, or null when there is not exactly one SDP part or the structure is not sure
 function mpLocate(body, ct) {
+  mpEnc = false;
   var top = mpBoundary(ct);
   if (top === null) { return null; }
   var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false };
@@ -546,6 +555,26 @@ function edgeBad(s) {
   return edgeLinesBad(coarse) || edgeLinesBad(fine);
 }
 
+// The parts beside an SDP the relay reads itself are free text as often as not (a PIDF-LO, a vCard, a note: "T=12:30:05 caller on floor 2.5"): only what the
+// post-relay scan would refuse is refused here, a candidate, a connection line (IN IP4/IP6) or a token that is an address. The bytes around an SDP that is
+// handed over alone keep the broader reading of edgeBad.
+function edgeSiblingBad(s) {
+  if (hasCandidate(s)) { return true; }
+  var coarse = s.split("\n"), fine = s.split(SEP_FINE), i;
+  for (i = 0; i < coarse.length; i++) { coarse[i] = coarse[i].replace(SEP_COARSE, " "); }
+  return edgeSiblingLinesBad(coarse) || edgeSiblingLinesBad(fine);
+}
+
+function edgeSiblingLinesBad(lines) {
+  for (var i = 0; i < lines.length; i++) {
+    var m = LINE.exec(lines[i]);
+    if (m === null) { continue; }
+    IN_RE.lastIndex = 0;
+    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0) { return true; }
+  }
+  return false;
+}
+
 function edgeLinesBad(lines) {
   for (var i = 0; i < lines.length; i++) {
     var m = LINE.exec(lines[i]);
@@ -568,7 +597,9 @@ function osbc_mp_split() {
     var r = mpSplit(body, ct);
     if (r === null) {
       var d = mpSiblings(body, ct);
-      if (d !== null && (edgeBad(d.pre) || edgeBad(d.post))) { KSR.pv.seti("$var(mpedge)", 1); }
+      if (d !== null && (edgeSiblingBad(d.pre) || edgeSiblingBad(d.post))) { KSR.pv.seti("$var(mpedge)", 1); }
+      // a part whose content is encoded cannot be read for an address or a candidate: refused, not passed
+      if (d === null && mpEnc && mpBoundary(ct) !== null) { KSR.pv.seti("$var(mpedge)", 1); }
       return 1;
     }
     if (edgeBad(r.pre) || edgeBad(r.post)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }

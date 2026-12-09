@@ -137,7 +137,7 @@ func TestNENAFinalAnswersKeepGeolocationErrorAndCallInfo(t *testing.T) {
 // mDNS name), in a text/plain part beside the SDP, would cross as it was sent. It is refused (488), with the SDP first or last, and nothing reaches the trunk.
 func TestNENAACandidateInASiblingPartIsRefusedWithNoEpilogue(t *testing.T) {
 	s := startSBC(t, nil)
-	for _, sh := range []string{"cand", "last+cand", "mdns", "last+mdns", "cand+quoted+pre"} {
+	for _, sh := range []string{"cand", "last+cand", "mdns", "last+mdns", "cand+quoted+pre", "foldb64", "last+foldb64", "gzip", "xcte"} {
 		if got := s.probe("nena-shape:" + sh); !strings.HasPrefix(got, "invite=refused") || !strings.Contains(got, "488") {
 			t.Errorf("%s: %q", sh, got)
 		}
@@ -148,7 +148,7 @@ func TestNENAACandidateInASiblingPartIsRefusedWithNoEpilogue(t *testing.T) {
 // (TestNENAMultipartShapesCrossWithOnlyTheSDPRewritten covers the shapes; this one names the case of the same no-epilogue body).
 func TestNENALegitimateSiblingPartsStillCrossWithNoEpilogue(t *testing.T) {
 	s := startSBC(t, nil)
-	for _, sh := range []string{"first", "last"} {
+	for _, sh := range []string{"first", "last", "note", "last+note"} {
 		if got, want := s.probe("nena-shape:"+sh), "invite_headers=none invite_body=true invite_anchored=true invite_ct=true 200_body=true 200_anchored=true 200_ct=true"; got != want {
 			t.Errorf("%s: %q", sh, got)
 		}
@@ -159,7 +159,7 @@ func TestNENALegitimateSiblingPartsStillCrossWithNoEpilogue(t *testing.T) {
 // taken out the candidate crosses, and the probe sees the trunk receive it.
 func TestProbeDetectsASiblingCandidateNotBeingScreened(t *testing.T) {
 	edge := func(f Files) {
-		weakenJS(t, f, "if (d !== null && (edgeBad(d.pre) || edgeBad(d.post)))", "if (false)")
+		weakenJS(t, f, "if (d !== null && (edgeSiblingBad(d.pre) || edgeSiblingBad(d.post)))", "if (false)")
 	}
 	post := func(f Files) {
 		weakenJS(t, f, `if (mode === "post" && hasCandidate(body))`, "if (false)")

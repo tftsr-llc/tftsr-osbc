@@ -278,6 +278,16 @@ func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) 
 		{Name: "no epilogue, a preamble with a candidate", Fn: "split", CT: mixed, Body: cand + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
 		{Name: "no epilogue, PIDF-LO and EmergencyCallData siblings", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + pidf + ecd + "--b--\r\n"},
 		{Name: "no epilogue, siblings first", Fn: "split", CT: mixed, Body: pidf + ecd + mp("b", "application/sdp", sdp) + "--b--\r\n"},
+		// a sibling part the structure reader cannot read because its encoding hides the content: refused, not passed (fail closed)
+		{Name: "a sibling with a folded Content-Transfer-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\tbase64\r\n\r\nYT1jYW5kaWRhdGU6MSAxIFVEUCAxIHBieDEuY29ycC5pbnRlcm5hbCA0MDAwMCB0eXAgaG9zdA==\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with a Content-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with an unknown Content-Transfer-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with a folded 7bit is read", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\t7bit\r\n\r\nhello\r\n--b--\r\n"},
+		// free text that is not an address, a candidate or a connection line crosses
+		{Name: "free text with a time and a decimal", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "T=12:30:05 caller on floor 2.5\r\nP=4.2 stories\r\n") + "--b--\r\n"},
+		{Name: "gml:pos and a vCard sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "application/pidf+xml", "<gml:pos>42.5 -71.2</gml:pos>") + mp("b", "text/vcard", "BEGIN:VCARD\r\nVERSION:4.0\r\nTEL:+1-555-0100\r\nADR:;;10 Main St;Town;MA;01234;US\r\nEND:VCARD") + "--b--\r\n"},
+		{Name: "a real IPv4 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "o=- 1 1 10.0.0.9\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a real IPv6 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=fe80::1\r\n") + "--b--\r\n", Refuse: true},
 		{Name: "post: host-name candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
 		{Name: "post: mDNS candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "text/plain", mdns) + mp("b", "application/sdp", sdpP) + "--b--\r\n", Refuse: true},
 		{Name: "post: a candidate in the SDP itself", Fn: "post", CT: "application/sdp", Body: sdpP + cand, Refuse: true},

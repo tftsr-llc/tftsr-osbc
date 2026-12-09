@@ -613,11 +613,11 @@ func TestSDPDetectionIsStructuralNotAListOfSpellings(t *testing.T) {
 		`$cT =~ ","`,
 		`$(hdr(Content-Type)[1]) != $null`,
 		`$(cT{s.encode.hexa}) =~ "^(..)*00"`,
-		`$var(bodyhex) =~ "^(..)*00"`,                                     // POSIX regex is blind past a NUL
-		`(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)`,                     // every SDP has IN IP4/IN IP6 in its c= and o= lines
-		`$var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)"`,          // an SDP's own first line, after CR/space/tab too
-		`763d30(..)*(0a|0d|20|09)763d30(0d|0a)`,                           // two of them: refuse, RTPEngine rewrites only the first
-		`content-transfer-encoding[ \t]*:[ \t]*(base64|quoted-printable)`, // an encoded SDP cannot be anchored: refused
+		`$var(bodyhex) =~ "^(..)*00"`,                            // POSIX regex is blind past a NUL
+		`(49|69)(4e|6e)(20|09)+(49|69)(50|70)(34|36)`,            // every SDP has IN IP4/IN IP6 in its c= and o= lines
+		`$var(bodyhex) =~ "^((..)*(0a|0d|20|09))?763d30(0d|0a)"`, // an SDP's own first line, after CR/space/tab too
+		`763d30(..)*(0a|0d|20|09)763d30(0d|0a)`,                  // two of them: refuse, RTPEngine rewrites only the first
+		`content-transfer-encoding[ \t]*:[ \t\r\n]*(base64|quoted-printable)|content-encoding[ \t]*:`, // an encoded SDP cannot be anchored: refused (the value may be folded onto the next line)
 		`$(hdr(Content-Encoding)[1]) != $null`,
 		`$hdr(Content-Encoding)`,
 		`$hdr(e)`,

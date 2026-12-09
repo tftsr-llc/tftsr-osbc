@@ -86,6 +86,10 @@ func bodyOf(m string) string { _, b, _ := strings.Cut(m, "\r\n\r\n"); return b }
 //	leak     an epilogue that is an SDP connection line naming an address
 //	cand     a text/plain part, beside the SDP, with an ICE candidate that names its host (no epilogue: the relay reads this body itself)
 //	mdns     the same with an mDNS name
+//	foldb64  the candidate part is base64 with the Content-Transfer-Encoding value folded onto the next line
+//	gzip     the candidate part has a Content-Encoding header
+//	xcte     the candidate part has an unknown Content-Transfer-Encoding
+//	note     a text/plain part of free text that only looks like an SDP line ("T=12:30:05 caller on floor 2.5")
 //	retx     the trunk sends its 200 a second time, and the second copy is compared with the first
 //	big      a PIDF-LO of about 20 KB (over the 8 KB the checks once could not read)
 //
@@ -142,6 +146,18 @@ func nenaBody(shape, sdpText string) (ct, body string) {
 			host = "5f1d8a2e-3c4b-4d5e-8f60-123456789abc.local"
 		}
 		cmt += part("Content-Type: text/plain\r\n", "a=candidate:1 1 UDP 2130706431 "+host+" 40000 typ host\r\n")
+	}
+	if has("foldb64") || has("gzip") || has("xcte") {
+		h := "Content-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\tbase64\r\n"
+		if has("gzip") {
+			h = "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
+		} else if has("xcte") {
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n"
+		}
+		cmt += part(h, "YT1jYW5kaWRhdGU6MSAxIFVEUCAxIHBieDEuY29ycC5pbnRlcm5hbCA0MDAwMCB0eXAgaG9zdA==")
+	}
+	if has("note") {
+		cmt += part("Content-Type: text/plain\r\n", "T=12:30:05 caller on floor 2.5\r\nP=4.2 stories\r\n")
 	}
 	data := pidf + prov + dev + sub + cmt
 	if has("last") {

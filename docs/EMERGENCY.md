@@ -90,7 +90,10 @@ anchor the media on the relay. The script has no statement that edits any header
   This holds for every shape of multipart, including a top-level `multipart/mixed` with no epilogue, which the relay reads itself: the parts beside the SDP part
   and the preamble are screened the same way (a `text/plain` part with `a=candidate:... pbx1.corp.internal ...` or an mDNS name is refused with 488, nothing reaches the
   trunk). The body that is about to be sent is checked again after the relay on its own: an ICE candidate left anywhere in it is refused, whatever the first screen did.
-  A PIDF-LO or EmergencyCallData part with no such line still crosses byte for byte.
+  A PIDF-LO or EmergencyCallData part with no such line still crosses byte for byte, and so does free text that only looks like an SDP line (`T=12:30:05 caller
+  on floor 2.5`): beside an SDP the relay reads itself, only a candidate, an `IN IP4/IP6` line or a token that is an address is refused.
+- A part of a multipart body whose header says its content is encoded (`Content-Transfer-Encoding` other than 7bit, 8bit or binary, also with the value folded onto
+  the next line, or a `Content-Encoding`): nobody can read it for an address or a candidate, so the INVITE is refused with 488 rather than passed.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 
