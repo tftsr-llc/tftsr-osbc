@@ -95,6 +95,7 @@ RUN set -eux; \
 
 COPY fstab-osbc-appliance /etc/fstab
 COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
+COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
 COPY cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
 
 # SELinux enforcing with the targeted policy. build.sh labels the disk with the policy's file contexts after it is written.
@@ -117,6 +118,7 @@ RUN set -eux; \
     rm -f /var/lib/dbus/machine-id; \
     : > /etc/machine-id; \
     find /var/log -type f -delete; \
+    install -d -m 2755 -o root -g systemd-journal /var/log/journal; \
     rm -rf /root/.bash_history /root/.ssh /var/cache/dnf /var/tmp/* /tmp/*; \
     rm -f /.dockerenv
 # /run/.containerenv is a bind mount of podman during a RUN (it cannot be removed here): build.sh removes it from the exported tree.

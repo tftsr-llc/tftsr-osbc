@@ -4,6 +4,7 @@ package render
 
 import (
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,5 +145,15 @@ func TestAnEarlyOfferSessionIsReleasedWhenItsDialogEndsUnlessABYEDidIt(t *testin
 func TestAnEndedCallGivesItsPortsBackQuickly(t *testing.T) {
 	if got := mustRender(t, base())["rtpengine.conf"]; strings.Count(got, "\ndelete-delay = 5\n") != 1 {
 		t.Errorf("want delete-delay = 5:\n%s", got)
+	}
+}
+
+// The file the relay reads is rendered from the template: the log level must survive the render, on a single SBC and on a node of a pair.
+func TestTheRenderedRelayFileKeepsItsLogLevel(t *testing.T) {
+	for name, pw := range map[string]string{"single": "", "pair": strings.Repeat("a", 64)} {
+		out := rtpengineConf(base(), pw)
+		if !regexp.MustCompile(`(?m)^log-level = 4$`).MatchString(out) {
+			t.Errorf("%s: the rendered rtpengine.conf has no log-level = 4:\n%s", name, out)
+		}
 	}
 }
