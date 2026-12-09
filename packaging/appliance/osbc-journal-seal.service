@@ -1,0 +1,10 @@
+[Unit]
+Description=Make the sealing key of the journal (once)
+After=systemd-journal-flush.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-journal-seal
+
+[Install]
+WantedBy=multi-user.target

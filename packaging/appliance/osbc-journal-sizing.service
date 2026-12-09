@@ -1,0 +1,18 @@
+[Unit]
+Description=Size the journal to the log drive
+Documentation=file:///usr/share/doc/osbc/appliance-README.md
+# only a log drive (see osbc-logdisk) has a mount point of its own
+ConditionPathIsMountPoint=/var/log/journal
+DefaultDependencies=no
+RequiresMountsFor=/var/log/journal
+After=local-fs.target
+Before=systemd-journal-flush.service sysinit.target
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-journal-sizing
+
+[Install]
+WantedBy=sysinit.target

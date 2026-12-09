@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-journal-seal, run by osbc-journal-seal.service at every boot: makes the sealing key of the journal once.
+#
+# The journal is sealed (Seal=yes, forward secure sealing): every 15 minutes the journal files are sealed with a key that is then replaced.
+# What was written BEFORE the last seal cannot be changed afterwards (an entry changed or removed inside a file is found by
+# `journalctl --verify`) unless the verification key is also known; what is written after it is not protected until the next seal. Whole
+# files that are deleted are not found by it. The verification key is made here, once, and kept in /root/journal-verification-key (mode
+# 0600) for the operator: COPY IT OFF THIS MACHINE AND DELETE THE FILE. A key that stays here protects nothing against someone who is
+# root here, and the script says so in the journal at every boot while the file is there.
+#
+# Verify on another machine: copy the journal files (/var/log/journal/<machine id>/*.journal) there and run
+#   journalctl --verify --file=FILE --verify-key=KEY      (do not type the key on this machine: it would be logged)
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+set -C
+
+key=/root/journal-verification-key
+if [ -e "$key" ]; then
+    echo "osbc-journal-seal: WARNING: the verification key of the journal is still in $key: copy it off this machine and delete it, or the sealing protects nothing" >&2
+    exit 0
+fi
+
+[ -s /etc/machine-id ] || { echo "osbc-journal-seal: no machine id" >&2; exit 1; }
+mid=$(cat /etc/machine-id)
+fss=/var/log/journal/$mid/fss
+[ ! -e "$fss" ] || exit 0
+[ -d "/var/log/journal/$mid" ] || { echo "osbc-journal-seal: the journal is not on disk yet" >&2; exit 1; }
+
+if ! journalctl --setup-keys --interval=15min > "$key" 2>&1 || [ ! -s "$key" ]; then
+    # no sealing state without a key somebody has
+    rm -f "$key" "$fss"
+    echo "osbc-journal-seal: the sealing key could not be made" >&2
+    exit 1
+fi
+systemctl restart systemd-journald.service
+journalctl --rotate
+echo "osbc-journal-seal: the journal is sealed; the verification key is in $key: copy it off this machine and delete the file" >&2

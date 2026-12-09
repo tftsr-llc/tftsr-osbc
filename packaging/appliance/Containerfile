@@ -96,6 +96,9 @@ RUN set -eux; \
 COPY fstab-osbc-appliance /etc/fstab
 COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
 COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
+COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/
+COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/
+RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
 COPY cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
 
 # SELinux enforcing with the targeted policy. build.sh labels the disk with the policy's file contexts after it is written.
@@ -107,7 +110,7 @@ RUN set -eux; \
 
 # Boot services. The product's own units are already enabled by packaging/sbc/Containerfile; osbc-api stays for the operator.
 RUN set -eux; \
-    systemctl enable sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
+    systemctl enable osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
 
 # No host identity, no secret: the root account is locked, the SSH host keys and the cloud-init state of a build are removed (the
 # first boot makes them), and the machine id stays empty so that the first boot makes one.

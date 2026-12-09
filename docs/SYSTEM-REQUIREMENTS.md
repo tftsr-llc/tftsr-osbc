@@ -83,6 +83,14 @@ in-memory journal held about five minutes and discarded over 100,000 messages
 every 30 seconds. The appliance keeps its journal on disk, capped at 1 GB and
 always leaving 2 GB of the disk free, so plan for a root disk of at least 20 GB.
 
+For a longer retention add a second disk for the journal (`osbc-logdisk`, see
+`packaging/appliance/README.md`): the journal then uses 90% of it and removes the
+oldest entries only when the space is needed. Size it for the retention the
+deployment must keep: a busy SBC at warning level wrote about 7 relay lines in
+10 minutes under 500 calls, and the signalling log is the larger part. The journal
+is sealed against changes after the fact; the operator keeps the verification key
+off the machine.
+
 ## Virtual machine settings
 
 - Virtio network queues equal to the vCPU count, up to 16.

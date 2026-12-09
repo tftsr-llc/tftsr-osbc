@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-journal-sizing, run by osbc-journal-sizing.service at every boot when /var/log/journal is a mount point of
+# its own (a log drive, see osbc-logdisk): the journal may use 90% of the drive, always leaves 5% of it free, and is not removed because
+# of its age. The settings go in a runtime drop-in (gone with the next boot, made again by this unit), so a machine without a log drive keeps the
+# limits of the image (packaging/appliance/journald-osbc-appliance.conf).
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+dir=/var/log/journal
+conf=/run/systemd/journald.conf.d/60-osbc-logdisk.conf
+
+mountpoint -q "$dir" || exit 0
+size=$(df -B1 --output=size "$dir" | tail -n 1 | tr -d '[:space:]')
+case "$size" in
+'' | *[!0-9]*) echo "osbc-journal-sizing: cannot read the size of $dir" >&2; exit 1 ;;
+esac
+max=$((size / 100 * 90))
+free=$((size / 100 * 5))
+mkdir -p "$(dirname "$conf")"
+# journald keeps at most SystemMaxFiles files of at most SystemMaxFileSize: without these the size above is not reached on a large drive
+# (the defaults are 100 files of 128 MiB at most; files of 512 MiB keep the number of files, which every query opens, small)
+file=536870912
+files=$((max / file + 10))
+printf '[Journal]\nSystemMaxUse=%s\nSystemKeepFree=%s\nSystemMaxFileSize=%s\nSystemMaxFiles=%s\nMaxRetentionSec=0\n' "$max" "$free" "$file" "$files" > "$conf"
+systemctl restart systemd-journald.service

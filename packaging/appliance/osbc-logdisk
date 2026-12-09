@@ -1,0 +1,103 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-logdisk: puts the journal on a drive of its own.
+#
+#   osbc-logdisk DEVICE      e.g. osbc-logdisk /dev/sdb
+#
+# The drive is formatted (xfs), the journal that is on the root disk is moved to it, and it is mounted on /var/log/journal: the entry is
+# added to /etc/fstab here, by the UUID of the new file system and with nosuid,nodev,noexec (a disk that someone else attached is not mounted
+# over the journal because of its label). There is no entry in the image: a machine without a log drive must not wait for one at every boot
+# (the journal flush requires the mount). From then on the journal may use 90% of the drive and is kept until the space is needed
+# (osbc-journal-sizing.service sets it at every boot).
+#
+# It refuses anything but a whole disk with nothing on it and no partitions, a disk that is mounted or is the disk of the root file system,
+# a drive that holds anything (a file system, a partition table, any signature: it is formatted only when blank), and a second log drive.
+# To take the drive away again: stop the journal on it (journalctl --relinquish-var), umount /var/log/journal and remove its line from
+# /etc/fstab; the drive keeps the journal.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+die() {
+    echo "osbc-logdisk: $*" >&2
+    exit 1
+}
+
+[ $# -eq 1 ] || die "usage: osbc-logdisk DEVICE"
+dev=$1
+[ "$(id -u)" = 0 ] || die "run it as root"
+
+mp=/var/log/journal
+fstab=/etc/fstab
+
+[ "$(lsblk -dno TYPE "$dev" 2>/dev/null || true)" = disk ] || die "$dev is not a whole disk (give the disk, not a partition)"
+[ "$(lsblk -nr -o NAME "$dev" 2>/dev/null | wc -l | tr -d '[:space:]')" = 1 ] || die "$dev has partitions or something on top of it: it is not blank, and nothing was changed"
+if [ -n "$(findmnt -rn -S "$dev" 2>/dev/null || true)" ] || [ -n "$(lsblk -nr -o MOUNTPOINT "$dev" 2>/dev/null | tr -d '[:space:]' || true)" ]; then
+    die "$dev is mounted"
+fi
+rootdisk=$(lsblk -no PKNAME "$(findmnt -no SOURCE / 2>/dev/null || true)" 2>/dev/null | head -n 1 || true)
+[ -z "$rootdisk" ] || [ "/dev/$rootdisk" != "$(readlink -f "$dev")" ] || die "$dev is the disk of the root file system"
+if grep -qs "[[:space:]]$mp[[:space:]]" "$fstab"; then
+    die "there is a log drive already (an entry for $mp is in $fstab)"
+fi
+# blkid -p: 0 when it found a signature, 2 when it found nothing. Anything else is an error, not a blank drive.
+rc=0
+blkid -p "$dev" >/dev/null 2>&1 || rc=$?
+case "$rc" in
+2) ;;
+0) die "$dev holds a file system, a partition table or another signature: it is not blank, and nothing was changed" ;;
+*) die "cannot tell whether $dev is blank (blkid exit $rc): nothing was changed" ;;
+esac
+
+# the drive must hold the journal that is on the root disk, with room to grow
+need=$(du -sb "$mp" | cut -f1)
+have=$(blockdev --getsize64 "$dev")
+case "$need$have" in *[!0-9]*) die "cannot read the size of the journal or of $dev: nothing was changed" ;; esac
+[ "$have" -gt $((need * 2)) ] || die "$dev is too small for the journal that is on the root disk ($need bytes): nothing was changed"
+
+tmp=
+bind=
+flush=0
+cleanup() {
+    [ -z "$bind" ] || umount "$bind" 2>/dev/null || true
+    [ -z "$bind" ] || rmdir "$bind" 2>/dev/null || true
+    [ -z "$tmp" ] || umount "$tmp" 2>/dev/null || true
+    [ -z "$tmp" ] || rmdir "$tmp" 2>/dev/null || true
+    # a run that stops after journald was told to keep the journal in memory gives it back to the disk
+    [ "$flush" != 1 ] || journalctl --flush 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# no -f: mkfs.xfs looks for a signature again and refuses
+mkfs.xfs -q "$dev"
+uuid=$(blkid -p -s UUID -o value "$dev")
+[ -n "$uuid" ] || die "the new file system has no UUID"
+tmp=$(mktemp -d)
+mount -o nosuid,nodev,noexec "$dev" "$tmp"
+chown root:systemd-journal "$tmp"
+chmod 2755 "$tmp"
+# journald stops writing under /var (it keeps the journal in /run) while the files are copied, and writes them back when it is flushed
+flush=1
+journalctl --relinquish-var
+cp -a "$mp/." "$tmp/"
+umount "$tmp"
+rmdir "$tmp" || true
+tmp=
+# the entry is made only now that the copy is whole: 10 s, not the default 90, is waited for the drive at a boot (without it the journal flush
+# fails, and the journal stays in memory until the next boot)
+[ -z "$(tail -c1 "$fstab")" ] || echo >> "$fstab"
+printf '# the log drive, made by osbc-logdisk\nUUID=%s  %s  xfs  defaults,nofail,x-systemd.device-timeout=10s,nosuid,nodev,noexec,context=system_u:object_r:var_log_t:s0  0 2\n' "$uuid" "$mp" >> "$fstab"
+systemctl daemon-reload
+mount "$mp"
+# the old files go, now that the drive is mounted: the sealing state left on the root disk would let someone who is root later seal what they changed
+bind=$(mktemp -d)
+mount --bind / "$bind"
+find "$bind$mp/" -mindepth 1 -delete
+umount "$bind"
+rmdir "$bind" || true
+bind=
+journalctl --flush
+flush=0
+systemctl start osbc-journal-sizing.service
+echo "osbc-logdisk: $dev is the log drive; the journal is on it"

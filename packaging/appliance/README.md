@@ -71,3 +71,17 @@ binds `/dev` for the sshd query), and it re-executes itself in a private mount n
 - Every import of the same disk shares its disk, partition and file-system UUIDs. Two appliances on one storage pool must be given
   new UUIDs before they boot (`xfs_admin -U generate` on the root partition, and `sgdisk -G` on the disk) or they must not share
   a pool.
+
+## The journal: a log drive, and sealing
+
+The journal is kept on the root disk (1 GB at most, 2 GB of the disk kept free, 30 days). For a longer retention add a drive of its own:
+
+1. Add a disk to the VM (Proxmox: `qm set <vmid> --scsi1 <storage>:<size>`; any size, the journal may use 90% of it).
+2. `sudo osbc-logdisk /dev/sdb` (the whole disk, not a partition). It refuses a disk that holds anything (a file system, a partition table, any signature) or has partitions, a mounted one, the disk of the root file system and a second log drive. It formats the blank disk (xfs), moves the journal to it (the files, with the sealing state, are removed from the root disk), adds the entry to `/etc/fstab` by the file system's UUID (`nosuid,nodev,noexec`: a disk somebody else attached is not mounted over the journal because of a label) and mounts it on `/var/log/journal`. The image has no entry of its own: a mount that waits for a drive that is not there fails the journal flush and the journal stays in memory.
+3. At every boot `osbc-journal-sizing.service` gives the journal 90% of the drive (with the file count that needs), keeps 5% free and removes nothing because of its age: the oldest entries go only when the space is needed.
+
+To take the drive away: `journalctl --relinquish-var`, `umount /var/log/journal`, remove the line `osbc-logdisk` added from `/etc/fstab` (while it is there and the drive is not, the journal flush fails at every boot). The drive keeps the journal.
+
+**Sealing.** The journal is sealed (forward secure sealing, every 15 minutes): what was written before the last seal cannot be changed or removed inside a file without `journalctl --verify` finding it, even by root, unless the verification key is also known. What was written after the last seal is not protected yet, a file that is deleted whole is not found (a journal of limited size deletes its oldest files by design), and only the journal is covered, not `/var/log/secure` or the audit log. At the first boot `osbc-journal-seal.service` makes the key, once, and leaves the **verification key in `/root/journal-verification-key`: copy it off the machine and delete the file.** Until you do, the unit says so in the journal at every boot, and the sealing protects nothing against someone who is root on the machine. Verify on **another machine**: copy the journal files (`/var/log/journal/<machine id>/*.journal`) there and run `journalctl --verify --file=FILE --verify-key=KEY`. Do not type the key on the appliance: `sudo` would write it in the log it protects, and any local user can read a command line. A copy of a machine made after the first boot has the same key and machine id: make a new machine from the image, not from a copy.
+
+A log drive that is missing or dead at a boot delays that boot by 10 seconds and leaves the journal in memory until the next boot (the journal flush requires the mount); the entry is `nofail`, so the machine comes up. Treat a journal that is not on `/var/log/journal` as an alarm. If the key file was deleted and the log drive is absent at a boot, the next boot makes a new sealing key for the journal of the root disk and leaves it in `/root`.
