@@ -44,7 +44,7 @@ one image (an "aggregate"), each under its own license.
   the first image is published:** mirror the exact source RPMs of every release (Kamailio, RTPEngine, the Rocky and EPEL packages) next
   to the image, and ship a `WRITTEN-OFFER` file in it, valid three years. Until then the image must not be distributed outside the project.
 - *Modification, no linking.* We do not modify Kamailio. We do modify RTPEngine: the package is the upstream tag plus
-  `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch` (upstream commits, GPL-3.0, listed in its header, applied 2026-12-08). The
+  `packaging/rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch` (upstream commits, GPL-3.0, listed in its header, applied 2026-12-08) and `packaging/rtpengine/rtpengine-mr26.3.1.5-redis-endpoint-log.patch` (our own change, GPL-3.0, applied 2026-12-09: three error messages that no longer print a Redis endpoint, which holds a password). The
   corresponding source of the package is therefore the tag **and** the patch and spec: they must be in the source mirror above.
   We ship no custom Kamailio module, and our programs do not link with them. Our generated `osbc-egress.js` runs inside Kamailio's
   JavaScript module and calls Kamailio through its KEMI bindings (`KSR.*`); the FSF treats such bindings as a possible form of linking.

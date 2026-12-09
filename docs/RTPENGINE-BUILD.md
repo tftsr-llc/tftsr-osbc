@@ -39,6 +39,10 @@ spec, release `-2`) backports seven commits that are only on upstream master; th
 - Why: mr26.3.1.5 can close one TCP ng control connection twice (two poller threads). The second `close()` hits whatever has
   been given the file descriptor since, a media socket among others (one-way audio). Clients that hang up without reading the
   answer, or reset the connection, crash the daemon (segmentation fault).
+- A second patch, `rtpengine-mr26.3.1.5-redis-endpoint-log.patch` (release `-3`), is our own: when the daemon cannot parse a Redis
+  endpoint it printed the string, cut at the `@` of `PASSWORD@IP:PORT/DB`, which is the password of the session database of a pair
+  (the journal of the appliance is kept on disk). The three messages now name the option and not the value. An environment variable
+  (`RTPENGINE_REDIS_AUTH_PW`) was tried and rejected: systemd-coredump puts the whole environment of a crashed process into the journal.
 - Left out: upstream `9aa4cd06e` ("missing lock in notify_tcp_client"). It locks `tcp_connections_lock` then the stream,
   while closing a stream locks them the other way round, a deadlock when DTMF notification over TCP (`--dtmf-log-ng-tcp`,
   not set by the SBC) is on. The lock adds nothing: closing takes `tcp_connections_lock` to remove the stream before it closes

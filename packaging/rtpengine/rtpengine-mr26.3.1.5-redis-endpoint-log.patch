@@ -1,0 +1,37 @@
+Local change to sipwise rtpengine mr26.3.1.5 (GPL-3.0, same license as the rest of the package). Not an upstream commit.
+
+When the daemon cannot parse a Redis endpoint (--redis, --redis-write, --redis-subscribe) it prints the string it was given. The parser has already
+cut that string at the "@" of "PASSWORD@IP:PORT/DB", so what is printed is the password. The SBC keeps the password of the session database of a
+high-availability pair in that endpoint, and its journal is kept on disk. The message now names the option and not the value.
+
+diff --git a/daemon/main.c b/daemon/main.c
+index 1bdb1a7..b480e35 100644
+--- a/daemon/main.c
++++ b/daemon/main.c
+@@ -1288,7 +1288,7 @@ static void options(int *argc, char ***argv, charp_ht templates) {
+ 		if (redis_ep_parse(&rtpe_config.redis_ep, &rtpe_config.redis_db, &rtpe_config.redis_hostname,
+ 				&rtpe_config.redis_auth, "RTPENGINE_REDIS_AUTH_PW", redisps))
+ 		{
+-			die("Invalid Redis endpoint [IP:PORT/INT] '%s' (--redis)", redisps);
++			die("Invalid Redis endpoint [IP:PORT/INT] (--redis): the value is not shown, it may hold a password");
+ 		}
+ 	}
+ 
+@@ -1296,7 +1296,7 @@ static void options(int *argc, char ***argv, charp_ht templates) {
+ 		if (redis_ep_parse(&rtpe_config.redis_write_ep, &rtpe_config.redis_write_db, &rtpe_config.redis_write_hostname,
+ 					&rtpe_config.redis_write_auth, "RTPENGINE_REDIS_WRITE_AUTH_PW", redisps_write))
+ 		{
+-			die("Invalid Redis endpoint [IP:PORT/INT] '%s' (--redis-write)", redisps_write);
++			die("Invalid Redis endpoint [IP:PORT/INT] (--redis-write): the value is not shown, it may hold a password");
+ 		}
+ 	}
+ 
+@@ -1307,7 +1307,7 @@ static void options(int *argc, char ***argv, charp_ht templates) {
+ 			rtpe_config.redis_subscribe_db = -1;
+ 			if (redis_ep_parse(&rtpe_config.redis_subscribe_ep, NULL, &rtpe_config.redis_subscribe_hostname,
+ 						&rtpe_config.redis_subscribe_auth,"RTPENGINE_REDIS_SUBSCRIBE_AUTH_PW", redisps_subscribe))
+-				die("Invalid Redis endpoint [IP:PORT/INT] '%s' (--redis-subscribe)", redisps_subscribe);
++				die("Invalid Redis endpoint [IP:PORT/INT] (--redis-subscribe): the value is not shown, it may hold a password");
+ 		}
+ 
+ 	if (rtpe_config.fmt < 0 || rtpe_config.fmt > 2)

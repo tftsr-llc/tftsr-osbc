@@ -976,3 +976,36 @@ func TestAFileDeadlineBoundsEveryRun(t *testing.T) {
 		t.Fatalf("no command ran under the deadline:\n%s", e.logged(t))
 	}
 }
+
+// The daemon prints an endpoint it cannot parse, cut at the "@" of PASSWORD@IP:PORT/DB, which is the password: the package carries a patch
+// that names the option and not the value, and the package is built with it.
+func TestThePackagePatchesTheRedisEndpointMessage(t *testing.T) {
+	const patch = "rtpengine-mr26.3.1.5-redis-endpoint-log.patch"
+	p, err := os.ReadFile(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(p), "\n-\t\t\tdie(\"Invalid Redis endpoint [IP:PORT/INT] '%s'")+strings.Count(string(p), "\n-\t\t\t\tdie(\"Invalid Redis endpoint [IP:PORT/INT] '%s'") != 3 {
+		t.Error("the patch does not take the value out of the three messages")
+	}
+	if strings.Contains(strings.ReplaceAll(string(p), "\n-", "\n"), "+\t\t\tdie(\"Invalid Redis endpoint [IP:PORT/INT] '%s'") {
+		t.Error("the patch still prints the value")
+	}
+	for file, want := range map[string]string{
+		"rtpengine.spec": "Patch1:         " + patch,
+		"Containerfile":  "COPY " + patch + " /root/rpmbuild/SOURCES/",
+		"rpm-current.sh": patch,
+	} {
+		b, err := os.ReadFile(file) //nolint:gosec // fixed names of this directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s does not mention the patch (%q)", file, want)
+		}
+	}
+	spec, _ := os.ReadFile("rtpengine.spec")
+	if !strings.Contains(string(spec), "Release:        3%{?dist}") {
+		t.Error("the release was not raised: a package with the patch must not have the version of one without it")
+	}
+}

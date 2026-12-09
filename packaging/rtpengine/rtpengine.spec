@@ -13,11 +13,12 @@
 
 Name:           ngcp-rtpengine
 Version:        %{upstream_version}
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        The Sipwise NGCP rtpengine media proxy (userspace, no transcoding)
 License:        GPL-3.0-only
 # Upstream fixes not in the tag: a TCP control connection could be closed twice (docs/RTPENGINE-BUILD.md).
 Patch0:         rtpengine-mr26.3.1.5-tcp-close-race.patch
+Patch1:         rtpengine-mr26.3.1.5-redis-endpoint-log.patch
 URL:            https://github.com/sipwise/rtpengine
 Source0:        %{name}-%{version}.tar.gz
 # Copied from the verified upstream checkout (el/rtpengine.sysusers).

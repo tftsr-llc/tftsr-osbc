@@ -40,6 +40,9 @@ func TestAPatchOfTheMediaRelayIsBuiltInAndDeclared(t *testing.T) {
 			}
 		}
 		text := read(t, dir+name)
+		if strings.HasPrefix(text, "Local change to ") { // our own change, not a backport: there are no upstream commits to list
+			continue
+		}
 		head, _, _ := strings.Cut(text, "\nFrom ")
 		var in, from []string
 		for _, m := range listed.FindAllStringSubmatch(head, -1) {

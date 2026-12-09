@@ -43,6 +43,7 @@ RUN dnf -y install dnf-plugins-core epel-release && \
 RUN rpmdev-setuptree
 COPY --from=source /out/ /tmp/src/
 COPY rtpengine-mr26.3.1.5-tcp-close-race.patch /root/rpmbuild/SOURCES/
+COPY rtpengine-mr26.3.1.5-redis-endpoint-log.patch /root/rpmbuild/SOURCES/
 COPY rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
 COPY rtpengine.conf rtpengine-hardening.conf forwarding.sh start.sh rtpengine-forwarding.service rtpengine-forwarding.conf /root/rpmbuild/SOURCES/
 RUN set -eux; \
