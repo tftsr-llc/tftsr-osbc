@@ -51,6 +51,64 @@ Integration tests (real image): every marker form is exempt and every look-alike
 
 Rendering has no clock. Render with `license.Evaluate(...).Entitlements`, never a cached or raw decoded license, and re-render when the state moves from `grace` to `expired`: a rendered configuration with the emergency class keeps running until it is re-rendered. Once the license has expired, any re-render of a configuration that has an `emergency` section fails with `ErrNotLicensed`; the caller needs an explicit policy for that (for example keep the running configuration, raise the critical alarm, and refuse only the edit), because failing the whole render would also stop ordinary call delivery. `cmd/osbc-render` does not take a license yet (it renders as the free tier), so an emergency configuration cannot be deployed with it until it does.
 
+## What crosses the SBC unchanged (the NENA preservation guarantee)
+
+An NG911 border element must not edit what the ESInet and the PSAP say to each other. The SBC is a stateful proxy: it does not terminate the call and
+write a new message, it forwards the one it received. This is the guarantee, what it does not cover, and how each line is tested. It holds in every
+license tier (it is plain proxy behaviour, [LICENSING.md](LICENSING.md)); the free tier makes no 911 promise on top of it.
+
+**The guarantee.** In both directions (caller to trunk and trunk to caller), in the first INVITE, a re-INVITE, an INFO, the BYE, and in provisional and
+final replies, the headers in the first table cross with the same lines they had (the name as written, the value byte for byte, folded lines folded, several
+lines of one name in the same order), and the bodies in the second table cross byte for byte except for the content of the SDP part, which is rewritten to
+anchor the media on the relay. The script has no statement that edits any header in the first table (a static test fails the build if one appears).
+
+| Header | Direction | Preserved | Why and how it is tested |
+|---|---|---|---|
+| `Call-Info` (several lines, a list in one line, a folded line, a lower-case name; purposes `EmergencyCallData.ProviderInfo/ServiceInfo/DeviceInfo/SubscriberInfo/Comment`, `emergency-CallId/IncidentId/ECRF/ProviderInfo/ServiceInfo/DeviceInfo/SubscriberInfo`, and a 4 KB line of 40 values) | both | yes | Never edited by the script. Live: INVITE, re-INVITE, INFO, 180, 200, final replies, BYE. |
+| `Geolocation`, `Geolocation-Routing` | both | yes | Same. A `cid:` URI and an HTTPS URI with `routing-allowed` in one header. |
+| `Geolocation-Error` | trunk to caller (refusals) | yes | 424, 486, 480, 603 with two `Geolocation-Error` lines, `Warning`, `Retry-After`, `Call-Info`, `History-Info`: the caller gets them as sent. |
+| `P-Asserted-Identity` | both | yes | The SBC adds, removes and checks no identity header; the trust boundary is the source ACL and the trunk's `sources`, not a header filter. |
+| `History-Info` | both | yes, with one exception | **Removed on purpose** from a 3xx answer that a trunk with `redirects: block` sent (with `Contact` and `Diversion`; the caller gets a 502 and is not told where to go instead). Pinned by a test so that it cannot widen. |
+| `Resource-Priority`, `Priority` | both | yes | Read to detect an emergency marker; never edited. |
+| `Subject`, `Reason`, `Accept`, `Supported`, `Info-Package` | both | yes | Never edited. |
+| `Content-Type` of the message | both | the value, yes | The multipart Content-Type (boundary and all) is put back as it was sent after the SDP part is rewritten. Its position among the other headers is not part of the guarantee. |
+| `Content-Length` | both | **no, recomputed** | It must describe the body that leaves the SBC (the rewritten SDP has another length), and a missing one is added over UDP. |
+| `Via`, `Record-Route`, `Route`, `Max-Forwards` | both | **no, the SBC's own** | A proxy adds its Via and Record-Route, consumes its Route and decrements Max-Forwards. This is what topology hiding would change (see below). |
+| `Contact` | both | yes, **as sent** | Not rewritten: the far side sees the real Contact of the peer. (Part of the topology-hiding decision.) |
+
+| Body | Direction | Preserved | Why and how it is tested |
+|---|---|---|---|
+| `multipart/mixed` with SDP, `application/pidf+xml`, `application/EmergencyCallData.ProviderInfo+xml`, `...DeviceInfo+xml`, `...SubscriberInfo+xml`, `...Comment+xml` | both | yes, every byte outside the SDP part | Part headers (`Content-ID`, `Content-Disposition`, `Content-Type`), part order, content (LF-only line ends, non-ASCII text, XML text that looks like an SDP line but does not start a line, a 20 KB PIDF-LO), the boundary (also quoted, with a space, `=` and `:`), preamble and epilogue. SDP first or last. In an INVITE, a re-INVITE and a 200. |
+| the same, with the SDP in a nested multipart (`alternative`, `related`, `mixed` in `mixed`) | both | yes | M1, [ROADMAP.md](ROADMAP.md); see the nested-multipart tests. |
+| a body that is not SDP at all (`multipart/mixed` of PIDF-LO and EmergencyCallData, or a PIDF-LO alone) in an INFO | both | yes, the whole body | Live: the INFO from the caller and from the trunk (a location update) arrive equal byte for byte. |
+| the SDP part | both | **no, rewritten** | That is the point of the media relay: the SDP names the relay, not the peer. |
+
+**What is refused on purpose (not preserved, and why).**
+- A line of the shape of an SDP line that names an address, or an ICE candidate, *outside* the SDP part of a body (a PIDF-LO part or an epilogue with a
+  line `c=IN IP4 192.0.2.77`, say): the INVITE is refused with 488, because nothing rewrites it and it would leak the peer's address past the relay. Ordinary
+  location text (civic addresses, `sip:` URIs with an IP address, a `c=IN IP4 ...` that does not start a line) is not affected. A BYE with such a body goes on without the body.
+- A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
+  certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
+
+**Limits of the guarantee (stated, not hidden).**
+- A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory, up to **8192 bytes** of body per call.
+  Over that, the second copy carries a media-less SDP and none of the parts. The first 200 and the caller's ACK are what matter; this only shows when the
+  first 200 never arrived. Pinned by a test; raising the limit costs shared memory per call (an owner decision if the NG911 answers grow).
+- `SUBSCRIBE`, `NOTIFY`, `REFER` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items).
+- The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.
+- Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk
+  address resends the same request (not covered by a live header comparison yet).
+
+**Topology hiding is not part of this guarantee, and is an owner decision.** The SBC does not hide the addresses of one side from the other in `Via`,
+`Record-Route` and `Contact` (the roadmap item and [AUDIOCODES-GAP-ANALYSIS.md](AUDIOCODES-GAP-ANALYSIS.md) section 5 give the cost: `topos` changes
+the addressing model of the whole test probe; `topoh` needs a per-install key). Whichever is chosen must keep the first two tables as they are: header
+passthrough wins over rewriting. Until the decision is made nothing here changes.
+
+**How it is tested.** `internal/render/nena_test.go` (static: the script edits no guarded header, the History-Info exception cannot widen, the scanner
+sees each form of edit) and `internal/render/nena_integration_test.go` with the probe scenarios in `test/siprobe/nena.go` (live: `nena-plain`, `nena-marked` and `nena-final-*`
+compare every header line and every body; `nena-shape:*` covers the multipart shapes; mutations that drop, rewrite or alter a header, alter a part, or take the
+epilogue handling out each make a test fail). Run with `make integration`.
+
 ## Not in this slice
 
 Preemption, reserved CAC capacity, DSCP marking, LoST routing, SIPREC, the alarms and CDR fields (separate items, see [ROADMAP.md](ROADMAP.md)). A `urn:service:sos` Request-URI is detected as a marker, but the call's routing still needs a route for it (the relay refuses a Request-URI that is not the SBC's own address); that belongs to the routing work.

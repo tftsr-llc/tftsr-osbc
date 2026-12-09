@@ -23,6 +23,10 @@
 //	                 for a live call; the call must survive
 //	reuse-callid     a new INVITE reusing a live call's Call-ID and From-tag must be refused
 //	multipart        INVITE with a multipart body (SDP plus a PIDF part) must be anchored and kept intact
+//	nena-marked, nena-plain  an INVITE with the NENA i3 headers and a multipart body (SDP, PIDF-LO, EmergencyCallData parts), a 180, a 200, a re-INVITE,
+//	                 an INFO each way and the trunk's BYE; prints whether each far side received the headers and the body as sent (nena.go)
+//	nena-shape:FLAGS  an INVITE and its 200 with a multipart body of the shape the flags name (last, quoted, pre, epi joined by +); prints whether each crossed
+//	nena-final-<code>  the trunk refuses with a final answer that carries Geolocation-Error and other i3 headers (424, 486, 480, 603)
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
 //	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
 //	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
@@ -2847,6 +2851,10 @@ func main() {
 		os.Exit(1)
 	}
 	var res string
+	if shape, ok := strings.CutPrefix(os.Args[2], "nena-shape:"); ok { // nena-shape:FLAGS, see nenaBody
+		fmt.Println("RESULT " + e.nenaShape(shape))
+		return
+	}
 	// tls-media:<caller>:<answer>:<reinvite>[:end|:bye]; "end" makes the caller ACK the answer and watch for a BYE from the SBC, "bye" makes it ACK and then hang up
 	if parts := strings.Split(os.Args[2], ":"); (len(parts) == 4 || (len(parts) == 5 && (parts[4] == "end" || parts[4] == "bye"))) && parts[0] == "tls-media" {
 		after := ""
@@ -3119,6 +3127,16 @@ func main() {
 		res = e.reuseCallID()
 	case "multipart":
 		res = e.multipart()
+	case "nena-marked", "nena-plain":
+		res = e.nenaCall(strings.TrimPrefix(os.Args[2], "nena-"))
+	case "nena-final-424":
+		res = e.nenaFinal("424 Bad Location Information")
+	case "nena-final-486":
+		res = e.nenaFinal("486 Busy Here")
+	case "nena-final-480":
+		res = e.nenaFinal("480 Temporarily Unavailable")
+	case "nena-final-603":
+		res = e.nenaFinal("603 Decline")
 	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-reply-leak", "nested-mixed", "nested-p183-alt", "nested-p183-related", "nested-p183-mixed-alt":
 		res = e.nested(strings.TrimPrefix(os.Args[2], "nested-"))
 	case "reinvite-reject":
