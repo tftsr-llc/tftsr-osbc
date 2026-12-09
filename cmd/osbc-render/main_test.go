@@ -228,3 +228,27 @@ func TestTheServiceUnitsRepairTheStateBeforeTheyStart(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderInstallsTheJournalRetentionAndSaysJournaldMustRestart(t *testing.T) {
+	root := t.TempDir()
+	with := func(v string) string {
+		return strings.Replace(goodConfig, `"routes"`, `"logging": {"retention_days": `+v+`}, "routes"`, 1)
+	}
+	code, out, errs := run1(t, "", "-config", cfgFile(t, with("90")), "-root", root)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention_days")) //nolint:gosec // test path
+	if err != nil || string(b) != "90\n" {
+		t.Fatalf("%v %q", err, b)
+	}
+	if !strings.Contains(out, "systemctl start osbc-journal-retention.service") {
+		t.Errorf("the output does not say journald reads its files only when it starts:\n%s", out)
+	}
+	if code, _, errs := run1(t, "", "-config", cfgFile(t, with("0")), "-root", t.TempDir()); code != 0 {
+		t.Errorf("an empty value is the default: %s", errs)
+	}
+	if code, _, _ := run1(t, "", "-config", cfgFile(t, with("4000")), "-root", t.TempDir()); code == 0 {
+		t.Error("4000 days was accepted")
+	}
+}

@@ -4,6 +4,7 @@ package cfgstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -922,5 +923,106 @@ func TestAPanicInTheMergeLeavesTheStoreUsable(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the store's lock is still held after a panic in the merge")
+	}
+}
+
+type journalApplier struct {
+	*fakeApplier
+	failed bool
+}
+
+func (j *journalApplier) TakeJournalRestartFailed() bool { f := j.failed; j.failed = false; return f }
+
+func withRetention(c config.Config, days int) config.Config {
+	c.Logging = &config.Logging{RetentionDays: days}
+	return c
+}
+
+// What the store knows of the last apply: the audit record of a commit says whether journald took the new retention.
+func TestTheResultOfACommitSaysWhetherJournaldTookTheRetention(t *testing.T) {
+	fa := &journalApplier{fakeApplier: &fakeApplier{}}
+	s, err := Open(filepath.Join(t.TempDir(), "config"), fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	rev, _ := s.SetCandidate("alice", 0, withRetention(cfg(5060), 90))
+	fa.failed = true
+	v, err := s.Commit("alice", rev, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.JournalRestartFailed {
+		t.Error("the failure did not come back with the result of the commit")
+	}
+	rev, _ = s.SetCandidate("alice", s.CandidateRevision(), withRetention(cfg(5061), 90))
+	if v, err := s.Commit("alice", rev, 0); err != nil || v.JournalRestartFailed {
+		t.Errorf("the next commit still reports it: %v", err)
+	}
+	// a rollback carries its own flag, and the flag never reaches the document of the version
+	fa.failed = true
+	rb, err := s.Rollback("alice", 1)
+	if err != nil || !rb.JournalRestartFailed {
+		t.Errorf("rollback: %v %+v", err, rb)
+	}
+	if b, _ := json.Marshal(rb); strings.Contains(string(b), "journal") {
+		t.Errorf("the flag is in the document of the version: %s", b)
+	}
+}
+
+// The revert at the deadline of an unconfirmed commit changes the retention too, and nobody asked for it: its event says so, with the fields of the commit.
+func TestARevertThatChangesTheLogRetentionSaysSoInItsEvent(t *testing.T) {
+	fa := &journalApplier{fakeApplier: &fakeApplier{}}
+	dir := filepath.Join(t.TempDir(), "config")
+	s, err := Open(dir, fa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	s.now = c.now
+	rev, _ := s.SetCandidate("alice", 0, withRetention(cfg(5060), 365))
+	if _, err := s.Commit("alice", rev, 0); err != nil {
+		t.Fatal(err)
+	}
+	rev, _ = s.SetCandidate("alice", s.CandidateRevision(), withRetention(cfg(5060), 7))
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var events []Event
+	s.SetNotify(func(e Event) { events = append(events, e) })
+	fa.failed = true
+	c.advance(time.Minute)
+	s.Tick()
+	if len(events) != 1 || events[0].Kind != "revert" {
+		t.Fatalf("%+v", events)
+	}
+	d := events[0].Detail
+	if d["retention_days_before"] != "7" || d["retention_days_after"] != "365" || d["retention_lowered"] != "" || d["journal_restart"] != "failed" {
+		t.Errorf("%+v", d)
+	}
+	// and when the revert lowers it
+	rev, _ = s.SetCandidate("alice", s.CandidateRevision(), withRetention(cfg(5060), 3650))
+	if _, err := s.Commit("alice", rev, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	events = nil
+	c.advance(time.Minute)
+	s.Tick()
+	if len(events) != 1 || events[0].Detail["retention_days_before"] != "3650" || events[0].Detail["retention_days_after"] != "365" || events[0].Detail["retention_lowered"] != "true" {
+		t.Errorf("%+v", events)
+	}
+}
+
+func TestRetentionDetailNamesTheChangeAndOnlyAChange(t *testing.T) {
+	if len(RetentionDetail(30, 30, false)) != 0 {
+		t.Error("no change, no fields")
+	}
+	d := RetentionDetail(90, 7, true)
+	if d["retention_days_before"] != "90" || d["retention_days_after"] != "7" || d["retention_lowered"] != "true" || d["journal_restart"] != "failed" {
+		t.Errorf("%v", d)
+	}
+	if d := RetentionDetail(7, 90, false); d["retention_lowered"] != "" || d["journal_restart"] != "" {
+		t.Errorf("%v", d)
 	}
 }

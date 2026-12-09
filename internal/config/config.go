@@ -57,6 +57,8 @@ type Config struct {
 	Emergency *Emergency `json:"emergency,omitempty"`
 	// HA makes this node one of a pair (ha.go). Nil means a single SBC.
 	HA *HA `json:"ha,omitempty"`
+	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
+	Logging *Logging `json:"logging,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -487,6 +489,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Timers.validate(); err != nil {
+		return err
+	}
+	if err := c.Logging.validate(); err != nil {
 		return err
 	}
 	if err := c.Security.validate(c.Listen.All()); err != nil {

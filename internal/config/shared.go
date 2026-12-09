@@ -28,6 +28,8 @@ type Shared struct {
 	Emergency   *Emergency   `json:"emergency,omitempty"`
 	// HA is the policy of the pair: the part of the section that is the same on both nodes.
 	HA *SharedHA `json:"ha,omitempty"`
+	// Logging is the pair's: both nodes keep their journals as long.
+	Logging *Logging `json:"logging,omitempty"`
 }
 
 // SharedHA is the part of the ha section that both nodes have in common.

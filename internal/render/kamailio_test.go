@@ -2102,3 +2102,34 @@ func TestTheSignallingSocketsHaveARoomyReceiveBuffer(t *testing.T) {
 		t.Error("maxbuffer is not set")
 	}
 }
+
+// The retention of the journal is a drop-in of the host (docs/CONFIG.md, logging): there is none until the section is there, and the image's own
+// default (30 days) applies without it.
+func TestTheJournalRetentionIsRenderedOnlyWithALoggingSection(t *testing.T) {
+	files, err := Kamailio(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files["journal-retention-days"]; ok {
+		t.Error("a configuration without a logging section renders a journald drop-in")
+	}
+	c := base()
+	c.Logging = &config.Logging{RetentionDays: 90}
+	files, err = Kamailio(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := files["journal-retention-days"]
+	// only a number: the file is data for the root unit that makes the drop-in of journald, never a drop-in itself
+	if got != "90\n" {
+		t.Errorf("retention file %q", got)
+	}
+	c.Logging = &config.Logging{}
+	files, _ = Kamailio(c)
+	if files["journal-retention-days"] != "30\n" {
+		t.Errorf("an empty logging section must give the default:\n%s", files["journal-retention-days"])
+	}
+	if JournalRetentionPath != "/etc/osbc-journal/retention_days" || JournalDropInPath != "/etc/systemd/journald.conf.d/61-osbc-retention.conf" {
+		t.Errorf("paths %s, %s", JournalRetentionPath, JournalDropInPath)
+	}
+}

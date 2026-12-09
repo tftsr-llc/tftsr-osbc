@@ -12,7 +12,8 @@
     "tls_contexts",
     "interfaces",
     "emergency",
-    "ha"
+    "ha",
+    "logging"
   ],
   "host_bound": [
     "listen",
@@ -126,6 +127,9 @@
       "tcp_port": 5060,
       "tls_port": 5061,
       "tls_context": "main"
+    },
+    "logging": {
+      "retention_days": 90
     },
     "routes": [
       {

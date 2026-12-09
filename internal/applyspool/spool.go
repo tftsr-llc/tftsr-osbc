@@ -27,6 +27,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -134,7 +135,17 @@ type Result struct {
 	NotLicensed bool `json:"not_licensed,omitempty"`
 	// Refused is set for ErrRefused (409, not 500).
 	Refused bool `json:"refused,omitempty"`
+	// JournalRestartFailed is set when the configuration is live but journald did not take a new log retention (the audit record of the change says so).
+	JournalRestartFailed bool `json:"journal_restart_failed,omitempty"`
 }
+
+// journalReporter is what the helper's Applier offers when it restarts journald for the log retention (cfgstore.SystemApplier).
+type journalReporter interface {
+	TakeJournalRestartFailed() bool
+}
+
+// TakeJournalRestartFailed says whether the answer to the last apply said that journald did not take the log retention, and forgets it.
+func (c *Client) TakeJournalRestartFailed() bool { return c.journalFailed.Swap(false) }
 
 // notLicensedError is the error of a refusal for want of a license, as it comes back through the spool: the helper's text, and
 // errors.Is(err, render.ErrNotLicensed).
@@ -160,6 +171,8 @@ type Client struct {
 	Dir     string
 	Timeout time.Duration // DefaultTimeout when zero
 	Poll    time.Duration // 200 ms when zero
+
+	journalFailed atomic.Bool
 }
 
 // Apply writes a request for c and waits for the answer. It returns the helper's error as it was given, or an error that says the helper did not
@@ -239,6 +252,7 @@ func (c *Client) do(req Request, timeout, poll time.Duration) error {
 		}
 		if ok {
 			_ = root.Remove(name)
+			c.journalFailed.Store(res.OK && res.JournalRestartFailed)
 			if !res.OK {
 				if res.NotLicensed {
 					return &notLicensedError{text: res.Error}
@@ -393,6 +407,11 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 			res.Digest = hex.EncodeToString(sum[:])[:16]
 		}
 		aerr = ap.Apply(cfg)
+		if j, ok := ap.(journalReporter); ok {
+			if failed := j.TakeJournalRestartFailed(); aerr == nil {
+				res.JournalRestartFailed = failed
+			}
+		}
 	} else {
 		aerr = perr
 	}

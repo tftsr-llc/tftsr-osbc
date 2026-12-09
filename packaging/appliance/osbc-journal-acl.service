@@ -1,0 +1,16 @@
+# Installed as /usr/lib/systemd/system/osbc-journal-acl.service: the journal is for root, so the ACLs that give a group read access to it are removed at every boot,
+# once the log drive (if there is one) is mounted and before the journal is flushed to it.
+[Unit]
+Description=Remove the ACLs from the journal (it is for root)
+DefaultDependencies=no
+RequiresMountsFor=/var/log/journal
+Before=systemd-journal-flush.service sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-journal-acl
+
+[Install]
+WantedBy=sysinit.target

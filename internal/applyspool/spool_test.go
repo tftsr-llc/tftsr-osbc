@@ -510,3 +510,29 @@ func TestARequestThatMixesAConfirmationWithAConfigurationIsRefused(t *testing.T)
 		}
 	}
 }
+
+type journalApplier struct {
+	fakeApplier
+	failed bool
+}
+
+func (j *journalApplier) TakeJournalRestartFailed() bool { f := j.failed; j.failed = false; return f }
+
+// A journald that did not restart is not a failure of the apply, but the audit record of the service must say it: the answer carries it.
+func TestAJournalRestartThatFailedComesBackWithTheAnswer(t *testing.T) {
+	dir := newSpool(t)
+	ap := &journalApplier{failed: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: 10 * time.Second, Poll: 5 * time.Millisecond}
+	if err := c.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.TakeJournalRestartFailed() || c.TakeJournalRestartFailed() {
+		t.Error("the failure must be reported once")
+	}
+	if err := c.Apply(cfg(5061)); err != nil || c.TakeJournalRestartFailed() {
+		t.Errorf("an apply with no failure reports one: %v", err)
+	}
+}
