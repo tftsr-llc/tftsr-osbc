@@ -381,7 +381,9 @@ func TestEncodedPartsAreRefusedWhereverAndHoweverTheyAreWritten(t *testing.T) {
 	sdp := mpSDP
 	plainPart := mp("b", "text/plain", "x")
 	positions := []pos{
-		{"first", func(h string) string { return "--b\r\n" + hdr(h) + "\r\nxx\r\n" + mp("b", "application/sdp", sdp) + "--b--\r\n" }},
+		{"first", func(h string) string {
+			return "--b\r\n" + hdr(h) + "\r\nxx\r\n" + mp("b", "application/sdp", sdp) + "--b--\r\n"
+		}},
 		{"16th", func(h string) string {
 			return mp("b", "application/sdp", sdp) + strings.Repeat(plainPart, 14) + "--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
 		}},
