@@ -87,6 +87,10 @@ anchor the media on the relay. The script has no statement that edits any header
 - A line of the shape of an SDP line that names an address, or an ICE candidate, *outside* the SDP part of a body (a PIDF-LO part or an epilogue with a
   line `c=IN IP4 192.0.2.77`, say): the INVITE is refused with 488, because nothing rewrites it and it would leak the peer's address past the relay. Ordinary
   location text (civic addresses, `sip:` URIs with an IP address, a `c=IN IP4 ...` that does not start a line) is not affected. A BYE with such a body goes on without the body.
+  This holds for every shape of multipart, including a top-level `multipart/mixed` with no epilogue, which the relay reads itself: the parts beside the SDP part
+  and the preamble are screened the same way (a `text/plain` part with `a=candidate:... pbx1.corp.internal ...` or an mDNS name is refused with 488, nothing reaches the
+  trunk). The body that is about to be sent is checked again after the relay on its own: an ICE candidate left anywhere in it is refused, whatever the first screen did.
+  A PIDF-LO or EmergencyCallData part with no such line still crosses byte for byte.
 - A body of 32000 bytes or more, or an SDP in a method that is not an offer or an answer (INFO, BYE, OPTIONS: 415), or SDP the checks cannot read with
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 
