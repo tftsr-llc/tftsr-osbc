@@ -68,6 +68,107 @@ An `otlp` channel in the alarm channels file sends the alarm events as log recor
 metrics (gauges, and cumulative monotonic sums for the counters) to a collector's OTLP/HTTP endpoint over HTTPS, in the JSON encoding, with an optional
 bearer token. Point a collector's `otlp` receiver (HTTP, port 4318) at it and export from there to whatever you use.
 
+## Shipping the journal (OpenTelemetry, Elasticsearch/Kibana, Loki)
+
+The metrics, the alarm events and the audit log have their own channels above. The system logs (the systemd journal: the signalling service, the media relay, the
+management service, the kernel, sshd, sudo) are shipped by `osbc-logfwd` (`osbc-logfwd.service`), an optional service that sends the journal to an OpenTelemetry
+Collector as OTLP logs (OTLP/HTTP, JSON encoding, HTTPS only, the server's certificate always checked, an optional bearer token, an optional client certificate).
+The collector exports them to Elasticsearch (Kibana), Loki or anything else it has an exporter for. The service is in the image and enabled, and does nothing until
+`/etc/osbc-logfwd/logship.json` exists (the unit has `ConditionPathExists`).
+
+**Privacy.** The journal holds whatever the programs write: SIP addresses and numbers (callers and callees), usernames, IP addresses, command lines in `sudo` lines,
+and, when a program has a bug or a debug level is on, secrets. Everything at or above `min_priority` leaves the machine. Point it only at a collector you control, over
+TLS (there is no plain HTTP option), keep the token and the collector's storage as protected as the journal itself, and lower the amount with `min_priority` and `units`.
+It is not a replacement for the audit log forwarding (OPERATIONS.md): the journal can be changed by root on this machine, a copy elsewhere is what makes it evidence.
+
+### Setting it up
+
+```sh
+install -d -m 0750 -o root -g osbc-logfwd /etc/osbc-logfwd          # the image makes it already
+install -m 0644 collector-ca.pem /etc/osbc-logfwd/ca.pem            # only if the collector's certificate is not from a public CA
+(umask 077; printf "%s\n" "$TOKEN" > /etc/osbc-logfwd/token); chown osbc-logfwd:osbc-logfwd /etc/osbc-logfwd/token   # letters, digits and - . _ ~ + / = only
+install -m 0640 -o root -g osbc-logfwd logship.json /etc/osbc-logfwd/logship.json
+runuser -u osbc-logfwd -- osbc-logfwd check                         # reads the file and every file it names; no network
+systemctl restart osbc-logfwd
+```
+
+`/etc/osbc-logfwd/logship.json`, read with the rules of the other configuration files (a plain file, not a link, not writable by group or others, at most 64 KiB, one
+JSON document, a key it does not know is an error). The files it names follow the rules of the alarm channels ([ALARMS.md](ALARMS.md)): plain files, no links, not writable
+by group or others, and the token and the client key readable by their owner only (mode 0600, owned by `osbc-logfwd`).
+
+| key | default | |
+|---|---|---|
+| `url` | required | the collector, `https://host:4318` (a path prefix is allowed); the records go to `<url>/v1/logs`. No user name, query or fragment |
+| `server_name` | the host of `url` | the name the collector's certificate must be valid for |
+| `ca_file` | the system's authorities | the authorities that sign the collector's certificate |
+| `cert_file`, `key_file` | none | a client certificate (mTLS); both or neither |
+| `bearer_file` | none | a file with a bearer token, sent as `Authorization: Bearer ...` |
+| `min_priority` | `6` | the least important entries shipped, as a syslog priority: 0 emergency, 3 error, 4 warning, 5 notice, 6 info, 7 debug. `6` ships everything but debug; `4` warnings and worse |
+| `units` | all | only these units (`["kamailio.service", "rtpengine.service", "osbc-api.service", "sshd.service"]`); each a unit name of letters, digits and `: _ . @ -`. Kernel messages have no unit: leave `units` out to get them |
+| `from_start` | `false` | at the first start (no saved position) ship the whole journal; otherwise only what is written after the start |
+| `batch_size` | `200` | the most entries in one request (1 to 2000; a request is also closed at 1 MiB) |
+| `batch_seconds` | `5` | the longest an entry waits for its batch to fill (1 to 300) |
+
+A record carries: the time of the entry, the severity (priority 0-1 FATAL 21, 2 ERROR2 18, 3 ERROR 17, 4 WARN 13, 5 INFO2 10, 6 INFO 9, 7 DEBUG 5), the message as the body, and the
+attributes `systemd.unit`, `syslog.identifier`, `process.pid`, `journal.transport`, `journal.boot_id`, `journal.hostname`, and the fields journald sets itself and a sender cannot choose (`process.executable.name`, `process.executable.path`, `journal.uid`, `journal.gid`: use them to tell a real `sshd` from a message that only claims to be one). Only the system journal is read (`journalctl --system`), not the users' own; the resource has `service.name` = `osbc`,
+`host.name` and `service.version`. A message that is not text (journald gives it as bytes) is shipped as text with the bytes that are not UTF-8 replaced; a message over 64 KiB is
+cut and ends in `[truncated]` (and the record has `log.truncated`); other fields are cut at 1 KiB. Newlines and quotes are carried in the JSON as they are. The journal cursor is not shipped.
+
+What is **not** shipped: entries below `min_priority` or outside `units`; `/var/log/secure`, the audit log (it has its own forwarding) and files other than the journal; an entry of more than
+4 MiB in `journalctl`'s output (dropped and counted); an entry the collector refuses itself (HTTP 400, 413 or 422), which is dropped and counted after the batch has been cut down to it.
+The saved position is `/var/lib/osbc-logfwd/cursor` and the status `/var/lib/osbc-logfwd/status.json` (the last success and error, the counts shipped and dropped; no message).
+Remove `cursor` to start again from the end of the journal (or from the start with `from_start`).
+
+**When the collector is away.** A batch is sent again after 1 s, 2 s, 4 s and so on up to 60 s until the collector answers 2xx, and the saved position moves only then. Meanwhile
+nothing more is read: `journalctl` waits on its pipe, so the shipper holds one batch in memory (at most 1 MiB) however long the outage is, and what the collector missed is read
+from the journal afterwards. The journal itself limits what can be caught up: entries that the journal's size or age limit removes during a long outage are gone ([SYSTEM-REQUIREMENTS.md](SYSTEM-REQUIREMENTS.md#logging)).
+Delivery is at least once: after a crash or a stop between the collector's answer and the saved position, the last batch (at most `batch_size` entries) is sent again; Elasticsearch gets duplicates
+unless you derive the document id (a collector `transform` processor) from `journal.boot_id`, the time and the message.
+
+**The network.** The service connects out to the collector's HTTPS port (TCP 4318 in the example) and listens on nothing. The SBC's own nftables rules filter incoming traffic only (no output chain), so the
+host's outbound HTTPS is not blocked by the appliance; if a firewall in front of the machine filters outbound traffic, allow the management network's address of the SBC to the collector on that port.
+(The unit limits the service to `AF_INET`, `AF_INET6` and `AF_UNIX` and forbids binding; systemd cannot limit a service to one destination port.)
+
+### A minimal OpenTelemetry Collector (contrib) configuration
+
+An example, to be adjusted to the version of the collector you run (check the README of each component; it was not run against a live collector for this document).
+
+```yaml
+extensions:
+  bearertokenauth:                  # the collector checks the token osbc-logfwd sends
+    token: "${env:OSBC_LOGS_TOKEN}"
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: /etc/otelcol/tls/server.crt
+          key_file: /etc/otelcol/tls/server.key
+        auth:
+          authenticator: bearertokenauth
+processors:
+  batch: {}
+exporters:
+  elasticsearch:                    # Kibana reads the index
+    endpoints: ["https://elasticsearch.example.org:9200"]
+    api_key: "${env:ELASTIC_API_KEY}"
+    logs_index: osbc-logs
+  otlphttp/loki:                    # the alternative: Loki's native OTLP endpoint
+    endpoint: https://loki.example.org:3100/otlp
+service:
+  extensions: [bearertokenauth]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [elasticsearch]    # or [otlphttp/loki], or both
+```
+
+The matching `logship.json`: `{"url": "https://otel.example.org:4318", "ca_file": "/etc/osbc-logfwd/ca.pem", "bearer_file": "/etc/osbc-logfwd/token", "min_priority": 5}`.
+In Loki the resource attributes `service.name` and `host.name` become labels; `systemd.unit` is promoted with Loki's `otlp_config` if you want it as a label. In Kibana, `service.name: osbc` and
+`systemd.unit` find a service. Follow-up (not in this release): the management API does not show the shipper's status yet; look at `status.json` or `journalctl -u osbc-logfwd`.
+
 ## Alert rules (examples)
 
 ```yaml
