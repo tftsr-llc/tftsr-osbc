@@ -46,9 +46,46 @@ func writeFile(t *testing.T, p, body string, mode os.FileMode) string {
 	return p
 }
 
+// safeBuf is a bytes.Buffer that the running program may write while the test reads it.
+type safeBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// asUID makes the program see the given effective uid, whoever runs the tests (CI runs them as root).
+func asUID(t *testing.T, uid int) {
+	t.Helper()
+	old := geteuid
+	geteuid = func() int { return uid }
+	t.Cleanup(func() { geteuid = old })
+}
+
+func TestItRefusesToRunAsRoot(t *testing.T) {
+	asUID(t, 0)
+	d := t.TempDir()
+	cfg := writeFile(t, filepath.Join(d, "logship.json"), `{"url":"https://collector.example:4318"}`, 0o640)
+	var stderr safeBuf
+	if rc := realMain(context.Background(), []string{"run", "-config", cfg, "-state", d}, io.Discard, &stderr, logfwd.Options{}); rc != 1 || !strings.Contains(stderr.String(), "does not run as root") {
+		t.Errorf("rc %d, stderr %q", rc, stderr.String())
+	}
+}
+
 // The whole program against a local TLS collector and a fake journalctl: the request arrives over HTTPS with the token, the entries are in it, and the
 // position is saved.
 func TestItShipsTheJournalToATLSCollector(t *testing.T) {
+	asUID(t, 1000)
 	c := &collector{}
 	srv := httptest.NewTLSServer(c)
 	defer srv.Close()
@@ -65,7 +102,7 @@ func TestItShipsTheJournalToATLSCollector(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	var stderr bytes.Buffer
+	var stderr safeBuf
 	done := make(chan int, 1)
 	go func() {
 		done <- realMain(ctx, []string{"run", "-config", cfg, "-state", state}, io.Discard, &stderr, logfwd.Options{Journalctl: jctl, MinBackoff: 5 * time.Millisecond})
@@ -101,6 +138,7 @@ func TestItShipsTheJournalToATLSCollector(t *testing.T) {
 }
 
 func TestACollectorWithAnUnknownCertificateIsNotTrusted(t *testing.T) {
+	asUID(t, 1000)
 	c := &collector{}
 	srv := httptest.NewTLSServer(c)
 	defer srv.Close()
@@ -111,7 +149,7 @@ func TestACollectorWithAnUnknownCertificateIsNotTrusted(t *testing.T) {
 	jctl := writeFile(t, filepath.Join(d, "journalctl"), "#!/bin/sh\ncat '"+data+"'\nexit 0\n", 0o700)
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
 	defer cancel()
-	var stderr bytes.Buffer
+	var stderr safeBuf
 	_ = realMain(ctx, []string{"run", "-config", cfg, "-state", d}, io.Discard, &stderr, logfwd.Options{Journalctl: jctl, MinBackoff: 5 * time.Millisecond})
 	c.mu.Lock()
 	defer c.mu.Unlock()

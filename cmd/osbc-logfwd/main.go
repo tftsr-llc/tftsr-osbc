@@ -23,6 +23,9 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/logfwd"
 )
 
+// geteuid is os.Geteuid; the tests change it (CI runs them as root).
+var geteuid = os.Geteuid
+
 const (
 	defaultConfig = "/etc/osbc-logfwd/logship.json"
 	defaultState  = "/var/lib/osbc-logfwd"
@@ -68,7 +71,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer, opt 
 		_, _ = fmt.Fprintln(stdout, "osbc-logfwd: the configuration is valid")
 		return 0
 	}
-	if os.Geteuid() == 0 {
+	if geteuid() == 0 {
 		_, _ = fmt.Fprintln(stderr, "osbc-logfwd: it does not run as root: the unit runs it as the user osbc-logfwd (a state file of root would stop the service)")
 		return 1
 	}
