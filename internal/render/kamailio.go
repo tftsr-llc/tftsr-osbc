@@ -1950,7 +1950,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		files["osbc.nft"] = fw
 	}
 	if j := JournalRetention(c); j != "" {
-		files["journald-retention.conf"] = j
+		files["journal-retention-days"] = j
 	}
 	if len(d.Hosts) > 0 {
 		files["osbc-dns.sh"] = dnsScript(d.Hosts)

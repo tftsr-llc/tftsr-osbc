@@ -247,11 +247,17 @@ sshd_enabled() { enabled_at_boot sshd.service; }
 # an ACL (the tmpfiles.d file of the image has none of the vendor's, and a tree that was booted has none on the directories); the unit that removes the ACLs at
 # every boot is enabled.
 journal_sealed_on_disk() {
-    c="$root/usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf"
-    grep -qx 'Seal=yes' "$c" && grep -qx 'Storage=persistent' "$c"
+    c="$root/usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf"
+    grep -qx 'Seal=yes' "$c" && grep -qx 'Storage=persistent' "$c" &&
+        grep -qx 'ExecStartPost=-/usr/sbin/osbc-journal-check' "$root/usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf" &&
+        [ -x "$root/usr/sbin/osbc-journal-check" ]
 }
-journal_drop_in_link() {
-    [ "$(readlink "$root/etc/systemd/journald.conf.d/61-osbc-retention.conf" 2>/dev/null)" = /etc/osbc-journal/retention.conf ]
+# The helper that installs the configuration writes a number in /etc/osbc-journal; the drop-in of journald is made by the unit, so it is no link, and there is no
+# drop-in in the image until a retention is configured.
+journal_retention_unit() {
+    [ -f "$root/usr/lib/systemd/system/osbc-journal-retention.service" ] && [ -x "$root/usr/sbin/osbc-journal-retention" ] &&
+        [ -d "$root/etc/osbc-journal" ] && [ ! -L "$root/etc/systemd/journald.conf.d/61-osbc-retention.conf" ] &&
+        [ ! -e "$root/etc/osbc-journal/retention_days" ]
 }
 journal_has_no_group_acls() {
     ! grep -Eq '^a\+?[[:space:]]+/(var|run)/log/journal' "$root/etc/tmpfiles.d/systemd.conf" || return 1
@@ -317,8 +323,8 @@ check "cloud-init's units run at boot" cloud_init_units
 check "cloud-init is installed" cloud_init_installed
 check "cloud-init reads the Proxmox cloud-init drive (NoCloud)" cloud_init_nocloud
 check "cloud-init's ntp module is off (the product's chrony.conf stays)" cloud_init_no_ntp
-check "the journal is sealed and kept on disk (Seal=yes, Storage=persistent)" journal_sealed_on_disk
-check "the retention drop-in of journald is a link to /etc/osbc-journal/retention.conf" journal_drop_in_link
+check "the journal is sealed and kept on disk (99-osbc-enforce.conf), and checked after every start of journald" journal_sealed_on_disk
+check "the retention unit is installed, the drop-in of journald is no link and no retention is set in the image" journal_retention_unit
 check "no ACL gives adm or wheel read access to the journal" journal_has_no_group_acls
 check "the unit that removes the ACLs of the journal is enabled" journal_acl_unit_enabled
 check "sshd runs at boot" sshd_enabled

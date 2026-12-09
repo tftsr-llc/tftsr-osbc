@@ -905,12 +905,12 @@ func TestAnotherRootThanTheHostsGetsTheModeButNoGroup(t *testing.T) {
 
 func withJournal() render.Files {
 	f := files()
-	f["journald-retention.conf"] = "[Journal]\nMaxRetentionSec=90day\n"
+	f["journal-retention-days"] = "90\n"
 	return f
 }
 
 func TestTheJournalRetentionIsInstalledAsAnOptionalJournaldDropIn(t *testing.T) {
-	tg, ok := targets["journald-retention.conf"]
+	tg, ok := targets["journal-retention-days"]
 	if !ok || "/"+tg.path != render.JournalRetentionPath || !tg.optional || tg.keep || tg.group != "" {
 		t.Errorf("target %+v, want the optional world readable file at %s", tg, render.JournalRetentionPath)
 	}
@@ -918,12 +918,12 @@ func TestTheJournalRetentionIsInstalledAsAnOptionalJournaldDropIn(t *testing.T) 
 	if _, err := Install(root, withJournal()); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(root, "etc/osbc-journal/retention.conf")
-	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), "90day") { //nolint:gosec // test path
+	p := filepath.Join(root, "etc/osbc-journal/retention_days")
+	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), "90") { //nolint:gosec // test path
 		t.Fatalf("%v %q", err, b)
 	}
 	// leaving the section out removes the file: the image's default applies again
-	if changed, err := Install(root, files()); err != nil || !slices.Contains(changed, "journald-retention.conf") {
+	if changed, err := Install(root, files()); err != nil || !slices.Contains(changed, "journal-retention-days") {
 		t.Fatalf("%v %v", err, changed)
 	}
 	if _, err := os.Stat(p); err == nil {

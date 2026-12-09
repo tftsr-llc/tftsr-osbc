@@ -44,19 +44,19 @@ func modeOf(name string) os.FileMode {
 // the user that ran the installer (root on the SBC): none holds a secret except the relay's file (the password of the session database of a pair: mode 0640,
 // the relay's group), and Kamailio must be able to read them once it runs unprivileged, but it must never be able to change them.
 var targets = map[string]target{
-	"kamailio.cfg":            {path: "etc/kamailio/kamailio.cfg"},
-	"routes.cfg":              {path: "etc/kamailio/routes.cfg"},
-	"osbc-egress.js":          {path: "etc/kamailio/osbc-egress.js"},
-	"osbc-dns.sh":             {path: "etc/kamailio/osbc-dns.sh", optional: true},
-	"kamailio.sysconfig":      {path: "etc/sysconfig/kamailio"},
-	"tls.cfg":                 {path: "etc/kamailio/tls.cfg", optional: true},
-	"dispatcher.list":         {path: "etc/kamailio/dispatcher.list", optional: true},
-	"routes.dbtext":           {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
-	"maint.dbtext":            {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
-	"osbc.nft":                {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
-	"journald-retention.conf": {path: "etc/osbc-journal/retention.conf", optional: true},                                   // how long the journal is kept; absent without a logging section (the image's 30 days apply)
-	"valkey.conf":             {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
-	"rtpengine.conf":          {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
+	"kamailio.cfg":           {path: "etc/kamailio/kamailio.cfg"},
+	"routes.cfg":             {path: "etc/kamailio/routes.cfg"},
+	"osbc-egress.js":         {path: "etc/kamailio/osbc-egress.js"},
+	"osbc-dns.sh":            {path: "etc/kamailio/osbc-dns.sh", optional: true},
+	"kamailio.sysconfig":     {path: "etc/sysconfig/kamailio"},
+	"tls.cfg":                {path: "etc/kamailio/tls.cfg", optional: true},
+	"dispatcher.list":        {path: "etc/kamailio/dispatcher.list", optional: true},
+	"routes.dbtext":          {path: "etc/kamailio/dbtext/osbc_routes", optional: true},
+	"maint.dbtext":           {path: "etc/kamailio/dbtext/osbc_maint", optional: true, keep: true, once: true},            // whether the SBC is quiesced: the operator's, once it is there
+	"osbc.nft":               {path: "etc/osbc-firewall/osbc.nft", optional: true},                                        // the firewall rules of the interface roles; absent without interfaces
+	"journal-retention-days": {path: "etc/osbc-journal/retention_days", optional: true},                                   // how long the journal is kept; absent without a logging section (the image's 30 days apply)
+	"valkey.conf":            {path: "etc/valkey/valkey.conf", optional: true, keep: true},                                // the session database of a node of a pair; the package owns the file until a pair is configured
+	"rtpengine.conf":         {path: "etc/rtpengine/rtpengine.conf", optional: true, keep: true, group: "ngcp-rtpengine"}, // holds the password of the session database of a pair, so the relay's group reads it and nobody else. // the relay package owns the file: with a remote relay the file set lacks it and whatever is there stays
 }
 
 // maxInstalled bounds how much of an installed file Installed reads.

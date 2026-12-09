@@ -2110,7 +2110,7 @@ func TestTheJournalRetentionIsRenderedOnlyWithALoggingSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := files["journald-retention.conf"]; ok {
+	if _, ok := files["journal-retention-days"]; ok {
 		t.Error("a configuration without a logging section renders a journald drop-in")
 	}
 	c := base()
@@ -2119,16 +2119,17 @@ func TestTheJournalRetentionIsRenderedOnlyWithALoggingSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := files["journald-retention.conf"]
-	if !strings.Contains(got, "\n[Journal]\nMaxRetentionSec=90day\n") {
-		t.Errorf("drop-in:\n%s", got)
+	got := files["journal-retention-days"]
+	// only a number: the file is data for the root unit that makes the drop-in of journald, never a drop-in itself
+	if got != "90\n" {
+		t.Errorf("retention file %q", got)
 	}
 	c.Logging = &config.Logging{}
 	files, _ = Kamailio(c)
-	if !strings.Contains(files["journald-retention.conf"], "MaxRetentionSec=30day\n") {
-		t.Errorf("an empty logging section must give the default:\n%s", files["journald-retention.conf"])
+	if files["journal-retention-days"] != "30\n" {
+		t.Errorf("an empty logging section must give the default:\n%s", files["journal-retention-days"])
 	}
-	if JournalRetentionPath != "/etc/osbc-journal/retention.conf" || JournalDropInLink != "/etc/systemd/journald.conf.d/61-osbc-retention.conf" {
-		t.Errorf("paths %s, %s", JournalRetentionPath, JournalDropInLink)
+	if JournalRetentionPath != "/etc/osbc-journal/retention_days" || JournalDropInPath != "/etc/systemd/journald.conf.d/61-osbc-retention.conf" {
+		t.Errorf("paths %s, %s", JournalRetentionPath, JournalDropInPath)
 	}
 }

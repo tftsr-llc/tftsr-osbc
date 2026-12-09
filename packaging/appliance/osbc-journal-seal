@@ -17,13 +17,6 @@ export PATH
 umask 077
 set -C
 
-# The sealing and the place of the journal are the image's (50-osbc-appliance.conf). A drop-in anywhere that switches them off is said in the journal at every
-# boot (the unit does not fail: the machine goes on, and the operator is told).
-effective=$(systemd-analyze cat-config systemd/journald.conf 2>/dev/null || true)
-setting() { printf '%s\n' "$effective" | grep "^$1=" | tail -n 1 | cut -d= -f2- || true; }
-[ "$(setting Seal)" = yes ] || echo "osbc-journal-seal: WARNING: the effective journal configuration does not have Seal=yes: the journal is not sealed (check systemd-analyze cat-config systemd/journald.conf)" >&2
-[ "$(setting Storage)" = persistent ] || echo "osbc-journal-seal: WARNING: the effective journal configuration does not have Storage=persistent: the journal may be lost at a reboot (check systemd-analyze cat-config systemd/journald.conf)" >&2
-
 key=/root/journal-verification-key
 if [ -e "$key" ]; then
     echo "osbc-journal-seal: WARNING: the verification key of the journal is still in $key: copy it off this machine and delete it, or the sealing protects nothing" >&2

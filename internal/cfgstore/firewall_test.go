@@ -381,8 +381,8 @@ func TestAChangeOfTheLogRetentionRestartsJournaldAndNothingElse(t *testing.T) {
 	if journal != 1 || st.restarts != 1 || st.checks != 1 {
 		t.Fatalf("journald restarts %d, signalling restarts %d, checks %d: only journald is to be restarted", journal, st.restarts, st.checks)
 	}
-	b, _ := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention.conf")) //nolint:gosec // test path
-	if !strings.Contains(string(b), "MaxRetentionSec=90day") {
+	b, _ := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention_days")) //nolint:gosec // test path
+	if string(b) != "90\n" {
 		t.Errorf("drop-in: %q", b)
 	}
 	if err := a.Apply(c); err != nil || journal != 1 {
@@ -404,7 +404,7 @@ func TestAJournaldThatDoesNotRestartDoesNotFailTheApply(t *testing.T) {
 }
 
 func TestTheJournaldRestartIsAFixedCommandAndRunsAfterTheServicesCameUp(t *testing.T) {
-	if strings.Join(restartJournalCommand, " ") != "/usr/bin/systemctl restart systemd-journald.service" {
+	if strings.Join(restartJournalCommand, " ") != "/usr/bin/systemctl start osbc-journal-retention.service" {
 		t.Errorf("%v", restartJournalCommand)
 	}
 	a, st, _ := newApplier(t)
@@ -428,5 +428,23 @@ func TestTheJournaldRestartIsAFixedCommandAndRunsAfterTheServicesCameUp(t *testi
 	}
 	if slices.Contains(order, "journald") {
 		t.Errorf("journald was restarted for a change that was put back: %v", order)
+	}
+}
+
+func TestAJournaldThatDoesNotRestartIsToldToTheCaller(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.RestartJournal = func(context.Context) error { return errors.New("Unit osbc-journal-retention.service not found") }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if !a.TakeJournalRestartFailed() || a.TakeJournalRestartFailed() {
+		t.Error("the failure must be reported once")
+	}
+	c.Logging.RetentionDays = 8
+	a.RestartJournal = func(context.Context) error { return nil }
+	if err := a.Apply(c); err != nil || a.TakeJournalRestartFailed() {
+		t.Errorf("%v", err)
 	}
 }

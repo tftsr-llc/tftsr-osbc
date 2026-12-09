@@ -3,7 +3,7 @@
 [Unit]
 Description=Remove the ACLs from the journal (it is for root)
 DefaultDependencies=no
-After=local-fs.target
+RequiresMountsFor=/var/log/journal
 Before=systemd-journal-flush.service sysinit.target
 Conflicts=shutdown.target
 Before=shutdown.target

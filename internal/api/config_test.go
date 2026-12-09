@@ -492,22 +492,22 @@ func TestTheAuditRecordNamesAChangeOfTheLogRetention(t *testing.T) {
 	}
 	put(0, 0)
 	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1})
-	if _, ok := h.records(1)[0].Detail["retention_days"]; ok {
+	if _, ok := h.records(1)[0].Detail["retention_days_before"]; ok {
 		t.Errorf("a commit that leaves the retention alone names it: %+v", h.records(1)[0])
 	}
 	put(1, 90)
 	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2})
-	if got := h.records(1)[0].Detail["retention_days"]; got != "30->90" {
-		t.Errorf("retention_days %q, want 30->90: %+v", got, h.records(1)[0])
+	if d := h.records(1)[0].Detail; d["retention_days_before"] != "30" || d["retention_days_after"] != "90" || d["retention_lowered"] != "" {
+		t.Errorf("raised: %+v", d)
 	}
 	put(2, 7)
 	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 3})
-	if got := h.records(1)[0].Detail["retention_days"]; got != "90->7" {
-		t.Errorf("retention_days %q, want 90->7", got)
+	if d := h.records(1)[0].Detail; d["retention_days_before"] != "90" || d["retention_days_after"] != "7" || d["retention_lowered"] != "true" {
+		t.Errorf("lowered: %+v", d)
 	}
 	h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: 2})
 	rec := h.records(1)[0]
-	if rec.Action != "config.rollback" || rec.Detail["retention_days"] != "7->90" {
+	if rec.Action != "config.rollback" || rec.Detail["retention_days_before"] != "7" || rec.Detail["retention_days_after"] != "90" || rec.Detail["retention_lowered"] != "" {
 		t.Errorf("a rollback: %+v", rec)
 	}
 }

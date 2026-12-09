@@ -238,11 +238,11 @@ func TestRenderInstallsTheJournalRetentionAndSaysJournaldMustRestart(t *testing.
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	b, err := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention.conf")) //nolint:gosec // test path
-	if err != nil || !strings.Contains(string(b), "MaxRetentionSec=90day") {
+	b, err := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention_days")) //nolint:gosec // test path
+	if err != nil || string(b) != "90\n" {
 		t.Fatalf("%v %q", err, b)
 	}
-	if !strings.Contains(out, "systemctl restart systemd-journald") {
+	if !strings.Contains(out, "systemctl start osbc-journal-retention.service") {
 		t.Errorf("the output does not say journald reads its files only when it starts:\n%s", out)
 	}
 	if code, _, errs := run1(t, "", "-config", cfgFile(t, with("0")), "-root", t.TempDir()); code != 0 {

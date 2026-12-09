@@ -20,7 +20,7 @@ ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
 TimeoutStartSec=600
 UMask=0022
 
-# What it needs is to write /etc/kamailio, /etc/rtpengine, /etc/sysconfig, /etc/osbc-firewall (the firewall rules: osbc-firewall.service loads them, so the helper needs no capability) and /etc/osbc-journal (the retention of the journal, logging.retention_days: the image links the drop-in of journald to the file there; the helper may not write the drop-ins of journald themselves, and restarts journald through systemd), run kamailio -c and ask systemd to restart a service. It is root because
+# What it needs is to write /etc/kamailio, /etc/rtpengine, /etc/sysconfig, /etc/osbc-firewall (the firewall rules: osbc-firewall.service loads them, so the helper needs no capability) and /etc/osbc-journal (the retention of the journal, logging.retention_days: a number: osbc-journal-retention.service, which the helper starts through systemd, makes the drop-in of journald from it; the helper may not write the drop-ins of journald), run kamailio -c and ask systemd to restart a service. It is root because
 # those files belong to root; nothing else is reachable.
 CapabilityBoundingSet=
 AmbientCapabilities=

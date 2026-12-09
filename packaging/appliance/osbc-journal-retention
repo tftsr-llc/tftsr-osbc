@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-journal-retention, run as root by osbc-journal-retention.service, which the helper that installs the configuration (osbc-apply)
+# starts after it wrote /etc/osbc-journal/retention_days (logging.retention_days): makes the drop-in of journald from that number and restarts journald.
+#
+# The helper writes a number and this script is the only writer of the drop-in, so nothing the helper writes can be a setting of journald (Seal=, Storage=, the
+# limits). The number is checked here again: digits only (no leading zero), at most four of them, 7 to 3650.
+#   - a valid number: the drop-in 61-osbc-retention.conf (MaxRetentionSec=<n>day) is written (to a temporary file, then renamed: journald never reads half a
+#     file) and journald is restarted. Entries older than the new value are deleted at that restart.
+#   - no file: the section was removed. The drop-in is removed and journald restarted, so the image's 30 days apply. (A missing file never keeps an old value.)
+#   - anything else (not a number, out of range, a link, more than one line): NOTHING is changed and journald is not restarted, the unit fails and says
+#     WARNING in the journal. A value that cannot be trusted must not delete the journal (a restart with a shorter age would), and must not silently bring the
+#     image's default back either: the retention that runs is the one that ran.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+src=/etc/osbc-journal/retention_days
+dst=/etc/systemd/journald.conf.d/61-osbc-retention.conf
+
+if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    rm -f "$dst"
+    systemctl restart systemd-journald.service
+    echo "osbc-journal-retention: no retention is configured: the drop-in is removed and the journal is kept as long as the image says (30 days)" >&2
+    exit 0
+fi
+
+if [ -L "$src" ] || [ ! -f "$src" ]; then
+    echo "osbc-journal-retention: WARNING: $src is not a plain file: nothing was changed" >&2
+    exit 1
+fi
+# at most 16 bytes are read, and the only newline allowed is the last one
+value=$(head -c 16 "$src" | tr -d '\n')
+if [ "$(wc -l < "$src" | tr -d ' ')" -gt 1 ]; then
+    value=invalid
+fi
+case "$value" in
+'' | *[!0-9]* | 0*)
+    echo "osbc-journal-retention: WARNING: $src does not hold a number of days: nothing was changed" >&2
+    exit 1
+    ;;
+esac
+if [ "${#value}" -gt 4 ] || [ "$value" -lt 7 ] || [ "$value" -gt 3650 ]; then
+    echo "osbc-journal-retention: WARNING: the retention must be 7 to 3650 days: nothing was changed" >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$dst")"
+tmp="$dst.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+printf '[Journal]\nMaxRetentionSec=%sday\n' "$value" > "$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$dst"
+systemctl restart systemd-journald.service
+echo "osbc-journal-retention: the journal is kept $value days" >&2

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -150,6 +151,8 @@ type Store struct {
 	callsAdopter    func(n int) error      // takes the count of dialogs of the active node (replica.go)
 	adopter         func(doc []byte) error // takes the alarm state of the active node (replica.go)
 	stagingRev      int                    // the revision of the candidate that ApplyStaged commits (0: none)
+
+	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -702,10 +705,41 @@ func (s *Store) runningText() []byte {
 // ---- committing ----------------------------------------------------------------------------------
 
 func (s *Store) apply(c config.Config) error {
+	s.journalFailed.Store(false)
 	if err := s.applier.Apply(c); err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
 	}
+	if r, ok := s.applier.(journalReporter); ok {
+		s.journalFailed.Store(r.TakeJournalRestartFailed())
+	}
 	return nil
+}
+
+// journalReporter is what an applier offers that restarts journald for a new log retention (cfgstore.SystemApplier, and the spool client for the helper's).
+type journalReporter interface {
+	TakeJournalRestartFailed() bool
+}
+
+// JournalRestartFailed says whether the last apply installed a log retention that journald did not take: the old one still runs.
+func (s *Store) JournalRestartFailed() bool { return s.journalFailed.Load() }
+
+// RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
+// after, whether it was lowered (lowering deletes the older entries when journald restarts, and the sealing of the journal cannot show that they were
+// deleted), and whether journald did not take it. Nothing when it did not change.
+func RetentionDetail(before, after int, journalFailed bool) map[string]string {
+	d := map[string]string{}
+	if before == after {
+		return d
+	}
+	d["retention_days_before"] = strconv.Itoa(before)
+	d["retention_days_after"] = strconv.Itoa(after)
+	if after < before {
+		d["retention_lowered"] = "true"
+	}
+	if journalFailed {
+		d["journal_restart"] = "failed"
+	}
+	return d
 }
 
 // networkConfirmer is what an applier that manages the host's network offers (cfgstore.SystemApplier through the spool).
@@ -1001,6 +1035,10 @@ func (s *Store) Tick() bool {
 		return false
 	}
 	pc := *p
+	var before int
+	if s.run != nil {
+		before = s.run.Logging.Retention()
+	}
 	s.mu.Unlock()
 
 	prev, err := s.readDoc(pc.Previous)
@@ -1040,7 +1078,9 @@ func (s *Store) Tick() bool {
 		s.sweepLocked()
 	}
 	s.mu.Unlock()
-	s.emit(Event{Kind: "revert", Detail: map[string]string{"from": strconv.Itoa(pc.Version)}})
+	detail := RetentionDetail(before, prev.Logging.Retention(), s.journalFailed.Load())
+	detail["from"] = strconv.Itoa(pc.Version)
+	s.emit(Event{Kind: "revert", Detail: detail})
 	return true
 }
 

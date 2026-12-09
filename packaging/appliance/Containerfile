@@ -99,12 +99,18 @@ COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appli
 # The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
 # (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
 COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
-# The retention of the journal (logging.retention_days) is written by the helper that installs the configuration into /etc/osbc-journal, a directory of its own,
-# and not into the drop-ins of journald, where it could also switch off Seal= and Storage=. The drop-in is a link to that file: journald reads it when the file is
-# there, and a link that leads nowhere is no drop-in.
+# The retention of the journal (logging.retention_days): the helper that installs the configuration writes a number into /etc/osbc-journal/retention_days, a
+# directory of its own, and starts osbc-journal-retention.service, which checks it and makes the drop-in /etc/systemd/journald.conf.d/61-osbc-retention.conf
+# itself. Nothing the helper writes is a setting of journald. 99-osbc-enforce.conf, the last drop-in by name, has the last word on Seal= and Storage=, and
+# osbc-journal-check says in the journal after every start of journald if the effective configuration is not that.
+COPY journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
+COPY systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf
+COPY osbc-journal-check osbc-journal-retention /usr/sbin/
+COPY osbc-journal-retention.service /usr/lib/systemd/system/
 RUN set -eux; \
     install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
-    ln -s /etc/osbc-journal/retention.conf /etc/systemd/journald.conf.d/61-osbc-retention.conf
+    chmod 0755 /usr/sbin/osbc-journal-check /usr/sbin/osbc-journal-retention; \
+    chmod 0644 /usr/lib/systemd/system/osbc-journal-retention.service /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
 # The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).
 COPY osbc-journal-acl /usr/sbin/
 COPY osbc-journal-acl.service /usr/lib/systemd/system/

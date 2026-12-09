@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-journal-check, run after every start of journald (ExecStartPost of a drop-in of systemd-journald.service, so also at every boot and
+# after the restart that applies a new log retention): says in the journal when the effective configuration of journald does not seal the journal (Seal=yes) or
+# does not keep it on disk (Storage=persistent). The image enforces both (99-osbc-enforce.conf, which sorts after every other drop-in), so a warning means that
+# something replaced that file or that journald does not read it. It never fails: the machine goes on, and the operator is told.
+#
+# The effective configuration is read as journald reads it: only the section [Journal], a name and a value with spaces around the sign, the last assignment of a
+# name wins, comments (# and ;) are no assignments, and yes, true, on, 1 (y, t) are the one spelling of yes.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if ! effective=$(systemd-analyze cat-config systemd/journald.conf 2>/dev/null); then
+    echo "osbc-journal-check: WARNING: the effective journal configuration cannot be read (systemd-analyze cat-config systemd/journald.conf): Seal=yes and Storage=persistent are not confirmed" >&2
+    exit 0
+fi
+
+# setting NAME: the value of the last assignment of NAME in [Journal], in lower case ("" when there is none)
+setting() {
+    printf '%s\n' "$effective" | awk -v k="$1" '
+        /^[ \t]*\[/ { s = $0; gsub(/[ \t\r]/, "", s); in_j = (s == "[Journal]"); next }
+        in_j && !/^[ \t]*[#;]/ {
+            i = index($0, "=")
+            if (i == 0) next
+            key = substr($0, 1, i - 1); val = substr($0, i + 1)
+            gsub(/^[ \t]+|[ \t\r]+$/, "", key); gsub(/^[ \t]+|[ \t\r]+$/, "", val)
+            if (key == k) v = val
+        }
+        END { print tolower(v) }'
+}
+
+case "$(setting Seal)" in
+yes | true | on | 1 | y | t) ;;
+*) echo "osbc-journal-check: WARNING: the effective journal configuration does not have Seal=yes: the journal is not sealed (see systemd-analyze cat-config systemd/journald.conf)" >&2 ;;
+esac
+[ "$(setting Storage)" = persistent ] || echo "osbc-journal-check: WARNING: the effective journal configuration does not have Storage=persistent: the journal may be lost at a reboot (see systemd-analyze cat-config systemd/journald.conf)" >&2
+exit 0

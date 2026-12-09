@@ -400,28 +400,35 @@ func TestASealingKeyNobodyHasLeavesNoSealingState(t *testing.T) {
 	}
 }
 
-// The sealing and the place of the journal are the image's (50-osbc-appliance.conf): a drop-in anywhere that switches them off is said at every boot.
-func TestTheBootWarnsWhenTheEffectiveJournalConfigurationIsNotSealedAndOnDisk(t *testing.T) {
+// The sealing and the place of the journal are the image's (99-osbc-enforce.conf, 50-osbc-appliance.conf). A drop-in anywhere that switches them off is
+// said in the journal each time journald starts. The effective configuration is read as journald reads it: spaces around the name and the value, a name in
+// another section, a comment, the other spellings of yes.
+func TestTheJournalCheckWarnsWhenTheEffectiveConfigurationIsNotSealedAndOnDisk(t *testing.T) {
 	cases := map[string]struct {
 		analyze string
 		warn    []string
 	}{
-		"as the image has it":  {"[Journal]\nStorage=persistent\nSeal=yes\n", nil},
-		"last assignment wins": {"[Journal]\nSeal=no\nSeal=yes\n#Storage=auto\nStorage=persistent\n", nil},
-		"seal off":             {"[Journal]\nStorage=persistent\nSeal=no\n", []string{"Seal=yes"}},
-		"in memory":            {"[Journal]\nStorage=volatile\nSeal=yes\n", []string{"Storage=persistent"}},
-		"seal commented out":   {"[Journal]\nStorage=persistent\n#Seal=yes\n", []string{"Seal=yes"}},
+		"as the image has it":    {"[Journal]\nStorage=persistent\nSeal=yes\n", nil},
+		"last assignment wins":   {"[Journal]\nSeal=no\nSeal=yes\n#Storage=auto\nStorage=persistent\n", nil},
+		"true and on and 1":      {"[Journal]\nStorage=persistent\nSeal=true\n[Journal]\nSeal=on\n[Journal]\nSeal=1\n", nil},
+		"spaces around the sign": {"[Journal]\nStorage = persistent\n  Seal  =  yes  \n", nil},
+		"upper case":             {"[Journal]\nStorage=Persistent\nSeal=YES\n", nil},
+		"another section":        {"[Other]\nSeal=no\n[Journal]\nStorage=persistent\nSeal=yes\n", nil},
+		"seal off":               {"[Journal]\nStorage=persistent\nSeal=no\n", []string{"Seal=yes"}},
+		"seal off with spaces":   {"[Journal]\nStorage=persistent\nSeal = no\n", []string{"Seal=yes"}},
+		"seal off, indented":     {"[Journal]\nStorage=persistent\n\t Seal\t=\tfalse\n", []string{"Seal=yes"}},
+		"seal off later":         {"[Journal]\nStorage=persistent\nSeal=yes\n[Journal]\n Seal =off\n", []string{"Seal=yes"}},
+		"in memory":              {"[Journal]\nStorage=volatile\nSeal=yes\n", []string{"Storage=persistent"}},
+		"in memory with spaces":  {"[Journal]\nStorage = volatile\nSeal=yes\n", []string{"Storage=persistent"}},
+		"auto":                   {"[Journal]\nStorage=auto\nSeal=yes\n", []string{"Storage=persistent"}},
+		"seal commented out":     {"[Journal]\nStorage=persistent\n#Seal=yes\n; Seal=yes\n", []string{"Seal=yes"}},
+		"seal reset to empty":    {"[Journal]\nStorage=persistent\nSeal=yes\nSeal=\n", []string{"Seal=yes"}},
+		"set in another section": {"[Other]\nSeal=yes\nStorage=persistent\n", []string{"Seal=yes", "Storage=persistent"}},
 	}
 	for name, c := range cases {
 		e := newScriptEnv(t)
-		key := filepath.Join(e.dir, "journal-verification-key")
-		if err := os.WriteFile(key, []byte("k\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		e.fake(t, "systemd-analyze", "printf '"+strings.ReplaceAll(c.analyze, "\n", "\\n")+"'")
-		e.fake(t, "journalctl", ``)
-		e.fake(t, "systemctl", ``)
-		out, rc := e.run(t, "osbc-journal-seal", map[string]string{"/root/journal-verification-key": key})
+		out, rc := e.run(t, "osbc-journal-check", nil)
 		if rc != 0 {
 			t.Errorf("%s: the check must not fail the unit: rc %d: %s", name, rc, out)
 		}
@@ -433,9 +440,126 @@ func TestTheBootWarnsWhenTheEffectiveJournalConfigurationIsNotSealedAndOnDisk(t 
 				t.Errorf("%s: no warning naming %s: %q", name, w, out)
 			}
 		}
-		if c.warn == nil && strings.Contains(out, "effective journal configuration") {
+		if c.warn == nil && strings.Contains(out, "WARNING") {
 			t.Errorf("%s: a warning for a good configuration: %q", name, out)
 		}
+	}
+	e := newScriptEnv(t)
+	if out, rc := e.run(t, "osbc-journal-check", nil); rc != 0 || !strings.Contains(out, "WARNING") {
+		t.Errorf("without systemd-analyze the configuration is not known and that is said: rc %d: %s", rc, out)
+	}
+}
+
+// journald is checked at every start, not only at boot: a drop-in that comes later is found by the next restart.
+func TestTheCheckRunsAfterEveryStartOfJournaldAndTheEffectiveConfigurationIsEnforced(t *testing.T) {
+	d, err := os.ReadFile("systemd-journald-osbc-check.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(d), "\n[Service]\nExecStartPost=-/usr/sbin/osbc-journal-check\n") {
+		t.Errorf("the drop-in of the journald unit:\n%s", d)
+	}
+	enforce := nonComment(t, "journald-osbc-enforce.conf")
+	if strings.Join(enforce, ",") != "[Journal],Seal=yes,Storage=persistent" {
+		t.Errorf("the enforcing drop-in: %v", enforce)
+	}
+	c, _ := os.ReadFile("Containerfile")
+	for _, want := range []string{
+		"COPY journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf",
+		"COPY systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf",
+		"osbc-journal-check", "osbc-journal-retention",
+	} {
+		if !strings.Contains(string(c), want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+}
+
+// The helper that installs the configuration writes a number and nothing else. The root unit it starts makes the drop-in of journald from that number, so
+// nothing the helper writes can be a setting of journald (Seal=, Storage=, the limits).
+func TestTheRetentionUnitMakesTheDropInFromANumberOnly(t *testing.T) {
+	run := func(t *testing.T, content *string, existing bool) (e *scriptEnv, dst, out string, rc int) {
+		t.Helper()
+		e = newScriptEnv(t)
+		src := filepath.Join(e.dir, "retention_days")
+		dst = filepath.Join(e.dir, "dropins", "61-osbc-retention.conf")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if existing {
+			if err := os.WriteFile(dst, []byte("[Journal]\nMaxRetentionSec=45day\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if content != nil {
+			if err := os.WriteFile(src, []byte(*content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.fake(t, "systemctl", ``)
+		out, rc = e.run(t, "osbc-journal-retention", map[string]string{"/etc/osbc-journal/retention_days": src, "/etc/systemd/journald.conf.d/61-osbc-retention.conf": dst})
+		return e, dst, out, rc
+	}
+	for _, v := range []string{"7", "30", "90", "3650"} {
+		in := v + "\n"
+		e, dst, out, rc := run(t, &in, false)
+		b, _ := os.ReadFile(dst) //nolint:gosec // a test file
+		if rc != 0 || string(b) != "[Journal]\nMaxRetentionSec="+v+"day\n" {
+			t.Errorf("%s: rc %d, %q: %s", v, rc, b, out)
+		}
+		if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Errorf("%s: mode %v %v", v, fi, err)
+		}
+		if !strings.Contains(e.calls(), "systemctl restart systemd-journald.service") {
+			t.Errorf("%s: journald was not restarted:\n%s", v, e.calls())
+		}
+		if ents, _ := os.ReadDir(filepath.Dir(dst)); len(ents) != 1 {
+			t.Errorf("%s: a temporary file was left: %v", v, ents)
+		}
+	}
+	// anything that is not a number of 7 to 3650: nothing is changed, nothing is restarted, and the unit fails so that the apply can say so
+	for name, in := range map[string]string{
+		"too low": "6\n", "too high": "3651\n", "zero": "0\n", "letters": "abc\n", "unit": "90day\n", "negative": "-30\n", "empty": "\n", "spaces": " 90\n",
+		"a setting": "90\nSeal=no\n", "another section": "90\n[Journal]\nSeal=no\n", "long": "00000090\n", "float": "9.5\n", "plus": "+30\n", "hex": "0x20\n",
+	} {
+		e, dst, out, rc := run(t, &in, true)
+		b, _ := os.ReadFile(dst) //nolint:gosec // a test file
+		if rc == 0 || string(b) != "[Journal]\nMaxRetentionSec=45day\n" || strings.Contains(e.calls(), "restart") || !strings.Contains(out, "WARNING") {
+			t.Errorf("%s: rc %d, drop-in %q, calls %q, out %q", name, rc, b, e.calls(), out)
+		}
+	}
+	// absent: the section was removed, and the image's 30 days apply again (the file is removed, journald restarted)
+	e, dst, _, rc := run(t, nil, true)
+	if _, err := os.Stat(dst); err == nil || rc != 0 || !strings.Contains(e.calls(), "restart systemd-journald.service") {
+		t.Errorf("absent: rc %d, calls %q", rc, e.calls())
+	}
+}
+
+func TestTheRetentionUnitIsHardenedAndWritesOnlyTheDropIns(t *testing.T) {
+	b, err := os.ReadFile("osbc-journal-retention.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := "\n" + string(b)
+	for _, want := range []string{"\nType=oneshot\n", "\nExecStart=/usr/sbin/osbc-journal-retention\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
+		"\nProtectSystem=strict\n", "\nReadWritePaths=/etc/systemd/journald.conf.d\n", "\nPrivateTmp=yes\n", "\nProtectHome=yes\n", "\nIPAddressDeny=any\n",
+		"\nRestrictAddressFamilies=AF_UNIX\n", "\nSystemCallFilter=@system-service\n", "\nProtectKernelModules=yes\n", "\nLockPersonality=yes\n"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("osbc-journal-retention.service lacks %q", strings.TrimSpace(want))
+		}
+	}
+	if strings.Contains(u, "\n[Install]") {
+		t.Error("the unit is started by the helper, not at boot (the drop-in it made stays)")
+	}
+	c, _ := os.ReadFile("Containerfile")
+	for _, want := range []string{"COPY osbc-journal-check osbc-journal-retention /usr/sbin/", "COPY osbc-journal-retention.service /usr/lib/systemd/system/", "install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal"} {
+		if !strings.Contains(string(c), want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+	// no link: a link would make the file of the helper a drop-in of journald
+	if strings.Contains(string(c), "ln -s /etc/osbc-journal") {
+		t.Error("the Containerfile links the helper's file into the drop-ins of journald")
 	}
 }
 
@@ -474,7 +598,7 @@ func TestTheAclUnitRunsBeforeTheJournalIsFlushedAndIsInstalledAndEnabled(t *test
 		t.Fatal(err)
 	}
 	u := "\n" + string(b)
-	for _, want := range []string{"\nType=oneshot\n", "\nExecStart=/usr/sbin/osbc-journal-acl\n", "\nDefaultDependencies=no\n", "\nAfter=local-fs.target\n",
+	for _, want := range []string{"\nType=oneshot\n", "\nExecStart=/usr/sbin/osbc-journal-acl\n", "\nDefaultDependencies=no\n", "\nRequiresMountsFor=/var/log/journal\n",
 		"\nBefore=systemd-journal-flush.service sysinit.target\n", "\nConflicts=shutdown.target\n", "\nWantedBy=sysinit.target\n"} {
 		if !strings.Contains(u, want) {
 			t.Errorf("osbc-journal-acl.service lacks %q", strings.TrimSpace(want))
@@ -485,17 +609,5 @@ func TestTheAclUnitRunsBeforeTheJournalIsFlushedAndIsInstalledAndEnabled(t *test
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
-	}
-}
-
-// The helper writes its own directory, and the drop-in of journald is a link to the file in it: journald reads a link that leads to a file, and a link
-// that leads nowhere (no logging section) is no drop-in at all (verified with systemd 252 of Rocky 9: systemd-analyze cat-config shows no change).
-func TestTheRetentionDropInIsALinkToTheFileOfTheHelper(t *testing.T) {
-	c, _ := os.ReadFile("Containerfile")
-	if !strings.Contains(string(c), "ln -s /etc/osbc-journal/retention.conf /etc/systemd/journald.conf.d/61-osbc-retention.conf") {
-		t.Error("the Containerfile does not link the drop-in to /etc/osbc-journal/retention.conf")
-	}
-	if !strings.Contains(string(c), "install -d -m 0755 /etc/systemd/journald.conf.d") {
-		t.Error("the Containerfile does not make the directory of the link")
 	}
 }

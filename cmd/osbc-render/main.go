@@ -105,8 +105,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if n == "rtpengine.conf" {
 			out(stdout, "note: the media relay reads its interfaces when it starts: restart rtpengine to use the new ones")
 		}
-		if n == "journald-retention.conf" {
-			out(stdout, "note: journald reads its configuration when it starts (SIGHUP does not): systemctl restart systemd-journald to use the new retention")
+		if n == "journal-retention-days" {
+			out(stdout, "note: journald reads its configuration when it starts (SIGHUP does not), and the unit makes the drop-in from the number: systemctl start osbc-journal-retention.service to use the new retention")
 		}
 	}
 	return 0
