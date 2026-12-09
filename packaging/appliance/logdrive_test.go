@@ -25,6 +25,8 @@ func newScriptEnv(t *testing.T) *scriptEnv {
 	if err := os.MkdirAll(e.bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	// coreutils timeout (not on every host that runs the tests): the scripts use it, a fake that runs the command stands in
+	e.fake(t, "timeout", `shift; exec "$@"`)
 	return e
 }
 
@@ -520,7 +522,7 @@ func TestTheRetentionUnitMakesTheDropInFromANumberOnly(t *testing.T) {
 	// anything that is not a number of 7 to 3650: nothing is changed, nothing is restarted, and the unit fails so that the apply can say so
 	for name, in := range map[string]string{
 		"too low": "6\n", "too high": "3651\n", "zero": "0\n", "letters": "abc\n", "unit": "90day\n", "negative": "-30\n", "empty": "\n", "spaces": " 90\n",
-		"a setting": "90\nSeal=no\n", "another section": "90\n[Journal]\nSeal=no\n", "long": "00000090\n", "float": "9.5\n", "plus": "+30\n", "hex": "0x20\n",
+		"a setting": "90\nSeal=no\n", "two lines": "3\n0\n", "two lines, no end": "3\n0", "empty line": "\n90\n", "another section": "90\n[Journal]\nSeal=no\n", "long": "00000090\n", "float": "9.5\n", "plus": "+30\n", "hex": "0x20\n",
 	} {
 		e, dst, out, rc := run(t, &in, true)
 		b, _ := os.ReadFile(dst) //nolint:gosec // a test file
@@ -528,10 +530,71 @@ func TestTheRetentionUnitMakesTheDropInFromANumberOnly(t *testing.T) {
 			t.Errorf("%s: rc %d, drop-in %q, calls %q, out %q", name, rc, b, e.calls(), out)
 		}
 	}
+	// the drop-in holds the value already: nothing is written and journald is not restarted (the unit is started at every apply)
+	same := "90\n"
+	{
+		e := newScriptEnv(t)
+		src := filepath.Join(e.dir, "retention_days")
+		dst := filepath.Join(e.dir, "dropins", "61-osbc-retention.conf")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(src, []byte(same), 0o600)
+		_ = os.WriteFile(dst, []byte("[Journal]\nMaxRetentionSec=90day\n"), 0o644) //nolint:gosec // a test file
+		e.fake(t, "systemctl", ``)
+		out, rc := e.run(t, "osbc-journal-retention", map[string]string{"/etc/osbc-journal/retention_days": src, "/etc/systemd/journald.conf.d/61-osbc-retention.conf": dst})
+		if rc != 0 || strings.Contains(e.calls(), "restart") {
+			t.Errorf("an unchanged retention restarted journald: rc %d %q %s", rc, e.calls(), out)
+		}
+		if ents, _ := os.ReadDir(filepath.Dir(dst)); len(ents) != 1 {
+			t.Errorf("a temporary file was left: %v", ents)
+		}
+		// and with no retention and no drop-in
+		_ = os.Remove(src)
+		_ = os.Remove(dst)
+		if _, rc := e.run(t, "osbc-journal-retention", map[string]string{"/etc/osbc-journal/retention_days": src, "/etc/systemd/journald.conf.d/61-osbc-retention.conf": dst}); rc != 0 || strings.Contains(e.calls(), "restart") {
+			t.Errorf("nothing to do restarted journald: %q", e.calls())
+		}
+	}
 	// absent: the section was removed, and the image's 30 days apply again (the file is removed, journald restarted)
 	e, dst, _, rc := run(t, nil, true)
 	if _, err := os.Stat(dst); err == nil || rc != 0 || !strings.Contains(e.calls(), "restart systemd-journald.service") {
 		t.Errorf("absent: rc %d, calls %q", rc, e.calls())
+	}
+}
+
+// The file is read once, under a time limit (a FIFO put in its place cannot hang the unit), and the directory of the drop-in is not made by the script.
+func TestTheRetentionScriptReadsTheFileOnceUnderATimeLimit(t *testing.T) {
+	b, err := os.ReadFile("osbc-journal-retention")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `timeout 5 head -c 6 -- "$src"`) || strings.Count(string(b), `"$src"`) < 3 || strings.Contains(string(b), "wc -l") || strings.Contains(string(b), "mkdir") {
+		t.Errorf("the script reads the file more than once, or without a limit, or makes the directory:\n%s", b)
+	}
+	e := newScriptEnv(t)
+	src := filepath.Join(e.dir, "retention_days")
+	dst := filepath.Join(e.dir, "61.conf")
+	_ = os.WriteFile(src, []byte("90\n"), 0o600)
+	e.fake(t, "systemctl", ``)
+	e.fake(t, "timeout", `shift; exec "$@"`)
+	if _, rc := e.run(t, "osbc-journal-retention", map[string]string{"/etc/osbc-journal/retention_days": src, "/etc/systemd/journald.conf.d/61-osbc-retention.conf": dst}); rc != 0 || !strings.Contains(e.calls(), "timeout 5 head -c 6 -- "+src) {
+		t.Errorf("rc %d, calls %q", rc, e.calls())
+	}
+}
+
+func TestTheJournalCheckRunsSystemdAnalyzeUnderATimeLimit(t *testing.T) {
+	e := newScriptEnv(t)
+	e.fake(t, "timeout", `shift; exec "$@"`)
+	e.fake(t, "systemd-analyze", `printf '[Journal]\nSeal=yes\nStorage=persistent\n'`)
+	if out, rc := e.run(t, "osbc-journal-check", nil); rc != 0 || strings.Contains(out, "WARNING") || !strings.Contains(e.calls(), "timeout 10 systemd-analyze cat-config") {
+		t.Errorf("rc %d: %s\n%s", rc, out, e.calls())
+	}
+	// a hung systemd-analyze (timeout answers 124) is a warning, never a failure of the start of journald
+	e = newScriptEnv(t)
+	e.fake(t, "timeout", `exit 124`)
+	if out, rc := e.run(t, "osbc-journal-check", nil); rc != 0 || !strings.Contains(out, "WARNING") {
+		t.Errorf("rc %d: %s", rc, out)
 	}
 }
 
@@ -542,7 +605,7 @@ func TestTheRetentionUnitIsHardenedAndWritesOnlyTheDropIns(t *testing.T) {
 	}
 	u := "\n" + string(b)
 	for _, want := range []string{"\nType=oneshot\n", "\nExecStart=/usr/sbin/osbc-journal-retention\n", "\nCapabilityBoundingSet=\n", "\nNoNewPrivileges=yes\n",
-		"\nProtectSystem=strict\n", "\nReadWritePaths=/etc/systemd/journald.conf.d\n", "\nPrivateTmp=yes\n", "\nProtectHome=yes\n", "\nIPAddressDeny=any\n",
+		"\nProtectSystem=strict\n", "\nReadWritePaths=-/etc/systemd/journald.conf.d\n", "\nPrivateTmp=yes\n", "\nProtectHome=yes\n", "\nIPAddressDeny=any\n",
 		"\nRestrictAddressFamilies=AF_UNIX\n", "\nSystemCallFilter=@system-service\n", "\nProtectKernelModules=yes\n", "\nLockPersonality=yes\n"} {
 		if !strings.Contains(u, want) {
 			t.Errorf("osbc-journal-retention.service lacks %q", strings.TrimSpace(want))

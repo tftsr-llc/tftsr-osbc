@@ -325,8 +325,8 @@ func (h *configHandlers) retentionDays() int {
 
 // noteRetention records a change of the retention of the journal: lowering it deletes the older entries when journald restarts, and the sealing of the
 // journal cannot show that they were deleted. It also says when journald did not take the new value.
-func (h *configHandlers) noteRetention(c *Call, before int) {
-	for k, v := range cfgstore.RetentionDetail(before, h.retentionDays(), h.cs.JournalRestartFailed()) {
+func (h *configHandlers) noteRetention(c *Call, before int, journalFailed bool) {
+	for k, v := range cfgstore.RetentionDetail(before, h.retentionDays(), journalFailed) {
 		c.Note(k, v)
 	}
 }
@@ -351,7 +351,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	retention := h.retentionDays()
 	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
 	if v.N != 0 {
-		h.noteRetention(c, retention)
+		h.noteRetention(c, retention, v.JournalRestartFailed)
 	}
 	if v.N != 0 {
 		c.Note("version", strconv.Itoa(v.N))
@@ -382,7 +382,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 	retention := h.retentionDays()
 	v, err := h.cs.Rollback(c.P.Name, req.Version)
 	if v.N != 0 {
-		h.noteRetention(c, retention)
+		h.noteRetention(c, retention, v.JournalRestartFailed)
 	}
 	if v.N != 0 {
 		c.Note("version", strconv.Itoa(v.N))

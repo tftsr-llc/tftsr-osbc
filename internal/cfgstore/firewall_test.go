@@ -385,11 +385,32 @@ func TestAChangeOfTheLogRetentionRestartsJournaldAndNothingElse(t *testing.T) {
 	if string(b) != "90\n" {
 		t.Errorf("drop-in: %q", b)
 	}
-	if err := a.Apply(c); err != nil || journal != 1 {
-		t.Errorf("an unchanged apply restarted journald (%d): %v", journal, err)
+	// the unit is a no-op when the drop-in holds the value, so it is started at every apply that has a retention: a start that failed is tried again
+	if err := a.Apply(c); err != nil || journal != 2 {
+		t.Errorf("an apply that has a retention must start the unit (%d): %v", journal, err)
 	}
-	if err := a.Apply(cfg(5060)); err != nil || journal != 2 {
-		t.Errorf("removing the section must restart journald to go back to the default (%d): %v", journal, err)
+	if err := a.Apply(cfg(5060)); err != nil || journal != 3 {
+		t.Errorf("removing the section must start the unit to go back to the default (%d): %v", journal, err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 3 {
+		t.Errorf("an apply that never had a retention started the unit (%d): %v", journal, err)
+	}
+}
+
+// A drop-in that is still there when the section is gone (the removal did not happen) is removed by the next apply, whatever it changes.
+func TestADropInThatIsStillThereIsHandledByTheNextApply(t *testing.T) {
+	a, _, root := newApplier(t)
+	var journal int
+	a.RestartJournal = func(context.Context) error { journal++; return nil }
+	dropIn := filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil { //nolint:gosec // test path
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropIn, []byte("[Journal]\nMaxRetentionSec=7day\n"), 0o644); err != nil { //nolint:gosec // test file
+		t.Fatal(err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 1 {
+		t.Errorf("the drop-in of an earlier retention was left (%d): %v", journal, err)
 	}
 }
 

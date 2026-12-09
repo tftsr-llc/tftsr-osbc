@@ -4,6 +4,7 @@ package cfgstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -938,7 +939,7 @@ func withRetention(c config.Config, days int) config.Config {
 }
 
 // What the store knows of the last apply: the audit record of a commit says whether journald took the new retention.
-func TestTheStoreSaysWhetherTheLastApplyCouldRestartJournald(t *testing.T) {
+func TestTheResultOfACommitSaysWhetherJournaldTookTheRetention(t *testing.T) {
 	fa := &journalApplier{fakeApplier: &fakeApplier{}}
 	s, err := Open(filepath.Join(t.TempDir(), "config"), fa)
 	if err != nil {
@@ -947,15 +948,25 @@ func TestTheStoreSaysWhetherTheLastApplyCouldRestartJournald(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	rev, _ := s.SetCandidate("alice", 0, withRetention(cfg(5060), 90))
 	fa.failed = true
-	if _, err := s.Commit("alice", rev, 0); err != nil {
+	v, err := s.Commit("alice", rev, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.JournalRestartFailed() {
-		t.Error("the failure was not kept")
+	if !v.JournalRestartFailed {
+		t.Error("the failure did not come back with the result of the commit")
 	}
 	rev, _ = s.SetCandidate("alice", s.CandidateRevision(), withRetention(cfg(5061), 90))
-	if _, err := s.Commit("alice", rev, 0); err != nil || s.JournalRestartFailed() {
-		t.Errorf("the next apply still reports it: %v", err)
+	if v, err := s.Commit("alice", rev, 0); err != nil || v.JournalRestartFailed {
+		t.Errorf("the next commit still reports it: %v", err)
+	}
+	// a rollback carries its own flag, and the flag never reaches the document of the version
+	fa.failed = true
+	rb, err := s.Rollback("alice", 1)
+	if err != nil || !rb.JournalRestartFailed {
+		t.Errorf("rollback: %v %+v", err, rb)
+	}
+	if b, _ := json.Marshal(rb); strings.Contains(string(b), "journal") {
+		t.Errorf("the flag is in the document of the version: %s", b)
 	}
 }
 

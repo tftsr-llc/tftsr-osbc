@@ -11,7 +11,8 @@ set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-if ! effective=$(systemd-analyze cat-config systemd/journald.conf 2>/dev/null); then
+# a limit: a systemd-analyze that hangs must not hold up the start of journald (this runs in its ExecStartPost)
+if ! effective=$(timeout 10 systemd-analyze cat-config systemd/journald.conf 2>/dev/null); then
     echo "osbc-journal-check: WARNING: the effective journal configuration cannot be read (systemd-analyze cat-config systemd/journald.conf): Seal=yes and Storage=persistent are not confirmed" >&2
     exit 0
 fi

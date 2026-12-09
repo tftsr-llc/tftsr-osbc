@@ -6,8 +6,10 @@
 # The helper writes a number and this script is the only writer of the drop-in, so nothing the helper writes can be a setting of journald (Seal=, Storage=, the
 # limits). The number is checked here again: digits only (no leading zero), at most four of them, 7 to 3650.
 #   - a valid number: the drop-in 61-osbc-retention.conf (MaxRetentionSec=<n>day) is written (to a temporary file, then renamed: journald never reads half a
-#     file) and journald is restarted. Entries older than the new value are deleted at that restart.
-#   - no file: the section was removed. The drop-in is removed and journald restarted, so the image's 30 days apply. (A missing file never keeps an old value.)
+#     file) and journald is restarted. Entries older than the new value are deleted at that restart. When the drop-in holds the value already, nothing is done
+#     and journald is not restarted: the helper starts this unit at every apply that has a retention, so a start that failed is tried again.
+#   - no file: the section was removed. The drop-in is removed and journald restarted, so the image's 30 days apply (nothing is done when there is no drop-in).
+#     A missing file never keeps an old value.
 #   - anything else (not a number, out of range, a link, more than one line): NOTHING is changed and journald is not restarted, the unit fails and says
 #     WARNING in the journal. A value that cannot be trusted must not delete the journal (a restart with a shorter age would), and must not silently bring the
 #     image's default back either: the retention that runs is the one that ran.
@@ -20,6 +22,7 @@ src=/etc/osbc-journal/retention_days
 dst=/etc/systemd/journald.conf.d/61-osbc-retention.conf
 
 if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    [ -e "$dst" ] || exit 0
     rm -f "$dst"
     systemctl restart systemd-journald.service
     echo "osbc-journal-retention: no retention is configured: the drop-in is removed and the journal is kept as long as the image says (30 days)" >&2
@@ -30,11 +33,9 @@ if [ -L "$src" ] || [ ! -f "$src" ]; then
     echo "osbc-journal-retention: WARNING: $src is not a plain file: nothing was changed" >&2
     exit 1
 fi
-# at most 16 bytes are read, and the only newline allowed is the last one
-value=$(head -c 16 "$src" | tr -d '\n')
-if [ "$(wc -l < "$src" | tr -d ' ')" -gt 1 ]; then
-    value=invalid
-fi
+# The file is read once, at most 6 bytes (4 digits, a newline, and a byte that makes a longer value invalid), under a time limit: a pipe put in its place
+# cannot hang the unit. The substitution removes the final newline(s); a newline inside is no digit and the value is refused ("3\n0").
+value=$(timeout 5 head -c 6 -- "$src" 2>/dev/null) || value=invalid
 case "$value" in
 '' | *[!0-9]* | 0*)
     echo "osbc-journal-retention: WARNING: $src does not hold a number of days: nothing was changed" >&2
@@ -46,11 +47,14 @@ if [ "${#value}" -gt 4 ] || [ "$value" -lt 7 ] || [ "$value" -gt 3650 ]; then
     exit 1
 fi
 
-mkdir -p "$(dirname "$dst")"
+# the directory of the drop-in is the image's (the unit may write nothing else)
 tmp="$dst.tmp.$$"
 trap 'rm -f "$tmp"' EXIT
 printf '[Journal]\nMaxRetentionSec=%sday\n' "$value" > "$tmp"
 chmod 0644 "$tmp"
+if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+    exit 0
+fi
 mv -f "$tmp" "$dst"
 systemctl restart systemd-journald.service
 echo "osbc-journal-retention: the journal is kept $value days" >&2

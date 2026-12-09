@@ -91,6 +91,9 @@ type Version struct {
 	Actor  string    `json:"actor"`
 	Note   string    `json:"note,omitempty"`
 	Digest string    `json:"digest"`
+	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
+	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
+	JournalRestartFailed bool `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -720,9 +723,6 @@ type journalReporter interface {
 	TakeJournalRestartFailed() bool
 }
 
-// JournalRestartFailed says whether the last apply installed a log retention that journald did not take: the old one still runs.
-func (s *Store) JournalRestartFailed() bool { return s.journalFailed.Load() }
-
 // RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
 // after, whether it was lowered (lowering deletes the older entries when journald restarts, and the sealing of the journal cannot show that they were
 // deleted), and whether journald did not take it. Nothing when it did not change.
@@ -927,7 +927,8 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	}
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
-	if confirm > 0 { // the network of this commit is confirmed by Confirm
+	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	if confirm > 0 {                                // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
 	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
@@ -1189,6 +1190,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		return Version{}, err
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
+	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {

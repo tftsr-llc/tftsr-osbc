@@ -67,6 +67,8 @@ binds `/dev` for the sshd query), and it re-executes itself in a private mount n
 
 ## Known limitations
 
+- `osbc-apply` runs as uid 0 (root) with the address family `AF_UNIX`, so that it can ask systemd to restart services. Its sandbox (no capability, `ProtectSystem=strict`, a short list of writable directories) is **not a boundary against a hostile helper**: a root process that can talk to systemd can ask it for a transient unit and run anything. The design of the log retention (the helper writes a number, a separate unit makes the drop-in, `99-osbc-enforce.conf` and `osbc-journal-check`) protects against bugs and mistakes in the helper and in what it is given, not against a helper that is itself taken over. A compromise of `osbc-apply` is a compromise of the machine.
+
 - The outputs are not signed. Checksums only detect corruption, not a substituted disk. Signing belongs with the release process.
 - Every import of the same disk shares its disk, partition and file-system UUIDs. Two appliances on one storage pool must be given
   new UUIDs before they boot (`xfs_admin -U generate` on the root partition, and `sgdisk -G` on the disk) or they must not share

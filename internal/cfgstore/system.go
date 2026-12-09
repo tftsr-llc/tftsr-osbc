@@ -249,8 +249,14 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 	var journal bool
 	a.journalFailed.Store(false)
 	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
-	if err != nil || !journal || a.RestartJournal == nil {
+	if err != nil || a.RestartJournal == nil {
 		return err
+	}
+	// The unit does nothing when the drop-in holds the value, so it is started whenever the drop-in could differ from the number: a change, a number that is
+	// there, or a drop-in that is still there without one. A start that failed is thus tried again by the next apply (the helper is a new process each time and
+	// remembers nothing).
+	if !journal && !fileExists(filepath.Join(a.Root, "etc/osbc-journal/retention_days")) && !fileExists(filepath.Join(a.Root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")) {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 	defer cancel()
@@ -259,6 +265,11 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 		log.Printf("cfgstore: the log retention was not taken by journald (osbc-journal-retention.service): %v", rerr)
 	}
 	return nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 // applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
