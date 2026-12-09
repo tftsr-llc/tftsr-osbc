@@ -10,7 +10,10 @@ A trunk capped by `max_calls` refused an emergency call at the cap like any othe
 - Only regular calls to that trunk are ended, never an emergency call (ringing or answered). Newest first; a call that rings (CANCEL, caller gets 487) before an answered one (BYE to both legs with `Reason: preemption ;cause=3 ;text="Generic Preemption"`, RFC 4411 section 5).
 - Only a strong marker preempts (service URN, `Resource-Priority` esnet.*, a dialled number); `Priority: emergency` and the `emergency` namespace keep emergency routing and reserve but at the cap get the plain refusal.
 - A call is ended only after the emergency call is accepted (slot taken, dialog made): a quiesce, license, 482 or TLS-gate refusal ends nothing; a retransmission ends nothing more.
-- After a failover the call counter restarts from the highest number of the copied list.
+- The gate runs just before the relay: media and body refusals (488, 503 Media Unavailable) end no call; the slot and the media session are freed if nothing can be ended.
+- The timer runs every 100 ms; `max_calls` must be below the carrier's channel limit (documented).
+- A call with a strong marker is never registered as a victim, whatever its source.
+- After a failover or a failback the call counter restarts from the highest number of the copied list.
 - The emergency call is not delayed; the count may exceed `max_calls` until the victim ends.
 - Nothing to end: `503 Emergency Call Failed`, `Retry-After: 1`.
 - Counters `preempt_early`, `preempt_established`, `preempt_failed`. The Reason names no internal address.

@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -115,12 +118,12 @@ func (e *env) preempt() string {
 		tb, cb := p.trunkFirst("BYE ", v), p.callerFirst("BYE ", v)
 		add("F:byeTrunk=%v,reason=%s,byeCaller=%v,reason=%s,leak=%v", tb != "", reasonOf(tb), cb != "", reasonOf(cb), e.reasonLeaks(tb) || e.reasonLeaks(cb))
 	}
-	add("F:fAtTrunk=%v,noByeForA=%v", p.trunkFirst("INVITE ", "pvF") != "", p.trunkFirst("BYE ", "pvA") == "")
+	add("F:fAtTrunk=%v,noByeForA=%v,noCancelForF=%v,noByeForE=%v", p.trunkFirst("INVITE ", "pvF") != "", p.trunkFirst("BYE ", "pvA") == "", p.trunkFirst("CANCEL ", "pvF") == "", p.trunkFirst("BYE ", "pvE") == "")
 
 	e.caller.send(sbcPort, e.emergencyInvite("pvG", "number"))
 	p = e.pump(3500*time.Millisecond, nil, held)
-	add("G:byeTrunk=%v,byeCaller=%v,gAtTrunk=%v,noByeForEmergency=%v", p.trunkFirst("BYE ", "pvA") != "", p.callerFirst("BYE ", "pvA") != "", p.trunkFirst("INVITE ", "pvG") != "",
-		p.trunkFirst("BYE ", "pvE") == "" && p.trunkFirst("BYE ", "pvF") == "")
+	add("G:byeTrunk=%v,byeCaller=%v,gAtTrunk=%v,noEndForEmergency=%v", p.trunkFirst("BYE ", "pvA") != "", p.callerFirst("BYE ", "pvA") != "", p.trunkFirst("INVITE ", "pvG") != "",
+		p.trunkFirst("BYE ", "pvE") == "" && p.trunkFirst("BYE ", "pvF") == "" && p.trunkFirst("CANCEL ", "pvG") == "" && p.trunkFirst("CANCEL ", "pvF") == "")
 
 	e.caller.send(sbcPort, e.emergencyInvite("pvH", "number"))
 	p = e.pump(2500*time.Millisecond, nil, held)
@@ -254,4 +257,82 @@ func (e *env) preemptMarker(v string) string {
 		}
 	}
 	return fmt.Sprintf("final=%s cancels=%d byes=%d", strings.ReplaceAll(final, " ", "_"), cancels, byes)
+}
+
+// stopRTPEngine ends the media relay of this container (the offer of the next call then fails).
+func stopRTPEngine() {
+	ents, _ := os.ReadDir("/proc")
+	for _, d := range ents {
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil {
+			continue
+		}
+		if comm, err := os.ReadFile("/proc/" + d.Name() + "/comm"); err == nil && strings.TrimSpace(string(comm)) == "rtpengine" { //nolint:gosec // /proc of the probe's own container
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+}
+
+// preemptLate: with the trunk full, an emergency INVITE (a dialled number) that is refused AFTER the checks of the cap, by the media or body checks (kind: sdp2 two
+// SDP parts, leak an address outside the SDP part, garbage an SDP that is not one, rtpengine the relay is down) ends no call.
+func (e *env) preemptLate(kind string) string {
+	ring, held, ok := e.preemptFull()
+	if !ok {
+		return "FAIL setup"
+	}
+	msg := e.emergencyInvite("pvX", "number")
+	s := sdp(e.ip, 40000)
+	switch kind {
+	case "sdp2":
+		msg = withCT(msg, "multipart/mixed;boundary=b2", "--b2\r\nContent-Type: application/sdp\r\n\r\n"+s+"\r\n--b2\r\nContent-Type: application/sdp\r\n\r\n"+s+"\r\n--b2--\r\n")
+	case "leak":
+		msg = withCT(msg, "multipart/mixed;boundary=b2", "--b2\r\nContent-Type: application/sdp\r\n\r\n"+s+"\r\n--b2\r\nContent-Type: application/pidf+xml\r\n\r\nc=IN IP4 192.0.2.77\r\n\r\n--b2--\r\n")
+	case "garbage":
+		msg = withCT(msg, "application/sdp", "v=0\r\nthis is not sdp\r\n")
+	case "rtpengine":
+		stopRTPEngine()
+	}
+	e.caller.send(sbcPort, msg)
+	p := e.pump(3500*time.Millisecond, ring, held)
+	cancels, byes := p.ended()
+	final := ""
+	for _, m := range p.caller {
+		if strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") && strings.Contains(m, "Call-ID: pvX@probe") && final == "" {
+			final = strings.Fields(m)[1]
+		}
+	}
+	refused := final != "200" && final != ""
+	return fmt.Sprintf("refused=%v cancels=%d byes=%d invitesAtTrunk=%d", refused, cancels, byes, p.invites("pvX"))
+}
+
+// preemptProtect: a call with a strong marker from a source that is not eligible (the attacker address, an allowed source) is a regular call to the SBC, but is
+// never a victim: with the trunk full (pvA answered, pvB rings, that call rings and is the newest), an emergency call ends pvB, not that one.
+func (e *env) preemptProtect() string {
+	if _, _, ok := e.establish("pvA"); !ok {
+		return "FAIL setup"
+	}
+	held, ring := map[string]string{}, map[string]bool{"pvB": true, "pvS": true}
+	_, b := e.invite("pvB")
+	e.caller.send(sbcPort, b)
+	e.pump(500*time.Millisecond, ring, held)
+	e.attack.send(sbcPort, e.emergencyInvite("pvS", "number"))
+	e.pump(500*time.Millisecond, ring, held)
+	e.caller.send(sbcPort, e.emergencyInvite("pvE", "number"))
+	p := e.pump(3500*time.Millisecond, ring, held)
+	return fmt.Sprintf("cancelB=%v cancelS=%v eAtTrunk=%v", p.trunkFirst("CANCEL ", "pvB") != "", p.trunkFirst("CANCEL ", "pvS") != "", p.trunkFirst("INVITE ", "pvE") != "")
+}
+
+// preemptSeqStale: the counter is stale (as after a failback: it is behind the copied registry): a new call must not take the number of a call that is up.
+func (e *env) preemptSeqStale() string {
+	for _, id := range []string{"pvA", "pvB"} {
+		if _, _, ok := e.establish(id); !ok {
+			return "FAIL setup"
+		}
+	}
+	kc("htable.seti", "pvseq", "seq", "0")
+	if _, _, ok := e.establish("pvC"); !ok {
+		return "FAIL setup C"
+	}
+	return strings.Join(strings.Fields(kc("htable.dump", "pv_1")), " ")
 }

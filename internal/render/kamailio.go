@@ -656,6 +656,10 @@ route[EMERGENCY] {
 	if ($var(mark) == 0) {
 		return;
 	}
+	# A call that bears a strong marker is never ended to make room, whoever sent it (it gets no emergency treatment from a source that may not mark).
+	if ($var(strong) == 1) {
+		setflag(4);
+	}
 	route(EMERG_SRC);
 	if ($var(esrc) == 0) {
 		route(LOG_OK_EI);
@@ -900,11 +904,6 @@ request_route {
 		sl_send_reply("500", "Server Error");
 		exit;
 	}
-{{- if .Preempt}}
-	# An emergency call that found its trunk at the cap ends a regular call only now, when nothing is left that could refuse the call (and a
-	# retransmission is absorbed by the slot above); if no call can be ended the slot is freed and the call refused.
-	route(PREEMPT_GATE);
-{{- end}}
 	set_dlg_profile("licensed");
 	$dlg_var(ckey) = $var(ckey);
 	$dlg_var(init_cseq) = $cs;
@@ -1398,6 +1397,13 @@ route[RELAY] {
 	if (is_method("INVITE") && !has_totag()) {
 		t_on_failure("MEDIA_FAIL");
 	}
+{{- if .Preempt}}
+	# An emergency call that found its trunk at the cap ends a regular call only now, when the media and body checks have passed and the call is
+	# about to be relayed (a retransmission is absorbed by the slot). If no call can be ended the slot and the media session are freed and the call refused.
+	if (is_method("INVITE") && !has_totag()) {
+		route(PREEMPT_GATE);
+	}
+{{- end}}
 	# Last: msg_apply_changes() above fails once a Record-Route has been added.
 	if (is_method("INVITE") && !has_totag()) {
 		record_route();

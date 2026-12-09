@@ -2899,6 +2899,12 @@ func main() {
 		res = e.preemptRefused(strings.TrimPrefix(os.Args[2], "preempt-"))
 	case "preempt-marker-priority", "preempt-marker-rph-emergency", "preempt-marker-number", "preempt-marker-rph", "preempt-marker-rph-list", "preempt-marker-both", "preempt-marker-weak-then-strong":
 		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
+	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
+		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
+	case "preempt-protect":
+		res = e.preemptProtect()
+	case "preempt-seqstale":
+		res = e.preemptSeqStale()
 	case "preempt-seq":
 		res = e.preemptSeq()
 	case "cps":

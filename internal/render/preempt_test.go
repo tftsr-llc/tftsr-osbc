@@ -34,27 +34,75 @@ func TestTheCapCheckOnlyNotesThatAnEmergencyCallNeedsRoom(t *testing.T) {
 	}
 }
 
-// The call is ended only once the SBC has taken the call: its slot is set and its dialog made; and an emergency call that nothing can make room for
-// frees the slot and is refused there.
-func TestAVictimIsEndedOnlyAfterTheCallIsAccepted(t *testing.T) {
+// A call is ended only once nothing is left that could refuse the emergency INVITE but the relay itself: the gate is the last step before the Record-Route
+// and the relay, for an initial INVITE; an emergency call that nothing can make room for frees its slot and its media session and is refused there.
+func TestAVictimIsEndedOnlyWhenTheCallIsAboutToBeRelayed(t *testing.T) {
 	f := renderEmergency(t, withPreemption())
 	k := f["kamailio.cfg"]
+	if strings.Count(k, "route(PREEMPT_GATE);") != 1 {
+		t.Fatalf("the gate is called %d times", strings.Count(k, "route(PREEMPT_GATE);"))
+	}
 	slot := strings.Index(k, "$sht(calls=>$var(ckey)) = $via0(branch);")
-	dlg := strings.Index(k, "if (!dlg_manage()) {")
 	gate := strings.Index(k, "route(PREEMPT_GATE);")
-	prof := strings.Index(k, `set_dlg_profile("licensed");`)
-	if slot < 0 || dlg < slot || gate < dlg || prof < gate {
-		t.Fatalf("order wrong: slot %d dlg_manage %d gate %d profile %d", slot, dlg, gate, prof)
+	rr := strings.Index(k[gate:], "record_route();")
+	media := strings.Index(k, "t_on_reply(\"MEDIA_REPLY\");")
+	if slot < 0 || gate < slot || rr < 0 || rr > 300 || gate < media {
+		t.Fatalf("order wrong: slot %d media reply %d gate %d record_route %d after the gate", slot, media, gate, rr)
+	}
+	if guard := k[max(0, gate-120):gate]; !strings.Contains(guard, `is_method("INVITE") && !has_totag()`) {
+		t.Errorf("the gate is not for an initial INVITE:\n%s", guard)
 	}
 	if !strings.Contains(k, "$var(pvneed) = 0;\n\troute(DISPATCH);") {
 		t.Error("the need is not cleared before the dispatch")
 	}
 	g := between(k, "route[PREEMPT_GATE] {", "\n}\n")
-	for _, want := range []string{"route(PREEMPT_1);", "$var(pvdone) == 0", "$sht(calls=>$var(ckey)) = $null;", `$var(sk) = "preempt_failed";`, `$var(sk) = "cac_refused_emergency";`,
+	for _, want := range []string{"route(PREEMPT_1);", "$var(pvdone) == 0", "$sht(calls=>$var(ckey)) = $null;", "if (isflagset(1)) {\n\t\t\trtpengine_delete();", `$var(sk) = "preempt_failed";`, `$var(sk) = "cac_refused_emergency";`,
 		`append_to_reply("Retry-After: 1\r\n");`, `sl_send_reply("503", "Emergency Call Failed");`} {
 		if !strings.Contains(g, want) {
 			t.Errorf("the gate lacks %q:\n%s", want, g)
 		}
+	}
+}
+
+// An answered victim's BYE must not trail the emergency INVITE by a second: the carrier may count the same channels.
+func TestTheTimerRunsTenTimesASecond(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	if !strings.Contains(f["kamailio.cfg"], `"name=preempt;interval=100000u;mode=1;"`) {
+		t.Error("the preemption timer is not 100 ms")
+	}
+}
+
+// A counter that survived on a node that has been passive (a failback) is behind the copied registry: a number that is already in use is skipped.
+func TestANumberInUseIsSkipped(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	add := between(f["kamailio.cfg"], "route[PV_ADD_1] {", "\n}\n")
+	for _, want := range []string{"while ($var(pvt) < 64 &&", "$sht(pv_1=>$var(pvs)) != $null", "$var(pvs) = $shtinc(pvseq=>seq);"} {
+		if !strings.Contains(add, want) {
+			t.Errorf("lacks %q:\n%s", want, add)
+		}
+	}
+	if strings.Index(add, "$var(pvt) < 64") > strings.Index(add, "$sht(pv_1=>$var(pvs)) = 1;") {
+		t.Error("the number is chosen after it is written")
+	}
+	if !strings.Contains(add, "$var(pvok) == 0") {
+		t.Errorf("a registration that found no free number is not left out:\n%s", add)
+	}
+}
+
+// A call that bears a strong marker is never a victim, whatever its source: the marker is remembered (flag 4) before the source is judged, and the registration
+// leaves such a call out.
+func TestACallWithAStrongMarkerIsNeverRegistered(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	k := f["kamailio.cfg"]
+	em := between(k, "route[EMERGENCY] {", "\n}\n")
+	flag := strings.Index(em, "setflag(4);")
+	src := strings.Index(em, "route(EMERG_SRC);")
+	if flag < 0 || src < 0 || flag > src || !strings.Contains(em[:flag], "$var(strong) == 1") {
+		t.Errorf("the strong marker is not kept before the source is judged:\n%s", em)
+	}
+	i := strings.Index(k, "route(PV_ADD_1);")
+	if i < 0 || !strings.Contains(k[max(0, i-90):i], "!isflagset(2) && !isflagset(4)") {
+		t.Errorf("the registration does not leave out a call with a strong marker:\n%s", k[max(0, i-120):i])
 	}
 }
 
@@ -110,7 +158,7 @@ func TestOnlyRegularCallsAreRegisteredAsVictims(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("no registration:\n%s", k)
 	}
-	if guard := k[max(0, i-80):i]; !strings.Contains(guard, "!isflagset(2)") {
+	if guard := k[max(0, i-90):i]; !strings.Contains(guard, "!isflagset(2)") {
 		t.Errorf("an emergency call may be registered as a victim:\n%s", guard)
 	}
 	// defence in depth: the kill itself refuses a dialog flagged as an emergency call

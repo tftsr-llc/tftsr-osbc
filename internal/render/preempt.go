@@ -58,7 +58,7 @@ func preemptTables(c config.Config, slotAfter int, dmq bool) string {
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvq=>size=6;autoexpire=%d;\")\n", slotAfter)
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvm=>size=8;autoexpire=30;\")\n")
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvseq=>size=2;\")\n")
-	b.WriteString("modparam(\"rtimer\", \"timer\", \"name=preempt;interval=1;mode=1;\")\n")
+	b.WriteString("modparam(\"rtimer\", \"timer\", \"name=preempt;interval=100000u;mode=1;\")\n")
 	b.WriteString("modparam(\"rtimer\", \"exec\", \"timer=preempt;route=PREEMPT_TIMER;\")\n")
 	return b.String()
 }
@@ -68,7 +68,7 @@ func preemptSet(c config.Config, t config.Trunk, n int) string {
 	if !t.Preemption || c.Emergency == nil {
 		return ""
 	}
-	return fmt.Sprintf("\t\tif (!isflagset(2)) {\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
+	return fmt.Sprintf("\t\tif (!isflagset(2) && !isflagset(4)) {\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
 }
 
 // preemptCheck is the statements, in an emergency call's branch of the cap check: a call with a strong marker notes that it needs room (route[PREEMPT_GATE] makes it, once the call is accepted); one with only a weak marker is refused as without preemption (weak).
@@ -101,12 +101,27 @@ route[PV_ADD_%[1]d] {
 		if ($sht(pvseq=>seq) == $null) {
 			route(PV_SEQINIT);
 		}
-		$var(pvs) = $shtinc(pvseq=>seq);
-		if ($var(pvs) > 2000000000) {
-			$sht(pvseq=>seq) = 1;
-			$var(pvs) = 1;
+		# A number that is in use (the counter is behind the copied list: a failback) is skipped; with none free in 64 tries the call is left out of the list.
+		$var(pvok) = 0;
+		$var(pvt) = 0;
+		while ($var(pvt) < 64 && $var(pvok) == 0) {
+			$var(pvt) = $var(pvt) + 1;
+			$var(pvs) = $shtinc(pvseq=>seq);
+			if ($var(pvs) > 2000000000) {
+				$sht(pvseq=>seq) = 1;
+				$var(pvs) = 1;
+			}
+			if ($sht(pv_%[1]d=>$var(pvs)) != $null) {
+				route(PV_SEQINIT);
+			} else {
+				$var(pvok) = 1;
+			}
 		}
 		sht_unlock("pvseq=>seq");
+		if ($var(pvok) == 0) {
+			xlog("L_ERR", "no free number for the list of calls that may be ended: the call is left out of it\n");
+			return;
+		}
 		$var(pk) = "%[1]d_" + $var(pvs);
 		$sht(pvd=>$var(pk)_c) = $ci;
 		$sht(pvd=>$var(pk)_f) = $ft;
@@ -295,7 +310,7 @@ func preemptGate(ns []int) string {
 	for _, n := range ns {
 		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
 	}
-	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\t$sht(calls=>$var(ckey)) = $null;\n")
+	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\t$sht(calls=>$var(ckey)) = $null;\n\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
 	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\texit;\n\t}\n}\n")
