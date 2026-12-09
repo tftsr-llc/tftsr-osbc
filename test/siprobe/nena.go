@@ -84,6 +84,8 @@ func bodyOf(m string) string { _, b, _ := strings.Cut(m, "\r\n\r\n"); return b }
 //	epi      an epilogue after the closing boundary
 //	blank    a blank line after the closing boundary
 //	leak     an epilogue that is an SDP connection line naming an address
+//	cand     a text/plain part, beside the SDP, with an ICE candidate that names its host (no epilogue: the relay reads this body itself)
+//	mdns     the same with an mDNS name
 //	retx     the trunk sends its 200 a second time, and the second copy is compared with the first
 //	big      a PIDF-LO of about 20 KB (over the 8 KB the checks once could not read)
 //
@@ -133,6 +135,13 @@ func nenaBody(shape, sdpText string) (ct, body string) {
 		"<c:EmergencyCallData.Comment xmlns:c=\"urn:ietf:params:xml:ns:EmergencyCallData:Comment\"><c:Comment xml:lang=\"en\">caller is calling from a train</c:Comment></c:EmergencyCallData.Comment>")
 	if has("big") {
 		pidf = part("Content-Type: application/pidf+xml\r\nContent-ID: <loc1@probe>\r\n", "<presence entity=\"pres:caller@example.com\">\n"+strings.Repeat("<note>Tower B, floor 12, east wing, room 1204</note>\n", 380)+"</presence>")
+	}
+	if has("cand") || has("mdns") {
+		host := "pbx1.corp.internal"
+		if has("mdns") {
+			host = "5f1d8a2e-3c4b-4d5e-8f60-123456789abc.local"
+		}
+		cmt += part("Content-Type: text/plain\r\n", "a=candidate:1 1 UDP 2130706431 "+host+" 40000 typ host\r\n")
 	}
 	data := pidf + prov + dev + sub + cmt
 	if has("last") {

@@ -229,3 +229,94 @@ func TestTheMultipartReaderIsBoundedOnHostileInput(t *testing.T) {
 		t.Errorf("%s", out)
 	}
 }
+
+// A top-level multipart/mixed with the SDP as one of its parts and no epilogue is read by the relay itself, so the SDP is not handed over alone. The parts
+// around the SDP are still bytes the relay does not rewrite: a candidate (a host name, an mDNS name) or an address in a sibling part must not cross, and
+// the sibling parts of a legitimate emergency call (PIDF-LO, EmergencyCallData) must.
+const mpSplitDriver = `
+var fs = require("fs"), vm = require("vm");
+var cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+var state;
+global.KSR = { warn: function () {}, pv: {
+  get: function (k) { return state.get[k] === undefined ? null : state.get[k]; },
+  seti: function (k, v) { state.set[k] = v; },
+  sets: function (k, v) { state.set[k] = v; return true; } } };
+vm.runInThisContext(fs.readFileSync(process.argv[2], "utf8"));
+var out = cases.map(function (c) {
+  state = { get: { "$(rb{s.encode.hexa})": Buffer.from(c.body, "utf8").toString("hex"), "$cT": c.ct, "$cl": Buffer.byteLength(c.body, "utf8"), "$var(nonsdp)": 0 }, set: {} };
+  try { if (c.fn === "post") { osbc_post(); } else { osbc_mp_split(); } } catch (e) { return { name: c.name, err: String(e) }; }
+  return { name: c.name, edge: state.set["$var(mpedge)"], flat: state.set["$var(mpflat)"], egress: state.set["$var(egress)"] };
+});
+console.log(JSON.stringify(out));
+`
+
+func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const cand = "a=candidate:1 1 UDP 2130706431 pbx1.corp.internal 40000 typ host\r\n"
+	const mdns = "a=candidate:1 1 UDP 2130706431 5f1d8a2e-3c4b-4d5e-8f60-123456789abc.local 40000 typ host\r\n"
+	sdp := mpSDP
+	sdpP := strings.ReplaceAll(mpSDP, "10.0.0.5", "192.0.2.1") // what the relay writes
+	pidf := mp("b", "application/pidf+xml", "<presence entity=\"pres:a@example.org\"><contact>sip:psap@192.0.2.50</contact><ca:NAM>Main St 10.5</ca:NAM></presence>")
+	ecd := mp("b", "application/EmergencyCallData.ProviderInfo+xml", "<pi:ProviderID>carrier.example.com</pi:ProviderID>")
+	type tc struct {
+		Name string `json:"name"`
+		Fn   string `json:"fn"`
+		CT   string `json:"ct"`
+		Body string `json:"body"`
+		// what must come out: edge 1 and egress 1 when refused
+		Refuse bool `json:"-"`
+	}
+	const mixed = "multipart/mixed;boundary=b"
+	cases := []tc{
+		{Name: "no epilogue, host-name candidate in a text/plain sibling after the SDP", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, host-name candidate in a text/plain sibling before the SDP", Fn: "split", CT: mixed, Body: mp("b", "text/plain", cand) + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, mDNS candidate in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", mdns) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, a connection line in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "c=IN IP4 192.0.2.77\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, a preamble with a candidate", Fn: "split", CT: mixed, Body: cand + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, PIDF-LO and EmergencyCallData siblings", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + pidf + ecd + "--b--\r\n"},
+		{Name: "no epilogue, siblings first", Fn: "split", CT: mixed, Body: pidf + ecd + mp("b", "application/sdp", sdp) + "--b--\r\n"},
+		{Name: "post: host-name candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
+		{Name: "post: mDNS candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "text/plain", mdns) + mp("b", "application/sdp", sdpP) + "--b--\r\n", Refuse: true},
+		{Name: "post: a candidate in the SDP itself", Fn: "post", CT: "application/sdp", Body: sdpP + cand, Refuse: true},
+		{Name: "post: PIDF-LO siblings with no address line", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + pidf + ecd + "--b--\r\n"},
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Err    string `json:"err"`
+		Edge   *int   `json:"edge"`
+		Flat   *int   `json:"flat"`
+		Egress *int   `json:"egress"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		g := got[i]
+		if g.Err != "" {
+			t.Errorf("%s: %s", c.Name, g.Err)
+			continue
+		}
+		var refused bool
+		if c.Fn == "post" {
+			refused = g.Egress != nil && *g.Egress == 1
+		} else {
+			refused = g.Edge != nil && *g.Edge == 1
+		}
+		if refused != c.Refuse {
+			t.Errorf("%s: refused=%v, want %v (%s)", c.Name, refused, c.Refuse, out)
+		}
+	}
+}

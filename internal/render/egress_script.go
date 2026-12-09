@@ -316,6 +316,11 @@ function scan(mode) {
   if (KSR.pv.get("$var(nonsdp)") === 1 && hasCandidate(body)) {
     return refuse("ICE candidate in a body that is not SDP", "");
   }
+  // After the relay (ICE=remove) no candidate is left in what is sent, in the SDP or beside it: one that is there crossed unrewritten (a host name or
+  // an mDNS name that the address readers below do not recognise, in a part the relay does not read). Refused on its own, not only by edgeBad before the relay.
+  if (mode === "post" && hasCandidate(body)) {
+    return refuse("ICE candidate left in the body that is sent", "");
+  }
   // RFC 3550 recommends cname user@host, and legacy phones put an address there. RTPEngine does not touch it:
   // the address is replaced here, before the relay, rather than refusing a 911 call over it.
   var fixed = body.replace(/^([ \t]*a=ssrc:\d+[ \t]+cname:)([^\r\n]*)/gmi, function (all, head, val) {
@@ -489,18 +494,34 @@ function mpWalk(body, from, to, ct, depth, found) {
   return true;
 }
 
-// {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
-function mpSplit(body, ct) {
+// where the message's one SDP part is, and the top level: {top, found}, or null when there is not exactly one SDP part or the structure is not sure
+function mpLocate(body, ct) {
   var top = mpBoundary(ct);
   if (top === null) { return null; }
   var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false };
   if (!mpWalk(body, 0, body.length, ct, 1, found)) { return null; }
   if (found.n !== 1) { return null; }
-  // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
-  if (top.type === "mixed" && found.depth === 1 && !found.epi) { return null; }
-  var sdp = body.substring(found.start, found.end);
+  return { top: top, found: found };
+}
+
+// the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
+function mpDirect(l) { return l.top.type === "mixed" && l.found.depth === 1 && !l.found.epi; }
+
+// {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
+function mpSplit(body, ct) {
+  var l = mpLocate(body, ct);
+  if (l === null || mpDirect(l)) { return null; }
+  var found = l.found, sdp = body.substring(found.start, found.end);
   if (sdp.length === 0 || sdp.indexOf("\u0000") >= 0) { return null; }
   return { pre: body.substring(0, found.start), sdp: sdp, post: body.substring(found.end) };
+}
+
+// {pre, post}: the bytes around the SDP part of a body that the relay reads itself (see mpDirect). The relay rewrites only the SDP part and strips only its
+// candidates, so these bytes cross as they were sent: they are screened like the bytes around a handed-over SDP. null when the relay is not the reader.
+function mpSiblings(body, ct) {
+  var l = mpLocate(body, ct);
+  if (l === null || !mpDirect(l)) { return null; }
+  return { pre: body.substring(0, l.found.start), post: body.substring(l.found.end) };
 }
 
 function toHex(s) {
@@ -545,7 +566,11 @@ function osbc_mp_split() {
     var ct = KSR.pv.get("$cT");
     if (typeof body !== "string" || typeof ct !== "string") { return 1; }
     var r = mpSplit(body, ct);
-    if (r === null) { return 1; }
+    if (r === null) {
+      var d = mpSiblings(body, ct);
+      if (d !== null && (edgeBad(d.pre) || edgeBad(d.post))) { KSR.pv.seti("$var(mpedge)", 1); }
+      return 1;
+    }
     if (edgeBad(r.pre) || edgeBad(r.post)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
     // every piece must be stored: a piece that could not be would leave the one of the message before it (another caller's) to be put back
     if (KSR.pv.sets("$var(mpsdp)", toHex(r.sdp)) !== true || KSR.pv.sets("$var(mppre)", toHex(r.pre)) !== true || KSR.pv.sets("$var(mppost)", toHex(r.post)) !== true) {
