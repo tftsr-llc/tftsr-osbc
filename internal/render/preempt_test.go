@@ -81,7 +81,7 @@ func TestANumberInUseIsSkipped(t *testing.T) {
 			t.Errorf("lacks %q:\n%s", want, add)
 		}
 	}
-	if strings.Index(add, "$var(pvt) < 64") > strings.Index(add, "$sht(pv_1=>$var(pvs)) = 1;") {
+	if strings.Index(add, "$var(pvt) < 64") > strings.Index(add, "$sht(pv_1=>$var(pvs)) = $var(pvinit);") {
 		t.Error("the number is chosen after it is written")
 	}
 	if !strings.Contains(add, "$var(pvok) == 0") {
@@ -89,9 +89,9 @@ func TestANumberInUseIsSkipped(t *testing.T) {
 	}
 }
 
-// A call that bears a strong marker is never a victim, whatever its source: the marker is remembered (flag 4) before the source is judged, and the registration
-// leaves such a call out.
-func TestACallWithAStrongMarkerIsNeverRegistered(t *testing.T) {
+// A call with a strong marker from a source that may not mark is kept apart in a last-resort tier (values 3 early, 4 answered): it is ended only when no ordinary regular call
+// is left. An emergency call from an eligible source is never registered, in either tier.
+func TestAStrongMarkerFromAnIneligibleSourceIsLastResort(t *testing.T) {
 	f := renderEmergency(t, withPreemption())
 	k := f["kamailio.cfg"]
 	em := between(k, "route[EMERGENCY] {", "\n}\n")
@@ -101,8 +101,58 @@ func TestACallWithAStrongMarkerIsNeverRegistered(t *testing.T) {
 		t.Errorf("the strong marker is not kept before the source is judged:\n%s", em)
 	}
 	i := strings.Index(k, "route(PV_ADD_1);")
-	if i < 0 || !strings.Contains(k[max(0, i-90):i], "!isflagset(2) && !isflagset(4)") {
-		t.Errorf("the registration does not leave out a call with a strong marker:\n%s", k[max(0, i-120):i])
+	if i < 0 {
+		t.Fatal("no registration")
+	}
+	reg := k[max(0, i-200):i]
+	if !strings.Contains(reg, "if (!isflagset(2)) {") || !strings.Contains(reg, "$var(pvinit) = 1;") || !strings.Contains(reg, "if (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;") {
+		t.Errorf("the tier of the call is not chosen at the registration:\n%s", reg)
+	}
+	if strings.Contains(reg, "isflagset(2) &&") || strings.Contains(reg, "isflagset(2) ||") {
+		t.Errorf("an eligible emergency call may be registered:\n%s", reg)
+	}
+	add := between(k, "route[PV_ADD_1] {", "\n}\n")
+	if !strings.Contains(add, "$sht(pv_1=>$var(pvs)) = $var(pvinit);") {
+		t.Errorf("the registration does not write its tier:\n%s", add)
+	}
+	start := between(k, "event_route[dialog:start] {", "\n}\n")
+	if !strings.Contains(start, "== 3") || !strings.Contains(start, "= 4;") {
+		t.Errorf("an answered last-resort call does not move to its answered tier:\n%s", start)
+	}
+}
+
+// The last-resort tier comes after the whole ordinary tier: ringing, answered, then last-resort ringing, last-resort answered, each newest first.
+func TestTheLastResortTierIsTakenOnlyWhenNoOrdinaryCallIsLeft(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	k := f["kamailio.cfg"]
+	sel := between(k, "route[PREEMPT_1] {", "\n}\n")
+	pos := func(s string) int { return strings.Index(sel, s) }
+	for _, want := range []string{"$var(be) > 0", "$var(bx) > 0", "$var(le) > 0", "$var(lx) > 0"} {
+		if pos(want) < 0 {
+			t.Fatalf("lacks %q:\n%s", want, sel)
+		}
+	}
+	if pos("$var(be) > 0") >= pos("$var(bx) > 0") || pos("$var(bx) > 0") >= pos("$var(le) > 0") || pos("$var(le) > 0") >= pos("$var(lx) > 0") {
+		t.Errorf("the order of the tiers is wrong:\n%s", sel)
+	}
+	claim := between(k, "route[PV_CLAIM_1] {", "\n}\n")
+	for _, want := range []string{`$var(sk) = "preempt_lastresort";`, `$sht(pvlog=>`, "last resort"} {
+		if !strings.Contains(claim, want) {
+			t.Errorf("the claim lacks %q:\n%s", want, claim)
+		}
+	}
+	// the log line names the trunk and nothing from the request, and comes at most once a minute for a trunk
+	if i := strings.Index(claim, "last resort"); i >= 0 {
+		line := claim[strings.LastIndex(claim[:i], "xlog("):]
+		line = line[:strings.Index(line, ");")]
+		for _, bad := range []string{"$ci", "$si", "$fu", "$ru", "$rU", "$ft", "$var(q"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("the log line carries request data %s: %s", bad, line)
+			}
+		}
+	}
+	if !strings.Contains(k, `"pvlog=>size=`) || !strings.Contains(k, "autoexpire=60") {
+		t.Error("the table that limits the log line to one a minute is missing")
 	}
 }
 
@@ -158,7 +208,7 @@ func TestOnlyRegularCallsAreRegisteredAsVictims(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("no registration:\n%s", k)
 	}
-	if guard := k[max(0, i-90):i]; !strings.Contains(guard, "!isflagset(2)") {
+	if guard := k[max(0, i-200):i]; !strings.Contains(guard, "!isflagset(2)") {
 		t.Errorf("an emergency call may be registered as a victim:\n%s", guard)
 	}
 	// defence in depth: the kill itself refuses a dialog flagged as an emergency call
@@ -247,5 +297,44 @@ func TestOnlyAStrongMarkerPreempts(t *testing.T) {
 	// the weak branch refuses as without preemption
 	if i := strings.Index(block, "isflagset(3)"); i < 0 || !strings.Contains(block[i:], `$var(sk) = "cac_refused_emergency";`) {
 		t.Errorf("a weak call is not refused as before:\n%s", block)
+	}
+}
+
+// The gate is not run for a call already certain to be refused: an unknown realm or a send socket that cannot be set ($var(sockok) = 0) is refused by the relay
+// below, so ending a call first would be for nothing.
+func TestTheGateIsNotRunForACallTheRelayRefuses(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	k := f["kamailio.cfg"]
+	i := strings.Index(k, "route(PREEMPT_GATE);")
+	if i < 0 || !strings.Contains(k[max(0, i-120):i], `is_method("INVITE") && !has_totag() && $var(sockok) == 1`) {
+		t.Errorf("the gate is run whatever $var(sockok) is:\n%s", k[max(0, i-160):i])
+	}
+}
+
+// A refused emergency call frees its media session, answers, and frees the slot last: until then a retransmission is still absorbed by the slot, so it cannot
+// make a second offer under the same Call-ID and From-tag, nor end a call for a 911 call that was already refused.
+func TestTheSlotIsFreedLastWhenTheGateRefuses(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	g := between(f["kamailio.cfg"], "route[PREEMPT_GATE] {", "\n}\n")
+	del, reply, slot := strings.Index(g, "rtpengine_delete();"), strings.Index(g, `sl_send_reply("503", "Emergency Call Failed");`), strings.Index(g, "$sht(calls=>$var(ckey)) = $null;")
+	if del < 0 || reply < del || slot < reply {
+		t.Errorf("order wrong: delete %d, reply %d, slot freed %d:\n%s", del, reply, slot, g)
+	}
+	if exit := strings.Index(g[slot:], "exit;"); exit < 0 || exit > 40 {
+		t.Errorf("the slot is not freed just before the exit:\n%s", g)
+	}
+}
+
+// A number is written in the registry while the counter is still locked, so a rewind of the counter by another call cannot hand the same number to two calls; a call
+// left out of the registry is counted.
+func TestANumberIsWrittenBeforeTheCounterIsUnlocked(t *testing.T) {
+	f := renderEmergency(t, withPreemption())
+	add := between(f["kamailio.cfg"], "route[PV_ADD_1] {", "\n}\n")
+	w, u := strings.Index(add, "$sht(pv_1=>$var(pvs)) = $var(pvinit);"), strings.Index(add, `sht_unlock("pvseq=>seq");`)
+	if w < 0 || u < 0 || w > u {
+		t.Errorf("the number is written after the unlock:\n%s", add)
+	}
+	if !strings.Contains(add, `$var(sk) = "preempt_unregistered";`) {
+		t.Errorf("a call left out of the registry is not counted:\n%s", add)
 	}
 }

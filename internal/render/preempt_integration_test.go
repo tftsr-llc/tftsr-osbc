@@ -62,7 +62,7 @@ func TestWithoutPreemptionAnEmergencyCallAtTheCapIsRefusedAsBefore(t *testing.T)
 // registration guard removed, an emergency call is registered, and the probe sees a BYE for one (the kill's flag check is removed as well).
 func TestThePreemptProbeSeesAnEmergencyCallAmongTheVictims(t *testing.T) {
 	s := startSBCConfig(t, preemptConfig, func(f Files) {
-		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], "if (!isflagset(2) && !isflagset(4)) {\n\t\t\troute(PV_ADD_1);", "if (1) {\n\t\t\troute(PV_ADD_1);")
+		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], "if (!isflagset(2)) {\n\t\t\t$var(pvinit) = 1;", "if (1) {\n\t\t\t$var(pvinit) = 1;")
 		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], `if ($dlg_var(emergency) == "1") {`, `if ($dlg_var(emergency) == "never") {`)
 	})
 	got := s.probe("preempt")
@@ -206,5 +206,20 @@ func TestAStaleCounterDoesNotOverwriteARegisteredCall(t *testing.T) {
 		if strings.Count(got, k) != 1 {
 			t.Errorf("want one entry %q in %s", k, got)
 		}
+	}
+}
+
+// With only last-resort calls (a strong marker, a source that may not mark), an emergency call at the cap ends one of them: the newest ringing first, then the next; the
+// answered one is left until nothing rings. The counter and the rate-limited log line follow.
+func TestAnEmergencyCallEndsALastResortCallWhenNothingElseIsLeft(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		preemptConfig(c)
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+	}, nil)
+	if got, want := s.probe("preempt-lastresort"), "E1:cancelS3=true,cancelS2=false,e1AtTrunk=true E2:cancelS2=true,noByeS1=true,e2AtTrunk=true"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if out := s.kamcmd("htable.get", "stats", "preempt_lastresort"); !strings.Contains(out, "value: 2") {
+		t.Errorf("preempt_lastresort = %q", out)
 	}
 }

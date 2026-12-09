@@ -1400,7 +1400,7 @@ route[RELAY] {
 {{- if .Preempt}}
 	# An emergency call that found its trunk at the cap ends a regular call only now, when the media and body checks have passed and the call is
 	# about to be relayed (a retransmission is absorbed by the slot). If no call can be ended the slot and the media session are freed and the call refused.
-	if (is_method("INVITE") && !has_totag()) {
+	if (is_method("INVITE") && !has_totag() && $var(sockok) == 1) {
 		route(PREEMPT_GATE);
 	}
 {{- end}}

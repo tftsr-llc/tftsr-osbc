@@ -11,8 +11,9 @@ A trunk capped by `max_calls` refused an emergency call at the cap like any othe
 - Only a strong marker preempts (service URN, `Resource-Priority` esnet.*, a dialled number); `Priority: emergency` and the `emergency` namespace keep emergency routing and reserve but at the cap get the plain refusal.
 - A call is ended only after the emergency call is accepted (slot taken, dialog made): a quiesce, license, 482 or TLS-gate refusal ends nothing; a retransmission ends nothing more.
 - The gate runs just before the relay: media and body refusals (488, 503 Media Unavailable) end no call; the slot and the media session are freed if nothing can be ended.
+- The gate is not run when the realm or send socket is unusable (the relay refuses the call anyway); a refused emergency call frees its media, answers, then frees the slot; the registry number and details are written under the counter's lock; `preempt_unregistered` counts calls left out of the registry.
 - The timer runs every 100 ms; `max_calls` must be below the carrier's channel limit (documented).
-- A call with a strong marker is never registered as a victim, whatever its source.
+- A call with a strong marker from a source that may not mark is a last-resort victim: ended only when no ordinary regular call is left (`preempt_lastresort`, a log line at most once a minute per trunk). An eligible-source emergency call is never registered.
 - After a failover or a failback the call counter restarts from the highest number of the copied list.
 - The emergency call is not delayed; the count may exceed `max_calls` until the victim ends.
 - Nothing to end: `503 Emergency Call Failed`, `Retry-After: 1`.

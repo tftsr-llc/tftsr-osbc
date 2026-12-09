@@ -336,3 +336,21 @@ func (e *env) preemptSeqStale() string {
 	}
 	return strings.Join(strings.Fields(kc("htable.dump", "pv_1")), " ")
 }
+
+// preemptLastResort: the trunk is full of calls with a strong marker from a source that may not mark (the attacker address, an allowed source): one answered
+// (pvS1), two ringing (pvS2, pvS3). Two emergency calls from the eligible source end the newest ringing one, then the next (last resort); nothing else is ended.
+func (e *env) preemptLastResort() string {
+	held, ring := map[string]string{}, map[string]bool{"pvS1": false, "pvS2": true, "pvS3": true}
+	e.attack.send(sbcPort, e.emergencyInvite("pvS1", "number"))
+	e.pump(600*time.Millisecond, ring, held)
+	for _, id := range []string{"pvS2", "pvS3"} {
+		e.attack.send(sbcPort, e.emergencyInvite(id, "number"))
+		e.pump(500*time.Millisecond, ring, held)
+	}
+	e.caller.send(sbcPort, e.emergencyInvite("pvE1", "number"))
+	p1 := e.pump(2500*time.Millisecond, ring, held)
+	e.caller.send(sbcPort, e.emergencyInvite("pvE2", "number"))
+	p2 := e.pump(2500*time.Millisecond, ring, held)
+	return fmt.Sprintf("E1:cancelS3=%v,cancelS2=%v,e1AtTrunk=%v E2:cancelS2=%v,noByeS1=%v,e2AtTrunk=%v", p1.trunkFirst("CANCEL ", "pvS3") != "", p1.trunkFirst("CANCEL ", "pvS2") != "", p1.trunkFirst("INVITE ", "pvE1") != "",
+		p2.trunkFirst("CANCEL ", "pvS2") != "", p2.trunkFirst("BYE ", "pvS1") == "", p2.trunkFirst("INVITE ", "pvE2") != "")
+}

@@ -17,7 +17,7 @@ import (
 // came, to 1 while it rings and 2 once it is answered). An emergency call is never put in the registry, and the kill checks the dialog's own flag once more.
 // The newest call goes first, and a call still ringing before an answered one. A call that rings is cancelled toward the trunk (a plain CANCEL: tm builds it
 // and the script has no hook on it, so it carries no Reason; tm sends it once the trunk has sent a provisional reply, and the trunk's 487 reaches the caller, who sees "Request Terminated"). An answered call is queued (table pvq) and a timer
-// route (PREEMPT_TIMER, every second) sends the BYE to both legs with the Reason: the dialog must be loaded by dlg_get, which cannot be done in the route of the emergency INVITE
+// route (PREEMPT_TIMER, every 100 ms) sends the BYE to both legs with the Reason: the dialog must be loaded by dlg_get, which cannot be done in the route of the emergency INVITE
 // without the dialog module taking the victim for the emergency call's own dialog. Reason (RFC 4411 section 5, RFC 3326): protocol "preemption",
 // cause 3 "Generic Preemption" (cause 2 says a reserved resource was preempted: it is the case of a resource reservation made by RSVP, and a call limit is a policy, so the generic one);
 // the text names nothing of the SBC.
@@ -58,6 +58,7 @@ func preemptTables(c config.Config, slotAfter int, dmq bool) string {
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"pvq=>size=6;autoexpire=%d;\")\n", slotAfter)
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvm=>size=8;autoexpire=30;\")\n")
 	b.WriteString("modparam(\"htable\", \"htable\", \"pvseq=>size=2;\")\n")
+	b.WriteString("modparam(\"htable\", \"htable\", \"pvlog=>size=4;autoexpire=60;\")\n")
 	b.WriteString("modparam(\"rtimer\", \"timer\", \"name=preempt;interval=100000u;mode=1;\")\n")
 	b.WriteString("modparam(\"rtimer\", \"exec\", \"timer=preempt;route=PREEMPT_TIMER;\")\n")
 	return b.String()
@@ -68,7 +69,8 @@ func preemptSet(c config.Config, t config.Trunk, n int) string {
 	if !t.Preemption || c.Emergency == nil {
 		return ""
 	}
-	return fmt.Sprintf("\t\tif (!isflagset(2) && !isflagset(4)) {\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
+	// An emergency call from an eligible source is never registered; a call with a strong marker from a source that may not mark goes in the last-resort tier (3).
+	return fmt.Sprintf("\t\tif (!isflagset(2)) {\n\t\t\t$var(pvinit) = 1;\n\t\t\tif (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;\n\t\t\t}\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
 }
 
 // preemptCheck is the statements, in an emergency call's branch of the cap check: a call with a strong marker notes that it needs room (route[PREEMPT_GATE] makes it, once the call is accepted); one with only a weak marker is refused as without preemption (weak).
@@ -79,12 +81,16 @@ func preemptCheck(n int, weak string) string {
 // preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
 func preemptRoutes(c config.Config) string {
 	ns := preemptNumbers(c)
+	trunkName := map[int]string{}
+	for i, t := range cappedTrunks(c) {
+		trunkName[i+1] = t.Name
+	}
 	if len(ns) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	for _, n := range ns {
-		fmt.Fprintf(&b, preemptTrunkTmpl, n)
+		fmt.Fprintf(&b, preemptTrunkTmpl, n, trunkName[n])
 	}
 	b.WriteString(preemptGate(ns))
 	b.WriteString(preemptSeqInit(ns))
@@ -117,17 +123,22 @@ route[PV_ADD_%[1]d] {
 				$var(pvok) = 1;
 			}
 		}
+		# The number and its details are written before the counter is unlocked: another call that rewinds the counter (PV_SEQINIT) then finds the number in use.
+		if ($var(pvok) == 1) {
+			$var(pk) = "%[1]d_" + $var(pvs);
+			$sht(pvd=>$var(pk)_c) = $ci;
+			$sht(pvd=>$var(pk)_f) = $ft;
+			$sht(pvd=>$var(pk)_q) = $cs;
+			$sht(pvd=>$var(pk)_k) = $dlg_var(ckey);
+			$sht(pv_%[1]d=>$var(pvs)) = $var(pvinit);
+		}
 		sht_unlock("pvseq=>seq");
 		if ($var(pvok) == 0) {
 			xlog("L_ERR", "no free number for the list of calls that may be ended: the call is left out of it\n");
+			$var(sk) = "preempt_unregistered";
+			route(STAT_INC);
 			return;
 		}
-		$var(pk) = "%[1]d_" + $var(pvs);
-		$sht(pvd=>$var(pk)_c) = $ci;
-		$sht(pvd=>$var(pk)_f) = $ft;
-		$sht(pvd=>$var(pk)_q) = $cs;
-		$sht(pvd=>$var(pk)_k) = $dlg_var(ckey);
-		$sht(pv_%[1]d=>$var(pvs)) = 1;
 		$dlg_var(pvn) = "%[1]d";
 		$dlg_var(pvs) = $var(pvs);
 	}
@@ -143,29 +154,47 @@ route[PREEMPT_%[1]d] {
 		$var(pvtry) = $var(pvtry) + 1;
 		$var(be) = 0;
 		$var(bx) = 0;
+		$var(le) = 0;
+		$var(lx) = 0;
 		sht_iterator_start("pvit", "pv_%[1]d");
 		while (sht_iterator_next("pvit")) {
 			$var(kn) = $(shtitkey(pvit){s.int});
-			if ($shtitval(pvit) == 1) {
+			$var(kv) = $shtitval(pvit);
+			if ($var(kv) == 1) {
 				if ($var(kn) > $var(be)) {
 					$var(be) = $var(kn);
 				}
-			} else {
+			} else if ($var(kv) == 2) {
 				if ($var(kn) > $var(bx)) {
 					$var(bx) = $var(kn);
+				}
+			} else if ($var(kv) == 3) {
+				if ($var(kn) > $var(le)) {
+					$var(le) = $var(kn);
+				}
+			} else {
+				if ($var(kn) > $var(lx)) {
+					$var(lx) = $var(kn);
 				}
 			}
 		}
 		sht_iterator_end("pvit");
+		# The ordinary tier first (a call that rings, then an answered one, the newest of each), the last-resort tier only when it is empty.
 		$var(pvk) = 0;
 		$var(pvearly) = 0;
+		$var(pvlast) = 0;
 		if ($var(be) > 0) {
 			$var(pvk) = $var(be);
 			$var(pvearly) = 1;
-		} else {
-			if ($var(bx) > 0) {
-				$var(pvk) = $var(bx);
-			}
+		} else if ($var(bx) > 0) {
+			$var(pvk) = $var(bx);
+		} else if ($var(le) > 0) {
+			$var(pvk) = $var(le);
+			$var(pvearly) = 1;
+			$var(pvlast) = 1;
+		} else if ($var(lx) > 0) {
+			$var(pvk) = $var(lx);
+			$var(pvlast) = 1;
 		}
 		if ($var(pvk) == 0) {
 			$var(pvmore) = 0;
@@ -195,6 +224,14 @@ route[PV_CLAIM_%[1]d] {
 	if ($var(qk) == $null || $sht(calls=>$var(qk)) == $null) {
 		route(PV_CLR);
 		return;
+	}
+	if ($var(pvlast) == 1) {
+		$var(sk) = "preempt_lastresort";
+		route(STAT_INC);
+		if ($sht(pvlog=>lr%[1]d) == $null) {
+			$sht(pvlog=>lr%[1]d) = 1;
+			xlog("L_WARN", "trunk %[2]s: a call with an emergency marker from a source that may not mark was ended to make room (last resort)\n");
+		}
 	}
 	if ($var(pvearly) == 1) {
 		route(PV_CLR);
@@ -229,7 +266,7 @@ route[PV_LOG] {
 	}
 }
 
-# Every second: ends the answered calls queued for preemption (BYE to both legs; the BYE carries the Reason, see event_route[tm:local-request]). At most 16 a pass.
+# Every 100 ms: ends the answered calls queued for preemption (BYE to both legs; the BYE carries the Reason, see event_route[tm:local-request]). At most 16 a pass.
 route[PREEMPT_TIMER] {
 	$var(pn) = 0;
 	$var(pmore) = 1;
@@ -284,7 +321,7 @@ func preemptStart(c config.Config) string {
 	var b strings.Builder
 	b.WriteString("\tif ($dlg_var(pvn) != $null) {\n\t\t$var(pvs) = $dlg_var(pvs);\n\t\t$var(pk) = $dlg_var(pvn) + \"_\" + $var(pvs);\n\t\t$sht(pvd=>$var(pk)_t) = $tt;\n")
 	for _, n := range preemptNumbers(c) {
-		fmt.Fprintf(&b, "\t\tif ($dlg_var(pvn) == \"%[1]d\") {\n\t\t\tsht_lock(\"pv_%[1]d=>$var(pvs)\");\n\t\t\tif ($sht(pv_%[1]d=>$var(pvs)) != $null) {\n\t\t\t\t$sht(pv_%[1]d=>$var(pvs)) = 2;\n\t\t\t}\n\t\t\tsht_unlock(\"pv_%[1]d=>$var(pvs)\");\n\t\t}\n", n)
+		fmt.Fprintf(&b, "\t\tif ($dlg_var(pvn) == \"%[1]d\") {\n\t\t\tsht_lock(\"pv_%[1]d=>$var(pvs)\");\n\t\t\tif ($sht(pv_%[1]d=>$var(pvs)) == 1) {\n\t\t\t\t$sht(pv_%[1]d=>$var(pvs)) = 2;\n\t\t\t} else if ($sht(pv_%[1]d=>$var(pvs)) == 3) {\n\t\t\t\t$sht(pv_%[1]d=>$var(pvs)) = 4;\n\t\t\t}\n\t\t\tsht_unlock(\"pv_%[1]d=>$var(pvs)\");\n\t\t}\n", n)
 	}
 	b.WriteString("\t}")
 	return b.String()
@@ -310,10 +347,11 @@ func preemptGate(ns []int) string {
 	for _, n := range ns {
 		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
 	}
-	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\t$sht(calls=>$var(ckey)) = $null;\n\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
+	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
-	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\texit;\n\t}\n}\n")
+	// The slot is freed last, after the answer: until then a retransmission is absorbed by it.
+	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\t$sht(calls=>$var(ckey)) = $null;\n\t\texit;\n\t}\n}\n")
 	return b.String()
 }
 

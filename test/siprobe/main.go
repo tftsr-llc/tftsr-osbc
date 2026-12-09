@@ -2901,6 +2901,8 @@ func main() {
 		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
 	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
 		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
+	case "preempt-lastresort":
+		res = e.preemptLastResort()
 	case "preempt-protect":
 		res = e.preemptProtect()
 	case "preempt-seqstale":
