@@ -93,6 +93,13 @@ deployment must keep: a busy SBC at warning level wrote about 7 relay lines in
 is readable by root only (`sudo journalctl`) and sealed against changes after the fact; the operator keeps the verification key
 off the machine.
 
+To keep the logs off the machine as well, ship the journal to an OpenTelemetry collector
+(`osbc-logfwd`, see [MONITORING.md](MONITORING.md#shipping-the-journal-opentelemetry-elasticsearchkibana-loki)).
+It needs an HTTPS path from the SBC to the collector (the SBC's own firewall does not filter outbound traffic),
+is limited to 256 MiB of memory by its unit (it holds one batch, at most 1 MiB), and catches up after an
+outage only as far back as the journal still holds (the journal's size and age limits above): a longer outage needs
+the log drive or a larger cap.
+
 ## Virtual machine settings
 
 - Virtio network queues equal to the vCPU count, up to 16.

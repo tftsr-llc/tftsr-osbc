@@ -50,6 +50,13 @@ oldest segments away (they stay verifiable together with the log: keep the key),
 An anchor (`osbc-audit head`) kept elsewhere finds a pruned log only while the record it names is still in the log or is the newest record
 the prune removed (the base). Take a new anchor after each prune.
 
+## Forwarding the system logs (the journal)
+
+The audit log above is forwarded as syslog; the system logs (the systemd journal) are shipped by the optional `osbc-logfwd.service` as OTLP logs over HTTPS to an OpenTelemetry
+collector, which can export to Elasticsearch (Kibana) or Loki. It is enabled in the image and starts only when `/etc/osbc-logfwd/logship.json` exists. Setting it up, the keys, what the
+logs may contain and what happens when the collector is away: [MONITORING.md](MONITORING.md#shipping-the-journal-opentelemetry-elasticsearchkibana-loki). `systemctl status osbc-logfwd`,
+`journalctl -u osbc-logfwd` and `/var/lib/osbc-logfwd/status.json` say how it is doing; `runuser -u osbc-logfwd -- osbc-logfwd check` checks the configuration.
+
 ## The host's license
 
 See [LICENSING.md](LICENSING.md): `osbc-license host-id` for the license server, the file in `/etc/osbc-license/license.lic`, `osbc-license show`,
