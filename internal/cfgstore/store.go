@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -90,6 +91,9 @@ type Version struct {
 	Actor  string    `json:"actor"`
 	Note   string    `json:"note,omitempty"`
 	Digest string    `json:"digest"`
+	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
+	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
+	JournalRestartFailed bool `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -150,6 +154,8 @@ type Store struct {
 	callsAdopter    func(n int) error      // takes the count of dialogs of the active node (replica.go)
 	adopter         func(doc []byte) error // takes the alarm state of the active node (replica.go)
 	stagingRev      int                    // the revision of the candidate that ApplyStaged commits (0: none)
+
+	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -702,10 +708,38 @@ func (s *Store) runningText() []byte {
 // ---- committing ----------------------------------------------------------------------------------
 
 func (s *Store) apply(c config.Config) error {
+	s.journalFailed.Store(false)
 	if err := s.applier.Apply(c); err != nil {
 		return fmt.Errorf("%w: %w", ErrApply, err)
 	}
+	if r, ok := s.applier.(journalReporter); ok {
+		s.journalFailed.Store(r.TakeJournalRestartFailed())
+	}
 	return nil
+}
+
+// journalReporter is what an applier offers that restarts journald for a new log retention (cfgstore.SystemApplier, and the spool client for the helper's).
+type journalReporter interface {
+	TakeJournalRestartFailed() bool
+}
+
+// RetentionDetail is what the audit record of a change of the configuration says about the retention of the journal, when it changed: the days before and
+// after, whether it was lowered (lowering deletes the older entries when journald restarts, and the sealing of the journal cannot show that they were
+// deleted), and whether journald did not take it. Nothing when it did not change.
+func RetentionDetail(before, after int, journalFailed bool) map[string]string {
+	d := map[string]string{}
+	if before == after {
+		return d
+	}
+	d["retention_days_before"] = strconv.Itoa(before)
+	d["retention_days_after"] = strconv.Itoa(after)
+	if after < before {
+		d["retention_lowered"] = "true"
+	}
+	if journalFailed {
+		d["journal_restart"] = "failed"
+	}
+	return d
 }
 
 // networkConfirmer is what an applier that manages the host's network offers (cfgstore.SystemApplier through the spool).
@@ -893,7 +927,8 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	}
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
-	if confirm > 0 { // the network of this commit is confirmed by Confirm
+	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	if confirm > 0 {                                // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
 	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
@@ -1001,6 +1036,10 @@ func (s *Store) Tick() bool {
 		return false
 	}
 	pc := *p
+	var before int
+	if s.run != nil {
+		before = s.run.Logging.Retention()
+	}
 	s.mu.Unlock()
 
 	prev, err := s.readDoc(pc.Previous)
@@ -1040,7 +1079,9 @@ func (s *Store) Tick() bool {
 		s.sweepLocked()
 	}
 	s.mu.Unlock()
-	s.emit(Event{Kind: "revert", Detail: map[string]string{"from": strconv.Itoa(pc.Version)}})
+	detail := RetentionDetail(before, prev.Logging.Retention(), s.journalFailed.Load())
+	detail["from"] = strconv.Itoa(pc.Version)
+	s.emit(Event{Kind: "revert", Detail: detail})
 	return true
 }
 
@@ -1149,6 +1190,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		return Version{}, err
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
+	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {

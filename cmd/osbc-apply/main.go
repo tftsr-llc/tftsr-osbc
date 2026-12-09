@@ -142,6 +142,12 @@ func (l *limiter) Apply(c config.Config) error {
 	return err
 }
 
+// TakeJournalRestartFailed passes on what the applier says of journald.
+func (l *limiter) TakeJournalRestartFailed() bool {
+	j, ok := l.inner.(interface{ TakeJournalRestartFailed() bool })
+	return ok && j.TakeJournalRestartFailed()
+}
+
 // run returns the exit status: 0 done (also when there was nothing to do, when a configuration was refused or a request was not honest:
 // those are answers to the service and lines in the journal, not failures of the helper), 1 the spool could not be used, 2 bad usage.
 func run(args []string, stdout, stderr io.Writer, newApplier func(root, licenseFile string, log io.Writer) applyspool.Applier) int {

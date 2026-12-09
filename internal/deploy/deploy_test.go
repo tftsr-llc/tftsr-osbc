@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -899,5 +900,33 @@ func TestAnotherRootThanTheHostsGetsTheModeButNoGroup(t *testing.T) {
 	}
 	if fi, _ := os.Stat(filepath.Join(root, "etc/rtpengine/rtpengine.conf")); fi.Mode().Perm() != 0o640 {
 		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+}
+
+func withJournal() render.Files {
+	f := files()
+	f["journal-retention-days"] = "90\n"
+	return f
+}
+
+func TestTheJournalRetentionIsInstalledAsAnOptionalJournaldDropIn(t *testing.T) {
+	tg, ok := targets["journal-retention-days"]
+	if !ok || "/"+tg.path != render.JournalRetentionPath || !tg.optional || tg.keep || tg.group != "" {
+		t.Errorf("target %+v, want the optional world readable file at %s", tg, render.JournalRetentionPath)
+	}
+	root := t.TempDir()
+	if _, err := Install(root, withJournal()); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/osbc-journal/retention_days")
+	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), "90") { //nolint:gosec // test path
+		t.Fatalf("%v %q", err, b)
+	}
+	// leaving the section out removes the file: the image's default applies again
+	if changed, err := Install(root, files()); err != nil || !slices.Contains(changed, "journal-retention-days") {
+		t.Fatalf("%v %v", err, changed)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Error("the drop-in stayed after the section was removed")
 	}
 }

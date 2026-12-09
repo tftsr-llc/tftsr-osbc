@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,5 +358,114 @@ func TestTheConfirmationOfTheNetworkGoesToTheManager(t *testing.T) {
 	b := &SystemApplier{}
 	if err := b.ConfirmNetwork("abc"); err != nil {
 		t.Errorf("an applier with no host network has nothing to confirm: %v", err)
+	}
+}
+
+// The retention of the journal: journald does not read its configuration again on SIGHUP, so it is restarted (its files and the streams of the
+// services are kept). A change of it alone does not touch the signalling.
+func TestAChangeOfTheLogRetentionRestartsJournaldAndNothingElse(t *testing.T) {
+	a, st, root := newApplier(t)
+	var journal int
+	a.RestartJournal = func(context.Context) error { journal++; return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if journal != 0 {
+		t.Fatal("journald was restarted for a configuration without a logging section")
+	}
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 90}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if journal != 1 || st.restarts != 1 || st.checks != 1 {
+		t.Fatalf("journald restarts %d, signalling restarts %d, checks %d: only journald is to be restarted", journal, st.restarts, st.checks)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "etc/osbc-journal/retention_days")) //nolint:gosec // test path
+	if string(b) != "90\n" {
+		t.Errorf("drop-in: %q", b)
+	}
+	// the unit is a no-op when the drop-in holds the value, so it is started at every apply that has a retention: a start that failed is tried again
+	if err := a.Apply(c); err != nil || journal != 2 {
+		t.Errorf("an apply that has a retention must start the unit (%d): %v", journal, err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 3 {
+		t.Errorf("removing the section must start the unit to go back to the default (%d): %v", journal, err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 3 {
+		t.Errorf("an apply that never had a retention started the unit (%d): %v", journal, err)
+	}
+}
+
+// A drop-in that is still there when the section is gone (the removal did not happen) is removed by the next apply, whatever it changes.
+func TestADropInThatIsStillThereIsHandledByTheNextApply(t *testing.T) {
+	a, _, root := newApplier(t)
+	var journal int
+	a.RestartJournal = func(context.Context) error { journal++; return nil }
+	dropIn := filepath.Join(root, "etc/systemd/journald.conf.d/61-osbc-retention.conf")
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil { //nolint:gosec // test path
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropIn, []byte("[Journal]\nMaxRetentionSec=7day\n"), 0o644); err != nil { //nolint:gosec // test file
+		t.Fatal(err)
+	}
+	if err := a.Apply(cfg(5060)); err != nil || journal != 1 {
+		t.Errorf("the drop-in of an earlier retention was left (%d): %v", journal, err)
+	}
+}
+
+func TestAJournaldThatDoesNotRestartDoesNotFailTheApply(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.RestartJournal = func(context.Context) error { return errors.New("systemctl: timed out") }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatalf("the signalling is what makes a configuration live: %v", err)
+	}
+}
+
+func TestTheJournaldRestartIsAFixedCommandAndRunsAfterTheServicesCameUp(t *testing.T) {
+	if strings.Join(restartJournalCommand, " ") != "/usr/bin/systemctl start osbc-journal-retention.service" {
+		t.Errorf("%v", restartJournalCommand)
+	}
+	a, st, _ := newApplier(t)
+	var order []string
+	a.Restart = func(ctx context.Context) error { order = append(order, "kamailio"); return st.restart(ctx) }
+	a.RestartJournal = func(context.Context) error { order = append(order, "journald"); return nil }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "kamailio,journald" {
+		t.Errorf("order %v", order)
+	}
+	st.restartErrs = []error{errors.New("boom")}
+	order = nil
+	c.Logging.RetentionDays = 8
+	c.Trunks[0].Port = 5070
+	if err := a.Apply(c); err == nil {
+		t.Fatal("a failed restart was taken for success")
+	}
+	if slices.Contains(order, "journald") {
+		t.Errorf("journald was restarted for a change that was put back: %v", order)
+	}
+}
+
+func TestAJournaldThatDoesNotRestartIsToldToTheCaller(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.RestartJournal = func(context.Context) error { return errors.New("Unit osbc-journal-retention.service not found") }
+	c := cfg(5060)
+	c.Logging = &config.Logging{RetentionDays: 7}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if !a.TakeJournalRestartFailed() || a.TakeJournalRestartFailed() {
+		t.Error("the failure must be reported once")
+	}
+	c.Logging.RetentionDays = 8
+	a.RestartJournal = func(context.Context) error { return nil }
+	if err := a.Apply(c); err != nil || a.TakeJournalRestartFailed() {
+		t.Errorf("%v", err)
 	}
 }

@@ -14,6 +14,7 @@
 - **Licensing**: shared Go package, see [LICENSING.md](LICENSING.md). The free tier is the built-in default.
 - **Security**: nftables, Fail2Ban, SELinux enforcing, TLS everywhere, no secrets in the repo.
 - **Images**: Rocky Linux 9 (RHEL optional). Separate license-server image.
+- **Observability**: Prometheus metrics, InfluxDB, OTLP (alarm events and metrics), syslog, the forwarded audit log, and the journal shipped as OTLP logs by `osbc-logfwd` (an unprivileged service in the group `systemd-journal`, inert without `/etc/osbc-logfwd/logship.json`); see [MONITORING.md](MONITORING.md).
 - **Testing**: callgen (`tftsr-callgen`, deployed in k3s) drives SIP/RTP, NG911 data services and SIPREC.
 
 ## Network interfaces and upgrades

@@ -105,6 +105,9 @@ func TestValidateRejects(t *testing.T) {
 		"ring negative":       func(c *Config) { c.Timers.RingSeconds = -1 },
 		"max call too short":  func(c *Config) { c.Timers.MaxCallSeconds = 3599 },
 		"max call too long":   func(c *Config) { c.Timers.MaxCallSeconds = 172801 },
+		"retention negative":  func(c *Config) { c.Logging = &Logging{RetentionDays: -1} },
+		"retention too short": func(c *Config) { c.Logging = &Logging{RetentionDays: 6} },
+		"retention too long":  func(c *Config) { c.Logging = &Logging{RetentionDays: 3651} },
 		"v6 listen, v4 trunk": func(c *Config) { c.Listen.Address = "2001:db8::10" },
 		"v4 listen, v6 trunk": func(c *Config) { c.Trunks[0].Host = "2001:db8::1" },
 	}
@@ -631,5 +634,39 @@ func TestAnIPv6RangeOfExactlyTheMinimumPrefixIsEligible(t *testing.T) {
 	c.Security.AllowedSources = []string{"2001:db8:1::/47"}
 	if err := c.Validate(); err == nil {
 		t.Fatal("a /47 is too wide")
+	}
+}
+
+func TestLogRetentionDefaultsAndBounds(t *testing.T) {
+	var none *Logging
+	if none.Retention() != 30 || (&Logging{}).Retention() != 30 || DefaultRetentionDays != 30 {
+		t.Fatalf("the default must be 30 days, absent or empty: %d, %d", none.Retention(), (&Logging{}).Retention())
+	}
+	c := valid()
+	for _, d := range []int{7, 30, 365, 3650} {
+		c.Logging = &Logging{RetentionDays: d}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%d days must be accepted: %v", d, err)
+		}
+		if c.Logging.Retention() != d {
+			t.Errorf("explicit %d days not kept", d)
+		}
+	}
+	for _, d := range []int{-1, 1, 6, 3651} {
+		c.Logging = &Logging{RetentionDays: d}
+		err := c.Validate()
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "retention_days must be 7-3650") {
+			t.Errorf("%d days: %v", d, err)
+		}
+	}
+}
+
+func TestALoggingSectionIsOptionalAndStrict(t *testing.T) {
+	c, err := Parse(strings.NewReader(`{"listen":{"address":"192.0.2.10","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["192.0.2.10"]},"logging":{"retention_days":90}}`))
+	if err != nil || c.Logging == nil || c.Logging.Retention() != 90 {
+		t.Fatalf("%v %+v", err, c.Logging)
+	}
+	if _, err := Parse(strings.NewReader(`{"listen":{"address":"192.0.2.10","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["192.0.2.10"]},"logging":{"retention":90}}`)); err == nil {
+		t.Error("an unknown field of the logging section was accepted")
 	}
 }

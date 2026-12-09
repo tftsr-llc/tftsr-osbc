@@ -32,7 +32,7 @@ COPY dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
 # Everything but the kernel. Scriptlets run normally here.
 RUN set -eux; \
     dnf -y --setopt=install_weak_deps=False install \
-        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server \
+        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server acl \
         cloud-init cloud-utils-growpart xfsprogs qemu-guest-agent; \
     dnf clean all; \
     rm -rf /var/cache/dnf
@@ -96,6 +96,25 @@ RUN set -eux; \
 COPY fstab-osbc-appliance /etc/fstab
 COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
 COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
+# The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
+# (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
+COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
+# The retention of the journal (logging.retention_days): the helper that installs the configuration writes a number into /etc/osbc-journal/retention_days, a
+# directory of its own, and starts osbc-journal-retention.service, which checks it and makes the drop-in /etc/systemd/journald.conf.d/61-osbc-retention.conf
+# itself. Nothing the helper writes is a setting of journald. 99-osbc-enforce.conf, the last drop-in by name, has the last word on Seal= and Storage=, and
+# osbc-journal-check says in the journal after every start of journald if the effective configuration is not that.
+COPY journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
+COPY systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf
+COPY osbc-journal-check osbc-journal-retention /usr/sbin/
+COPY osbc-journal-retention.service /usr/lib/systemd/system/
+RUN set -eux; \
+    install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
+    chmod 0755 /usr/sbin/osbc-journal-check /usr/sbin/osbc-journal-retention; \
+    chmod 0644 /usr/lib/systemd/system/osbc-journal-retention.service /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
+# The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).
+COPY osbc-journal-acl /usr/sbin/
+COPY osbc-journal-acl.service /usr/lib/systemd/system/
+RUN chmod 0755 /usr/sbin/osbc-journal-acl && chmod 0644 /usr/lib/systemd/system/osbc-journal-acl.service
 COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/
 COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
@@ -110,7 +129,7 @@ RUN set -eux; \
 
 # Boot services. The product's own units are already enabled by packaging/sbc/Containerfile; osbc-api stays for the operator.
 RUN set -eux; \
-    systemctl enable osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
+    systemctl enable osbc-journal-acl.service osbc-journal-seal.service osbc-journal-sizing.service sshd.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service qemu-guest-agent.service
 
 # No host identity, no secret: the root account is locked, the SSH host keys and the cloud-init state of a build are removed (the
 # first boot makes them), and the machine id stays empty so that the first boot makes one.
@@ -122,6 +141,8 @@ RUN set -eux; \
     : > /etc/machine-id; \
     find /var/log -type f -delete; \
     install -d -m 2755 -o root -g systemd-journal /var/log/journal; \
+    [ ! -d /var/log/journal ] || setfacl -R -b /var/log/journal; \
+    [ ! -d /run/log/journal ] || setfacl -R -b /run/log/journal; \
     rm -rf /root/.bash_history /root/.ssh /var/cache/dnf /var/tmp/* /tmp/*; \
     rm -f /.dockerenv
 # /run/.containerenv is a bind mount of podman during a RUN (it cannot be removed here): build.sh removes it from the exported tree.

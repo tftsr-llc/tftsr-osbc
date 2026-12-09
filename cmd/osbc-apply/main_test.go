@@ -532,3 +532,28 @@ func TestThePasswordFileIsReadOnlyWhenItIsARegularFileOfASaneSize(t *testing.T) 
 		}
 	}
 }
+
+// The helper writes the retention drop-in of journald under a read-only /etc (ProtectSystem=strict), into a directory the image makes.
+func TestThePackagingLetsTheHelperWriteTheJournalRetention(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", p)) //nolint:gosec // fixed paths of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	unit := read("packaging/sbc/osbc-apply.service")
+	// its own directory, never the whole of the drop-ins of journald (Seal=, Storage= and the limits are the image's): a missing directory does not stop
+	// the applies that have no logging section
+	if !strings.Contains(unit, " -/etc/osbc-journal") {
+		t.Error("osbc-apply.service cannot write /etc/osbc-journal (or the entry is not optional)")
+	}
+	for _, l := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(l, "ReadWritePaths=") && strings.Contains(l, "journald.conf.d") {
+			t.Errorf("the helper may write the drop-ins of journald: %s", l)
+		}
+	}
+	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "\nd /etc/osbc-journal 0755 root root -\n") {
+		t.Error("the directory of the drop-in is not made (the helper's namespace needs it to exist)")
+	}
+}

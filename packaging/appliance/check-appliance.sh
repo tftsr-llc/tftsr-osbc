@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-logfwd; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -145,7 +145,7 @@ enabled_at_boot() { find "$root/etc/systemd/system" -name "$1" -type l 2>/dev/nu
 product_enabled() {
     for u in osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path \
         osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-crl-fetch.timer \
-        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-maint.path chronyd.service; do
+        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-maint.path osbc-logfwd.service chronyd.service; do
         enabled_at_boot "$u" || return 1
     done
 }
@@ -243,6 +243,32 @@ sshd_keys_only() {
         printf '%s\n' "$eff" | grep -qx 'pubkeyauthentication yes'
 }
 sshd_enabled() { enabled_at_boot sshd.service; }
+# The journal: sealed and on disk by the image's drop-in; the drop-in of the retention is a link to the file of the helper; no group (adm, wheel) reads it through
+# an ACL (the tmpfiles.d file of the image has none of the vendor's, and a tree that was booted has none on the directories); the unit that removes the ACLs at
+# every boot is enabled.
+journal_sealed_on_disk() {
+    c="$root/usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf"
+    grep -qx 'Seal=yes' "$c" && grep -qx 'Storage=persistent' "$c" &&
+        grep -qx 'ExecStartPost=-/usr/sbin/osbc-journal-check' "$root/usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf" &&
+        [ -x "$root/usr/sbin/osbc-journal-check" ]
+}
+# The helper that installs the configuration writes a number in /etc/osbc-journal; the drop-in of journald is made by the unit, so it is no link, and there is no
+# drop-in in the image until a retention is configured.
+journal_retention_unit() {
+    [ -f "$root/usr/lib/systemd/system/osbc-journal-retention.service" ] && [ -x "$root/usr/sbin/osbc-journal-retention" ] &&
+        [ -d "$root/etc/osbc-journal" ] && [ ! -L "$root/etc/systemd/journald.conf.d/61-osbc-retention.conf" ] &&
+        [ ! -e "$root/etc/osbc-journal/retention_days" ]
+}
+journal_has_no_group_acls() {
+    ! grep -Eq '^a\+?[[:space:]]+/(var|run)/log/journal' "$root/etc/tmpfiles.d/systemd.conf" || return 1
+    [ -f "$root/etc/tmpfiles.d/systemd.conf" ] || return 1
+    command -v getfacl >/dev/null 2>&1 || return 0
+    for d in "$root/var/log/journal" "$root/run/log/journal"; do
+        [ -d "$d" ] || continue
+        ! getfacl -R -p "$d" 2>/dev/null | grep -Eq '^(default:)?group:(adm|wheel):' || return 1
+    done
+}
+journal_acl_unit_enabled() { enabled_at_boot osbc-journal-acl.service; }
 serial_getty_unit() { [ -f "$root/usr/lib/systemd/system/serial-getty@.service" ]; }
 
 # The disk, when it is given: the GPT layout (BIOS boot partition, then the root file system), no EFI partition, the boot code of GRUB
@@ -297,6 +323,10 @@ check "cloud-init's units run at boot" cloud_init_units
 check "cloud-init is installed" cloud_init_installed
 check "cloud-init reads the Proxmox cloud-init drive (NoCloud)" cloud_init_nocloud
 check "cloud-init's ntp module is off (the product's chrony.conf stays)" cloud_init_no_ntp
+check "the journal is sealed and kept on disk (99-osbc-enforce.conf), and checked after every start of journald" journal_sealed_on_disk
+check "the retention unit is installed, the drop-in of journald is no link and no retention is set in the image" journal_retention_unit
+check "no ACL gives adm or wheel read access to the journal" journal_has_no_group_acls
+check "the unit that removes the ACLs of the journal is enabled" journal_acl_unit_enabled
 check "sshd runs at boot" sshd_enabled
 check "sshd takes keys only and no root login" sshd_keys_only
 check "a serial getty unit is installed" serial_getty_unit

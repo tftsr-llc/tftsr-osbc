@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Installed as /usr/sbin/osbc-journal-acl, run by osbc-journal-acl.service at every boot before the journal is flushed: removes every ACL from the journal
+# directories. The journal is for root and for the group systemd-journal; the distribution's tmpfiles.d/systemd.conf gave the groups adm and wheel read access
+# with ACLs (the image's /etc/tmpfiles.d/systemd.conf does not), and a machine that was upgraded or restored from an older image may still have them. A directory
+# that is not there, a machine without setfacl and a failure of it do not stop the boot: they are said in the journal.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if ! command -v setfacl >/dev/null 2>&1; then
+    echo "osbc-journal-acl: WARNING: setfacl is not installed: the ACLs of the journal were not removed" >&2
+    exit 0
+fi
+for dir in /var/log/journal /run/log/journal; do
+    [ -d "$dir" ] || continue
+    setfacl -R -b "$dir" || echo "osbc-journal-acl: WARNING: the ACLs of $dir could not be removed" >&2
+done
+exit 0
