@@ -7,7 +7,7 @@ lint:
 	golangci-lint run ./...
 	golangci-lint run --build-tags integration ./...
 
-.PHONY: kamailio-image rtpengine-rpm sbc-image integration bom release-check
+.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration bom release-check
 
 kamailio-image:
 	docker build -q -t osbc-kamailio:dev -f packaging/kamailio/Containerfile packaging/kamailio
@@ -23,6 +23,11 @@ rtpengine-rpm:
 
 sbc-image: kamailio-image rtpengine-rpm
 	docker build -q -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) -f packaging/sbc/Containerfile .
+
+# The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
+# checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.
+appliance-image: sbc-image
+	docker build -q --platform linux/amd64 --build-arg PRODUCT_IMAGE=osbc-sbc:dev -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging/appliance
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image

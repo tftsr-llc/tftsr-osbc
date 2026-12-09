@@ -742,3 +742,17 @@ func TestEveryProgramStartedHasItsReason(t *testing.T) {
 		t.Error("the scan found no exec call: it looks in the wrong place")
 	}
 }
+
+// The appliance image (packaging/appliance) is built on top of the product image, and nothing else builds it: a change that breaks it
+// (a module looked up in the build host's kernel, a missing build argument) passed every check and showed only when someone built a
+// disk. The CI builds it from the product image, on a GitHub-hosted x86 runner (the architecture of the product).
+func TestCIBuildsTheApplianceImage(t *testing.T) {
+	mk := read(t, "Makefile")
+	if !regexp.MustCompile(`(?m)^appliance-image: sbc-image\n\tdocker build [^\n]*--platform linux/amd64[^\n]*--build-arg PRODUCT_IMAGE=osbc-sbc:dev[^\n]*-f packaging/appliance/Containerfile packaging/appliance$`).MatchString(mk) {
+		t.Error("the Makefile has no appliance-image target that builds packaging/appliance/Containerfile from the product image")
+	}
+	ci := read(t, ".github/workflows/ci.yml")
+	if !regexp.MustCompile(`(?m)^  appliance:\n`).MatchString(ci) || !strings.Contains(ci, "run: make appliance-image") {
+		t.Error(".github/workflows/ci.yml has no appliance job that runs make appliance-image")
+	}
+}
