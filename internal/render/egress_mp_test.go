@@ -344,3 +344,156 @@ func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) 
 		}
 	}
 }
+
+// The detection of an encoded part, tried on the cross product of what a sender can vary: the case of the header name, where the line is folded, comments and
+// quotes around the value, a repeated header (the benign one first or last), and where the part is in the body (a position the structure reader reaches, one it
+// gives up before, one past 16 parts, one nested deeper than it reads). Every non-plain encoding is refused, every plain one crosses.
+func TestEncodedPartsAreRefusedWhereverAndHoweverTheyAreWritten(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name   string `json:"name"`
+		Fn     string `json:"fn"`
+		CT     string `json:"ct"`
+		Body   string `json:"body"`
+		Refuse bool   `json:"-"`
+	}
+	names := []string{"Content-Transfer-Encoding", "content-transfer-encoding", "CONTENT-TRANSFER-ENCODING", "Content-Encoding", "content-encoding"}
+	forms := map[string]func(n, v string) string{
+		"plain":            func(n, v string) string { return n + ": " + v + "\r\n" },
+		"fold before:":     func(n, v string) string { return n + "\r\n\t: " + v + "\r\n" },
+		"fold after:":      func(n, v string) string { return n + ":\r\n\t" + v + "\r\n" },
+		"fold in value":    func(n, v string) string { return n + ": (c)\r\n \t" + v + "\r\n" },
+		"no space":         func(n, v string) string { return n + ":" + v + "\r\n" },
+		"space before:":    func(n, v string) string { return n + " : " + v + "\r\n" },
+		"fold, then a tab": func(n, v string) string { return n + ":\r\n\t\r\n\t" + v + "\r\n" },
+	}
+	bad := []string{"base64", "(x) base64", `"base64"`, "quoted-printable", "x-uuencode", "gzip", "BASE64", "(a)(b) base64"}
+	plainCTE := []string{"7bit", "8bit", "binary", "(c) 7BIT", `"8bit"`}
+	plainCE := []string{"identity", "(c) Identity"}
+	hdr := func(h string) string { return "Content-Type: text/plain\r\n" + h }
+	type pos struct {
+		name string
+		body func(h string) string
+	}
+	sdp := mpSDP
+	plainPart := mp("b", "text/plain", "x")
+	positions := []pos{
+		{"first", func(h string) string { return "--b\r\n" + hdr(h) + "\r\nxx\r\n" + mp("b", "application/sdp", sdp) + "--b--\r\n" }},
+		{"16th", func(h string) string {
+			return mp("b", "application/sdp", sdp) + strings.Repeat(plainPart, 14) + "--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"17th", func(h string) string {
+			return mp("b", "application/sdp", sdp) + strings.Repeat(plainPart, 15) + "--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"depth 4", func(h string) string {
+			return mp("b", "application/sdp", sdp) + mp("b", "multipart/mixed;boundary=d2", mp("d2", "multipart/mixed;boundary=d3", mp("d3", "multipart/mixed;boundary=d4", "--d4\r\n"+hdr(h)+"\r\nxx\r\n--d4--")+"--d3--")+"--d2--") + "--b--\r\n"
+		}},
+		{"after a rejected header line", func(h string) string {
+			return mp("b", "application/sdp", sdp) + "--b\r\nX Bad: y\r\n\r\nz\r\n--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"after a part with a blank tail", func(h string) string {
+			return mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\n\r\ntail\r\n\r\n\r\n--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+	}
+	var cases []tc
+	for _, n := range names {
+		plain := plainCTE
+		if strings.HasPrefix(strings.ToLower(n), "content-encoding") {
+			plain = plainCE
+		}
+		for fname, form := range forms {
+			for _, p := range positions {
+				for _, v := range bad {
+					for layout, hs := range map[string]string{
+						"alone":        form(n, v),
+						"benign first": form(n, plain[0]) + form(n, v),
+						"benign last":  form(n, v) + form(n, plain[0]),
+						"cross":        "Content-Transfer-Encoding: 7bit\r\n" + form("Content-Encoding", "gzip"),
+					} {
+						cases = append(cases, tc{Name: "bad " + n + "=" + v + " / " + fname + " / " + p.name + " / " + layout, Fn: "split", CT: "multipart/mixed;boundary=b", Body: p.body(hs), Refuse: true})
+					}
+				}
+				for _, v := range plain {
+					cases = append(cases, tc{Name: "plain " + n + "=" + v + " / " + fname + " / " + p.name, Fn: "split", CT: "multipart/mixed;boundary=b", Body: p.body(form(n, v))})
+				}
+			}
+		}
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Err  string `json:"err"`
+		Edge *int   `json:"edge"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%.2000s", err, out)
+	}
+	wrong := 0
+	for i, c := range cases {
+		refused := got[i].Edge != nil && *got[i].Edge == 1
+		if got[i].Err != "" || refused != c.Refuse {
+			if wrong++; wrong <= 15 {
+				t.Errorf("%s: refused=%v err=%q, want refused=%v", c.Name, refused, got[i].Err, c.Refuse)
+			}
+		}
+	}
+	if wrong > 15 {
+		t.Errorf("... and %d more of %d", wrong-15, len(cases))
+	}
+}
+
+// Addresses in the forms a C parser (inet_aton) reads, beside an SDP the relay reads itself.
+func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name   string `json:"name"`
+		Fn     string `json:"fn"`
+		CT     string `json:"ct"`
+		Body   string `json:"body"`
+		Refuse bool   `json:"-"`
+	}
+	var cases []tc
+	for line, refuse := range map[string]bool{
+		"x=0xa000001": true, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
+		"T=12:30:05 floor 2.5": false, "P=5551234567": false, "N=0x1F": false, "N=0xFFFF": false, "T=12:30:05": false, "V=1.2": false, "P=555-0100 ext 12": false,
+	} {
+		cases = append(cases, tc{Name: line, Fn: "split", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + mp("b", "text/plain", line+"\r\n") + "--b--\r\n", Refuse: refuse})
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Edge *int `json:"edge"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		if refused := got[i].Edge != nil && *got[i].Edge == 1; refused != c.Refuse {
+			t.Errorf("%s: refused=%v, want %v", c.Name, refused, c.Refuse)
+		}
+	}
+}

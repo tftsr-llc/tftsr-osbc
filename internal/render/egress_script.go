@@ -450,7 +450,7 @@ function mpEncodedAnywhere(body) {
       if (!/^[ \t]/.test(body.charAt(at))) { break; }
     }
     if (v.length > 512 || !mpPlainEnc(v)) { return true; }
-    re.lastIndex = at;
+    re.lastIndex = at > 0 ? at - 1 : at; // the line break that starts the next line is part of the pattern: step back onto it
   }
   return false;
 }
@@ -596,14 +596,16 @@ function edgeSiblingBad(s) {
   return edgeSiblingLinesBad(coarse) || edgeSiblingLinesBad(fine);
 }
 
+var SIB_ADDR = /(?:^|[^\w.])(?:0x0*[0-9a-f]{7,8}|(?:0x[0-9a-f]{1,8}|\d{1,3})\.(?:0x[0-9a-f]{1,8}|\d{1,3})\.(?:(?:0x[0-9a-f]{1,8}|\d{1,3})\.(?:0x[0-9a-f]{1,8}|\d{1,3})|0x[0-9a-f]{1,8}|\d{1,5}))(?![\w.])/i;
 function edgeSiblingLinesBad(lines) {
   for (var i = 0; i < lines.length; i++) {
     var m = LINE.exec(lines[i]);
     if (m === null) { continue; }
     IN_RE.lastIndex = 0;
-    // beside the dotted address: the hexadecimal form (0x0a000001) and the three-group short form (10.0.5). The decimal form and the two-group short form
-    // are not read: they cannot be told from a phone number and from "floor 2.5" (docs/EMERGENCY.md)
-    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0 || /(?:^|[^\w.])0x[0-9a-f]{8}(?![\w])/i.test(m[2]) || /(?:^|[^\w.])\d{1,3}\.\d{1,3}\.\d{1,3}(?![\w.])/.test(m[2])) { return true; }
+    // beside the dotted address, the forms inet_aton reads: a hexadecimal number of 7 or 8 digits (leading zeros allowed), and two or three dots between groups of
+    // decimal or 0x numbers (the last of three may run to 65535). The decimal form and the two-group short form are not read: they cannot be told from a phone
+    // number and from "floor 2.5" (docs/EMERGENCY.md)
+    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0 || SIB_ADDR.test(m[2])) { return true; }
   }
   return false;
 }
