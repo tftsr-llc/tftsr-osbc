@@ -2893,6 +2893,8 @@ func main() {
 		res = e.failover()
 	case "cac":
 		res = e.cac()
+	case "preempt":
+		res = e.preempt()
 	case "cps":
 		res = e.cps()
 	case "cps-replay":
