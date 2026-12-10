@@ -541,3 +541,69 @@ func TestAZeroOrExpiredSignerIsNotUsed(t *testing.T) {
 		t.Errorf("%+v", res)
 	}
 }
+
+func TestRequireSignedNeverSendsUnsigned(t *testing.T) {
+	if _, err := NewClient(ClientConfig{BaseURL: "https://log.example.net/x", RequireSigned: true}); err == nil {
+		t.Error("require signing without a key was accepted")
+	}
+	f := newFake(t, false, "none").start(false)
+	defer f.srv.Close()
+	s, _ := testSignerFor(t)
+	c := testClient(t, f, func(c *ClientConfig) { c.Signer, c.RequireSigned = s, true })
+	res := c.Send(context.Background(), testEvent(t))
+	if res.Disposition != Retry || !errors.Is(res.Err, ErrNoAlgorithm) || f.posts.Load() != 0 {
+		t.Fatalf("Versions says none: %+v posts %d", res, f.posts.Load())
+	}
+	// a service that accepts both gets a signed event
+	f2 := newFake(t, false, "EdDSA", "none").start(false)
+	defer f2.srv.Close()
+	c2 := testClient(t, f2, func(c *ClientConfig) { c.Signer, c.RequireSigned = s, true })
+	if res := c2.Send(context.Background(), testEvent(t)); res.Disposition != Delivered || res.Algorithm != AlgEdDSA {
+		t.Fatalf("%+v", res)
+	}
+	// the key expires: nothing is sent, not even unsigned
+	c2.now = func() time.Time { return s.NotAfter().Add(time.Hour) }
+	before := f2.posts.Load()
+	res = c2.Send(context.Background(), testEvent(t))
+	if res.Disposition != Retry || !errors.Is(res.Err, ErrNoAlgorithm) || f2.posts.Load() != before {
+		t.Fatalf("expired key: %+v", res)
+	}
+	// a 438 followed by a Versions answer of none cannot make it send unsigned either
+	f3 := newFake(t, false, "EdDSA").start(false)
+	defer f3.srv.Close()
+	c3 := testClient(t, f3, func(c *ClientConfig) { c.Signer, c.RequireSigned = s, true })
+	if res := c3.Send(context.Background(), testEvent(t)); res.Disposition != Delivered {
+		t.Fatal(res)
+	}
+	f3.setAlgs("none")
+	before = f3.posts.Load()
+	f3.set(func() { f3.status = 438 })
+	res = c3.Send(context.Background(), testEvent(t))
+	if res.Disposition != Retry || f3.posts.Load() != before+1 {
+		t.Fatalf("438 then none: %+v posts %d", res, f3.posts.Load()-before)
+	}
+	for _, e := range f3.events() {
+		_ = e
+	}
+}
+
+func TestAForcedVersionsReadIsThrottledToo(t *testing.T) {
+	f := newFake(t, false, "none").start(false)
+	defer f.srv.Close()
+	c := testClient(t, f, nil)
+	if res := c.Send(context.Background(), testEvent(t)); res.Disposition != Delivered {
+		t.Fatal(res)
+	}
+	f.set(func() { f.status = 438; f.vStatus = 503 })
+	c.Send(context.Background(), testEvent(t)) // 438, forced read fails
+	reads := f.versions.Load()
+	for range 5 {
+		res := c.Send(context.Background(), testEvent(t))
+		if res.Disposition != Retry {
+			t.Fatalf("%+v", res)
+		}
+	}
+	if f.versions.Load() != reads {
+		t.Errorf("Versions read %d more times within the pause", f.versions.Load()-reads)
+	}
+}

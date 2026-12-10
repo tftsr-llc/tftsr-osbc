@@ -99,6 +99,7 @@ type ClientConfig struct {
 	RootCAs           *x509.CertPool   // nil: the system's
 	ClientCertificate *tls.Certificate // mutual TLS
 	Signer            *Signer          // nil: unsigned only
+	RequireSigned     bool             // signing.mode require: never send an unsigned event (needs a Signer); false: sign when possible, else unsigned
 	Timeout           time.Duration    // per request, 5 s; at most a minute
 	PolicyTTL         time.Duration    // how long the Versions answer is trusted, 10 minutes
 
@@ -110,6 +111,7 @@ type Client struct {
 	base    string
 	http    *http.Client
 	signer  *Signer
+	require bool
 	timeout time.Duration
 	ttl     time.Duration
 
@@ -142,12 +144,16 @@ func NewClient(c ClientConfig) (*Client, error) {
 	default:
 		return nil, errors.New("i3log: the Logging Service URL must be https")
 	}
+	if c.RequireSigned && c.Signer == nil {
+		return nil, errors.New("i3log: signing is required and there is no signer")
+	}
 	if c.Timeout < 0 || c.Timeout > maxTimeout || c.PolicyTTL < 0 {
 		return nil, errors.New("i3log: the timeout is 0 (5 s) to a minute")
 	}
 	cl := &Client{
 		base:      u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"),
 		signer:    c.Signer,
+		require:   c.RequireSigned,
 		timeout:   or(c.Timeout, defaultTimeout),
 		ttl:       or(c.PolicyTTL, defaultPolicyTTL),
 		allowAddr: c.allowAddr,
@@ -383,9 +389,9 @@ func (c *Client) policy(ctx context.Context, force bool, sawGen int) (Policy, in
 	c.mu.Lock()
 	ferr, recent := c.failErr, c.failErr != nil && c.now().Sub(c.failAt) < retryVersions
 	c.mu.Unlock()
-	if !force && recent {
+	if recent {
 		// sends that wait on a service that is down do not each wait for a timeout
-		if p.Algorithms != nil {
+		if !force && p.Algorithms != nil {
 			return p, gen, nil
 		}
 		return Policy{}, gen, ferr
@@ -431,6 +437,9 @@ func (c *Client) Send(ctx context.Context, e *Event) Result {
 // attempt signs for the policy and posts once.
 func (c *Client) attempt(ctx context.Context, e *Event, pol Policy) Result {
 	alg, err := pol.Choose(c.signer != nil && c.now().Before(c.signer.NotAfter())) // an expired certificate is not used to sign
+	if err == nil && c.require && alg != AlgEdDSA {
+		err = fmt.Errorf("signing is required and the service or the key does not allow it: %w", ErrNoAlgorithm) // never an unsigned event
+	}
 	if err != nil {
 		return Result{Disposition: Retry, Err: err}
 	}

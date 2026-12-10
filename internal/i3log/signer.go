@@ -59,12 +59,18 @@ var (
 	errChainFile = errors.New("i3log: the certificate file cannot be read or holds no usable certificate chain")
 )
 
-func readBounded(path string) ([]byte, error) {
+// readBounded reads a file of at most maxKeyFile bytes. A private file (the key) must be a regular file that is not writable by group or others and
+// not readable by others; a symlink is followed, as a Kubernetes secret mount is made of them.
+func readBounded(path string, private bool) ([]byte, error) {
 	f, err := os.Open(path) //nolint:gosec // an operator-configured file
 	if err != nil {
 		return nil, errors.New("cannot be opened")
 	}
 	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || private && st.Mode().Perm()&0o027 != 0 {
+		return nil, errors.New("is not a regular file with a private mode")
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
 	if err != nil || len(b) > maxKeyFile {
 		return nil, errors.New("cannot be read")
@@ -141,6 +147,31 @@ func checkX5U(raw string) error {
 	return nil
 }
 
+// checkChain refuses a chain that is not one: every certificate must be valid now, each must be issued by the next (by name, and by key identifier
+// where both give one), and the first must be allowed to sign. Go cannot check an Ed448 signature on a certificate, so the signatures are left to the
+// Logging Service.
+func checkChain(chain []*x509.Certificate, now time.Time) error {
+	for i, c := range chain {
+		if now.Before(c.NotBefore) {
+			return errors.New("i3log: a certificate of the chain is not valid yet")
+		}
+		if !now.Before(c.NotAfter) {
+			return errors.New("i3log: a certificate of the chain has expired")
+		}
+		if i+1 < len(chain) {
+			next := chain[i+1]
+			if !bytes.Equal(c.RawIssuer, next.RawSubject) ||
+				len(c.AuthorityKeyId) > 0 && len(next.SubjectKeyId) > 0 && !bytes.Equal(c.AuthorityKeyId, next.SubjectKeyId) {
+				return errors.New("i3log: the certificates are not a chain, each issued by the next")
+			}
+		}
+	}
+	if chain[0].KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return errors.New("i3log: the signer certificate does not allow digital signatures")
+	}
+	return nil
+}
+
 // LoadSigner reads the key and the chain, and refuses a key that is not the leaf certificate's, an expired leaf, a chain over ten certificates and
 // anything that is not Ed448 in the key.
 func LoadSigner(c SignerConfig) (*Signer, error) {
@@ -149,7 +180,7 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 			return nil, err
 		}
 	}
-	kb, err := readBounded(c.KeyFile)
+	kb, err := readBounded(c.KeyFile, true)
 	if err != nil {
 		return nil, errKeyFile
 	}
@@ -157,7 +188,7 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	cb, err := readBounded(c.ChainFile)
+	cb, err := readBounded(c.ChainFile, false)
 	if err != nil {
 		return nil, errChainFile
 	}
@@ -169,8 +200,8 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 	if !ok || !bytes.Equal(pub, key.Public().(ed448.PublicKey)) {
 		return nil, errors.New("i3log: the first certificate is not the certificate of the key")
 	}
-	if !time.Now().Before(chain[0].NotAfter) {
-		return nil, errors.New("i3log: the signer certificate has expired")
+	if err := checkChain(chain, time.Now()); err != nil {
+		return nil, err
 	}
 	h := sha256.Sum256(chain[0].Raw)
 	thumb := base64.RawURLEncoding.EncodeToString(h[:])

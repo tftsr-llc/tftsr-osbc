@@ -29,14 +29,51 @@ type testSigner struct {
 	certDER []byte
 }
 
+type certOpts struct {
+	NotBefore, NotAfter time.Time
+	Subject, Issuer     string
+	NoKeyUsage          bool
+	SKI, AKI            []byte
+}
+
 func newTestSigner(t testing.TB, notAfter time.Time) *testSigner {
 	t.Helper()
+	return newTestSignerOpts(t, certOpts{NotAfter: notAfter})
+}
+
+func newTestSignerOpts(t testing.TB, o certOpts) *testSigner {
+	t.Helper()
+	if o.NotBefore.IsZero() {
+		o.NotBefore = time.Now().Add(-time.Hour)
+	}
+	if o.Subject == "" {
+		o.Subject = "osbc-test-signer"
+	}
+	if o.Issuer == "" {
+		o.Issuer = o.Subject
+	}
+	notAfter := o.NotAfter
 	pub, priv, err := ed448.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	alg := pkix.AlgorithmIdentifier{Algorithm: oidEd448}
-	name, _ := asn1.Marshal(pkix.Name{CommonName: "osbc-test-signer"}.ToRDNSequence())
+	name, _ := asn1.Marshal(pkix.Name{CommonName: o.Subject}.ToRDNSequence())
+	issuer, _ := asn1.Marshal(pkix.Name{CommonName: o.Issuer}.ToRDNSequence())
+	var exts []pkix.Extension
+	if !o.NoKeyUsage {
+		exts = append(exts, pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Critical: true, Value: []byte{0x03, 0x02, 0x07, 0x80}})
+	}
+	if o.SKI != nil {
+		v, _ := asn1.Marshal(o.SKI)
+		exts = append(exts, pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 14}, Value: v})
+	}
+	if o.AKI != nil {
+		v, _ := asn1.Marshal(struct {
+			ID []byte `asn1:"tag:0"`
+		}{o.AKI})
+		exts = append(exts, pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 35}, Value: v})
+	}
 	type validity struct{ NotBefore, NotAfter time.Time }
 	type spki struct {
 		Algorithm pkix.AlgorithmIdentifier
@@ -50,10 +87,11 @@ func newTestSigner(t testing.TB, notAfter time.Time) *testSigner {
 		Validity  validity
 		Subject   asn1.RawValue
 		PublicKey spki
+		Exts      []pkix.Extension `asn1:"explicit,optional,tag:3"`
 	}
-	tbs, err := asn1.Marshal(tbsCert{Version: 2, Serial: big.NewInt(7), SigAlg: alg, Issuer: asn1.RawValue{FullBytes: name}, Subject: asn1.RawValue{FullBytes: name},
-		Validity:  validity{time.Now().Add(-time.Hour).UTC().Truncate(time.Second), notAfter.UTC().Truncate(time.Second)},
-		PublicKey: spki{alg, asn1.BitString{Bytes: pub, BitLength: len(pub) * 8}}})
+	tbs, err := asn1.Marshal(tbsCert{Version: 2, Serial: big.NewInt(7), SigAlg: alg, Issuer: asn1.RawValue{FullBytes: issuer}, Subject: asn1.RawValue{FullBytes: name},
+		Validity:  validity{o.NotBefore.UTC().Truncate(time.Second), notAfter.UTC().Truncate(time.Second)},
+		PublicKey: spki{alg, asn1.BitString{Bytes: pub, BitLength: len(pub) * 8}}, Exts: exts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +328,7 @@ func TestLoadSignerRefusals(t *testing.T) {
 
 func TestLoadSignerAcceptsAnECDSAChainMember(t *testing.T) {
 	// a chain may hold a CA of another key type: only the leaf must be Ed448
-	good := newTestSigner(t, time.Now().Add(time.Hour))
+	good := newTestSignerOpts(t, certOpts{NotAfter: time.Now().Add(time.Hour), Issuer: "test ca"})
 	ca := mustSelfSignedP256(t)
 	key, chain := writeFiles(t, good, ca)
 	if _, err := LoadSigner(SignerConfig{KeyFile: key, ChainFile: chain}); err != nil {
@@ -373,4 +411,68 @@ func FuzzParseVersions(f *testing.F) {
 			t.Fatalf("an accepted policy cannot be used: %v", err)
 		}
 	})
+}
+
+func TestLoadSignerChecksTheChain(t *testing.T) {
+	soon := time.Now().Add(time.Hour)
+	ski, aki := []byte("key-id-of-the-ca"), []byte("another-key-id!!")
+	load := func(leaf *testSigner, rest ...*testSigner) error {
+		dir := t.TempDir()
+		var ders [][]byte
+		for _, r := range rest {
+			ders = append(ders, r.certDER)
+		}
+		k, c := filepath.Join(dir, "k"), filepath.Join(dir, "c")
+		_ = os.WriteFile(k, leaf.keyPEM(), 0o600)
+		_ = os.WriteFile(c, certPEM(append([][]byte{leaf.certDER}, ders...)...), 0o644) //nolint:gosec // a certificate
+		_, err := LoadSigner(SignerConfig{KeyFile: k, ChainFile: c})
+		return err
+	}
+	ca := newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "CA", SKI: ski})
+	if err := load(newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "leaf", Issuer: "CA", AKI: ski}), ca); err != nil {
+		t.Errorf("a linked chain: %v", err)
+	}
+	for name, err := range map[string]error{
+		"wrong issuer name":      load(newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "leaf", Issuer: "Other"}), ca),
+		"key identifiers differ": load(newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "leaf", Issuer: "CA", AKI: aki}), ca),
+		"leaf not yet valid":     load(newTestSignerOpts(t, certOpts{NotBefore: time.Now().Add(time.Hour), NotAfter: time.Now().Add(2 * time.Hour)})),
+		"leaf without key usage": load(newTestSignerOpts(t, certOpts{NotAfter: soon, NoKeyUsage: true})),
+		"intermediate expired":   load(newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "leaf", Issuer: "CA"}), newTestSignerOpts(t, certOpts{NotAfter: time.Now().Add(-time.Minute), Subject: "CA"})),
+		"intermediate not yet":   load(newTestSignerOpts(t, certOpts{NotAfter: soon, Subject: "leaf", Issuer: "CA"}), newTestSignerOpts(t, certOpts{NotBefore: time.Now().Add(time.Hour), NotAfter: time.Now().Add(2 * time.Hour), Subject: "CA"})),
+	} {
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestLoadSignerChecksTheKeyFile(t *testing.T) {
+	s := newTestSigner(t, time.Now().Add(time.Hour))
+	dir := t.TempDir()
+	chain := filepath.Join(dir, "c")
+	_ = os.WriteFile(chain, certPEM(s.certDER), 0o644) //nolint:gosec // a certificate
+	key := func(name string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, s.keyPEM(), mode); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(p, mode)
+		return p
+	}
+	for mode, ok := range map[os.FileMode]bool{0o600: true, 0o400: true, 0o640: true, 0o644: false, 0o604: false, 0o660: false, 0o620: false, 0o666: false} {
+		_, err := LoadSigner(SignerConfig{KeyFile: key("k"+mode.String(), mode), ChainFile: chain})
+		if (err == nil) != ok {
+			t.Errorf("mode %v: %v", mode, err)
+		}
+	}
+	// a symlink to a good file is fine (a Kubernetes secret mount is made of them); a directory is not a key
+	if err := os.Symlink(key("real", 0o600), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "link"), ChainFile: chain}); err != nil {
+		t.Errorf("symlink: %v", err)
+	}
+	if _, err := LoadSigner(SignerConfig{KeyFile: dir, ChainFile: chain}); err == nil {
+		t.Error("a directory was read as a key")
+	}
 }

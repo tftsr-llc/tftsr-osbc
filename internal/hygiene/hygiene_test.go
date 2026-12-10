@@ -219,7 +219,7 @@ func TestEveryGoModuleIsListed(t *testing.T) {
 		switch {
 		case row == "":
 			t.Errorf("go.mod requires %s but THIRD_PARTY_LICENSES.md does not list it", path)
-		case len(f) < 2 || !strings.Contains(row, f[1]):
+		case len(f) < 2 || !regexp.MustCompile(`(^|[^0-9A-Za-z.])`+regexp.QuoteMeta(f[1])+`($|[^0-9A-Za-z.])`).MatchString(row):
 			t.Errorf("THIRD_PARTY_LICENSES.md lists %s at another version than go.mod's", path)
 		}
 	}
@@ -769,5 +769,16 @@ func TestCIBuildsTheApplianceImage(t *testing.T) {
 	ci := read(t, ".github/workflows/ci.yml")
 	if !regexp.MustCompile(`(?m)^  appliance:\n`).MatchString(ci) || !strings.Contains(ci, "run: make appliance-image") {
 		t.Error(".github/workflows/ci.yml has no appliance job that runs make appliance-image")
+	}
+}
+
+// The build copies go.sum, not "go.sum if there is one": a build without it would not check the modules' hashes.
+func TestTheContainerfileRequiresGoSum(t *testing.T) {
+	cf := read(t, "packaging/sbc/Containerfile")
+	if !strings.Contains(cf, "COPY go.mod go.sum ./") || strings.Contains(cf, "go.sum*") {
+		t.Error("the Containerfile must copy go.sum as a required file")
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.sum")); err != nil {
+		t.Error("go.sum is missing")
 	}
 }
