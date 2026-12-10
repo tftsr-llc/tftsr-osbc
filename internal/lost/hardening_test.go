@@ -62,14 +62,16 @@ func TestNewRefusesNegativeValues(t *testing.T) {
 // A server cut short by the total budget had no fair chance: only one that used its whole time is charged.
 func TestTheBudgetDoesNotTripTheNextBreaker(t *testing.T) {
 	a, b := newFake(t, true), newFake(t, true)
-	a.mode.Store("slow")
-	b.mode.Store("slow")
+	a.mode.Store("hung")
+	b.mode.Store("hung")
 	cfg := testConfig(a, b)
 	cfg.ServerTimeout, cfg.TotalTimeout = 200*time.Millisecond, 350*time.Millisecond
 	cfg.BreakerFailures = 1
 	cfg.ProbeInterval = time.Hour
 	r := newRouter(t, cfg)
 	want(t, route(r, "1"), "", ReasonTimeout, SourceNone)
+	waitUnavailable(t, r, 1)
+	time.Sleep(300 * time.Millisecond) // long enough for a second probe to have failed
 	if n := r.Unavailable(); n != 1 || b.hits.Load() != 1 {
 		t.Fatalf("%d unavailable, second asked %d times", n, b.hits.Load())
 	}

@@ -4,7 +4,7 @@
 Location based routing of emergency calls needs a LoST (RFC 5222, NENA-STA-010) client. This change adds it as a self-contained package, `internal/lost`: no SIP stack, no Kamailio, no configuration wiring, no new third-party dependency. Nothing calls it yet.
 
 ## Acceptance Criteria
-- The location is taken from a request: the PIDF-LO part named by `Geolocation: cid:`, else any PIDF-LO part, else a `geo:` URI. Geodetic (RFC 5491 shapes) and civic. References are returned, never fetched. DOCTYPE is refused; size, depth and element counts are capped.
+- The location is taken from a request: the PIDF-LO part named by `Geolocation: cid:`, else any PIDF-LO part, else a `geo:` URI. Geodetic (RFC 5491 shapes) and civic. References are returned, never fetched. DOCTYPE is refused; size, depth and element counts are capped. A geodetic shape needs an `srsName` (`urn:ogc:def:crs:EPSG::4326`/`4979` or the `opengis.net/def/crs/` form), and `srsDimension` and the number of values must agree with it.
 - `findService` is sent with the geodetic-2d or civic profile, the service URN, `recursive="true"`, boundaries by reference and the call and incident identifiers.
 - Responses are parsed strictly and bounded; errors and redirects are failures.
 - HTTPS with CA verification and optional client certificate; plaintext only when enabled; no redirects; 800 ms per server and 1.5 s in total; failover; circuit breaker; in-flight cap; the resolved address is checked at dial time.
@@ -21,11 +21,13 @@ Location based routing of emergency calls needs a LoST (RFC 5222, NENA-STA-010) 
   - The first `<mapping>` and the first configured `<uri>` in it decide.
   - URI matching: scheme, host and parameter case and parameter order are ignored; a written port differs from none; URIs with headers never match; two trunks with one URI are refused.
   - A server is charged a timeout only when it had its whole per-server time; negative values other than the stale bound are refused.
-  - Defaults: breaker after 3 failures, probe (`listServices`, no location) every 2 s, 256 queries in flight, 10000 cache entries, 1 h fresh at most, 1 h stale at most, 64 KiB per document.
+  - Identical queries (service and exact location) share one request, which has its own total budget; each caller keeps its own deadline. The server sees the identifiers of the first call only.
+  - 6to4 and Teredo addresses are refused when an embedded IPv4 address is; IP literals that can never be dialled are refused at startup.
+  - Defaults: after 3 failures a probe (`listServices`, no location), the breaker opens only if it fails, then every 2 s, 6000 queries in flight, 10000 cache entries, 1 h fresh at most, 1 h stale at most, 64 KiB per document.
 
 ## Testing Needed
 - `make lint`, `go vet ./...`, `go test -race ./internal/lost/...`
 - `go test -run '^$' -fuzz FuzzParsePIDFLO -fuzztime 30s ./internal/lost` (also `FuzzExtract`, `FuzzParseResponse`)
 - Manual check done: three queries (point, circle, civic) against the tftsr-callgen LoST simulator returned the expected PSAP URIs.
 - With the sidecar (slice 3): TLS and client certificate against a real ECRF.
-- Left for the configuration slice: refuse a server whose IP literal can never be dialled (today refused at dial time, so every call goes to the default trunk).
+- Slice 3: give the sidecar unit a `LimitNOFILE` that covers the in-flight cap.

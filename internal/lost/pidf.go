@@ -44,8 +44,9 @@ var (
 	errNotPresence = errors.New("document is not a PIDF presence")
 
 	numberRe = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?$`)
-	srsRe    = regexp.MustCompile(`^(urn:ogc:def:crs:EPSG:[0-9.]*:|EPSG:|http://www\.opengis\.net/def/crs/EPSG/0/)(4326|4979)$`)
-	nameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
+	// not "EPSG:4326": legacy GML written that way usually means longitude first
+	srsRe  = regexp.MustCompile(`^(urn:ogc:def:crs:EPSG::|http://www\.opengis\.net/def/crs/EPSG/0/)(4326|4979)$`)
+	nameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
 )
 
 // ParsePIDFLO reads the location of a PIDF-LO document (RFC 4119, RFC 5139, RFC 5491): of several, the first of a device, else of a
@@ -145,20 +146,34 @@ func pos(f []string, dim int) (string, error) {
 	return lat + " " + lng, nil
 }
 
-// dimension is 2 or 3 by the shape's srsName, and 0 without one.
+// dimension is the number of numbers of a position, 2 or 3, by the shape's srsName. RFC 5491 requires one: without it neither the axes
+// nor their number are known. Whatever the shape's content says about either must agree.
 func dimension(n *node) (int, error) {
-	s := n.attribute("srsName")
-	if s == "" {
-		return 0, nil
-	}
-	m := srsRe.FindStringSubmatch(s)
+	m := srsRe.FindStringSubmatch(n.attribute("srsName"))
 	if m == nil {
 		return 0, errBadShape
 	}
+	dim := 2
 	if m[2] == "4979" {
-		return 3, nil
+		dim = 3
 	}
-	return 2, nil
+	if !agrees(n, m[2], strconv.Itoa(dim)) {
+		return 0, errBadShape
+	}
+	return dim, nil
+}
+
+// agrees says whether no element of the shape names another reference system or dimension.
+func agrees(n *node, code, dim string) bool {
+	if s := n.attribute("srsName"); s != "" {
+		if m := srsRe.FindStringSubmatch(s); m == nil || m[2] != code {
+			return false
+		}
+	}
+	if d := n.attribute("srsDimension"); d != "" && d != dim {
+		return false
+	}
+	return !slices.ContainsFunc(n.children, func(c *node) bool { return !agrees(c, code, dim) })
 }
 
 func centre(n *node, dim int) (string, error) {
@@ -166,11 +181,7 @@ func centre(n *node, dim int) (string, error) {
 	if p == nil {
 		return "", errBadShape
 	}
-	f := strings.Fields(p.value())
-	if dim == 0 {
-		dim = min(max(len(f), 2), 3)
-	}
-	c, err := pos(f, dim)
+	c, err := pos(strings.Fields(p.value()), dim)
 	if err != nil {
 		return "", err
 	}
@@ -211,7 +222,6 @@ func polygon(p *node, dim int) (string, error) {
 	if ring == nil {
 		return "", errBadShape
 	}
-	dim = max(dim, 2)
 	var positions [][]string
 	for _, c := range ring.childrenNamed(nsGML, "pos") {
 		positions = append(positions, strings.Fields(c.value()))

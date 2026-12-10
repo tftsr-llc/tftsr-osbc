@@ -21,6 +21,7 @@ type server struct {
 	url string
 	// guarded by Router.mu
 	failures int
+	probing  bool // a probe goroutine runs
 	open     bool // the circuit breaker: no call is sent until a probe succeeds
 }
 
@@ -122,35 +123,48 @@ func (r *Router) succeeded(s *server) {
 	s.failures, s.open = 0, false
 }
 
+// failed counts a failure. Enough of them in a row start a probe, and only a failed probe opens the breaker: a caller chooses what is
+// asked, so failing queries alone must not take a server away from the other callers.
 func (r *Router) failed(s *server) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.failures++
-	if s.failures < r.breakerFailures || s.open || r.life.Err() != nil {
+	if s.failures < r.breakerFailures || s.probing || r.life.Err() != nil {
 		return
 	}
-	s.open = true
-	r.probes.Go(func() { r.probe(r.life, s) })
+	s.probing = true
+	r.background.Go(func() { r.probe(r.life, s) })
 }
 
 // probeBody asks for the list of services: it carries no location.
 var probeBody = []byte(`<?xml version="1.0" encoding="UTF-8"?><listServices xmlns="` + nsLoST + `"><service>urn:service:sos</service></listServices>`)
 
-// probe asks a server with an open breaker until it answers like a LoST server again.
+// probe asks a server that keeps failing: at once, then on every interval while its breaker is open.
 func (r *Router) probe(ctx context.Context, s *server) {
 	t := time.NewTicker(r.probeInterval)
 	defer t.Stop()
-	for {
+	for !r.probed(s, r.alive(ctx, s.url)) {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		if r.alive(ctx, s.url) {
-			r.succeeded(s)
-			return
-		}
 	}
+}
+
+// probed applies a probe's result and says whether the probing is over.
+func (r *Router) probed(s *server, alive bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case alive:
+		s.failures, s.open = 0, false
+	case s.failures >= r.breakerFailures: // else a query succeeded meanwhile
+		s.open = true
+		return false
+	}
+	s.probing = false
+	return true
 }
 
 func (r *Router) alive(ctx context.Context, url string) bool {

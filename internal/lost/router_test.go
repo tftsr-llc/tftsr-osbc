@@ -45,6 +45,10 @@ func newFake(t *testing.T, tlsOn bool) *fake {
 		w.Header().Set("Content-Type", "application/lost+xml;charset=utf-8")
 		if strings.Contains(string(b), "<listServices") {
 			f.probes.Add(1)
+			if mode == "hung" {
+				<-r.Context().Done()
+				return
+			}
 			if mode == "down" {
 				w.WriteHeader(http.StatusBadGateway)
 				return
@@ -56,12 +60,24 @@ func newFake(t *testing.T, tlsOn bool) *fake {
 		f.mu.Lock()
 		f.last = string(b)
 		f.mu.Unlock()
+		if bad, ok := strings.CutPrefix(mode, "hostile-"); ok {
+			mode = "ok"
+			if strings.Contains(string(b), "<gml:pos>66 ") {
+				mode = bad
+			}
+		}
+		if mode == "slow-first" {
+			mode = "ok"
+			if f.hits.Load() == 1 {
+				mode = "slow"
+			}
+		}
 		switch mode {
 		case "ok":
 			_, _ = io.WriteString(w, found(f.expires.Load().(string), f.uri.Load().(string)))
 		case "down":
 			w.WriteHeader(http.StatusBadGateway)
-		case "slow":
+		case "slow", "hung":
 			select {
 			case <-r.Context().Done():
 			case <-f.release:
@@ -117,11 +133,11 @@ func testConfig(servers ...*fake) Config {
 }
 
 func newRouter(t *testing.T, c Config) *Router {
+	c.allowAddr = func(netip.Addr) bool { return true } // the fake server is on loopback
 	r, err := New(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.allowAddr = func(netip.Addr) bool { return true } // the fake server is on loopback
 	t.Cleanup(r.Close)
 	return r
 }
@@ -335,6 +351,17 @@ func TestCacheIsBounded(t *testing.T) {
 	want(t, route(r, "2"), "psap-a", ReasonRouted, SourceServer)
 }
 
+func waitUnavailable(t *testing.T, r *Router, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.Unavailable() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d servers unavailable, want %d", r.Unavailable(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestBreakerAndProbe(t *testing.T) {
 	bad, good := newFake(t, true), newFake(t, true)
 	bad.mode.Store("down")
@@ -342,20 +369,18 @@ func TestBreakerAndProbe(t *testing.T) {
 	cfg.BreakerFailures = 2
 	r := newRouter(t, cfg)
 	good.expires.Store("NO-CACHE")
-	for range 5 {
+	for range 2 {
+		want(t, route(r, "1"), "psap-a", ReasonRouted, SourceServer)
+	}
+	waitUnavailable(t, r, 1)
+	for range 3 {
 		want(t, route(r, "1"), "psap-a", ReasonRouted, SourceServer)
 	}
 	if bad.hits.Load() != 2 || r.Unavailable() != 1 {
 		t.Fatalf("bad asked %d times, %d unavailable", bad.hits.Load(), r.Unavailable())
 	}
 	bad.mode.Store("ok")
-	deadline := time.Now().Add(5 * time.Second)
-	for r.Unavailable() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the probe never closed the breaker")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitUnavailable(t, r, 0)
 	route(r, "1")
 	if bad.hits.Load() != 3 {
 		t.Fatalf("bad asked %d times", bad.hits.Load())
@@ -369,6 +394,7 @@ func TestAllBreakersOpen(t *testing.T) {
 	cfg.BreakerFailures = 1
 	r := newRouter(t, cfg)
 	want(t, route(r, "1"), "", ReasonUnreachable, SourceNone)
+	waitUnavailable(t, r, 1)
 	want(t, route(r, "1"), "", ReasonUnreachable, SourceNone)
 	if f.hits.Load() != 1 {
 		t.Fatalf("%d queries", f.hits.Load())

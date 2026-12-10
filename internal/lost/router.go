@@ -89,12 +89,14 @@ type Config struct {
 
 	ServerTimeout   time.Duration // 800 ms
 	TotalTimeout    time.Duration // 1.5 s
-	MaxInFlight     int           // 256 queries
-	BreakerFailures int           // 3 in a row open a server's breaker
+	MaxInFlight     int           // 6000 different queries at once
+	BreakerFailures int           // 3 in a row start a probe; a failed probe opens the server's breaker
 	ProbeInterval   time.Duration // 2 s
 	MaxCache        time.Duration // 1 h: the longest a mapping counts as fresh, NO-EXPIRATION included
 	MaxStale        time.Duration // 1 h past expiry, only when no server answers; negative: never
 	CacheEntries    int           // 10000
+
+	allowAddr func(netip.Addr) bool // tests only: their server is on loopback
 }
 
 // Query is one call to route.
@@ -125,10 +127,11 @@ type Router struct {
 	maxStale        time.Duration
 	breakerFailures int
 
-	mu     sync.Mutex
-	life   context.Context // ends at Close: the probes run on it
-	end    context.CancelFunc
-	probes sync.WaitGroup
+	mu         sync.Mutex
+	flights    map[cacheKey]*flight // the queries under way
+	life       context.Context      // ends at Close: probes and queries stop
+	end        context.CancelFunc
+	background sync.WaitGroup
 
 	// replaced by tests only
 	now       func() time.Time
@@ -149,6 +152,7 @@ func New(c Config) (*Router, error) {
 		return nil, errors.New("lost: only max_stale may be negative")
 	}
 	r := &Router{
+		flights:         map[cacheKey]*flight{},
 		serverTimeout:   or(c.ServerTimeout, 800*time.Millisecond),
 		totalTimeout:    or(c.TotalTimeout, 1500*time.Millisecond),
 		probeInterval:   or(c.ProbeInterval, 2*time.Second),
@@ -156,13 +160,16 @@ func New(c Config) (*Router, error) {
 		maxStale:        or(c.MaxStale, time.Hour),
 		breakerFailures: or(c.BreakerFailures, 3),
 		cache:           newCache(or(c.CacheEntries, 10000)),
-		inFlight:        make(chan struct{}, or(c.MaxInFlight, 256)),
+		inFlight:        make(chan struct{}, or(c.MaxInFlight, 6000)),
 		now:             time.Now,
-		allowAddr:       func(a netip.Addr) bool { return !forbiddenAddr(a) },
+		allowAddr:       c.allowAddr,
 		resolve:         lookup,
 	}
+	if r.allowAddr == nil {
+		r.allowAddr = func(a netip.Addr) bool { return !forbiddenAddr(a) }
+	}
 	var err error
-	if r.servers, err = servers(c.Servers, c.InsecureHTTP); err != nil {
+	if r.servers, err = servers(c.Servers, c.InsecureHTTP, r.allowAddr); err != nil {
 		return nil, err
 	}
 	if r.trunks, err = trunkTable(c.Trunks); err != nil {
@@ -178,7 +185,7 @@ func New(c Config) (*Router, error) {
 			TLSClientConfig:        tc,
 			TLSHandshakeTimeout:    r.serverTimeout,     // the transport dials on after the request gave up
 			MaxConnsPerHost:        cap(r.inFlight) + 1, // and one for the probe
-			MaxIdleConnsPerHost:    cap(r.inFlight),
+			MaxIdleConnsPerHost:    min(cap(r.inFlight), 256),
 			IdleConnTimeout:        30 * time.Second,
 			MaxResponseHeaderBytes: 16 << 10,
 			DisableCompression:     true,
@@ -189,7 +196,7 @@ func New(c Config) (*Router, error) {
 	return r, nil
 }
 
-func servers(urls []string, insecure bool) ([]*server, error) {
+func servers(urls []string, insecure bool, allow func(netip.Addr) bool) ([]*server, error) {
 	if len(urls) == 0 {
 		return nil, errors.New("lost: no server")
 	}
@@ -201,6 +208,9 @@ func servers(urls []string, insecure bool) ([]*server, error) {
 		}
 		if u.Scheme == "http" && !insecure {
 			return nil, errors.New("lost: an http server needs insecure_http")
+		}
+		if a, err := netip.ParseAddr(u.Hostname()); err == nil && !allow(a.Unmap()) {
+			return nil, errors.New("lost: a server's address is one that is never dialled (loopback, link-local, unspecified, multicast)")
 		}
 		out = append(out, &server{url: u.String()})
 	}
@@ -233,12 +243,12 @@ func trunkTable(trunks map[string][]string) (map[string]string, error) {
 	return out, nil
 }
 
-// Close stops the probes and drops the idle connections.
+// Close stops the probes and queries and drops the idle connections.
 func (r *Router) Close() {
 	r.mu.Lock()
-	r.end() // under mu: no probe is started after this
+	r.end() // under mu: nothing is started after this
 	r.mu.Unlock()
-	r.probes.Wait()
+	r.background.Wait()
 	r.http.CloseIdleConnections()
 }
 
@@ -282,13 +292,11 @@ func (r *Router) Route(ctx context.Context, q Query) Decision {
 	if err != nil {
 		return Decision{reason: ReasonBadService}
 	}
-	out, err := r.query(ctx, body)
+	out, err := r.query(ctx, key, body)
 	switch {
 	case err == nil:
-		r.store(key, out)
 		return r.decide(out.uris, SourceServer)
 	case errors.Is(err, errRejected):
-		r.cache.drop(key) // the server says the old mapping is wrong
 	case cached && r.now().Before(old.expires.Add(r.maxStale)):
 		return r.decide(old.uris, SourceStale)
 	}
@@ -297,17 +305,76 @@ func (r *Router) Route(ctx context.Context, q Query) Decision {
 
 var errOverload = errors.New("too many queries in flight")
 
-// query asks the servers within the budget, unless too many calls are already waiting.
-func (r *Router) query(ctx context.Context, body []byte) (response, error) {
+// flight is one query under way, shared by the calls that ask the same.
+type flight struct {
+	done chan struct{} // closed when out and err are set
+	out  response
+	err  error
+}
+
+// query waits, within the caller's own budget, for the answer to the query of this key.
+func (r *Router) query(ctx context.Context, key cacheKey, body []byte) (response, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.totalTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return response{}, errTimeout
+	}
+	for {
+		f, joined, err := r.join(ctx, key, body)
+		if err != nil {
+			return response{}, err
+		}
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return response{}, errTimeout
+		}
+		// a query joined late ran out of its starter's time, not of this caller's: ask again with what is left
+		if !joined || !errors.Is(f.err, errTimeout) || ctx.Err() != nil {
+			return f.out, f.err
+		}
+	}
+}
+
+// join returns the flight of this key (joined: one already under way), starting one unless too many queries are under way. The query does not end with the caller that
+// started it, which others may be waiting on too: it has the total budget of its own, and what it learns goes into the cache.
+func (r *Router) join(ctx context.Context, key cacheKey, body []byte) (f *flight, joined bool, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.flights[key]; ok {
+		return f, true, nil
+	}
+	if r.life.Err() != nil {
+		return nil, false, errUnreachable
+	}
 	select {
 	case r.inFlight <- struct{}{}:
 	default:
-		return response{}, errOverload
+		return nil, false, errOverload
 	}
-	defer func() { <-r.inFlight }()
+	f = &flight{done: make(chan struct{})}
+	r.flights[key] = f
+	detached := context.WithoutCancel(ctx)
+	r.background.Go(func() { r.fly(detached, key, body, f) })
+	return f, false, nil
+}
+
+func (r *Router) fly(ctx context.Context, key cacheKey, body []byte, f *flight) {
 	ctx, cancel := context.WithTimeout(ctx, r.totalTimeout)
 	defer cancel()
-	return r.find(ctx, body)
+	defer context.AfterFunc(r.life, cancel)() //nolint:contextcheck // Close ends a query under way
+	f.out, f.err = r.find(ctx, body)
+	switch {
+	case f.err == nil:
+		r.store(key, f.out)
+	case errors.Is(f.err, errRejected):
+		r.cache.drop(key) // the server says the old mapping is wrong
+	}
+	r.mu.Lock()
+	delete(r.flights, key)
+	r.mu.Unlock()
+	<-r.inFlight
+	close(f.done)
 }
 
 func reasonFor(err error) Reason {

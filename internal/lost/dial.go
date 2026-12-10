@@ -23,6 +23,8 @@ var (
 	v4Compat    = netip.MustParsePrefix("::/96")
 	translated  = netip.MustParsePrefix("::ffff:0:0:0/96") // RFC 7915
 	localNAT64  = netip.MustParsePrefix("64:ff9b:1::/48")  // RFC 8215: where the IPv4 address sits is the site's choice
+	sixToFour   = netip.MustParsePrefix("2002::/16")       // RFC 3056
+	teredo      = netip.MustParsePrefix("2001::/32")       // RFC 4380
 )
 
 // forbiddenAddr refuses what an ECRF never is: this host, link-local (cloud metadata included), unspecified and multicast.
@@ -32,8 +34,24 @@ func forbiddenAddr(a netip.Addr) bool {
 		b := a.As16()
 		return forbiddenAddr(netip.AddrFrom4([4]byte(b[12:])))
 	}
+	if slices.ContainsFunc(tunnelled(a), forbiddenAddr) {
+		return true
+	}
 	return !a.IsValid() || a.Zone() != "" || a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || a.IsLinkLocalUnicast() ||
 		thisNetwork.Contains(a) || v4Compat.Contains(a) || localNAT64.Contains(a) || slices.Contains(forbiddenHosts, a)
+}
+
+// tunnelled returns the IPv4 addresses a tunnel address stands for: a 6to4 router, or a Teredo server and client (whose address is
+// written inverted).
+func tunnelled(a netip.Addr) []netip.Addr {
+	b := a.As16()
+	switch {
+	case sixToFour.Contains(a):
+		return []netip.Addr{netip.AddrFrom4([4]byte(b[2:6]))}
+	case teredo.Contains(a):
+		return []netip.Addr{netip.AddrFrom4([4]byte(b[4:8])), netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]})}
+	}
+	return nil
 }
 
 func lookup(ctx context.Context, host string) ([]netip.Addr, error) {

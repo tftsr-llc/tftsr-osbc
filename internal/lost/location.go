@@ -35,13 +35,33 @@ var (
 
 const redacted = "[location redacted]"
 
+var redactedJSON = []byte(`"` + redacted + `"`)
+
+// HeaderValues are the values of a header field that names a location.
+type HeaderValues []string
+
+// MarshalJSON keeps a location out of a JSON dump.
+func (HeaderValues) MarshalJSON() ([]byte, error) { return redactedJSON, nil }
+
+// Body is a SIP message body, which can hold the location.
+type Body []byte
+
+// MarshalJSON keeps a location out of a JSON dump.
+func (Body) MarshalJSON() ([]byte, error) { return redactedJSON, nil }
+
+// References are location URIs.
+type References []string
+
+// MarshalJSON keeps them out of a JSON dump.
+func (References) MarshalJSON() ([]byte, error) { return redactedJSON, nil }
+
 // Message is what a SIP request says about the caller's location.
 type Message struct {
-	Geolocation        []string // the values of the Geolocation header fields, in order
+	Geolocation        HeaderValues // the values of the Geolocation header fields, in order
 	GeolocationRouting string
 	ContentType        string
 	ContentID          string
-	Body               []byte
+	Body               Body
 }
 
 // Format keeps a Message out of logs: it holds the location.
@@ -49,6 +69,9 @@ func (Message) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, redacted) 
 
 // LogValue does the same for log/slog.
 func (Message) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalJSON does the same for encoding/json. Reading a Message from JSON is unaffected.
+func (Message) MarshalJSON() ([]byte, error) { return redactedJSON, nil }
 
 // Location is a checked location, written again for a LoST query. Only this package makes one.
 type Location struct{ profile, xml string }
@@ -66,7 +89,7 @@ func (Location) LogValue() slog.Value { return slog.StringValue(redacted) }
 type Extraction struct {
 	Location *Location // nil: no location by value
 	// References are the location URIs by reference (https, http, sip, sips) the request names. They are never fetched here.
-	References []string
+	References References
 }
 
 // Format keeps the location and its references out of logs.
@@ -74,6 +97,9 @@ func (Extraction) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, redacte
 
 // LogValue does the same for log/slog.
 func (Extraction) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalJSON does the same for encoding/json.
+func (Extraction) MarshalJSON() ([]byte, error) { return redactedJSON, nil }
 
 type pidfPart struct {
 	id  string
