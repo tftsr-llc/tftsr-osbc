@@ -88,3 +88,6 @@ func (r *Router) dial(ctx context.Context, network, address string) (net.Conn, e
 	}
 	return nil, err
 }
+
+// Dialable says whether a LoST server may be at this address: what a Router would connect to.
+func Dialable(a netip.Addr) bool { return !forbiddenAddr(a) }
