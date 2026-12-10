@@ -1,7 +1,7 @@
 # LoST routing (paid features `nena` and `lost`)
 
-**Status: design. Only the configuration, its validation and the license gate exist.** A configuration with a `lost` section is refused at render time ("not
-implemented yet"), so nothing is routed by location. The fields are described in [CONFIG.md](CONFIG.md).
+**Status: design. Only the configuration, its validation and the license gate exist.** A configuration with a `lost` section is refused when it is offered as a
+candidate or imported, and at render time ("not implemented yet"), so nothing is routed by location. The fields are described in [CONFIG.md](CONFIG.md).
 
 LoST routing chooses the trunk of an emergency call by the caller's location: the SBC asks a LoST server (an ECRF, RFC 5222) which service URI covers the
 location, and sends the call to the trunk that carries that URI.

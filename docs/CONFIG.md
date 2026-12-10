@@ -89,7 +89,7 @@ Present only with the `nena` license. An INVITE with an emergency marker from an
 
 ## `lost` (LoST routing, a paid feature; **not active yet**)
 
-**Not active yet.** The section is validated, kept as a candidate, exported and imported, but nothing acts on it: committing a configuration that has it is refused ("not implemented yet") and the running configuration stays. The design is in [LOST.md](LOST.md). It needs the `nena` and `lost` license features, and the `emergency` section.
+**Not active yet.** The section is validated, but nothing acts on it: the management API and the CLI refuse it as a candidate and on import, a dry run included (501 `not_implemented`), and `osbc-render` renders nothing for it. Nothing with it is stored, so a downgrade cannot leave a store that the older build is unable to open. The design is in [LOST.md](LOST.md). It needs the `nena` and `lost` license features, and the `emergency` section.
 
 ```json
 "lost": {
