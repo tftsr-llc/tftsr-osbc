@@ -229,3 +229,333 @@ func TestTheMultipartReaderIsBoundedOnHostileInput(t *testing.T) {
 		t.Errorf("%s", out)
 	}
 }
+
+// A top-level multipart/mixed with the SDP as one of its parts and no epilogue is read by the relay itself, so the SDP is not handed over alone. The parts
+// around the SDP are still bytes the relay does not rewrite: a candidate (a host name, an mDNS name) or an address in a sibling part must not cross, and
+// the sibling parts of a legitimate emergency call (PIDF-LO, EmergencyCallData) must.
+const mpSplitDriver = `
+var fs = require("fs"), vm = require("vm");
+var cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+var state;
+global.KSR = { warn: function () {}, pv: {
+  get: function (k) { return state.get[k] === undefined ? null : state.get[k]; },
+  seti: function (k, v) { state.set[k] = v; },
+  sets: function (k, v) { state.set[k] = v; return true; } } };
+vm.runInThisContext(fs.readFileSync(process.argv[2], "utf8"));
+var out = cases.map(function (c) {
+  state = { get: { "$(rb{s.encode.hexa})": Buffer.from(c.body, "utf8").toString("hex"), "$cT": c.ct, "$cl": Buffer.byteLength(c.body, "utf8"), "$var(nonsdp)": 0 }, set: {} };
+  try { if (c.fn === "post") { osbc_post(); } else { osbc_mp_split(); } } catch (e) { return { name: c.name, err: String(e) }; }
+  return { name: c.name, edge: state.set["$var(mpedge)"], flat: state.set["$var(mpflat)"], egress: state.set["$var(egress)"] };
+});
+console.log(JSON.stringify(out));
+`
+
+func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const cand = "a=candidate:1 1 UDP 2130706431 pbx1.corp.internal 40000 typ host\r\n"
+	const mdns = "a=candidate:1 1 UDP 2130706431 5f1d8a2e-3c4b-4d5e-8f60-123456789abc.local 40000 typ host\r\n"
+	sdp := mpSDP
+	sdpP := strings.ReplaceAll(mpSDP, "10.0.0.5", "192.0.2.1") // what the relay writes
+	pidf := mp("b", "application/pidf+xml", "<presence entity=\"pres:a@example.org\"><contact>sip:psap@192.0.2.50</contact><ca:NAM>Main St 10.5</ca:NAM></presence>")
+	ecd := mp("b", "application/EmergencyCallData.ProviderInfo+xml", "<pi:ProviderID>carrier.example.com</pi:ProviderID>")
+	type tc struct {
+		Name string `json:"name"`
+		Fn   string `json:"fn"`
+		CT   string `json:"ct"`
+		Body string `json:"body"`
+		// what must come out: edge 1 and egress 1 when refused
+		Refuse bool `json:"-"`
+	}
+	const mixed = "multipart/mixed;boundary=b"
+	cases := []tc{
+		{Name: "no epilogue, host-name candidate in a text/plain sibling after the SDP", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, host-name candidate in a text/plain sibling before the SDP", Fn: "split", CT: mixed, Body: mp("b", "text/plain", cand) + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, mDNS candidate in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", mdns) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, a connection line in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "c=IN IP4 192.0.2.77\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, a preamble with a candidate", Fn: "split", CT: mixed, Body: cand + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, PIDF-LO and EmergencyCallData siblings", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + pidf + ecd + "--b--\r\n"},
+		{Name: "no epilogue, siblings first", Fn: "split", CT: mixed, Body: pidf + ecd + mp("b", "application/sdp", sdp) + "--b--\r\n"},
+		// a sibling part the structure reader cannot read because its encoding hides the content: refused, not passed (fail closed)
+		{Name: "a sibling with a folded Content-Transfer-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\tbase64\r\n\r\nYT1jYW5kaWRhdGU6MSAxIFVEUCAxIHBieDEuY29ycC5pbnRlcm5hbCA0MDAwMCB0eXAgaG9zdA==\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with a Content-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with an unknown Content-Transfer-Encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a sibling with a folded 7bit is read", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\t7bit\r\n\r\nhello\r\n--b--\r\n"},
+		// free text that is not an address, a candidate or a connection line crosses
+		{Name: "free text with a time and a decimal", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "T=12:30:05 caller on floor 2.5\r\nP=4.2 stories\r\n") + "--b--\r\n"},
+		{Name: "gml:pos and a vCard sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "application/pidf+xml", "<gml:pos>42.5 -71.2</gml:pos>") + mp("b", "text/vcard", "BEGIN:VCARD\r\nVERSION:4.0\r\nTEL:+1-555-0100\r\nADR:;;10 Main St;Town;MA;01234;US\r\nEND:VCARD") + "--b--\r\n"},
+		{Name: "a real IPv4 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "o=- 1 1 10.0.0.9\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a real IPv6 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=fe80::1\r\n") + "--b--\r\n", Refuse: true},
+		// an encoded part is refused wherever it is in the body, whether or not the structure reader gets as far as its header
+		{Name: "fold between the header name and the colon", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding\r\n\t: base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a comment before the encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: (x) base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a quoted encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: \"base64\"\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "17 parts, the last one folded before the colon", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + strings.Repeat(mp("b", "text/plain", "x"), 15) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding\r\n\t: base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "17 parts, the last one with a comment before the encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + strings.Repeat(mp("b", "text/plain", "x"), 15) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: (x) base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a part with a header line that is rejected, then an encoded part", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nX Bad: y\r\n\r\nz\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "an encoded part four levels down", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "multipart/mixed;boundary=d2", mp("d2", "multipart/mixed;boundary=d3", mp("d3", "multipart/mixed;boundary=d4", "--d4\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nxx\r\n--d4--")+"--d3--")+"--d2--") + "--b--\r\n", Refuse: true},
+		{Name: "a repeated Content-Transfer-Encoding, the last one benign", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\nContent-Transfer-Encoding: 7bit\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
+		{Name: "a part saying 7bit, 8bit, binary and identity", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\nxx\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: (c) 8BIT\r\nContent-Encoding: identity\r\n\r\nyy\r\n--b--\r\n"},
+		{Name: "text that mentions the header in a sentence", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "the Content-Transfer-Encoding: base64 header was set by the phone") + "--b--\r\n"},
+		{Name: "a hexadecimal address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=0x0a000001\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a three-group address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=10.0.5\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a time, a floor and a phone number are not addresses", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "T=12:30:05 floor 2.5\r\nP=5551234567\r\nN=0x1F\r\n") + "--b--\r\n"},
+		{Name: "post: host-name candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
+		{Name: "post: mDNS candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "text/plain", mdns) + mp("b", "application/sdp", sdpP) + "--b--\r\n", Refuse: true},
+		{Name: "post: a candidate in the SDP itself", Fn: "post", CT: "application/sdp", Body: sdpP + cand, Refuse: true},
+		{Name: "post: PIDF-LO siblings with no address line", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + pidf + ecd + "--b--\r\n"},
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Err    string `json:"err"`
+		Edge   *int   `json:"edge"`
+		Flat   *int   `json:"flat"`
+		Egress *int   `json:"egress"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		g := got[i]
+		if g.Err != "" {
+			t.Errorf("%s: %s", c.Name, g.Err)
+			continue
+		}
+		var refused bool
+		if c.Fn == "post" {
+			refused = g.Egress != nil && *g.Egress == 1
+		} else {
+			refused = g.Edge != nil && *g.Edge == 1
+		}
+		if refused != c.Refuse {
+			t.Errorf("%s: refused=%v, want %v (%s)", c.Name, refused, c.Refuse, out)
+		}
+	}
+}
+
+// The detection of an encoded part, tried on the cross product of what a sender can vary: the case of the header name, where the line is folded, comments and
+// quotes around the value, a repeated header (the benign one first or last), and where the part is in the body (a position the structure reader reaches, one it
+// gives up before, one past 16 parts, one nested deeper than it reads). Every non-plain encoding is refused, every plain one crosses.
+func TestEncodedPartsAreRefusedWhereverAndHoweverTheyAreWritten(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name   string `json:"name"`
+		Fn     string `json:"fn"`
+		CT     string `json:"ct"`
+		Body   string `json:"body"`
+		Refuse bool   `json:"-"`
+	}
+	names := []string{"Content-Transfer-Encoding", "content-transfer-encoding", "CONTENT-TRANSFER-ENCODING", "Content-Encoding", "content-encoding"}
+	forms := map[string]func(n, v string) string{
+		"plain":            func(n, v string) string { return n + ": " + v + "\r\n" },
+		"fold before:":     func(n, v string) string { return n + "\r\n\t: " + v + "\r\n" },
+		"fold after:":      func(n, v string) string { return n + ":\r\n\t" + v + "\r\n" },
+		"fold in value":    func(n, v string) string { return n + ": (c)\r\n \t" + v + "\r\n" },
+		"no space":         func(n, v string) string { return n + ":" + v + "\r\n" },
+		"space before:":    func(n, v string) string { return n + " : " + v + "\r\n" },
+		"fold, then a tab": func(n, v string) string { return n + ":\r\n\t\r\n\t" + v + "\r\n" },
+	}
+	bad := []string{"base64", "(x) base64", `"base64"`, "quoted-printable", "x-uuencode", "gzip", "BASE64", "(a)(b) base64"}
+	plainCTE := []string{"7bit", "8bit", "binary", "(c) 7BIT", `"8bit"`}
+	plainCE := []string{"identity", "(c) Identity"}
+	hdr := func(h string) string { return "Content-Type: text/plain\r\n" + h }
+	type pos struct {
+		name string
+		body func(h string) string
+	}
+	sdp := mpSDP
+	plainPart := mp("b", "text/plain", "x")
+	positions := []pos{
+		{"first", func(h string) string {
+			return "--b\r\n" + hdr(h) + "\r\nxx\r\n" + mp("b", "application/sdp", sdp) + "--b--\r\n"
+		}},
+		{"16th", func(h string) string {
+			return mp("b", "application/sdp", sdp) + strings.Repeat(plainPart, 14) + "--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"17th", func(h string) string {
+			return mp("b", "application/sdp", sdp) + strings.Repeat(plainPart, 15) + "--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"depth 4", func(h string) string {
+			return mp("b", "application/sdp", sdp) + mp("b", "multipart/mixed;boundary=d2", mp("d2", "multipart/mixed;boundary=d3", mp("d3", "multipart/mixed;boundary=d4", "--d4\r\n"+hdr(h)+"\r\nxx\r\n--d4--")+"--d3--")+"--d2--") + "--b--\r\n"
+		}},
+		{"after a rejected header line", func(h string) string {
+			return mp("b", "application/sdp", sdp) + "--b\r\nX Bad: y\r\n\r\nz\r\n--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+		{"after a part with a blank tail", func(h string) string {
+			return mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\n\r\ntail\r\n\r\n\r\n--b\r\n" + hdr(h) + "\r\nxx\r\n--b--\r\n"
+		}},
+	}
+	var cases []tc
+	for _, n := range names {
+		plain := plainCTE
+		if strings.HasPrefix(strings.ToLower(n), "content-encoding") {
+			plain = plainCE
+		}
+		for fname, form := range forms {
+			for _, p := range positions {
+				for _, v := range bad {
+					for layout, hs := range map[string]string{
+						"alone":        form(n, v),
+						"benign first": form(n, plain[0]) + form(n, v),
+						"benign last":  form(n, v) + form(n, plain[0]),
+						"cross":        "Content-Transfer-Encoding: 7bit\r\n" + form("Content-Encoding", "gzip"),
+					} {
+						cases = append(cases, tc{Name: "bad " + n + "=" + v + " / " + fname + " / " + p.name + " / " + layout, Fn: "split", CT: "multipart/mixed;boundary=b", Body: p.body(hs), Refuse: true})
+					}
+				}
+				for _, v := range plain {
+					cases = append(cases, tc{Name: "plain " + n + "=" + v + " / " + fname + " / " + p.name, Fn: "split", CT: "multipart/mixed;boundary=b", Body: p.body(form(n, v))})
+				}
+			}
+		}
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Err  string `json:"err"`
+		Edge *int   `json:"edge"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%.2000s", err, out)
+	}
+	wrong := 0
+	for i, c := range cases {
+		refused := got[i].Edge != nil && *got[i].Edge == 1
+		if got[i].Err != "" || refused != c.Refuse {
+			if wrong++; wrong <= 15 {
+				t.Errorf("%s: refused=%v err=%q, want refused=%v", c.Name, refused, got[i].Err, c.Refuse)
+			}
+		}
+	}
+	if wrong > 15 {
+		t.Errorf("... and %d more of %d", wrong-15, len(cases))
+	}
+}
+
+// Addresses in the forms a C parser (inet_aton) reads, beside an SDP the relay reads itself.
+func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name   string `json:"name"`
+		Fn     string `json:"fn"`
+		CT     string `json:"ct"`
+		Body   string `json:"body"`
+		Refuse bool   `json:"-"`
+	}
+	var cases []tc
+	for line, refuse := range map[string]bool{
+		"x=0xa000001": true, "x=10.0x.0.1": true, "x=127.0x.1": true, "x=0x7f.0x.1": true, "x=0x10a000001": true, "x=0x0010a000001": true, "x=0012.0.0.1": true, "x=00000010.0.0.1": true, "x=10.000000.0.1": true, "x=10.0.000005": true, "x=0x00000000a.0.0.1": true,
+		"x=10.0.5.": true, "x=0xa000001.": true, "x=0012.0.5": true, "x=192.168.65535": true, "s=see 10.0.5.": true,
+		"s=319.555.0101": false, "s=12.09.2026": false, "s=42.3601 -71.0589": false, "s=210 5th Ave. Apt 3.": false, "s=https://example.com/a/b.c": false, "s=Floor 2.5.": false, "s=call 555.0100.": false, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
+		"T=12:30:05 floor 2.5": false, "P=5551234567": false, "N=0x1F": false, "N=0xFFFF": false, "T=12:30:05": false, "V=1.2": false, "P=555-0100 ext 12": false,
+	} {
+		cases = append(cases, tc{Name: line, Fn: "split", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + mp("b", "text/plain", line+"\r\n") + "--b--\r\n", Refuse: refuse})
+	}
+	dir := t.TempDir()
+	b, _ := json.Marshal(cases)
+	for name, content := range map[string]string{"egress.js": egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}}), "cases.json": string(b), "driver.js": mpSplitDriver} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got []struct {
+		Edge *int `json:"edge"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		if refused := got[i].Edge != nil && *got[i].Edge == 1; refused != c.Refuse {
+			t.Errorf("%s: refused=%v, want %v", c.Name, refused, c.Refuse)
+		}
+	}
+}
+
+// A header at offset 0 of the body (no delimiter before it) is found: the pattern's "^" does the work, and the matrix above never starts a body that way.
+func TestAnEncodingHeaderAtTheStartOfTheBodyIsFoundAndTheStartAnchorMatters(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	type tc struct {
+		Name string `json:"name"`
+		Fn   string `json:"fn"`
+		CT   string `json:"ct"`
+		Body string `json:"body"`
+	}
+	cases := []tc{
+		{Name: "at offset 0", Fn: "split", CT: "multipart/mixed;boundary=b", Body: "Content-Transfer-Encoding: base64\r\n" + mp("b", "application/sdp", mpSDP) + "--b--\r\n"},
+		{Name: "at offset 0, folded before the colon", Fn: "split", CT: "multipart/mixed;boundary=b", Body: "content-encoding\r\n\t: gzip\r\n" + mp("b", "application/sdp", mpSDP) + "--b--\r\n"},
+	}
+	run := func(script string) []bool {
+		dir := t.TempDir()
+		b, _ := json.Marshal(cases)
+		for name, content := range map[string]string{"egress.js": script, "cases.json": string(b), "driver.js": mpSplitDriver} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := exec.CommandContext(context.Background(), node, filepath.Join(dir, "driver.js"), filepath.Join(dir, "egress.js"), filepath.Join(dir, "cases.json")).CombinedOutput() //nolint:gosec // runs the generated script on test data
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		var got []struct {
+			Edge *int `json:"edge"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		var r []bool
+		for _, g := range got {
+			r = append(r, g.Edge != nil && *g.Edge == 1)
+		}
+		return r
+	}
+	script := egressJS(config.Config{RTPEngine: config.RTPEngine{MediaAddresses: []string{"192.0.2.1"}}})
+	for i, r := range run(script) {
+		if !r {
+			t.Errorf("%s: not refused", cases[i].Name)
+		}
+	}
+	const anchor = "(?:^|[\\r\\n])(?:content-transfer-encoding"
+	if !strings.Contains(script, anchor) {
+		t.Fatalf("%q not in the script; update this test", anchor)
+	}
+	// mutation: without the "^" the header at offset 0 is not seen, and this test would see it
+	for i, r := range run(strings.Replace(script, anchor, "(?:[\\r\\n])(?:content-transfer-encoding", 1)) {
+		if r {
+			t.Errorf("%s: still refused with the anchor taken out, so the test does not depend on it", cases[i].Name)
+		}
+	}
+}

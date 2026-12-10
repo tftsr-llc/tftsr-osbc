@@ -316,6 +316,11 @@ function scan(mode) {
   if (KSR.pv.get("$var(nonsdp)") === 1 && hasCandidate(body)) {
     return refuse("ICE candidate in a body that is not SDP", "");
   }
+  // After the relay (ICE=remove) no candidate is left in what is sent, in the SDP or beside it: one that is there crossed unrewritten (a host name or
+  // an mDNS name that the address readers below do not recognise, in a part the relay does not read). Refused on its own, not only by edgeBad before the relay.
+  if (mode === "post" && hasCandidate(body)) {
+    return refuse("ICE candidate left in the body that is sent", "");
+  }
   // RFC 3550 recommends cname user@host, and legacy phones put an address there. RTPEngine does not touch it:
   // the address is replaced here, before the relay, rather than refusing a 911 call over it.
   var fixed = body.replace(/^([ \t]*a=ssrc:\d+[ \t]+cname:)([^\r\n]*)/gmi, function (all, head, val) {
@@ -417,15 +422,52 @@ function mpMediaType(v) {
 
 // the headers of the part that starts at "at" (a part is its header lines, an empty line, its content); {ct, start} where start is the first byte of the content,
 // or null when the headers are not plain (no empty line, a line that is no header, a repeated Content-Type, an encoding other than the identity ones)
+// set when a part's header says its content is encoded (a Content-Encoding, a Content-Transfer-Encoding other than 7bit/8bit/binary): nobody can read
+// the content for an address, so the body is refused rather than passed (see osbc_mp_split)
+var mpEnc = false;
+
+// an encoding value as a MIME reader takes it: folded lines joined, (comments) and quotes dropped; true for 7bit, 8bit, binary and identity only
+function mpPlainEnc(v) {
+  var w = v, prev;
+  do { prev = w; w = w.replace(/\([^()]*\)/g, " "); } while (w !== prev);
+  w = w.replace(/["']/g, " ").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "").toLowerCase();
+  return w === "7bit" || w === "8bit" || w === "binary" || w === "identity";
+}
+
+// Is there, anywhere in the body, a header line that says its content is encoded? This does not depend on the structure reader getting as far as the part
+// (a part it gave up before, more than 16 parts, a part nested deeper than it reads): a fold between the name and the colon, a comment before the value, a
+// quoted value are all read. One pass, linear: the header name must start a line.
+function mpEncodedAnywhere(body) {
+  var re = /(?:^|[\r\n])(?:content-transfer-encoding|content-encoding)[ \t\r\n]*:/gi, m, at, nl, v, n = 0;
+  while ((m = re.exec(body)) !== null) {
+    if (++n > 64) { return true; }
+    at = m.index + m[0].length; v = "";
+    for (;;) {
+      nl = body.indexOf("\n", at);
+      if (nl < 0) { v += body.substring(at); break; }
+      v += body.substring(at, nl) + " ";
+      at = nl + 1;
+      if (!/^[ \t]/.test(body.charAt(at))) { break; }
+    }
+    if (v.length > 512 || !mpPlainEnc(v)) { return true; }
+    re.lastIndex = at > 0 ? at - 1 : at; // the line break that starts the next line is part of the pattern: step back onto it
+  }
+  return false;
+}
 function mpHeaders(body, at, limit) {
-  var i = at, ct = null, sawCT = false, cur = null, nl, line, h;
+  var i = at, ct = null, sawCT = false, cur = null, nl, line, h, enc = false, cte = null, cenc = null;
   while (i < limit) {
     nl = body.indexOf("\n", i);
     if (nl < 0 || nl >= limit) { return null; }
     line = body.substring(i, nl);
     if (line.charAt(line.length - 1) === "\r") { line = line.substring(0, line.length - 1); }
     i = nl + 1;
-    if (line === "") { return { ct: ct, start: i }; }
+    if (line === "") {
+      // the value of a header is known only when its folded lines are in: Content-Transfer-Encoding:<CRLF><TAB>base64 is base64
+      if ((cte !== null && !mpPlainEnc(cte.value)) || (cenc !== null && !mpPlainEnc(cenc.value))) { enc = true; }
+      if (enc) { mpEnc = true; return null; }
+      return { ct: ct, start: i };
+    }
     if (/^[ \t]/.test(line)) {
       if (cur === null) { return null; }
       cur.value += " " + line.replace(/^[ \t]+/, "");
@@ -441,10 +483,12 @@ function mpHeaders(body, at, limit) {
       if (sawCT) { return null; }
       sawCT = true;
       ct = cur.value;
-    } else if (cur.name === "content-transfer-encoding" && !/^[ \t]*(7bit|8bit|binary)[ \t]*$/i.test(cur.value)) {
-      return null;
+    } else if (cur.name === "content-transfer-encoding") {
+      if (cte !== null) { enc = true; } // a repeated header: readers differ on which one counts
+      cte = cur;
     } else if (cur.name === "content-encoding" || cur.name === "e") {
-      return null;
+      if (cenc !== null) { enc = true; }
+      cenc = cur;
     }
   }
   return null;
@@ -489,18 +533,35 @@ function mpWalk(body, from, to, ct, depth, found) {
   return true;
 }
 
-// {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
-function mpSplit(body, ct) {
+// where the message's one SDP part is, and the top level: {top, found}, or null when there is not exactly one SDP part or the structure is not sure
+function mpLocate(body, ct) {
+  mpEnc = false;
   var top = mpBoundary(ct);
   if (top === null) { return null; }
   var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false };
   if (!mpWalk(body, 0, body.length, ct, 1, found)) { return null; }
   if (found.n !== 1) { return null; }
-  // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
-  if (top.type === "mixed" && found.depth === 1 && !found.epi) { return null; }
-  var sdp = body.substring(found.start, found.end);
+  return { top: top, found: found };
+}
+
+// the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
+function mpDirect(l) { return l.top.type === "mixed" && l.found.depth === 1 && !l.found.epi; }
+
+// {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
+function mpSplit(body, ct) {
+  var l = mpLocate(body, ct);
+  if (l === null || mpDirect(l)) { return null; }
+  var found = l.found, sdp = body.substring(found.start, found.end);
   if (sdp.length === 0 || sdp.indexOf("\u0000") >= 0) { return null; }
   return { pre: body.substring(0, found.start), sdp: sdp, post: body.substring(found.end) };
+}
+
+// {pre, post}: the bytes around the SDP part of a body that the relay reads itself (see mpDirect). The relay rewrites only the SDP part and strips only its
+// candidates, so these bytes cross as they were sent: they are screened like the bytes around a handed-over SDP. null when the relay is not the reader.
+function mpSiblings(body, ct) {
+  var l = mpLocate(body, ct);
+  if (l === null || !mpDirect(l)) { return null; }
+  return { pre: body.substring(0, l.found.start), post: body.substring(l.found.end) };
 }
 
 function toHex(s) {
@@ -525,6 +586,36 @@ function edgeBad(s) {
   return edgeLinesBad(coarse) || edgeLinesBad(fine);
 }
 
+// The parts beside an SDP the relay reads itself are free text as often as not (a PIDF-LO, a vCard, a note: "T=12:30:05 caller on floor 2.5"): only what the
+// post-relay scan would refuse is refused here, a candidate, a connection line (IN IP4/IP6) or a token that is an address. The bytes around an SDP that is
+// handed over alone keep the broader reading of edgeBad.
+function edgeSiblingBad(s) {
+  if (hasCandidate(s)) { return true; }
+  var coarse = s.split("\n"), fine = s.split(SEP_FINE), i;
+  for (i = 0; i < coarse.length; i++) { coarse[i] = coarse[i].replace(SEP_COARSE, " "); }
+  return edgeSiblingLinesBad(coarse) || edgeSiblingLinesBad(fine);
+}
+
+// The numbers inet_aton reads, as groups of an address: decimal without a leading zero, octal with one (so "09" is not a number, which keeps a date such as
+// 12.09.2026 out), and 0x hexadecimal, with any number of leading zeros. SIB_B is one byte, SIB_W the last group of three (16 bits).
+var SIB_B = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]\\d?|0+[0-3]?[0-7]{0,2}|0x0*[0-9a-f]{0,2})";
+var SIB_W = "(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d\\d|6[0-4]\\d{3}|[1-5]\\d{4}|[1-9]\\d{0,3}|0+[0-7]{0,6}|0x0*[0-9a-f]{0,4})";
+// a dot that ends a sentence after the address is no part of it; a dot followed by more of a token is
+var SIB_END = "(?![\\w]|\\.\\w)";
+var SIB_ADDR = new RegExp("(?:^|[^\\w.])(?:0x0*[0-9a-f]{7,}|" + SIB_B + "\\." + SIB_B + "\\.(?:" + SIB_B + "\\." + SIB_B + "|" + SIB_W + "))" + SIB_END, "i");
+function edgeSiblingLinesBad(lines) {
+  for (var i = 0; i < lines.length; i++) {
+    var m = LINE.exec(lines[i]);
+    if (m === null) { continue; }
+    IN_RE.lastIndex = 0;
+    // beside the dotted address, the forms inet_aton reads: a hexadecimal number of 7 or 8 digits (leading zeros allowed), and two or three dots between groups of
+    // decimal or 0x numbers (the last of three may run to 65535). The decimal form and the two-group short form are not read: they cannot be told from a phone
+    // number and from "floor 2.5" (docs/EMERGENCY.md)
+    if (IN_RE.test(m[2]) || addrs(m[2], false).length > 0 || SIB_ADDR.test(m[2])) { return true; }
+  }
+  return false;
+}
+
 function edgeLinesBad(lines) {
   for (var i = 0; i < lines.length; i++) {
     var m = LINE.exec(lines[i]);
@@ -544,8 +635,15 @@ function osbc_mp_split() {
     var body = bodyBytes();
     var ct = KSR.pv.get("$cT");
     if (typeof body !== "string" || typeof ct !== "string") { return 1; }
+    if (mpBoundary(ct) !== null && mpEncodedAnywhere(body)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
     var r = mpSplit(body, ct);
-    if (r === null) { return 1; }
+    if (r === null) {
+      var d = mpSiblings(body, ct);
+      if (d !== null && (edgeSiblingBad(d.pre) || edgeSiblingBad(d.post))) { KSR.pv.seti("$var(mpedge)", 1); }
+      // a part whose content is encoded cannot be read for an address or a candidate: refused, not passed
+      if (d === null && mpEnc && mpBoundary(ct) !== null) { KSR.pv.seti("$var(mpedge)", 1); }
+      return 1;
+    }
     if (edgeBad(r.pre) || edgeBad(r.post)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
     // every piece must be stored: a piece that could not be would leave the one of the message before it (another caller's) to be put back
     if (KSR.pv.sets("$var(mpsdp)", toHex(r.sdp)) !== true || KSR.pv.sets("$var(mppre)", toHex(r.pre)) !== true || KSR.pv.sets("$var(mppost)", toHex(r.post)) !== true) {

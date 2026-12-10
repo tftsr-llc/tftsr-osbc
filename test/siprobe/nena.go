@@ -84,6 +84,14 @@ func bodyOf(m string) string { _, b, _ := strings.Cut(m, "\r\n\r\n"); return b }
 //	epi      an epilogue after the closing boundary
 //	blank    a blank line after the closing boundary
 //	leak     an epilogue that is an SDP connection line naming an address
+//	cand     a text/plain part, beside the SDP, with an ICE candidate that names its host (no epilogue: the relay reads this body itself)
+//	mdns     the same with an mDNS name
+//	foldb64  the candidate part is base64 with the Content-Transfer-Encoding value folded onto the next line
+//	gzip     the candidate part has a Content-Encoding header
+//	xcte     the candidate part has an unknown Content-Transfer-Encoding
+//	foldcolon, paren, dupcte  the same part with a fold between the name and the colon, a comment before the value, a repeated header (last one 7bit)
+//	many     seventeen parts: sixteen plain ones, and the candidate part last (a reader that stops at 16 parts never reaches it)
+//	note     a text/plain part of free text that only looks like an SDP line ("T=12:30:05 caller on floor 2.5")
 //	retx     the trunk sends its 200 a second time, and the second copy is compared with the first
 //	big      a PIDF-LO of about 20 KB (over the 8 KB the checks once could not read)
 //
@@ -133,6 +141,38 @@ func nenaBody(shape, sdpText string) (ct, body string) {
 		"<c:EmergencyCallData.Comment xmlns:c=\"urn:ietf:params:xml:ns:EmergencyCallData:Comment\"><c:Comment xml:lang=\"en\">caller is calling from a train</c:Comment></c:EmergencyCallData.Comment>")
 	if has("big") {
 		pidf = part("Content-Type: application/pidf+xml\r\nContent-ID: <loc1@probe>\r\n", "<presence entity=\"pres:caller@example.com\">\n"+strings.Repeat("<note>Tower B, floor 12, east wing, room 1204</note>\n", 380)+"</presence>")
+	}
+	if has("cand") || has("mdns") {
+		host := "pbx1.corp.internal"
+		if has("mdns") {
+			host = "5f1d8a2e-3c4b-4d5e-8f60-123456789abc.local"
+		}
+		cmt += part("Content-Type: text/plain\r\n", "a=candidate:1 1 UDP 2130706431 "+host+" 40000 typ host\r\n")
+	}
+	if has("foldb64") || has("gzip") || has("xcte") || has("foldcolon") || has("paren") || has("dupcte") {
+		h := "Content-Type: text/plain\r\nContent-Transfer-Encoding:\r\n\tbase64\r\n"
+		switch {
+		case has("foldcolon"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding\r\n\t: base64\r\n"
+		case has("paren"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: (x) base64\r\n"
+		case has("dupcte"):
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\nContent-Transfer-Encoding: 7bit\r\n"
+		}
+		if has("many") {
+			for i := 0; i < 16; i++ {
+				cmt = part("Content-Type: text/plain\r\n", "x") + cmt
+			}
+		}
+		if has("gzip") {
+			h = "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
+		} else if has("xcte") {
+			h = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n"
+		}
+		cmt += part(h, "YT1jYW5kaWRhdGU6MSAxIFVEUCAxIHBieDEuY29ycC5pbnRlcm5hbCA0MDAwMCB0eXAgaG9zdA==")
+	}
+	if has("note") {
+		cmt += part("Content-Type: text/plain\r\n", "T=12:30:05 caller on floor 2.5\r\nP=4.2 stories\r\n")
 	}
 	data := pidf + prov + dev + sub + cmt
 	if has("last") {

@@ -116,7 +116,7 @@ func TestNENAARetransmittedAnswerKeepsItsPartsUpToTheStoredSize(t *testing.T) {
 // refused (503), as it was before the epilogue was read.
 func TestProbeDetectsAnEpilogueNotBeingHandledAround(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weakenJS(t, f, "found.depth === 1 && !found.epi", "found.depth === 1")
+		weakenJS(t, f, "l.found.depth === 1 && !l.found.epi", "l.found.depth === 1")
 	})
 	if got := s.probe("nena-shape:epi"); !strings.Contains(got, "invite=refused") {
 		t.Errorf("the probe did not see the epilogue refused, got %q", got)
@@ -130,5 +130,51 @@ func TestNENAFinalAnswersKeepGeolocationErrorAndCallInfo(t *testing.T) {
 		if got := s.probe("nena-final-" + code); got != "final_headers=none" {
 			t.Errorf("%s: %q", code, got)
 		}
+	}
+}
+
+// A multipart/mixed with no epilogue is read by the relay itself, so only the SDP part is rewritten: an ICE candidate that names its host (a host name or an
+// mDNS name), in a text/plain part beside the SDP, would cross as it was sent. It is refused (488), with the SDP first or last, and nothing reaches the trunk.
+func TestNENAACandidateInASiblingPartIsRefusedWithNoEpilogue(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, sh := range []string{"cand", "last+cand", "mdns", "last+mdns", "cand+quoted+pre", "foldb64", "last+foldb64", "gzip", "xcte", "foldcolon", "paren", "dupcte", "foldcolon+many", "paren+many"} {
+		if got := s.probe("nena-shape:" + sh); !strings.HasPrefix(got, "invite=refused") || !strings.Contains(got, "488") {
+			t.Errorf("%s: %q", sh, got)
+		}
+	}
+}
+
+// The check above does not touch a legitimate call: the PIDF-LO and EmergencyCallData parts beside the SDP, with no address line, cross byte for byte
+// (TestNENAMultipartShapesCrossWithOnlyTheSDPRewritten covers the shapes; this one names the case of the same no-epilogue body).
+func TestNENALegitimateSiblingPartsStillCrossWithNoEpilogue(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, sh := range []string{"first", "last", "note", "last+note"} {
+		if got, want := s.probe("nena-shape:"+sh), "invite_headers=none invite_body=true invite_anchored=true invite_ct=true 200_body=true 200_anchored=true 200_ct=true"; got != want {
+			t.Errorf("%s: %q", sh, got)
+		}
+	}
+}
+
+// Mutations: each of the two checks refuses the candidate on its own (the screen before the relay, and the check of the body that is sent); with both
+// taken out the candidate crosses, and the probe sees the trunk receive it.
+func TestProbeDetectsASiblingCandidateNotBeingScreened(t *testing.T) {
+	edge := func(f Files) {
+		weakenJS(t, f, "if (d !== null && (edgeSiblingBad(d.pre) || edgeSiblingBad(d.post)))", "if (false)")
+	}
+	post := func(f Files) {
+		weakenJS(t, f, `if (mode === "post" && hasCandidate(body))`, "if (false)")
+	}
+	for name, weaken := range map[string]func(Files){
+		"the screen before the relay out": edge,
+		"the check of the sent body out":  post,
+	} {
+		s := startSBC(t, weaken)
+		if got := s.probe("nena-shape:cand"); !strings.HasPrefix(got, "invite=refused") {
+			t.Errorf("%s: the candidate crossed although the other check is in place: %q", name, got)
+		}
+	}
+	s := startSBC(t, func(f Files) { edge(f); post(f) })
+	if got := s.probe("nena-shape:cand"); strings.HasPrefix(got, "invite=refused") {
+		t.Errorf("both checks out: the candidate was still refused, so the probe does not see the leak: %q", got)
 	}
 }
