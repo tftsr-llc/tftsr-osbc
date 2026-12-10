@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-logfwd; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-logfwd osbc-lost; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -145,7 +145,7 @@ enabled_at_boot() { find "$root/etc/systemd/system" -name "$1" -type l 2>/dev/nu
 product_enabled() {
     for u in osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path \
         osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-crl-fetch.timer \
-        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-maint.path osbc-logfwd.service chronyd.service; do
+        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-lost.service osbc-maint.path osbc-logfwd.service chronyd.service; do
         enabled_at_boot "$u" || return 1
     done
 }

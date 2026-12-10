@@ -1,0 +1,72 @@
+# Installed as /usr/lib/systemd/system/osbc-lost.service. The LoST routing sidecar (docs/LOST.md): it takes the location of an emergency call from the
+# signalling service over loopback (127.0.0.1:8095), asks the configured LoST servers and answers with the name of a trunk. It is enabled in the image and
+# stays inert until a configuration with a lost section is installed as /etc/osbc-lost/osbc.json (the condition below). A new file takes effect at
+# `systemctl restart osbc-lost`. This build does not render a lost section, so the signalling service does not call it.
+#
+# It runs as a user of its own with no other group: not kamailio (that is the signalling service's control socket and the private keys of every TLS context).
+# The configuration and the files of its one TLS context are root's, read through its group, in /etc/osbc-lost. It writes nothing.
+#
+# The network: loopback, and what a drop-in adds (`osbc-lost dropin` prints it from the configuration: the LoST servers' addresses, and the name servers when
+# a server is a name). Without the drop-in no server can be reached and every call is answered reason=unreachable or reason=timeout.
+
+[Unit]
+Description=OSBC LoST routing sidecar
+Documentation=file:///usr/share/doc/osbc/LOST.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/osbc-lost/osbc.json
+
+[Service]
+Type=simple
+User=osbc-lost
+Group=osbc-lost
+ExecStart=/usr/sbin/osbc-lost run
+Restart=on-failure
+# exit status 2 is a mistake in the arguments, the configuration or its files: restarting cannot cure it
+RestartPreventExitStatus=2
+RestartSec=2s
+TimeoutStopSec=10s
+UMask=0077
+# the location of a caller is in memory only
+LimitCORE=0
+# one connection per query and server, and the ones of the signalling service
+LimitNOFILE=65536
+MemoryMax=1G
+Environment=GOMEMLIMIT=800MiB
+TasksMax=256
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+PrivateUsers=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+SocketBindAllow=tcp:8095
+SocketBindDeny=any
+
+[Install]
+WantedBy=multi-user.target
