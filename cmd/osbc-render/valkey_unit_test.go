@@ -98,7 +98,7 @@ func TestTheInstallerCanGetThePasswordAndGiveTheRelaysFileToItsGroupWithoutAnyCa
 		return string(b)
 	}
 	apply := read("osbc-apply.service")
-	if !strings.Contains(apply, "\nSupplementaryGroups=osbc osbc-ha ngcp-rtpengine\n") || !strings.Contains(apply, "\nCapabilityBoundingSet=\n") {
+	if !strings.Contains(apply, "\nSupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost\n") || !strings.Contains(apply, "\nCapabilityBoundingSet=\n") {
 		t.Errorf("osbc-apply.service:\n%s", apply)
 	}
 	u := read("osbc-ha-password.service")

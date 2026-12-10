@@ -1,7 +1,7 @@
 # Installed as /usr/lib/systemd/system/osbc-lost.service. The LoST routing sidecar (docs/LOST.md): it takes the location of an emergency call from the
 # signalling service over loopback (127.0.0.1:8095; health and counters are on 8096), asks the configured LoST servers and answers with the name of a trunk. It is enabled in the image and
-# stays inert until a configuration with a lost section is installed as /etc/osbc-lost/osbc.json (the condition below). A new file takes effect at
-# `systemctl restart osbc-lost`. This build does not render a lost section, so the signalling service does not call it.
+# stays inert until a configuration with a lost section is installed as /etc/osbc-lost/osbc.json (the condition below). An apply writes that file and
+# the copies of the TLS files, and osbc-lost-setup.service then makes the drop-in below and restarts this unit.
 #
 # It runs as a user of its own with no other group: not kamailio (that is the signalling service's control socket and the private keys of every TLS context).
 # The configuration and the files of its one TLS context are root's, read through its group, in /etc/osbc-lost. It writes nothing.
@@ -10,14 +10,18 @@
 # rejects a connection to 8095 from any other user. It does not depend on the interface firewall (osbc-firewall), which a configuration without interfaces
 # does not have. `nft flush ruleset` by hand removes it until the service is restarted or reloaded.
 #
-# The network: loopback, and what a drop-in adds (`osbc-lost dropin` prints it from the configuration: the LoST servers' addresses, and the name servers when
-# a server is a name; the addresses are fixed there, so make it again when DNS changes). Without the drop-in no server can be reached and every call is answered reason=unreachable or reason=timeout.
+# The network: loopback, and what a drop-in adds (osbc-lost-setup makes it with `osbc-lost dropin`: the LoST servers' addresses, and the name servers when
+# a server is a name; the addresses are fixed there, so run `systemctl restart osbc-lost-setup` when DNS changes). Without the drop-in no server can be reached and every call is answered reason=unreachable or reason=timeout.
 
 [Unit]
 Description=OSBC LoST routing sidecar
 Documentation=file:///usr/share/doc/osbc/LOST.md
 After=network-online.target nftables.service firewalld.service osbc-firewall.service
 Wants=network-online.target
+# the port is held by the socket unit, which hands it over; no limit of starts, which would make systemd close the socket and free the port
+Requires=osbc-lost.socket
+After=osbc-lost.socket
+StartLimitIntervalSec=0
 # a restart or reload of the distribution's nftables service empties the ruleset: the table is loaded again. PartOf also means that
 # `systemctl stop nftables` stops osbc-lost.
 PartOf=nftables.service
@@ -29,6 +33,7 @@ Type=simple
 User=osbc-lost
 Group=osbc-lost
 ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-lost-guard.nft
+Sockets=osbc-lost.socket
 ExecStart=/usr/sbin/osbc-lost run
 ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-lost-guard.nft
 Restart=on-failure

@@ -67,6 +67,8 @@
 //	from-<variant> also: legal-escquote, contact-star, contact-empty, contact-garbage, contact-list, contact-two, ctl-from, nul-contact-lead
 //	routable-invite  initial INVITE for a routable number; prints the first response line
 //
+// lost-*, fake-sidecar:*   LoST routing, see lost.go
+//
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
 
@@ -2845,12 +2847,25 @@ func main() {
 		_, _ = io.Copy(os.Stdout, conn)
 		return
 	}
+	// the servers of the LoST tests bind no SIP port
+	if os.Args[2] == "lost-server" {
+		fmt.Fprintln(os.Stderr, lostServer(os.Args[1]))
+		os.Exit(1)
+	}
+	if mode, ok := strings.CutPrefix(os.Args[2], "fake-sidecar:"); ok {
+		fmt.Fprintln(os.Stderr, fakeSidecar(mode))
+		os.Exit(1)
+	}
 	e, err := newEnv(os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	var res string
+	if res, ok := e.lostScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if shape, ok := strings.CutPrefix(os.Args[2], "nena-shape:"); ok { // nena-shape:FLAGS, see nenaBody
 		fmt.Println("RESULT " + e.nenaShape(shape))
 		return

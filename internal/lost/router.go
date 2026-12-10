@@ -87,7 +87,7 @@ type Config struct {
 	ClientCertificate *tls.Certificate // mutual TLS
 	InsecureHTTP      bool             // allow http:// servers
 
-	ServerTimeout   time.Duration // 800 ms
+	ServerTimeout   time.Duration // 800 ms; with several servers at most two thirds of TotalTimeout
 	TotalTimeout    time.Duration // 1.5 s
 	MaxInFlight     int           // 6000 different queries at once
 	BreakerFailures int           // 3 in a row start a probe; a failed probe opens the server's breaker
@@ -165,6 +165,10 @@ func New(c Config) (*Router, error) {
 		allowAddr:       c.allowAddr,
 		resolve:         lookup,
 	}
+	// a second server must have time left: one that answers too late for that is given up on
+	if len(c.Servers) > 1 {
+		r.serverTimeout = min(r.serverTimeout, r.totalTimeout*2/3)
+	}
 	if r.allowAddr == nil {
 		r.allowAddr = func(a netip.Addr) bool { return !forbiddenAddr(a) }
 	}
@@ -183,7 +187,7 @@ func New(c Config) (*Router, error) {
 		Transport: &http.Transport{ // no Proxy: the query goes where the configuration says
 			DialContext:            r.dial,
 			TLSClientConfig:        tc,
-			TLSHandshakeTimeout:    r.serverTimeout,     // the transport dials on after the request gave up
+			TLSHandshakeTimeout:    r.serverTimeout * 2, // the transport dials on after the request gave up; longer, so that the request's own deadline says "timeout" first
 			MaxConnsPerHost:        cap(r.inFlight) + 1, // and one for the probe
 			MaxIdleConnsPerHost:    min(cap(r.inFlight), 256),
 			IdleConnTimeout:        30 * time.Second,
@@ -252,13 +256,13 @@ func (r *Router) Close() {
 	r.http.CloseIdleConnections()
 }
 
-// Unavailable is the number of servers whose circuit breaker is open.
+// Unavailable is the number of servers that calls are passing by: their circuit breaker is open, or they are too slow.
 func (r *Router) Unavailable() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
 	for _, s := range r.servers {
-		if s.open {
+		if s.open || len(s.timeouts) >= r.breakerFailures {
 			n++
 		}
 	}
@@ -374,7 +378,7 @@ func (r *Router) fly(ctx context.Context, key cacheKey, body []byte, f *flight) 
 		<-r.inFlight
 		close(f.done)
 	}()
-	f.out, f.err = r.find(ctx, body)
+	f.out, f.err = r.find(ctx, key, body)
 	switch {
 	case f.err == nil:
 		r.store(key, f.out)

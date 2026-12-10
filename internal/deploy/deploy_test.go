@@ -930,3 +930,39 @@ func TestTheJournalRetentionIsInstalledAsAnOptionalJournaldDropIn(t *testing.T) 
 		t.Error("the drop-in stayed after the section was removed")
 	}
 }
+
+// The sidecar's configuration and the copies of its TLS files are read by its group alone, and go when LoST routing does.
+func TestTheSidecarsFilesAreReadableByItsGroupOnly(t *testing.T) {
+	var asked []string
+	old, oldRoot, oldHas := setGroup, groupRoot, hasGroup
+	t.Cleanup(func() { setGroup, groupRoot, hasGroup = old, oldRoot, oldHas })
+	setGroup = func(_ *os.File, group string) error { asked = append(asked, group); return nil }
+	hasGroup = func(os.FileInfo, string) bool { return true }
+	root := t.TempDir()
+	groupRoot = root
+	f := files()
+	names := map[string]string{render.LoSTConfigFile: "osbc.json", render.LoSTCAFile: "lost-ca.pem", render.LoSTCertificateFile: "lost-client.crt", render.LoSTPrivateKeyFile: "lost-client.key"}
+	for n := range names {
+		f[n] = n + "\n"
+	}
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 4 || slices.ContainsFunc(asked, func(g string) bool { return g != "osbc-lost" }) {
+		t.Errorf("groups set: %v", asked)
+	}
+	for n, p := range names {
+		fi, err := os.Stat(filepath.Join(root, "etc/osbc-lost", p))
+		if err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v", n, fi, err)
+		}
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range names {
+		if _, err := os.Lstat(filepath.Join(root, "etc/osbc-lost", p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is left", p)
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -70,6 +71,10 @@ tls_connection_match_domain=1
 {{- range .TLS}}
 listen=tls:{{.}}
 {{- end}}
+{{- if .LoST}}
+# The workers of the calls routed by location (route[LOST_QUERY]): each waits for the sidecar, so none of the processes that receive SIP ever does.
+async_workers_group="name=lost;workers={{.LoSTWorkers}}"
+{{- end}}
 {{- if .DMQ}}
 # The replication of the calls to the other node: this node's address on the HA link, nowhere else (the firewall lets only the peer in).
 # One process reads it, so that the copies are queued in the order they arrive. The setting applies to the next listen line only.
@@ -108,6 +113,19 @@ loadmodule "exec.so"
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
+{{- if .LoST}}
+# LoST routing (docs/LOST.md): the INVITE is handed to the lost workers (sworker), which ask the sidecar and wait for its answer (http_client).
+loadmodule "sworker.so"
+loadmodule "http_client.so"
+modparam("http_client", "timeout_mode", 2)
+modparam("http_client", "connection_timeout", {{.LoSTTimeoutMS}})
+modparam("http_client", "httpredirect", 0)
+modparam("http_client", "query_maxdatasize", 256)
+# lostq: the calls handed over, by a hash of Call-ID, branch and source: 1 waiting for the answer, 2 cancelled while waiting, 3 done, 4 ended by the
+# CANCEL. lostn: how many are waiting.
+modparam("htable", "htable", "lostq=>size=10;autoexpire=40;")
+modparam("htable", "htable", "lostn=>size=2;initval=0")
+{{- end}}
 {{- if .UseTLS}}
 loadmodule "tls.so"
 {{- if .TLSTrunks}}
@@ -554,6 +572,11 @@ route[LOG_OK_EC] {
 # route[ALT_RURI]: the Request-URI names the address chosen by the dispatcher (the trunk must see its own address). $dd is the
 # host of the destination URI (an IPv6 address keeps its brackets) and $dp its port.
 route[ALT_RURI] {
+{{- if .LoST}}
+	if ($(ru{s.substr,0,4}) =~ "^urn:") {
+		return;
+	}
+{{- end}}
 	$ru = "sip:" + $rU + "@" + $dd + ":" + $dp;
 }
 
@@ -675,6 +698,190 @@ route[EMERGENCY] {
 }
 {{- end}}
 
+{{- if .LoST}}
+# route[LOST_CLASS]: $var(lostcall) = 1 when this initial INVITE is routed by location: its Request-URI is urn:service:sos (or a sub-service, the test
+# service included) or a configured emergency number at this SBC, and its source is eligible to mark emergency calls. Priority and Resource-Priority
+# alone are not enough: a callback is not rerouted.
+route[LOST_CLASS] {
+	$var(lostcall) = 0;
+	$var(lm) = 0;
+	$var(lu) = $(ru{s.tolower});
+	if ($var(lu) =~ "^urn:service:(test[.])?sos([.][a-z0-9_.-]+)?(;.*)?$") {
+		$var(lm) = 1;
+	}
+{{- range .EmergencyNumbers}}
+	if ($var(lm) == 0 && ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(lu) =~ "^tel:{{.}}([;]|$)") && uri == myself) {
+		$var(lm) = 1;
+	}
+{{- end}}
+	if ($var(lm) == 0) {
+		return;
+	}
+	route(EMERG_SRC);
+	if ($var(esrc) == 1) {
+		$var(lostcall) = 1;
+	}
+}
+
+# Every process that receives SIP runs this before anything else. It only decides who processes the message: an INVITE of a call routed by location is
+# handed to the lost workers, at most as many at once as there are of them (so it is never queued behind another one's wait); a further one is processed
+# here and goes to the default trunk. While a call waits, a retransmission of it is absorbed and a CANCEL is taken here: no transaction exists yet.
+event_route[core:pre-routing] {
+{{- if .DMQ}}
+	if ($Rp == {{.DMQPort}} || $rm == "KDMQ") {
+		return;
+	}
+{{- end}}
+	if (($rm != "INVITE" && $rm != "CANCEL") || $tt != $null || $ci == $null || $via0(branch) == $null) {
+		return;
+	}
+	$var(lraw) = $ci + "|" + $via0(branch) + "|" + $si;
+	$var(lk) = $(var(lraw){s.md5});
+	sht_lock("lostq=>$var(lk)");
+	$var(ls) = 0;
+	if ($sht(lostq=>$var(lk)) != $null) {
+		$var(ls) = $sht(lostq=>$var(lk));
+	}
+	if ($rm == "CANCEL") {
+		if ($var(ls) == 1) {
+			$sht(lostq=>$var(lk)) = 2;
+		}
+		sht_unlock("lostq=>$var(lk)");
+		if ($var(ls) == 1 || $var(ls) == 2 || $var(ls) == 4) {
+			sl_send_reply("200", "OK");
+			drop;
+		}
+		return;
+	}
+	if ($var(ls) != 0) {
+		sht_unlock("lostq=>$var(lk)");
+		if ($var(ls) == 4) {
+			sl_send_reply("487", "Request Terminated");
+			drop;
+		}
+		if ($var(ls) != 3) {
+			sl_send_reply("100", "Trying");
+			drop;
+		}
+		return;
+	}
+	route(LOST_CLASS);
+	if ($var(lostcall) == 0) {
+		sht_unlock("lostq=>$var(lk)");
+		return;
+	}
+	if ($shtinc(lostn=>busy) > {{.LoSTWorkers}}) {
+		$var(ln) = $shtdec(lostn=>busy);
+		$sht(lostq=>$var(lk)) = 3;
+		sht_unlock("lostq=>$var(lk)");
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "LoST: every worker is waiting: the call from $si takes the default trunk without a query\n");
+		}
+		return;
+	}
+	$sht(lostq=>$var(lk)) = 1;
+	sht_unlock("lostq=>$var(lk)");
+	sl_send_reply("100", "Trying");
+	if (sworker_task("lost")) {
+		drop;
+	}
+	$var(ln) = $shtdec(lostn=>busy);
+	$sht(lostq=>$var(lk)) = 3;
+}
+
+# route[LOST_QUERY]: in a lost worker, after everything that can refuse the INVITE and before the routing. $var(lost) = the trunk the sidecar named, or empty (the default trunk). The sidecar answers with a
+# trunk or a reason only; no answer, a late one or anything else is the default trunk. A header value cannot hold a line break that is not followed by
+# white space (it would have ended the header), so none can add a header to the query.
+route[LOST_QUERY] {
+	$var(lh) = "Content-Type: " + $hdr(Content-Type) + "\r\nLost-Sip-Call-Id: " + $ci;
+	if ($(ru{s.substr,0,4}) =~ "^urn:") {
+		$var(lh) = $var(lh) + "\r\nLost-Service: " + $(ru{s.tolower}{re.subst,/;.*$//});
+	}
+	$var(hc) = $hdrc(Geolocation);
+	$var(i) = 0;
+	while ($var(i) < 5 && $var(i) < $var(hc)) {
+		$var(lh) = $var(lh) + "\r\nLost-Geolocation: " + $(hdr(Geolocation)[$var(i)]);
+		$var(i) = $var(i) + 1;
+	}
+	if ($hdr(Geolocation-Routing) != $null) {
+		$var(lh) = $var(lh) + "\r\nLost-Geolocation-Routing: " + $hdr(Geolocation-Routing);
+	}
+	if ($hdr(Content-ID) != $null) {
+		$var(lh) = $var(lh) + "\r\nLost-Content-Id: " + $hdr(Content-ID);
+	}
+	# the emergency call and incident identifiers (NENA-STA-010), which the LoST server is told
+	$var(hc) = $hdrc(Call-Info);
+	$var(i) = 0;
+	$var(lc) = "";
+	$var(li) = "";
+	while ($var(i) < 8 && $var(i) < $var(hc)) {
+		$var(ci) = $(hdr(Call-Info)[$var(i)]);
+		if ($var(lc) == "" && $var(ci) =~ "<urn:emergency:uid:callid:[^>]*>") {
+			$var(lc) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:callid:[^>]*)>.*$/\1/});
+			$var(lh) = $var(lh) + "\r\nLost-Call-Id: " + $var(lc);
+		}
+		if ($var(li) == "" && $var(ci) =~ "<urn:emergency:uid:incidentid:[^>]*>") {
+			$var(li) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:incidentid:[^>]*)>.*$/\1/});
+			$var(lh) = $var(lh) + "\r\nLost-Incident-Id: " + $var(li);
+		}
+		$var(i) = $var(i) + 1;
+	}
+	$var(lrep) = "";
+	$var(lrc) = http_client_query("{{.LoSTURL}}", "$rb", "$var(lh)", "$var(lrep)");
+	if ($var(lrc) != 200) {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "LoST: no answer from the sidecar ($var(lrc)): the call from $si takes the default trunk\n");
+		}
+	} else if ($var(lrep) =~ "^trunk=[A-Za-z0-9_.-]+$") {
+		$var(lost) = $(var(lrep){s.substr,6,0});
+	}
+}
+
+# route[LOST_CLAIM]: just before the call takes its slot. A CANCEL that came while it waited ends it here, with no call made. From here on the call
+# is known by its slot, and a CANCEL by its transaction. Called with the call slot's lock held.
+route[LOST_CLAIM] {
+	if ($var(lheld) == 0) {
+		return;
+	}
+	$var(lraw) = $ci + "|" + $via0(branch) + "|" + $si;
+	$var(lk) = $(var(lraw){s.md5});
+	sht_lock("lostq=>$var(lk)");
+	if ($sht(lostq=>$var(lk)) == 2) {
+		$sht(lostq=>$var(lk)) = 4;
+		sht_unlock("lostq=>$var(lk)");
+		sht_unlock("calls=>$var(ckey)");
+		sl_send_reply("487", "Request Terminated");
+		exit;
+	}
+	$sht(lostq=>$var(lk)) = 3;
+	sht_unlock("lostq=>$var(lk)");
+}
+
+# route[LOST_DONE]: before every end of the script. A lost worker gives its place back, so no more calls are handed over than there are workers
+# free to take them, and a call that was refused is no longer waiting.
+route[LOST_DONE] {
+	if ($var(lheld) == 0) {
+		return;
+	}
+	$var(lheld) = 0;
+	$var(lraw) = $ci + "|" + $via0(branch) + "|" + $si;
+	$var(lk) = $(var(lraw){s.md5});
+	sht_lock("lostq=>$var(lk)");
+	if ($sht(lostq=>$var(lk)) == 1 || $sht(lostq=>$var(lk)) == 2) {
+		$sht(lostq=>$var(lk)) = 3;
+	}
+	sht_unlock("lostq=>$var(lk)");
+	$var(ln) = $shtdec(lostn=>busy);
+}
+
+# The Route of a call that keeps its service URN names the address each attempt goes to, an alternate of the trunk included.
+branch_route[LOST_ROUTE] {
+	append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+}
+{{- end}}
+
 request_route {
 {{- if .DMQ}}
 	# The replication of the calls: only the peer's own messages, on the HA listener, and nothing else is let in on that listener.
@@ -684,6 +891,15 @@ request_route {
 			dmq_handle_message();
 		}
 		exit;
+	}
+{{- end}}
+{{- if .LoST}}
+	# script variables outlive the message in a worker
+	$var(lost) = "";
+	$var(lostcall) = 0;
+	$var(lheld) = 0;
+	if (sworker_active()) {
+		$var(lheld) = 1;
 	}
 {{- end}}
 	route(FLOOD);
@@ -778,7 +994,12 @@ request_route {
 
 	# The request must address this SBC, and any Route set supplied by the
 	# caller is discarded rather than forwarded to the trunk.
+{{- if .LoST}}
+	route(LOST_CLASS);
+	if (!(uri == myself) && $var(lostcall) == 0) {
+{{- else}}
 	if (!(uri == myself)) {
+{{- end}}
 		sl_send_reply("403", "Forbidden");
 		exit;
 	}
@@ -833,6 +1054,11 @@ request_route {
 	remove_hf("Route");
 {{- if .Preempt}}
 	$var(pvneed) = 0;
+{{- end}}
+{{- if .LoST}}
+	if ($var(lheld) == 1 && $var(lostcall) == 1) {
+		route(LOST_QUERY);
+	}
 {{- end}}
 	route(DISPATCH);
 	# Fail closed: a call that no route took (or a script error inside the dispatch) names no trunk, and must not go on to be relayed.
@@ -898,6 +1124,9 @@ request_route {
 		sl_send_reply("503", "Service Unavailable");
 		exit;
 	}
+{{- if .LoST}}
+	route(LOST_CLAIM);
+{{- end}}
 	$sht(calls=>$var(ckey)) = $via0(branch);
 	$shtex(calls=>$var(ckey)) = {{.PreSlot}};
 	sht_unlock("calls=>$var(ckey)");
@@ -1761,6 +1990,11 @@ failure_route[MEDIA_FAIL] {
 			}
 			t_set_fr(0, 3000);
 			t_on_failure("MEDIA_FAIL");
+{{- if .LoST}}
+			if ($avp(lrt) != $null) {
+				t_on_branch("LOST_ROUTE");
+			}
+{{- end}}
 			$var(sockok) = 1;
 {{- if .Multi}}
 			if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
@@ -1887,7 +2121,10 @@ type mainData struct {
 	CAC                                                                   bool     // a trunk has max_calls
 	Preempt                                                               bool     // a capped trunk has preemption
 	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
-	CPS                                                                   bool     // a trunk has max_cps
+	CPS                                                                   bool // a trunk has max_cps
+	LoST                                                                  bool // a lost section: route by location
+	LoSTWorkers, LoSTTimeoutMS                                            int
+	LoSTURL                                                               string
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
 	CapSet                                                                string   // the statements that put a call in its trunk's profile
@@ -1943,9 +2180,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.HA != nil && !ent.Has(license.FeatureHA) {
 		return nil, fmt.Errorf("%w: a pair of SBCs needs the %q feature", ErrNotLicensed, license.FeatureHA)
 	}
-	if c.LoST != nil {
-		return nil, fmt.Errorf("%w: LoST routing (the lost section) would have no effect in this build, so nothing is rendered: remove the lost section and the trunks' lost_uris and emergency_request_uri", ErrNotImplemented)
-	}
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
 	}
@@ -1966,6 +2200,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.Emergency != nil {
 		d.Emergency, d.EmergencyMax, d.EmergencyPerSource = true, c.Emergency.Max(), c.Emergency.PerSource()
 		d.EmergencyNumbers = append([]string(nil), c.Emergency.Numbers...)
+	}
+	if c.LoST != nil {
+		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
 	}
 	lim := c.Security.Limits
 	d.Unknown, d.Trusted, d.Global, d.Ban, d.TCPLimit = lim.UnknownInvite(), lim.TrustedInvite(), lim.GlobalInvite(), lim.Ban(), lim.TCPLimit()
@@ -2035,6 +2272,18 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if d.Routes {
 		files["routes.dbtext"] = routesTable(c)
 	}
+	if c.LoST != nil {
+		sc, err := lostSidecarConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files[LoSTConfigFile] = sc
+		for _, n := range []string{"kamailio.cfg", "routes.cfg"} {
+			if s, ok := files[n]; ok {
+				files[n] = releaseBeforeExit(s)
+			}
+		}
+	}
 	if d.UseTLS {
 		tc, err := tlsConfig(c, rt)
 		if err != nil {
@@ -2079,6 +2328,9 @@ func routes(c config.Config) string {
 	}
 	if len(rs) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
+		if c.LoST != nil {
+			b.WriteString("\tif ($var(lostcall) == 0) {\n")
+		}
 		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
 		b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
 		for i, l := range lens {
@@ -2087,6 +2339,18 @@ func routes(c config.Config) string {
 				guard = "$var(found) == 0 && "
 			}
 			fmt.Fprintf(&b, "\t\tif (%s$var(nl) >= %d) {\n\t\t\t$var(pfx) = $(var(num){s.substr,0,%d});\n\t\t\tif ($sht(routes=>$var(pfx)) != $null) {\n\t\t\t\t$var(rt) = $sht(routes=>$var(pfx));\n\t\t\t\t$var(found) = 1;\n\t\t\t}\n\t\t}\n", guard, l, l)
+		}
+		b.WriteString("\t}\n")
+		if c.LoST != nil {
+			b.WriteString("\t}\n")
+		}
+	}
+	if c.LoST != nil {
+		// A call routed by location takes the trunk the sidecar named if it is one of those a LoST URI leads to, else the default one.
+		fmt.Fprintf(&b, "\tif ($var(lostcall) == 1) {\n\t\t$var(rt) = \"%s\";\n", c.LoST.DefaultTrunk)
+		for _, n := range lostTargets(c) {
+			fmt.Fprintf(&b, "\t\tif ($var(lost) =~ \"^%s$\") {\n\t\t\t$var(rt) = \"%s\";\n\t\t}\n", regexp.QuoteMeta(n), n)
+			used[n] = true
 		}
 		b.WriteString("\t}\n")
 	}
@@ -2101,7 +2365,7 @@ func routes(c config.Config) string {
 		fmt.Fprintf(&b, "\t# trunk %s\n", t.Name)
 		fmt.Fprintf(&b, "\tif ($var(rt) =~ \"^%s$\") {\n", t.Name) // a pattern, not ==: the value is a name, and == turns it into a number
 		// The trunk must see its own address in the Request-URI, not the SBC's.
-		fmt.Fprintf(&b, "\t\t$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
+		b.WriteString(requestURI(c, t))
 		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
 		if realms(c) {
 			fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
@@ -2284,6 +2548,27 @@ func routes(c config.Config) string {
 	b.WriteString(failoverProbeRoutes(c, len(tlsTrunks(c)) > 0))
 	b.WriteString(tlsDialogRoute(c))
 	return b.String()
+}
+
+// exitLine is a statement that ends the script.
+var exitLine = regexp.MustCompile(`(?m)^([ \t]*)exit;$`)
+
+// releaseBeforeExit has a lost worker give its place back wherever the script can end (route[LOST_DONE] does nothing in any other process).
+func releaseBeforeExit(script string) string {
+	return exitLine.ReplaceAllString(script, "${1}route(LOST_DONE);\n${1}exit;")
+}
+
+// requestURI is what a trunk's block does to the Request-URI. The trunk must see its own address in it, not the SBC's; a call routed by location keeps
+// its service URN and is given a Route to the trunk, or is sent to 911 at the trunk, as the trunk's emergency_request_uri says.
+func requestURI(c config.Config, t config.Trunk) string {
+	plain := fmt.Sprintf("$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
+	if !slices.Contains(lostTargets(c), t.Name) {
+		return "\t\t" + plain
+	}
+	if t.EmergencyRequestURI == config.EmergencyURIRewrite {
+		return fmt.Sprintf("\t\tif ($var(lostcall) == 1) {\n\t\t\t$ru = \"sip:911@%s\";\n\t\t} else {\n\t\t\t%s\t\t}\n", hostPort(t), plain)
+	}
+	return fmt.Sprintf("\t\tif ($var(lostcall) == 1 && $(ru{s.substr,0,4}) =~ \"^urn:\") {\n\t\t\t$avp(lrt) = \"%s\";\n\t\t\tt_on_branch(\"LOST_ROUTE\");\n\t\t} else {\n\t\t\t%s\t\t}\n", t.Transport, plain)
 }
 
 // dnsScript is the resolver Kamailio runs in a timer process. For each name it asks getent (/etc/hosts and DNS,

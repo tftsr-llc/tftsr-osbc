@@ -23,13 +23,15 @@
 - Package: `kamailio-6.1.5-0.el9.rocky` (exact NEVRA). Every module the
   generated config loads (kex corex tm tmx sl rr pv maxfwd textops siputils
   xlog sanity ctl rtpengine dialog) is in this
-  base package, so no subpackages are installed. `kamailio -c` on a config
-  loading all of them reports `config file ok`.
+  base package. `kamailio -c` on a config loading all of them reports `config
+  file ok`.
+- Subpackages, the same version: `kamailio-tls` (TLS) and `kamailio-http_client`
+  (the query to the LoST sidecar, [LOST.md](LOST.md); the `sworker` module it
+  runs under is in the base package).
 
 ## Deferred to M2
 
-`kamailio-tls`, `kamailio-lost`, `kamailio-secfilter` and
-`kamailio-http_client` are intentionally not installed yet.
+`kamailio-lost` and `kamailio-secfilter` are intentionally not installed yet.
 
 ## Bumping
 

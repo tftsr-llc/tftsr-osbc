@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -256,6 +257,22 @@ func TestTotalBudget(t *testing.T) {
 	}
 }
 
+// A per-server timeout as long as the total budget (timeout_ms up to 1500 against 1.5 s) would leave a second server no time: with more than one server it
+// is capped at two thirds of the budget. One server keeps the whole of it.
+func TestALongServerTimeoutStillLeavesTimeForASecondServer(t *testing.T) {
+	bad, good := newFake(t, true), newFake(t, true)
+	bad.mode.Store("slow")
+	cfg := testConfig(bad, good)
+	cfg.ServerTimeout, cfg.TotalTimeout = 600*time.Millisecond, 600*time.Millisecond
+	want(t, route(newRouter(t, cfg), "1"), "psap-a", ReasonRouted, SourceServer)
+
+	one := testConfig(newFake(t, true))
+	one.ServerTimeout, one.TotalTimeout = 600*time.Millisecond, 600*time.Millisecond
+	if r := newRouter(t, one); r.serverTimeout != 600*time.Millisecond {
+		t.Errorf("one server has %v of 600ms", r.serverTimeout)
+	}
+}
+
 type clock struct{ ns atomic.Int64 }
 
 func (c *clock) now() time.Time          { return time.Unix(0, c.ns.Load()) }
@@ -384,6 +401,45 @@ func TestBreakerAndProbe(t *testing.T) {
 	route(r, "1")
 	if bad.hits.Load() != 3 {
 		t.Fatalf("bad asked %d times", bad.hits.Load())
+	}
+}
+
+// A server that answers the probe and is slow with queries is not unreachable to the probe: its queries that timed out must still make calls fail fast,
+// one trial query at a time finding out when it is quick again.
+func TestASlowServerThatAnswersProbesIsSkipped(t *testing.T) {
+	f := newFake(t, true)
+	f.mode.Store("slow")
+	cfg := testConfig(f)
+	cfg.ProbeInterval = 300 * time.Millisecond
+	r := newRouter(t, cfg)
+	for i := range 3 {
+		want(t, route(r, "1"+strconv.Itoa(i)), "", ReasonTimeout, SourceNone)
+	}
+	if r.Unavailable() != 1 {
+		t.Errorf("%d unavailable", r.Unavailable())
+	}
+	start := time.Now()
+	want(t, route(r, "2"), "", ReasonUnreachable, SourceNone)
+	if d := time.Since(start); d > 50*time.Millisecond || f.hits.Load() != 3 {
+		t.Fatalf("took %v, asked %d times", d, f.hits.Load())
+	}
+	// after the pause one call tries, and only one
+	time.Sleep(cfg.ProbeInterval + 20*time.Millisecond)
+	var wg sync.WaitGroup
+	for i := range 5 {
+		wg.Go(func() { route(r, "3"+strconv.Itoa(i)) })
+	}
+	wg.Wait()
+	if f.hits.Load() != 4 {
+		t.Fatalf("asked %d times", f.hits.Load())
+	}
+	// quick again: the next trial closes it
+	f.mode.Store("ok")
+	time.Sleep(cfg.ProbeInterval + 20*time.Millisecond)
+	want(t, route(r, "4"), "psap-a", ReasonRouted, SourceServer)
+	want(t, route(r, "5"), "psap-a", ReasonRouted, SourceServer)
+	if r.Unavailable() != 0 {
+		t.Errorf("%d unavailable", r.Unavailable())
 	}
 }
 

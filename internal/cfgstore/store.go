@@ -28,7 +28,6 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
-	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // Bounds.
@@ -578,11 +577,6 @@ func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, e
 func (s *Store) checkCandidate(c config.Config) error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	// Not stored while nothing renders it: a build that does not know the keys could not open a store that holds them, after a downgrade. Validate has
-	// refused the trunks' LoST fields without the section.
-	if c.LoST != nil {
-		return fmt.Errorf("%w: LoST routing: remove the lost section and the trunks' lost_uris and emergency_request_uri", render.ErrNotImplemented)
 	}
 	if n := len(canonical(c)); n > maxCanonical {
 		return fmt.Errorf("%w: the document is too large once stored (%d bytes, the limit is %d)", ErrInvalid, n, maxCanonical)

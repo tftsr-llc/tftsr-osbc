@@ -1,0 +1,35 @@
+# Installed as /usr/lib/systemd/system/osbc-lost-setup.service. Started by the apply helper (osbc-apply) when the LoST sidecar's files in /etc/osbc-lost
+# changed; never enabled. It writes the one drop-in of osbc-lost.service, which the helper may not, and resolves the names of the LoST servers for it,
+# which the helper (no network) cannot. It does nothing but run /usr/sbin/osbc-lost-setup.
+[Unit]
+Description=OSBC LoST sidecar set-up
+Documentation=file:///usr/share/doc/osbc/LOST.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-lost-setup
+TimeoutStartSec=60
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system/osbc-lost.service.d
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

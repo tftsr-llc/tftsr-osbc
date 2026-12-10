@@ -1,0 +1,21 @@
+# Installed as /usr/lib/systemd/system/osbc-lost.socket. It holds the routing port of the LoST sidecar (docs/LOST.md) from boot on, so that no other local
+# user can bind it while osbc-lost.service is stopped, starting or failed, and receive the location of a caller or answer with a trunk. The first
+# connection starts the service. Like the service it does nothing until a configuration is installed for the sidecar.
+
+[Unit]
+Description=OSBC LoST routing port
+Documentation=file:///usr/share/doc/osbc/LOST.md
+ConditionPathExists=/etc/osbc-lost/osbc.json
+
+[Socket]
+# who may connect to the port is limited from the moment it is open, not only once the service has started (it loads the same table, and reloads it)
+ExecStartPre=/usr/sbin/nft -f /usr/share/osbc/osbc-lost-guard.nft
+ListenStream=127.0.0.1:8095
+Backlog=4096
+# A service that cannot start must neither free the port nor be started again and again for the same waiting connection: what waits is dropped
+# (the signalling service then takes the default trunk), and no number of failed starts closes the socket.
+FlushPending=yes
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

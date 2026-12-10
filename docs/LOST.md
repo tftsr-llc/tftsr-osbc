@@ -1,38 +1,66 @@
 # LoST routing (paid features `nena` and `lost`)
 
-**Status: not usable for routing yet.** What exists: the configuration with its validation and license gate, the LoST library, and the `osbc-lost` sidecar.
-A configuration with a `lost` section is still refused when it is offered as a candidate or imported, and at render time ("not implemented yet"), the
-signalling service does not call the sidecar, and nothing installs its configuration. No call is routed by location. The fields are described in
-[CONFIG.md](CONFIG.md).
+**Status: routing is active.** A configuration with a `lost` section routes eligible emergency calls by location. Not built yet: overflow from a chosen trunk to
+`default_trunk`, the `lost.*` alarms and scraping of the sidecar's counters, location by reference, and lab and load runs (see [Order of work](#order-of-work)).
+The fields are described in [CONFIG.md](CONFIG.md).
 
 LoST routing chooses the trunk of an emergency call by the caller's location: the SBC asks a LoST server (an ECRF, RFC 5222) which service URI covers the
 location, and sends the call to the trunk that carries that URI.
 
 ## Engine
 
-A Go sidecar, `osbc-lost`, listens on localhost as its own service. Kamailio calls it with `http_async_client`. It reads the location, queries, caches, and
-replies with nothing but the name of a configured trunk.
+A Go sidecar, `osbc-lost`, listens on localhost as its own service. It reads the location, queries, caches, and replies with nothing but the name of a
+configured trunk.
+
+Kamailio asks it from a group of processes of its own:
+
+1. Before any processing (`event_route[core:pre-routing]`), an initial INVITE that is routed by location is answered `100 Trying` and handed to the `lost`
+   workers (`sworker`). No process that receives SIP ever waits for the sidecar, so a slow LoST server delays only the calls that asked it.
+2. A `lost` worker runs the same script as for any call. After everything that can refuse the INVITE (flood, ban and rate limits, sanity and input checks)
+   and just before routing, it sends the query with `http_client` (synchronous). A refused INVITE is never looked up. Then come admission, the TLS gate and
+   media handling as for any call; the trunk name in the reply is checked against the configured trunks again.
+
+The wait is not a suspended transaction: Kamailio does not allow the changes to the message that media handling needs after `http_async_client` resumes.
+
+**Workers.** `lost.workers` (default 16, at most 64) is also the most calls the group can hold at once, so the call rate that is routed by location is about
+
+    calls per second = workers / seconds per query
+
+16 workers answer about 160 calls a second with answers in 100 ms, and about 10 a second when every query takes 1.5 s. A call that finds every worker
+waiting is **not queued**: it is processed at once and takes `default_trunk` without a query (one warning a call in the log, within the log limit).
+
+**While a call waits** no transaction exists yet. A retransmission of the INVITE is answered `100 Trying` and absorbed. A CANCEL is answered `200`, and when
+the wait ends the INVITE is answered `487` and no call is made. These are told apart by the Call-ID, the branch of the top `Via` and the source address, so
+another address cannot cancel the call. This holds until the call takes its call slot, after the query; a CANCEL that arrives in the instant between that and
+the relay of the INVITE is answered `481`, as it would be for any call.
 
 ## The sidecar
 
-`osbc-lost` is in the image (unit `osbc-lost.service`, user `osbc-lost`, enabled). Its unit starts it only when `/etc/osbc-lost/osbc.json` exists, and nothing
-creates that file in this build. Installed by hand it serves requests from this host only; calls are not affected.
+`osbc-lost` is in the image (socket `osbc-lost.socket` and unit `osbc-lost.service`, user `osbc-lost`, enabled). Both start only when
+`/etc/osbc-lost/osbc.json` exists. Applying a configuration with a `lost` section writes that file and the TLS copies and runs `osbc-lost-setup.service`,
+which checks the configuration, writes the drop-in with the servers' addresses, and starts the socket and the service. Removing the section stops both. The setup
+runs only when something the sidecar reads changes (the `lost` section, a trunk's name or `lost_uris`, the TLS files), so a server name that does not
+resolve cannot block an unrelated change. A change that concerns only the sidecar restarts the sidecar and not the signalling service, so no call is dropped.
 
 - Configuration: `/etc/osbc-lost/osbc.json`, an OSBC configuration document, validated as the renderer validates it. Without a `lost` section the sidecar exits
   with status 0.
 - TLS: the files of the `tls_context` are read from `/etc/osbc-lost` under the same file names as in `/etc/osbc/tls` (root's, group `osbc-lost`, mode 0640).
-  The sidecar is not in the group `kamailio`, which can read every private key of the SBC.
+  The sidecar is not in the group `kamailio`, which can read every private key of the SBC. These are copies: after replacing a file in `/etc/osbc/tls`, apply
+  the configuration again, or the sidecar keeps the old one.
 - Routing listens on `127.0.0.1:8095`, health and counters on `127.0.0.1:8096`. Both take a loopback IP address only (`-listen`, `-status-listen`).
 - Only the user `kamailio` can connect to 8095: the unit loads the table `inet osbc_lost` (`/usr/share/osbc/osbc-lost-guard.nft`) before it starts, and does
   not start without it. It is not part of the interface firewall (`osbc-firewall`), which is absent without `interfaces` and off with `osbc.firewall=off`.
   `nft flush ruleset` removes it until `systemctl reload osbc-lost`. A restart or reload of `nftables.service` loads it again; because the unit is
   `PartOf` that service, `systemctl stop nftables` also stops `osbc-lost`. The rule names port 8095: another `-listen` port is not guarded.
-- While the sidecar is not running, another local user could bind 8095 and answer in its place: the rule limits who connects, not who listens. Nothing
-  calls the port in this build; the slice that does must close this first (for example a systemd socket unit that holds the port).
+- `osbc-lost.socket` loads the same table before it opens the port. The socket is not ordered after `nftables.service` (that would be an ordering cycle): where
+  that service is enabled and flushes the ruleset during boot, the table is back only when the sidecar starts, and a local connection made before then is served.
+- `osbc-lost.socket` holds 8095 and hands it to the sidecar, so the port stays taken while the sidecar is stopped, restarting or failing: no other local user can
+  listen there, read a caller's location or name a trunk. Run by hand without the socket, the sidecar listens itself and the port is free when it stops.
 - Port 8096 is open to every local user (one who binds it first costs health and counters, not routing), with at most 16 connections of its own, so it takes nothing from routing.
 - `osbc-lost check` loads the configuration and TLS files. `osbc-lost dropin` prints the unit drop-in that adds the LoST servers' addresses (and, for a server
-  written as a name, the name servers of `/etc/resolv.conf`) to `IPAddressAllow`; save it as `/etc/systemd/system/osbc-lost.service.d/10-servers.conf`, then
-  `systemctl daemon-reload` and restart. The drop-in fixes the server addresses. Addresses of a name are those at that moment: when its DNS answer changes, make the drop-in again, or write the servers as IP addresses. Without the drop-in no server can be reached.
+  written as a name, the name servers of `/etc/resolv.conf`) to `IPAddressAllow`; `osbc-lost-setup.service` writes it to
+  `/etc/systemd/system/osbc-lost.service.d/10-servers.conf`. Addresses of a name are those at that moment: when its DNS answer changes, run
+  `systemctl restart osbc-lost-setup`, or write the servers as IP addresses. Without the drop-in no server can be reached.
 
 ### Request
 
@@ -71,7 +99,7 @@ yet. One log line per routed request: Call-ID, outcome, trunk, milliseconds; at 
 
 All of these: the `emergency` section is present, the license has `nena` and `lost`, the source is eligible, and the Request-URI is `urn:service:sos` (or a
 sub-service) or a configured emergency number. `Priority` or `Resource-Priority` alone is not enough: a callback must not be rerouted. `test.sos` is queried,
-without the emergency exemptions.
+without the emergency exemptions. A service URN from a source that is not eligible is refused (403), as without `lost`.
 
 ## Location
 
@@ -89,11 +117,16 @@ Kamailio script checks the name again and uses the trunk's normal setup (call ad
 ## Failure
 
 A fresh answer; else an unexpired cached one; else a bounded stale entry; else `default_trunk` (timeout, error, unmapped URI, no location, overload, sidecar
-down). LoST never rejects a call. A chosen trunk that is full, or answers 408 or 503, overflows to `default_trunk`.
+down, every worker waiting). LoST never rejects a call. The trunk that is chosen applies its own limits: one that is full, or whose TLS check fails, refuses the
+call as it does for any other. Overflow from it to `default_trunk` is not built yet.
 
 ## Limits
 
-- Timeouts: 800 ms per server (`timeout_ms`), 1.5 s in total, 2 s in Kamailio. A circuit breaker with background probes, and a cap on queries in flight.
+- Timeouts: 800 ms per server (`timeout_ms`), 1.5 s in total, 2 s in Kamailio. With more than one server, one server gets at most 1 s (two thirds of the total),
+  so that there is time to ask the next.
+- Circuit breaker: after 3 failures in a row a server is probed (`listServices`), and one that fails the probe is not asked until a probe succeeds. A server that
+  answers probes but lets 3 different queries in a row run out of time is skipped too: a call is then answered at once (the next server, else the default trunk),
+  and one query a probe interval still goes to it, until one is answered in time. There is also a cap on queries in flight.
 - Cache: keyed by service URN and exact location; `expires` and `NO-CACHE` are honoured, `NO-EXPIRATION` is capped (`max_cache_seconds`); bounded in size.
 - TLS: HTTPS with CA verification, optional mutual TLS; HTTP only with `insecure_http`. The unit may reach only localhost, the ECRFs and the location servers.
   Validation refuses server addresses that are written as this host, link-local or a metadata service; the sidecar must also check the address it connects to,
@@ -101,7 +134,8 @@ down). LoST never rejects a call. A chosen trunk that is full, or answers 408 or
 
 ## Request-URI sent to the trunk
 
-Per trunk, `emergency_request_uri`: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`.
+Per trunk, `emergency_request_uri`: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`. A call that was dialled as an emergency number keeps that number
+(`keep`: `sip:NUMBER@trunk`). When the trunk has alternate addresses, the `Route` of each attempt names the address that attempt goes to.
 
 ## License
 
@@ -109,16 +143,16 @@ Without `nena` and `lost`, a configuration with a `lost` section is not rendered
 
 ## Observability
 
-Counters of outcomes and latency; alarms `lost.unreachable`, `lost.default_routing` and `lost.unmapped_uri`; one log line per call with the Call-ID, the
-outcome and the trunk.
+The sidecar counts outcomes and latency and logs one line per call with the Call-ID, the outcome and the trunk. The signalling service logs a warning when it
+gets no answer or has no free worker. Planned, not built: the alarms `lost.unreachable`, `lost.default_routing` and `lost.unmapped_uri`.
 
 ## Order of work
 
 1. Configuration, validation, license gate (done).
 2. The LoST library (done).
 3. The sidecar, its unit and TLS (done).
-4. Accept service URN calls and send them to `default_trunk`.
-5. Packaging, suspend and resume of the request in Kamailio, installing the sidecar's configuration, TLS files and drop-in, integration tests.
+4. Accept service URN calls (done).
+5. Packaging, the `lost` workers in Kamailio, installing the sidecar's configuration, TLS files and drop-in, integration tests (done).
 6. Overflow, alarms, metrics.
 7. Location by reference (HELD and SUBSCRIBE; design pending).
 8. Lab and load runs, operator documentation.
