@@ -2893,6 +2893,24 @@ func main() {
 		res = e.failover()
 	case "cac":
 		res = e.cac()
+	case "preempt":
+		res = e.preempt()
+	case "preempt-quiesce", "preempt-license", "preempt-loop", "preempt-retx":
+		res = e.preemptRefused(strings.TrimPrefix(os.Args[2], "preempt-"))
+	case "preempt-marker-priority", "preempt-marker-rph-emergency", "preempt-marker-number", "preempt-marker-rph", "preempt-marker-rph-list", "preempt-marker-both", "preempt-marker-weak-then-strong":
+		res = e.preemptMarker(strings.TrimPrefix(os.Args[2], "preempt-marker-"))
+	case "preempt-late-sdp2", "preempt-late-leak", "preempt-late-garbage", "preempt-late-rtpengine":
+		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
+	case "preempt-lastresort":
+		res = e.preemptLastResort()
+	case "preempt-tiers":
+		res = e.preemptTiers()
+	case "preempt-protect":
+		res = e.preemptProtect()
+	case "preempt-seqstale":
+		res = e.preemptSeqStale()
+	case "preempt-seq":
+		res = e.preemptSeq()
 	case "cps":
 		res = e.cps()
 	case "cps-replay":

@@ -46,7 +46,7 @@ func full() config.Config {
 	c.Listen.Addresses = []string{"2001:db8::20"}
 	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
 		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
 	}
@@ -540,7 +540,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 		t.Fatalf("dropping the TLS contexts while the listener and a trunk use them must not validate: %+v", res.Config.TLSContexts)
 	}
 	base := full()
-	base.Trunks[0].EmergencyReserved = 0 // a trunk that reserves capacity for emergency calls needs the class
+	base.Trunks[0].EmergencyReserved, base.Trunks[0].Preemption = 0, false // a trunk that reserves capacity for emergency calls needs the class (so does one that preempts)
 	res, err = Import(mustExport(t, src, []string{"emergency"}), base, ImportOptions{})
 	if err != nil {
 		t.Fatal(err)
