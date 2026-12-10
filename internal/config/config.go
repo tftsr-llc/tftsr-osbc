@@ -286,6 +286,10 @@ type Trunk struct {
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
+	// Preemption lets an emergency call that finds the trunk at MaxCalls end a regular call to make room (newest first, a call still
+	// ringing before an answered one, never an emergency call). It needs MaxCalls and the emergency class; off by default, and then the
+	// emergency call is refused at the cap as before.
+	Preemption bool `json:"preemption,omitempty"`
 	// MaxCPS limits the rate of new calls to this trunk, in calls a second (a token bucket refilled this many tokens a second, judged
 	// in whole seconds); 0 is no limit. A call over the limit is refused with 503 before anything is sent to the trunk, and counted.
 	// Emergency calls are never refused by it. It is separate from the flood limits (security.limits), which count requests from
@@ -557,6 +561,9 @@ func (c Config) Validate() error {
 		}
 		if t.EmergencyReserved > 0 && c.Emergency == nil {
 			return bad("trunk %q: emergency_reserved needs the emergency class (an emergency section)", t.Name)
+		}
+		if t.Preemption && (c.Emergency == nil || t.MaxCalls <= 0) {
+			return bad("trunk %q: preemption needs max_calls and the emergency class (an emergency section)", t.Name)
 		}
 		for _, a := range t.Alternates {
 			if isV6(a.Host) != isV6(local) {
