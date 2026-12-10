@@ -87,6 +87,35 @@ kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   
 
 Present only with the `nena` license. An INVITE with an emergency marker from an address written in the configuration is exempt from the per-source and global INVITE limits and has caps of its own (`max_invite_per_sec`, default 500, and `max_invite_per_source_per_sec`, default half of it). See [EMERGENCY.md](EMERGENCY.md) for the markers, who may mark, and the tests.
 
+## `lost` (LoST routing, a paid feature; **not active yet**)
+
+**Not active yet.** The section is validated, kept as a candidate, exported and imported, but nothing acts on it: committing a configuration that has it is refused ("not implemented yet") and the running configuration stays. The design is in [LOST.md](LOST.md). It needs the `nena` and `lost` license features, and the `emergency` section.
+
+```json
+"lost": {
+  "servers": ["https://ecrf.example.com/lost"],
+  "tls_context": "ecrf",
+  "default_trunk": "psap-main"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `servers` | 1 to 4 LoST server addresses, asked in the order written. `https`, or `http` with `insecure_http`. A host, an optional port and a plain path: no user name or password, query, fragment or escapes. Not this host, not a link-local address and not a cloud metadata service; no empty, `.` or `..` path segment. At most 512 characters; none listed twice. |
+| `tls_context` | The [TLS context](#listen-tls-tls_contexts) whose `ca_file` verifies the `https` servers; its certificate and key, if set, are presented to them (mutual TLS). Required with an `https` server, refused without one. |
+| `insecure_http` | `true` allows `http` servers: the caller's location then travels in the clear. |
+| `service` | The service URN to ask for when a call has none (an emergency number was dialled): `urn:service:` and lower-case labels, at most 128 characters. |
+| `timeout_ms` | How long one server may take to answer: 100 to 1500, default 800. |
+| `default_trunk` | Required: the trunk that takes every call the LoST answer does not place. |
+| `max_cache_seconds` | The longest an answer is kept: 1 to 86400, default 3600. |
+
+Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
+
+| Field | Meaning |
+|---|---|
+| `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
+| `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`. |
+
 ## `listen` TLS, `tls_contexts[]`
 
 | Field | Meaning |

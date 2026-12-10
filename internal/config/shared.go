@@ -26,6 +26,7 @@ type Shared struct {
 	Security    Security     `json:"security"`
 	TLSContexts []TLSContext `json:"tls_contexts,omitempty"`
 	Emergency   *Emergency   `json:"emergency,omitempty"`
+	LoST        *LoST        `json:"lost,omitempty"`
 	// HA is the policy of the pair: the part of the section that is the same on both nodes.
 	HA *SharedHA `json:"ha,omitempty"`
 	// Logging is the pair's: both nodes keep their journals as long.
