@@ -200,3 +200,16 @@ func TestALateJoinerKeepsItsOwnBudget(t *testing.T) {
 	want(t, route(r, "1"), "psap-a", ReasonRouted, SourceServer)
 	want(t, <-first, "", ReasonTimeout, SourceNone)
 }
+
+// A panic in a query's goroutine would end the process, and with it every call: it is that query's failure, and frees what it held.
+func TestAPanicInAQueryIsContained(t *testing.T) {
+	f := newFake(t, true)
+	cfg := testConfig(f)
+	cfg.MaxInFlight = 1
+	r := newRouter(t, cfg)
+	now := r.now
+	r.now = func() time.Time { panic("boom") } // called by the query's goroutine when it stores the answer
+	want(t, route(r, "1"), "", ReasonBadResponse, SourceNone)
+	r.now = now
+	want(t, route(r, "1"), "psap-a", ReasonRouted, SourceServer)
+}

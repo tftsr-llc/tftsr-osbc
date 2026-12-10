@@ -363,6 +363,17 @@ func (r *Router) fly(ctx context.Context, key cacheKey, body []byte, f *flight) 
 	ctx, cancel := context.WithTimeout(ctx, r.totalTimeout)
 	defer cancel()
 	defer context.AfterFunc(r.life, cancel)() //nolint:contextcheck // Close ends a query under way
+	// this goroutine reads a server's answer: a panic here would end the process, and every waiter needs the flight to end
+	defer func() {
+		if recover() != nil { // the value is dropped: it could quote the answer or the location
+			f.err = errMalformed
+		}
+		r.mu.Lock()
+		delete(r.flights, key)
+		r.mu.Unlock()
+		<-r.inFlight
+		close(f.done)
+	}()
 	f.out, f.err = r.find(ctx, body)
 	switch {
 	case f.err == nil:
@@ -370,11 +381,6 @@ func (r *Router) fly(ctx context.Context, key cacheKey, body []byte, f *flight) 
 	case errors.Is(f.err, errRejected):
 		r.cache.drop(key) // the server says the old mapping is wrong
 	}
-	r.mu.Lock()
-	delete(r.flights, key)
-	r.mu.Unlock()
-	<-r.inFlight
-	close(f.done)
 }
 
 func reasonFor(err error) Reason {

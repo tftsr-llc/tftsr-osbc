@@ -30,4 +30,5 @@ Location based routing of emergency calls needs a LoST (RFC 5222, NENA-STA-010) 
 - `go test -run '^$' -fuzz FuzzParsePIDFLO -fuzztime 30s ./internal/lost` (also `FuzzExtract`, `FuzzParseResponse`)
 - Manual check done: three queries (point, circle, civic) against the tftsr-callgen LoST simulator returned the expected PSAP URIs.
 - With the sidecar (slice 3): TLS and client certificate against a real ECRF.
-- Slice 3: give the sidecar unit a `LimitNOFILE` that covers the in-flight cap.
+- Slice 3: `RLIMIT_NOFILE` (the unit's `LimitNOFILE`) must be at least about 6001 x servers plus the SIP sockets.
+- Known limit: calls that join a query already under way send no query of their own, so the server sees only the first caller's call and incident identifiers.
