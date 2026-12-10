@@ -194,6 +194,23 @@ func TestTheLoopRaisesAfterThreeFailuresInARowAndClearsAtTheFirstSuccess(t *test
 	}
 }
 
+// A stop that arrives while a tick is already waiting starts no further probe: select picks at random between a done context and a ready tick, so the
+// loop must look at the context again before it probes.
+func TestAStopWithATickWaitingStartsNoFurtherProbe(t *testing.T) {
+	for n := 0; n < 60; n++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		probes := 0
+		probe := func(context.Context) error { probes++; return nil }
+		keepSessions(ctx, probe, time.Millisecond, func(bool, string) {
+			cancel()
+			time.Sleep(5 * time.Millisecond) // a tick is now buffered next to the done context
+		})
+		if probes != 1 {
+			t.Fatalf("run %d: %d probes, want 1", n, probes)
+		}
+	}
+}
+
 // A probe waiting on a database that says nothing stops at once with its context, and a stop is not a failure that is told.
 func TestAProbeBlockedOnASilentDatabaseStopsWithItsContext(t *testing.T) {
 	pw := strings.Repeat("ab", 32)

@@ -136,6 +136,9 @@ func keepSessions(ctx context.Context, probe func(context.Context) error, every 
 			return
 		case <-t.C:
 		}
+		if ctx.Err() != nil {
+			return // select chooses at random when a tick and the stop are both ready
+		}
 		err := probe(ctx)
 		if ctx.Err() != nil {
 			return // a probe cut short by the stop says nothing about the database
