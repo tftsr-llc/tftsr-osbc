@@ -186,7 +186,7 @@ func TestTheModulePathIsThePublicOne(t *testing.T) {
 	}
 }
 
-// Every third-party Go module we depend on appears in THIRD_PARTY_LICENSES.md. Today there are none.
+// Every third-party Go module we depend on appears in THIRD_PARTY_LICENSES.md, in a row that names it in backquotes and the version go.mod pins.
 func TestEveryGoModuleIsListed(t *testing.T) {
 	mod := read(t, "go.mod")
 	list := read(t, "THIRD_PARTY_LICENSES.md")
@@ -206,8 +206,21 @@ func TestEveryGoModuleIsListed(t *testing.T) {
 		case inBlock && l != "" && !strings.HasPrefix(l, "//"):
 			path = strings.Fields(l)[0]
 		}
-		if path != "" && !strings.Contains(list, path) {
+		if path == "" {
+			continue
+		}
+		f := strings.Fields(strings.TrimPrefix(l, "require "))
+		var row string
+		for _, line := range strings.Split(list, "\n") {
+			if strings.Contains(line, "`"+path+"`") {
+				row = line
+			}
+		}
+		switch {
+		case row == "":
 			t.Errorf("go.mod requires %s but THIRD_PARTY_LICENSES.md does not list it", path)
+		case len(f) < 2 || !strings.Contains(row, f[1]):
+			t.Errorf("THIRD_PARTY_LICENSES.md lists %s at another version than go.mod's", path)
 		}
 	}
 }
@@ -342,7 +355,7 @@ func TestTheGiteaCheckTakesItsAPIAddressFromAVariable(t *testing.T) {
 
 // Until the isolated runner described in docs/PUBLIC-MIRROR.md section 3 is built and tested, everything GitHub runs
 // uses GitHub-hosted runners, so no contributor code touches the project's own machines. The rules are deliberately
-// strict and line-based (no YAML library: this repository has no third-party Go dependency), so anything unusual fails:
+// strict and line-based (no YAML library: the one third-party Go dependency is for Ed448 signatures), so anything unusual fails:
 // every job names one plain allow-listed runner, uses no job-level `uses:` (a reusable workflow elsewhere would hide its
 // own runners), every action is pinned to a full commit id, every checkout drops its credentials, the token is read-only
 // (`permissions:` only at the top level, never `write`), and no secret but the job token is mentioned.
@@ -486,7 +499,9 @@ func TestTheImageInstallsItsLicenseTexts(t *testing.T) {
 		"packaging/licenses/kamailio-COPYING":    {"GNU GENERAL PUBLIC LICENSE", "Version 2, June 1991", "The GPL applies to this copy of Kamailio software"},
 		"packaging/licenses/duktape-LICENSE.txt": {"Permission is hereby granted, free of charge", "Copyright (c) 2013-present by Duktape authors", "THE SOFTWARE IS PROVIDED \"AS IS\""},
 		"packaging/licenses/rtpengine-LICENSE":   {"GNU GENERAL PUBLIC LICENSE", "Version 3, 29 June 2007"},
-		"packaging/licenses/README.md":           {"Kamailio", "Duktape", "RTPEngine", "support@tftsr.com"},
+		"packaging/licenses/circl-LICENSE":       {"Copyright (c) 2019 Cloudflare. All rights reserved.", "Redistribution and use in source and binary forms", "Neither the name of Cloudflare"},
+		"packaging/licenses/x-crypto-LICENSE":    {"Copyright 2009 The Go Authors.", "Redistribution and use in source and binary forms", "Neither the name of Google LLC"},
+		"packaging/licenses/README.md":           {"Kamailio", "Duktape", "RTPEngine", "circl", "golang.org/x/crypto", "support@tftsr.com"},
 	}
 	for f, must := range texts {
 		c := read(t, f)
