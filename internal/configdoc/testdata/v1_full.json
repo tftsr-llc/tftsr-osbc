@@ -12,6 +12,7 @@
     "tls_contexts",
     "interfaces",
     "emergency",
+    "lost",
     "ha",
     "logging"
   ],
@@ -131,6 +132,18 @@
     "logging": {
       "retention_days": 90
     },
+    "lost": {
+      "servers": [
+        "https://ecrf.example.com/lost",
+        "http://198.51.100.50:3100/lost"
+      ],
+      "tls_context": "main",
+      "insecure_http": true,
+      "service": "urn:service:sos",
+      "timeout_ms": 500,
+      "default_trunk": "carrier-a",
+      "max_cache_seconds": 600
+    },
     "routes": [
       {
         "name": "us",
@@ -205,7 +218,11 @@
         "preemption": true,
         "max_cps": 20,
         "cps_burst": 40,
-        "redirects": "pass"
+        "redirects": "pass",
+        "lost_uris": [
+          "sip:psap@esrp.example.com"
+        ],
+        "emergency_request_uri": "rewrite"
       },
       {
         "name": "psap-1",

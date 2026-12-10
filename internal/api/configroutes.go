@@ -417,6 +417,8 @@ func configError(err error) (*Error, bool) {
 	switch {
 	case errors.Is(err, render.ErrNotLicensed):
 		return errf(http.StatusPaymentRequired, "not_licensed", "%s", cleanMessage(err.Error(), maxMessage)), true
+	case errors.Is(err, render.ErrNotImplemented):
+		return errf(http.StatusNotImplemented, "not_implemented", "%s", cleanMessage(err.Error(), maxMessage)), true
 	case errors.Is(err, cfgstore.ErrApply):
 		return errf(http.StatusUnprocessableEntity, "apply_failed", "%s", trim(cfgstore.ErrApply)), true
 	case errors.Is(err, cfgstore.ErrInvalid):
