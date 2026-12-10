@@ -416,7 +416,21 @@ func TestTheLoSTUnitsHoldTheRoutingPortUnderSystemd(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &sbc{t: t, dir: dir, name: "osbc-lost-systemd-" + strconv.FormatInt(time.Now().UnixNano(), 10)}
-	if out, err := run(60*time.Second, "", nil, "docker", "run", "-d", "--rm", "--name", s.name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
+	// the kernel's settings are the whole Docker host's, not the container's: booting systemd must leave them as they are
+	hostSettings := func() string {
+		out, err := run(60*time.Second, "", nil, "docker", "run", "--rm", image, "cat", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/core_uses_pid", "/proc/sys/fs/suid_dumpable")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
+	before := hostSettings()
+	defer func() {
+		if after := hostSettings(); after != before {
+			t.Errorf("the test changed the Docker host's core settings from %q to %q", before, after)
+		}
+	}()
+	if out, err := run(60*time.Second, "", nil, "docker", "run", "-d", "--rm", "--name", s.name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service",
 		"-v", dir+":/work", image, "/sbin/init"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

@@ -29,7 +29,7 @@ func TestTheManagementServiceRunsUnderSystemdFromTheImage(t *testing.T) {
 	defer cancel()
 	name := fmt.Sprintf("osbc-api-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
 		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended
@@ -184,7 +184,7 @@ func TestTheClockGuardRunsUnderSystemdAndAnAcknowledgementIsTaken(t *testing.T) 
 	defer cancel()
 	name := fmt.Sprintf("osbc-clock-systemd-%d", time.Now().UnixNano())
 	if out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", //nolint:gosec // constants
-		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
+		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "osbc-sbc:dev", "/sbin/init").CombinedOutput(); err != nil {
 		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended

@@ -200,7 +200,7 @@ func TestTheHardenedServiceRunsUnderSystemd(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := fmt.Sprintf("osbc-systemd-%d", time.Now().UnixNano())
-	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", dir+":/work", "osbc-sbc:dev", "/sbin/init"); err != nil {
+	if out, err := sh("docker", "run", "-d", "--rm", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", "/dev/null:/etc/systemd/system/systemd-sysctl.service", "-v", dir+":/work", "osbc-sbc:dev", "/sbin/init"); err != nil {
 		t.Skipf("this Docker cannot run systemd in a container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _, _ = exec.Command("docker", "rm", "-f", name).CombinedOutput() }) //nolint:gosec,noctx // cleanup must run after the context ended

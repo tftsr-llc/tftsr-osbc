@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -15,6 +16,10 @@ import (
 // A crash of the signalling service in a test must leave something to read: its core, in the work directory, which a failing test keeps.
 func TestACrashOfTheSignallingServiceLeavesItsCore(t *testing.T) {
 	s := startSBC(t, nil)
+	// a host that pipes cores to a program or writes them elsewhere leaves none in the work directory: say so, rather than wait for a file that cannot come
+	if out, err := s.exec("cat", "/proc/sys/kernel/core_pattern"); err != nil || strings.HasPrefix(out, "|") || strings.HasPrefix(out, "/") {
+		t.Fatalf("the Docker host's kernel.core_pattern is %q (%v): set it to \"core\"", strings.TrimSpace(out), err)
+	}
 	// one of the service's processes, not the first: the abort of a child is what was seen
 	if out, err := s.exec("sh", "-c", `for d in /proc/[0-9]*; do grep -q '^kamailio' "$d/comm" 2>/dev/null && p="${d#/proc/}"; done; kill -ABRT "$p"`); err != nil {
 		t.Fatalf("%v\n%s", err, out)
