@@ -116,6 +116,12 @@ More (TLS, SRTP, NENA i3 headers, SIPREC, license cap) arrive with their milesto
 - A single callgen calling **itself** (loopback) does not validate two-way RTP: both legs share one RTP engine, and
   the caller saw `rxPackets=0` while the answering leg stayed "ringing". Use two instances or the SBC path.
 
+## LoST lab test (opt-in)
+
+`OSBC_LOST_LAB=on go test -tags integration -run TestLoSTLab ./internal/render` runs the SBC image against the call generator's LoST simulator (`http://172.0.0.92:3100/lost`,
+`OSBC_LOST_LAB_URL` for another). Without `OSBC_LOST_LAB=on` it is skipped: `172.0.0.0/16` is the lab's own network but publicly routable address space, so off the lab the test must not
+query it. The health body must be `{"service":"LoST Simulator"}` before any query is sent. See [LOST.md](LOST.md#lab-run-the-call-generators-lost-simulator). `TestLoSTLoad` runs only with `OSBC_LOST_LOAD=1`.
+
 ## The lab run (done 2026-12-06)
 
 (The lab's network is `172.0.0.0/16`, as the lab uses it; the addresses below are the lab's, not an example.)

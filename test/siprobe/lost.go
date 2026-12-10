@@ -9,6 +9,7 @@ package main
 //	fake-sidecar:MODE        listens where the sidecar does: hang, garbage, evil (a trunk that is not configured), error (500), slow (1.5 s, then psap-b)
 //	lost-call:RURI:LOCATION  one call; RURI: urn, fire, test, number, callback; LOCATION: geo=LAT, pidf=LAT, big=LAT, none. Prints which trunk it
 //	                         reached and how the call went
+//	lost-load:RATE:SECONDS   service URN calls at RATE a second, each with its own location; the lost-server latency is LOST_LATENCY_MS (lostload.go)
 //	lost-cancel              a service URN call cancelled while it waits for the location answer
 //	lost-retransmit          the same INVITE sent while it waits, twice more
 //	lost-flood:N             N service URN calls at once, then an OPTIONS and an ordinary call: how long each took
@@ -37,6 +38,7 @@ const (
 	lostServerPort = 3100
 	psapBPort      = 5081
 	psapRPort      = 5082
+	psapCPort      = 5084 // the fourth trunk, used by the lab test only
 )
 
 var latitude = regexp.MustCompile(`<(?:\w+:)?pos[^>]*>\s*([0-9]+)`)
@@ -49,6 +51,9 @@ func lostServer(ip string) error {
 		if strings.Contains(string(b), "<listServices") {
 			_, _ = io.WriteString(w, `<listServicesResponse xmlns="urn:ietf:params:xml:ns:lost1"><serviceList/></listServicesResponse>`)
 			return
+		}
+		if ms, err := strconv.Atoi(os.Getenv("LOST_LATENCY_MS")); err == nil && ms > 0 && !strings.Contains(string(b), "<listServices") {
+			time.Sleep(time.Duration(ms) * time.Millisecond) // the ECRF's latency, for the load check
 		}
 		mu.Lock()
 		if f, err := os.OpenFile(workDir+"/lost.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil { //nolint:gosec // the test reads it from outside the container
@@ -116,8 +121,8 @@ type lostTrunks struct {
 }
 
 func (e *env) lostTrunks() (*lostTrunks, error) {
-	t := &lostTrunks{peers: map[string]*peer{"carrier-a": e.trunk}, ports: map[string]int{"carrier-a": trunkPort, "psap-b": psapBPort, "psap-r": psapRPort}}
-	for _, n := range []string{"psap-b", "psap-r"} {
+	t := &lostTrunks{peers: map[string]*peer{"carrier-a": e.trunk}, ports: map[string]int{"carrier-a": trunkPort, "psap-b": psapBPort, "psap-r": psapRPort, "psap-c": psapCPort}}
+	for _, n := range []string{"psap-b", "psap-r", "psap-c"} {
 		p, err := listen(e.ip, e.ip, t.ports[n])
 		if err != nil {
 			return nil, err
@@ -130,7 +135,7 @@ func (e *env) lostTrunks() (*lostTrunks, error) {
 // invite waits for the INVITE of the call at any trunk.
 func (t *lostTrunks) invite(id string, d time.Duration) (name, msg string) {
 	for end := time.Now().Add(d); time.Now().Before(end); {
-		for _, n := range []string{"carrier-a", "psap-b", "psap-r"} {
+		for _, n := range []string{"carrier-a", "psap-b", "psap-r", "psap-c"} {
 			if m := t.peers[n].recvMatching(20*time.Millisecond, forCall(id, isRequest("INVITE"))); m != "" {
 				return n, m
 			}
@@ -168,6 +173,20 @@ func (e *env) lostInvite(c *call, kind, loc string) string {
 		extra += "Priority: emergency\r\nResource-Priority: esnet.1\r\n"
 	}
 	how, lat, _ := strings.Cut(loc, "=")
+	if how == "lab" { // the lab test: a PIDF-LO of the call generator's data, and Call and Incident IDs of this call alone (the lab server keeps a log of every client)
+		extra = strings.NewReplacer("abc123", "cid"+c.id, "inc789", "inc"+c.id).Replace(extra)
+		body, ok := labPIDF[lat]
+		if !ok {
+			body = "<presence/>"
+		}
+		extra += "Geolocation: <cid:loc1@probe>\r\nGeolocation-Routing: yes\r\n"
+		m := c.request("INVITE", ruri, "", 1, nil, extra)
+		head, sdp, _ := strings.Cut(m, "\r\n\r\n")
+		const b = "bnd7"
+		sdp = "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp +
+			"\r\n--" + b + "\r\nContent-Type: application/pidf+xml\r\nContent-ID: <loc1@probe>\r\n\r\n" + body + "\r\n--" + b + "--\r\n"
+		return fixLength(strings.Replace(head, "Content-Type: application/sdp", "Content-Type: multipart/mixed;boundary="+b, 1) + "\r\n\r\n" + sdp)
+	}
 	switch how {
 	case "geo":
 		extra += "Geolocation: <geo:" + lat + ",1>\r\nGeolocation-Routing: yes\r\n"
@@ -204,7 +223,7 @@ func (e *env) lostCall(kind, loc string) string {
 	if err != nil {
 		return "ERROR " + err.Error()
 	}
-	id := "lc" + strconv.FormatInt(time.Now().UnixNano()%1000000, 10)
+	id := "lc" + strconv.FormatInt(time.Now().UnixNano()%1000000000000, 10)
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
 	start := time.Now()
 	e.caller.send(sbcPort, e.lostInvite(c, kind, loc))
@@ -219,6 +238,9 @@ func (e *env) lostCall(kind, loc string) string {
 		route = "-"
 	}
 	out := fmt.Sprintf("trunk=%s ruri=%s route=%s ms=%d", name, strings.Fields(inv)[1], route, ms)
+	if strings.HasPrefix(loc, "lab=") {
+		out += " callid=cid" + id
+	}
 	answer := fixLength(strings.ReplaceAll(strings.Replace(reply(inv, "200 OK", "tt"+id, true), fmt.Sprintf(":%d>", trunkPort), fmt.Sprintf(":%d>", t.ports[name]), 1), "TRUNKIP", e.ip))
 	trunk.send(sbcPort, answer)
 	ok200 := e.caller.recvMatching(3*time.Second, forCall(id, isStatus("200")))
@@ -487,6 +509,14 @@ func (e *env) lostScenario(name string) (string, bool) {
 	case "lost-call":
 		kind, loc, _ := strings.Cut(rest, ":")
 		return e.lostCall(kind, loc), true
+	case "lost-load":
+		rate, secs, _ := strings.Cut(rest, ":")
+		r, err1 := strconv.Atoi(rate)
+		sec, err2 := strconv.Atoi(secs)
+		if err1 != nil || err2 != nil || r < 1 || sec < 1 {
+			return "ERROR lost-load:RATE:SECONDS", true
+		}
+		return e.lostLoad(r, sec), true
 	case "lost-cancel":
 		return e.lostCancel(), true
 	case "lost-retransmit":
