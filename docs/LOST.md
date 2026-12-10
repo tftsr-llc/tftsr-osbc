@@ -195,8 +195,8 @@ The call generator's LoST server simulator is the test target; it does not simul
 ## Lab run (the call generator's LoST simulator)
 
 `go test -tags integration -run TestLoSTLab ./internal/render` runs the real SBC image with the real sidecar (`insecure_http`, plain HTTP, no authentication) against the lab
-simulator at `http://172.0.0.92:3100/lost`. It is skipped, with the reason, when `OSBC_LOST_LAB=off` or when `/lost/health` does not answer (`OSBC_LOST_LAB_URL` names another
-simulator). The simulator is shared, so the test never clears its log or changes its settings: each call carries its own Call and Incident IDs and the log is read by them.
+simulator at `http://172.0.0.92:3100/lost`. It is opt-in: it runs only with `OSBC_LOST_LAB=on` (the lab's `172.0.0.0/16` is publicly routable address space), and is skipped, with the reason, when `/lost/health` does not
+answer or its body is not `{"service":"LoST Simulator"}`, before any query is sent (`OSBC_LOST_LAB_URL` names another simulator). The simulator is shared, so the test never clears its log or changes its settings: each call carries its own Call and Incident IDs and the log is read by them.
 The PIDF-LO bodies are those of the call generator's HELD built-in data (`test/siprobe/labpidf.go`).
 
 What the simulator answered on 2026-12-10, and the trunk each answer reached (the trunks' `lost_uris` are the first URI of each answer; the simulator also sends a `tel:` URI, which the SBC does not match):
@@ -222,7 +222,7 @@ sidecar counter each alarm is decided from.
 ## Load check
 
 `OSBC_LOST_LOAD=1 go test -tags integration -run TestLoSTLoad -v ./internal/render` (a few minutes) runs service URN calls through the SBC container, with the sidecar and a fake LoST
-server that answers after a set latency (not the lab simulator; not run on the VRTX or any lab hardware). Each call has a location of its own, so no call is served from the cache,
+server (it listens on the container's bridge address, not on loopback) that answers after a set latency (not the lab simulator; not run on the VRTX or any lab hardware). Each call has a location of its own, so no call is served from the cache,
 and the trunks refuse each call at once, so none is held: the load is the call setup path. In-flight queries are the rate times the latency: 33 calls a second (6000 calls of three
 minutes) and a 1.5 s ECRF is 50 queries at once; a surge of 100 a second (6000 calls set up within a minute) is 120 to 150.
 

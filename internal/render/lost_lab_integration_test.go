@@ -25,7 +25,9 @@ import (
 // simulator's built-in Buchanan County areas answer (a change of those areas is a change of this table, and the test then says what the simulator
 // answered). The simulator is shared: each call carries Call and Incident IDs of its own and the log is read by them, never cleared.
 //
-// Skipped when OSBC_LOST_LAB=off or when the simulator's health URL does not answer. OSBC_LOST_LAB_URL names another simulator (its /lost URL).
+// Opt-in: it runs only with OSBC_LOST_LAB=on (the lab's 172.0.0.0/16 is publicly routable address space, so off the lab the default must not send queries to
+// an outside host). It is skipped when the simulator's health URL does not answer or its body does not say {"service":"LoST Simulator"}, before any query is
+// sent. OSBC_LOST_LAB_URL names another simulator (its /lost URL).
 
 const labDefaultURL = "http://172.0.0.92:3100/lost"
 
@@ -35,10 +37,18 @@ const (
 	labCounty       = "sip:911@psap-poly.buchanan-ia.example.org"
 )
 
+// labIsSimulator is true for the health answer of the call generator's LoST simulator.
+func labIsSimulator(body []byte) bool {
+	var h struct {
+		Service string `json:"service"`
+	}
+	return json.Unmarshal(body, &h) == nil && h.Service == "LoST Simulator"
+}
+
 func labURL(t *testing.T) string {
 	t.Helper()
-	if os.Getenv("OSBC_LOST_LAB") == "off" {
-		t.Skip("OSBC_LOST_LAB=off: the lab LoST simulator is not used")
+	if os.Getenv("OSBC_LOST_LAB") != "on" {
+		t.Skip("the lab LoST simulator is not used: set OSBC_LOST_LAB=on on the lab network to run this test")
 	}
 	u := labDefaultURL
 	if v := os.Getenv("OSBC_LOST_LAB_URL"); v != "" {
@@ -52,11 +62,12 @@ func labURL(t *testing.T) string {
 	}
 	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the lab simulator's address, from the environment of a test
 	if err != nil {
-		t.Skipf("the lab LoST simulator does not answer at %s/health (%v): set OSBC_LOST_LAB=off to skip on purpose, or reach the lab", u, err)
+		t.Skipf("the lab LoST simulator does not answer at %s/health (%v): reach the lab", u, err)
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Skipf("the lab LoST simulator's health URL %s/health says %d", u, resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !labIsSimulator(body) {
+		t.Skipf("%s/health answered %d and is not the LoST simulator (want {\"service\":\"LoST Simulator\"}): no query is sent", u, resp.StatusCode)
 	}
 	return u
 }

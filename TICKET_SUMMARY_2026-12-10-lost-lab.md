@@ -5,7 +5,7 @@ LoST routing is proved against the lab's real LoST simulator (the call generator
 
 ## Acceptance Criteria
 - A call moved by the preemption gate to a default trunk that needs no call ended is counted `lost_overflow_setup` only when it can be sent; where the send socket cannot be set (several listen addresses) it is refused and counted `lost_overflow_unavailable`.
-- The integration test (skipped with a reason when the simulator does not answer or `OSBC_LOST_LAB=off`) shows: urn:service:sos INVITEs with civic and geodetic PIDF-LO bodies from the call generator's data reach the trunk whose `lost_uris` match the simulator's answer; another jurisdiction reaches another trunk; the simulator logs exactly one query per call carrying `emergencyCallIncidentId`; an unmapped URI goes to the default trunk and raises the `unmapped-uri` outcome that raises `lost.unmapped_uri`; a blackholed simulator goes to the default trunk at once.
+- The integration test (opt-in with `OSBC_LOST_LAB=on`; skipped with a reason when the simulator does not answer or does not identify itself) shows: urn:service:sos INVITEs with civic and geodetic PIDF-LO bodies from the call generator's data reach the trunk whose `lost_uris` match the simulator's answer; another jurisdiction reaches another trunk; the simulator logs exactly one query per call carrying `emergencyCallIncidentId`; an unmapped URI goes to the default trunk and raises the `unmapped-uri` outcome that raises `lost.unmapped_uri`; a blackholed simulator goes to the default trunk at once.
 - The load check reports the numbers and what saturates.
 - Docs: LOST.md, ROADMAP (LoST status; dereference and i3 logging stay planned).
 
@@ -17,7 +17,7 @@ LoST routing is proved against the lab's real LoST simulator (the call generator
 
 ## Testing Needed
 - `go test -race ./...`, `go vet -tags integration ./...`, `golangci-lint run` (with and without `--build-tags integration`): green.
-- `go test -tags integration -run TestLoSTLab ./internal/render` against the lab: 3 tests pass; skipped with a message when the simulator is unreachable.
+- `OSBC_LOST_LAB=on go test -tags integration -run TestLoSTLab ./internal/render` against the lab: 3 tests pass; skipped with a message when the simulator is unreachable.
 - `OSBC_LOST_LOAD=1 go test -tags integration -run TestLoSTLoad -v ./internal/render`: see LOST.md for the numbers.
 - `go test -tags integration -run 'TestLoSTOverflow|TestLoSTRoutes|TestLoSTFailures'` passed on the image. The full `make integration` was not run.
 - Not verified: HTTPS or mutual TLS and LoST redirects against the simulator (it has neither); the `lost.*` alarms themselves (only the sidecar counter they are decided from); the load figures on the VRTX or any real hardware.

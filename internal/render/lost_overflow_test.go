@@ -339,8 +339,9 @@ func TestEveryLoSTCallRetriesItsAlternatesOnTheOverflowCodes(t *testing.T) {
 	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(lostc) = "1";`)
 }
 
-// A call the gate moved to a default trunk that needs no call ended is counted as set up only when it can be sent: on a multi-listen render where the default
-// trunk's send socket cannot be set the call is refused, and it was not set up (it is counted unavailable, not set up).
+// A call the gate moved to a default trunk that needs no call ended is counted as set up only when it can be sent. Where the default trunk's send socket cannot
+// be set (a render with several listen addresses) nothing was due to be preempted: it is counted lost_overflow_unavailable only and the gate returns, so that the
+// main route refuses it as before (not the gate's 503 Emergency Call Failed, with its counters and its L_CRIT line).
 func TestTheGateCountsAMoveWithNoPreemptionOnlyWhenTheSocketIsSet(t *testing.T) {
 	for _, multi := range []bool{false, true} {
 		cfg, routes := overflowFiles(t, func(c *config.Config) {
@@ -354,18 +355,20 @@ func TestTheGateCountsAMoveWithNoPreemptionOnlyWhenTheSocketIsSet(t *testing.T) 
 			t.Fatalf("no overflow in the gate:\n%s", gate)
 		}
 		tail := gate[i:]
-		ok := strings.Index(tail, "if ($var(sockok) == 1) {")
 		need := strings.Index(tail, "if ($var(pvneed) == 0) {")
-		setup := strings.Index(tail, `lost_overflow_setup`)
-		unavail := strings.Index(tail, `lost_overflow_unavailable`)
-		if ok < 0 || need < ok {
-			t.Errorf("multi=%v: the return at no need is not inside the sockok branch:\n%s", multi, tail)
+		first := strings.Index(tail, "route(PREEMPT_")
+		if need < 0 || first < 0 || need > first {
+			t.Fatalf("multi=%v: no exit for a call with nothing to preempt before the preemption:\n%s", multi, tail)
 		}
-		if setup < ok || setup > need+len("if ($var(pvneed) == 0) {")+80 || setup > unavail {
-			t.Errorf("multi=%v: the no-need path does not count the setup (inside the branch) before returning:\n%s", multi, tail)
+		end := need + strings.Index(tail[need:], "return;")
+		body := tail[need:end]
+		setup, unavail := strings.Index(body, "lost_overflow_setup"), strings.Index(body, "lost_overflow_unavailable")
+		ok := strings.Index(body, "if ($var(sockok) == 1) {")
+		if ok < 0 || setup < ok || unavail < setup || !strings.Contains(body, "} else {") {
+			t.Errorf("multi=%v: the exit does not count the setup when the socket is set and the failure otherwise:\n%s", multi, body)
 		}
-		if strings.Contains(tail[:ok], "return;") {
-			t.Errorf("multi=%v: the gate returns before sockok is checked:\n%s", multi, tail)
+		if strings.Contains(body, "cac_refused") || strings.Contains(body, "preempt_failed") || strings.Contains(body, "sl_send_reply") {
+			t.Errorf("multi=%v: the exit refuses the call:\n%s", multi, body)
 		}
 	}
 }
