@@ -66,6 +66,20 @@ func full() config.Config {
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
+	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
+		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600}
+	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
+	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
+	return c
+}
+
+// renderable is c without LoST routing, which the renderer refuses until it exists.
+func renderable(c config.Config) config.Config {
+	c.LoST = nil
+	c.Trunks = append([]config.Trunk(nil), c.Trunks...)
+	for i := range c.Trunks {
+		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI = nil, ""
+	}
 	return c
 }
 
@@ -154,7 +168,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("the full sample is not valid: %v", err)
 	}
-	want, err := render.KamailioWith(c, allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
+	want, err := render.KamailioWith(renderable(c), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +179,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if !reflect.DeepEqual(res.Config, c) {
 		t.Fatalf("the imported configuration differs:\n%+v\n%+v", res.Config, c)
 	}
-	got, err := render.KamailioWith(res.Config, allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
+	got, err := render.KamailioWith(renderable(res.Config), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +519,7 @@ func TestExportNamesEverySectionItListsEvenWhenEmpty(t *testing.T) {
 			t.Errorf("section %q is listed but has no entry in config: an import could not tell empty from lost", k)
 		}
 	}
-	if string(e.Config["emergency"]) != "null" || string(e.Config["tls_contexts"]) != "[]" {
+	if string(e.Config["emergency"]) != "null" || string(e.Config["tls_contexts"]) != "[]" || string(e.Config["lost"]) != "null" {
 		t.Errorf("emergency %s, tls_contexts %s", e.Config["emergency"], e.Config["tls_contexts"])
 	}
 }
@@ -530,6 +544,7 @@ func TestImportRefusesANamedSectionThatIsMissingFromConfig(t *testing.T) {
 
 func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 	src := full()
+	src = renderable(src) // LoST routing needs the emergency class
 	src.Emergency = nil
 	src.TLSContexts = nil
 	src.Listen.TLSPort, src.Listen.TLSContext = 0, ""
@@ -539,7 +554,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 	if err == nil {
 		t.Fatalf("dropping the TLS contexts while the listener and a trunk use them must not validate: %+v", res.Config.TLSContexts)
 	}
-	base := full()
+	base := renderable(full())
 	base.Trunks[0].EmergencyReserved, base.Trunks[0].Preemption = 0, false // a trunk that reserves capacity for emergency calls needs the class (so does one that preempts)
 	res, err = Import(mustExport(t, src, []string{"emergency"}), base, ImportOptions{})
 	if err != nil {
@@ -716,5 +731,21 @@ func TestTheLoggingSectionTravelsAndIsEmptyWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, sample(), []string{"logging"}), src, ImportOptions{})
 	if err != nil || res.Config.Logging != nil {
 		t.Fatalf("an import of an absent section must empty it: %v %+v", err, res.Config.Logging)
+	}
+}
+
+func TestTheLoSTSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"lost"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.LoST, src.LoST) {
+		t.Fatalf("%v %+v", err, res.Config.LoST)
+	}
+	// emptying the section while the trunks still carry their LoST URIs is not valid
+	if _, err := Import(mustExport(t, sample(), []string{"lost"}), full(), ImportOptions{}); err == nil {
+		t.Fatal("trunks with lost_uris and no lost section were accepted")
+	}
+	res, err = Import(mustExport(t, renderable(src), []string{"lost", "trunks"}), full(), ImportOptions{})
+	if err != nil || res.Config.LoST != nil || !reflect.DeepEqual(res.Cleared, []string{"lost"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.LoST)
 	}
 }

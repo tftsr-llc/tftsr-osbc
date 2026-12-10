@@ -55,6 +55,8 @@ type Config struct {
 	Interfaces []Interface `json:"interfaces,omitempty"`
 	// Emergency turns the emergency class on (a paid, licensed feature): see Emergency. Nil means off.
 	Emergency *Emergency `json:"emergency,omitempty"`
+	// LoST routes emergency calls by location (a paid, licensed feature): see LoST. Nil means off.
+	LoST *LoST `json:"lost,omitempty"`
 	// HA makes this node one of a pair (ha.go). Nil means a single SBC.
 	HA *HA `json:"ha,omitempty"`
 	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
@@ -301,6 +303,11 @@ type Trunk struct {
 	// Redirects is what the SBC does with a 3xx answer to a call from this trunk: "block" (the default) refuses it (the caller gets
 	// 502 and never sees the trunk's Contact, which would send the caller to an address the trunk chose), "pass" relays it as it is.
 	Redirects string `json:"redirects,omitempty"`
+	// LoSTURIs are the service URIs a LoST answer may name this trunk by (the lost section must be present). No two trunks share one.
+	LoSTURIs []string `json:"lost_uris,omitempty"`
+	// EmergencyRequestURI is what a call routed by LoST carries to this trunk: "keep" (the default) leaves the service URN and adds a Route to the
+	// trunk, "rewrite" sends sip:911@trunk.
+	EmergencyRequestURI string `json:"emergency_request_uri,omitempty"`
 }
 
 // Redirect policies.
@@ -586,6 +593,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateEmergency(); err != nil {
+		return err
+	}
+	if err := c.validateLoST(); err != nil {
 		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}

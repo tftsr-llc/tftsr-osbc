@@ -9,7 +9,7 @@
 | Registrar / remote users | Kamailio usrloc | M1 | [ ] |
 | CAC, rate limits, flood protection | pike, secfilter, htable | M2 | [~] per-trunk CAC, rate limits and flood protection built; `secfilter` open |
 | NENA i3 BCF (PIDF-LO, headers) | Kamailio + Go | M2 | [~] preservation guarantee stated and tested; LoST, HELD, event packages open |
-| LoST routing (ESRP-lite, licensed `lost`) | Kamailio lost + http_client | M2 | [ ] decided 2026-11-28 |
+| LoST routing (ESRP-lite, licensed `lost`) | Kamailio + Go sidecar | M2 | [~] configuration and license gate; no routing yet ([LOST.md](LOST.md)) |
 | SIPREC (licensed `siprec`, Enterprise) | **No `siprec` module exists in Kamailio 6.1 packages**; build the SRC role (forked INVITE, multipart SDP + recording metadata, RTPEngine recording) ourselves | M2 | [ ] |
 | Transcoding: G.711, G.722, Opus; G.729 add-on (licensed) | RTPEngine | M4 | [ ] |
 | WebRTC gateway (licensed) | Kamailio, RTPEngine | M4 | [ ] |
