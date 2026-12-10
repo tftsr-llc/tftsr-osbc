@@ -12,6 +12,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
 // Text is a response that is plain text, not JSON (the metrics): its own content type and the bytes as they are.
@@ -64,8 +65,27 @@ type promFamily struct {
 }
 
 type promSample struct {
-	value  int64
-	labels []string // name/value pairs
+	name    string // the series' own name when it is not the family's (the _bucket, _sum and _count of a histogram)
+	value   int64
+	fvalue  float64 // the value when isFloat is set (the sum of a histogram)
+	isFloat bool
+	labels  []string // name/value pairs
+}
+
+// seriesName is the name of the series of a sample.
+func (f *promFamily) seriesName(sm promSample) string {
+	if sm.name != "" {
+		return sm.name
+	}
+	return f.name
+}
+
+// number is the value as the exposition format writes it.
+func (sm promSample) number() string {
+	if sm.isFloat {
+		return strconv.FormatFloat(sm.fvalue, 'g', -1, 64)
+	}
+	return strconv.FormatInt(sm.value, 10)
 }
 
 func (p *prom) family(name, typ, help string) {
@@ -84,13 +104,25 @@ func (p *prom) sample(name string, v int64, labels ...string) {
 	f.samples = append(f.samples, promSample{value: v, labels: labels})
 }
 
+// hsample adds a series of the histogram declared last: suffix is "_bucket", "_sum" or "_count".
+func (p *prom) hsample(suffix string, v int64, labels ...string) {
+	f := p.fams[len(p.fams)-1]
+	f.samples = append(f.samples, promSample{name: f.name + suffix, value: v, labels: labels})
+}
+
+// hsum adds the sum of the histogram declared last, which is not a whole number.
+func (p *prom) hsum(v float64) {
+	f := p.fams[len(p.fams)-1]
+	f.samples = append(f.samples, promSample{name: f.name + "_sum", fvalue: v, isFloat: true})
+}
+
 // text is the exposition format, version 0.0.4: each family with HELP and TYPE before its samples. Label values are escaped as the format asks.
 func (p *prom) text() string {
 	var b strings.Builder
 	for _, f := range p.fams {
 		b.WriteString("# HELP " + f.name + " " + f.help + "\n# TYPE " + f.name + " " + f.typ + "\n")
 		for _, sm := range f.samples {
-			b.WriteString(f.name)
+			b.WriteString(f.seriesName(sm))
 			if len(sm.labels) > 0 {
 				b.WriteByte('{')
 				for i := 0; i+1 < len(sm.labels); i += 2 {
@@ -101,7 +133,7 @@ func (p *prom) text() string {
 				}
 				b.WriteByte('}')
 			}
-			b.WriteString(" " + strconv.FormatInt(sm.value, 10) + "\n")
+			b.WriteString(" " + sm.number() + "\n")
 		}
 	}
 	return b.String()
@@ -120,28 +152,50 @@ func (p *prom) otlp(host, version string, start, t time.Time) ([]byte, error) {
 	now := strconv.FormatInt(t.UnixNano(), 10)
 	var metrics []any
 	for _, f := range p.fams {
-		if len(f.samples) == 0 {
-			continue // a family with no point is not sent
+		// a family is one metric, except a histogram: its series (the buckets, the sum, the count) are cumulative sums of their own
+		type group struct {
+			name    string
+			typ     string
+			samples []promSample
 		}
-		pts := make([]any, 0, len(f.samples))
+		var groups []*group
 		for _, sm := range f.samples {
-			attrs := []any{}
-			for i := 0; i+1 < len(sm.labels); i += 2 {
-				attrs = append(attrs, kv(sm.labels[i], sm.labels[i+1]))
+			name, typ := f.seriesName(sm), f.typ
+			if f.typ == "histogram" {
+				typ = "counter"
 			}
-			pt := map[string]any{"attributes": attrs, "timeUnixNano": now, "asInt": strconv.FormatInt(sm.value, 10)}
-			if f.typ == "counter" && f.ownStart {
-				pt["startTimeUnixNano"] = strconv.FormatInt(start.UnixNano(), 10)
+			if len(groups) == 0 || groups[len(groups)-1].name != name {
+				groups = append(groups, &group{name: name, typ: typ})
 			}
-			pts = append(pts, pt)
+			g := groups[len(groups)-1]
+			g.samples = append(g.samples, sm)
 		}
-		m := map[string]any{"name": f.name, "description": f.help}
-		if f.typ == "counter" {
-			m["sum"] = map[string]any{"aggregationTemporality": 2, "isMonotonic": true, "dataPoints": pts}
-		} else {
-			m["gauge"] = map[string]any{"dataPoints": pts}
+		for _, g := range groups { // a family with no point is not sent
+			pts := make([]any, 0, len(g.samples))
+			for _, sm := range g.samples {
+				attrs := []any{}
+				for i := 0; i+1 < len(sm.labels); i += 2 {
+					attrs = append(attrs, kv(sm.labels[i], sm.labels[i+1]))
+				}
+				pt := map[string]any{"attributes": attrs, "timeUnixNano": now}
+				if sm.isFloat {
+					pt["asDouble"] = sm.fvalue
+				} else {
+					pt["asInt"] = strconv.FormatInt(sm.value, 10)
+				}
+				if g.typ == "counter" && f.ownStart {
+					pt["startTimeUnixNano"] = strconv.FormatInt(start.UnixNano(), 10)
+				}
+				pts = append(pts, pt)
+			}
+			m := map[string]any{"name": g.name, "description": f.help}
+			if g.typ == "counter" {
+				m["sum"] = map[string]any{"aggregationTemporality": 2, "isMonotonic": true, "dataPoints": pts}
+			} else {
+				m["gauge"] = map[string]any{"dataPoints": pts}
+			}
+			metrics = append(metrics, m)
 		}
-		metrics = append(metrics, m)
 	}
 	return json.Marshal(map[string]any{"resourceMetrics": []any{map[string]any{
 		"resource":     map[string]any{"attributes": res},
@@ -158,7 +212,11 @@ func (p *prom) influx(host string, t time.Time) []byte {
 			for i := 0; i+1 < len(sm.labels); i += 2 {
 				tags = append(tags, [2]string{sm.labels[i], sm.labels[i+1]})
 			}
-			out = append(out, alarm.InfluxLine(f.name, tags, []alarm.InfluxField{{Key: "value", Value: sm.value}}, t)...)
+			var v any = sm.value
+			if sm.isFloat {
+				v = sm.fvalue
+			}
+			out = append(out, alarm.InfluxLine(f.seriesName(sm), tags, []alarm.InfluxField{{Key: "value", Value: v}}, t)...)
 			out = append(out, '\n')
 		}
 	}
@@ -290,6 +348,7 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 					p.sample("osbc_signalling_events_total", st.Counters[k], "kind", k)
 				}
 			}
+			lostMetrics(&p, st.Lost)
 			if st.TLSKnown && s.deps.TLSTrunks != nil {
 				p.family("osbc_tls_trunk_addresses_verified", "gauge", "Addresses of a TLS trunk that showed a certificate naming the trunk.")
 				n := map[string]int64{}
@@ -306,4 +365,44 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 		}
 	}
 	return &p
+}
+
+// lostMetrics adds the metrics of the LoST sidecar from its block of the status: only on a host that has one, and only what was read. The outcome is
+// a label of a closed list (a name that is not in it is "other"): nothing of a call, a location or a URI is a label.
+func lostMetrics(p *prom, l *sigstatus.LostInfo) {
+	if l == nil || !l.Configured {
+		return
+	}
+	p.family("osbc_lost_up", "gauge", "1 while the LoST sidecar answers its health check.")
+	p.sample("osbc_lost_up", b2i(l.Up))
+	if !l.MetricsOK {
+		return
+	}
+	p.family("osbc_lost_servers", "gauge", "LoST servers configured.")
+	p.sample("osbc_lost_servers", int64(l.Servers))
+	p.family("osbc_lost_servers_unavailable", "gauge", "LoST servers that calls are passing by (their circuit is open, or they are too slow).")
+	p.sample("osbc_lost_servers_unavailable", int64(l.Unavailable))
+	p.family("osbc_lost_requests_total", "counter", "Requests the LoST sidecar answered, by outcome; they restart from zero with the sidecar.")
+	outcomes := map[string]int64{}
+	for o, n := range l.Outcomes {
+		o = sigstatus.LostOutcome(o)
+		outcomes[o] += n
+	}
+	names := make([]string, 0, len(outcomes))
+	for o := range outcomes {
+		names = append(names, o)
+	}
+	sort.Strings(names)
+	for _, o := range names {
+		p.sample("osbc_lost_requests_total", outcomes[o], "outcome", o)
+	}
+	if h := l.Latency; h != nil {
+		p.family("osbc_lost_request_duration_seconds", "histogram", "The time the LoST sidecar took to answer a request.")
+		for _, b := range h.Buckets {
+			p.hsample("_bucket", b.Count, "le", strconv.FormatFloat(b.Le, 'g', -1, 64))
+		}
+		p.hsample("_bucket", h.Count, "le", "+Inf")
+		p.hsum(h.Sum)
+		p.hsample("_count", h.Count)
+	}
 }

@@ -1,7 +1,7 @@
 # LoST routing (paid features `nena` and `lost`)
 
-**Status: routing is active.** A configuration with a `lost` section routes eligible emergency calls by location. Not built yet: overflow from a chosen trunk to
-`default_trunk`, the `lost.*` alarms and scraping of the sidecar's counters, location by reference, and lab and load runs (see [Order of work](#order-of-work)).
+**Status: routing is active.** A configuration with a `lost` section routes eligible emergency calls by location. Overflow from a chosen trunk to
+`default_trunk`, the `lost.*` alarms and the metrics are built. Not built yet: location by reference, and lab and load runs (see [Order of work](#order-of-work)).
 The fields are described in [CONFIG.md](CONFIG.md).
 
 LoST routing chooses the trunk of an emergency call by the caller's location: the SBC asks a LoST server (an ECRF, RFC 5222) which service URI covers the
@@ -93,8 +93,8 @@ At most twice `-max-requests` connections are open. Read timeouts: 1 s for the h
 ### Health, counters and log
 
 On port 8096: `GET /healthz` answers `ok` while the process serves (a LoST server being down does not change it). `GET /metrics` is Prometheus text:
-`osbc_lost_requests_total{outcome}`, the histogram `osbc_lost_request_duration_seconds` and the gauge `osbc_lost_servers_unavailable`. Nothing scrapes it
-yet. One log line per routed request: Call-ID, outcome, trunk, milliseconds; at most 200 at once and then 100 a second (the rest are counted in
+`osbc_lost_requests_total{outcome}`, the histogram `osbc_lost_request_duration_seconds` and the gauge `osbc_lost_servers_unavailable`. `osbc-sigstatus` reads it every 30 s
+and `osbc-api` turns it into alarms and metrics ([MONITORING.md](MONITORING.md), [ALARMS.md](ALARMS.md#lost-routing)). One log line per routed request: Call-ID, outcome, trunk, milliseconds; at most 200 at once and then 100 a second (the rest are counted in
 `osbc_lost_log_lines_suppressed_total` and reported in the log). No location, location URI or service URN is logged or counted.
 
 ## When a call is routed by location
@@ -119,8 +119,35 @@ Kamailio script checks the name again and uses the trunk's normal setup (call ad
 ## Failure
 
 A fresh answer; else an unexpired cached one; else a bounded stale entry; else `default_trunk` (timeout, error, unmapped URI, no location, overload, sidecar
-down, every worker waiting). LoST never rejects a call. The trunk that is chosen applies its own limits: one that is full, or whose TLS check fails, refuses the
-call as it does for any other. Overflow from it to `default_trunk` is not built yet.
+down, every worker waiting). LoST never rejects a call. The trunk that is chosen applies its own limits; where it would refuse the call, or fails it, the call overflows (next section).
+
+## Overflow
+
+A call routed by location whose chosen trunk is not `default_trunk` goes to `default_trunk` instead of failing, **once**, in two cases:
+
+1. **Before anything is sent.** The chosen trunk would refuse the call: it is at `max_calls`, over `max_cps`, has no verified TLS certificate, or has no address that is up.
+   The call is set up again for the default trunk (admission, TLS gate, media as for any call to it), with the Request-URI the caller sent (the chosen
+   trunk's rewrite is undone). Counter `lost_overflow_cac`; the chosen trunk's refusal counters are not raised, the call was not refused.
+2. **After the INVITE was sent.** The chosen trunk (after its own alternate addresses, which every call routed by location, the default trunk's included, also tries on 500 and 504) answers 408, 500, 503 or 504 (a proxy in front of a PSAP says 500 and 504 for 503 and 408), or does not answer within 3 s, and has not rung
+   (no provisional reply but 100). The call keeps its call slot and its media session and goes to the default trunk as a new branch; its call count moves from
+   the chosen trunk's profile to the default trunk's. The 3 s are the chosen trunk's only: the default trunk has the normal timers. Counter `lost_overflow_setup`. A call that rang is not sent on (it would ring twice), and a cancelled
+   call is sent nowhere. The caller is told 500 where the last trunk said 503 (a proxy does not forward 503), 408 as it was.
+
+   The media session was offered with the chosen trunk's settings, so the default trunk must have the same media flags, media realm and address family; the
+   default trunk's own admission must pass as well (no preemption here). If not, nothing is changed, the call fails as it would have, and `lost_overflow_unavailable` is raised.
+
+**Known limit.** When the chosen trunk gave no answer at all, no CANCEL is sent to it (it never sent a provisional reply); if it answers with a late 200, that answer can still be relayed, as with the alternate addresses of a trunk. Keep the chosen trunk's own timers short.
+
+**No loop.** The first case is marked before the setup is repeated; the second moves the call's state on before it asks, so a second failure finds it used. With
+both trunks refusing, each sees one INVITE. When the chosen trunk is the default trunk there is nothing to overflow to. **Retransmissions** of the caller's
+INVITE are absorbed by the transaction (no further INVITE goes anywhere), and a **CANCEL** goes to the trunk that has the call at that moment.
+
+**Order with preemption.** An emergency call (strong marker) that finds the chosen trunk at its limit first ends a regular call on that trunk when the trunk's registry holds
+one (the PSAP of the location is where the call belongs). When the registry is empty the call overflows to the default trunk, where that trunk's own admission,
+preemption included, applies. A weak marker never preempts, so it overflows. (The look at the registry is read only; if the call that it saw has gone by the time
+the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either. If the default trunk is at its limit too, the call ends a regular call there, once.) Preemption done on the chosen trunk before an overflow is by design not undone. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
+
+Not overflowed: a call that was not routed by location, and a call that the chosen trunk refuses for another reason than the four of the first case.
 
 ## Limits
 
@@ -147,7 +174,10 @@ Without `nena` and `lost`, a configuration with a `lost` section is not rendered
 ## Observability
 
 The sidecar counts outcomes and latency and logs one line per call with the Call-ID, the outcome and the trunk. The signalling service logs a warning when it
-gets no answer or has no free worker. Planned, not built: the alarms `lost.unreachable`, `lost.default_routing` and `lost.unmapped_uri`.
+gets no answer or has no free worker, and counts them (`lost_default_noanswer`, `lost_default_noworker`) with the overflows (`lost_overflow_cac`, `lost_overflow_setup`,
+`lost_overflow_unavailable`). The alarms `lost.unreachable`, `lost.default_routing` and `lost.unmapped_uri` and the sidecar's counters are described in
+[ALARMS.md](ALARMS.md#lost-routing) and [MONITORING.md](MONITORING.md); the state travels from the sidecar by the status file of `osbc-sigstatus`, like the other
+alarms of the signalling service.
 
 ## Order of work
 
@@ -156,7 +186,7 @@ gets no answer or has no free worker. Planned, not built: the alarms `lost.unrea
 3. The sidecar, its unit and TLS (done).
 4. Accept service URN calls (done).
 5. Packaging, the `lost` workers in Kamailio, installing the sidecar's configuration, TLS files and drop-in, integration tests (done).
-6. Overflow, alarms, metrics.
+6. Overflow, alarms, metrics (done).
 7. Location by reference (HELD and SUBSCRIBE; design pending).
 8. Lab and load runs, operator documentation.
 

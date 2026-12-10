@@ -69,6 +69,8 @@ type Status struct {
 	Shmem *MemUsage `json:"shmem,omitempty"`
 	// Ports is how many of the media relay's ports are bound; nil when it could not be read (a relay on another host has none here).
 	Ports *PortUsage `json:"ports,omitempty"`
+	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
+	Lost *LostInfo `json:"lost,omitempty"`
 }
 
 // DialogsInfo is what the status says of the listing of the dialogs.
@@ -213,6 +215,7 @@ func Collect(run Run, now time.Time) Status {
 	if st.Relay.Present { // a relay on another host has its ports elsewhere, and the packaged configuration here says nothing about them
 		st.Ports = ports()
 	}
+	st.Lost = collectLost() // the sidecar is a service of its own: it is asked whether or not the signalling service runs
 	if !st.Kamailio.Active {
 		return st // nothing to ask a service that is not running
 	}

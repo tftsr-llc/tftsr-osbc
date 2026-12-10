@@ -104,3 +104,10 @@ func TestBackslashesInATagCannotSwallowTheNextOne(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestInfluxLineWritesAFloatField(t *testing.T) {
+	got := string(InfluxLine("m", nil, []InfluxField{{"value", 1.5}}, time.Unix(1, 0)))
+	if got != "m value=1.5 1000000000" {
+		t.Errorf("%q", got)
+	}
+}

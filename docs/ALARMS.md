@@ -71,7 +71,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  **Not built yet:** shared-memory and worker saturation, 503 to a trusted source, certificate expiry, disk and CDR alarms, HA alarms (see [ROADMAP.md](ROADMAP.md)).
+  The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) and CDR alarms (see [ROADMAP.md](ROADMAP.md)).
 
 ## Catalogue
 
@@ -116,6 +116,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
 | `invite.ratelimited` | minor | INVITEs were refused with a 503 over a source's rate or the global rate: a flood (a spoofed source can cause it), or a peer sending more than its limit |
+| `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
+| `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
+| `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `ha.peer.lost` | major | The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold) |
 | `ha.path.lost` | minor | One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer |
@@ -182,6 +185,30 @@ the worker processes: Kamailio keeps no count of busy workers to read; an overlo
 the peer, so it is kept apart and does not hide the first. Both are held for 5 minutes after the last rise, and the detail names the counters that rose in the run and when it began (it does not change while the refusals go on, so the
 alarm file is not written every half minute). Emergency calls have their own alarm, `emergency.refused`; `tls_gate_refused` is `trunk.tls`. A counter that falls (a restart, or the script's reset at 2^30) counts in full; the first look sets
 the baseline. Refusals of unknown sources (`unknown_invite_per_sec`) are not counted: they are the ban list's business.
+
+## LoST routing
+
+Only on a host with LoST routing ([LOST.md](LOST.md)); a host without it has none of these alarms and none of their metrics. **Where the state comes from:** `osbc-sigstatus` (the helper run every 30 s, above) asks the
+sidecar on `127.0.0.1:8096` (`/healthz` and `/metrics`, loopback only, 2 s in all, no proxy, no redirect, at most 1 MiB, the text read strictly) and publishes the answer as the `lost` block of
+`/run/osbc-sigstatus/status.json`; the management service decides the alarms from that block. The block exists only when `/etc/osbc-lost/osbc.json` does. It holds the health, the number of servers and of those unavailable,
+the count of requests by outcome (a closed list of names; an unknown name is counted as `other`) and the histogram of times; it holds no location, no URI and no service URN. A status older than two minutes leaves these
+alarms as they were, like the other alarms of the status. They end when LoST is no longer configured.
+
+- `lost.unreachable` (major): the sidecar does not answer its health check ("the LoST sidecar does not answer"), or it answers and every server is unavailable ("every LoST server is unavailable"). Raised after three
+  bad polls in a row and cleared after three good ones in a row (a poll is one reading of the status, about 30 s apart), so a sidecar that restarts, or a server that flaps, does not raise and clear an alarm.
+- `lost.default_routing` (major): calls went to `default_trunk` because LoST could not answer. It is raised when one of these rose between two looks: the sidecar's outcomes `timeout`, `unreachable`, `server-error`,
+  `redirect`, `bad-response`, `rejected` and `overload`, and the signalling service's counters `lost_default_noanswer` (no answer from the sidecar) and `lost_default_noworker` (every worker was waiting).
+  Held for 10 minutes after the last rise, which is how it clears.
+- `lost.unmapped_uri` (major): the outcome `unmapped-uri` rose: the server answered with a mapping whose URIs are not a configured trunk (a change at the PSAP's side, or a trunk that is missing here). Held for 30 minutes
+  after the last rise. The alarm never names the URI: the sidecar does not export it, so look in the server's answer, the configuration and the sidecar's log.
+
+**Why the alarms are aggregated:** a LoST server that is down sends every emergency call to the default trunk, and a minute of that is hundreds of calls. There is one alarm for each id, never one for a call, and its detail names the
+reasons that rose in the run and when the run began, not the counts, so it does not change while the failures go on (a detail that changes is written to disk each time). A new run after the hold has its own start.
+A counter that falls (the sidecar or the signalling service restarted) counts in full; the first look sets the baseline; a reading that failed is not a counter that fell. After a restart of the management service an alarm that
+was raised is held for another full hold.
+
+**Metrics only, no alarm:** the outcomes `no-location`, `bad-location`, `by-reference`, `routing-not-allowed` and `bad-service` (the caller or the policy caused them, and a call that carries no location is routed to the
+default trunk as designed), `routed`, and the counters `lost_overflow_cac`, `lost_overflow_setup` and `lost_overflow_unavailable` ([MONITORING.md](MONITORING.md#lost-routing)).
 
 ## Logins and users
 

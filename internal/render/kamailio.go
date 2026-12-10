@@ -782,6 +782,8 @@ event_route[core:pre-routing] {
 	if ($var(place) == 0) {
 		$sht(lostq=>$var(lk)) = 3;
 		sht_unlock("lostq=>$var(lk)");
+		$var(sk) = "lost_default_noworker";
+		route(STAT_INC);
 		route(LOG_OK);
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "LoST: every worker is waiting: the call from $si takes the default trunk without a query\n");
@@ -869,6 +871,8 @@ route[LOST_QUERY] {
 	$var(lrep) = "";
 	$var(lrc) = http_client_query("{{.LoSTURL}}", "$rb", "$var(lh)", "$var(lrep)");
 	if ($var(lrc) != 200) {
+		$var(sk) = "lost_default_noanswer";
+		route(STAT_INC);
 		route(LOG_OK);
 		if ($var(logok) == 1) {
 			xlog("L_WARN", "LoST: no answer from the sidecar ($var(lrc)): the call from $si takes the default trunk\n");
@@ -917,7 +921,9 @@ route[LOST_DONE] {
 
 # The Route of a call that keeps its service URN names the address each attempt goes to, an alternate of the trunk included.
 branch_route[LOST_ROUTE] {
-	append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+	if ($avp(lrt) != $null) {
+		append_hf("Route: <sip:$dd:$dp;transport=$avp(lrt);lr>\r\n");
+	}
 }
 {{- end}}
 
@@ -936,6 +942,7 @@ request_route {
 	# script variables outlive the message in a worker
 	$var(lost) = "";
 	$var(lostcall) = 0;
+	$var(ovf) = 0;
 	$var(lheld) = 0;
 	if (sworker_active()) {
 		$var(lheld) = 1;
@@ -1194,6 +1201,20 @@ request_route {
 	if ($var(failover) == 1) {
 		$dlg_var(failover) = "1";
 		# Without any reply in 3 s the first address is given up on (the call then goes to the next one).
+		t_set_fr(0, 3000);
+	}
+{{- end}}
+{{- if .LoST}}
+	if ($var(lostcall) == 1) {
+		$dlg_var(lostc) = "1";
+	}
+{{- end}}
+{{- if .LoSTOverflow}}
+	# A call routed by location that goes to a trunk other than the default one is handed to the default trunk if that trunk answers 408 or 503, or
+	# not at all, before it rings (failure_route[MEDIA_FAIL]); the Request-URI the caller sent is kept for it. Without any reply in 3 s the trunk is given up on.
+	if ($var(lovf) == 1) {
+		$dlg_var(lovf) = "1";
+		$dlg_var(oru) = $var(oru);
 		t_set_fr(0, 3000);
 	}
 {{- end}}
@@ -1787,9 +1808,9 @@ onreply_route[MEDIA_REPLY] {
 		remove_hf("History-Info");
 	}
 {{- end}}
-{{- if .Failover}}
+{{- if or .Failover .LoSTOverflow}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
-	if (status =~ "^1" && status != 100 && $dlg_var(failover) == "1") {
+	if (status =~ "^1" && status != 100 && {{if .LoSTOverflow}}($dlg_var(failover) == "1" || $dlg_var(lovf) == "1"){{else}}$dlg_var(failover) == "1"{{end}}) {
 		$dlg_var(progress) = "1";
 	}
 {{- end}}
@@ -2006,7 +2027,106 @@ onreply_route[MEDIA_REPLY] {
 	route(NORMALIZE_CL);
 }
 
-# Release the media session and the call slot when the call fails (negative
+{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
+# Called in failure_route[MEDIA_FAIL] (the chosen trunk failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved.
+# It keeps its call slot and its media session, so the default trunk must be offered the same media as the chosen one was (the flags, the realm, the address
+# family), and its own admission must pass; otherwise nothing is changed and the call fails as it would have. Its call count moves with it. What the chosen
+# trunk did first (a regular call ended to make room) is not undone.
+route[LOST_MOVE] {
+	$var(ovok) = 0;
+	$dlg_var(lovf) = "2";
+	$ru = $dlg_var(oru);
+	route(DISPATCH_OVF);
+	$var(ovm0) = "";
+	if ($dlg_var(msflags) != $null) {
+		$var(ovm0) = $dlg_var(msflags);
+	}
+	if ($var(ovfno) == 0 && $var(msflags) == $var(ovm0)) {
+		$var(ovok) = 1;
+	}
+	# the default trunk's cap check wants a call ended: only the gate can do it
+	if ($var(ovpv) != 0 && $var(ovgate) != 1) {
+		$var(ovok) = 0;
+	}
+{{- if .Realms}}
+	$var(ovm0) = "";
+	if ($dlg_var(trealm) != $null) {
+		$var(ovm0) = $dlg_var(trealm);
+	}
+	if ($var(trealm) != $var(ovm0)) {
+		$var(ovok) = 0;
+	}
+{{- end}}
+{{- if .Multi}}
+	$var(ovm0) = "";
+	if ($dlg_var(tfam) != $null) {
+		$var(ovm0) = $dlg_var(tfam);
+	}
+	if ($var(tfam) != $var(ovm0)) {
+		$var(ovok) = 0;
+	}
+{{- end}}
+	if ($var(ovok) == 0) {
+		$var(sk) = "lost_overflow_unavailable";
+		route(STAT_INC);
+		if (isflagset(2) && $var(ovgate) != 1) {
+			$var(sk) = "lost_overflow_unavailable_emergency";
+			route(STAT_INC);
+		}
+		route(LOG_OK_R);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call and the default trunk cannot (full, or its media settings differ)\n");
+		}
+		return;
+	}
+	# from the gate with a call to end on the default trunk, the gate counts the move when the call has been served
+	if ($var(ovgate) != 1 || $var(ovpv) == 0) {
+		$var(sk) = "lost_overflow_setup";
+		route(STAT_INC);
+	}
+	route(LOG_OK_R);
+	if ($var(logok) == 1) {
+		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
+	}
+{{- if .Preempt}}
+	$var(pvneed) = $var(ovpv);
+{{.PreemptEnd}}
+	$dlg_var(pvn) = $null;
+{{- end}}
+{{- if .CAC}}
+{{.CapUnset}}
+{{- end}}
+	$dlg_var(trunk_id) = $var(trunkid);
+	$dlg_var(trunk_dyn) = $var(trunkdyn);
+	$dlg_var(trunk_ip) = $null;
+{{- if .CAC}}
+{{.CapSet}}
+{{- end}}
+	$dlg_var(to_trunk) = $du;
+	$dlg_var(msflags) = $var(msflags);
+{{- if .Multi}}
+	$dlg_var(tsock) = $var(tsock);
+	$dlg_var(tloc) = $var(tloc);
+	$dlg_var(tfam) = $var(tfam);
+{{- end}}
+{{- if .Realms}}
+	$dlg_var(trealm) = $var(trealm);
+{{- end}}
+	# the 3 s given to the chosen trunk's first answer are not the default trunk's
+	t_reset_fr();
+	$dlg_var(failover) = $null;
+{{- if .Failover}}
+	if ($var(failover) == 1) {
+		$dlg_var(failover) = "1";
+		t_set_fr(0, 3000);
+	}
+{{- end}}
+	if ($avp(lrt) != $null) {
+		t_on_branch("LOST_ROUTE");
+	}
+}
+
+{{end}}# Release the media session and the call slot when the call fails (negative
 # reply, timeout or CANCEL).
 failure_route[MEDIA_FAIL] {
 {{- if .Failover}}
@@ -2014,7 +2134,7 @@ failure_route[MEDIA_FAIL] {
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
 	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
-	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"))) {
+	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}})) {
 		if (ds_next_dst()) {
 {{- if .TLSAlt}}
 			route(TLSALTNEXT);
@@ -2049,6 +2169,28 @@ failure_route[MEDIA_FAIL] {
 {{- if .TLSAlt}}
 			}
 {{- end}}
+		}
+	}
+{{- end}}
+{{- if .LoSTOverflow}}
+	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
+	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
+	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|500|503|504"))) {
+		route(LOST_MOVE);
+		if ($var(ovok) == 1) {
+			t_on_failure("MEDIA_FAIL");
+			$var(sockok) = 1;
+{{- if .Multi}}
+			if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
+				if (!set_send_socket("$dlg_var(tsock)")) {
+					$var(sockok) = 0;
+				}
+			}
+{{- end}}
+			if ($var(sockok) == 1 && t_relay()) {
+				exit;
+			}
+			# the new branch could not be sent: the cleanup below frees the call slot and the media session
 		}
 	}
 {{- end}}
@@ -2162,6 +2304,8 @@ type mainData struct {
 	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
 	CPS                                                                   bool // a trunk has max_cps
 	LoST                                                                  bool // a lost section: route by location
+	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
+	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
 	LoSTURL                                                               string
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
@@ -2243,6 +2387,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
 		d.LoSTPlaceSeconds = lostPlaceSeconds
+		d.LoSTOverflow, d.CapUnset = overflowOn(c), capUnset(c)
 	}
 	lim := c.Security.Limits
 	d.Unknown, d.Trusted, d.Global, d.Ban, d.TCPLimit = lim.UnknownInvite(), lim.TrustedInvite(), lim.GlobalInvite(), lim.Ban(), lim.TCPLimit()
@@ -2357,14 +2502,10 @@ func routes(c config.Config) string {
 	sort.Sort(sort.Reverse(sort.IntSlice(lens)))
 	var b strings.Builder
 	b.WriteString("# Generated by tftsr-osbc. Do not edit.\n\nroute[DISPATCH] {\n")
-	// Which trunk the call goes to, and whether its sender address is learned from its first reply
-	// (a hostname trunk with no configured sources) rather than known from the configuration.
-	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
-	if realms(c) {
-		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
-	}
-	if len(c.Listen.All()) > 1 {
-		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
+	b.WriteString(dispatchInit(c))
+	if overflowOn(c) {
+		// The call as the caller sent it, for the default trunk if the one chosen cannot take it; not yet marked as one that may overflow later.
+		b.WriteString("\t$var(lovf) = 0;\n\tif ($var(lostcall) == 1) {\n\t\t$var(oru) = $ru;\n\t}\n")
 	}
 	if len(rs) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
@@ -2398,44 +2539,12 @@ func routes(c config.Config) string {
 		if !used[t.Name] {
 			continue
 		}
-		dyn := 0
-		if len(sourcesOf(t)) == 0 {
-			dyn = 1
-		}
-		fmt.Fprintf(&b, "\t# trunk %s\n", t.Name)
-		fmt.Fprintf(&b, "\tif ($var(rt) =~ \"^%s$\") {\n", t.Name) // a pattern, not ==: the value is a name, and == turns it into a number
-		// The trunk must see its own address in the Request-URI, not the SBC's.
-		b.WriteString(requestURI(c, t))
-		fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
-		if realms(c) {
-			fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
-		}
-		if len(c.Listen.All()) > 1 {
-			fam := "IP4"
-			if strings.Contains(t.Local(c.Listen), ":") {
-				fam = "IP6"
-			}
-			if port := listenPort(c.Listen, t.Transport); port != 0 { // no listener of the transport: the socket is not forced
-				fmt.Fprintf(&b, "\t\t$var(tsock) = \"%s:%s\";\n", t.Transport, net.JoinHostPort(t.Local(c.Listen), strconv.Itoa(port)))
-			}
-			fmt.Fprintf(&b, "\t\t$var(tloc) = \"%s\";\n\t\t$var(tfam) = \"%s\";\n", t.Local(c.Listen), fam)
-		}
-		b.WriteString(capCheck(c, t))
-		b.WriteString(cpsCheck(c, t))
-		b.WriteString(tlsGate(t))
-		b.WriteString(tlsSelection(t))
-		if f := mediaFlags(t); f != "" {
-			fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
-		}
-		if set := failoverSet(c, t.Name); set > 0 {
-			b.WriteString(failoverSelect(set, t))
-			b.WriteString(tlsAddrGate(t, set))
-			b.WriteString("\t\treturn;\n\t}\n")
-			continue
-		}
-		fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
+		b.WriteString(trunkBlock(c, t))
 	}
 	b.WriteString("\tsl_send_reply(\"404\", \"No route\");\n\texit;\n}\n")
+	if overflowOn(c) {
+		b.WriteString(overflowRoute(c))
+	}
 
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks
@@ -2699,4 +2808,83 @@ func uriHost(a string) string {
 		return "[" + a + "]"
 	}
 	return a
+}
+
+// dispatchInit is what route[DISPATCH] and route[DISPATCH_OVF] clear first.
+func dispatchInit(c config.Config) string {
+	// Which trunk the call goes to, and whether its sender address is learned from its first reply
+	// (a hostname trunk with no configured sources) rather than known from the configuration.
+	var b strings.Builder
+	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
+	if realms(c) {
+		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
+	}
+	if len(c.Listen.All()) > 1 {
+		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
+	}
+	return b.String()
+}
+
+// trunkBlock is a trunk's setup in route[DISPATCH]: the Request-URI, the checks that may refuse the call, the destination.
+func trunkBlock(c config.Config, t config.Trunk) string {
+	var b strings.Builder
+	dyn := 0
+	if len(sourcesOf(t)) == 0 {
+		dyn = 1
+	}
+	fmt.Fprintf(&b, "\t# trunk %s\n", t.Name)
+	fmt.Fprintf(&b, "\tif ($var(rt) =~ \"^%s$\") {\n", t.Name) // a pattern, not ==: the value is a name, and == turns it into a number
+	if overflowTrunk(c, t) {
+		// A call routed by location that goes here may be handed to the default trunk later, when this one fails after the INVITE was sent.
+		b.WriteString("\t\tif ($var(lostcall) == 1) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n")
+	}
+	// The trunk must see its own address in the Request-URI, not the SBC's.
+	b.WriteString(requestURI(c, t))
+	fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
+	if realms(c) {
+		fmt.Fprintf(&b, "\t\t$var(trealm) = \"%s\";\n", realmOf(c, t.MediaOf(c)))
+	}
+	if len(c.Listen.All()) > 1 {
+		fam := "IP4"
+		if strings.Contains(t.Local(c.Listen), ":") {
+			fam = "IP6"
+		}
+		if port := listenPort(c.Listen, t.Transport); port != 0 { // no listener of the transport: the socket is not forced
+			fmt.Fprintf(&b, "\t\t$var(tsock) = \"%s:%s\";\n", t.Transport, net.JoinHostPort(t.Local(c.Listen), strconv.Itoa(port)))
+		}
+		fmt.Fprintf(&b, "\t\t$var(tloc) = \"%s\";\n\t\t$var(tfam) = \"%s\";\n", t.Local(c.Listen), fam)
+	}
+	b.WriteString(capCheck(c, t))
+	b.WriteString(cpsCheck(c, t))
+	b.WriteString(tlsGate(c, t))
+	b.WriteString(tlsSelection(t))
+	if f := mediaFlags(t); f != "" {
+		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
+	}
+	if set := failoverSet(c, t.Name); set > 0 {
+		b.WriteString(failoverSelect(c, set, t))
+		b.WriteString(tlsAddrGate(c, t, set))
+		b.WriteString("\t\treturn;\n\t}\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "\t\t$du = \"sip:%s;transport=%s\";\n\t\treturn;\n\t}\n", hostPort(t), t.Transport)
+	return b.String()
+}
+
+// overflowRoute is route[DISPATCH_OVF], for the failure route: the setup of the default trunk for a call that was sent to another one. It sets the same variables
+// as route[DISPATCH] does and $var(ovfno) = 1 where the setup would have refused the call (or found no trunk): then nothing is changed in the call.
+func overflowRoute(c config.Config) string {
+	var b strings.Builder
+	b.WriteString("\n# route[DISPATCH_OVF]: in failure_route[MEDIA_FAIL], the setup of the default trunk for a call that the chosen trunk could not take ($ru is the caller's own).\n")
+	b.WriteString("# $var(ovfno) = 1 when the default trunk would refuse the call: the caller of the route leaves the call as it is. Nothing here answers the caller.\nroute[DISPATCH_OVF] {\n")
+	b.WriteString(dispatchInit(c))
+	b.WriteString("\t$avp(lrt) = $null;\n\t$var(ovpv) = 0;\n\t$var(retx) = 0;\n\t$var(lostcall) = 1;\n\t$var(ovfno) = 0;\n")
+	fmt.Fprintf(&b, "\t$var(rt) = \"%s\";\n", c.LoST.DefaultTrunk)
+	for _, t := range c.Trunks {
+		if t.Name == c.LoST.DefaultTrunk {
+			b.WriteString(overflowBlock(trunkBlock(c, t)))
+		}
+	}
+	b.WriteString("\t$var(ovfno) = 1;\n}\n")
+	return b.String()
 }

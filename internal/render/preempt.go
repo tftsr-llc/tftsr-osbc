@@ -78,6 +78,13 @@ func preemptCheck(n int, weak string) string {
 	return fmt.Sprintf("\t\t\t\t\tif (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, weak)
 }
 
+// preemptOrOverflow is preemptCheck for a trunk that a call routed by location may overflow from: that call looks at the trunk's registry first (read only: nothing is
+// taken), and with no regular call there to end it takes the refusal, which for such a trunk starts with the overflow (and leaves the route); a call with a weak marker
+// is judged the same way, and any call not routed by location as in preemptCheck.
+func preemptOrOverflow(n int, refusal string) string {
+	return fmt.Sprintf("\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\tif ($var(lostcall) == 1 && $var(ovf) == 0) {\n\t\t\t\t\t\t$var(pvany) = 0;\n\t\t\t\t\t\tsht_iterator_start(\"pvpk\", \"pv_%d\");\n\t\t\t\t\t\tif (sht_iterator_next(\"pvpk\")) {\n\t\t\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tsht_iterator_end(\"pvpk\");\n\t\t\t\t\t}\n\t\t\t\t\tif (isflagset(3) && $var(pvany) == 1) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, n, refusal)
+}
+
 // preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
 func preemptRoutes(c config.Config) string {
 	ns := preemptNumbers(c)
@@ -92,7 +99,7 @@ func preemptRoutes(c config.Config) string {
 	for _, n := range ns {
 		fmt.Fprintf(&b, preemptTrunkTmpl, n, trunkName[n])
 	}
-	b.WriteString(preemptGate(ns))
+	b.WriteString(preemptGate(c, ns))
 	b.WriteString(preemptSeqInit(ns))
 	b.WriteString(preemptTimerRoutes)
 	return b.String()
@@ -357,13 +364,30 @@ func preemptEnd(c config.Config) string {
 // preemptGate is route[PREEMPT_GATE], run once the call is accepted (its slot is taken and its dialog made, so no refusal of the INVITE is left but
 // this one, and a retransmission is absorbed by the slot): an emergency call that found a trunk at the cap ends a regular call, or frees its slot and is
 // refused with 503 "Emergency Call Failed".
-func preemptGate(ns []int) string {
+func preemptGate(c config.Config, ns []int) string {
 	var b strings.Builder
 	b.WriteString("\n# Run once the call is accepted: an emergency call that needs room ends a call, or is refused.\nroute[PREEMPT_GATE] {\n\tif ($var(pvneed) == 0) {\n\t\treturn;\n\t}\n\t$var(pvdone) = 0;\n")
 	for _, n := range ns {
 		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
 	}
-	b.WriteString("\tif ($var(pvdone) == 0) {\n\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
+	b.WriteString("\tif ($var(pvdone) == 0) {\n")
+	if overflowOn(c) {
+		// Nobody could be ended (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile): a call routed by location goes to the
+		// default trunk, with the media session it has, instead of being refused. The destination was set by the route; the send socket is the default trunk's.
+		b.WriteString("\t\tif ($dlg_var(lovf) == \"1\") {\n\t\t\t$var(ovgate) = 1;\n\t\t\troute(LOST_MOVE);\n\t\t\t$var(ovgate) = 0;\n\t\t\tif ($var(ovok) == 1) {\n")
+		if len(c.Listen.All()) > 1 {
+			b.WriteString("\t\t\t\tif ($dlg_var(tsock) != $null && $dlg_var(tsock) != \"\") {\n\t\t\t\t\tif (!set_send_socket(\"$dlg_var(tsock)\")) {\n\t\t\t\t\t\t$var(sockok) = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n")
+		}
+		// the default trunk may want a call ended too: once, and with no further overflow (the call's state says it was used), and only for a call that can be sent
+		// (a call ended for a call that is then refused would be ended for nothing). The move is counted here when it was served, the failure when it was not.
+		b.WriteString("\t\t\t\tif ($var(pvneed) == 0) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t$var(pvdone) = 0;\n")
+		for _, n := range ns {
+			fmt.Fprintf(&b, "\t\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\t}\n", n, n)
+		}
+		b.WriteString("\t\t\t\t\tif ($var(pvdone) == 1) {\n\t\t\t\t\t\t$var(sk) = \"lost_overflow_setup\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t}\n")
+		b.WriteString("\t\t\t\t$var(sk) = \"lost_overflow_unavailable\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n\t\t}\n")
+	}
+	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
 	// The slot is freed last, after the answer: until then a retransmission is absorbed by it.

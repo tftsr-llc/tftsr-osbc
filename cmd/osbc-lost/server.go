@@ -53,6 +53,7 @@ type api struct {
 	now         func() time.Time
 	route       routeFunc
 	unavailable func() int
+	servers     int    // the LoST servers configured (set by main; the metrics say it so that "all unavailable" can be told)
 	service     string // asked for when a call carries no service URN
 	slots       chan struct{}
 	log         *log.Logger
@@ -221,6 +222,7 @@ func (a *api) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 		a.count, a.seconds, a.count)
 	fmt.Fprintf(&b, "# TYPE osbc_lost_log_lines_suppressed_total counter\nosbc_lost_log_lines_suppressed_total %d\n", a.dropped)
 	a.mu.Unlock()
+	fmt.Fprintf(&b, "# TYPE osbc_lost_servers gauge\nosbc_lost_servers %d\n", a.servers)
 	fmt.Fprintf(&b, "# TYPE osbc_lost_servers_unavailable gauge\nosbc_lost_servers_unavailable %d\n", a.unavailable())
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	_, _ = io.WriteString(w, b.String())

@@ -41,7 +41,7 @@ func parseProm(t *testing.T, text string) map[string]string {
 			helped[f[2]] = true
 		case strings.HasPrefix(line, "# TYPE "):
 			f := strings.Fields(line)
-			if len(f) != 4 || !promName.MatchString(f[2]) || (f[3] != "gauge" && f[3] != "counter") {
+			if len(f) != 4 || !promName.MatchString(f[2]) || (f[3] != "gauge" && f[3] != "counter" && f[3] != "histogram") {
 				t.Errorf("bad TYPE: %q", line)
 			}
 			if _, dup := typed[f[2]]; dup {
@@ -56,7 +56,15 @@ func parseProm(t *testing.T, text string) map[string]string {
 				t.Errorf("bad sample: %q", line)
 				continue
 			}
-			if typed[m[1]] == "" || !helped[m[1]] {
+			fam := m[1]
+			if typed[fam] == "" { // the series of a histogram
+				for _, suf := range []string{"_bucket", "_sum", "_count"} {
+					if b, ok := strings.CutSuffix(fam, suf); ok && typed[b] == "histogram" {
+						fam = b
+					}
+				}
+			}
+			if typed[fam] == "" || !helped[fam] {
 				t.Errorf("a sample before its HELP and TYPE: %q", line)
 			}
 			if m[3] != "" {

@@ -69,7 +69,7 @@ func dispatcherList(c config.Config) string {
 
 // failoverSelect is the statements, in a trunk's route, that pick its first address that is up. The Request-URI names the
 // address chosen (the trunk must see its own address).
-func failoverSelect(set int, t config.Trunk) string {
+func failoverSelect(c config.Config, set int, t config.Trunk) string {
 	name := t.Name
 	alg := dispatcherAlgorithm(t)
 	pick := fmt.Sprintf("\t\t$var(failover) = 1;\n\t\tif (!ds_select_dst(\"%d\", \"%s\")) {\n", set, alg)
@@ -78,7 +78,7 @@ func failoverSelect(set int, t config.Trunk) string {
 		// of the round robin or of the weights)
 		pick = fmt.Sprintf("\t\t$var(failover) = 1;\n\t\t$var(dsok) = 0;\n\t\tif (isflagset(2) || $var(retx) == 1) {\n\t\t\tif (ds_select_dst(\"%d\", \"8\")) {\n\t\t\t\t$var(dsok) = 1;\n\t\t\t}\n\t\t} else if (ds_select_dst(\"%d\", \"%s\")) {\n\t\t\t$var(dsok) = 1;\n\t\t}\n\t\tif ($var(dsok) != 1) {\n", set, set, alg)
 	}
-	return pick + fmt.Sprintf(
+	return pick + overflowSnippet(c, t, "\t\t\t") + fmt.Sprintf(
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_ERR\", \"trunk %s: no address is up, call refused\\n\");\n\t\t\t}\n"+
 			"\t\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\t\texit;\n\t\t}\n"+
 			"\t\troute(ALT_RURI);\n", name)

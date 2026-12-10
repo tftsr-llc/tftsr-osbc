@@ -54,6 +54,32 @@ scrape_configs:
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault), `preempt_early` and `preempt_established` (a regular call ended for an emergency call, the second counted when its BYE is sent: not a fault) and `preempt_failed` (an emergency call that no call could make room for) and `preempt_lastresort` (a call with a strong marker from a source that may not mark, ended because no ordinary call was left; a forged marker can cause it, so watch the rate) and `preempt_unregistered` (a regular call left out of the list of calls that may be ended, because no free number was found: it cannot be ended for an emergency call) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
+| `osbc_lost_up` | gauge | | 1 while the LoST sidecar answers its health check (only with LoST routing) |
+| `osbc_lost_servers` | gauge | | LoST servers configured (only when the sidecar's counters could be read) |
+| `osbc_lost_servers_unavailable` | gauge | | LoST servers that calls are passing by (their circuit is open, or they are too slow) |
+| `osbc_lost_requests_total` | counter | `outcome` | requests the sidecar answered, by outcome (a closed list: `routed`, `no-location`, `bad-location`, `by-reference`, `routing-not-allowed`, `bad-service`, `timeout`, `unreachable`, `server-error`, `redirect`, `bad-response`, `rejected`, `unmapped-uri`, `overload`, `bad-request`, `too-large`, `internal`, `other`); they restart from zero with the sidecar |
+| `osbc_lost_request_duration_seconds` | histogram | `le` | the time the sidecar took to answer: `_bucket`, `_sum` and `_count` |
+
+## LoST routing
+
+The metrics `osbc_lost_*` exist only on a host with LoST routing ([LOST.md](LOST.md)). `osbc-sigstatus` reads the sidecar's own health and counters (`127.0.0.1:8096`) every 30 s and publishes them in
+`/run/osbc-sigstatus/status.json`; `GET /v1/metrics` (and so the InfluxDB and OTLP channels, which use the same function) shows what that status says, and a counter that could not be read is left out, not shown as zero. The
+`outcome` label comes from the closed list above, never from a call: no location, URI or service URN is a label. In the InfluxDB and OTLP channels the histogram is written as the series `_bucket` (with `le`),
+`_sum` and `_count`, each its own measurement or cumulative sum. The alarms and their clearing rules are in [ALARMS.md](ALARMS.md#lost-routing).
+
+The signalling service's own counters arrive in `osbc_signalling_events_total{kind=...}` with the others (nothing selects them by name):
+
+| `kind` | Meaning |
+|---|---|
+| `lost_overflow_cac` | the trunk LoST chose was full, and the call went to `default_trunk` |
+| `lost_overflow_setup` | the chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504, or did not answer, and the call went to `default_trunk` |
+| `lost_overflow_unavailable` | an overflow was needed and was not possible: the default trunk was full, or its media settings differ from the chosen trunk's |
+| `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
+| `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
+| `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
+
+`lost.default_routing` counts the last two with the sidecar's failure outcomes; the three `lost_overflow_*` counters are metrics only. They restart from zero with the signalling service, and a rate over a window
+(`increase`, `rate`) copes with that.
 
 ## InfluxDB
 
@@ -190,8 +216,31 @@ groups:
         expr: osbc_tls_trunk_addresses_verified == 0
         for: 2m
         labels: {severity: ticket}
+      - alert: OsbcLostSidecarDown
+        expr: min(osbc_lost_up) == 0
+        for: 2m
+        labels: {severity: page}
+      - alert: OsbcLostEveryServerUnavailable
+        expr: min(osbc_lost_servers_unavailable >= osbc_lost_servers and osbc_lost_servers > 0) > 0   # alarm lost.unreachable
+        for: 2m
+        labels: {severity: page}
+      - alert: OsbcLostDefaultRouting   # alarm lost.default_routing: calls went to the default trunk because LoST could not answer
+        expr: |
+          sum(increase(osbc_lost_requests_total{outcome=~"timeout|unreachable|server-error|redirect|bad-response|rejected|overload"}[10m]))
+          + sum(increase(osbc_signalling_events_total{kind=~"lost_default_noanswer|lost_default_noworker"}[10m])) > 0
+        labels: {severity: page}
+      - alert: OsbcLostUnmappedURI   # alarm lost.unmapped_uri
+        expr: sum(increase(osbc_lost_requests_total{outcome="unmapped-uri"}[30m])) > 0
+        labels: {severity: page}
+      - alert: OsbcLostOverflow   # the chosen trunk was full or did not answer: calls went to the default trunk, or could not
+        expr: sum(increase(osbc_signalling_events_total{kind=~"lost_overflow_cac|lost_overflow_setup|lost_overflow_unavailable"}[10m])) > 0
+        labels: {severity: ticket}
+      - alert: OsbcLostSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(osbc_lost_request_duration_seconds_bucket[10m]))) > 1
+        for: 10m
+        labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency|lost_overflow_unavailable_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

@@ -140,6 +140,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		trunk, _ := d.Trunk()
 		return trunk, d.Reason()
 	}, router.Unavailable, service, *maxRequests, stderr)
+	a.servers = len(c.LoST.Servers)
 	l, err := routingListener(*listen, 2**maxRequests)
 	if err != nil {
 		return fail(1, err)
