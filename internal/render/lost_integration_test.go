@@ -31,7 +31,7 @@ func lostLive(workers int) func(*config.Config) {
 		c.Listen.TCPPort = 5060
 		c.Security.AllowedSources = []string{"127.0.0.1"}
 		c.Security.Limits = config.Limits{UnknownInvitePerSec: 100, TrustedInvitePerSec: 1000, GlobalInvitePerSec: 10000}
-		c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 1000, MaxPerSourcePerSec: 1000}
+		c.Emergency = &config.Emergency{Numbers: []string{"911", "933"}, MaxInvitePerSec: 1000, MaxPerSourcePerSec: 1000}
 		c.LoST = &config.LoST{Servers: []string{"http://" + ip + ":3100/lost"}, InsecureHTTP: true, DefaultTrunk: "carrier-a", Workers: workers}
 	}
 }
@@ -289,6 +289,40 @@ func TestLoSTFailoverGivesTheAlternateARouteToItself(t *testing.T) {
 	}
 }
 
+// A trunk that takes 911 gets it for a call to the emergency service and no other: a test call and a call to another number stay what they are.
+func TestLoSTRewritesOnlyTheEmergencyServiceTo911(t *testing.T) {
+	s := startLoST(t, 16, "", nil)
+	trunk := "@" + s.ip + ":5082"
+	for _, c := range []struct{ kind, ruri string }{
+		{"urn", "sip:911" + trunk},
+		{"fire", "sip:911" + trunk},
+		{"number", "sip:911" + trunk},
+		{"933", "sip:933" + trunk},
+		{"test", "urn:service:test.sos"},
+	} {
+		got := s.probe("lost-call:" + c.kind + ":geo=20")
+		wantCall(t, c.kind, got, "psap-r")
+		route := "-"
+		if c.kind == "test" {
+			route = "<sip:" + s.ip + ":5082;transport=udp;lr>"
+		}
+		if field(got, "ruri") != c.ruri || field(got, "route") != route {
+			t.Errorf("%s: want %s with route %s, got %q", c.kind, c.ruri, route, got)
+		}
+	}
+}
+
+// An INVITE that the SIP server ends by itself keeps no worker's place.
+func TestLoSTABrokenInviteKeepsNoPlace(t *testing.T) {
+	for _, how := range []string{"method", "cseq", "noto", "require"} {
+		t.Run(how, func(t *testing.T) {
+			s := startLoST(t, 2, "", nil)
+			s.probe("lost-broken:" + how + ":4")
+			wantCall(t, "after", s.probe("lost-call:urn:geo=10"), "psap-b")
+		})
+	}
+}
+
 // ---- the probes must be able to fail ---------------------------------------
 
 func TestProbeDetectsMissingEligibilityCheckForLoST(t *testing.T) {
@@ -318,7 +352,7 @@ func TestProbeDetectsMissingTrunkRecheck(t *testing.T) {
 }
 
 func TestProbeDetectsMissingAdmissionLimit(t *testing.T) {
-	s := startLoST(t, 4, "hang", func(f Files) { weaken(t, f, "if ($shtinc(lostn=>busy) > 4) {", "if ($shtinc(lostn=>busy) > 100000) {") })
+	s := startLoST(t, 4, "hang", func(f Files) { weaken(t, f, "if ($var(place) == 0) {", "if ($var(place) == -1) {") })
 	got := s.probe("lost-flood:40")
 	t.Log(got)
 	if number(t, got, "quick") >= 36 {
@@ -328,7 +362,7 @@ func TestProbeDetectsMissingAdmissionLimit(t *testing.T) {
 
 func TestProbeDetectsAQueryInTheOrdinaryWorkers(t *testing.T) {
 	s := startLoST(t, 4, "hang", func(f Files) {
-		weaken(t, f, "if ($shtinc(lostn=>busy) > 4) {", "if ($shtinc(lostn=>busy) > 100000) {")
+		weaken(t, f, "if ($var(place) == 0) {", "if ($var(place) == -1) {")
 		weaken(t, f, "if (sworker_task(\"lost\")) {\n\t\tdrop;\n\t}", "route(LOST_QUERY);")
 	})
 	got := s.probe("lost-flood:40")
@@ -484,4 +518,7 @@ func TestProbeDetectsAKeptWorkersPlace(t *testing.T) {
 	if field(got, "trunk") != "carrier-a" {
 		t.Fatalf("the probe does not see places that refused calls keep: %q", got)
 	}
+	// and a place that was never given back frees itself
+	time.Sleep(time.Duration(lostPlaceSeconds+1) * time.Second)
+	wantCall(t, "after the places have run out", s.probe("lost-call:urn:geo=10"), "psap-b")
 }

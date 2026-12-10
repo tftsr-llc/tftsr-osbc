@@ -117,7 +117,7 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 | Field | Meaning |
 |---|---|
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
-| `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`. |
+| `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
 
 ## `listen` TLS, `tls_contexts[]`
 

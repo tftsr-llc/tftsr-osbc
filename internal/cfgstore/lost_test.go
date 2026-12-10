@@ -5,10 +5,12 @@ package cfgstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -166,5 +168,38 @@ func TestALapsedLoSTLicenceKeepsTheRunningConfiguration(t *testing.T) {
 	wantRan(t, ran)
 	if _, err := os.Stat(filepath.Join(root, "etc/osbc-lost/osbc.json")); err != nil {
 		t.Error(err)
+	}
+}
+
+// A change of the firewall's rules together with the sidecar's files sets the sidecar up once.
+func TestTheSidecarIsSetUpOnceWhenTheFirewallRulesChangeToo(t *testing.T) {
+	a, _, f := newFirewallApplier(t)
+	sets := 0
+	a.Entitlements = func() license.Entitlements {
+		e := license.Free()
+		e.Features = append(e.Features, license.FeatureNENA, license.FeatureLoST)
+		return e
+	}
+	a.LoSTSetup = func(context.Context) error { sets++; return nil }
+	with := func(port int) config.Config {
+		c, l := netCfg(port), lostCfg()
+		c.Emergency, c.LoST, c.Trunks[0].LoSTURIs = l.Emergency, l.LoST, l.Trunks[0].LoSTURIs
+		c.LoST.DefaultTrunk = c.Trunks[0].Name
+		return c
+	}
+	if err := a.Apply(with(5060)); err != nil {
+		t.Fatal(err)
+	}
+	for i, port := range []int{5060, 5061} { // the rules and the sidecar alone, then with the signalling too
+		sets, f.log = 0, nil
+		c := with(port)
+		c.LoST.TimeoutMS = 500 + i
+		c.Interfaces[0].AllowedSources = []string{"10.0.0.0/24", fmt.Sprintf("10.9.%d.0/24", i)}
+		if err := a.Apply(c); err != nil {
+			t.Fatal(err)
+		}
+		if sets != 1 || !strings.Contains(strings.Join(f.log, ","), "nft-load") {
+			t.Errorf("%d: %d set-ups, %v", i, sets, f.log)
+		}
 	}
 }

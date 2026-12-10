@@ -40,15 +40,20 @@ func TestALoSTCallIsHandedToItsOwnWorkers(t *testing.T) {
 	wantIn(t, "kamailio.cfg", cfg,
 		`async_workers_group="name=lost;workers=16"`, `loadmodule "sworker.so"`, `loadmodule "http_client.so"`,
 		`modparam("http_client", "timeout_mode", 2)`, `modparam("http_client", "connection_timeout", 2000)`, `modparam("http_client", "httpredirect", 0)`,
-		`modparam("htable", "htable", "lostn=>size=2;initval=0")`, "event_route[core:pre-routing]", `sworker_task("lost")`,
-		// admission: never more calls handed over than there are workers
-		`if ($shtinc(lostn=>busy) > 16) {`,
+		`modparam("htable", "htable", "lostw=>size=4;")`, "event_route[core:pre-routing]", `sworker_task("lost")`,
+		// admission: never more calls handed over than there are workers, in places that run out by themselves
+		`while ($var(i) < 16 && $var(place) == 0) {`, `route(LOST_TAKE);`,
+		// sanity must not end the script by itself, and nothing without From, To and CSeq takes a place
+		`modparam("sanity", "autodrop", 0)`, `if ($fu == $null || $tu == $null || $cs == $null) {`,
 		`http_client_query("http://127.0.0.1:8095/v1/route"`)
 	if n := strings.Count(cfg, "http_client_query("); n != 1 {
 		t.Errorf("%d queries", n)
 	}
 	cfg = lostFiles(t, func(c *config.Config) { c.LoST.Workers = 3 })["kamailio.cfg"]
-	wantIn(t, "kamailio.cfg", cfg, "name=lost;workers=3", `if ($shtinc(lostn=>busy) > 3) {`)
+	wantIn(t, "kamailio.cfg", cfg, "name=lost;workers=3", `while ($var(i) < 3 && $var(place) == 0) {`)
+	if strings.Contains(renderPlain(t), "autodrop") {
+		t.Error("a configuration without lost has it")
+	}
 }
 
 func TestLoSTTrunksAreRenderedWithTheirRequestURI(t *testing.T) {
@@ -66,9 +71,8 @@ func TestLoSTTrunksAreRenderedWithTheirRequestURI(t *testing.T) {
 	r = lostFiles(t, func(c *config.Config) { c.Trunks[1].EmergencyRequestURI = config.EmergencyURIRewrite })["routes.cfg"]
 	h := hostPort(lostRenderConfig().Trunks[1])
 	wantIn(t, "routes.cfg", r, `$ru = "sip:911@`+h+`";`)
-	if strings.Contains(r, `$avp(lrt) = "`+lostRenderConfig().Trunks[1].Transport) && strings.Count(r, "LOST_ROUTE") > 0 {
-		t.Error("rewrite adds a Route")
-	}
+	// only the emergency service becomes 911
+	wantIn(t, "routes.cfg", r, `if ($var(lostcall) == 1 && $ru =~ "^urn:service:sos([.;]|$)") {`)
 }
 
 // A failover must not build a Request-URI out of the user of a service URN, which has none.

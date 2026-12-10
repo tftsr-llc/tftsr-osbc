@@ -19,7 +19,8 @@ Stacked on the sidecar change (PR #175).
 
 - INVITEs routed by location are handed from `core:pre-routing` to their own `sworker` group (`lost.workers`, default 16, at most 64), which queries the
   sidecar and then runs the normal call script. A call beyond the workers is not queued: it takes `default_trunk`.
-- Per-trunk Request-URI: keep the service URN with a `Route` (default) or rewrite to `sip:911@trunk`.
+- Per-trunk Request-URI: keep the service URN with a `Route` (default) or rewrite `urn:service:sos[.x]` to `sip:911@trunk`; dialled numbers and `test.sos` are never turned into 911.
+- The workers' places expire, so a request that Kamailio ends by itself cannot disable LoST routing.
 - Apply installs the sidecar's configuration and TLS copies; `osbc-lost-setup.service` writes the drop-in and starts or stops the socket and service.
 - `osbc-lost.socket` holds `127.0.0.1:8095`.
 - Sidecar: a server that times out on 3 different queries is skipped even when it answers probes; with several servers one gets at most 2/3 of the total time.

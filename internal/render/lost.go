@@ -20,6 +20,8 @@ const (
 	lostQueryURL = "http://127.0.0.1:8095/v1/route"
 	// lostQueryTimeoutMS is how long a worker waits for the sidecar, which answers within 1.5 s.
 	lostQueryTimeoutMS = 2000
+	// lostPlaceSeconds is how long a worker's place is held at most: a script that ends without giving it back frees it then.
+	lostPlaceSeconds = 10
 	// LoSTConfigFile is the generated name of the sidecar's configuration.
 	LoSTConfigFile = "osbc-lost.json"
 	// The names the files of the sidecar's TLS context have in its folder (deploy installs the copies under them).

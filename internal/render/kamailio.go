@@ -121,10 +121,13 @@ modparam("http_client", "timeout_mode", 2)
 modparam("http_client", "connection_timeout", {{.LoSTTimeoutMS}})
 modparam("http_client", "httpredirect", 0)
 modparam("http_client", "query_maxdatasize", 256)
+# A sanity check that fails returns to the script, which ends the request itself and gives a worker's place back (see route[LOST_DONE]).
+modparam("sanity", "autodrop", 0)
 # lostq: the calls handed over, by a hash of Call-ID, branch and source: 1 waiting for the answer, 2 cancelled while waiting, 3 done, 4 ended by the
-# CANCEL. lostn: how many are waiting.
+# CANCEL. lostw: the workers' places, each with the time it runs out and the call that holds it. lostm: the lock of the places.
 modparam("htable", "htable", "lostq=>size=10;autoexpire=40;")
-modparam("htable", "htable", "lostn=>size=2;initval=0")
+modparam("htable", "htable", "lostw=>size=4;")
+modparam("htable", "htable", "lostm=>size=1;")
 {{- end}}
 {{- if .UseTLS}}
 loadmodule "tls.so"
@@ -770,8 +773,13 @@ event_route[core:pre-routing] {
 		sht_unlock("lostq=>$var(lk)");
 		return;
 	}
-	if ($shtinc(lostn=>busy) > {{.LoSTWorkers}}) {
-		$var(ln) = $shtdec(lostn=>busy);
+	# Kamailio ends a request without From, To or CSeq before any script sees it in a worker: it takes no place.
+	if ($fu == $null || $tu == $null || $cs == $null) {
+		sht_unlock("lostq=>$var(lk)");
+		return;
+	}
+	route(LOST_TAKE);
+	if ($var(place) == 0) {
 		$sht(lostq=>$var(lk)) = 3;
 		sht_unlock("lostq=>$var(lk)");
 		route(LOG_OK);
@@ -786,8 +794,39 @@ event_route[core:pre-routing] {
 	if (sworker_task("lost")) {
 		drop;
 	}
-	$var(ln) = $shtdec(lostn=>busy);
+	route(LOST_FREE);
 	$sht(lostq=>$var(lk)) = 3;
+}
+
+# route[LOST_TAKE]: $var(place) = a worker's place for the call $var(lk), or 0 when all are held. A place is held for {{.LoSTPlaceSeconds}} s at most: a script that
+# ends without giving it back (an error, an operation that ends it by itself) cannot keep it, and so cannot switch LoST routing off.
+route[LOST_TAKE] {
+	$var(place) = 0;
+	sht_lock("lostm=>m");
+	$var(i) = 0;
+	while ($var(i) < {{.LoSTWorkers}} && $var(place) == 0) {
+		$var(i) = $var(i) + 1;
+		if ($sht(lostw=>e$var(i)) == $null || $sht(lostw=>e$var(i)) <= $Ts) {
+			$sht(lostw=>e$var(i)) = $Ts + {{.LoSTPlaceSeconds}};
+			$sht(lostw=>o$var(i)) = $var(lk);
+			$var(place) = $var(i);
+		}
+	}
+	sht_unlock("lostm=>m");
+}
+
+# route[LOST_FREE]: gives back the place of the call $var(lk).
+route[LOST_FREE] {
+	sht_lock("lostm=>m");
+	$var(i) = 0;
+	while ($var(i) < {{.LoSTWorkers}}) {
+		$var(i) = $var(i) + 1;
+		if ($sht(lostw=>o$var(i)) == $var(lk)) {
+			$sht(lostw=>e$var(i)) = $null;
+			$sht(lostw=>o$var(i)) = $null;
+		}
+	}
+	sht_unlock("lostm=>m");
 }
 
 # route[LOST_QUERY]: in a lost worker, after everything that can refuse the INVITE and before the routing. $var(lost) = the trunk the sidecar named, or empty (the default trunk). The sidecar answers with a
@@ -873,7 +912,7 @@ route[LOST_DONE] {
 		$sht(lostq=>$var(lk)) = 3;
 	}
 	sht_unlock("lostq=>$var(lk)");
-	$var(ln) = $shtdec(lostn=>busy);
+	route(LOST_FREE);
 }
 
 # The Route of a call that keeps its service URN names the address each attempt goes to, an alternate of the trunk included.
@@ -2123,7 +2162,7 @@ type mainData struct {
 	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
 	CPS                                                                   bool // a trunk has max_cps
 	LoST                                                                  bool // a lost section: route by location
-	LoSTWorkers, LoSTTimeoutMS                                            int
+	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
 	LoSTURL                                                               string
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
@@ -2203,6 +2242,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
+		d.LoSTPlaceSeconds = lostPlaceSeconds
 	}
 	lim := c.Security.Limits
 	d.Unknown, d.Trusted, d.Global, d.Ban, d.TCPLimit = lim.UnknownInvite(), lim.TrustedInvite(), lim.GlobalInvite(), lim.Ban(), lim.TCPLimit()
@@ -2558,17 +2598,20 @@ func releaseBeforeExit(script string) string {
 	return exitLine.ReplaceAllString(script, "${1}route(LOST_DONE);\n${1}exit;")
 }
 
-// requestURI is what a trunk's block does to the Request-URI. The trunk must see its own address in it, not the SBC's; a call routed by location keeps
-// its service URN and is given a Route to the trunk, or is sent to 911 at the trunk, as the trunk's emergency_request_uri says.
+// requestURI is what a trunk's block does to the Request-URI. The trunk must see its own address in it, not the SBC's. A call routed by location that
+// came as a service URN keeps it and is given a Route to the trunk; with emergency_request_uri "rewrite" a call for the emergency service
+// (urn:service:sos and its sub-services) is sent to 911 at the trunk instead. A dialled number stays the number, and a test call (urn:service:test.sos)
+// stays a test call: neither may become a 911 call at the PSAP.
 func requestURI(c config.Config, t config.Trunk) string {
 	plain := fmt.Sprintf("$ru = \"sip:\" + $rU + \"@%s\";\n", hostPort(t))
 	if !slices.Contains(lostTargets(c), t.Name) {
 		return "\t\t" + plain
 	}
+	keep := fmt.Sprintf("if ($var(lostcall) == 1 && $(ru{s.substr,0,4}) =~ \"^urn:\") {\n\t\t\t$avp(lrt) = \"%s\";\n\t\t\tt_on_branch(\"LOST_ROUTE\");\n\t\t} else {\n\t\t\t%s\t\t}\n", t.Transport, plain)
 	if t.EmergencyRequestURI == config.EmergencyURIRewrite {
-		return fmt.Sprintf("\t\tif ($var(lostcall) == 1) {\n\t\t\t$ru = \"sip:911@%s\";\n\t\t} else {\n\t\t\t%s\t\t}\n", hostPort(t), plain)
+		return fmt.Sprintf("\t\tif ($var(lostcall) == 1 && $ru =~ \"^urn:service:sos([.;]|$)\") {\n\t\t\t$ru = \"sip:911@%s\";\n\t\t} else %s", hostPort(t), keep)
 	}
-	return fmt.Sprintf("\t\tif ($var(lostcall) == 1 && $(ru{s.substr,0,4}) =~ \"^urn:\") {\n\t\t\t$avp(lrt) = \"%s\";\n\t\t\tt_on_branch(\"LOST_ROUTE\");\n\t\t} else {\n\t\t\t%s\t\t}\n", t.Transport, plain)
+	return "\t\t" + keep
 }
 
 // dnsScript is the resolver Kamailio runs in a timer process. For each name it asks getent (/etc/hosts and DNS,

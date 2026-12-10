@@ -14,6 +14,7 @@ package main
 //	lost-flood:N             N service URN calls at once, then an OPTIONS and an ordinary call: how long each took
 //	lost-tcp                 a service URN call from a caller on TCP: the answers must come back on its connection
 //	lost-refused:N           N service URN calls the script refuses (a Contact it does not take)
+//	lost-broken:HOW:N        N service URN calls Kamailio itself ends: a CSeq of another method, a CSeq that is none, no To, a Proxy-Require
 //	lost-failover            a service URN call whose trunk answers 503: what the alternate address (port 5083) gets
 //	lost-attack              a service URN call from an address that is not eligible
 
@@ -155,6 +156,8 @@ func (e *env) lostInvite(c *call, kind, loc string) string {
 		ruri = "urn:service:test.sos"
 	case "number":
 		ruri = fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort)
+	case "933":
+		ruri = fmt.Sprintf("sip:933@%s:%d", e.ip, sbcPort)
 	case "callback":
 		ruri = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
 		extra += "Priority: emergency\r\nResource-Priority: esnet.1\r\n"
@@ -427,6 +430,28 @@ func (e *env) lostRefused(n int) string {
 	return strings.Join(got, ",")
 }
 
+// lostBroken sends INVITEs of an eligible source that the SIP server ends before, or inside, the script's checks. No answer is waited for.
+func (e *env) lostBroken(how string, n int) string {
+	for i := range n {
+		id := fmt.Sprintf("lk%s%d", how, i)
+		c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+		inv := e.lostInvite(c, "urn", "geo=10")
+		switch how {
+		case "method":
+			inv = strings.Replace(inv, "CSeq: 1 INVITE", "CSeq: 1 BYE", 1)
+		case "cseq":
+			inv = strings.Replace(inv, "CSeq: 1 INVITE", "CSeq: none", 1)
+		case "noto":
+			inv = strings.Replace(inv, "\r\nTo: ", "\r\nX-To: ", 1)
+		case "require":
+			inv = strings.Replace(inv, "\r\nCSeq:", "\r\nProxy-Require: nothing\r\nCSeq:", 1)
+		}
+		e.caller.send(sbcPort, inv)
+		time.Sleep(50 * time.Millisecond)
+	}
+	return "sent"
+}
+
 func (e *env) lostFailover() string {
 	t, err := e.lostTrunks()
 	if err != nil {
@@ -469,6 +494,13 @@ func (e *env) lostScenario(name string) (string, bool) {
 		return e.lostFlood(n), true
 	case "lost-tcp":
 		return e.lostTCP(), true
+	case "lost-broken":
+		how, count, _ := strings.Cut(rest, ":")
+		n, err := strconv.Atoi(count)
+		if err != nil {
+			return "ERROR " + err.Error(), true
+		}
+		return e.lostBroken(how, n), true
 	case "lost-failover":
 		return e.lostFailover(), true
 	case "lost-refused":

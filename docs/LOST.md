@@ -27,7 +27,9 @@ The wait is not a suspended transaction: Kamailio does not allow the changes to 
     calls per second = workers / seconds per query
 
 16 workers answer about 160 calls a second with answers in 100 ms, and about 10 a second when every query takes 1.5 s. A call that finds every worker
-waiting is **not queued**: it is processed at once and takes `default_trunk` without a query (one warning a call in the log, within the log limit).
+waiting is **not queued**: it is processed at once and takes `default_trunk` without a query (one warning a call in the log, within the log limit). A
+worker's place is given back when its call has been processed, and runs out after 10 s in any case, so a request that Kamailio ends by itself cannot use the
+places up.
 
 **While a call waits** no transaction exists yet. A retransmission of the INVITE is answered `100 Trying` and absorbed. A CANCEL is answered `200`, and when
 the wait ends the INVITE is answered `487` and no call is made. These are told apart by the Call-ID, the branch of the top `Via` and the source address, so
@@ -134,8 +136,9 @@ call as it does for any other. Overflow from it to `default_trunk` is not built 
 
 ## Request-URI sent to the trunk
 
-Per trunk, `emergency_request_uri`: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`. A call that was dialled as an emergency number keeps that number
-(`keep`: `sip:NUMBER@trunk`). When the trunk has alternate addresses, the `Route` of each attempt names the address that attempt goes to.
+Per trunk, `emergency_request_uri`: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for
+`urn:service:sos` and its sub-services. With either setting a call that was dialled as a number keeps that number (`sip:NUMBER@trunk`), and
+`urn:service:test.sos` stays the URN with a `Route`: a test or address-verification call must not reach the PSAP as a 911 call. When the trunk has alternate addresses, the `Route` of each attempt names the address that attempt goes to.
 
 ## License
 
