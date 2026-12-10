@@ -1,0 +1,239 @@
+{
+  "format": "osbc-config",
+  "version": 1,
+  "exported_at": "2026-11-30T12:00:00Z",
+  "sections": [
+    "listen",
+    "rtpengine",
+    "trunks",
+    "routes",
+    "timers",
+    "security",
+    "tls_contexts",
+    "interfaces",
+    "emergency",
+    "lost",
+    "ha",
+    "logging"
+  ],
+  "host_bound": [
+    "listen",
+    "rtpengine",
+    "interfaces",
+    "ha"
+  ],
+  "config": {
+    "emergency": {
+      "numbers": [
+        "911"
+      ],
+      "max_invite_per_sec": 100,
+      "max_invite_per_source_per_sec": 10,
+      "trusted_from": "trunks_and_allowed"
+    },
+    "ha": {
+      "node_id": 1,
+      "link": {
+        "local": "172.16.0.1",
+        "peer": "172.16.0.2"
+      },
+      "second": {
+        "local": "10.0.0.5",
+        "peer": "10.0.0.6"
+      },
+      "vips": [
+        "192.0.2.20/24",
+        "2001:db8::20/64"
+      ],
+      "gateway": "192.0.2.1",
+      "fence": {
+        "method": "ipmi",
+        "address": "10.0.0.60",
+        "user": "fence",
+        "credentials_file": "/etc/osbc-ha/bmc-peer.cred",
+        "system_guid": "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"
+      },
+      "on_fence_failure": "hold",
+      "heartbeat_ms": 500,
+      "dead_ms": 3000
+    },
+    "interfaces": [
+      {
+        "name": "eno1",
+        "kind": "ethernet",
+        "mac": "02:00:00:00:00:01"
+      },
+      {
+        "name": "eno2",
+        "kind": "ethernet"
+      },
+      {
+        "name": "bond0",
+        "kind": "bond",
+        "members": [
+          "eno1",
+          "eno2"
+        ],
+        "bond_mode": "802.3ad",
+        "role": "management",
+        "addresses": [
+          "10.0.0.5/24"
+        ],
+        "gateway": "10.0.0.1",
+        "mtu": 1500,
+        "allowed_sources": [
+          "10.0.0.0/24"
+        ],
+        "https_port": 9443,
+        "ssh_port": 2222
+      },
+      {
+        "name": "eno3",
+        "kind": "ethernet"
+      },
+      {
+        "name": "eno3.100",
+        "kind": "vlan",
+        "parent": "eno3",
+        "vlan_id": 100,
+        "role": "service",
+        "carries": [
+          "signaling",
+          "media"
+        ],
+        "addresses": [
+          "192.0.2.10/24",
+          "192.0.2.11/24",
+          "2001:db8::11/64"
+        ],
+        "gateway": "192.0.2.1",
+        "gateway6": "fe80::1",
+        "default_route": true
+      },
+      {
+        "name": "eno4",
+        "kind": "ethernet",
+        "role": "ha",
+        "addresses": [
+          "172.16.0.1/30"
+        ]
+      }
+    ],
+    "listen": {
+      "address": "192.0.2.20",
+      "addresses": [
+        "2001:db8::20"
+      ],
+      "udp_port": 5060,
+      "tcp_port": 5060,
+      "tls_port": 5061,
+      "tls_context": "main"
+    },
+    "logging": {
+      "retention_days": 90
+    },
+    "lost": {
+      "servers": [
+        "https://ecrf.example.com/lost",
+        "http://198.51.100.50:3100/lost"
+      ],
+      "tls_context": "main",
+      "insecure_http": true,
+      "service": "urn:service:sos",
+      "timeout_ms": 500,
+      "default_trunk": "carrier-a",
+      "max_cache_seconds": 600,
+      "workers": 8
+    },
+    "routes": [
+      {
+        "name": "us",
+        "prefix": "1",
+        "trunk": "carrier-a"
+      },
+      {
+        "name": "psap",
+        "prefix": "911",
+        "trunk": "psap-1"
+      }
+    ],
+    "rtpengine": {
+      "socket": "udp:127.0.0.1:22222",
+      "media_addresses": [
+        "192.0.2.20",
+        "2001:db8::20"
+      ]
+    },
+    "security": {
+      "allowed_sources": [
+        "198.51.100.0/24"
+      ],
+      "limits": {
+        "unknown_invite_per_sec": 5,
+        "trusted_invite_per_sec": 50,
+        "global_invite_per_sec": 200,
+        "ban_seconds": 60,
+        "tcp_per_source": 20,
+        "shared_memory_mb": 64
+      }
+    },
+    "timers": {
+      "ring_seconds": 120,
+      "max_call_seconds": 7200
+    },
+    "tls_contexts": [
+      {
+        "name": "main",
+        "certificate_file": "/etc/osbc/tls/sbc.crt",
+        "private_key_file": "/etc/osbc/tls/sbc.key",
+        "ca_file": "/etc/osbc/tls/ca.pem",
+        "min_version": "1.2",
+        "verify_client": "optional",
+        "crl_urls": [
+          "http://crl.example.net/ca.crl"
+        ]
+      }
+    ],
+    "trunks": [
+      {
+        "name": "carrier-a",
+        "host": "203.0.113.5",
+        "port": 5060,
+        "transport": "udp",
+        "local_address": "192.0.2.20",
+        "media_address": "192.0.2.20",
+        "sources": [
+          "203.0.113.7"
+        ],
+        "alternates": [
+          {
+            "host": "203.0.113.6",
+            "port": 5060,
+            "weight": 1
+          }
+        ],
+        "distribution": "weighted",
+        "weight": 3,
+        "max_calls": 50,
+        "emergency_reserved": 5,
+        "preemption": true,
+        "max_cps": 20,
+        "cps_burst": 40,
+        "redirects": "pass",
+        "lost_uris": [
+          "sip:psap@esrp.example.com"
+        ],
+        "emergency_request_uri": "rewrite"
+      },
+      {
+        "name": "psap-1",
+        "host": "198.51.100.20",
+        "port": 5061,
+        "transport": "tls",
+        "tls_context": "main",
+        "tls_server_name": "psap1.example.net",
+        "media_security": "required"
+      }
+    ]
+  }
+}

@@ -28,6 +28,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // Bounds.
@@ -577,6 +578,10 @@ func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, e
 func (s *Store) checkCandidate(c config.Config) error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	// Not stored while nothing acts on it: a build that does not know the key could not open a store that holds it, after a downgrade.
+	if c.I3Logging != nil {
+		return fmt.Errorf("%w: i3 logging: remove the i3_logging section", render.ErrNotImplemented)
 	}
 	if n := len(canonical(c)); n > maxCanonical {
 		return fmt.Errorf("%w: the document is too large once stored (%d bytes, the limit is %d)", ErrInvalid, n, maxCanonical)
