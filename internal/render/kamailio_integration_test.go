@@ -281,7 +281,10 @@ func startSBCPrepared(t *testing.T, cfg func(*config.Config), post func(Files), 
 
 // newSBC starts the container (and builds the probe for it); boot then renders the configuration and starts the relay and Kamailio in it. The two steps are
 // apart so that a pair can start both containers and learn both addresses before either is configured.
-func newSBC(t *testing.T) *sbc {
+func newSBC(t *testing.T) *sbc { return newSBCWith(t) }
+
+// newSBCWith is newSBC with more arguments for docker run (a capability, for a test that changes the container's own routes).
+func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 	t.Helper()
 	dir := mkFixtureDir(t, "kamailio-run-")
 	root, err := filepath.Abs("../..")
@@ -296,7 +299,7 @@ func newSBC(t *testing.T) *sbc {
 	}
 
 	s := &sbc{t: t, dir: dir, name: fmt.Sprintf("osbc-sbc-test-%d", time.Now().UnixNano())}
-	if out, err := run(60*time.Second, "", nil, "docker", "run", "-d", "--rm", "--name", s.name, "-v", dir+":/work", image, "sleep", "600"); err != nil {
+	if out, err := run(60*time.Second, "", nil, "docker", append(append([]string{"run", "-d", "--rm", "--name", s.name, "-v", dir + ":/work"}, dockerArgs...), image, "sleep", "600")...); err != nil {
 		t.Fatalf("starting container: %v\n%s", err, out)
 	}
 	t.Cleanup(func() {

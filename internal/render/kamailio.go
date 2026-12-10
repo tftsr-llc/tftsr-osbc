@@ -2079,8 +2079,8 @@ route[LOST_MOVE] {
 		}
 		return;
 	}
-	# from the gate with a call to end on the default trunk, the gate counts the move when the call has been served
-	if ($var(ovgate) != 1 || $var(ovpv) == 0) {
+	# from the gate the gate counts the move, when the call has been served (a socket that cannot be set refuses it)
+	if ($var(ovgate) != 1) {
 		$var(sk) = "lost_overflow_setup";
 		route(STAT_INC);
 	}
