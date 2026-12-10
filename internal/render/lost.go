@@ -99,7 +99,7 @@ func overflowSnippet(c config.Config, t config.Trunk, in string) string {
 	}
 	return fmt.Sprintf("%[1]sif ($var(lostcall) == 1 && $var(ovf) == 0) {\n%[1]s\t$var(ovf) = 1;\n%[1]s\t$var(sk) = \"lost_overflow_cac\";\n%[1]s\troute(STAT_INC);\n"+
 		"%[1]s\troute(LOG_OK_T);\n%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"LoST: trunk %[2]s cannot take the call from $si, it takes the default trunk\\n\");\n%[1]s\t}\n"+
-		"%[1]s\t$var(lost) = \"\";\n%[1]s\t$avp(lrt) = $null;\n%[1]s\t$ru = $var(oru);\n%[1]s\troute(DISPATCH);\n%[1]s\treturn;\n%[1]s}\n", in, t.Name)
+		"%[1]s\t$var(pvneed) = 0;\n%[1]s\t$var(lost) = \"\";\n%[1]s\t$avp(lrt) = $null;\n%[1]s\t$ru = $var(oru);\n%[1]s\troute(DISPATCH);\n%[1]s\treturn;\n%[1]s}\n", in, t.Name)
 }
 
 // refusal503 is the statements a trunk's block ends a refused call with.

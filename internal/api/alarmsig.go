@@ -50,7 +50,7 @@ const (
 )
 
 // emergencyCounters are the counters of emergency calls the signalling service refused.
-var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency"}
+var emergencyCounters = []string{"cac_refused_emergency", "license_refused_emergency", "emergency_refused_cap", "emergency_refused_source", "tls_gate_refused_emergency", "lost_overflow_unavailable_emergency"}
 
 // refusalCounters are the counters of calls (not emergency calls) the signalling service refused with a 503: over a trunk's call limit or rate of calls, over its
 // source's rate or the global rate.

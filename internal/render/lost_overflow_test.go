@@ -123,17 +123,23 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
 	for _, p := range []string{
 		`$dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null`,
-		`t_check_status("408|503")`, "t_branch_timeout() && !t_branch_replied()",
-		"route(DISPATCH_OVF);",
-		`$var(sk) = "lost_overflow_setup";`, `$var(sk) = "lost_overflow_unavailable";`,
-		`t_on_failure("MEDIA_FAIL");`, "t_relay()",
-		`$dlg_var(trunk_id) = $var(trunkid);`, `$dlg_var(to_trunk) = $du;`, `$dlg_var(trunk_ip) = $null;`,
-		`unset_dlg_profile("cap_1");`, // the call count moves with the call
+		"t_branch_timeout() && !t_branch_replied()",
+		`t_check_status("408|500|503|504")`, `t_on_failure("MEDIA_FAIL");`, "t_relay()", "route(LOST_MOVE);",
 	} {
 		wantIn(t, "MEDIA_FAIL", fail, p)
 	}
+	move := block(t, cfg, "route[LOST_MOVE] {")
+	for _, p := range []string{
+		"route(DISPATCH_OVF);", `$var(sk) = "lost_overflow_setup";`, `$var(sk) = "lost_overflow_unavailable";`, `$var(sk) = "lost_overflow_unavailable_emergency";`,
+		`$dlg_var(trunk_id) = $var(trunkid);`, `$dlg_var(to_trunk) = $du;`, `$dlg_var(trunk_ip) = $null;`,
+		`unset_dlg_profile("cap_1");`, // the call count moves with the call
+		"t_reset_fr();",               // the 3 s of the chosen trunk is not the default trunk's
+		"$var(pvneed) = 0;",           // what the chosen trunk's cap check noted is not the default trunk's
+	} {
+		wantIn(t, "LOST_MOVE", move, p)
+	}
 	// once: the state is moved on before the route is asked, and a second failure finds it moved
-	if !strings.Contains(fail, `$dlg_var(lovf) = "2";`) || strings.Index(fail, `$dlg_var(lovf) = "2";`) > strings.Index(fail, "route(DISPATCH_OVF);") {
+	if !strings.Contains(move, `$dlg_var(lovf) = "2";`) || strings.Index(move, `$dlg_var(lovf) = "2";`) > strings.Index(move, "route(DISPATCH_OVF);") {
 		t.Error("the overflow is not marked as used before it is tried")
 	}
 	// the alternates of the chosen trunk are tried first (the block of the dispatcher comes before)
@@ -158,8 +164,7 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 // A media session was offered with the chosen trunk's settings: a default trunk that needs others cannot take the call on, and says so.
 func TestTheOverflowAfterTheOfferNeedsTheSameMediaSettings(t *testing.T) {
 	cfg, _ := overflowFiles(t)
-	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
-	wantIn(t, "MEDIA_FAIL", fail, `$var(msflags) == $var(ovm0)`, `$var(ovok) = 0;`)
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(msflags) == $var(ovm0)`, `$var(ovok) = 0;`)
 }
 
 // The order for an emergency call that finds the chosen trunk at its limit: it ends a regular call on that trunk when there is one; with none, it goes to the
@@ -212,8 +217,8 @@ func TestTheOverflowRendersWithRealmsFailoverAndTLS(t *testing.T) {
 		c.Trunks[1].Host, c.Trunks[1].Sources = "198.51.100.66", nil
 		c.Trunks[1].Alternates = []config.Alternate{{Host: "198.51.100.88", Port: 5060}}
 	})
-	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
-	wantIn(t, "MEDIA_FAIL", fail, `$var(tfam) != $var(ovm0)`, `$dlg_var(tsock) = $var(tsock);`, `set_send_socket("$dlg_var(tsock)")`)
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(tfam) != $var(ovm0)`, `$dlg_var(tsock) = $var(tsock);`)
+	wantIn(t, "MEDIA_FAIL", block(t, cfg, "failure_route[MEDIA_FAIL] {"), `set_send_socket("$dlg_var(tsock)")`)
 	ovf := block(t, routes, "route[DISPATCH_OVF] {")
 	wantIn(t, "DISPATCH_OVF", ovf, "$var(tfam) = ", "ds_select_dst(")
 	for _, bad := range []string{"sl_send_reply", "exit;"} {
@@ -234,4 +239,55 @@ func TestACallThatTakesTheDefaultTrunkWithoutAnAnswerIsCounted(t *testing.T) {
 	}
 	pre := block(t, cfg, "event_route[core:pre-routing] {")
 	wantIn(t, "pre-routing", pre, `$var(sk) = "lost_default_noworker";`, "route(STAT_INC);")
+}
+
+// A call that overflows forgets what the chosen trunk's cap check noted: it must not end a regular call on the chosen trunk, or be refused for want of one,
+// when it goes to the default trunk instead (the snippet is run after the cap check, before the TLS gate and the address check).
+func TestAnOverflowForgetsThePreemptionNeed(t *testing.T) {
+	_, routes := overflowFiles(t)
+	far := dispatchBlock(t, routes, "far")
+	i := strings.Index(far, "$var(ovf) = 1;")
+	j := strings.Index(far[i:], "route(DISPATCH);")
+	if i < 0 || !strings.Contains(far[i:i+j], "$var(pvneed) = 0;") {
+		t.Errorf("the need is not reset before the default trunk is set up:\n%s", far)
+	}
+}
+
+// A call that went for preemption and found nobody to end (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile)
+// goes to the default trunk instead of being refused.
+func TestAnEmergencyCallThatCannotPreemptOverflowsAtTheGate(t *testing.T) {
+	cfg, _ := overflowFiles(t)
+	gate := block(t, cfg+"\n"+lostFiles(t, func(c *config.Config) { overflowConfig(c) })["routes.cfg"], "route[PREEMPT_GATE] {")
+	i, j := strings.Index(gate, "route(LOST_MOVE);"), strings.Index(gate, `sl_send_reply("503", "Emergency Call Failed");`)
+	if i < 0 || j < 0 || i > j {
+		t.Fatalf("the gate does not try the default trunk before it refuses:\n%s", gate)
+	}
+	wantIn(t, "gate", gate, `$dlg_var(lovf) == "1"`, "$var(ovok) == 1")
+	// without LoST the gate is what it was
+	if g := block(t, renderPreemptPlain(t), "route[PREEMPT_GATE] {"); strings.Contains(g, "LOST_MOVE") {
+		t.Error("a configuration without lost has the overflow in the gate")
+	}
+}
+
+func renderPreemptPlain(t *testing.T) string {
+	t.Helper()
+	c := emergencyConfig()
+	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 2, true
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f["routes.cfg"] + f["kamailio.cfg"]
+}
+
+// Without LoST, alternates alone add nothing to the reply route: it is as it was.
+func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
+	c := emergencyConfig()
+	c.Trunks[0].Host = "203.0.113.5"
+	c.Trunks[0].Alternates = []config.Alternate{{Host: "203.0.113.6", Port: 5060}}
+	f, err := KamailioFor(c, nenaLicense())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, "kamailio.cfg", f["kamailio.cfg"], `status != 100 && $dlg_var(failover) == "1") {`)
 }

@@ -130,7 +130,7 @@ func (e *env) lostOverflow(kind string) string {
 	switch kind {
 	case "full":
 		return e.ovFull(t)
-	case "503", "408", "silent", "count":
+	case "503", "500", "504", "408", "silent", "count":
 		return e.ovReject(t, kind)
 	case "ring":
 		return e.ovRing(t)
@@ -188,6 +188,10 @@ func (e *env) ovReject(t *lostTrunks, how string) string {
 		t.peers["psap-b"].send(sbcPort, e.ovReply(t, "psap-b", inv1, "503 Service Unavailable", "tf", false))
 	case "408":
 		t.peers["psap-b"].send(sbcPort, e.ovReply(t, "psap-b", inv1, "408 Request Timeout", "tf", false))
+	case "500":
+		t.peers["psap-b"].send(sbcPort, e.ovReply(t, "psap-b", inv1, "500 Server Internal Error", "tf", false))
+	case "504":
+		t.peers["psap-b"].send(sbcPort, e.ovReply(t, "psap-b", inv1, "504 Server Time-out", "tf", false))
 	}
 	inv2 := t.ovInvite("carrier-a", "ovr", 8*time.Second)
 	if inv2 == "" {

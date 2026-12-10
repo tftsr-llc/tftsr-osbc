@@ -1805,7 +1805,7 @@ onreply_route[MEDIA_REPLY] {
 {{- end}}
 {{- if or .Failover .LoSTOverflow}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
-	if (status =~ "^1" && status != 100 && ($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}})) {
+	if (status =~ "^1" && status != 100 && {{if .LoSTOverflow}}($dlg_var(failover) == "1" || $dlg_var(lovf) == "1"){{else}}$dlg_var(failover) == "1"{{end}}) {
 		$dlg_var(progress) = "1";
 	}
 {{- end}}
@@ -2022,7 +2022,99 @@ onreply_route[MEDIA_REPLY] {
 	route(NORMALIZE_CL);
 }
 
-# Release the media session and the call slot when the call fails (negative
+{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
+# Called in failure_route[MEDIA_FAIL] (the chosen trunk failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved.
+# It keeps its call slot and its media session, so the default trunk must be offered the same media as the chosen one was (the flags, the realm, the address
+# family), and its own admission must pass; otherwise nothing is changed and the call fails as it would have. Its call count moves with it. What the chosen
+# trunk did first (a regular call ended to make room) is not undone.
+route[LOST_MOVE] {
+	$var(ovok) = 0;
+	$dlg_var(lovf) = "2";
+	$ru = $dlg_var(oru);
+	route(DISPATCH_OVF);
+	$var(ovm0) = "";
+	if ($dlg_var(msflags) != $null) {
+		$var(ovm0) = $dlg_var(msflags);
+	}
+	if ($var(ovfno) == 0 && $var(msflags) == $var(ovm0)) {
+		$var(ovok) = 1;
+	}
+{{- if .Realms}}
+	$var(ovm0) = "";
+	if ($dlg_var(trealm) != $null) {
+		$var(ovm0) = $dlg_var(trealm);
+	}
+	if ($var(trealm) != $var(ovm0)) {
+		$var(ovok) = 0;
+	}
+{{- end}}
+{{- if .Multi}}
+	$var(ovm0) = "";
+	if ($dlg_var(tfam) != $null) {
+		$var(ovm0) = $dlg_var(tfam);
+	}
+	if ($var(tfam) != $var(ovm0)) {
+		$var(ovok) = 0;
+	}
+{{- end}}
+	if ($var(ovok) == 0) {
+		$var(sk) = "lost_overflow_unavailable";
+		route(STAT_INC);
+		if (isflagset(2)) {
+			$var(sk) = "lost_overflow_unavailable_emergency";
+			route(STAT_INC);
+		}
+		route(LOG_OK_R);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call and the default trunk cannot (full, or its media settings differ)\n");
+		}
+		return;
+	}
+	$var(sk) = "lost_overflow_setup";
+	route(STAT_INC);
+	route(LOG_OK_R);
+	if ($var(logok) == 1) {
+		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
+	}
+{{- if .Preempt}}
+	$var(pvneed) = 0;
+{{.PreemptEnd}}
+	$dlg_var(pvn) = $null;
+{{- end}}
+{{- if .CAC}}
+{{.CapUnset}}
+{{- end}}
+	$dlg_var(trunk_id) = $var(trunkid);
+	$dlg_var(trunk_dyn) = $var(trunkdyn);
+	$dlg_var(trunk_ip) = $null;
+{{- if .CAC}}
+{{.CapSet}}
+{{- end}}
+	$dlg_var(to_trunk) = $du;
+	$dlg_var(msflags) = $var(msflags);
+{{- if .Multi}}
+	$dlg_var(tsock) = $var(tsock);
+	$dlg_var(tloc) = $var(tloc);
+	$dlg_var(tfam) = $var(tfam);
+{{- end}}
+{{- if .Realms}}
+	$dlg_var(trealm) = $var(trealm);
+{{- end}}
+	# the 3 s given to the chosen trunk's first answer are not the default trunk's
+	t_reset_fr();
+	$dlg_var(failover) = $null;
+{{- if .Failover}}
+	if ($var(failover) == 1) {
+		$dlg_var(failover) = "1";
+		t_set_fr(0, 3000);
+	}
+{{- end}}
+	if ($avp(lrt) != $null) {
+		t_on_branch("LOST_ROUTE");
+	}
+}
+
+{{end}}# Release the media session and the call slot when the call fails (negative
 # reply, timeout or CANCEL).
 failure_route[MEDIA_FAIL] {
 {{- if .Failover}}
@@ -2069,81 +2161,12 @@ failure_route[MEDIA_FAIL] {
 	}
 {{- end}}
 {{- if .LoSTOverflow}}
-	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408 or 503, or not at all, and has not rung goes to the default
-	# trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used). It keeps its call slot and its media session, so the default
-	# trunk must be offered the same media as the chosen one was (the flags, the realm, the address family); otherwise nothing is changed, and the call fails as
-	# it would have. Its call count moves with it. A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"))) {
-		$dlg_var(lovf) = "2";
-		$ru = $dlg_var(oru);
-		route(DISPATCH_OVF);
-		$var(ovm0) = "";
-		if ($dlg_var(msflags) != $null) {
-			$var(ovm0) = $dlg_var(msflags);
-		}
-		$var(ovok) = 0;
-		if ($var(ovfno) == 0 && $var(msflags) == $var(ovm0)) {
-			$var(ovok) = 1;
-		}
-{{- if .Realms}}
-		$var(ovm0) = "";
-		if ($dlg_var(trealm) != $null) {
-			$var(ovm0) = $dlg_var(trealm);
-		}
-		if ($var(trealm) != $var(ovm0)) {
-			$var(ovok) = 0;
-		}
-{{- end}}
-{{- if .Multi}}
-		$var(ovm0) = "";
-		if ($dlg_var(tfam) != $null) {
-			$var(ovm0) = $dlg_var(tfam);
-		}
-		if ($var(tfam) != $var(ovm0)) {
-			$var(ovok) = 0;
-		}
-{{- end}}
+	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
+	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
+	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|500|503|504"))) {
+		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
-			$var(sk) = "lost_overflow_setup";
-			route(STAT_INC);
-			route(LOG_OK_R);
-			if ($var(logok) == 1) {
-				xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
-			}
-{{- if .Preempt}}
-{{.PreemptEnd}}
-			$dlg_var(pvn) = $null;
-{{- end}}
-{{- if .CAC}}
-{{.CapUnset}}
-{{- end}}
-			$dlg_var(trunk_id) = $var(trunkid);
-			$dlg_var(trunk_dyn) = $var(trunkdyn);
-			$dlg_var(trunk_ip) = $null;
-{{- if .CAC}}
-{{.CapSet}}
-{{- end}}
-			$dlg_var(to_trunk) = $du;
-			$dlg_var(msflags) = $var(msflags);
-{{- if .Multi}}
-			$dlg_var(tsock) = $var(tsock);
-			$dlg_var(tloc) = $var(tloc);
-			$dlg_var(tfam) = $var(tfam);
-{{- end}}
-{{- if .Realms}}
-			$dlg_var(trealm) = $var(trealm);
-{{- end}}
-			$dlg_var(failover) = $null;
-{{- if .Failover}}
-			if ($var(failover) == 1) {
-				$dlg_var(failover) = "1";
-				t_set_fr(0, 3000);
-			}
-{{- end}}
 			t_on_failure("MEDIA_FAIL");
-			if ($avp(lrt) != $null) {
-				t_on_branch("LOST_ROUTE");
-			}
 			$var(sockok) = 1;
 {{- if .Multi}}
 			if ($dlg_var(tsock) != $null && $dlg_var(tsock) != "") {
@@ -2156,13 +2179,6 @@ failure_route[MEDIA_FAIL] {
 				exit;
 			}
 			# the new branch could not be sent: the cleanup below frees the call slot and the media session
-		} else {
-			$var(sk) = "lost_overflow_unavailable";
-			route(STAT_INC);
-			route(LOG_OK_R);
-			if ($var(logok) == 1) {
-				xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call and the default trunk cannot (full, or its media settings differ)\n");
-			}
 		}
 	}
 {{- end}}

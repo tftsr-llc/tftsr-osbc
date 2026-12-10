@@ -73,7 +73,7 @@ func TestLoSTOverflowsWhenTheChosenTrunkIsFull(t *testing.T) {
 
 // The chosen trunk answers 503 or 408, or not at all: the call goes to the default trunk, where it is a whole call, and the chosen trunk hears nothing more of it.
 func TestLoSTOverflowsWhenTheChosenTrunkFailsAtSetup(t *testing.T) {
-	for _, how := range []string{"503", "408", "silent"} {
+	for _, how := range []string{"503", "500", "504", "408", "silent"} {
 		t.Run(how, func(t *testing.T) {
 			s := startLoST(t, 16, "", nil)
 			got := s.probe("lost-overflow:" + how)
@@ -239,9 +239,25 @@ func TestProbeDetectsAnOverflowBeforeThePreemption(t *testing.T) {
 	}
 }
 
+// A look at the registry that is wrong (here: it always sees a call to end) must not cost the call: at the gate nobody is found, and the call goes to the default trunk.
+func TestLoSTAnEmergencyCallThatFindsNobodyToEndAtTheGateOverflows(t *testing.T) {
+	s := startLoST(t, 16, "", func(f Files) {
+		weakenRoutes(t, f, `if (sht_iterator_next("pvpk")) {`, `if (sht_iterator_next("pvpk") || 1 == 1) {`)
+	}, preemptingPSAPB)
+	got := s.probe("lost-overflow:preempt")
+	s.wantOverflow(got, "e1=psap-b", "e2=carrier-a")
+	if n := s.stat("lost_overflow_setup"); n != 1 {
+		t.Errorf("lost_overflow_setup = %d, want 1", n)
+	}
+}
+
 func TestProbeDetectsNoOverflowWhenThereIsNothingToEnd(t *testing.T) {
+	// (with the gate's own fallback removed too, as the refusal at the gate is what the look at the registry prevents)
 	s := startLoST(t, 16, "", func(f Files) {
 		weakenRoutes(t, f, "if (isflagset(3) && $var(pvany) == 1) {", "if (isflagset(3)) {")
+		weaken(t, f, `if ($dlg_var(lovf) == "1") {
+			route(LOST_MOVE);`, `if ($dlg_var(lovf) == "never") {
+			route(LOST_MOVE);`)
 	}, preemptingPSAPB)
 	got := s.probe("lost-overflow:preempt")
 	t.Log(got)

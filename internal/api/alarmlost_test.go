@@ -389,3 +389,13 @@ func TestLostAlarmsRaisedBeforeARestartOfTheManagementServiceAreHeldAndKeepTheir
 		t.Errorf("%s", ids(c))
 	}
 }
+
+// A call that could not overflow, and was an emergency call, is an emergency refusal.
+func TestAnEmergencyCallThatCouldNotOverflowIsAnEmergencyRefusal(t *testing.T) {
+	for _, c := range emergencyCounters {
+		if c == "lost_overflow_unavailable_emergency" {
+			return
+		}
+	}
+	t.Error("lost_overflow_unavailable_emergency is not an emergency counter")
+}
