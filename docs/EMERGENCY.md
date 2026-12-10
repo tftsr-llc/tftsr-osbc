@@ -98,6 +98,7 @@ anchor the media on the relay. The script has no statement that edits any header
   the next line or between the name and the colon, with a comment or quotes around the value, repeated, or a `Content-Encoding` other than identity): nobody can read it
   for an address or a candidate, so the INVITE is refused with 488 rather than passed. The whole body is searched for such a header line, so it makes no difference
   how many parts there are or how deep the part is nested.
+- **Planned, not done (owner decision 2026-12-10):** the screening of sibling lines moves from this blocklist of address forms to a fail-closed allowlist. The limits below describe the blocklist that runs today.
 - Known limit: beside an SDP the relay reads itself, a sibling line that names an address as a decimal number (`x=167772161`) or in the two-group short form (`x=10.1`)
   is not refused, because it cannot be told from a phone number or from "floor 2.5". The dotted form, the three-group short form, the hexadecimal form
   (`0x0a000001`, `0xa000001`, `0xa.0.5`), the three-group form with a last group up to 65535, with any number of leading zeros (octal, as `inet_aton` reads
@@ -114,7 +115,7 @@ anchor the media on the relay. The script has no statement that edits any header
 **Limits of the guarantee (stated, not hidden).**
 - A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory, up to **8192 bytes** of body per call.
   Over that, the second copy carries a media-less SDP and none of the parts. The first 200 and the caller's ACK are what matter; this only shows when the
-  first 200 never arrived. Pinned by a test; raising the limit costs shared memory per call (an owner decision if the NG911 answers grow).
+  first 200 never arrived. Pinned by a test; raising the limit costs shared memory per call. **Planned, not done (owner decision 2026-12-10):** the limit becomes a configurable per-trunk setting with a higher default (about 32 KB); a 200 over the limit is refused and counted.
 - `SUBSCRIBE`, `NOTIFY`, `REFER` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items).
 - The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.
 - Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk
@@ -123,7 +124,7 @@ anchor the media on the relay. The script has no statement that edits any header
 **Topology hiding is not part of this guarantee, and is an owner decision.** The SBC does not hide the addresses of one side from the other in `Via`,
 `Record-Route` and `Contact` (the roadmap item and [AUDIOCODES-GAP-ANALYSIS.md](AUDIOCODES-GAP-ANALYSIS.md) section 5 give the cost: `topos` changes
 the addressing model of the whole test probe; `topoh` needs a per-install key). Whichever is chosen must keep the first two tables as they are: header
-passthrough wins over rewriting. Until the decision is made nothing here changes.
+passthrough wins over rewriting. Owner decision (2026-12-10): when topology hiding is built it hides internal addresses only (a rewrite of `Via`, `Record-Route` and `Contact`), not a full route-set encoding. It is planned and not implemented; until it is, nothing here changes.
 
 **How it is tested.** `internal/render/nena_test.go` (static: the script edits no guarded header, the History-Info exception cannot widen, the scanner
 sees each form of edit) and `internal/render/nena_integration_test.go` with the probe scenarios in `test/siprobe/nena.go` (live: `nena-plain`, `nena-marked` and `nena-final-*`

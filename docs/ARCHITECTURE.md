@@ -3,7 +3,7 @@
 ```
  GUI (React/TS) --+
  CLI (osbc-cli) --+--> API (Go, REST, OpenAPI) --> Config engine --> renders --> Kamailio, RTPEngine,
- 3rd-party -------+          |                          |                        nftables, keepalived
+ 3rd-party -------+          |                          |                        nftables, osbc-ha
                              +-- license package ------+  (session cap, feature gates)
 ```
 
