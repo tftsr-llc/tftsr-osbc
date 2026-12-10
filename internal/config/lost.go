@@ -27,6 +27,9 @@ type LoST struct {
 	DefaultTrunk string `json:"default_trunk"`
 	// MaxCacheSeconds caps how long an answer is kept.
 	MaxCacheSeconds int `json:"max_cache_seconds,omitempty"`
+	// Workers is how many processes of their own ask the sidecar: that many calls at most wait for an answer at once, a further one goes to the default
+	// trunk without a query.
+	Workers int `json:"workers,omitempty"`
 }
 
 // LoST defaults and bounds.
@@ -43,12 +46,17 @@ const (
 	MaxLoSTCacheSeconds     = 86400
 	EmergencyURIKeep        = "keep"
 	EmergencyURIRewrite     = "rewrite"
+	DefaultLoSTWorkers      = 16
+	MaxLoSTWorkers          = 64
 )
 
 // Timeout is how long one server may take, applying the default.
 func (l LoST) Timeout() time.Duration {
 	return time.Duration(orDefault(l.TimeoutMS, DefaultLoSTTimeoutMS)) * time.Millisecond
 }
+
+// WorkerCount is how many LoST workers there are, applying the default.
+func (l LoST) WorkerCount() int { return orDefault(l.Workers, DefaultLoSTWorkers) }
 
 // MaxCache is the cap on how long an answer is kept, applying the default.
 func (l LoST) MaxCache() time.Duration {
@@ -189,6 +197,8 @@ func (c Config) validateLoST() error {
 		return bad("lost: timeout_ms must be %d to %d", MinLoSTTimeoutMS, MaxLoSTTimeoutMS)
 	case l.MaxCacheSeconds != 0 && !inRange(l.MaxCacheSeconds, 1, MaxLoSTCacheSeconds):
 		return bad("lost: max_cache_seconds must be 1 to %d", MaxLoSTCacheSeconds)
+	case l.Workers != 0 && !inRange(l.Workers, 1, MaxLoSTWorkers):
+		return bad("lost: workers must be 1 to %d", MaxLoSTWorkers)
 	case !slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return t.Name == l.DefaultTrunk }):
 		return bad("lost: default_trunk must name a trunk: it takes every call the LoST answer does not place")
 	}

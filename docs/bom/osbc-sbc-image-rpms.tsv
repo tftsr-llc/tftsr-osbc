@@ -67,6 +67,7 @@ jansson	2.14-1.el9.0.1	aarch64	MIT	Rocky Enterprise Software Foundation
 json-c	0.14-11.el9	aarch64	MIT	Rocky Enterprise Software Foundation
 json-glib	1.6.6-1.el9_9.1	aarch64	LGPLv2+	Rocky Enterprise Software Foundation
 kamailio	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
+kamailio-http_client	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
 kamailio-tls	6.1.5-0.el9.rocky	aarch64	GPL-2.0	kamailio.org
 kbd	2.4.0-12.el9_8	aarch64	GPLv2+	Rocky Enterprise Software Foundation
 kbd-legacy	2.4.0-12.el9_8	noarch	GPLv2+	Rocky Enterprise Software Foundation

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Makes the LoST sidecar what its installed configuration says (docs/LOST.md), run by osbc-lost-setup.service after the apply helper has written
+# /etc/osbc-lost. With a configuration: it is checked, the unit's drop-in with the addresses it may reach is made, and the routing port is held and the
+# service restarted. Without one: the port is given up (nothing calls it any more) and the drop-in goes.
+set -eu
+bin=${OSBC_LOST_BIN:-/usr/sbin/osbc-lost}
+conf=${OSBC_LOST_CONFIG:-/etc/osbc-lost/osbc.json}
+dir=${OSBC_LOST_DROPIN_DIR:-/etc/systemd/system/osbc-lost.service.d}
+
+if [ ! -f "$conf" ]; then
+    systemctl stop osbc-lost.socket osbc-lost.service
+    rm -f "$dir/10-servers.conf"
+    systemctl daemon-reload
+    exit 0
+fi
+"$bin" check -config "$conf"
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.10-servers.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+"$bin" dropin -config "$conf" >"$tmp"
+chmod 0644 "$tmp"
+mv "$tmp" "$dir/10-servers.conf"
+systemctl daemon-reload
+# the port first: the signalling service must never call a port that nobody holds
+systemctl start osbc-lost.socket
+systemctl restart osbc-lost.service

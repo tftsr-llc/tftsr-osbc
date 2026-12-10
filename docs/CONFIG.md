@@ -87,9 +87,11 @@ kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   
 
 Present only with the `nena` license. An INVITE with an emergency marker from an address written in the configuration is exempt from the per-source and global INVITE limits and has caps of its own (`max_invite_per_sec`, default 500, and `max_invite_per_source_per_sec`, default half of it). See [EMERGENCY.md](EMERGENCY.md) for the markers, who may mark, and the tests.
 
-## `lost` (LoST routing, a paid feature; **not active yet**)
+## `lost` (LoST routing, a paid feature)
 
-**Not active yet.** The section is validated, but nothing acts on it: the management API and the CLI refuse it as a candidate and on import, a dry run included (501 `not_implemented`), and `osbc-render` renders nothing for it. Nothing with it is stored, so a downgrade cannot leave a store that the older build is unable to open. The design is in [LOST.md](LOST.md). It needs the `nena` and `lost` license features, and the `emergency` section.
+Routes emergency calls by the caller's location: see [LOST.md](LOST.md), which also says what is not built yet. It needs the `nena` and `lost` license features,
+and the `emergency` section. Without them a configuration with this section is not applied and the running configuration is kept. Applying it restarts the
+signalling service, except when only the sidecar's settings change.
 
 ```json
 "lost": {
@@ -105,16 +107,17 @@ Present only with the `nena` license. An INVITE with an emergency marker from an
 | `tls_context` | The [TLS context](#listen-tls-tls_contexts) whose `ca_file` verifies the `https` servers; its certificate and key, if set, are presented to them (mutual TLS). Required with an `https` server, refused without one. |
 | `insecure_http` | `true` allows `http` servers: the caller's location then travels in the clear. |
 | `service` | The service URN to ask for when a call has none (an emergency number was dialled): `urn:service:` and lower-case labels, at most 128 characters. |
-| `timeout_ms` | How long one server may take to answer: 100 to 1500, default 800. |
+| `timeout_ms` | How long one server may take to answer: 100 to 1500, default 800. With more than one server at most 1000 is used, so that the next one can still be asked within the total of 1.5 s. |
 | `default_trunk` | Required: the trunk that takes every call the LoST answer does not place. |
 | `max_cache_seconds` | The longest an answer is kept: 1 to 86400, default 3600. |
+| `workers` | How many processes ask the sidecar: 1 to 64, default 16. At most this many calls wait for an answer at once; a further one goes to `default_trunk` without a query. See [LOST.md](LOST.md). |
 
 Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 
 | Field | Meaning |
 |---|---|
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
-| `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk`. |
+| `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
 
 ## `listen` TLS, `tls_contexts[]`
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -23,6 +24,10 @@ type server struct {
 	failures int
 	probing  bool // a probe goroutine runs
 	open     bool // the circuit breaker: no call is sent until a probe succeeds
+	// timeouts holds the queries in a row that the server did not answer in its whole time: from the threshold on, calls pass it by but for one every
+	// probe interval (retryAt). A probe says nothing about that: it asks something else, which a slow server may answer at once.
+	timeouts []cacheKey // the different queries among them: one location that the server stalls on, asked again and again, counts once
+	retryAt  time.Time
 }
 
 type answer struct {
@@ -83,13 +88,13 @@ func (r *Router) ask(ctx context.Context, url string, query []byte) (response, e
 }
 
 // find asks the servers in their order until one answers. An answer about the query itself is final.
-func (r *Router) find(ctx context.Context, query []byte) (response, error) {
+func (r *Router) find(ctx context.Context, key cacheKey, query []byte) (response, error) {
 	last := errUnreachable // every breaker open
 	for _, s := range r.servers {
 		if ctx.Err() != nil {
 			return response{}, errTimeout
 		}
-		if r.isOpen(s) {
+		if r.skip(s) {
 			continue
 		}
 		start := time.Now()
@@ -103,6 +108,9 @@ func (r *Router) find(ctx context.Context, query []byte) (response, error) {
 		case errors.Is(err, errRedirect):
 		case errors.Is(err, errTimeout) && time.Since(start) < r.serverTimeout:
 			// the budget or the caller ended the attempt before the server had its whole time
+		case errors.Is(err, errTimeout):
+			r.timedOut(s, key)
+			r.failed(s)
 		default:
 			r.failed(s)
 		}
@@ -111,16 +119,39 @@ func (r *Router) find(ctx context.Context, query []byte) (response, error) {
 	return response{}, last
 }
 
-func (r *Router) isOpen(s *server) bool {
+// skip says whether a call passes the server by. A slow server is let one call through when its pause is over, and the pause starts again with it.
+func (r *Router) skip(s *server) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return s.open
+	if s.open {
+		return true
+	}
+	if len(s.timeouts) < r.breakerFailures {
+		return false
+	}
+	now := r.now()
+	if now.Before(s.retryAt) {
+		return true
+	}
+	s.retryAt = now.Add(r.probeInterval)
+	return false
+}
+
+func (r *Router) timedOut(s *server, key cacheKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(s.timeouts) >= r.breakerFailures || slices.Contains(s.timeouts, key) {
+		return
+	}
+	if s.timeouts = append(s.timeouts, key); len(s.timeouts) >= r.breakerFailures {
+		s.retryAt = r.now().Add(r.probeInterval)
+	}
 }
 
 func (r *Router) succeeded(s *server) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s.failures, s.open = 0, false
+	s.failures, s.open, s.timeouts = 0, false, nil
 }
 
 // failed counts a failure. Enough of them in a row start a probe, and only a failed probe opens the breaker: a caller chooses what is

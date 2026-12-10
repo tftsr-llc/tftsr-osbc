@@ -236,3 +236,24 @@ func TestLoSTIsPartOfTheSharedConfiguration(t *testing.T) {
 		t.Fatalf("%v: the lost section did not come back: %+v", err, got.LoST)
 	}
 }
+
+// A LoST query holds a worker of its own group for as long as it takes: how many there are decides how many calls can be waiting for an answer.
+func TestLoSTWorkers(t *testing.T) {
+	if n := (LoST{}).WorkerCount(); n != DefaultLoSTWorkers || DefaultLoSTWorkers != 16 {
+		t.Errorf("default %d", n)
+	}
+	for n, ok := range map[int]bool{1: true, 8: true, MaxLoSTWorkers: true, -1: false, MaxLoSTWorkers + 1: false} {
+		c := lostConfig()
+		c.LoST.Workers = n
+		err := c.Validate()
+		if (err == nil) != ok {
+			t.Errorf("workers %d: %v", n, err)
+		}
+		if ok && c.LoST.WorkerCount() != n {
+			t.Errorf("workers %d: %d", n, c.LoST.WorkerCount())
+		}
+		if !ok && err != nil && !strings.Contains(err.Error(), "workers") {
+			t.Errorf("workers %d: %v", n, err)
+		}
+	}
+}

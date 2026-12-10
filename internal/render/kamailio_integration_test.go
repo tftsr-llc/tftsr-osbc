@@ -5,6 +5,7 @@
 package render
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -36,8 +37,8 @@ func run(timeout time.Duration, dir string, env []string, name string, args ...s
 	return string(out), err
 }
 
-// image is built by `make sbc-image`: pinned Kamailio plus our RTPEngine RPM.
-const image = "osbc-sbc:dev"
+// image is built by `make sbc-image`: pinned Kamailio plus our RTPEngine RPM. OSBC_SBC_IMAGE names another tag, so that two runs need not share one.
+var image = cmp.Or(os.Getenv("OSBC_SBC_IMAGE"), "osbc-sbc:dev")
 
 // mkFixtureDir makes a scratch directory under the package directory (a VM-backed Docker, Colima or Docker Desktop, shares only the home
 // directory, so t.TempDir() is no use) and returns its absolute path. It is removed with the test. The containers run with every capability

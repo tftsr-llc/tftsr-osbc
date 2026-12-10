@@ -5,8 +5,10 @@ package cfgstore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/netip"
@@ -52,6 +54,10 @@ var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 // not read its drop-ins again on SIGHUP, which only rotates the files). Lowering the retention deletes the older entries at that restart. The helper does not
 // write the drop-in itself: what it writes is a number.
 var restartJournalCommand = []string{"/usr/bin/systemctl", "start", "osbc-journal-retention.service"}
+
+// lostSetupCommand runs the unit that makes the LoST sidecar what its installed configuration says (packaging/sbc/osbc-lost-setup): the helper has no
+// network to resolve the servers' names with and does not write unit drop-ins.
+var lostSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-lost-setup.service"}
 
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
@@ -118,6 +124,11 @@ type SystemApplier struct {
 	// is kept for the caller: TakeJournalRestartFailed. Nil does nothing.
 	RestartJournal func(context.Context) error
 
+	// LoSTSetup makes the LoST sidecar what the installed files say: running, with its port held, when its configuration is there, and stopped when it is
+	// not (osbc-lost-setup.service). It runs before the signalling service that calls the sidecar is restarted, and after the restart that stops calling
+	// it. Nil does nothing.
+	LoSTSetup func(context.Context) error
+
 	journalFailed atomic.Bool
 }
 
@@ -140,6 +151,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		FirewallUnload:    func(ctx context.Context) error { return run(ctx, firewallUnloadCommand) },
 		HAService:         haService,
 		RestartJournal:    func(ctx context.Context) error { return run(ctx, restartJournalCommand) },
+		LoSTSetup:         func(ctx context.Context) error { return run(ctx, lostSetupCommand) },
 	}
 }
 
@@ -282,6 +294,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	if err != nil {
 		return err
 	}
+	if err := addLoSTTLSFiles(a.Root, c, files); err != nil {
+		return err
+	}
 	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit
 	// that was made on a configuration with none), and with nothing waiting the host is left alone
 	if a.Network != nil {
@@ -322,6 +337,22 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		*journal = true
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
+	// The sidecar's files are not the signalling service's or the relay's: a change of them alone drops no call.
+	lostChanged := false
+	changed = slices.DeleteFunc(slices.Clone(changed), func(f string) bool {
+		own := slices.Contains(lostFiles, f)
+		lostChanged = lostChanged || own && (f != render.LoSTConfigFile || lostSettings(old[f]) != lostSettings(files[f]))
+		return own
+	})
+	hadLoST := old[render.LoSTConfigFile] != ""
+	lostSetup := func() error {
+		if a.LoSTSetup == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		defer cancel()
+		return a.LoSTSetup(ctx)
+	}
 	localRelay := a.RestartMedia != nil && render.LocalRelay(c) // a relay on another host is not ours to restart
 	relayDown := func() bool {
 		if !localRelay || a.MediaDown == nil {
@@ -340,6 +371,30 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		defer cancel()
 		return f(ctx)
 	}
+	undone := false // the previous files are back: only then are the previous rules those of the file on disk
+	undo := func(why error) error {
+		if rerr := deploy.Restore(a.Root, old); rerr != nil {
+			return fmt.Errorf("%w; and the previous files could not be put back: %w", why, rerr)
+		}
+		undone = true
+		return why
+	}
+	// lostFailed puts the previous files back after a failed set-up of the sidecar, and sets it up on them.
+	lostFailed := func(why error) error {
+		err := undo(fmt.Errorf("the LoST sidecar was not set up: %w", why))
+		if undone {
+			if e := lostSetup(); e != nil {
+				err = fmt.Errorf("%w; and not on the previous files either: %w", err, e)
+			}
+		}
+		return err
+	}
+	// alone: nothing else changes with it, so there is no restart it has to come before
+	if lostChanged && (len(changed) == 0 || len(changed) == 1 && changed[0] == "osbc.nft") {
+		if err := lostSetup(); err != nil {
+			return lostFailed(err)
+		}
+	}
 	if len(changed) == 0 {
 		// The rules are loaded again: the file is the one that was loaded (nft takes it as one transaction, so this is harmless), and it puts the
 		// rules back after something flushed the ruleset or the helper stopped between installing the file and loading it.
@@ -357,14 +412,6 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 			}
 		}
 		return nil
-	}
-	undone := false // the previous files are back: only then are the previous rules those of the file on disk
-	undo := func(why error) error {
-		if rerr := deploy.Restore(a.Root, old); rerr != nil {
-			return fmt.Errorf("%w; and the previous files could not be put back: %w", why, rerr)
-		}
-		undone = true
-		return why
 	}
 	// The rules are loaded before the services restart (the unit checks them, and a load is one transaction), and put back, with the files, when
 	// the services do not come up. A change of the rules alone restarts nothing: it does not touch the signalling, and a restart drops its calls.
@@ -404,6 +451,16 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	}
 	if err := loadFirewall(); err != nil {
 		return undo(fmt.Errorf("the firewall rules did not load: %w", err))
+	}
+	// Before the restart: the signalling service must not call a port nobody holds.
+	if c.LoST != nil && lostChanged {
+		if err := lostSetup(); err != nil {
+			err = lostFailed(err)
+			if e := firewallBack(); e != nil {
+				err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
+			}
+			return err
+		}
 	}
 	// The relay is restarted when its file changed, or when it is not running (an earlier apply may have left it down, and Kamailio
 	// would then start against a relay that is not there).
@@ -458,6 +515,11 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
 		// cannot keep Kamailio (the signalling) down too.
 		var errs []error
+		if lostChanged && undone {
+			if e := lostSetup(); e != nil {
+				errs = append(errs, e)
+			}
+		}
 		if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
 			if e := restartMedia(); e != nil {
 				errs = append(errs, e)
@@ -472,6 +534,65 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 			err = fmt.Errorf("%w; and they did not restart on the previous files either: %w", err, errors.Join(errs...))
 		}
 		return err
+	}
+	// LoST routing is gone: the signalling service no longer calls the sidecar, which is stopped. A failure is no reason to undo the change.
+	if c.LoST == nil && hadLoST {
+		if err := lostSetup(); err != nil {
+			log.Printf("cfgstore: the LoST sidecar was not stopped (osbc-lost-setup.service): %v", err)
+		}
+	}
+	return nil
+}
+
+// lostSettings is what the sidecar reads of its configuration document: the lost section and the trunks' names and LoST URIs. The rest of the document
+// changing is no reason to restart it, and with that to resolve its servers' names again, which would let a failing DNS block an unrelated change.
+func lostSettings(document string) string {
+	var c config.Config
+	if json.Unmarshal([]byte(document), &c) != nil {
+		return document
+	}
+	s := config.Config{LoST: c.LoST}
+	for _, t := range c.Trunks {
+		s.Trunks = append(s.Trunks, config.Trunk{Name: t.Name, LoSTURIs: t.LoSTURIs})
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return document
+	}
+	return string(b)
+}
+
+// lostFiles are the generated names of the sidecar's files.
+var lostFiles = []string{render.LoSTConfigFile, render.LoSTCAFile, render.LoSTCertificateFile, render.LoSTPrivateKeyFile}
+
+// maxTLSFile bounds a file of a TLS context that is copied.
+const maxTLSFile = 1 << 20
+
+// addLoSTTLSFiles adds to files the sidecar's copies of the files of the TLS context of the LoST servers, read from where the configuration names them
+// under root.
+func addLoSTTLSFiles(root string, c config.Config, files render.Files) error {
+	if c.LoST == nil || c.LoST.TLSContext == "" {
+		return nil
+	}
+	i := slices.IndexFunc(c.TLSContexts, func(t config.TLSContext) bool { return t.Name == c.LoST.TLSContext })
+	if i < 0 {
+		return nil // Validate has refused it
+	}
+	t := c.TLSContexts[i]
+	for name, path := range map[string]string{render.LoSTCAFile: t.CAFile, render.LoSTCertificateFile: t.CertificateFile, render.LoSTPrivateKeyFile: t.PrivateKeyFile} {
+		if path == "" {
+			continue
+		}
+		f, err := os.Open(filepath.Join(root, path)) //nolint:gosec // a validated file name in /etc/osbc/tls
+		if err != nil {
+			return fmt.Errorf("the TLS context of the LoST servers: %w", err)
+		}
+		b, err := io.ReadAll(io.LimitReader(f, maxTLSFile+1))
+		_ = f.Close()
+		if err != nil || len(b) > maxTLSFile {
+			return fmt.Errorf("the TLS context of the LoST servers: %s cannot be read or is too large: %w", path, err)
+		}
+		files[name] = string(b)
 	}
 	return nil
 }

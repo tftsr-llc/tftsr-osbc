@@ -43,19 +43,6 @@ func TestLoSTNeedsTheNENAAndLoSTFeatures(t *testing.T) {
 	}
 }
 
-// Until the routing exists, a licensed host must not take the section and then route as if it were not there.
-func TestLoSTIsRefusedAsNotImplemented(t *testing.T) {
-	f, err := KamailioFor(lostRenderConfig(), licenseWith(license.FeatureNENA, license.FeatureLoST))
-	if !errors.Is(err, ErrNotImplemented) || errors.Is(err, ErrNotLicensed) || f != nil {
-		t.Fatalf("files %d, err %v, want ErrNotImplemented and no files", len(f), err)
-	}
-	for _, s := range []string{"not implemented yet", "LoST", "lost"} {
-		if !strings.Contains(err.Error(), s) {
-			t.Errorf("%q does not say %q", err, s)
-		}
-	}
-}
-
 // An invalid section is reported as invalid whatever the license.
 func TestAnInvalidLoSTSectionIsInvalidFirst(t *testing.T) {
 	c := lostRenderConfig()

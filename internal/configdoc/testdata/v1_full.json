@@ -142,7 +142,8 @@
       "service": "urn:service:sos",
       "timeout_ms": 500,
       "default_trunk": "carrier-a",
-      "max_cache_seconds": 600
+      "max_cache_seconds": 600,
+      "workers": 8
     },
     "routes": [
       {

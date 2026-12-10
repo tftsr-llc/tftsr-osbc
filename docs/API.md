@@ -117,8 +117,7 @@ process owns the directory).
 
 - **Edit.** `PUT /v1/config/candidate` takes `{revision, config}`; the document is read strictly (no unknown field at any depth) and must
   pass the configuration's own validation. `revision` is the one read last (0 for the first edit): two editors cannot overwrite each other
-  unseen, the second gets 409 `conflict` and reads again. `DELETE /v1/config/candidate?revision=N` discards it. A `lost` section is refused here and on import, 501
-  `not_implemented`: LoST routing is not active yet ([CONFIG.md](CONFIG.md)).
+  unseen, the second gets 409 `conflict` and reads again. `DELETE /v1/config/candidate?revision=N` discards it.
 - **Diff.** `GET /v1/config/diff` is a unified diff of the canonical forms of the candidate and the running configuration (empty when they
   are the same).
 - **Commit.** `POST /v1/config/commit {revision, confirm_seconds?}` makes the candidate live through the applier and records a version.
