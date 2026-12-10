@@ -99,7 +99,7 @@ func i3ElementOK(s string) bool {
 // repeated in the message: it may hold a password.
 func (c Config) validateI3Logging() error {
 	l := c.I3Logging
-	if lostDereferences(c.LoST) && c.LoST != nil && l == nil {
+	if c.LoST != nil && l == nil && lostDereferences(c.LoST) {
 		return bad("lost: fetching a location by reference needs i3_logging: the dereference is logged to a Logging Service")
 	}
 	if l == nil {
