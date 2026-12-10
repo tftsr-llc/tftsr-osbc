@@ -128,7 +128,7 @@ A call routed by location whose chosen trunk is not `default_trunk` goes to `def
 1. **Before anything is sent.** The chosen trunk would refuse the call: it is at `max_calls`, over `max_cps`, has no verified TLS certificate, or has no address that is up.
    The call is set up again for the default trunk (admission, TLS gate, media as for any call to it), with the Request-URI the caller sent (the chosen
    trunk's rewrite is undone). Counter `lost_overflow_cac`; the chosen trunk's refusal counters are not raised, the call was not refused.
-2. **After the INVITE was sent.** The chosen trunk (after its own alternate addresses) answers 408, 500, 503 or 504 (a proxy in front of a PSAP says 500 and 504 for 503 and 408), or does not answer within 3 s, and has not rung
+2. **After the INVITE was sent.** The chosen trunk (after its own alternate addresses, which a call routed by location also tries on 500 and 504) answers 408, 500, 503 or 504 (a proxy in front of a PSAP says 500 and 504 for 503 and 408), or does not answer within 3 s, and has not rung
    (no provisional reply but 100). The call keeps its call slot and its media session and goes to the default trunk as a new branch; its call count moves from
    the chosen trunk's profile to the default trunk's. The 3 s are the chosen trunk's only: the default trunk has the normal timers. Counter `lost_overflow_setup`. A call that rang is not sent on (it would ring twice), and a cancelled
    call is sent nowhere. The caller is told 500 where the last trunk said 503 (a proxy does not forward 503), 408 as it was.
@@ -145,7 +145,7 @@ INVITE are absorbed by the transaction (no further INVITE goes anywhere), and a 
 **Order with preemption.** An emergency call (strong marker) that finds the chosen trunk at its limit first ends a regular call on that trunk when the trunk's registry holds
 one (the PSAP of the location is where the call belongs). When the registry is empty the call overflows to the default trunk, where that trunk's own admission,
 preemption included, applies. A weak marker never preempts, so it overflows. (The look at the registry is read only; if the call that it saw has gone by the time
-the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either.) Preemption done on the chosen trunk before an overflow is by design not undone. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
+the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either. If the default trunk is at its limit too, the call ends a regular call there, once.) Preemption done on the chosen trunk before an overflow is by design not undone. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
 
 Not overflowed: a call that was not routed by location, and a call that the chosen trunk refuses for another reason than the four of the first case.
 

@@ -2039,6 +2039,10 @@ route[LOST_MOVE] {
 	if ($var(ovfno) == 0 && $var(msflags) == $var(ovm0)) {
 		$var(ovok) = 1;
 	}
+	# the default trunk's cap check wants a call ended: only the gate can do it
+	if ($var(ovpv) != 0 && $var(ovgate) != 1) {
+		$var(ovok) = 0;
+	}
 {{- if .Realms}}
 	$var(ovm0) = "";
 	if ($dlg_var(trealm) != $null) {
@@ -2060,7 +2064,7 @@ route[LOST_MOVE] {
 	if ($var(ovok) == 0) {
 		$var(sk) = "lost_overflow_unavailable";
 		route(STAT_INC);
-		if (isflagset(2)) {
+		if (isflagset(2) && $var(ovgate) != 1) {
 			$var(sk) = "lost_overflow_unavailable_emergency";
 			route(STAT_INC);
 		}
@@ -2077,7 +2081,7 @@ route[LOST_MOVE] {
 		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
 	}
 {{- if .Preempt}}
-	$var(pvneed) = 0;
+	$var(pvneed) = $var(ovpv);
 {{.PreemptEnd}}
 	$dlg_var(pvn) = $null;
 {{- end}}
@@ -2122,7 +2126,7 @@ failure_route[MEDIA_FAIL] {
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
 	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
-	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"))) {
+	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"){{if .LoSTOverflow}} || ($dlg_var(lovf) != $null && t_check_status("500|504")){{end}})) {
 		if (ds_next_dst()) {
 {{- if .TLSAlt}}
 			route(TLSALTNEXT);
@@ -2866,7 +2870,7 @@ func overflowRoute(c config.Config) string {
 	b.WriteString("\n# route[DISPATCH_OVF]: in failure_route[MEDIA_FAIL], the setup of the default trunk for a call that the chosen trunk could not take ($ru is the caller's own).\n")
 	b.WriteString("# $var(ovfno) = 1 when the default trunk would refuse the call: the caller of the route leaves the call as it is. Nothing here answers the caller.\nroute[DISPATCH_OVF] {\n")
 	b.WriteString(dispatchInit(c))
-	b.WriteString("\t$avp(lrt) = $null;\n\t$var(retx) = 0;\n\t$var(lostcall) = 1;\n\t$var(ovfno) = 0;\n")
+	b.WriteString("\t$avp(lrt) = $null;\n\t$var(ovpv) = 0;\n\t$var(retx) = 0;\n\t$var(lostcall) = 1;\n\t$var(ovfno) = 0;\n")
 	fmt.Fprintf(&b, "\t$var(rt) = \"%s\";\n", c.LoST.DefaultTrunk)
 	for _, t := range c.Trunks {
 		if t.Name == c.LoST.DefaultTrunk {

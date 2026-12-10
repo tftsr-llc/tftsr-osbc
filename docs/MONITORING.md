@@ -72,7 +72,7 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `kind` | Meaning |
 |---|---|
 | `lost_overflow_cac` | the trunk LoST chose was full, and the call went to `default_trunk` |
-| `lost_overflow_setup` | the chosen trunk answered 408 or 503, or did not answer, and the call went to `default_trunk` |
+| `lost_overflow_setup` | the chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504, or did not answer, and the call went to `default_trunk` |
 | `lost_overflow_unavailable` | an overflow was needed and was not possible: the default trunk was full, or its media settings differ from the chosen trunk's |
 | `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |

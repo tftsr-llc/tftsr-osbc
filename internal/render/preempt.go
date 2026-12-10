@@ -374,11 +374,16 @@ func preemptGate(c config.Config, ns []int) string {
 	if overflowOn(c) {
 		// Nobody could be ended (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile): a call routed by location goes to the
 		// default trunk, with the media session it has, instead of being refused. The destination was set by the route; the send socket is the default trunk's.
-		b.WriteString("\t\tif ($dlg_var(lovf) == \"1\") {\n\t\t\troute(LOST_MOVE);\n\t\t\tif ($var(ovok) == 1) {\n")
+		b.WriteString("\t\tif ($dlg_var(lovf) == \"1\") {\n\t\t\t$var(ovgate) = 1;\n\t\t\troute(LOST_MOVE);\n\t\t\t$var(ovgate) = 0;\n\t\t\tif ($var(ovok) == 1) {\n")
 		if len(c.Listen.All()) > 1 {
 			b.WriteString("\t\t\t\tif ($dlg_var(tsock) != $null && $dlg_var(tsock) != \"\") {\n\t\t\t\t\tif (!set_send_socket(\"$dlg_var(tsock)\")) {\n\t\t\t\t\t\t$var(sockok) = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n")
 		}
-		b.WriteString("\t\t\t\treturn;\n\t\t\t}\n\t\t}\n")
+		// the default trunk may want a call ended too: once, and with no further overflow (the call's state says it was used)
+		b.WriteString("\t\t\t\t$var(pvdone) = 0;\n")
+		for _, n := range ns {
+			fmt.Fprintf(&b, "\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t}\n", n, n)
+		}
+		b.WriteString("\t\t\t\tif ($var(pvneed) == 0 || $var(pvdone) == 1) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n")
 	}
 	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")

@@ -134,7 +134,8 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 		`$dlg_var(trunk_id) = $var(trunkid);`, `$dlg_var(to_trunk) = $du;`, `$dlg_var(trunk_ip) = $null;`,
 		`unset_dlg_profile("cap_1");`, // the call count moves with the call
 		"t_reset_fr();",               // the 3 s of the chosen trunk is not the default trunk's
-		"$var(pvneed) = 0;",           // what the chosen trunk's cap check noted is not the default trunk's
+		"$var(pvneed) = $var(ovpv);",  // the default trunk's own need replaces what the chosen trunk noted
+		"$var(ovgate) != 1",           // from the gate the refusal is counted by the gate alone
 	} {
 		wantIn(t, "LOST_MOVE", move, p)
 	}
@@ -290,4 +291,32 @@ func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantIn(t, "kamailio.cfg", f["kamailio.cfg"], `status != 100 && $dlg_var(failover) == "1") {`)
+}
+
+// At the gate a call that finds nobody to end on the chosen trunk goes to the default trunk, and when that one is at its limit too it ends a regular call there (the
+// need the default trunk's cap check notes is kept and served by the gate); in the failure route, where nothing can be ended, the same need makes the overflow unavailable.
+func TestTheGateServesTheDefaultTrunksPreemptionNeed(t *testing.T) {
+	cfg, routes := overflowFiles(t, func(c *config.Config) { c.Trunks[1].MaxCalls, c.Trunks[1].Preemption = 3, true })
+	ovf := block(t, routes, "route[DISPATCH_OVF] {")
+	wantIn(t, "DISPATCH_OVF", ovf, "$var(ovpv) = 0;", "$var(ovpv) = 2;")
+	if strings.Contains(ovf, "$var(pvneed)") {
+		t.Error("DISPATCH_OVF sets the need itself")
+	}
+	gate := block(t, cfg+"\n"+routes, "route[PREEMPT_GATE] {")
+	i := strings.Index(gate, "route(LOST_MOVE);")
+	if i < 0 {
+		t.Fatalf("no overflow in the gate:\n%s", gate)
+	}
+	wantIn(t, "gate", gate[i:], "$var(ovgate) = 0;", "if ($var(pvneed) == 2) {", "route(PREEMPT_2);")
+	wantIn(t, "gate", gate[:i], "$var(ovgate) = 1;")
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`)
+}
+
+// The alternate addresses of a trunk are tried on the codes the overflow takes, for a call routed by location only.
+func TestTheAlternatesAreTriedOnTheOverflowCodesForALoSTCall(t *testing.T) {
+	cfg, _ := overflowFiles(t, func(c *config.Config) {
+		c.Trunks[2].Host, c.Trunks[2].Sources = "198.51.100.77", nil
+		c.Trunks[2].Alternates = []config.Alternate{{Host: "198.51.100.88", Port: 5060}}
+	})
+	wantIn(t, "MEDIA_FAIL", block(t, cfg, "failure_route[MEDIA_FAIL] {"), `t_check_status("408|503") || ($dlg_var(lovf) != $null && t_check_status("500|504"))`)
 }

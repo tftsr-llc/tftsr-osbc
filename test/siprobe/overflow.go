@@ -13,6 +13,7 @@ package main
 //	lost-overflow:cancelfirst the caller cancels while the chosen trunk has not answered, which then answers 503: the default trunk gets nothing
 //	lost-overflow:retx       the chosen trunk answers 503 and the caller sends its INVITE again, twice: no further INVITE goes anywhere
 //	lost-overflow:count      like 503, and then the call counts of the profiles are read by the test (the call stands)
+//	lost-overflow:preempt2   the chosen trunk (psap-b) is full of emergency calls, the default trunk (carrier-a) of one regular call: the next emergency call ends that call and goes there
 //	lost-overflow:preempt    an emergency call at the limit of psap-b ends a regular call there; the next, with none to end, goes to carrier-a
 
 import (
@@ -146,6 +147,8 @@ func (e *env) lostOverflow(kind string) string {
 		return e.ovRetx(t)
 	case "preempt":
 		return e.ovPreempt(t)
+	case "preempt2":
+		return e.ovPreempt2(t)
 	}
 	return "ERROR unknown overflow scenario " + kind
 }
@@ -349,4 +352,36 @@ func (e *env) ovPreempt(t *lostTrunks) string {
 		return out + fmt.Sprintf(" e2=none final=%s", e.ovFinal("ovp2", time.Second))
 	}
 	return out + fmt.Sprintf(" e2=%s", n2)
+}
+
+// ovPreempt2: a regular call stands on carrier-a (one call at most, preemption on), an emergency call fills psap-b (the same); the next emergency call by location
+// finds psap-b full, nobody to end there, and carrier-a full of a call it may end.
+func (e *env) ovPreempt2(t *lostTrunks) string {
+	cr := &call{id: "ovq0", fromTag: "fovq0", ip: e.ip}
+	e.caller.send(sbcPort, e.lostInvite(cr, "regularA", ""))
+	n0, inv0 := t.invite("ovq0", 6*time.Second)
+	if inv0 == "" {
+		return "regular=none"
+	}
+	e.ovStand(t, n0, inv0, "ovq0")
+	e.ovStart("ovq1", "urn", "geo=10")
+	n1, inv1 := t.invite("ovq1", 6*time.Second)
+	if inv1 == "" {
+		return fmt.Sprintf("regular=%s e0=none", n0)
+	}
+	e.ovStand(t, n1, inv1, "ovq1")
+	e.ovStart("ovq2", "urn", "geo=10")
+	n2, inv2 := t.invite("ovq2", 6*time.Second)
+	if inv2 == "" {
+		return fmt.Sprintf("regular=%s e0=%s e1=none final=%s", n0, n1, e.ovFinal("ovq2", time.Second))
+	}
+	byeTrunk := t.peers[n0].recvMatching(2*time.Second, forCall("ovq0", isRequest("BYE")))
+	if byeTrunk != "" {
+		t.peers[n0].send(sbcPort, e.ovReply(t, n0, byeTrunk, "200 OK", "", false))
+	}
+	byeCaller := e.caller.recvMatching(2*time.Second, forCall("ovq0", isRequest("BYE")))
+	if byeCaller != "" {
+		e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(byeCaller, "200 OK", "", false), "TRUNKIP", e.ip)))
+	}
+	return fmt.Sprintf("regular=%s e0=%s e1=%s byeTrunk=%v byeCaller=%v", n0, n1, n2, byeTrunk != "", byeCaller != "")
 }

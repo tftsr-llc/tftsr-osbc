@@ -251,17 +251,51 @@ func TestLoSTAnEmergencyCallThatFindsNobodyToEndAtTheGateOverflows(t *testing.T)
 	}
 }
 
+// The look at the registry of the chosen trunk sees a call that is gone (here: it always does), nobody is found at the gate, and the default trunk is at its limit
+// with a regular call: the emergency call ends that one there, and is counted once as nothing refused.
+func TestLoSTAnEmergencyCallAtTheGateEndsARegularCallOnTheDefaultTrunk(t *testing.T) {
+	s := startLoST(t, 16, "", func(f Files) {
+		weakenRoutes(t, f, `if (sht_iterator_next("pvpk")) {`, `if (sht_iterator_next("pvpk") || 1 == 1) {`)
+	}, func(c *config.Config) {
+		c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 1, true
+		c.Trunks[1].MaxCalls, c.Trunks[1].Preemption = 1, true
+	})
+	got := s.probe("lost-overflow:preempt2")
+	s.wantOverflow(got, "regular=carrier-a e0=psap-b e1=carrier-a byeTrunk=true byeCaller=true")
+	for _, name := range []string{"cac_refused_emergency", "preempt_failed", "lost_overflow_unavailable_emergency", "lost_overflow_unavailable"} {
+		if n := s.stat(name); n != 0 {
+			t.Errorf("%s = %d, want 0", name, n)
+		}
+	}
+	if n := s.stat("lost_overflow_setup"); n != 1 {
+		t.Errorf("lost_overflow_setup = %d, want 1", n)
+	}
+}
+
 func TestProbeDetectsNoOverflowWhenThereIsNothingToEnd(t *testing.T) {
 	// (with the gate's own fallback removed too, as the refusal at the gate is what the look at the registry prevents)
 	s := startLoST(t, 16, "", func(f Files) {
 		weakenRoutes(t, f, "if (isflagset(3) && $var(pvany) == 1) {", "if (isflagset(3)) {")
-		weaken(t, f, `if ($dlg_var(lovf) == "1") {
-			route(LOST_MOVE);`, `if ($dlg_var(lovf) == "never") {
-			route(LOST_MOVE);`)
+		weaken(t, f, "if ($dlg_var(lovf) == \"1\") {\n\t\t\t$var(ovgate) = 1;", "if ($dlg_var(lovf) == \"never\") {\n\t\t\t$var(ovgate) = 1;")
 	}, preemptingPSAPB)
 	got := s.probe("lost-overflow:preempt")
 	t.Log(got)
 	if !strings.Contains(got, "e2=none") {
 		t.Fatalf("the probe does not see an emergency call refused with nobody to end: %q", got)
+	}
+}
+
+func TestProbeDetectsAGateThatCannotServeTheDefaultTrunksNeed(t *testing.T) {
+	s := startLoST(t, 16, "", func(f Files) {
+		weakenRoutes(t, f, `if (sht_iterator_next("pvpk")) {`, `if (sht_iterator_next("pvpk") || 1 == 1) {`)
+		weakenAll(t, f, "$var(ovgate) = 1;", "$var(ovgate) = 0;")
+	}, func(c *config.Config) {
+		c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 1, true
+		c.Trunks[1].MaxCalls, c.Trunks[1].Preemption = 1, true
+	})
+	got := s.probe("lost-overflow:preempt2")
+	t.Log(got)
+	if !strings.Contains(got, "e1=none") {
+		t.Fatalf("the probe does not see the call refused at the gate: %q", got)
 	}
 }

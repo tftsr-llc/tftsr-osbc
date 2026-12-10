@@ -159,6 +159,8 @@ func (e *env) lostInvite(c *call, kind, loc string) string {
 		ruri = fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort)
 	case "933":
 		ruri = fmt.Sprintf("sip:933@%s:%d", e.ip, sbcPort)
+	case "regularA": // a regular call to the default trunk (the route of the prefix 1)
+		ruri, extra = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), ""
 	case "regular":
 		ruri, extra = fmt.Sprintf("sip:7001@%s:%d", e.ip, sbcPort), ""
 	case "callback":

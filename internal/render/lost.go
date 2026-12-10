@@ -106,12 +106,12 @@ func overflowSnippet(c config.Config, t config.Trunk, in string) string {
 var refusal503 = regexp.MustCompile(`(?m)^([ \t]*)sl_send_reply\("503", "Service Unavailable"\);\n[ \t]*exit;`)
 
 // pvNeed is what the cap check sets for an emergency call that wants a call ended.
-var pvNeed = regexp.MustCompile(`\$var\(pvneed\) = \d+;`)
+var pvNeed = regexp.MustCompile(`\$var\(pvneed\) = (\d+);`)
 
 // overflowBlock is a trunk's setup as route[DISPATCH_OVF] runs it, in the failure route of a call that was sent to another trunk: where the setup would
 // answer the caller it says so in $var(ovfno) and returns (the caller of the route decides), and an emergency call that wants a call ended is not served
-// (the preemption belongs to the INVITE's own route).
+// (the preemption belongs to the INVITE's own route, which serves the need left in $var(ovpv); route[LOST_MOVE] refuses it where there is no such route).
 func overflowBlock(block string) string {
 	block = refusal503.ReplaceAllString(block, "${1}$$var(ovfno) = 1;\n${1}return;")
-	return pvNeed.ReplaceAllString(block, "$$var(ovfno) = 1;")
+	return pvNeed.ReplaceAllString(block, "$$var(ovpv) = ${1};")
 }
