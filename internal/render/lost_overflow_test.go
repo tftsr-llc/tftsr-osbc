@@ -309,7 +309,16 @@ func TestTheGateServesTheDefaultTrunksPreemptionNeed(t *testing.T) {
 	}
 	wantIn(t, "gate", gate[i:], "$var(ovgate) = 0;", "if ($var(pvneed) == 2) {", "route(PREEMPT_2);")
 	wantIn(t, "gate", gate[:i], "$var(ovgate) = 1;")
-	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`)
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`, `if ($var(ovgate) != 1 || $var(ovpv) == 0) {`)
+	// the second preemption is only for a call that can be sent: a call ended for a call that is then refused would be ended for nothing; the setup is counted when
+	// the call was moved and served, the failure when it was not
+	tail := gate[i:]
+	k := strings.Index(tail, "route(PREEMPT_2);")
+	wantIn(t, "gate", tail[:k], "if ($var(sockok) == 1) {")
+	wantIn(t, "gate", tail[k:], `$var(sk) = "lost_overflow_setup";`, `$var(sk) = "lost_overflow_unavailable";`)
+	if a, b := strings.Index(tail[k:], `lost_overflow_setup`), strings.Index(tail[k:], `lost_overflow_unavailable`); a > b {
+		t.Error("the failure is counted before the setup is")
+	}
 }
 
 // The alternate addresses of a trunk are tried on the codes the overflow takes, for a call routed by location only.
@@ -318,5 +327,11 @@ func TestTheAlternatesAreTriedOnTheOverflowCodesForALoSTCall(t *testing.T) {
 		c.Trunks[2].Host, c.Trunks[2].Sources = "198.51.100.77", nil
 		c.Trunks[2].Alternates = []config.Alternate{{Host: "198.51.100.88", Port: 5060}}
 	})
-	wantIn(t, "MEDIA_FAIL", block(t, cfg, "failure_route[MEDIA_FAIL] {"), `t_check_status("408|503") || ($dlg_var(lovf) != $null && t_check_status("500|504"))`)
+	wantIn(t, "MEDIA_FAIL", block(t, cfg, "failure_route[MEDIA_FAIL] {"), `t_check_status("408|503") || ($dlg_var(lostc) != $null && t_check_status("500|504"))`)
+}
+
+// Every call routed by location retries the alternate addresses of its trunk on 500 and 504, the default trunk's included.
+func TestEveryLoSTCallRetriesItsAlternatesOnTheOverflowCodes(t *testing.T) {
+	cfg, _ := overflowFiles(t)
+	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(lostc) = "1";`)
 }

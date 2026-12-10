@@ -1204,6 +1204,11 @@ request_route {
 		t_set_fr(0, 3000);
 	}
 {{- end}}
+{{- if .LoST}}
+	if ($var(lostcall) == 1) {
+		$dlg_var(lostc) = "1";
+	}
+{{- end}}
 {{- if .LoSTOverflow}}
 	# A call routed by location that goes to a trunk other than the default one is handed to the default trunk if that trunk answers 408 or 503, or
 	# not at all, before it rings (failure_route[MEDIA_FAIL]); the Request-URI the caller sent is kept for it. Without any reply in 3 s the trunk is given up on.
@@ -2074,8 +2079,11 @@ route[LOST_MOVE] {
 		}
 		return;
 	}
-	$var(sk) = "lost_overflow_setup";
-	route(STAT_INC);
+	# from the gate with a call to end on the default trunk, the gate counts the move when the call has been served
+	if ($var(ovgate) != 1 || $var(ovpv) == 0) {
+		$var(sk) = "lost_overflow_setup";
+		route(STAT_INC);
+	}
 	route(LOG_OK_R);
 	if ($var(logok) == 1) {
 		xlog("L_WARN", "call $ci: trunk $dlg_var(trunk_id) could not take the call, it takes the default trunk\n");
@@ -2126,7 +2134,7 @@ failure_route[MEDIA_FAIL] {
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
 	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
-	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"){{if .LoSTOverflow}} || ($dlg_var(lovf) != $null && t_check_status("500|504")){{end}})) {
+	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}})) {
 		if (ds_next_dst()) {
 {{- if .TLSAlt}}
 			route(TLSALTNEXT);

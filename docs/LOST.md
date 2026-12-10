@@ -128,7 +128,7 @@ A call routed by location whose chosen trunk is not `default_trunk` goes to `def
 1. **Before anything is sent.** The chosen trunk would refuse the call: it is at `max_calls`, over `max_cps`, has no verified TLS certificate, or has no address that is up.
    The call is set up again for the default trunk (admission, TLS gate, media as for any call to it), with the Request-URI the caller sent (the chosen
    trunk's rewrite is undone). Counter `lost_overflow_cac`; the chosen trunk's refusal counters are not raised, the call was not refused.
-2. **After the INVITE was sent.** The chosen trunk (after its own alternate addresses, which a call routed by location also tries on 500 and 504) answers 408, 500, 503 or 504 (a proxy in front of a PSAP says 500 and 504 for 503 and 408), or does not answer within 3 s, and has not rung
+2. **After the INVITE was sent.** The chosen trunk (after its own alternate addresses, which every call routed by location, the default trunk's included, also tries on 500 and 504) answers 408, 500, 503 or 504 (a proxy in front of a PSAP says 500 and 504 for 503 and 408), or does not answer within 3 s, and has not rung
    (no provisional reply but 100). The call keeps its call slot and its media session and goes to the default trunk as a new branch; its call count moves from
    the chosen trunk's profile to the default trunk's. The 3 s are the chosen trunk's only: the default trunk has the normal timers. Counter `lost_overflow_setup`. A call that rang is not sent on (it would ring twice), and a cancelled
    call is sent nowhere. The caller is told 500 where the last trunk said 503 (a proxy does not forward 503), 408 as it was.

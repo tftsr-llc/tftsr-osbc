@@ -378,12 +378,14 @@ func preemptGate(c config.Config, ns []int) string {
 		if len(c.Listen.All()) > 1 {
 			b.WriteString("\t\t\t\tif ($dlg_var(tsock) != $null && $dlg_var(tsock) != \"\") {\n\t\t\t\t\tif (!set_send_socket(\"$dlg_var(tsock)\")) {\n\t\t\t\t\t\t$var(sockok) = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n")
 		}
-		// the default trunk may want a call ended too: once, and with no further overflow (the call's state says it was used)
-		b.WriteString("\t\t\t\t$var(pvdone) = 0;\n")
+		// the default trunk may want a call ended too: once, and with no further overflow (the call's state says it was used), and only for a call that can be sent
+		// (a call ended for a call that is then refused would be ended for nothing). The move is counted here when it was served, the failure when it was not.
+		b.WriteString("\t\t\t\tif ($var(pvneed) == 0) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t$var(pvdone) = 0;\n")
 		for _, n := range ns {
-			fmt.Fprintf(&b, "\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t}\n", n, n)
+			fmt.Fprintf(&b, "\t\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\t}\n", n, n)
 		}
-		b.WriteString("\t\t\t\tif ($var(pvneed) == 0 || $var(pvdone) == 1) {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n")
+		b.WriteString("\t\t\t\t\tif ($var(pvdone) == 1) {\n\t\t\t\t\t\t$var(sk) = \"lost_overflow_setup\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t}\n")
+		b.WriteString("\t\t\t\t$var(sk) = \"lost_overflow_unavailable\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n\t\t}\n")
 	}
 	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
