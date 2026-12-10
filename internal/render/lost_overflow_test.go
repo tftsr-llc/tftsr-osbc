@@ -309,7 +309,10 @@ func TestTheGateServesTheDefaultTrunksPreemptionNeed(t *testing.T) {
 	}
 	wantIn(t, "gate", gate[i:], "$var(ovgate) = 0;", "if ($var(pvneed) == 2) {", "route(PREEMPT_2);")
 	wantIn(t, "gate", gate[:i], "$var(ovgate) = 1;")
-	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`, `if ($var(ovgate) != 1 || $var(ovpv) == 0) {`)
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) != 0 && $var(ovgate) != 1`, `if ($var(ovgate) != 1) {`)
+	if strings.Contains(block(t, cfg, "route[LOST_MOVE] {"), `$var(ovpv) == 0) {`) {
+		t.Error("LOST_MOVE counts a move the gate has not served (the ovpv == 0 exception)")
+	}
 	// the second preemption is only for a call that can be sent: a call ended for a call that is then refused would be ended for nothing; the setup is counted when
 	// the call was moved and served, the failure when it was not
 	tail := gate[i:]
@@ -334,4 +337,38 @@ func TestTheAlternatesAreTriedOnTheOverflowCodesForALoSTCall(t *testing.T) {
 func TestEveryLoSTCallRetriesItsAlternatesOnTheOverflowCodes(t *testing.T) {
 	cfg, _ := overflowFiles(t)
 	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(lostc) = "1";`)
+}
+
+// A call the gate moved to a default trunk that needs no call ended is counted as set up only when it can be sent. Where the default trunk's send socket cannot
+// be set (a render with several listen addresses) nothing was due to be preempted: it is counted lost_overflow_unavailable only and the gate returns, so that the
+// main route refuses it as before (not the gate's 503 Emergency Call Failed, with its counters and its L_CRIT line).
+func TestTheGateCountsAMoveWithNoPreemptionOnlyWhenTheSocketIsSet(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		cfg, routes := overflowFiles(t, func(c *config.Config) {
+			if multi {
+				c.Listen.Addresses = []string{"192.0.2.99"}
+			}
+		})
+		gate := block(t, cfg+"\n"+routes, "route[PREEMPT_GATE] {")
+		i := strings.Index(gate, "route(LOST_MOVE);")
+		if i < 0 {
+			t.Fatalf("no overflow in the gate:\n%s", gate)
+		}
+		tail := gate[i:]
+		need := strings.Index(tail, "if ($var(pvneed) == 0) {")
+		first := strings.Index(tail, "route(PREEMPT_")
+		if need < 0 || first < 0 || need > first {
+			t.Fatalf("multi=%v: no exit for a call with nothing to preempt before the preemption:\n%s", multi, tail)
+		}
+		end := need + strings.Index(tail[need:], "return;")
+		body := tail[need:end]
+		setup, unavail := strings.Index(body, "lost_overflow_setup"), strings.Index(body, "lost_overflow_unavailable")
+		ok := strings.Index(body, "if ($var(sockok) == 1) {")
+		if ok < 0 || setup < ok || unavail < setup || !strings.Contains(body, "} else {") {
+			t.Errorf("multi=%v: the exit does not count the setup when the socket is set and the failure otherwise:\n%s", multi, body)
+		}
+		if strings.Contains(body, "cac_refused") || strings.Contains(body, "preempt_failed") || strings.Contains(body, "sl_send_reply") {
+			t.Errorf("multi=%v: the exit refuses the call:\n%s", multi, body)
+		}
+	}
 }

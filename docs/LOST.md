@@ -145,7 +145,7 @@ INVITE are absorbed by the transaction (no further INVITE goes anywhere), and a 
 **Order with preemption.** An emergency call (strong marker) that finds the chosen trunk at its limit first ends a regular call on that trunk when the trunk's registry holds
 one (the PSAP of the location is where the call belongs). When the registry is empty the call overflows to the default trunk, where that trunk's own admission,
 preemption included, applies. A weak marker never preempts, so it overflows. (The look at the registry is read only; if the call that it saw has gone by the time
-the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either. If the default trunk is at its limit too, the call ends a regular call there, once.) Preemption done on the chosen trunk before an overflow is by design not undone. A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
+the call is accepted, the call is moved to the default trunk at that point, with the media session it has, as in the second case; it is refused with 503 "Emergency Call Failed" only when that is not possible either. If the default trunk is at its limit too, the call ends a regular call there, once.) Preemption done on the chosen trunk before an overflow is by design not undone. A move made by the gate is counted as `lost_overflow_setup` only when the call can be sent: where the default trunk's send socket cannot be set (a render with several listen addresses) the call is refused and counted `lost_overflow_unavailable` (it was counted as set up before 2026-12-10). A call that could not overflow raises `lost_overflow_unavailable` (and `lost_overflow_unavailable_emergency` for an emergency call, which counts as an emergency refusal).
 
 Not overflowed: a call that was not routed by location, and a call that the chosen trunk refuses for another reason than the four of the first case.
 
@@ -188,6 +188,63 @@ alarms of the signalling service.
 5. Packaging, the `lost` workers in Kamailio, installing the sidecar's configuration, TLS files and drop-in, integration tests (done).
 6. Overflow, alarms, metrics (done).
 7. Location by reference (HELD and SUBSCRIBE; design pending).
-8. Lab and load runs, operator documentation.
+8. Lab and load runs (done 2026-12-10, the two sections below), operator documentation.
 
-The call generator's LoST server simulator is the test target; it does not simulate a location server yet.
+The call generator's LoST server simulator is the test target; it does not simulate a location server yet. Dereferencing and the i3 logging service stay planned.
+
+## Lab run (the call generator's LoST simulator)
+
+`go test -tags integration -run TestLoSTLab ./internal/render` runs the real SBC image with the real sidecar (`insecure_http`, plain HTTP, no authentication) against the lab
+simulator at `http://172.0.0.92:3100/lost`. It is opt-in: it runs only with `OSBC_LOST_LAB=on` (the lab's `172.0.0.0/16` is publicly routable address space), and is skipped, with the reason, when `/lost/health` does not
+answer or its body is not `{"service":"LoST Simulator"}`, before any query is sent (`OSBC_LOST_LAB_URL` names another simulator). The simulator is shared, so the test never clears its log or changes its settings: each call carries its own Call and Incident IDs and the log is read by them.
+The PIDF-LO bodies are those of the call generator's HELD built-in data (`test/siprobe/labpidf.go`).
+
+What the simulator answered on 2026-12-10, and the trunk each answer reached (the trunks' `lost_uris` are the first URI of each answer; the simulator also sends a `tel:` URI, which the SBC does not match):
+
+| Location sent (PIDF-LO of) | Profile | Simulator's mapping | Trunk |
+|---|---|---|---|
+| Independence, civic address (3195550101) | civic | Independence 911: `sip:911@psap.independence-civic.example.org` | psap-b |
+| Jesup, civic address (3195550104) | civic | Jesup 911: `sip:911@psap.jesup-civic.example.org` | psap-r (rewrite to `sip:911@trunk`) |
+| Independence, Point (3195550101) | geodetic-2d | Buchanan County 911: `sip:911@psap-poly.buchanan-ia.example.org` | psap-c |
+| Circle, 1.5 km (3195550103-1) | geodetic-2d | the same county mapping | psap-c |
+| Winthrop, civic address (3195550106) | civic | Iowa Fallback 911: `sip:911@fallback.iowa-civic.example.org` (no trunk has it) | carrier-a (default); sidecar outcome `unmapped-uri`, the counter that raises `lost.unmapped_uri` |
+| Lamont, Point (3195550108) | geodetic-2d | `notFound` | carrier-a (default); sidecar outcome `rejected` |
+| any, simulator address blackholed in the container | | no answer | carrier-a (default) at once; outcome `unreachable` |
+
+Checked: the simulator receives exactly one query for a call, carrying `emergencyCallIncidentId` with the INVITE's Call and Incident IDs; a second call from the same location is
+answered from the cache (no second query); two jurisdictions reach different trunks. A document with both a Point and a civic address is queried with the first of them in the
+document (the built-in documents list the Point first, so as they are they are queried as geodetic and reach the county mapping, not the city's).
+
+Not done: the simulator has no TLS, so the HTTPS and mutual TLS paths are not exercised against it; it cannot be made to answer a LoST redirect to a server of its own, so
+redirect handling is covered by the unit tests only; the `lost.*` alarms themselves are not raised in this run (the alarm engine is not in the image under test): the test checks the
+sidecar counter each alarm is decided from.
+
+## Load check
+
+`OSBC_LOST_LOAD=1 go test -tags integration -run TestLoSTLoad -v ./internal/render` (a few minutes) runs service URN calls through the SBC container, with the sidecar and a fake LoST
+server (it listens on the container's bridge address, not on loopback) that answers after a set latency (not the lab simulator; not run on the VRTX or any lab hardware). Each call has a location of its own, so no call is served from the cache,
+and the trunks refuse each call at once, so none is held: the load is the call setup path. In-flight queries are the rate times the latency: 33 calls a second (6000 calls of three
+minutes) and a 1.5 s ECRF is 50 queries at once; a surge of 100 a second (6000 calls set up within a minute) is 120 to 150.
+
+Result of 2026-12-10 (12 s of calls each, Docker on a 6-core Mac, one run each):
+
+| Workers | `timeout_ms` | ECRF latency | Calls a second | Routed by location | Went to default | Wait for the trunk, p50 / p99 |
+|---|---|---|---|---|---|---|
+| 16 | 800 (default) | 1.5 s | 33 | 0 of 396 | 396 | 1 ms / 805 ms |
+| 16 | 1500 | 1.2 s | 33 | 160 | 236 (no free worker) | 2 ms / 1.2 s |
+| 64 | 1500 | 1.2 s | 33 | 396 | 0 | 1.20 s / 1.22 s |
+| 64 | 1500 | 1.2 s | 100 | 640 | 560 (no free worker) | 1.20 s / 1.21 s |
+| 64 | 1500 | 1.5 s | 33 | 0 of 396 | 396 | 2 ms / 1.5 s |
+
+Every call reached a trunk in every run. What saturates, in this order:
+
+1. **The workers.** A worker waits for the answer, so the calls routed by location a second are at most workers divided by the latency: 16 / 1.2 s = 13 a second (160 of 396 in
+   12 s), 64 / 1.2 s = 53 a second (640 of 1200); the rest go to the default trunk at once (`lost_default_noworker`). The default of 16 workers cannot carry the target's
+   33 calls a second at any ECRF latency above 0.5 s; 64 (the most) carries it at any latency the sidecar allows (64 / 1.5 s = 43 a second), but not the surge of 100 a second.
+2. **The wait the sidecar allows.** `timeout_ms` is at most 1500 and the total is 1.5 s: an ECRF that takes 1.5 s answers after the sidecar has given up, and one that takes 800 ms
+   or more gives up under the default. With the default, a few queries time out (23 of 396) and the breaker then opens, so the later calls go to the default trunk at once
+   (outcome `unreachable`, not `timeout`). Plan for an ECRF that answers within about 1.2 s, and set `timeout_ms` to 1500 with 64 workers for the target.
+3. **Not the sidecar and not Kamailio.** CPU over the runs: Kamailio 3 to 9 percent of one core, the sidecar 0 to 2 percent; the sidecar's cap of 6000 queries in flight is far from
+   150. The cost of a call here is a worker's time.
+
+On the hardware the figures will differ; this run shows the shape (workers over latency) and not the capacity of the SBC.
