@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// overflowConfig is lostRenderConfig with a second LoST trunk, "far", that is not the default one, capped, with preemption.
+func overflowConfig(c *config.Config) {
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "far", Host: "198.51.100.77", Port: 5060, Transport: "udp", LoSTURIs: []string{"sip:far@esrp.example.com"},
+		MaxCalls: 4, EmergencyReserved: 1, Preemption: true})
+}
+
+func overflowFiles(t *testing.T, change ...func(*config.Config)) (cfg, routes string) {
+	t.Helper()
+	f := lostFiles(t, func(c *config.Config) {
+		overflowConfig(c)
+		for _, ch := range change {
+			ch(c)
+		}
+	})
+	return f["kamailio.cfg"], f["routes.cfg"]
+}
+
+// block is the part of a script from the line that starts it to the line "}" at the start of a line.
+func block(t *testing.T, script, start string) string {
+	t.Helper()
+	i := strings.Index(script, start)
+	if i < 0 {
+		t.Fatalf("no %q", start)
+	}
+	rest := script[i:]
+	j := strings.Index(rest, "\n}\n")
+	if j < 0 {
+		t.Fatalf("%q does not end", start)
+	}
+	return rest[:j]
+}
+
+// dispatchBlock is the setup of one trunk inside route[DISPATCH].
+func dispatchBlock(t *testing.T, routes, name string) string {
+	t.Helper()
+	d := block(t, routes, "route[DISPATCH] {")
+	i := strings.Index(d, "\t# trunk "+name+"\n")
+	if i < 0 {
+		t.Fatalf("no block of trunk %s", name)
+	}
+	rest := d[i+1:]
+	if j := strings.Index(rest, "\t# trunk "); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}
+
+// A trunk that a LoST call can take, other than the default one, hands the call to the default trunk wherever it would refuse it before sending it
+// anywhere: over its call limit, over its rate, no verified certificate, no address that is up. Once only, and the default trunk never does.
+func TestAChosenTrunksRefusalsOverflowToTheDefaultTrunk(t *testing.T) {
+	_, routes := overflowFiles(t, func(c *config.Config) { c.Trunks[2].MaxCPS = 5 })
+	far := dispatchBlock(t, routes, "far")
+	snippet := "$var(ovf) = 1;"
+	if strings.Count(far, snippet) < 3 { // the call limit (the regular call and the emergency call at the whole cap), the rate
+		t.Errorf("the refusals of far do not overflow:\n%s", far)
+	}
+	for _, p := range []string{
+		"if ($var(lostcall) == 1 && $var(ovf) == 0) {",
+		`$var(sk) = "lost_overflow_cac";`,
+		"$var(lost) = \"\";",
+		"$ru = $var(oru);",
+		"route(DISPATCH);",
+	} {
+		wantIn(t, "far", far, p)
+	}
+	// the overflow comes before the refusal's own counters (a call that overflowed was not refused)
+	if i, j := strings.Index(far, snippet), strings.Index(far, `$var(sk) = "cac_refused`); i < 0 || j < 0 || i > j {
+		t.Errorf("the overflow is not before the refusal's counter (%d, %d)", i, j)
+	}
+	// the default trunk and the trunks no LoST call can take refuse as before
+	if d := dispatchBlock(t, routes, "psap"); strings.Contains(d, "lost_overflow") || strings.Contains(d, "$var(ovf)") {
+		t.Errorf("the default trunk overflows:\n%s", d)
+	}
+	if strings.Contains(routes, "$var(ovf) = 1;") != true {
+		t.Error("no overflow at all")
+	}
+}
+
+// The overflow marks itself before it asks again, so the second pass cannot start a third; the mark is reset for every request.
+func TestTheOverflowCannotLoop(t *testing.T) {
+	cfg, routes := overflowFiles(t)
+	for _, call := range regexp.MustCompile(`(?s)\$var\(ovf\) = 1;.*?route\(DISPATCH\);`).FindAllString(routes, -1) {
+		if strings.Count(call, "route(DISPATCH)") != 1 || strings.Contains(call, "$var(ovf) == 0") {
+			t.Errorf("not one asking after the mark:\n%s", call)
+		}
+	}
+	wantIn(t, "kamailio.cfg", cfg, "$var(ovf) = 0;")
+	init := block(t, cfg, "request_route {")
+	if strings.Index(init, "$var(ovf) = 0;") > strings.Index(init, "route(LOST_QUERY);") {
+		t.Error("the mark is not reset before the query")
+	}
+}
+
+// The Request-URI the caller sent is kept, so that the default trunk gets what it would have got if it had been chosen at once (the chosen trunk may have rewritten it).
+func TestTheOverflowRestoresTheCallersRequestURI(t *testing.T) {
+	cfg, routes := overflowFiles(t)
+	wantIn(t, "routes.cfg", routes, "$var(oru) = $ru;")
+	i := strings.Index(routes, "$var(oru) = $ru;")
+	j := strings.Index(routes, "$ru = $var(oru);")
+	k := strings.Index(routes, "# trunk ")
+	if i < 0 || j < 0 || i >= k {
+		t.Error("the Request-URI is not kept before any trunk rewrites it")
+	}
+	wantIn(t, "kamailio.cfg", cfg, "$dlg_var(oru) = $var(oru);", `$ru = $dlg_var(oru);`)
+}
+
+// A call that was sent to a trunk that then answers 408 or 503, or not at all, and has not rung, goes to the default trunk, once, with its slot,
+// its call count and its media kept. A call that was cancelled, that rang, or whose default trunk is the one that failed, is not sent anywhere.
+func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
+	cfg, routes := overflowFiles(t)
+	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
+	for _, p := range []string{
+		`$dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null`,
+		`t_check_status("408|503")`, "t_branch_timeout() && !t_branch_replied()",
+		"route(DISPATCH_OVF);",
+		`$var(sk) = "lost_overflow_setup";`, `$var(sk) = "lost_overflow_unavailable";`,
+		`t_on_failure("MEDIA_FAIL");`, "t_relay()",
+		`$dlg_var(trunk_id) = $var(trunkid);`, `$dlg_var(to_trunk) = $du;`, `$dlg_var(trunk_ip) = $null;`,
+		`unset_dlg_profile("cap_1");`, // the call count moves with the call
+	} {
+		wantIn(t, "MEDIA_FAIL", fail, p)
+	}
+	// once: the state is moved on before the route is asked, and a second failure finds it moved
+	if !strings.Contains(fail, `$dlg_var(lovf) = "2";`) || strings.Index(fail, `$dlg_var(lovf) = "2";`) > strings.Index(fail, "route(DISPATCH_OVF);") {
+		t.Error("the overflow is not marked as used before it is tried")
+	}
+	// the alternates of the chosen trunk are tried first (the block of the dispatcher comes before)
+	// the default trunk's setup is rendered once more for the failure route, without any statement that answers or ends the script
+	ovf := block(t, routes, "route[DISPATCH_OVF] {")
+	for _, bad := range []string{"sl_send_reply", "exit;", "sl_reply_error", "$var(pvneed)"} {
+		if strings.Contains(ovf, bad) {
+			t.Errorf("DISPATCH_OVF holds %q:\n%s", bad, ovf)
+		}
+	}
+	wantIn(t, "DISPATCH_OVF", ovf, "$var(ovfno) = 0;", "$var(ovfno) = 1;", `$var(rt) = "psap";`, `$var(trunkid) = "psap";`, "$var(retx) = 0;", "$avp(lrt) = $null;")
+	// the default trunk's setup is the same one the dispatcher has
+	if !strings.Contains(dispatchBlock(t, routes, "psap"), `$du = "sip:psap.example.com:5070;transport=tcp";`) || !strings.Contains(ovf, `$du = "sip:psap.example.com:5070;transport=tcp";`) {
+		t.Error("the two setups of the default trunk differ")
+	}
+	// a call that rang is not sent on: progress is remembered for these calls too
+	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(failover) == "1" || $dlg_var(lovf) == "1"`)
+	// the call's own marks
+	wantIn(t, "kamailio.cfg", cfg, `$dlg_var(lovf) = "1";`, "t_set_fr(0, 3000);")
+}
+
+// A media session was offered with the chosen trunk's settings: a default trunk that needs others cannot take the call on, and says so.
+func TestTheOverflowAfterTheOfferNeedsTheSameMediaSettings(t *testing.T) {
+	cfg, _ := overflowFiles(t)
+	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
+	wantIn(t, "MEDIA_FAIL", fail, `$var(msflags) == $var(ovm0)`, `$var(ovok) = 0;`)
+}
+
+// The order for an emergency call that finds the chosen trunk at its limit: it ends a regular call on that trunk when there is one; with none, it goes to the
+// default trunk instead of being refused.
+func TestAnEmergencyCallPreemptsOnTheChosenTrunkBeforeItOverflows(t *testing.T) {
+	_, routes := overflowFiles(t)
+	far := dispatchBlock(t, routes, "far")
+	i := strings.Index(far, "sht_iterator_start(\"pvpk\", \"pv_1\");")
+	if i < 0 {
+		t.Fatalf("no look for a call to end:\n%s", far)
+	}
+	wantIn(t, "far", far[i:], "$var(pvneed) = 1;", `$var(sk) = "lost_overflow_cac";`)
+	if p, o := strings.Index(far[i:], "$var(pvneed) = 1;"), strings.Index(far[i:], `lost_overflow_cac`); p > o {
+		t.Error("the overflow is tried before the preemption")
+	}
+	// only a call routed by location looks: any other call is judged as before
+	wantIn(t, "far", far[:i], "$var(lostcall) == 1")
+}
+
+// Nothing of this is in a configuration without LoST.
+func TestWithoutLoSTThereIsNoOverflow(t *testing.T) {
+	cfg := renderPlain(t)
+	for _, s := range []string{"lovf", "DISPATCH_OVF", "lost_overflow", "$var(ovf)", "$var(oru)"} {
+		if strings.Contains(cfg, s) {
+			t.Errorf("a configuration without lost has %q", s)
+		}
+	}
+	f, err := Kamailio(base())
+	if err == nil && strings.Contains(f["routes.cfg"], "DISPATCH_OVF") {
+		t.Error("a plain configuration has the overflow route")
+	}
+}
+
+// With the default trunk the only LoST trunk there is nothing to overflow to.
+func TestWithOneLoSTTrunkThereIsNoOverflow(t *testing.T) {
+	_, routes := overflowFiles(t, func(c *config.Config) { c.Trunks = c.Trunks[:2] })
+	for _, s := range []string{"lost_overflow", "$var(ovf) = 1;"} {
+		if strings.Contains(routes, s) {
+			t.Errorf("one trunk, and routes.cfg has %q", s)
+		}
+	}
+}
+
+// With several listen addresses, media realms, alternate addresses and a TLS default trunk, the overflow still renders, and the failure route compares what
+// the media session was offered with (the realm, the family) and moves the call's sockets.
+func TestTheOverflowRendersWithRealmsFailoverAndTLS(t *testing.T) {
+	cfg, routes := overflowFiles(t, func(c *config.Config) {
+		c.Listen.Addresses = []string{"2001:db8::5"}
+		c.RTPEngine.MediaAddresses = []string{c.Listen.Address, "2001:db8::11"}
+		c.Trunks[1].Host, c.Trunks[1].Sources = "198.51.100.66", nil
+		c.Trunks[1].Alternates = []config.Alternate{{Host: "198.51.100.88", Port: 5060}}
+	})
+	fail := block(t, cfg, "failure_route[MEDIA_FAIL] {")
+	wantIn(t, "MEDIA_FAIL", fail, `$var(tfam) != $var(ovm0)`, `$dlg_var(tsock) = $var(tsock);`, `set_send_socket("$dlg_var(tsock)")`)
+	ovf := block(t, routes, "route[DISPATCH_OVF] {")
+	wantIn(t, "DISPATCH_OVF", ovf, "$var(tfam) = ", "ds_select_dst(")
+	for _, bad := range []string{"sl_send_reply", "exit;"} {
+		if strings.Contains(ovf, bad) {
+			t.Errorf("DISPATCH_OVF holds %q", bad)
+		}
+	}
+}
+
+// A call that takes the default trunk because LoST could not answer is counted (the alarm lost.default_routing and the metrics read the counters): no answer from the
+// sidecar, and every worker waiting.
+func TestACallThatTakesTheDefaultTrunkWithoutAnAnswerIsCounted(t *testing.T) {
+	cfg := lostFiles(t, nil)["kamailio.cfg"]
+	q := block(t, cfg, "route[LOST_QUERY] {")
+	wantIn(t, "LOST_QUERY", q, `$var(sk) = "lost_default_noanswer";`, "route(STAT_INC);")
+	if i, j := strings.Index(q, `$var(sk) = "lost_default_noanswer";`), strings.Index(q, "if ($var(lrc) != 200) {"); i < j {
+		t.Error("counted before the answer is known")
+	}
+	pre := block(t, cfg, "event_route[core:pre-routing] {")
+	wantIn(t, "pre-routing", pre, `$var(sk) = "lost_default_noworker";`, "route(STAT_INC);")
+}

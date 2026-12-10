@@ -25,11 +25,15 @@ const (
 	refusalHold   = 5 * time.Minute  // a refused call keeps its alarm this long
 	emergencyHold = 10 * time.Minute // an emergency refusal keeps its alarm this long
 	tlsMissingFor = time.Minute      // a TLS trunk with no verified address this long is an alarm (the first probe takes a few seconds)
+
+	lostRoutingHold  = 10 * time.Minute // calls routed to the default trunk keep their alarm this long after the last
+	lostUnmappedHold = 30 * time.Minute // a mapping that names no configured trunk keeps its alarm this long after the last
+	lostPolls        = 3                // polls (looks at the status) that raise, or clear, the alarm of a sidecar that does not answer
 )
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -56,9 +60,21 @@ var refusalCounters = []string{"cac_refused", "cps_refused", "license_refused"}
 // trusted peer, so it is an alarm of its own (and a lesser one).
 var rateCounters = []string{"rate_refused_source", "rate_refused_global"}
 
+// lostRoutingCounters are what says calls went to default_trunk because LoST could not answer: the outcomes of the sidecar that are failures to answer, and the
+// counters of the signalling service for a sidecar that did not answer or a request that found every worker busy. What the caller or the policy causes (no
+// location, a location that cannot be read, a location by reference, routing refused, a service that is not an emergency one) is a metric only, and a mapping
+// that names no configured trunk is the alarm lost.unmapped_uri.
+var (
+	lostRoutingOutcomes  = []string{"timeout", "unreachable", "server-error", "redirect", "bad-response", "rejected", "overload"}
+	lostRoutingKamailio  = []string{"lost_default_noanswer", "lost_default_noworker"}
+	lostUnmappedOutcomes = []string{"unmapped-uri"}
+	lostIDs              = []string{"lost.unreachable", "lost.default_routing", "lost.unmapped_uri"}
+)
+
 // run follows a set of counters of refusals: the alarm is held for a while after the last rise, and its detail is steady while the refusals go on (a detail that
 // changes is written to disk each time, and a flood could cause that for as long as it lasts).
 type run struct {
+	label string // what the detail says before the names: "refusals" when empty
 	prev  map[string]int64
 	at    time.Time // the last rise
 	since time.Time // the start of the run the alarm is in
@@ -67,8 +83,13 @@ type run struct {
 
 // note records the rises of the counters.
 func (r *run) note(now time.Time, names []string, counters map[string]int64, hold time.Duration) {
-	var rose []string
-	r.prev, rose = risenNames(names, r.prev, counters)
+	cur, rose := risenNames(names, r.prev, counters)
+	if r.prev == nil {
+		r.prev = map[string]int64{}
+	}
+	for k, v := range cur { // the values of other names (another source of the same run) are kept
+		r.prev[k] = v
+	}
 	if len(rose) == 0 {
 		return
 	}
@@ -95,7 +116,11 @@ func (r *run) cond(id string, now time.Time, hold time.Duration) []alarm.Conditi
 	if d != "" {
 		d += " "
 	}
-	return []alarm.Condition{{ID: id, Detail: "refusals: " + d + "since " + r.since.UTC().Format("15:04:05Z")}}
+	label := r.label
+	if label == "" {
+		label = "refusals"
+	}
+	return []alarm.Condition{{ID: id, Detail: label + ": " + d + "since " + r.since.UTC().Format("15:04:05Z")}}
 }
 
 // stampRe is the time that the detail of the emergency alarm ends with.
@@ -113,6 +138,13 @@ type sigTracker struct {
 	emergDetail string
 	refus       run
 	rate        run
+	lostRoute   run    // calls that went to the default trunk because LoST could not answer
+	lostUnmap   run    // mappings that name no configured trunk
+	lostBad     int    // consecutive polls on which the sidecar was unreachable
+	lostGood    int    // consecutive polls on which it was not (while the alarm is raised)
+	lostRaised  bool   // lost.unreachable
+	lostSeen    bool   // the status had a LoST block (or an alarm of LoST was kept): its alarms are managed
+	lostWhy     string // the detail of lost.unreachable
 	missingFrom map[string]time.Time
 	shmemLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
 	portsLevel  int       // 0: no alarm, 1: high, 2: critical (and high)
@@ -129,8 +161,18 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 		return
 	}
 	t.seeded = true
+	t.lostRoute.label, t.lostUnmap.label = "default routing", "LoST mapping"
 	for _, a := range active {
 		switch a.ID {
+		case "lost.default_routing":
+			t.lostSeen = true
+			t.lostRoute.at, t.lostRoute.since, t.lostRoute.names = now, now, namesOf(a.Detail)
+		case "lost.unmapped_uri":
+			t.lostSeen = true
+			t.lostUnmap.at, t.lostUnmap.since, t.lostUnmap.names = now, now, namesOf(a.Detail)
+		case "lost.unreachable":
+			t.lostSeen, t.lostRaised, t.lostWhy = true, true, a.Detail
+			t.lostBad, t.lostGood = lostPolls, 0
 		case "emergency.refused":
 			t.emergAt, t.emergDetail = now, stampRe.ReplaceAllString(a.Detail, "")
 		case "invite.refused": // held for another full hold, with what it said
@@ -331,6 +373,8 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	conds = append(conds, t.refus.cond("invite.refused", now, refusalHold)...)
 	conds = append(conds, t.rate.cond("invite.ratelimited", now, refusalHold)...)
+	lc, lm := t.lost(now, st)
+	conds, managed = append(conds, lc...), append(managed, lm...)
 	if st.TLSKnown || len(tlsTrunks) == 0 {
 		managed = append(managed, "trunk.tls")
 		conds = append(conds, t.tls(now, st, tlsTrunks)...)
@@ -367,7 +411,10 @@ func (t *sigTracker) noteRefusals(now time.Time, st sigstatus.Status) {
 // namesOf reads the counter names back from the detail of a raised alarm.
 func namesOf(detail string) map[string]bool {
 	out := map[string]bool{}
-	d := strings.TrimPrefix(detail, "refusals: ")
+	d := detail
+	if _, after, ok := strings.Cut(detail, ": "); ok { // after the label
+		d = after
+	}
 	d, _, _ = strings.Cut(d, " since ")
 	for _, n := range strings.Split(d, ", ") {
 		if n = strings.TrimSpace(n); n != "" {
@@ -463,4 +510,54 @@ func (t *sigTracker) tls(now time.Time, st sigstatus.Status, trunks []string) []
 		}
 	}
 	return out
+}
+
+// lost decides the alarms of the LoST sidecar from the block of the status. They are managed while the status has the block, and for one look after it went
+// (the sidecar was taken out of the configuration: its alarms end, and what was counted is forgotten).
+func (t *sigTracker) lost(now time.Time, st sigstatus.Status) (conds []alarm.Condition, managed []string) {
+	l := st.Lost
+	if l == nil || !l.Configured {
+		if !t.lostSeen {
+			return nil, nil
+		}
+		t.lostSeen, t.lostRaised, t.lostBad, t.lostGood = false, false, 0, 0
+		t.lostRoute, t.lostUnmap = run{label: "default routing"}, run{label: "LoST mapping"}
+		return nil, lostIDs
+	}
+	t.lostSeen = true
+	t.lostRoute.label, t.lostUnmap.label = "default routing", "LoST mapping"
+	// the sidecar: three polls that say it is not reachable raise the alarm and three that say it is clear it (a restart of the sidecar, or of the one server
+	// that was answering, is not an incident)
+	bad, why := !l.Up, "the LoST sidecar does not answer"
+	if l.Up && l.MetricsOK && l.Servers > 0 && l.Unavailable >= l.Servers {
+		bad, why = true, "every LoST server is unavailable"
+	}
+	switch {
+	case bad:
+		t.lostBad, t.lostGood = min(t.lostBad+1, lostPolls), 0
+		if t.lostBad >= lostPolls {
+			t.lostRaised, t.lostWhy = true, why
+		}
+	case t.lostRaised:
+		t.lostGood++
+		if t.lostGood >= lostPolls {
+			t.lostRaised, t.lostBad, t.lostGood = false, 0, 0
+		}
+	default:
+		t.lostBad = 0
+	}
+	if t.lostRaised {
+		conds = append(conds, alarm.Condition{ID: "lost.unreachable", Detail: t.lostWhy})
+	}
+	// the calls: counters that were not read are not counters that fell, so a source that gave none is not looked at
+	if l.MetricsOK {
+		t.lostRoute.note(now, lostRoutingOutcomes, l.Outcomes, lostRoutingHold)
+		t.lostUnmap.note(now, lostUnmappedOutcomes, l.Outcomes, lostUnmappedHold)
+	}
+	if st.CountersOK {
+		t.lostRoute.note(now, lostRoutingKamailio, st.Counters, lostRoutingHold)
+	}
+	conds = append(conds, t.lostRoute.cond("lost.default_routing", now, lostRoutingHold)...)
+	conds = append(conds, t.lostUnmap.cond("lost.unmapped_uri", now, lostUnmappedHold)...)
+	return conds, lostIDs
 }

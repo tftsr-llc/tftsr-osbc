@@ -386,3 +386,18 @@ func TestAStatusServerThatFailsDoesNotStopRouting(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The alarm of the management service reads the count of servers, to tell one that is unavailable from all of them.
+func TestTheMetricsSayHowManyServersAreConfigured(t *testing.T) {
+	a, _, _ := testAPI(t, func(context.Context, lost.Query) (string, lost.Reason) { return "", lost.ReasonTimeout })
+	a.servers = 3
+	st := httptest.NewServer(a.status())
+	defer st.Close()
+	_, m := get(t, st.URL+"/metrics")
+	if !strings.Contains(m, "# TYPE osbc_lost_servers gauge\nosbc_lost_servers 3\n") {
+		t.Errorf("%s", m)
+	}
+	if !strings.Contains(m, "osbc_lost_servers_unavailable 1") {
+		t.Errorf("%s", m)
+	}
+}

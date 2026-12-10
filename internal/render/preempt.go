@@ -78,6 +78,13 @@ func preemptCheck(n int, weak string) string {
 	return fmt.Sprintf("\t\t\t\t\tif (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, weak)
 }
 
+// preemptOrOverflow is preemptCheck for a trunk that a call routed by location may overflow from: that call looks at the trunk's registry first (read only: nothing is
+// taken), and with no regular call there to end it takes the refusal, which for such a trunk starts with the overflow (and leaves the route); a call with a weak marker
+// is judged the same way, and any call not routed by location as in preemptCheck.
+func preemptOrOverflow(n int, refusal string) string {
+	return fmt.Sprintf("\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\tif ($var(lostcall) == 1 && $var(ovf) == 0) {\n\t\t\t\t\t\t$var(pvany) = 0;\n\t\t\t\t\t\tsht_iterator_start(\"pvpk\", \"pv_%d\");\n\t\t\t\t\t\tif (sht_iterator_next(\"pvpk\")) {\n\t\t\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tsht_iterator_end(\"pvpk\");\n\t\t\t\t\t}\n\t\t\t\t\tif (isflagset(3) && $var(pvany) == 1) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, n, refusal)
+}
+
 // preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
 func preemptRoutes(c config.Config) string {
 	ns := preemptNumbers(c)

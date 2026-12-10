@@ -17,6 +17,7 @@ package main
 //	lost-broken:HOW:N        N service URN calls Kamailio itself ends: a CSeq of another method, a CSeq that is none, no To, a Proxy-Require
 //	lost-failover            a service URN call whose trunk answers 503: what the alternate address (port 5083) gets
 //	lost-attack              a service URN call from an address that is not eligible
+//	lost-overflow:KIND       a call whose chosen trunk cannot take it (full, 503, 408, silent, ring, both, same, cancel, cancelfirst, retx, count, preempt), see overflow.go
 
 import (
 	"context"
@@ -158,6 +159,8 @@ func (e *env) lostInvite(c *call, kind, loc string) string {
 		ruri = fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort)
 	case "933":
 		ruri = fmt.Sprintf("sip:933@%s:%d", e.ip, sbcPort)
+	case "regular":
+		ruri, extra = fmt.Sprintf("sip:7001@%s:%d", e.ip, sbcPort), ""
 	case "callback":
 		ruri = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
 		extra += "Priority: emergency\r\nResource-Priority: esnet.1\r\n"
@@ -511,6 +514,8 @@ func (e *env) lostScenario(name string) (string, bool) {
 		return e.lostRefused(n), true
 	case "lost-attack":
 		return e.lostAttack(), true
+	case "lost-overflow":
+		return e.lostOverflow(rest), true
 	}
 	return "", false
 }

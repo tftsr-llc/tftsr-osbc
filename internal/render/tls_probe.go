@@ -40,11 +40,11 @@ func tlsTrunks(c config.Config) []config.Trunk {
 
 // tlsGate is the statement in a TLS trunk's route that refuses the call unless the trunk's certificate has been seen to
 // name it. Nothing is sent to the trunk before that.
-func tlsGate(t config.Trunk) string {
+func tlsGate(c config.Config, t config.Trunk) string {
 	if t.Transport != "tls" || len(t.Alternates) > 0 {
 		return "" // a trunk with alternates is checked per address, once the dispatcher has chosen one (tlsAddrGate)
 	}
-	return fmt.Sprintf("\t\tif ($sht(tlsok=>%s) == $null) {\n"+
+	return fmt.Sprintf("\t\tif ($sht(tlsok=>%s) == $null) {\n"+overflowSnippet(c, t, "\t\t\t")+
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_WARN\", \"trunk %s: no verified certificate naming it yet, call refused\\n\");\n\t\t\t}\n"+
 		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
 		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+
@@ -102,13 +102,13 @@ func tlsAltLoop(name string, set int, indent string) string {
 // tlsAddrGate is the statements, in the route of a TLS trunk with alternates and after the dispatcher chose the address, that send the
 // call only to an address that has shown a certificate naming the trunk: one that has not is taken out of service and the next is
 // looked at; with none left the call is refused. The address is the one the Request-URI then names.
-func tlsAddrGate(t config.Trunk, set int) string {
+func tlsAddrGate(c config.Config, t config.Trunk, set int) string {
 	if t.Transport != "tls" || len(t.Alternates) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString(tlsAltLoop(t.Name, set, "\t\t"))
-	fmt.Fprintf(&b, "\t\tif ($var(tlsgo) != 1) {\n"+
+	fmt.Fprintf(&b, "\t\tif ($var(tlsgo) != 1) {\n"+overflowSnippet(c, t, "\t\t\t")+
 		"\t\t\troute(LOG_OK_T);\n\t\t\tif ($var(logok) == 1) {\n\t\t\t\txlog(\"L_WARN\", \"trunk %s: no address has a verified certificate naming the trunk, call refused\\n\");\n\t\t\t}\n"+
 		"\t\t\t$var(sk) = \"tls_gate_refused\";\n\t\t\troute(STAT_INC);\n"+
 		"\t\t\tif (isflagset(2)) {\n\t\t\t\t$var(sk) = \"tls_gate_refused_emergency\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n"+

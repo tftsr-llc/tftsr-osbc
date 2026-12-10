@@ -71,6 +71,15 @@ func capSet(c config.Config) string {
 	return b.String()
 }
 
+// capUnset is the statements that take a call out of the profile of its trunk (the one named by $dlg_var(trunk_id)), for a call that goes to another trunk.
+func capUnset(c config.Config) string {
+	var b strings.Builder
+	for _, t := range cappedTrunks(c) {
+		fmt.Fprintf(&b, "\t\t\tif ($dlg_var(trunk_id) == \"%s\") {\n\t\t\t\tunset_dlg_profile(\"%s\");\n\t\t\t}\n", t.Name, capProfile(c, t))
+	}
+	return b.String()
+}
+
 // capCheck is the statements, in a capped trunk's route, that refuse a call over the cap.
 func capCheck(c config.Config, t config.Trunk) string {
 	if t.MaxCalls <= 0 {
@@ -80,7 +89,7 @@ func capCheck(c config.Config, t config.Trunk) string {
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
 	fmt.Fprintf(&b, "\t\tif (get_profile_size(\"%s\", \"$var(capn)\")) {\n", capProfile(c, t))
 	refuse := func(indent, counter string) string {
-		return fmt.Sprintf("%s$var(sk) = \"%s\";\n%sroute(STAT_INC);\n%sroute(LOG_OK_T);\n%sif ($var(logok) == 1) {\n%s\txlog(\"L_WARN\", \"trunk %s: call refused, $var(capn) calls are held (cap %d)\\n\");\n%s}\n%ssl_send_reply(\"503\", \"Service Unavailable\");\n%sexit;\n",
+		return overflowSnippet(c, t, indent) + fmt.Sprintf("%s$var(sk) = \"%s\";\n%sroute(STAT_INC);\n%sroute(LOG_OK_T);\n%sif ($var(logok) == 1) {\n%s\txlog(\"L_WARN\", \"trunk %s: call refused, $var(capn) calls are held (cap %d)\\n\");\n%s}\n%ssl_send_reply(\"503\", \"Service Unavailable\");\n%sexit;\n",
 			indent, counter, indent, indent, indent, indent, t.Name, t.MaxCalls, indent, indent, indent)
 	}
 	if c.Emergency != nil {
@@ -89,6 +98,10 @@ func capCheck(c config.Config, t config.Trunk) string {
 		if t.Preemption {
 			// At the whole cap an emergency call ends a regular call, and is refused with "Emergency Call Failed" only when none can be ended.
 			atCap = preemptCheck(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
+			if overflowTrunk(c, t) {
+				// A call routed by location that finds nobody to end here goes to the default trunk.
+				atCap = preemptOrOverflow(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
+			}
 		}
 		fmt.Fprintf(&b, "\t\t\tif (isflagset(2)) {\n\t\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t\t}\n\t\t\t} else if ($var(capn) >= %d) {\n%s\t\t\t}\n",
 			t.MaxCalls, atCap, t.MaxCalls-t.EmergencyReserved, refuse("\t\t\t\t", "cac_refused"))
@@ -172,6 +185,7 @@ func cpsCheck(c config.Config, t config.Trunk) string {
 	w("$sht(%s) = $var(cpsnow);", ts)
 	w(`sht_unlock("%s");`, tok)
 	w("if ($var(cpsok) == 0) {")
+	b.WriteString(overflowSnippet(c, t, in+"\t"))
 	w("\t$var(sk) = \"cps_refused\";")
 	w("\troute(STAT_INC);")
 	w("\troute(LOG_OK_T);")

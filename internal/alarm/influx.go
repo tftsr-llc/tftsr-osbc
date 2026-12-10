@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -111,7 +112,7 @@ func (i *Influx) Send(ctx context.Context, ev Event) error {
 	return i.WriteLines(ctx, append(line, '\n'))
 }
 
-// InfluxField is one field of a point: a string, an int64 or a uint64 (written as an integer).
+// InfluxField is one field of a point: a string, an int64 or a uint64 (written as an integer), or a float64.
 type InfluxField struct {
 	Key   string
 	Value any
@@ -147,6 +148,11 @@ func InfluxLine(measurement string, tags [][2]string, fields []InfluxField, t ti
 			b.WriteString(strconv.FormatInt(v, 10) + "i")
 		case uint64:
 			b.WriteString(strconv.FormatUint(v, 10) + "i")
+		case float64:
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				v = 0
+			}
+			b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
 		default:
 			b.WriteString(`""`)
 		}
