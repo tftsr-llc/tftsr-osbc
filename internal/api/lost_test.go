@@ -39,3 +39,24 @@ func TestARendererThatHasNotImplementedItIsAnError501(t *testing.T) {
 		t.Errorf("%d %s", r.status, r.body)
 	}
 }
+
+func i3APICfg() config.Config {
+	c := testCfg(5060)
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
+	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", InsecureHTTP: true,
+		Servers: []config.I3LogServer{{URL: "http://198.51.100.60/i3"}, {URL: "http://198.51.100.61/i3"}}}
+	return c
+}
+
+// i3 logging is not implemented: the candidate is refused with 501 and nothing is stored.
+func TestACandidateWithI3LoggingIsAnError501(t *testing.T) {
+	h, cs, _ := newConfigHarness(t)
+	op := h.login("oscar")
+	r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Config: i3APICfg()})
+	if r.status != 501 || r.errCode(t) != "not_implemented" {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	if _, _, ok := cs.Candidate(); ok {
+		t.Error("a candidate was stored")
+	}
+}

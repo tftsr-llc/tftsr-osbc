@@ -57,6 +57,8 @@ type Config struct {
 	Emergency *Emergency `json:"emergency,omitempty"`
 	// LoST routes emergency calls by location (a paid, licensed feature): see LoST. Nil means off.
 	LoST *LoST `json:"lost,omitempty"`
+	// I3Logging sends NENA i3 LogEvents to the agency's Logging Services (a paid, licensed feature): see I3Logging. Nil means off. Not active yet.
+	I3Logging *I3Logging `json:"i3_logging,omitempty"`
 	// HA makes this node one of a pair (ha.go). Nil means a single SBC.
 	HA *HA `json:"ha,omitempty"`
 	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
@@ -596,6 +598,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateLoST(); err != nil {
+		return err
+	}
+	if err := c.validateI3Logging(); err != nil {
 		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}
