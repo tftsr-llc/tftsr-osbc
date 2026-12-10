@@ -22,10 +22,16 @@ creates that file in this build. Installed by hand it serves requests from this 
   with status 0.
 - TLS: the files of the `tls_context` are read from `/etc/osbc-lost` under the same file names as in `/etc/osbc/tls` (root's, group `osbc-lost`, mode 0640).
   The sidecar is not in the group `kamailio`, which can read every private key of the SBC.
-- Listens on `127.0.0.1:8095`. `-listen` takes a loopback IP address only. Any process on the host can ask it.
+- Routing listens on `127.0.0.1:8095`, health and counters on `127.0.0.1:8096`. Both take a loopback IP address only (`-listen`, `-status-listen`).
+- Only the user `kamailio` can connect to 8095: the unit loads the table `inet osbc_lost` (`/usr/share/osbc/osbc-lost-guard.nft`) before it starts, and does
+  not start without it. It is not part of the interface firewall (`osbc-firewall`), which is absent without `interfaces` and off with `osbc.firewall=off`.
+  `nft flush ruleset` removes it until `systemctl reload osbc-lost`. The rule names port 8095: another `-listen` port is not guarded.
+- While the sidecar is not running, another local user could bind 8095 and answer in its place: the rule limits who connects, not who listens. Nothing
+  calls the port in this build; the slice that does must close this first (for example a systemd socket unit that holds the port).
+- Port 8096 is open to every local user (one who binds it first costs health and counters, not routing), with at most 16 connections of its own, so it takes nothing from routing.
 - `osbc-lost check` loads the configuration and TLS files. `osbc-lost dropin` prints the unit drop-in that adds the LoST servers' addresses (and, for a server
   written as a name, the name servers of `/etc/resolv.conf`) to `IPAddressAllow`; save it as `/etc/systemd/system/osbc-lost.service.d/10-servers.conf`, then
-  `systemctl daemon-reload` and restart. Addresses of a name are those at that moment: when its DNS answer changes, make the drop-in again, or write the servers as IP addresses. Without the drop-in no server can be reached.
+  `systemctl daemon-reload` and restart. The drop-in fixes the server addresses. Addresses of a name are those at that moment: when its DNS answer changes, make the drop-in again, or write the servers as IP addresses. Without the drop-in no server can be reached.
 
 ### Request
 
@@ -51,13 +57,14 @@ creates that file in this build. Installed by hand it serves requests from this 
 | 200 | `trunk=NAME`, or `reason=` `no-location`, `bad-location`, `by-reference`, `routing-not-allowed`, `bad-service`, `timeout`, `unreachable`, `server-error`, `redirect`, `bad-response`, `rejected`, `unmapped-uri`, `overload` |
 | 400 / 413 / 500 / 503 | `reason=bad-request` / `too-large` / `internal` / `overload` (more than `-max-requests`, 1024) |
 
-At most twice `-max-requests` connections are open. Read timeouts: 1 s for the header, 2 s for the request.
+At most twice `-max-requests` connections are open. Read timeouts: 1 s for the header, 2 s for the request; an idle connection is closed after 2 s.
 
 ### Health, counters and log
 
-`GET /healthz` answers `ok` while the process serves (a LoST server being down does not change it). `GET /metrics` is Prometheus text:
+On port 8096: `GET /healthz` answers `ok` while the process serves (a LoST server being down does not change it). `GET /metrics` is Prometheus text:
 `osbc_lost_requests_total{outcome}`, the histogram `osbc_lost_request_duration_seconds` and the gauge `osbc_lost_servers_unavailable`. Nothing scrapes it
-yet. One log line per routed request: Call-ID, outcome, trunk, milliseconds. No location, location URI or service URN is logged or counted.
+yet. One log line per routed request: Call-ID, outcome, trunk, milliseconds; at most 200 at once and then 100 a second (the rest are counted in
+`osbc_lost_log_lines_suppressed_total` and reported in the log). No location, location URI or service URN is logged or counted.
 
 ## When a call is routed by location
 

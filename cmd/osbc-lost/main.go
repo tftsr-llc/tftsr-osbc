@@ -4,7 +4,7 @@
 // location and answers with the name of a configured trunk or the reason there is none. It reads the lost section of the OSBC configuration installed for it
 // (/etc/osbc-lost/osbc.json) and the files of its TLS context from the same folder; without that file, or without a lost section, it serves nothing.
 //
-//	osbc-lost [run]  [-config FILE] [-tls-dir DIR] [-listen ADDR:PORT] [-max-requests N]   serve until stopped
+//	osbc-lost [run]  [-config FILE] [-tls-dir DIR] [-listen ADDR:PORT] [-status-listen ADDR:PORT] [-max-requests N]   serve until stopped
 //	osbc-lost check  [-config FILE] [-tls-dir DIR]                                         check the configuration and its files (no network)
 //	osbc-lost dropin [-config FILE] [-resolv-conf FILE]                                    print the unit drop-in that allows the LoST servers' addresses
 package main
@@ -39,7 +39,8 @@ var geteuid = os.Geteuid
 const (
 	defaultConfig      = "/etc/osbc-lost/osbc.json"
 	defaultTLSDir      = "/etc/osbc-lost"
-	defaultListen      = "127.0.0.1:8095"
+	defaultListen      = "127.0.0.1:8095" // for the signalling service alone: the unit's nftables rule (osbc-lost-guard.nft) names this port
+	defaultStatus      = "127.0.0.1:8096"
 	defaultResolvConf  = "/etc/resolv.conf"
 	defaultMaxRequests = 1024
 	maxMaxRequests     = 10000
@@ -56,7 +57,7 @@ func main() {
 }
 
 func usage(stderr io.Writer) int {
-	_, _ = fmt.Fprintln(stderr, "usage: osbc-lost [run] [-config FILE] [-tls-dir DIR] [-listen ADDR:PORT] [-max-requests N]\n"+
+	_, _ = fmt.Fprintln(stderr, "usage: osbc-lost [run] [-config FILE] [-tls-dir DIR] [-listen ADDR:PORT] [-status-listen ADDR:PORT] [-max-requests N]\n"+
 		"       osbc-lost check [-config FILE] [-tls-dir DIR]\n       osbc-lost dropin [-config FILE] [-resolv-conf FILE]")
 	return 2
 }
@@ -71,6 +72,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.SetOutput(stderr)
 	path := fs.String("config", defaultConfig, "the configuration file")
 	tlsDir, listen, resolvConf, maxRequests := new(string), new(string), new(string), new(int)
+	statusListen := new(string)
 	if cmd != "dropin" {
 		tlsDir = fs.String("tls-dir", defaultTLSDir, "the folder of the files of the TLS context")
 	} else {
@@ -78,6 +80,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 	if cmd == "run" {
 		listen = fs.String("listen", defaultListen, "the loopback address to listen on")
+		statusListen = fs.String("status-listen", defaultStatus, "the loopback address of health and counters")
 		maxRequests = fs.Int("max-requests", defaultMaxRequests, "the most requests handled at once")
 	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
@@ -111,7 +114,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		if *maxRequests < 1 || *maxRequests > maxMaxRequests {
 			return fail(2, fmt.Errorf("-max-requests must be 1 to %d", maxMaxRequests))
 		}
-		if !loopback(*listen) {
+		if !loopback(*listen) || !loopback(*statusListen) {
 			return fail(2, errNotLoopback)
 		}
 		if geteuid() == 0 {
@@ -141,17 +144,26 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(1, err)
 	}
-	srv := a.server()
-	_, _ = fmt.Fprintln(stdout, "osbc-lost: listening on", l.Addr())
-	served := make(chan error, 1)
+	srv, status := a.server(a.handler()), a.server(a.status())
+	served := make(chan error, 2)
+	_, _ = fmt.Fprintf(stdout, "osbc-lost: listening on %s\n", l.Addr())
 	go func() { served <- srv.Serve(l) }()
+	// any local user can bind the status port first, so routing goes on without it
+	if sl, err := listenLoopback(*statusListen, statusConns); err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-lost: no health or counters:", err)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "osbc-lost: status on %s\n", sl.Addr())
+		go func() { served <- status.Serve(sl) }()
+	}
 	select {
 	case err := <-served:
+		_, _ = srv.Close(), status.Close()
 		return fail(1, err)
 	case <-ctx.Done():
 	}
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
+	_ = status.Close()
 	if err := srv.Shutdown(stop); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		_ = srv.Close()
 	}
@@ -227,7 +239,7 @@ func readBounded(path string) ([]byte, error) {
 	return b, err
 }
 
-var errNotLoopback = errors.New("-listen must be a loopback IP address and a port (127.0.0.1:8095)")
+var errNotLoopback = errors.New("-listen and -status-listen must be a loopback IP address and a port (127.0.0.1:8095)")
 
 // loopback accepts an address written as a loopback IP and a port, and no name, wildcard, zone or mapped form.
 func loopback(address string) bool {

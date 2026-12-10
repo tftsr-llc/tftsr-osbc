@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -131,13 +132,14 @@ func TestAConfigurationThatCannotBeUsedStopsWithStatus2(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, args := range map[string][]string{
-		"invalid":        {"run", "-config", writeConfig(t, bad)},
-		"unknown field":  {"run", "-config", unknown},
-		"no file":        {"run", "-config", "/nonexistent/osbc.json"},
-		"not loopback":   {"run", "-listen", "0.0.0.0:0", "-config", writeConfig(t, testConfig("http://198.51.100.50/lost"))},
-		"no requests":    {"run", "-max-requests", "0", "-config", writeConfig(t, testConfig("http://198.51.100.50/lost"))},
-		"unknown verb":   {"serve"},
-		"extra argument": {"check", "x"},
+		"invalid":              {"run", "-config", writeConfig(t, bad)},
+		"unknown field":        {"run", "-config", unknown},
+		"no file":              {"run", "-config", "/nonexistent/osbc.json"},
+		"status, not loopback": {"run", "-status-listen", "0.0.0.0:0", "-config", writeConfig(t, testConfig("http://198.51.100.50/lost"))},
+		"not loopback":         {"run", "-listen", "0.0.0.0:0", "-config", writeConfig(t, testConfig("http://198.51.100.50/lost"))},
+		"no requests":          {"run", "-max-requests", "0", "-config", writeConfig(t, testConfig("http://198.51.100.50/lost"))},
+		"unknown verb":         {"serve"},
+		"extra argument":       {"check", "x"},
 	} {
 		if rc, _, errs := cli(t, args...); rc != 2 {
 			t.Errorf("%s: %d %q", name, rc, errs)
@@ -168,16 +170,28 @@ func TestRunServesTheRouterUntilStopped(t *testing.T) {
 	var out, errs syncBuf
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan int, 1)
-	go func() { done <- realMain(ctx, []string{"-listen", "127.0.0.1:0", "-config", p}, &out, &errs) }()
-	var url string
+	go func() {
+		done <- realMain(ctx, []string{"-listen", "127.0.0.1:0", "-status-listen", "127.0.0.1:0", "-config", p}, &out, &errs)
+	}()
+	var url, status string
 	for end := time.Now().Add(5 * time.Second); url == "" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if _, after, ok := strings.Cut(out.String(), "listening on "); ok {
-			url = "http://" + strings.TrimSpace(after)
+		_, a, ok := strings.Cut(out.String(), "listening on ")
+		_, b, ok2 := strings.Cut(out.String(), "status on ")
+		if ok && ok2 {
+			url, status = "http://"+strings.Fields(a)[0], "http://"+strings.Fields(b)[0]
 		}
 	}
 	if url == "" {
 		cancel()
 		t.Fatalf("not listening: %q %q", out.String(), errs.String())
+	}
+	// every connection of the status port held open by someone else: routing is not touched
+	for range 2 * statusConns {
+		c, err := net.Dial("tcp", strings.TrimPrefix(status, "http://")) //nolint:noctx // a test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
 	}
 	if code, body := post(t, url, nil, ""); code != http.StatusOK || body != "reason=no-location" {
 		t.Errorf("%d %q", code, body)
@@ -243,5 +257,41 @@ func TestTheDropInAllowsTheServersAndForNamesTheResolvers(t *testing.T) {
 	p := writeConfig(t, testConfig("http://198.51.100.50/lost"))
 	if rc, out, errs := cli(t, "dropin", "-config", p); rc != 0 || !strings.Contains(out, "IPAddressAllow=198.51.100.50\n") {
 		t.Errorf("%d %q %q", rc, out, errs)
+	}
+}
+
+// The status port is open to every local user, and so any of them can bind it first: that must not take routing away.
+func TestAStatusPortThatIsTakenDoesNotStopRouting(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	p := writeConfig(t, testConfig("http://192.0.2.50:9/lost"))
+	var out, errs syncBuf
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	go func() {
+		done <- realMain(ctx, []string{"-listen", "127.0.0.1:0", "-status-listen", taken.Addr().String(), "-config", p}, &out, &errs)
+	}()
+	var url string
+	for end := time.Now().Add(5 * time.Second); url == "" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, a, ok := strings.Cut(out.String(), "listening on "); ok && strings.Contains(a, "\n") {
+			url = "http://" + strings.Fields(a)[0]
+		}
+	}
+	if url == "" {
+		cancel()
+		t.Fatalf("not listening: %q %q", out.String(), errs.String())
+	}
+	if code, body := post(t, url, nil, ""); code != http.StatusOK || body != "reason=no-location" {
+		t.Errorf("%d %q", code, body)
+	}
+	if !strings.Contains(errs.String(), "no health or counters") {
+		t.Errorf("not said: %q", errs.String())
+	}
+	cancel()
+	if rc := <-done; rc != 0 {
+		t.Errorf("stopped with %d: %q", rc, errs.String())
 	}
 }

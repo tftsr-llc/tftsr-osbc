@@ -1,0 +1,11 @@
+# Installed as /usr/share/osbc/osbc-lost-guard.nft and loaded by osbc-lost.service before it starts: only the signalling service (user kamailio) may
+# connect to the routing port of the LoST sidecar (docs/LOST.md). The file creates the table, deletes it and makes it again, which nft applies as one
+# transaction.
+table inet osbc_lost
+delete table inet osbc_lost
+table inet osbc_lost {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 8095 meta skuid != "kamailio" reject with tcp reset
+	}
+}

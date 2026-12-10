@@ -20,7 +20,10 @@ func TestTheLoSTSidecarUnitIsHardened(t *testing.T) {
 	for _, want := range []string{
 		"User=osbc-lost", "Group=osbc-lost", "ConditionPathExists=/etc/osbc-lost/osbc.json", "ExecStart=/usr/sbin/osbc-lost run",
 		"Restart=on-failure", "RestartPreventExitStatus=2", "UMask=0077", "LimitCORE=0",
-		"IPAddressDeny=any", "IPAddressAllow=localhost", "SocketBindAllow=tcp:8095", "SocketBindDeny=any",
+		"IPAddressDeny=any", "IPAddressAllow=localhost", "SocketBindAllow=tcp:8095", "SocketBindAllow=tcp:8096", "SocketBindDeny=any",
+		// only the signalling service may connect to the routing port: the rule is loaded before the service, which does not start without it
+		"ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-lost-guard.nft", "ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-lost-guard.nft",
+		"After=network-online.target nftables.service firewalld.service osbc-firewall.service", "PartOf=nftables.service", "ReloadPropagatedFrom=nftables.service",
 		"CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes",
 		"ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
 		"ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectHostname=yes", "ProtectClock=yes", "ProtectProc=invisible", "ProcSubset=pid",
@@ -69,5 +72,34 @@ func TestTheLoSTSidecarIsInstalledInTheImage(t *testing.T) {
 	s := read("check-appliance.sh")
 	if !regexp.MustCompile(`for b in [^\n]*osbc-lost[^\n]*; do`).MatchString(s) || !regexp.MustCompile(`osbc-lost\.service [^\n]*chronyd\.service`).MatchString(s) {
 		t.Error("check-appliance.sh does not check the binary and the unit")
+	}
+}
+
+func TestOnlyTheSignallingServiceMayConnectToTheRoutingPort(t *testing.T) {
+	b, err := os.ReadFile("../sbc/osbc-lost-guard.nft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for l := range unitLines(string(b)) {
+		lines = append(lines, l)
+	}
+	u := unitLines(string(b))
+	// a table of its own, made again as a whole (the interface firewall, absent without interfaces, is not touched)
+	for _, want := range []string{
+		"table inet osbc_lost", "delete table inet osbc_lost", "table inet osbc_lost {", "chain output {",
+		"type filter hook output priority filter; policy accept;",
+		`oifname "lo" tcp dport 8095 meta skuid != "kamailio" reject with tcp reset`,
+	} {
+		if !u[want] {
+			t.Errorf("osbc-lost-guard.nft lacks %s (has %q)", want, lines)
+		}
+	}
+	c, err := os.ReadFile("../sbc/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(c), "COPY packaging/sbc/osbc-lost-guard.nft /usr/share/osbc/osbc-lost-guard.nft") {
+		t.Error("the rule is not in the image")
 	}
 }

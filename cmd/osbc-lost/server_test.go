@@ -186,13 +186,24 @@ func TestAPanicFailsThatRequestWithoutItsValue(t *testing.T) {
 }
 
 func TestHealthAndCountersAndNothingOfTheLocationInThemOrTheLog(t *testing.T) {
-	_, s, logs := testAPI(t, func(_ context.Context, q lost.Query) (string, lost.Reason) {
+	a, s, logs := testAPI(t, func(_ context.Context, q lost.Query) (string, lost.Reason) {
 		if len(q.Message.Geolocation) > 0 {
 			return "psap-a", lost.ReasonRouted
 		}
 		return "", lost.ReasonTimeout
 	})
-	if code, body := get(t, s.URL+"/healthz"); code != http.StatusOK || body != "ok\n" {
+	st := httptest.NewServer(a.status())
+	defer st.Close()
+	// the routing port (for the signalling service alone) serves routing alone
+	for _, path := range []string{"/healthz", "/metrics"} {
+		if code, _ := get(t, s.URL+path); code != http.StatusNotFound {
+			t.Errorf("the routing port serves %s: %d", path, code)
+		}
+	}
+	if code, _ := post(t, st.URL, nil, ""); code != http.StatusNotFound {
+		t.Errorf("the status port routes: %d", code)
+	}
+	if code, body := get(t, st.URL+"/healthz"); code != http.StatusOK || body != "ok\n" {
 		t.Errorf("health: %d %q", code, body)
 	}
 	h := http.Header{}
@@ -202,7 +213,7 @@ func TestHealthAndCountersAndNothingOfTheLocationInThemOrTheLog(t *testing.T) {
 	post(t, s.URL, h, "<pos>37.4221 -122.0841</pos>")
 	post(t, s.URL, nil, "")
 	post(t, s.URL, nil, "")
-	_, m := get(t, s.URL+"/metrics")
+	_, m := get(t, st.URL+"/metrics")
 	for _, want := range []string{
 		`osbc_lost_requests_total{outcome="routed"} 1`, `osbc_lost_requests_total{outcome="timeout"} 2`, `osbc_lost_requests_total{outcome="overload"} 0`,
 		`osbc_lost_request_duration_seconds_bucket{le="+Inf"} 3`, `osbc_lost_request_duration_seconds_count 3`, "osbc_lost_request_duration_seconds_sum ",
@@ -228,7 +239,10 @@ func TestHealthAndCountersAndNothingOfTheLocationInThemOrTheLog(t *testing.T) {
 
 func TestTheServerHasTimeoutsAndAHeaderLimit(t *testing.T) {
 	a, _, _ := testAPI(t, nil)
-	s := a.server()
+	s := a.server(a.handler())
+	if s.IdleTimeout > 2*time.Second {
+		t.Errorf("an idle connection is kept %v", s.IdleTimeout)
+	}
 	if s.ReadHeaderTimeout <= 0 || s.ReadHeaderTimeout > 2*time.Second || s.ReadTimeout <= 0 || s.ReadTimeout > 5*time.Second ||
 		s.WriteTimeout <= 1500*time.Millisecond || s.WriteTimeout > 10*time.Second || s.IdleTimeout <= 0 || s.MaxHeaderBytes <= 0 || s.MaxHeaderBytes > 16<<10 || s.ErrorLog == nil {
 		t.Errorf("%v %v %v %v %d", s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout, s.IdleTimeout, s.MaxHeaderBytes)
@@ -306,5 +320,30 @@ func TestAClientThatIsSlowToSendItsBodyHoldsNoRequestSlot(t *testing.T) {
 	}
 	if code, body := post(t, s.URL, nil, ""); code != http.StatusOK || body != "trunk=a" {
 		t.Fatalf("%d %q", code, body)
+	}
+}
+
+func TestTheLogLineOfACallIsRateLimited(t *testing.T) {
+	a, s, logs := testAPI(t, func(context.Context, lost.Query) (string, lost.Reason) { return "a", lost.ReasonRouted })
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	a.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	for range logBurst + 25 {
+		post(t, s.URL, nil, "")
+	}
+	if n := strings.Count(logs.String(), "outcome="); n != logBurst {
+		t.Fatalf("%d lines for a burst, want %d", n, logBurst)
+	}
+	mu.Lock()
+	now = now.Add(time.Second)
+	mu.Unlock()
+	post(t, s.URL, nil, "")
+	if l := logs.String(); !strings.Contains(l, "25 call log lines suppressed") || strings.Count(l, "outcome=") != logBurst+1 {
+		t.Errorf("after a second:\n%s", l[max(0, len(l)-400):])
+	}
+	st := httptest.NewServer(a.status())
+	defer st.Close()
+	if _, m := get(t, st.URL+"/metrics"); !strings.Contains(m, "osbc_lost_log_lines_suppressed_total 25\n") {
+		t.Errorf("the suppressed lines are not counted:\n%s", m)
 	}
 }

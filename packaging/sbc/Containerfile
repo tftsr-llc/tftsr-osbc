@@ -92,6 +92,9 @@ RUN install -d -m 0710 -o root -g kamailio /etc/osbc && install -d -m 0750 -o ro
 COPY --from=tools /out/osbc-render /out/osbc-audit /out/osbc-api /out/osbc-apply /out/osbc-license /out/osbc-cli /out/osbc-sigstatus /out/osbc-reaper /out/osbc-crl /out/osbc-ha /out/osbc-maint /out/osbc-logfwd /out/osbc-lost /usr/sbin/
 COPY packaging/sbc/osbc-api.service packaging/sbc/osbc-apply.service packaging/sbc/osbc-apply.path packaging/sbc/osbc-license-publish.service packaging/sbc/osbc-license-publish.path packaging/sbc/osbc-license-publish.timer packaging/sbc/osbc-license-clock-ack.path packaging/sbc/osbc-sigstatus.service packaging/sbc/osbc-sigstatus.timer packaging/sbc/osbc-firewall.service packaging/sbc/osbc-hostnet-boot.service packaging/sbc/osbc-reaper.service packaging/sbc/osbc-reaper.timer packaging/sbc/osbc-crl-fetch.service packaging/sbc/osbc-crl-fetch.timer packaging/sbc/osbc-crl-fetch.path packaging/sbc/osbc-crl-install.service packaging/sbc/osbc-crl-install.path packaging/sbc/osbc-crl-install.timer packaging/sbc/osbc-ha.service packaging/sbc/osbc-ha-password.service packaging/sbc/osbc-maint.service packaging/sbc/osbc-maint.path packaging/sbc/osbc-logfwd.service packaging/sbc/osbc-lost.service /usr/lib/systemd/system/
 COPY packaging/sbc/osbc-tmpfiles.conf /usr/lib/tmpfiles.d/osbc.conf
+# who may connect to the LoST sidecar (loaded by its unit)
+COPY packaging/sbc/osbc-lost-guard.nft /usr/share/osbc/osbc-lost-guard.nft
+RUN chown -R root:root /usr/share/osbc && chmod 0755 /usr/share/osbc && chmod 0644 /usr/share/osbc/osbc-lost-guard.nft
 COPY packaging/sbc/sysctl-osbc.conf /usr/lib/sysctl.d/50-osbc.conf
 COPY packaging/sbc/modules-osbc.conf /usr/lib/modules-load.d/50-osbc.conf
 COPY packaging/sbc/kamailio-tmpfiles.conf /etc/tmpfiles.d/kamailio.conf

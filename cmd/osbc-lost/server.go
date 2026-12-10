@@ -29,7 +29,12 @@ const (
 	readHeaderTimeout = time.Second
 	readTimeout       = 2 * time.Second
 	writeTimeout      = 5 * time.Second // longer than a query may take
-	idleTimeout       = 30 * time.Second
+	idleTimeout       = 2 * time.Second // an idle connection costs a place under the cap
+
+	// the most call log lines: a burst, and then this many a second
+	logBurst, logPerSecond = 200, 100
+	// the status port has its own connections: whoever holds them open takes none from routing
+	statusConns = 16
 )
 
 // the outcomes of a request that was never routed; the others are lost.Reason's names. "overload" is both.
@@ -45,21 +50,26 @@ var latencyBounds = []float64{.005, .01, .025, .05, .1, .25, .5, 1, 1.5, 2}
 type routeFunc func(context.Context, lost.Query) (trunk string, reason lost.Reason)
 
 type api struct {
+	now         func() time.Time
 	route       routeFunc
 	unavailable func() int
 	service     string // asked for when a call carries no service URN
 	slots       chan struct{}
 	log         *log.Logger
 
-	mu       sync.Mutex
-	outcomes map[string]uint64
-	buckets  []uint64 // one per bound, and one above them all
-	count    uint64
-	seconds  float64
+	mu         sync.Mutex
+	tokens     float64 // of the call log
+	filled     time.Time
+	suppressed uint64 // lines not written, and not yet said
+	dropped    uint64 // all of them, for the metrics
+	outcomes   map[string]uint64
+	buckets    []uint64 // one per bound, and one above them all
+	count      uint64
+	seconds    float64
 }
 
 func newAPI(route routeFunc, unavailable func() int, service string, maxRequests int, logs io.Writer) *api {
-	a := &api{route: route, unavailable: unavailable, service: service, slots: make(chan struct{}, maxRequests), log: log.New(logs, "osbc-lost: ", 0),
+	a := &api{now: time.Now, tokens: logBurst, route: route, unavailable: unavailable, service: service, slots: make(chan struct{}, maxRequests), log: log.New(logs, "osbc-lost: ", 0),
 		outcomes: map[string]uint64{}, buckets: make([]uint64, len(latencyBounds)+1)}
 	for r := lost.ReasonRouted; r <= lost.ReasonOverload; r++ { // every series is there from the start
 		a.outcomes[r.String()] = 0
@@ -71,13 +81,19 @@ func newAPI(route routeFunc, unavailable func() int, service string, maxRequests
 func (a *api) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /v1/route", a.serveRoute)
+	return m
+}
+
+// status serves health and counters, on a port that any local user may ask.
+func (a *api) status() http.Handler {
+	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	m.HandleFunc("GET /metrics", a.serveMetrics)
 	return m
 }
 
-func (a *api) server() *http.Server {
-	return &http.Server{Handler: a.handler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, WriteTimeout: writeTimeout, IdleTimeout: idleTimeout,
+func (a *api) server(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, WriteTimeout: writeTimeout, IdleTimeout: idleTimeout,
 		MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0)} // net/http's messages can quote what a client sent
 }
 
@@ -140,8 +156,32 @@ func (a *api) serveRoute(w http.ResponseWriter, r *http.Request) {
 	// the call's SIP Call-ID, the outcome and the trunk: never anything of the location
 	id := r.Header.Get("Lost-Sip-Call-Id")
 	id = strings.ToValidUTF8(id[:min(len(id), maxLoggedID)], "?")
-	a.log.Printf("call=%q outcome=%s%s ms=%d", id, reason, logged, time.Since(start).Milliseconds())
+	if ok, missed := a.mayLog(); ok {
+		if missed > 0 {
+			a.log.Printf("%d call log lines suppressed", missed)
+		}
+		a.log.Printf("call=%q outcome=%s%s ms=%d", id, reason, logged, time.Since(start).Milliseconds())
+	}
 	finish(http.StatusOK, reason.String(), reply)
+}
+
+// mayLog takes a line of the call log's allowance; missed is how many were refused since the last one that was written.
+func (a *api) mayLog() (ok bool, missed uint64) {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.filled.IsZero() {
+		a.tokens = min(logBurst, a.tokens+max(0, now.Sub(a.filled).Seconds())*logPerSecond)
+	}
+	a.filled = now
+	if a.tokens < 1 {
+		a.suppressed++
+		a.dropped++
+		return false, 0
+	}
+	a.tokens--
+	missed, a.suppressed = a.suppressed, 0
+	return true, missed
 }
 
 func (a *api) observe(outcome string, took time.Duration) {
@@ -179,6 +219,7 @@ func (a *api) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	fmt.Fprintf(&b, "osbc_lost_request_duration_seconds_bucket{le=\"+Inf\"} %d\nosbc_lost_request_duration_seconds_sum %g\nosbc_lost_request_duration_seconds_count %d\n",
 		a.count, a.seconds, a.count)
+	fmt.Fprintf(&b, "# TYPE osbc_lost_log_lines_suppressed_total counter\nosbc_lost_log_lines_suppressed_total %d\n", a.dropped)
 	a.mu.Unlock()
 	fmt.Fprintf(&b, "# TYPE osbc_lost_servers_unavailable gauge\nosbc_lost_servers_unavailable %d\n", a.unavailable())
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
