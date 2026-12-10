@@ -13,6 +13,7 @@
     "interfaces",
     "emergency",
     "lost",
+    "i3_logging",
     "ha",
     "logging"
   ],
@@ -56,6 +57,29 @@
       "on_fence_failure": "hold",
       "heartbeat_ms": 500,
       "dead_ms": 3000
+    },
+    "i3_logging": {
+      "element_id": "sbc1.example.com",
+      "agency_id": "county.example.org",
+      "servers": [
+        {
+          "url": "https://log1.example.com/i3",
+          "name": "primary"
+        },
+        {
+          "url": "http://198.51.100.61/i3"
+        }
+      ],
+      "tls_context": "main",
+      "insecure_http": true,
+      "single_server_ok": true,
+      "signing": {
+        "mode": "require",
+        "key": "/etc/osbc/tls/i3.key",
+        "cert": "/etc/osbc/tls/i3.pem"
+      },
+      "spool_max_mb": 4096,
+      "max_age_hours": 48
     },
     "interfaces": [
       {

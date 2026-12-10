@@ -70,12 +70,15 @@ func full() config.Config {
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
+	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
+		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
+		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
 	return c
 }
 
 // renderable is c without LoST routing, which the renderer refuses until it exists.
 func renderable(c config.Config) config.Config {
-	c.LoST = nil
+	c.LoST, c.I3Logging = nil, nil
 	c.Trunks = append([]config.Trunk(nil), c.Trunks...)
 	for i := range c.Trunks {
 		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI = nil, ""
@@ -451,6 +454,12 @@ var reviewedFileFields = map[string]bool{
 	"Config.TLSContexts.CRLURLs": true,
 	// the place of the file that unlocks the peer's BMC: a path directly in /etc/osbc-ha, never the secret (there is no field for one)
 	"Config.HA.Fence.CredentialsFile": true,
+	// the Logging Services' addresses: the validator refuses credentials, a query and a fragment, so nothing secret fits
+	"Config.I3Logging.Servers.URL": true,
+	// the signing section holds the paths of the key and the certificate (the one shape of a TLS file reference, .key only for the key), never key material
+	"Config.I3Logging.Signing":      true,
+	"Config.I3Logging.Signing.Key":  true,
+	"Config.I3Logging.Signing.Cert": true,
 }
 
 // A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that
@@ -747,5 +756,33 @@ func TestTheLoSTSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, renderable(src), []string{"lost", "trunks"}), full(), ImportOptions{})
 	if err != nil || res.Config.LoST != nil || !reflect.DeepEqual(res.Cleared, []string{"lost"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.LoST)
+	}
+}
+
+func TestTheI3LoggingSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"i3_logging"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.I3Logging, src.I3Logging) {
+		t.Fatalf("%v %+v", err, res.Config.I3Logging)
+	}
+	e := mustExport(t, renderable(full()), nil)
+	if !strings.Contains(string(e), `"i3_logging": null`) && !strings.Contains(string(e), `"i3_logging":null`) {
+		t.Errorf("an absent section is not named in the export")
+	}
+	res, err = Import(mustExport(t, renderable(src), []string{"i3_logging"}), full(), ImportOptions{})
+	if err != nil || res.Config.I3Logging != nil || !reflect.DeepEqual(res.Cleared, []string{"i3_logging"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.I3Logging)
+	}
+}
+
+// The golden document of the format before the section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeI3LoggingStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_i3log.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.I3Logging != nil {
+		t.Fatalf("%v %+v", err, res.Config.I3Logging)
 	}
 }

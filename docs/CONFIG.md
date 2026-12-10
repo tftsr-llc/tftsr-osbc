@@ -119,6 +119,36 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
 | `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
 
+## `i3_logging` (NENA i3 logging, a paid feature; **not active yet**)
+
+**Not active yet.** The section is validated, exported and imported, but nothing acts on it: it is not kept as a candidate and a commit is refused ("not implemented
+yet", HTTP 501 `not_implemented`), so nobody believes events are being logged. The design is in [I3-LOGGING.md](I3-LOGGING.md). It needs the `nena` and `lost`
+license features, and the `emergency` section.
+
+```json
+"i3_logging": {
+  "element_id": "sbc1.example.com",
+  "agency_id": "county.example.org",
+  "servers": [{"url": "https://log1.example.com/i3", "name": "primary"}, {"url": "https://log2.example.com/i3"}],
+  "tls_context": "logging",
+  "signing": {"mode": "prefer", "key": "/etc/osbc/tls/i3.key", "cert": "/etc/osbc/tls/i3.pem"}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `element_id` | Required: the FQDN of this element (at least two labels, at most 253 characters; not an address, no port). It goes into the emergency call and incident identifiers and every event. |
+| `agency_id` | Required: 1 to 64 letters, digits, `.`, `-` or `_`, starting and ending with a letter or digit. |
+| `servers` | 1 to 4 Logging Services, tried in the order written: `url` (as for `lost.servers`: `https`, or `http` with `insecure_http`; no credentials, query, fragment or escapes; not this host, not link-local, not a cloud metadata service; at most 512 characters; none twice) and an optional `name` (1 to 64 characters, unique). NENA expects a client to support two: **one server needs `single_server_ok`.** |
+| `tls_context` | The [TLS context](#listen-tls-tls_contexts) whose `ca_file` verifies the `https` servers and whose certificate and key are presented to them: NENA requires mutual TLS, so the context needs both. Required with an `https` server, refused without one. |
+| `insecure_http` | `true` allows `http` servers: the events, which carry call data, then travel in the clear. |
+| `single_server_ok` | `true` accepts a single Logging Service. |
+| `signing` | `mode`: `prefer` (default: sign when `key` is set), `require` (`key` and `cert` needed, an unsigned event is never sent) or `none` (no `key` or `cert`). `key` and `cert` go together and are files directly in `/etc/osbc/tls` (`.key` for the key, `.pem` or `.crt` for the certificate); paths only, never key material. |
+| `spool_max_mb` | The most disk the events waiting for a server may take: 64 to 65536, default 2048. |
+| `max_age_hours` | How long an event waits before it is dropped: 1 to 720, default 168. |
+
+Fetching a location by reference (not configurable yet) will need this section: a `lost` section that does it and has no `i3_logging` is refused.
+
 ## `listen` TLS, `tls_contexts[]`
 
 | Field | Meaning |

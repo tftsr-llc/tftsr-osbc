@@ -2360,8 +2360,14 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.LoST != nil && (!ent.Has(license.FeatureNENA) || !ent.Has(license.FeatureLoST)) {
 		return nil, fmt.Errorf("%w: LoST routing needs the %q and %q features", ErrNotLicensed, license.FeatureNENA, license.FeatureLoST)
 	}
+	if c.I3Logging != nil && (!ent.Has(license.FeatureNENA) || !ent.Has(license.FeatureLoST)) {
+		return nil, fmt.Errorf("%w: i3 logging needs the %q and %q features", ErrNotLicensed, license.FeatureNENA, license.FeatureLoST)
+	}
 	if c.HA != nil && !ent.Has(license.FeatureHA) {
 		return nil, fmt.Errorf("%w: a pair of SBCs needs the %q feature", ErrNotLicensed, license.FeatureHA)
+	}
+	if c.I3Logging != nil {
+		return nil, fmt.Errorf("%w: i3 logging (the i3_logging section) would have no effect in this build, so nothing is rendered: remove the i3_logging section", ErrNotImplemented)
 	}
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
