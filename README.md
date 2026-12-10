@@ -7,8 +7,8 @@ enterprise SBC features. It is meant for mission-critical sites such as 911 call
 Deliverables: bare-metal ISO, qcow2 VM image, web GUI, AudioCodes-style CLI, documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status (2026-12-05): **M1 Foundation is largely built; the management plane, licensing, alarms, the network interface roles and most of active/standby HA
-are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
+Status (2026-12-10): **M1 Foundation is largely built; the management plane, licensing, alarms, the network interface roles, log shipping and retention, the NENA preservation
+guarantee, preemption of regular calls at a trunk cap (first slice) and active/standby HA (floating addresses, fencing, replication of configuration, alarm state, dialogs, call slots and media sessions, first live runs on a two-node lab) are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
 ## What works today
 
@@ -55,8 +55,8 @@ are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMA
 **Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
 security-relevant scenarios.
 
-Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, the rest of active/standby HA (the replication of calls and media sessions, the encrypted HA link and the live two-node tests; see the roadmap),
-the in-place upgrade from a mounted ISO, the images (ISO, qcow2), topology hiding, OCSP, and the MSRP relay.
+Not built yet (see the roadmap): the NENA i3 services (LoST, HELD, SIPREC), the web GUI, the rest of active/standby HA (the encrypted HA link, the live fence test against a real BMC, TLS and SRTP calls through a failover; see the roadmap),
+the in-place upgrade from a mounted ISO, the ISO image (the qcow2 appliance is built), topology hiding (not implemented: internal addresses show in Via, Record-Route and Contact; planned to hide internal addresses only, see the roadmap), OCSP, and the MSRP relay.
 
 ## Docs
 

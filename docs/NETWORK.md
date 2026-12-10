@@ -123,7 +123,7 @@ Known and accepted (slice 3 made the confirmation mandatory for a change of the 
 - If the host's NICs are renamed, the boot unit loads rules that name links that are not there and everything is dropped. **The way out is the console: boot once
   with `osbc.firewall=off` on the kernel command line** (the unit then does not load the file), fix `interfaces`, apply. `nft delete table inet osbc` removes the rules
   of a running host.
-- The 100/s limit on ping is shared by all sources; broadcast and multicast to the SBC are dropped (VRRP will need its own rule in slice 5);
+- The 100/s limit on ping is shared by all sources; broadcast and multicast to the SBC are dropped (not needed: the HA service uses no VRRP, see [ROADMAP.md](ROADMAP.md) M4.3);
 IPv6 router advertisements are taken only on a link that has `gateway6`, until slice 3 turns them off in the host.
 
 **Tested.** Unit tests render the rules for every shape of layout and read the text (each link's chain, the ports on the right addresses, IPv4 and IPv6 sources, the
@@ -250,5 +250,5 @@ of its own), and a caller that comes in on an IPv6 listener.
 
 Several service links mean one signaling listener per link that carries signaling, a link named per trunk (the SBC then sends from that link's address with its gateway:
 per-link source routing, one routing table and rule per link), and media realms per link (the media address a call gets is the one of the link its trunk is on). The
-HA link is wired into keepalived (one VRRP instance per management and service link in one sync group, the HA link as the arbiter) and into the replication of the
+HA link is wired into our own HA service `osbc-ha` (no keepalived, no VRRP: it holds the virtual address of each management and service link, and the HA link carries a heartbeat) and into the replication of the
 dialogs, call slots and configuration; see the HA items of [ROADMAP.md](ROADMAP.md).
