@@ -25,7 +25,8 @@ creates that file in this build. Installed by hand it serves requests from this 
 - Routing listens on `127.0.0.1:8095`, health and counters on `127.0.0.1:8096`. Both take a loopback IP address only (`-listen`, `-status-listen`).
 - Only the user `kamailio` can connect to 8095: the unit loads the table `inet osbc_lost` (`/usr/share/osbc/osbc-lost-guard.nft`) before it starts, and does
   not start without it. It is not part of the interface firewall (`osbc-firewall`), which is absent without `interfaces` and off with `osbc.firewall=off`.
-  `nft flush ruleset` removes it until `systemctl reload osbc-lost`. The rule names port 8095: another `-listen` port is not guarded.
+  `nft flush ruleset` removes it until `systemctl reload osbc-lost`. A restart or reload of `nftables.service` loads it again; because the unit is
+  `PartOf` that service, `systemctl stop nftables` also stops `osbc-lost`. The rule names port 8095: another `-listen` port is not guarded.
 - While the sidecar is not running, another local user could bind 8095 and answer in its place: the rule limits who connects, not who listens. Nothing
   calls the port in this build; the slice that does must close this first (for example a systemd socket unit that holds the port).
 - Port 8096 is open to every local user (one who binds it first costs health and counters, not routing), with at most 16 connections of its own, so it takes nothing from routing.

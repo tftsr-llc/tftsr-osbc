@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -345,5 +346,43 @@ func TestTheLogLineOfACallIsRateLimited(t *testing.T) {
 	defer st.Close()
 	if _, m := get(t, st.URL+"/metrics"); !strings.Contains(m, "osbc_lost_log_lines_suppressed_total 25\n") {
 		t.Errorf("the suppressed lines are not counted:\n%s", m)
+	}
+}
+
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) { return nil, errors.New("accept failed") }
+
+func TestAStatusServerThatFailsDoesNotStopRouting(t *testing.T) {
+	a, _, _ := testAPI(t, func(context.Context, lost.Query) (string, lost.Reason) { return "a", lost.ReasonRouted })
+	l, err := listenLoopback("127.0.0.1:0", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl, err := listenLoopback("127.0.0.1:0", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errs syncBuf
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, a, l, brokenListener{sl}, &errs) }()
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(errs.String(), "no health or counters") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if len(done) > 0 {
+			break
+		}
+	}
+	if len(done) > 0 {
+		t.Fatalf("routing stopped: %v", <-done)
+	}
+	if code, body := post(t, "http://"+l.Addr().String(), nil, ""); code != http.StatusOK || body != "trunk=a" {
+		t.Errorf("%d %q", code, body)
+	}
+	if !strings.Contains(errs.String(), "no health or counters") {
+		t.Errorf("not said: %q", errs.String())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }

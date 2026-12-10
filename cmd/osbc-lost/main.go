@@ -144,21 +144,36 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(1, err)
 	}
-	srv, status := a.server(a.handler()), a.server(a.status())
-	served := make(chan error, 2)
 	_, _ = fmt.Fprintf(stdout, "osbc-lost: listening on %s\n", l.Addr())
-	go func() { served <- srv.Serve(l) }()
 	// any local user can bind the status port first, so routing goes on without it
-	if sl, err := listenLoopback(*statusListen, statusConns); err != nil {
+	sl, err := listenLoopback(*statusListen, statusConns)
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-lost: no health or counters:", err)
 	} else {
 		_, _ = fmt.Fprintf(stdout, "osbc-lost: status on %s\n", sl.Addr())
-		go func() { served <- status.Serve(sl) }()
+	}
+	if err := serve(ctx, a, l, sl, stderr); err != nil {
+		return fail(1, err)
+	}
+	return 0
+}
+
+// serve serves routing on l and, unless sl is nil, health and counters on sl, until ctx ends.
+func serve(ctx context.Context, a *api, l, sl net.Listener, stderr io.Writer) error {
+	srv, status := a.server(a.handler()), a.server(a.status())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	if sl != nil {
+		go func() { // its failure is said and is no reason to stop routing
+			if err := status.Serve(sl); !errors.Is(err, http.ErrServerClosed) {
+				_, _ = fmt.Fprintln(stderr, "osbc-lost: no health or counters:", err)
+			}
+		}()
 	}
 	select {
 	case err := <-served:
 		_, _ = srv.Close(), status.Close()
-		return fail(1, err)
+		return err
 	case <-ctx.Done():
 	}
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
@@ -167,7 +182,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err := srv.Shutdown(stop); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		_ = srv.Close()
 	}
-	return 0
+	return nil
 }
 
 // load reads and validates the configuration, as strictly as the renderer does.

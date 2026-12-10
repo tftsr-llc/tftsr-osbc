@@ -18,7 +18,8 @@ Description=OSBC LoST routing sidecar
 Documentation=file:///usr/share/doc/osbc/LOST.md
 After=network-online.target nftables.service firewalld.service osbc-firewall.service
 Wants=network-online.target
-# a restart or reload of the distribution's nftables service empties the ruleset: the table is loaded again
+# a restart or reload of the distribution's nftables service empties the ruleset: the table is loaded again. PartOf also means that
+# `systemctl stop nftables` stops osbc-lost.
 PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 ConditionPathExists=/etc/osbc-lost/osbc.json
