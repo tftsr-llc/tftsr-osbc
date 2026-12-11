@@ -67,7 +67,6 @@ security-relevant scenarios.
 A capture feed copies SIP (headers only unless asked) and RTCP statistics to a HEP receiver over udp, tcp or tls, without ever delaying a call (see [docs/CAPTURE.md](docs/CAPTURE.md)).
 
 **Builds:** every input of an image build (Go modules, the lint and vulnerability tools, base images) comes from the maintainer's own registry and is pinned by digest, and
-
 every pull request is checked with `govulncheck` for vulnerabilities its code can reach ([BUILD-INPUTS.md](docs/BUILD-INPUTS.md)). The public build keeps the public sources and says so.
 
 Not built yet (see the roadmap): the rest of the NENA i3 services (the i3 logging events, location by reference through HELD and SIP SUBSCRIBE, SIPREC), the web GUI, the rest of active/standby HA (the encrypted HA link, the live fence test against a real BMC, TLS and SRTP calls through a failover; see the roadmap),
