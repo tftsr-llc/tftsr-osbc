@@ -41,7 +41,10 @@ while [ $# -gt 0 ]; do
 	esac
 done
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
+# The scratch space is inside the repository folder, not the system temp directory: a container runtime that shares only the home directory with its
+# containers (Colima) shows an empty folder for a bind mount from /var/folders, and `rpms --verify` mounts what it fetched. Git ignores it.
+mkdir -p "$here/.inputs-tmp"
+work=$(mktemp -d "$here/.inputs-tmp/w.XXXXXX")
 out=${out:-$work/layout}
 arch=${OSBC_ARCH:-amd64}
 # A Go older than go.mod asks for the toolchain it names (GOTOOLCHAIN=go1.27.5): that download is the one step that may use the proxy,

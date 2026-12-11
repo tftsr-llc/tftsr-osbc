@@ -22,3 +22,6 @@ __pycache__/
 
 # the Go module tree comes from the Harbor module image (packaging/modules.digest), never from the repository
 /vendor/
+
+# scratch space of scripts/build-input-images.sh
+/.inputs-tmp/

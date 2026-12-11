@@ -3,4 +3,4 @@
 # `sh scripts/build-input-images.sh rtpengine-src` makes. digest=PENDING: see packaging/rpms.digest.
 src_lock=a374bb85f35d
 image=harbor.tftsr.com/osbc-build/osbc-rtpengine-src
-digest=PENDING
+digest=sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f

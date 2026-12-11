@@ -10,7 +10,7 @@ ARG MODULES_IMAGE=harbor.tftsr.com/osbc-build/osbc-gomod@sha256:5270f3885b2b1f7f
 # module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
 ARG MODULES_SOURCE=harbor
 # The packages of the image come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:0000000000000000000000000000000000000000000000000000000000000000
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
 
 FROM ${RPMS_IMAGE} AS rpms
 

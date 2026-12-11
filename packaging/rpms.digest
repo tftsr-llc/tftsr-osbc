@@ -6,4 +6,4 @@
 # "inputs" stops with the commands to run. The hygiene tests and the release check (OSBC_RELEASE=1) refuse it when digests are required.
 rpms_lock=0c6b41e958ba
 image=harbor.tftsr.com/osbc-build/osbc-rpms
-digest=PENDING
+digest=sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
