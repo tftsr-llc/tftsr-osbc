@@ -5,9 +5,9 @@
 package render
 
 import (
-	"context"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,13 +20,16 @@ import (
 //
 //   - the feed is HEP 3 over TCP to labCaptureDefault, headers only, SIP and RTCP, capped at labCapturePPS messages a second, with an agent id that names the
 //     run of the suite (itCaptureID), so that its traces can be found;
-//   - before a run the address is tried with a TCP connect of two seconds; when it does not answer (anyone running the suite away from the lab) the feed is left
+//   - before a run the address is tried with a TCP connect of three seconds, made from a container of the image (the path the SBC's own copies take, not the
+//     host's, which may differ from it); when it does not answer (anyone running the suite away from the lab) the feed is left
 //     out, with one line in the log, and no test fails for it: synthetic traffic never goes to an address that is not the lab receiver;
 //   - OSBC_IT_CAPTURE=off leaves it out, and OSBC_IT_CAPTURE=host:port sends it there instead (after the same probe);
 //   - the tests of load and floods leave it out (sbc.noLabCapture), and the tests of the feed itself ask for it explicitly or not at all (they set their own
 //     feeds, and the lab feed is added beside them);
 //   - nothing in the suite removes the feed from a receiver: only containers are throw-away.
 const (
+	// labCaptureDefault is the address of the lab's capture receiver (Homer). 172.0.0.0/16 is the lab's own network, and also publicly routable address space: this
+	// address is used by the lab and by nothing else, which is why a run away from the lab must not send to it (the probe below, and OSBC_IT_CAPTURE=off).
 	labCaptureDefault = "172.0.0.93:9060"
 	labCapturePPS     = 20
 	labCaptureName    = "lab"
@@ -53,15 +56,17 @@ func labCaptureTarget() string {
 	}
 }
 
-// labCaptureReachable tries the address once per run: a TCP connect within two seconds.
+// labCaptureReachable tries the address once per run: a TCP connect within three seconds, made from a container of the SBC image on the default network, which is
+// the path the copies of the SBC take.
 func labCaptureReachable(addr string) bool {
 	labProbeOnce.Do(func() {
 		labProbeAddr = addr
-		c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(context.Background(), "tcp", addr)
-		if err == nil {
-			_ = c.Close()
-			labProbeOK = true
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || !regexp.MustCompile(`^[A-Za-z0-9.:-]+$`).MatchString(host) || !regexp.MustCompile(`^[0-9]{1,5}$`).MatchString(port) { // it goes into a shell command
+			return
 		}
+		out, err := run(30*time.Second, "", nil, "docker", "run", "--rm", "--entrypoint", "bash", image, "-c", "timeout 3 bash -c 'exec 3<>/dev/tcp/"+host+"/"+port+"' && echo reachable")
+		labProbeOK = err == nil && strings.Contains(out, "reachable")
 	})
 	return labProbeOK && labProbeAddr == addr
 }

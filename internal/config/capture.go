@@ -241,6 +241,8 @@ func (f CaptureFeed) validateContent() error {
 		return bad("capture: feed %q: hep_version must be 2 or 3", f.Name)
 	case f.HEPVersion == 2 && f.RTCP:
 		return bad("capture: feed %q: rtcp is sent as HEP 3: hep_version 2 is for sip only", f.Name)
+	case f.RTCP && !captureIPLiteral(f.Address):
+		return bad("capture: feed %q: a feed that carries rtcp needs an IP address, not a name: the media relay does not start when it cannot resolve its receiver, and every call would lose its media", f.Name)
 	case f.RTCP && f.EffectiveTransport() == CaptureTLS:
 		return bad("capture: feed %q: the media relay sends rtcp over udp or tcp, never tls: send rtcp on a udp or tcp feed", f.Name)
 	case f.RTCP && f.AuthKeyFile != "":
@@ -308,4 +310,13 @@ func (p *Capture) validateShared() error {
 		}
 	}
 	return nil
+}
+
+// captureIPLiteral says whether the host of an address is an IP address (the media relay resolves a name when it starts, and does not start when it fails).
+func captureIPLiteral(addr string) bool {
+	host, _, ok := CaptureHostPort(addr)
+	if !ok {
+		return false
+	}
+	return net.ParseIP(strings.Trim(host, "[]")) != nil
 }

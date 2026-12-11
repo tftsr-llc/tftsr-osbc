@@ -99,7 +99,7 @@ func TestTheCopyNeverChangesTheRealMessage(t *testing.T) {
 
 func TestAFeedThatDoesNotAnswerIsLeftAlone(t *testing.T) {
 	k := captureFiles(t, captureRenderConfig(), nil)["kamailio.cfg"]
-	for _, w := range []string{`$sht(capdown=>ops) = $Ts + 10;`, `$Ts - $var(t0) >= 1`, `"capdown=>size=2;"`} {
+	for _, w := range []string{`$sht(capdown=>ops) = $TV(s) + 10;`, `$TV(s) - $var(t0) >= 2`, `"capdown=>size=2;"`} {
 		if !strings.Contains(k, strings.ReplaceAll(w, `"capdown=>size=2;"`, `capdown=>size=2;`)) {
 			t.Errorf("no %q", w)
 		}
@@ -108,7 +108,7 @@ func TestAFeedThatDoesNotAnswerIsLeftAlone(t *testing.T) {
 	c := captureRenderConfig()
 	c.Capture.Feeds[0].Transport, c.Capture.Feeds[0].TLSContext, c.Capture.Feeds[0].InsecurePlaintext = config.CaptureUDP, "", true
 	u := captureFiles(t, c, nil)["kamailio.cfg"]
-	if strings.Contains(u, "cap_ops_down") && strings.Contains(u, `$sht(capdown=>ops) = $Ts`) {
+	if strings.Contains(u, "cap_ops_down") && strings.Contains(u, `$sht(capdown=>ops) = $TV(s)`) {
 		t.Error("a udp feed can be down")
 	}
 	if !strings.Contains(u, "cap_ops_errors") {
@@ -144,13 +144,25 @@ func TestThePasswordIsInAFileOfItsOwnAndNowhereElse(t *testing.T) {
 	if !strings.Contains(f["kamailio.cfg"], `include_file "capture-secret.cfg"`) {
 		t.Error("the secret file is not included")
 	}
-	// no password, or one that is not the allowed characters: nothing is rendered
+	// no password, or one that is not the allowed characters: the feed is rendered switched off, with no secret file, and the rest is installed (a standby that
+	// lacks the file must still take the configuration)
 	for name, keys := range map[string]map[string]string{"missing": nil, "empty": {"/etc/osbc-capture/ops.secret": ""},
 		"quote": {"/etc/osbc-capture/ops.secret": `a"b`}, "dollar": {"/etc/osbc-capture/ops.secret": "a$(x)"}, "newline": {"/etc/osbc-capture/ops.secret": "a\nb"},
 		"backslash": {"/etc/osbc-capture/ops.secret": `a\b`}, "long": {"/etc/osbc-capture/ops.secret": strings.Repeat("a", 65)}} {
 		f, err := KamailioWith(c, licenseWith(), Runtime{CaptureKeys: keys})
-		if !errors.Is(err, ErrCaptureKey) || f != nil {
-			t.Errorf("%s: %v", name, err)
+		if err != nil || f == nil {
+			t.Errorf("%s: the configuration is not rendered: %v", name, err)
+			continue
+		}
+		if _, ok := f[CaptureKeyFile]; ok || strings.Contains(f["kamailio.cfg"], "include_file \""+CaptureKeyFile) {
+			t.Errorf("%s: a secret file is made from a password that is not one", name)
+		}
+		k := f["kamailio.cfg"]
+		if !strings.Contains(k, "route[CAPTURE_SEND0] {\n\t$var(sk) = \"cap_ops_down\";") || strings.Contains(k, "sip_trace_msg") {
+			t.Errorf("%s: the feed is not switched off and counted as down", name)
+		}
+		if strings.Contains(k, `mq_add("cap0"`) {
+			t.Errorf("%s: a copy is queued for a feed that has no password", name)
 		}
 	}
 }
@@ -211,5 +223,32 @@ func TestTheFirewallLetsACopyLeaveByItsLinkOnly(t *testing.T) {
 	c.Capture = nil
 	if strings.Contains(Firewall(c), "hook output") {
 		t.Error("an output chain without a feed")
+	}
+}
+
+// The consumer reads the clock afresh ($Ts is the time the message came in, and is the same all through a run), drains the queue for a span of time and not for a
+// number of items, and counts a full queue itself (mq_add on a full queue drops the oldest and still succeeds).
+func TestTheConsumerUsesAFreshClockAndATimeBudgetAndCountsAFullQueue(t *testing.T) {
+	k := captureFiles(t, captureRenderConfig(), nil)["kamailio.cfg"]
+	i := strings.Index(k, "route[CAPTURE_SEND0]")
+	if i < 0 {
+		t.Fatal("no consumer")
+	}
+	send := k[i:]
+	if j := strings.Index(send, "\n}\n"); j > 0 {
+		send = send[:j]
+	}
+	if strings.Contains(send, "$Ts") {
+		t.Error("the consumer reads $Ts, which does not change during a run")
+	}
+	if !strings.Contains(send, "while ($TV(s) - $var(tw) < 2)") || strings.Contains(send, "$var(i)") {
+		t.Error("the consumer does not drain for a span of time")
+	}
+	k2 := k[strings.Index(k, "route[CAPTURE_SIP]"):]
+	if !strings.Contains(k2, "if ($mq_size(cap0) >= 512) {") || strings.Index(k2, "$mq_size(cap0)") > strings.Index(k2, "mq_add(") {
+		t.Error("a full queue is not counted before the add")
+	}
+	if !strings.Contains(k2[strings.Index(k2, "$mq_size(cap0)"):], "cap_ops_drop_queue") {
+		t.Error("a full queue is not counted as a queue drop")
 	}
 }

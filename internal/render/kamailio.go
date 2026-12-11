@@ -2420,7 +2420,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		if err != nil {
 			return nil, err
 		}
-		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, !d.LoST)
+		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST)
 	}
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {

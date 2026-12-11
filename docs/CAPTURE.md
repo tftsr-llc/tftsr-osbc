@@ -35,7 +35,7 @@ It is not a paid feature: it carries no license gate (it neither places nor rout
 |---|---|
 | `name` | A name of 1 to 32 lower case letters, digits or `-`, starting with a letter (up to 4 feeds). It names the metric label, the alarm and the TLS profile. |
 | `type` | `hep` (the only one so far). |
-| `address` | `host:port` (port 9060 when omitted). An IP address (IPv6 in brackets) or a host name. |
+| `address` | `host:port` (port 9060 when omitted). An IP address (IPv6 in brackets) or a host name. **A feed that carries `rtcp` must be an IP address**: the media relay resolves its receiver when it starts and does not start when that fails, which would take the media of every call down. The configuration is refused otherwise. |
 | `transport` | `udp`, `tcp` or `tls` (default `tls`). Anything else is refused when the configuration is checked. |
 | `insecure_plaintext` | Must be `true` for `udp` and `tcp`: the copy then travels in the clear (headers and, with `include_bodies`, the media description and the location). The same acknowledgement as `insecure_http` of `lost`. |
 | `tls_context` | A context of `tls_contexts[]` whose CA file verifies the receiver (chain verification; the receiver's name is checked when the address is a name). Required with `tls`. |
@@ -74,14 +74,22 @@ or does not hold the header terminator) the copy is **withheld**, not sent whole
 
 A feed never delays or drops a call. SIP copies go into a bounded queue (512 copies, at most 4 MB of shared memory a feed) and a process of its own per feed sends them; a connection that blocks holds that process
 only. Every 5 s the process asks a TCP or TLS feed whether it can be reached (a connect, or a handshake that verifies the certificate); while it cannot, the copies are
-dropped and counted (`down`). A send that fails or takes a second is the same. The counters: `osbc_capture_sent_total`, `osbc_capture_dropped_total{reason}`,
+dropped and counted (`down`). A send that fails or takes 1 to 2 seconds of the clock is the same. The counters: `osbc_capture_sent_total`, `osbc_capture_dropped_total{reason}`,
 `osbc_capture_errors_total`, `osbc_capture_feed_down_events_total`, per feed (see [MONITORING.md](MONITORING.md)). The alarms (see [ALARMS.md](ALARMS.md)):
-`capture.feed_unreachable` (tcp and tls) and `capture.feed_dropping` (counted drops, and the only signal a UDP feed has: UDP says nothing of a receiver that is gone).
+`capture.feed_unreachable` (tcp and tls, and a feed whose password file is missing on this host) and `capture.feed_dropping` (counted drops, and the only signal a UDP feed has: UDP says nothing of a receiver that is gone). The queue is counted before a copy is added: when it holds 512 copies the new one is dropped and counted (`queue`); the sender drains it for as long as it holds something, so the cap that limits the rate is `max_pps`.
 
 ## The secret
 
 `auth_key_file` holds a password. The SBC reads it when the files are installed (`osbc-apply`) and writes it only into `capture-secret.cfg` (mode 0640, group
 `kamailio`). It is not in `kamailio.cfg`, in logs, in the API output, the export, or in an error message. The path is limited to letters, digits, `.`, `_` and `-`.
+
+**The file must be placed on every node** (a pair's standby too): it is not replicated, because it is a secret. A host that lacks it (or whose file is not a password of the allowed characters) still takes the configuration: that feed is rendered switched off, nothing is copied to it, it counts as down (`capture.feed_unreachable`), and `osbc-apply` says on its log which file could not be read. Place the file and apply again to switch it on.
+
+## What a copy carries
+
+- **RTCP is not headers-only and has no TLS.** RTPEngine sends its RTCP statistics as JSON that includes the SDES items the endpoints put in the packets (CNAME, NAME, EMAIL, PHONE, LOC, as the endpoint wrote them), with the media addresses and the Call-ID. An `rtcp` feed is plain TCP or UDP only (`insecure_plaintext`): send it to a receiver on a network you trust, and name its `interface`.
+- **A headers-only SIP copy is not free of personal data:** it still carries From, P-Asserted-Identity, Call-Info and a Geolocation URI (a reference, not the location itself).
+- **What the copy of a forwarded message shows.** The copy of a message the SBC sends is taken in `onsend_route`, where the script reads the message it received (`$mb`), not the buffer that goes out (`$snd(buf)`). A copy of an outgoing request therefore shows the headers as they came in (the address and Via of the inbound leg), not as the SBC rewrote them for the trunk; a body of an outgoing message is the inbound one. The body of the outgoing buffer cannot be told from its headers by a safe cut in this build (no search transformation exists), so the copy is not taken from it. Replies the SBC makes itself (`sl_send_reply`) are not copied.
 
 ## Network
 
@@ -101,9 +109,9 @@ and an SDP do not reach a feed by default and do with `include_bodies`; and that
 
 ### The lab feed (on by default in the integration suite)
 
-**Every SBC container the integration suite starts is also given a second capture feed to the lab receiver (`172.0.0.93:9060`, TCP, HEP v3, `include_bodies` false, SIP
-and RTCP, a rate cap of 20 a second).** The runs therefore send synthetic traffic to the lab receiver unless you turn it off. The agent id of a run is a number that grows
-from run to run (the seconds since 2020), so its traces can be found. Before a run the harness tries a TCP connect (2 s): if it fails, the feed is left out, with one log line,
+**Every SBC container the integration suite starts is also given a second capture feed to the lab receiver (`172.0.0.93:9060` (the lab's address: 172.0.0.0/16 is the lab's own network but publicly routable address space, which is why the probe must succeed before anything is sent), TCP, HEP v3, `include_bodies` false, SIP
+and RTCP, a rate cap of 20 a second).** The runs therefore send synthetic traffic to the lab receiver unless you turn it off with `OSBC_IT_CAPTURE=off`. The agent id of a run is a number that grows
+from run to run (the seconds since 2020), so its traces can be found. Before a run the harness tries a TCP connect (3 s) from a container of the SBC image, which is the path the SBC's own copies take (the host's may differ): if it fails, the feed is left out, with one log line,
 and the test does not fail.
 
 - `OSBC_IT_CAPTURE=off` leaves it out. `OSBC_IT_CAPTURE=host:port` sends it there instead (after the same probe).
@@ -115,6 +123,6 @@ and the test does not fail.
 
 - The TLS check is of the certificate chain against the CA of the context: any certificate that CA signed is accepted, whatever its name. Give the feed a `tls_context`
   whose CA signs only the capture receivers, not one shared with trunks or PSAPs.
-- A host name is resolved by the SBC; a name that resolves to a loopback or link-local address is not refused. Prefer an IP address, and always one with `include_bodies`.
+- A host name is resolved by the SBC (only for a SIP feed: an `rtcp` feed is an IP address); a name that resolves to a loopback or link-local address is not refused. Prefer an IP address, and always one with `include_bodies`.
 - A headers-only copy is not free of personal data: it still carries From, P-Asserted-Identity, Call-Info and a Geolocation URI (a reference, not the location itself).
 - The rate cap counts messages before the source checks of the SBC, so a flood from a refused source can use up `max_pps` and blind the feed for its duration.

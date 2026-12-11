@@ -12,8 +12,8 @@ import (
 )
 
 // captureKeys reads the password files the capture feeds name (auth_key_file, a .secret file in /etc/osbc-capture): root is the directory the paths are under.
-// A file that cannot be read is left out, with the reason on the log and never its content: the configuration is then not rendered (render.ErrCaptureKey)
-// rather than sent without the password the receiver asks for.
+// A file that cannot be read is left out, with the reason on the log and never its content: the feed is then rendered switched off (nothing is copied to it, it
+// counts as down) rather than sent without the password the receiver asks for, and the rest of the configuration is installed.
 func captureKeys(root string, c config.Config, log io.Writer) map[string]string {
 	if c.Capture == nil {
 		return nil

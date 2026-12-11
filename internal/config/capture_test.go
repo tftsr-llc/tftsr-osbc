@@ -30,11 +30,11 @@ func TestCaptureAccepted(t *testing.T) {
 		},
 		"tcp with rtcp, acknowledged": func(c *Config) {
 			f := &c.Capture.Feeds[0]
-			f.Transport, f.TLSContext, f.InsecurePlaintext, f.RTCP, f.CaptureID = CaptureTCP, "", true, true, 2001
+			f.Transport, f.TLSContext, f.InsecurePlaintext, f.RTCP, f.CaptureID, f.Address = CaptureTCP, "", true, true, 2001, "203.0.113.20:9060"
 		},
 		"rtcp only": func(c *Config) {
 			f := &c.Capture.Feeds[0]
-			f.Transport, f.TLSContext, f.InsecurePlaintext, f.SIP, f.RTCP = CaptureUDP, "", true, false, true
+			f.Transport, f.TLSContext, f.InsecurePlaintext, f.SIP, f.RTCP, f.Address = CaptureUDP, "", true, false, true, "203.0.113.20:9060"
 		},
 		"hep 2 over udp": func(c *Config) {
 			f := &c.Capture.Feeds[0]
@@ -171,6 +171,10 @@ func TestCaptureRefused(t *testing.T) {
 			c.Capture.Feeds = captureFeeds(2)
 			c.Capture.Feeds[0].AuthKeyFile = "/etc/osbc-capture/a.secret"
 		}, "auth_key"},
+		"rtcp to a name": {func(c *Config) {
+			f := &c.Capture.Feeds[0]
+			f.Transport, f.TLSContext, f.InsecurePlaintext, f.SIP, f.RTCP, f.Address = CaptureUDP, "", true, false, true, "collector.example.net:9060"
+		}, "IP address"},
 		"auth key over udp": {func(c *Config) {
 			f := &c.Capture.Feeds[0]
 			f.Transport, f.TLSContext, f.InsecurePlaintext, f.AuthKeyFile = CaptureUDP, "", true, "/etc/osbc-capture/ops.secret"
@@ -214,7 +218,7 @@ func TestCaptureRefused(t *testing.T) {
 func twoRTCP() []CaptureFeed {
 	f := captureFeeds(2)
 	for i := range f {
-		f[i].Transport, f[i].TLSContext, f[i].InsecurePlaintext, f[i].RTCP = CaptureUDP, "", true, true
+		f[i].Transport, f[i].TLSContext, f[i].InsecurePlaintext, f[i].RTCP, f[i].Address = CaptureUDP, "", true, true, "203.0.113.2"+string(rune('0'+i))+":9060"
 	}
 	return f
 }
