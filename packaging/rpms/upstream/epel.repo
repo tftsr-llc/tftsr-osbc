@@ -1,0 +1,7 @@
+# EPEL 9, read ONLY by packaging/rpms/resolve.sh (see rocky.repo).
+[epel]
+name=Extra Packages for Enterprise Linux 9
+baseurl=https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-9
+enabled=1

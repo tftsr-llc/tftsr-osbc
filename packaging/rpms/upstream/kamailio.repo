@@ -1,6 +1,6 @@
-# Kamailio RPM repository, pinned to the exact 6.1.5 release path.
+# Read ONLY by packaging/rpms/resolve.sh (see rocky.repo). Kamailio RPM repository, pinned to the exact 6.1.5 release path.
 # Bumping Kamailio means changing the version in baseurl, the NEVRAs in the
-# Containerfile and docs/KAMAILIO-BUILD.md together.
+# packaging/rpms.list and docs/KAMAILIO-BUILD.md together.
 [kamailio-6.1.5]
 name=Kamailio 6.1.5 (pinned)
 baseurl=https://rpm.kamailio.org/rocky/$releasever/6.1/6.1.5/$basearch/

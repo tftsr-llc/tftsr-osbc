@@ -37,6 +37,8 @@ var (
 		{regexp.MustCompile(`(?i)^\s*ADD\s+(--\S+\s+)*https?://`), "ADD of a URL"},
 		{regexp.MustCompile(`\bpip3?\s+install\b`), "pip install"},
 		{regexp.MustCompile(`\bnpm\s+(install|i|ci)\b`), "npm install"},
+		{regexp.MustCompile(`\bgit\s+(clone|submodule|ls-remote)\b`), "a git clone of an input (the source is a pinned Harbor image)"},
+		{regexp.MustCompile(`\bgit\s+archive\s+[^\n]*--remote\b`), "a git archive of a remote repository"},
 	}
 	goModDownload = regexp.MustCompile(`\bgo\s+mod\s+download\b`)
 	goproxyValue  = regexp.MustCompile(`GOPROXY(?:[=:]\s*|\s+)["']?([^\s"';]+)`)

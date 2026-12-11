@@ -1,0 +1,15 @@
+# The snapshot builder (docs/BUILD-INPUTS.md section 7). It is the one place that reads the upstream RPM repositories, and it is used only
+# by scripts/build-input-images.sh rpms (the owner, to refresh the snapshot) and by `make BUILD_INPUTS=public` (the GitHub runners, which
+# cannot reach Harbor). The result is the content of the snapshot image: /repo (the RPMs and their repository metadata) and /rpms.lock.
+# Build context: packaging/ .
+ARG ROCKY_IMAGE=harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+
+FROM ${ROCKY_IMAGE} AS resolve
+COPY rpms.list /ctx/rpms.list
+COPY rpm-keys /ctx/rpm-keys
+COPY rpms/upstream /ctx/upstream
+COPY rpms/resolve.sh /ctx/resolve.sh
+RUN mkdir -p /out && sh /ctx/resolve.sh
+
+FROM scratch AS export
+COPY --from=resolve /out/ /

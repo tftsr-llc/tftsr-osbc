@@ -11,6 +11,17 @@
 #   build-input-images.sh tools [OUTDIR]              golangci-lint and govulncheck from tools/go.mod  -> osbc-gotools:tools-<12 hex>-<go version>
 #   build-input-images.sh tools --verify DIGEST       checks that rebuilding gives that digest (same Go version: the builds are reproducible)
 #
+#   build-input-images.sh rpms [OUTDIR]               REFRESH the RPM snapshot (docs/BUILD-INPUTS.md section 7): resolves packaging/rpms.list with its whole
+#                                                     dependency closure from Rocky, EPEL and Kamailio inside the pinned Rocky image (Docker, network),
+#                                                     checks every RPM's signature against the pinned keys, REWRITES packaging/rpms.lock (review its
+#                                                     diff), and makes osbc-rpms:rpms-<12 hex of the lock>
+#   build-input-images.sh rpms --verify DIGEST        no upstream access: the Harbor image DIGEST holds exactly the RPMs of packaging/rpms.lock, each with its
+#                                                     sha256, each signed by a pinned key, its repository lists exactly them, and DIGEST is the digest this
+#                                                     script makes of those files
+#   build-input-images.sh rtpengine-src [OUTDIR]      the source of the tag in packaging/rtpengine/Containerfile (ARG RTPENGINE_TAG and RTPENGINE_COMMIT), from
+#                                                     git, as a tree; REWRITES packaging/rtpengine-src.lock  -> osbc-rtpengine-src:<tag>
+#   build-input-images.sh rtpengine-src --verify DIGEST   the image holds the tree of the lock, and a fresh clone of the tag gives the same tree and commit
+#
 # The image is one uncompressed layer with fixed times, owners and modes and sorted names, so the same inputs give the same digest.
 # Needs Go (the version the CI image has), and for --verify the read-only robot in HARBOR_PULL_USER and HARBOR_PULL_PASSWORD.
 # This is the only place that may use the Go proxy, on the owner's machine, with every module checked against go.sum
@@ -18,7 +29,7 @@
 set -eu
 
 what=${1:-}
-[ -n "$what" ] || { sed -n '4,13p' "$0" >&2; exit 2; }
+[ -n "$what" ] || { sed -n '4,22p' "$0" >&2; exit 2; }
 shift
 verify=
 out=
@@ -39,6 +50,7 @@ GOTOOLCHAIN=${GOTOOLCHAIN:-local}
 export GOTOOLCHAIN
 GOFLAGS='' GOPROXY=https://proxy.golang.org go version >&2
 registry=harbor.tftsr.com
+base_image=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/packaging/rpms/Containerfile" | head -n 1)
 
 hex12() { cat "$@" | sha256sum | cut -c1-12; }
 tool="$work/osbc-ocitool"
@@ -84,7 +96,85 @@ tools)
 		exit 0
 	fi
 	;;
-*) echo "usage: build-input-images.sh modules|tools [OUTDIR] | --verify DIGEST" >&2; exit 2 ;;
+rpms)
+	repo=osbc-build/osbc-rpms
+	lockfile=$here/packaging/rpms.lock
+	if [ -n "$verify" ]; then
+		key=$(hex12 "$lockfile")
+		tag=rpms-$key
+		HARBOR=$work/harbor
+		"$tool" fetch -registry "$registry" -repo "$repo" -digest "$verify" -dest "$HARBOR"
+		# signatures, sha256 of every RPM, the lock and the repository metadata: in the pinned Rocky image, with no network
+		docker run --rm --network=none --platform "linux/$arch" -v "$here/packaging:/ctx:ro" -v "$HARBOR:/snap:ro" "$base_image" sh /ctx/rpms/verify.sh \
+			|| { echo "VERIFY FAILED: the image $verify is not the snapshot of packaging/rpms.lock" >&2; exit 1; }
+		digest=$("$tool" build -root "$HARBOR" -out "$out" -tag "$tag" -arch "$arch")
+		[ "$digest" = "$verify" ] || { echo "VERIFY FAILED: the content is right but this script makes $digest of it, not $verify: the image was built another way. Push the image this script makes and pin that digest." >&2; exit 1; }
+		echo "VERIFIED $repo@$verify: the RPMs are those of packaging/rpms.lock ($key), signed by pinned keys, and the digest is the one this script makes"
+		exit 0
+	fi
+	stage=$work/rpms
+	docker build --platform "linux/$arch" --target export --output "type=local,dest=$stage" -f "$here/packaging/rpms/Containerfile" "$here/packaging" >&2
+	cp "$stage/rpms.lock" "$lockfile"
+	key=$(hex12 "$lockfile")
+	tag=rpms-$key
+	digest=$("$tool" build -root "$stage" -out "$out" -tag "$tag" -arch "$arch")
+	echo "packaging/rpms.lock rewritten ($(grep -vc '^#' "$lockfile") RPMs, $(du -sh "$stage" | cut -f1)): review its diff before anything is pushed (git diff packaging/rpms.lock)" >&2
+	pin=rpms
+	;;
+rtpengine-src)
+	repo=osbc-build/osbc-rtpengine-src
+	cf=$here/packaging/rtpengine/Containerfile
+	tagname=$(sed -n 's/^ARG RTPENGINE_TAG=//p' "$cf")
+	commit=$(sed -n 's/^ARG RTPENGINE_COMMIT=//p' "$cf")
+	lockfile=$here/packaging/rtpengine-src.lock
+	[ -n "$tagname" ] && [ -n "$commit" ] || { echo "ARG RTPENGINE_TAG and RTPENGINE_COMMIT are not in $cf" >&2; exit 1; }
+	tag=$tagname
+	# the tree of the tag, from a fresh clone: no symlinks (an image holds files and folders only; the one upstream has is docs/overview.md), and a
+	# hash of every file with its executable bit
+	make_tree() { # DIR
+		git clone --quiet --branch "$tagname" https://github.com/sipwise/rtpengine.git "$work/clone"
+		got=$(git -C "$work/clone" rev-parse HEAD)
+		[ "$got" = "$commit" ] || { echo "the tag $tagname is commit $got, not $commit: the tag moved, or the Containerfile is wrong" >&2; exit 1; }
+		mkdir -p "$1/src"
+		git -C "$work/clone" archive --format=tar HEAD | tar -x -C "$1/src"
+		(cd "$1/src" && find . -type l | LC_ALL=C sort | sed 's|^\./||') > "$work/symlinks"
+		(cd "$1/src" && find . -type l -exec rm {} +)
+		printf '%s\n' "$commit" > "$1/COMMIT"
+		printf '%s\n' "$tagname" > "$1/TAG"
+	}
+	tree_hash() { # DIR/src
+		(cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)
+	}
+	if [ -n "$verify" ]; then
+		HARBOR=$work/harbor
+		"$tool" fetch -registry "$registry" -repo "$repo" -digest "$verify" -dest "$HARBOR"
+		lc=$(sed -n 's/^commit=//p' "$lockfile"); lt=$(sed -n 's/^tree_sha256=//p' "$lockfile")
+		[ "$(cat "$HARBOR/COMMIT")" = "$lc" ] && [ "$lc" = "$commit" ] || { echo "VERIFY FAILED: the image's COMMIT is not the locked commit $lc" >&2; exit 1; }
+		[ "$(tree_hash "$HARBOR/src")" = "$lt" ] || { echo "VERIFY FAILED: the image's source is not the tree of the lock" >&2; exit 1; }
+		fresh=$work/fresh
+		make_tree "$fresh"
+		[ "$(tree_hash "$fresh/src")" = "$lt" ] || { echo "VERIFY FAILED: a fresh clone of $tagname does not give the locked tree" >&2; exit 1; }
+		digest=$("$tool" build -root "$HARBOR" -out "$out" -tag "$tag" -arch "$arch")
+		[ "$digest" = "$verify" ] || { echo "VERIFY FAILED: the content is right but this script makes $digest of it, not $verify: the image was built another way. Push the image this script makes and pin that digest." >&2; exit 1; }
+		echo "VERIFIED $repo@$verify: the tree is the locked one ($lt), equal to a fresh clone of $tagname at $commit, and the digest is the one this script makes"
+		exit 0
+	fi
+	stage=$work/src
+	make_tree "$stage"
+	{
+		echo "# The RTPEngine source image (docs/BUILD-INPUTS.md section 7): the tree of the tag, from git, as files. tree_sha256 is the sha256 of the lines"
+		echo "# \"<sha256 of the file> <x if executable, - if not> <path>\" of every file, in byte order of the path. Written by"
+		echo "# scripts/build-input-images.sh rtpengine-src; do not edit by hand."
+		echo "tag=$tagname"
+		echo "commit=$commit"
+		echo "tree_sha256=$(tree_hash "$stage/src")"
+		echo "files=$(cd "$stage/src" && find . -type f | wc -l | tr -d ' ')"
+		while read -r l; do [ -z "$l" ] || echo "omitted_symlink=$l"; done < "$work/symlinks"
+	} > "$lockfile"
+	digest=$("$tool" build -root "$stage" -out "$out" -tag "$tag" -arch "$arch")
+	pin=rtpengine-src
+	;;
+*) echo "usage: build-input-images.sh modules|tools|rpms|rtpengine-src [OUTDIR] | --verify DIGEST" >&2; exit 2 ;;
 esac
 
 echo "tag:    $tag"
@@ -93,6 +183,7 @@ echo "layout: $out"
 echo
 echo "To publish (the owner, once; this script never pushes):"
 echo "  skopeo copy --preserve-digests oci:$out:$tag docker://$registry/$repo:$tag"
-echo "Then put the digest in packaging/$([ "$what" = modules ] && echo modules || echo tools).digest:"
+case "$what" in modules | tools) pin=$what ;; esac
+echo "Then put the digest in packaging/$pin.digest (and, for modules, the Containerfile; for rpms and rtpengine-src, the Containerfiles and the Makefile: the hygiene tests name what is missing):"
 echo "  image=$registry/$repo"
 echo "  digest=$digest"

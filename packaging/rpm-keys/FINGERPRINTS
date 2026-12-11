@@ -1,0 +1,9 @@
+# The vendor keys that may sign an RPM of the snapshot (docs/BUILD-INPUTS.md), pinned by the full v4 fingerprint of their primary key.
+# packaging/rpms/resolve.sh and packaging/rpms/install.sh refuse a key file whose fingerprint is not the one here, and a key file that is
+# not listed. A key is added only by reading its fingerprint from the vendor's own publication (not from the file) and writing it here.
+#   Rocky Linux 9 (Rocky Enterprise Software Foundation - Release key 2022)  https://docs.rockylinux.org/
+#   EPEL 9 (Fedora EPEL (9))                                                  https://docs.fedoraproject.org/en-US/epel/
+#   Kamailio RPM repository                                                   https://rpm.kamailio.org/
+RPM-GPG-KEY-Rocky-9 21CB256AE16FC54C6E652949702D426D350D275D 3a66e521e7a4abac9768d889c7cd60a8250f59512b275cf576c8a10ff34624c1
+RPM-GPG-KEY-EPEL-9 FF8AD1344597106ECE813B918A3872BF3228467C fcf0eab4f05a1c0de6363ac4b707600a27a9d774e9b491059e59e6921b255a84
+RPM-GPG-KEY-kamailio 13B55F7C63EA5879DE929C5CBC1DED8A17A12EE1 10d8cf2db8c192e029c5418136d7db905878856973fc0ed05c23f3459f20865b

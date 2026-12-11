@@ -456,10 +456,11 @@ func TestThePackagingLetsTheHelperChangeTheHostNetworkAndRevertsAtBoot(t *testin
 		t.Error("the state directory of the host network is not made")
 	}
 	cf := read("packaging/sbc/Containerfile")
-	for _, want := range []string{"NetworkManager", "osbc-hostnet-boot.service"} {
-		if !strings.Contains(cf, want) {
-			t.Errorf("the image lacks %q", want)
-		}
+	if !strings.Contains(read("packaging/rpms.list"), "\nsbc NetworkManager\n") {
+		t.Error("NetworkManager is not in the set sbc of packaging/rpms.list")
+	}
+	if !strings.Contains(cf, "osbc-hostnet-boot.service") {
+		t.Error("the image lacks osbc-hostnet-boot.service")
 	}
 }
 

@@ -1,0 +1,6 @@
+# The RTPEngine source (docs/BUILD-INPUTS.md section 7): a FROM-scratch image in the owner's Harbor holding /src (the tree of the tag), /COMMIT and /TAG,
+# pinned by digest. src_lock is the first 12 hex digits of sha256(packaging/rtpengine-src.lock). The owner pushes the image that
+# `sh scripts/build-input-images.sh rtpengine-src` makes. digest=PENDING: see packaging/rpms.digest.
+src_lock=a374bb85f35d
+image=harbor.tftsr.com/osbc-build/osbc-rtpengine-src
+digest=PENDING

@@ -108,7 +108,7 @@ func TestTheImagesChronyConfigurationHasTheTwoRequiredSourcesAndNoOthers(t *test
 		t.Errorf("%d source lines, want 2", servers)
 	}
 	cf := strings.Join(lines(t, "packaging/sbc/Containerfile"), "\n")
-	for _, want := range []string{"dnf -y install chrony;", "COPY packaging/sbc/chrony.conf /etc/chrony.conf", "systemctl enable chronyd.service"} {
+	for _, want := range []string{"install.sh sbc ", "COPY packaging/sbc/chrony.conf /etc/chrony.conf", "systemctl enable chronyd.service"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -121,10 +121,13 @@ func TestTheImagesChronyConfigurationHasTheTwoRequiredSourcesAndNoOthers(t *test
 			t.Errorf("chrony-wait waits without a limit: an SBC with no route to the Internet would not boot: %q", l)
 		}
 	}
-	// the package list the image records is made after chrony is installed
-	i, j := strings.Index(cf, "dnf -y install chrony;"), strings.Index(cf, "rpm -qa | sort > /etc/osbc-sbc-packages.txt")
+	// chrony is in the set the image installs (packaging/rpms.list), and the package list the image records is made after that install
+	if !has(lines(t, "packaging/rpms.list"), "sbc chrony") {
+		t.Error("chrony is not in the set sbc of packaging/rpms.list")
+	}
+	i, j := strings.Index(cf, "install.sh sbc "), strings.Index(cf, "rpm -qa | sort > /etc/osbc-sbc-packages.txt")
 	if i < 0 || j < 0 || i > j {
-		t.Error("chrony must be installed before the package list is written")
+		t.Error("the sbc set (chrony) must be installed before the package list is written")
 	}
 }
 
