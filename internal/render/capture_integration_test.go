@@ -320,7 +320,7 @@ func TestHEP2IsSentWhenAskedFor(t *testing.T) {
 func TestThePasswordOfTheReceiverIsInTheAuthenticationChunk(t *testing.T) {
 	const pw = "Test.Key-0123"
 	s := startCapture(t, "trunk", map[string]string{"/etc/osbc-capture/ops.secret": pw}, nil, func(ip string) []config.CaptureFeed {
-		f := capFeed("ops", ip, capUDP, config.CaptureUDP)
+		f := capFeed("ops", ip, capTLS, config.CaptureTLS)
 		f.AuthKeyFile = "/etc/osbc-capture/ops.secret"
 		return []config.CaptureFeed{f}
 	})
