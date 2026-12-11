@@ -94,6 +94,13 @@ func Firewall(c config.Config) string {
 			names = append(names, strconv.Quote(l.Name))
 		}
 	}
+	if eg := captureEgress(c); len(eg) > 0 {
+		b.WriteString("\t# the copy of the capture feeds leaves by the link its feed names and by no other\n\tchain output {\n\t\ttype filter hook output priority -100; policy accept;\n")
+		for _, r := range eg {
+			b.WriteString("\t\t" + r + "\n")
+		}
+		b.WriteString("\t}\n")
+	}
 	b.WriteString("\t# nothing is forwarded from or to the links of this model\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n")
 	b.WriteString("\t\tiifname " + set(names) + " drop\n\t\toifname " + set(names) + " drop\n\t}\n")
 	b.WriteString(chains.String())

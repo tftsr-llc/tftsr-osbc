@@ -55,6 +55,8 @@ guarantee, preemption of regular calls at a trunk cap (first slice) and active/s
 **Tests:** unit tests for every package and a real-stack integration suite (`make integration`) that runs Kamailio and RTPEngine in containers, with mutation checks for the
 security-relevant scenarios.
 
+A capture feed copies SIP (headers only unless asked) and RTCP statistics to a HEP receiver over udp, tcp or tls, without ever delaying a call (see [docs/CAPTURE.md](docs/CAPTURE.md)).
+
 Not built yet (see the roadmap): the NENA i3 services (HELD, SIPREC, and for LoST routing the overflow, alarms and location by reference), the web GUI, the rest of active/standby HA (the encrypted HA link, the live fence test against a real BMC, TLS and SRTP calls through a failover; see the roadmap),
 the in-place upgrade from a mounted ISO, the ISO image (the qcow2 appliance is built), topology hiding (not implemented: internal addresses show in Via, Record-Route and Contact; planned to hide internal addresses only, see the roadmap), OCSP, and the MSRP relay.
 

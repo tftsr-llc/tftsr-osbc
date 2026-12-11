@@ -119,6 +119,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
+| `capture.feed_unreachable` | major | A capture feed over tcp or tls cannot be reached, or is too slow, so its copy is dropped; calls are not affected |
+| `capture.feed_dropping` | minor | A capture feed drops copies because its queue is full, it is over its rate cap, a message is too large, or sends fail; calls are not affected |
 | `emergency.refused` | critical | An emergency call was refused (capacity, source, or a TLS trunk without a verified certificate) |
 | `ha.peer.lost` | major | The peer node cannot be heard on either heartbeat path: an active node is running with no standby; a standby will fence the peer or take over, or wait, as the site chose (see ha.fence.hold) |
 | `ha.path.lost` | minor | One of the two heartbeat paths to the peer is lost (the other still works): a second fault would be taken for the loss of the peer |

@@ -14,6 +14,7 @@
     "emergency",
     "lost",
     "i3_logging",
+    "capture",
     "ha",
     "logging"
   ],
@@ -24,6 +25,34 @@
     "ha"
   ],
   "config": {
+    "capture": {
+      "feeds": [
+        {
+          "name": "ops",
+          "type": "hep",
+          "address": "capture.example.com:9060",
+          "tls_context": "main",
+          "sip": true,
+          "include_bodies": true,
+          "hep_version": 3,
+          "capture_id": 2001,
+          "auth_key_file": "/etc/osbc-capture/ops.secret",
+          "interface": "eno3.100",
+          "max_pps": 500
+        },
+        {
+          "name": "stats",
+          "type": "hep",
+          "address": "198.51.100.30",
+          "transport": "tcp",
+          "insecure_plaintext": true,
+          "rtcp": true,
+          "capture_id": 2002,
+          "interface": "eno3.100",
+          "allow_local": true
+        }
+      ]
+    },
     "emergency": {
       "numbers": [
         "911"
