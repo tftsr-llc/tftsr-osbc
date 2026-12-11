@@ -713,7 +713,7 @@ func TestAReleaseTagRunsTheReleaseCheck(t *testing.T) {
 			t.Errorf("release-check.yml lacks %q", want)
 		}
 	}
-	image := regexp.MustCompile(`image: (golang:\S+@sha256:[0-9a-f]{64})`)
+	image := regexp.MustCompile(`image: (\S*golang:\S+@sha256:[0-9a-f]{64})`)
 	a, b := image.FindSubmatch(wf), image.FindSubmatch(ci)
 	if a == nil || b == nil || string(a[1]) != string(b[1]) {
 		t.Error("the release check does not run in the digest-pinned image of ci.yml")
@@ -730,7 +730,7 @@ func TestEveryProgramStartedHasItsReason(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor") {
 			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {

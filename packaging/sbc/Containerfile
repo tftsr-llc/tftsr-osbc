@@ -2,7 +2,29 @@
 # built by packaging/rtpengine/build.sh. Build with `make sbc-image` from the
 # repository root, which builds both prerequisites first.
 ARG KAMAILIO_IMAGE=osbc-kamailio:dev
-ARG GO_IMAGE=golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666
+# Every input of this build comes from the owner's Harbor (docs/BUILD-INPUTS.md): the Go image through the Docker Hub proxy cache, and the
+# Go modules as the /vendor tree of a Harbor image, both pinned by digest. Nothing is fetched from the Go proxy.
+ARG GO_IMAGE=harbor.tftsr.com/dockerhub/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+ARG MODULES_IMAGE=harbor.tftsr.com/tftsr/osbc-gomod@sha256:670f0e98cb0a863e556e40659cba2156f34490815b52adb0f63f358fc9c1c4b0
+# harbor: the vendor tree of MODULES_IMAGE (the default, and the only source of a strict build). proxy: made here from the Go proxy, every
+# module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
+ARG MODULES_SOURCE=harbor
+
+FROM ${MODULES_IMAGE} AS modules-harbor
+
+FROM ${GO_IMAGE} AS modules-proxy-build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd ./cmd
+COPY internal ./internal
+COPY test ./test
+COPY packaging ./packaging
+RUN GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOSUMDB=off GOPROXY=https://proxy.golang.org go mod vendor # public-build-only
+FROM scratch AS modules-proxy
+COPY --from=modules-proxy-build /src/vendor /vendor
+COPY go.mod go.sum /
+
+FROM modules-${MODULES_SOURCE} AS modules
 
 # The tools run on the SBC, built static from this repository for the image's architecture.
 FROM ${GO_IMAGE} AS tools
@@ -10,7 +32,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+# The module tree must be the one of THIS go.sum and go.mod; the build uses nothing else and cannot reach a Go proxy.
+COPY --from=modules /vendor ./vendor
+COPY --from=modules /go.mod /go.sum /modules/
+RUN cmp /modules/go.sum go.sum && cmp /modules/go.mod go.mod || { echo "the module image is not the one of this go.mod and go.sum: build and push a new one (docs/BUILD-INPUTS.md)" >&2; exit 1; }
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=vendor GOPROXY=off GOSUMDB=off
 # Where the source of this build is offered (AGPL-3.0-only, section 13). An unmodified build leaves it empty and offers the public repository;
 # a MODIFIED build must give the location of its own source (docs/CODE-LICENSING.md section 8).
 # The version and the release date: a perpetual license is judged against them (docs/LICENSE-V2.md), so a RELEASE build (OSBC_RELEASE=1) cannot

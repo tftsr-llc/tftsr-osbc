@@ -1,7 +1,9 @@
 # Kamailio on Rocky Linux 9 from the official Kamailio RPM repository.
 # Used to syntax-check generated configs (`kamailio -c`) and as the runtime
 # base for the SBC image. Everything is pinned; see docs/KAMAILIO-BUILD.md.
-FROM rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+# From the owner's Harbor (Docker Hub proxy cache), pinned by digest: docs/BUILD-INPUTS.md.
+ARG ROCKY_IMAGE=harbor.tftsr.com/dockerhub/library/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+FROM ${ROCKY_IMAGE}
 
 # Fingerprint of the Kamailio RPM signing key (primary key) that
 # RPM-GPG-KEY-kamailio must contain. Build fails on mismatch.

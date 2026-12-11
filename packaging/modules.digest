@@ -1,0 +1,6 @@
+# The Go module tree every strict build uses (docs/BUILD-INPUTS.md): a FROM-scratch image in the owner's Harbor holding /vendor,
+# /go.mod and /go.sum, pinned by digest. go_sum is the first 12 hex digits of sha256(go.sum); a hygiene test fails when go.sum changes
+# and this file does not, and the build compares the image's /go.sum with the repository's. The owner pushes; CI only pulls.
+go_sum=11179659d4f6
+image=harbor.tftsr.com/tftsr/osbc-gomod
+digest=sha256:670f0e98cb0a863e556e40659cba2156f34490815b52adb0f63f358fc9c1c4b0
