@@ -76,8 +76,12 @@ func startCapture(t *testing.T, receiverCert string, keys map[string]string, ext
 		emergencyCfg(100, 100, "")(c)
 		c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
 		c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key", CAFile: "/etc/osbc/tls/ca.pem"}}
-		c.RTPEngine.MediaAddresses = []string{s.ip}
 		c.Capture = &config.Capture{Feeds: feeds(s.ip)}
+		for _, f := range c.Capture.Feeds {
+			if f.RTCP { // the test sends media to the relay, on the address of the container
+				c.RTPEngine.MediaAddresses = []string{s.ip}
+			}
+		}
 		if extra != nil {
 			extra(c)
 		}
