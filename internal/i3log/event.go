@@ -520,3 +520,11 @@ func MakeURN(kind, id, elementFQDN string) (string, error) {
 	}
 	return u, nil
 }
+
+// Size is the length of the event's JSON, for a byte budget.
+func (e Event) Size() int {
+	if e.d == nil {
+		return 0
+	}
+	return len(e.d.payload)
+}

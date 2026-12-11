@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	cursorName        = "cursor"
-	persistEvery      = 64
-	persistInterval   = time.Second
-	shedTarget        = 90 // percent of the budget: a shed frees this much so the next append does not shed again
-	cursorMagic       = "i3q1"
-	segmentNameDigits = 16
+	cursorName         = "cursor"
+	persistEvery       = 64
+	persistInterval    = time.Second
+	maxRewritesPerCall = 16 // segments rewritten (at most 1 MiB each) under the queue's lock by one append
+	cursorMagic        = "i3q1"
+	segmentNameDigits  = 16
 )
 
 var segRE = regexp.MustCompile(`^[0-9]{16}\.seg$`)
@@ -376,7 +376,9 @@ func (q *queue) makeRoom(need int64, cls int) bool {
 	if q.bytes+need <= q.budget {
 		return true
 	}
-	target := q.budget * shedTarget / 100
+	// slack so the next append does not shed again, small enough that one call rewrites a few segments, not hundreds: the lock is held meanwhile
+	target := q.budget - min(q.budget/10, 4*q.segMax)
+	rewrites := 0
 	for c := 0; c < cls; c++ {
 		for _, s := range q.segs {
 			if q.bytes+need <= target {
@@ -384,6 +386,9 @@ func (q *queue) makeRoom(need int64, cls int) bool {
 			}
 			if s.seq <= q.head.seq || s.cls[c] == 0 {
 				continue
+			}
+			if rewrites++; rewrites > maxRewritesPerCall { // the rest at the next append; this one waits no longer
+				return q.bytes+need <= q.budget
 			}
 			q.rewrite(s, c)
 		}

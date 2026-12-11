@@ -123,12 +123,14 @@ when it accepts that, else `ErrNoAlgorithm`.
 
 Not wired into Kamailio, rendering or configuration yet: a library the later slices call.
 
-**Intake.** `Spool.Submit(*Event)` puts the event in a bounded memory queue (4096) and returns. When it is full it waits at most 2 ms, then drops the event,
-counts it (reason `intake_full`) and returns false. A stuck disk, a slow fsync or a dead Logging Service never holds a call: the writer goroutine is the
+**Intake.** `Spool.Submit(*Event)` puts the event in a bounded memory queue and returns. There are two: one for SIP-message and media events and one for all
+others (4096 each), the writer drains the second first, and a byte budget (32 MiB, half of it for SIP and media) bounds both, so a flood of SIP messages
+cannot push a call, location, LoST or route event out. When a queue or the budget is full it waits at most 2 ms, then drops the event,
+counts it (reason `intake_full`) and returns false. `Close` closes the door before the writer's last drain, so no accepted event is left behind. A stuck disk, a slow fsync or a dead Logging Service never holds a call: the writer goroutine is the
 only one that touches the disk, and the sender goroutines never touch the intake.
 
 **Queues.** One per Logging Service (directory `srv-<digest of the URL>`), so an event is written once for each server and each has its own cursor.
-A queue is append-only segment files (`<16 digits>.seg`, up to `spool_max_mb / 16` and 8 MiB each) and a `cursor`. A record is
+A queue is append-only segment files (`<16 digits>.seg`, up to `spool_max_mb / 16` and 1 MiB each) and a `cursor`. A record is
 `length | CRC-32C | type | enqueue time | JSON`; one fsync per batch of events. The cursor (segment, offset) is written to a temporary file, fsynced and
 renamed, after 64 deliveries or a second, when a segment is used up and at shutdown.
 
@@ -146,7 +148,8 @@ and a spool directory that is a link, owned by someone else or not 0700 refuses 
 (owner is the service's user or root, no group write, no other access; a symbolic link is followed and the file it reaches is checked).
 
 **Size.** The cap is `min(spool_max_mb, bytes held + free space - reserve)`, the reserve being 128 MiB, shared evenly by the queues and recomputed every
-two seconds. Events past `max_age_hours` are dropped (`expired`) at the head of a queue and, for whole segments, every 30 s and before shedding.
+two seconds. Quarantined events count against the cap and are removed after `max_age_hours`; so are the files of a `srv-*` folder that matches no configured server
+(`Stats.Orphans` lists them until they are gone). A rewrite under a queue's lock is at most 16 segments of 1 MiB. Events past `max_age_hours` are dropped (`expired`) at the head of a queue and, for whole segments, every 30 s and before shedding.
 
 **Overflow.** Priority, lowest first: `CallSignalingMessage`, then `MediaStart`/`MediaEnd`, then everything else (call, LoST, location, route). When a queue is
 over its budget a new SIP-message event is dropped; a media event removes SIP-message records from the segments behind the head; any other event removes
@@ -193,11 +196,11 @@ without network access needs the module cache or a vendor directory (`go mod ven
   SIP call, or when the other element is known".
 
 - The spool is per node and never replicated; the sizes of `spool_max_mb` and `max_age_hours` are per node, not per server (shared by the queues).
-- A queue of one server that is removed from the configuration leaves its `srv-*` directory behind: nothing deletes it yet.
 - O_NOFOLLOW applies to the spool only; key and certificate symlinks (Kubernetes secret mounts) are followed and the target is checked.
-- Security review notes not done in this slice: the memory intake is bounded by count (4096), not bytes; quarantine (16 MiB per server) is outside the spool cap;
-  only the last path component is checked for links (a writable parent could race: the spool's parent must be root's or the service's); the queue
-  folder name hashes the URL as written, so a server removed from the configuration leaves its folder (see above)  After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
+- REQUIREMENT for the wiring slice: every parent directory of the spool path must be owned by root or the service user and not group- or
+  world-writable (the spool checks only the last component, so a writable parent could swap it between the check and the use).
+- Security review notes not done in this slice: only the last path component is checked for links (a writable parent could race: the spool's parent must be root's or the service's); the queue
+  folder name hashes the URL as written. After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
   (descriptors, I/O) is retried and drops nothing.
 - The status file, metrics and alarms are not written yet: `Stats` and `Health` are the structs they will read.
 

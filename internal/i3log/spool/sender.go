@@ -273,6 +273,8 @@ func (s *Sender) keep(dir string, r Record) (int, error) {
 		_ = os.Remove(filepath.Join(dir, name))
 		return 0, err
 	}
+	s.sp.quarBytes.Add(int64(len(r.Payload)))
+	s.sp.extraBytes.Add(int64(len(r.Payload)))
 	// bound the folder: the oldest go
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -291,6 +293,8 @@ func (s *Sender) keep(dir string, r Record) (int, error) {
 	for k := 0; k < len(ents)-1 && (len(ents)-k > s.sp.opt.QuarantineMax || total > s.sp.opt.QuarantineMaxBytes); k++ {
 		if os.Remove(filepath.Join(dir, ents[k].Name())) == nil {
 			evicted++
+			s.sp.quarBytes.Add(-sizes[k])
+			s.sp.extraBytes.Add(-sizes[k])
 		}
 		total -= sizes[k]
 	}

@@ -19,11 +19,13 @@ import (
 // Defaults and bounds.
 const (
 	DefaultIntake        = 4096
+	DefaultIntakeBytes   = 32 << 20
 	DefaultSubmitWait    = 2 * time.Millisecond
 	DefaultFreeReserve   = 128 << 20
 	DefaultQuarantineMax = 1000
 	DefaultQuarantineMB  = 16
-	maxSegmentBytes      = 8 << 20
+	maxSegmentBytes      = 8 << 20 // the most a segment file is read to: a smaller spool_max_mb later must not make an old one look damaged
+	newSegmentCap        = 1 << 20 // the largest segment made by default: a rewrite under the lock reads and syncs one at most
 	maintainEvery        = 30 * time.Second
 	budgetEvery          = 2 * time.Second
 	batchMax             = 256
@@ -42,8 +44,10 @@ type Options struct {
 	// FreeReserve is the free space of the file system that is never used: the spool is capped at the lesser of MaxBytes and what it already holds
 	// plus the free space minus this (128 MiB).
 	FreeReserve int64
-	IntakeSize  int           // the bounded memory queue (4096 events)
-	SubmitWait  time.Duration // how long Submit waits for room in it (2 ms)
+	// IntakeMaxBytes bounds the events waiting in memory (32 MiB); SIP and media events may take half of it, the rest is kept for the others.
+	IntakeMaxBytes int64
+	IntakeSize     int           // the bounded memory queue (4096 events)
+	SubmitWait     time.Duration // how long Submit waits for room in it (2 ms)
 
 	QuarantineMax      int   // files kept in a server's quarantine folder (1000)
 	QuarantineMaxBytes int64 // and bytes (16 MiB)
@@ -80,7 +84,7 @@ func (o *Options) defaults() error {
 		seen[n] = true
 	}
 	if o.SegmentBytes <= 0 {
-		o.SegmentBytes = min(o.MaxBytes/16, maxSegmentBytes)
+		o.SegmentBytes = min(o.MaxBytes/16, newSegmentCap)
 	}
 	if o.SegmentBytes < 256 {
 		o.SegmentBytes = 256
@@ -96,6 +100,9 @@ func (o *Options) defaults() error {
 	}
 	if o.SubmitWait == 0 {
 		o.SubmitWait = DefaultSubmitWait
+	}
+	if o.IntakeMaxBytes <= 0 {
+		o.IntakeMaxBytes = DefaultIntakeBytes
 	}
 	if o.QuarantineMax <= 0 {
 		o.QuarantineMax = DefaultQuarantineMax
@@ -176,11 +183,14 @@ type Stats struct {
 	// Overflow: an event was dropped because the spool or its intake was full: a warning alarm.
 	Overflow bool
 	// LostCritical: an event that is not a SIP message or a media event was dropped for that: a critical alarm.
-	LostCritical bool
-	LastDrop     time.Time
-	Budget       int64 // the cap in force: the lesser of spool_max_mb and what the free space allows
-	Used         int64
-	Intake       int // events waiting in memory
+	LostCritical    bool
+	LastDrop        time.Time
+	Budget          int64 // the cap in force: the lesser of spool_max_mb and what the free space allows
+	Used            int64
+	Intake          int // events waiting in memory
+	IntakeBytes     int64
+	QuarantineBytes int64
+	Orphans         []string
 }
 
 // QueueStats is one Logging Service's queue.
@@ -198,12 +208,20 @@ type Spool struct {
 	qs   []*queue
 	cnt  *counters
 
-	in     chan *i3log.Event
-	stop   chan struct{}
-	done   chan struct{}
-	closed atomic.Bool
-	once   sync.Once
-	err    error
+	hi, lo  chan *i3log.Event // the events to keep, and the SIP and media events that are shed first: a flood of the second never fills the first
+	inBytes atomic.Int64
+	loBytes atomic.Int64
+	stop    chan struct{}
+	done    chan struct{}
+	gate    sync.RWMutex // Submit holds it for reading while it sends; Close takes it to close the door, so no event is accepted after the writer's last drain
+	closed  bool
+	once    sync.Once
+	err     error
+
+	extraBytes atomic.Int64 // quarantine and the folders of removed servers: on disk, counted against the cap
+	quarBytes  atomic.Int64
+	orphans    []string
+	orphanMu   sync.Mutex
 
 	budgetMu sync.Mutex
 	budget   int64
@@ -215,7 +233,7 @@ func Open(o Options) (*Spool, error) {
 	if err := o.defaults(); err != nil {
 		return nil, err
 	}
-	s := &Spool{opt: o, root: filepath.Clean(o.Dir), in: make(chan *i3log.Event, o.IntakeSize), stop: make(chan struct{}), done: make(chan struct{})}
+	s := &Spool{opt: o, root: filepath.Clean(o.Dir), hi: make(chan *i3log.Event, o.IntakeSize), lo: make(chan *i3log.Event, o.IntakeSize), stop: make(chan struct{}), done: make(chan struct{})}
 	s.cnt = &counters{now: o.Now}
 	if err := ensureDir(s.root); err != nil {
 		return nil, fmt.Errorf("i3 spool: %s: %w", s.root, err)
@@ -231,6 +249,8 @@ func Open(o Options) (*Spool, error) {
 		}
 		s.qs = append(s.qs, q)
 	}
+	s.findOrphans()
+	s.sweep(s.now())
 	s.refreshBudget(true)
 	go s.run()
 	return s, nil
@@ -241,25 +261,56 @@ func (s *Spool) now() time.Time { return s.opt.Now() }
 func (s *Spool) queue(i int) *queue { return s.qs[i] }
 
 // Submit hands the event to every queue and returns at once. It never waits for the disk or a server: when the intake is full it waits at most
-// SubmitWait, then drops the event, counts it and returns false.
+// SubmitWait, then drops the event, counts it and returns false. SIP-message and media events have their own queue and half of the byte budget, so a
+// flood of them never takes the place of a call, location, LoST or route event.
 func (s *Spool) Submit(e *i3log.Event) bool {
-	if e == nil || s.closed.Load() {
+	if e == nil {
 		return false
 	}
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if s.closed {
+		return false
+	}
+	size := int64(e.Size())
+	ch, limit, counter := s.hi, s.opt.IntakeMaxBytes, &s.inBytes
+	low := classOf(e.Type()) != classOther
+	if low {
+		ch, limit = s.lo, s.opt.IntakeMaxBytes/2
+		counter = &s.loBytes
+	}
+	if counter.Add(size) > limit {
+		counter.Add(-size)
+		s.cnt.add(ReasonIntake, e.Type(), 1)
+		return false
+	}
+	if low {
+		s.inBytes.Add(size)
+	}
 	select {
-	case s.in <- e:
+	case ch <- e:
 		return true
 	default:
 	}
 	t := time.NewTimer(s.opt.SubmitWait)
 	defer t.Stop()
 	select {
-	case s.in <- e:
+	case ch <- e:
 		return true
 	case <-t.C:
+		s.release(e)
 		s.cnt.add(ReasonIntake, e.Type(), 1)
 		return false
 	}
+}
+
+// release gives back the bytes an event held in the intake.
+func (s *Spool) release(e *i3log.Event) {
+	size := int64(e.Size())
+	if classOf(e.Type()) != classOther {
+		s.loBytes.Add(-size)
+	}
+	s.inBytes.Add(-size)
 }
 
 func (s *Spool) run() {
@@ -267,15 +318,25 @@ func (s *Spool) run() {
 	tick := time.NewTicker(maintainEvery)
 	defer tick.Stop()
 	for {
+		select { // the events to keep first
+		case e := <-s.hi:
+			s.batch(e)
+			continue
+		default:
+		}
 		select {
-		case e := <-s.in:
+		case e := <-s.hi:
+			s.batch(e)
+		case e := <-s.lo:
 			s.batch(e)
 		case <-tick.C:
 			s.maintain()
 		case <-s.stop:
 			for {
 				select {
-				case e := <-s.in:
+				case e := <-s.hi:
+					s.batch(e)
+				case e := <-s.lo:
 					s.batch(e)
 				default:
 					return
@@ -288,14 +349,19 @@ func (s *Spool) run() {
 // batch writes the event and what else is waiting, then one fsync for each queue.
 func (s *Spool) batch(first *i3log.Event) {
 	evs := []*i3log.Event{first}
-	for len(evs) < batchMax {
-		select {
-		case e := <-s.in:
-			evs = append(evs, e)
-			continue
-		default:
+	for _, ch := range []chan *i3log.Event{s.hi, s.lo} { // the events to keep first
+		for len(evs) < batchMax {
+			select {
+			case e := <-ch:
+				evs = append(evs, e)
+				continue
+			default:
+			}
+			break
 		}
-		break
+	}
+	for _, e := range evs {
+		s.release(e)
 	}
 	s.refreshBudget(false)
 	now := s.now()
@@ -323,6 +389,7 @@ func (s *Spool) maintain() {
 		q.mu.Unlock()
 		_ = q.flush()
 	}
+	s.sweep(now)
 }
 
 // refreshBudget sets each queue's share of the cap: the lesser of spool_max_mb and what is held plus the free space less the reserve.
@@ -337,6 +404,7 @@ func (s *Spool) refreshBudget(force bool) {
 	for _, q := range s.qs {
 		used += q.used()
 	}
+	used += s.extraBytes.Load()
 	eff := s.opt.MaxBytes
 	if free, err := s.opt.Free(s.root); err == nil {
 		if avail := int64(min(free, 1<<62)) - s.opt.FreeReserve + used; avail < eff { //nolint:gosec // bounded
@@ -352,7 +420,10 @@ func (s *Spool) refreshBudget(force bool) {
 
 // Stats returns the state of the spool.
 func (s *Spool) Stats() Stats {
-	st := Stats{Intake: len(s.in)}
+	st := Stats{Intake: len(s.hi) + len(s.lo), IntakeBytes: s.inBytes.Load(), QuarantineBytes: s.quarBytes.Load()}
+	s.orphanMu.Lock()
+	st.Orphans = append([]string(nil), s.orphans...)
+	s.orphanMu.Unlock()
 	now := s.now()
 	for i, q := range s.qs {
 		qs := q.state()
@@ -363,6 +434,7 @@ func (s *Spool) Stats() Stats {
 		st.Queues = append(st.Queues, o)
 		st.Used += qs.bytes
 	}
+	st.Used += s.extraBytes.Load()
 	s.budgetMu.Lock()
 	st.Budget = s.budget
 	s.budgetMu.Unlock()
@@ -385,18 +457,11 @@ func (s *Spool) Stats() Stats {
 // twice.
 func (s *Spool) Close() error {
 	s.once.Do(func() {
-		s.closed.Store(true)
+		s.gate.Lock() // waits for the Submits in progress; later ones are refused
+		s.closed = true
+		s.gate.Unlock()
 		close(s.stop)
-		<-s.done
-		for { // a Submit that raced with Close
-			select {
-			case e := <-s.in:
-				s.cnt.add(ReasonIntake, e.Type(), 1)
-				continue
-			default:
-			}
-			break
-		}
+		<-s.done // the writer drains both queues before it returns
 		for _, q := range s.qs {
 			if err := q.close(); err != nil && s.err == nil {
 				s.err = err

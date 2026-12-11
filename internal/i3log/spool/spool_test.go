@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -430,5 +431,138 @@ func TestSmallerSegmentSizeAtRestartKeepsExistingSegments(t *testing.T) {
 	s2 := open(t, o)
 	if d := s2.Stats().Queues[0].Depth; d != 20 {
 		t.Fatalf("depth %d, want 20: a segment larger than the new size was cut", d)
+	}
+}
+
+func TestIntakeFloodOfSIPDoesNotDropCriticalEvents(t *testing.T) {
+	o := opts(t)
+	o.IntakeSize = 64
+	o.SubmitWait = time.Millisecond
+	o.SyncHook = func() { time.Sleep(20 * time.Millisecond) } // a slow disk
+	s := open(t, o)
+	crit := 0
+	for i := 0; i < 2000; i++ {
+		s.Submit(ev(t, i3log.CallSignalingMessage, i))
+		if i%20 == 0 {
+			if s.Submit(ev(t, i3log.CallStart, i)) {
+				crit++
+			}
+			time.Sleep(time.Millisecond) // the call path is not one tight loop
+		}
+	}
+	st := s.Stats()
+	if crit != 100 || st.LostCritical || st.Drops[ReasonIntake][i3log.CallStart] != 0 {
+		t.Fatalf("critical events lost at the intake: accepted %d of 100, drops %v", crit, st.Drops)
+	}
+	if st.Drops[ReasonIntake][i3log.CallSignalingMessage] == 0 {
+		t.Fatal("the flood was not shed")
+	}
+}
+
+func TestIntakeHasAByteBudget(t *testing.T) {
+	o := opts(t)
+	o.IntakeSize = 4096
+	o.IntakeMaxBytes = 4096
+	release := make(chan struct{})
+	o.SyncHook = func() { <-release }
+	s, _ := Open(o)
+	t.Cleanup(func() { close(release); _ = s.Close() })
+	for i := 0; i < 200; i++ {
+		s.Submit(ev(t, i3log.CallStart, i))
+	}
+	st := s.Stats()
+	if st.Drops[ReasonIntake][i3log.CallStart] == 0 || st.IntakeBytes > 4096+1024 {
+		t.Fatalf("intake bytes %d, drops %v", st.IntakeBytes, st.Drops)
+	}
+}
+
+func TestQuarantineExpiresAndCounts(t *testing.T) {
+	o := opts(t)
+	c := newClock()
+	o.Now = c.Now
+	s := open(t, o)
+	dir := filepath.Join(o.Dir, quarantineDir, "srv-x")
+	if err := ensureDir(filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "00000000000000000001-000001.json")
+	if err := os.WriteFile(f, []byte(`{"x":1}`), 0o600); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	s.maintain()
+	if s.Stats().QuarantineBytes == 0 {
+		t.Fatal("quarantine is not counted")
+	}
+	c.Add(2 * time.Hour)
+	if err := os.Chtimes(f, c.Now().Add(-90*time.Minute), c.Now().Add(-90*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s.maintain()
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("a quarantined event outlived max_age")
+	}
+	if s.Stats().QuarantineBytes != 0 {
+		t.Fatal("still counted")
+	}
+}
+
+func TestFolderOfARemovedServerIsReportedAndAged(t *testing.T) {
+	o := opts(t)
+	if err := ensureDir(o.Dir); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(o.Dir, "srv-0123456789ab")
+	if err := ensureDir(orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "0000000000000001.seg"), []byte("x"), 0o600); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	c := newClock()
+	o.Now = c.Now
+	s := open(t, o)
+	if got := s.Stats().Orphans; len(got) != 1 || got[0] != "srv-0123456789ab" {
+		t.Fatalf("orphans %v", got)
+	}
+	c.Add(2 * time.Hour)
+	old := c.Now().Add(-90 * time.Minute)
+	if err := os.Chtimes(filepath.Join(orphan, "0000000000000001.seg"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.maintain()
+	if _, err := os.Stat(orphan); err == nil {
+		t.Fatal("an old folder of a removed server was kept")
+	}
+	if len(s.Stats().Orphans) != 0 {
+		t.Fatal("still reported")
+	}
+}
+
+func TestSubmitRacingCloseNeverStrandsAnAcceptedEvent(t *testing.T) {
+	o := opts(t)
+	o.Servers = o.Servers[:1]
+	s, _ := Open(o)
+	var accepted atomic.Int64
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 300; i++ {
+				if s.Submit(ev(t, i3log.CallStart, i)) {
+					accepted.Add(1)
+				}
+			}
+		}()
+	}
+	time.Sleep(2 * time.Millisecond)
+	_ = s.Close()
+	wg.Wait()
+	s2 := open(t, o)
+	if d := int64(s2.Stats().Queues[0].Depth); d != accepted.Load() {
+		t.Fatalf("accepted %d, spooled %d", accepted.Load(), d)
 	}
 }
