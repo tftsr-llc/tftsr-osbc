@@ -6,4 +6,4 @@
 # (ARG MODULES_IMAGE) must carry the same one.
 go_sum=11179659d4f6
 image=harbor.tftsr.com/osbc-build/osbc-gomod
-digest=PENDING
+digest=sha256:5270f3885b2b1f7fb2f2f343fbb965f279b58e6b465fdcd2ce6cd9ed96263716

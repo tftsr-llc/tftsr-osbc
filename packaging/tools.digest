@@ -3,4 +3,4 @@
 # digits of sha256(tools/go.mod + tools/go.sum). digest=PENDING until the owner has built and pushed the image: CI then stops and says so.
 tools_sum=afa554d876cf
 image=harbor.tftsr.com/osbc-build/osbc-gotools
-digest=PENDING
+digest=sha256:2d8f4a7923cd0b0f492c6b6414623176a5086cddb063ea2c95dbf523b3ad3a0f
