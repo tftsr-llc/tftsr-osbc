@@ -3,7 +3,7 @@
 
 # Pinned by digest (rockylinux:9 as of this commit). Bump deliberately; see
 # docs/RTPENGINE-BUILD.md.
-ARG ROCKY_IMAGE=harbor.tftsr.com/dockerhub/library/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+ARG ROCKY_IMAGE=harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 
 # ---- Stage 1: fetch and verify upstream source ------------------------------
 FROM ${ROCKY_IMAGE} AS source

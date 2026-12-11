@@ -24,7 +24,7 @@ esac
 digest=$(value digest "$file")
 image=$(value image "$file")
 want=$(value "$key" "$file")
-case "$image" in harbor.tftsr.com/tftsr/*) ;; *) die "$file names the image \"$image\": only harbor.tftsr.com/tftsr/ is allowed (the credentials are sent to that host only)" ;; esac
+case "$image" in harbor.tftsr.com/osbc-build/*) ;; *) die "$file names the image \"$image\": only harbor.tftsr.com/osbc-build/ is allowed (the credentials are sent to that host only)" ;; esac
 case "$digest" in
 sha256:????????????????????????????????????????????????????????????????) ;;
 PENDING | "") die "the $what image digest in $file is PENDING: the owner has to build and push the image and write its digest there. The exact commands are in $doc" ;;

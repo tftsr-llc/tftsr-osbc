@@ -4,11 +4,11 @@
 # registry, and the modules from the Go proxy, every one checked against go.sum.
 BUILD_INPUTS ?= harbor
 # Keep equal to the ARG defaults of the Containerfiles (a hygiene test checks it).
-GO_IMAGE := harbor.tftsr.com/dockerhub/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
-ROCKY_IMAGE := harbor.tftsr.com/dockerhub/library/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+GO_IMAGE := harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 ifeq ($(BUILD_INPUTS),public)
-GO_IMAGE_USED := $(patsubst harbor.tftsr.com/dockerhub/library/%,%,$(GO_IMAGE))
-ROCKY_IMAGE_USED := $(patsubst harbor.tftsr.com/dockerhub/library/%,%,$(ROCKY_IMAGE))
+GO_IMAGE_USED := $(patsubst harbor.tftsr.com/osbc-build/%,%,$(GO_IMAGE))
+ROCKY_IMAGE_USED := $(patsubst harbor.tftsr.com/osbc-build/%,%,$(ROCKY_IMAGE))
 MODULES_ARG := --build-arg MODULES_SOURCE=proxy
 else ifeq ($(BUILD_INPUTS),harbor)
 GO_IMAGE_USED := $(GO_IMAGE)

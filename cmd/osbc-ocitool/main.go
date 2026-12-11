@@ -49,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		say(stdout, d)
 	case "fetch":
 		host := fs.String("registry", "", "registry host, e.g. harbor.tftsr.com")
-		repo := fs.String("repo", "", "repository, e.g. tftsr/osbc-gomod")
+		repo := fs.String("repo", "", "repository, e.g. osbc-build/osbc-gomod")
 		digest := fs.String("digest", "", "sha256:... of the image (a tag is refused)")
 		dest := fs.String("dest", "", "directory to unpack into")
 		if fs.Parse(args[1:]) != nil {

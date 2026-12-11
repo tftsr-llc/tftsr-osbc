@@ -4,9 +4,10 @@ package ocitool
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +21,10 @@ import (
 	"time"
 )
 
+var maxBlob int64 = 2 << 30 // one layer, as sent
+
 const (
 	maxManifest = 1 << 20  // bytes
-	maxBlob     = 2 << 30  // one layer, as sent
 	maxUnpacked = 4 << 30  // everything written to the destination
 	maxEntries  = 200000   // files and folders in an image
 	maxToken    = 64 << 10 // a token reply
@@ -244,25 +246,63 @@ func (r Registry) Fetch(ctx context.Context, repo, digest, dest string) error {
 		if err != nil {
 			return err
 		}
-		// Unpack only after the whole blob has been checked against its digest: a hostile blob never reaches the disk.
-		b, err := readChecked(rc, l.Digest, maxBlob)
+		// The blob is streamed to a temporary file through the hash and the size limit, never held in memory, and unpacked only after
+		// its digest has been checked: a hostile blob never reaches the destination.
+		tmp, err := spool(rc, l.Digest, maxBlob)
 		if err != nil {
 			return fmt.Errorf("layer: %w", err)
 		}
-		var src io.Reader = bytes.NewReader(b)
-		if gz {
-			zr, err := gzip.NewReader(bytes.NewReader(b))
-			if err != nil {
-				return err
+		err = func() error {
+			defer os.Remove(tmp.Name()) //nolint:errcheck // a temporary file
+			defer tmp.Close()           //nolint:errcheck // read only
+			var src io.Reader = tmp
+			if gz {
+				zr, err := gzip.NewReader(tmp)
+				if err != nil {
+					return err
+				}
+				defer zr.Close() //nolint:errcheck // read only
+				src = zr
 			}
-			defer zr.Close() //nolint:errcheck // read only
-			src = zr
-		}
-		if err := u.unpack(src); err != nil {
-			return fmt.Errorf("layer %s: %w", l.Digest, err)
+			if err := u.unpack(src); err != nil {
+				return fmt.Errorf("layer %s: %w", l.Digest, err)
+			}
+			return nil
+		}()
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// spool copies a body to a new temporary file, refusing more than limit bytes, and checks its digest; the file is positioned at its start.
+func spool(rc io.ReadCloser, digest string, limit int64) (*os.File, error) {
+	defer rc.Close() //nolint:errcheck // read only
+	f, err := os.CreateTemp("", "osbc-ocitool-*")
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*os.File, error) {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(rc, limit+1))
+	if err != nil {
+		return fail(err)
+	}
+	if n > limit {
+		return fail(errors.New("a layer is longer than the limit"))
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
+		return fail(fmt.Errorf("digest mismatch: asked for %s, got %s", digest, got))
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fail(err)
+	}
+	return f, nil
 }
 
 type unpacker struct {

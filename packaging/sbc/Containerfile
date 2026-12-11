@@ -2,10 +2,10 @@
 # built by packaging/rtpengine/build.sh. Build with `make sbc-image` from the
 # repository root, which builds both prerequisites first.
 ARG KAMAILIO_IMAGE=osbc-kamailio:dev
-# Every input of this build comes from the owner's Harbor (docs/BUILD-INPUTS.md): the Go image through the Docker Hub proxy cache, and the
+# Every input of this build comes from the owner's Harbor (docs/BUILD-INPUTS.md): the Go image (a copy of the Docker Hub image, same digest, in the Harbor project osbc-build), and the
 # Go modules as the /vendor tree of a Harbor image, both pinned by digest. Nothing is fetched from the Go proxy.
-ARG GO_IMAGE=harbor.tftsr.com/dockerhub/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
-ARG MODULES_IMAGE=harbor.tftsr.com/tftsr/osbc-gomod@sha256:670f0e98cb0a863e556e40659cba2156f34490815b52adb0f63f358fc9c1c4b0
+ARG GO_IMAGE=harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+ARG MODULES_IMAGE=harbor.tftsr.com/osbc-build/osbc-gomod@sha256:0000000000000000000000000000000000000000000000000000000000000000
 # harbor: the vendor tree of MODULES_IMAGE (the default, and the only source of a strict build). proxy: made here from the Go proxy, every
 # module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
 ARG MODULES_SOURCE=harbor

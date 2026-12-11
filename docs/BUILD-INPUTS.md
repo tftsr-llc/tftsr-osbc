@@ -8,10 +8,10 @@ input of a build and of CI, where it comes from, how it is pinned, and what the 
 
 | Input | Where it comes from | Pinned by | Used in |
 |---|---|---|---|
-| Go image (`golang:1.27.5`, `golang:1.27.5-bookworm`) | `harbor.tftsr.com/dockerhub/library/golang` (Docker Hub proxy cache) | digest in the `Containerfile` and the workflows | image build, Gitea jobs |
-| Rocky Linux 9 image | `harbor.tftsr.com/dockerhub/library/rockylinux:9` (proxy cache) | digest (`ARG ROCKY_IMAGE`) | `packaging/kamailio`, `packaging/rtpengine` |
-| Go modules (circl, x/crypto, x/sys) | `harbor.tftsr.com/tftsr/osbc-gomod`: a FROM-scratch image of `/vendor`, `/go.mod`, `/go.sum` | digest in `packaging/modules.digest`; the build compares its `/go.sum` and `/go.mod` with the repository's | image build, Gitea jobs |
-| golangci-lint 2.15.0, govulncheck 1.11.0 | `harbor.tftsr.com/tftsr/osbc-gotools`: `/bin/golangci-lint`, `/bin/govulncheck`, `/TOOLS_SUM`, built from `tools/go.mod` and `tools/go.sum` | digest in `packaging/tools.digest` | Gitea jobs |
+| Go image (`golang:1.27.5`, `golang:1.27.5-bookworm`) | `harbor.tftsr.com/osbc-build/golang` (project `osbc-build`: copies of the Docker Hub images made with `skopeo copy --all --preserve-digests`, so the digests are the upstream ones) | digest in the `Containerfile` and the workflows | image build, Gitea jobs |
+| Rocky Linux 9 image | `harbor.tftsr.com/osbc-build/rockylinux:9` (copy, same digest) | digest (`ARG ROCKY_IMAGE`) | `packaging/kamailio`, `packaging/rtpengine` |
+| Go modules (circl, x/crypto, x/sys) | `harbor.tftsr.com/osbc-build/osbc-gomod`: a FROM-scratch image of `/vendor`, `/go.mod`, `/go.sum` | digest in `packaging/modules.digest`; the build compares its `/go.sum` and `/go.mod` with the repository's | image build, Gitea jobs |
+| golangci-lint 2.15.0, govulncheck 1.11.0 | `harbor.tftsr.com/osbc-build/osbc-gotools`: `/bin/golangci-lint`, `/bin/govulncheck`, `/TOOLS_SUM`, built from `tools/go.mod` and `tools/go.sum` | digest in `packaging/tools.digest` | Gitea jobs |
 | Vulnerability database | `https://vuln.go.dev` | not pinned (see section 5) | govulncheck, every run |
 | Not through Harbor yet | see section 7 | | |
 
@@ -35,39 +35,36 @@ The Gitea workflows stay strict. A committed `vendor/` is not wanted.
 
 ## 3. What the owner pushes (and when)
 
-CI and the build only pull. The scripts below never push. Prerequisites: Go 1.27.5 (the version the CI image has), `skopeo`, and a Harbor login with push on the project `tftsr`.
+CI and the build only pull. The scripts below never push. Prerequisites: Go 1.27.5 (the version the CI image has), `skopeo`, and a Harbor login with push on the project `osbc-build`.
 
 ```sh
-# the module image: the one for the current go.sum is already in Harbor
-# (harbor.tftsr.com/tftsr/osbc-gomod@sha256:670f0e98cb0a863e556e40659cba2156f34490815b52adb0f63f358fc9c1c4b0, pinned in packaging/modules.digest).
-# Check it by content (needs the read-only robot in the environment):
-HARBOR_PULL_USER=... HARBOR_PULL_PASSWORD=... \
-  sh scripts/build-input-images.sh modules --verify sha256:670f0e98cb0a863e556e40659cba2156f34490815b52adb0f63f358fc9c1c4b0
+# Use Go 1.27.5 (the CI image's). On a machine with an older Go, GOTOOLCHAIN=go1.27.5 makes the script fetch that toolchain first (the one proxy step).
 
-# a NEW go.sum needs a new module image: build, publish the printed command, then put the printed image and digest in packaging/modules.digest
-sh scripts/build-input-images.sh modules
+# the module image of the current go.sum: build, publish, pin the printed digest in packaging/modules.digest AND in the Containerfile (ARG MODULES_IMAGE)
+GOTOOLCHAIN=go1.27.5 sh scripts/build-input-images.sh modules
 skopeo login harbor.tftsr.com
-skopeo copy --preserve-digests oci:<layout printed>:go-<tag printed> docker://harbor.tftsr.com/tftsr/osbc-gomod:go-<tag printed>
+skopeo copy --preserve-digests oci:<layout printed>:go-<tag printed> docker://harbor.tftsr.com/osbc-build/osbc-gomod:go-<tag printed>
+# check what was pushed (needs the read-only robot in the environment); it must pass before the digest is pinned
+HARBOR_PULL_USER=... HARBOR_PULL_PASSWORD=... GOTOOLCHAIN=go1.27.5 sh scripts/build-input-images.sh modules --verify sha256:<digest>
 
-# the tools image (first time, and whenever tools/go.mod or tools/go.sum change); CI stops until packaging/tools.digest holds its digest
+# the tools image (first time, and whenever tools/go.mod or tools/go.sum change)
 GOTOOLCHAIN=go1.27.5 sh scripts/build-input-images.sh tools
-skopeo copy --preserve-digests oci:<layout printed>:<tag printed> docker://harbor.tftsr.com/tftsr/osbc-gotools:<tag printed>
+skopeo copy --preserve-digests oci:<layout printed>:<tag printed> docker://harbor.tftsr.com/osbc-build/osbc-gotools:<tag printed>
 # write the printed digest over digest=PENDING in packaging/tools.digest and commit it
-sh scripts/build-input-images.sh tools --verify sha256:<digest>      # anyone can rebuild and compare (same Go version and OSBC_ARCH)
+GOTOOLCHAIN=go1.27.5 sh scripts/build-input-images.sh tools --verify sha256:<digest>
 ```
 
-The layer is one uncompressed tar with fixed times, owners and modes and sorted names, so the same inputs give the same digest (`internal/ocitool`). The
-module image already in Harbor was built another way, so a rebuild has another digest; `--verify` therefore compares CONTENT (its `/go.sum` and `/go.mod`
-equal the repository's, `go mod verify` passes, and its `/vendor` equals a fresh `go mod vendor`, which `go.sum` and the Go checksum database check). The tools image
-holds binaries for `linux/amd64` (`OSBC_ARCH` for another architecture).
+`digest=PENDING` in `packaging/modules.digest` or `packaging/tools.digest` is a draft state: the hygiene tests FAIL until both hold a real digest, so a change cannot be merged with a placeholder.
+
+The layer is one uncompressed tar with fixed times, owners and modes and sorted names, so the same inputs give the same digest (`internal/ocitool`), and DIGEST EQUALITY is the check: `modules --verify` passes only when the image's `/go.sum` and `/go.mod` equal the repository's, `go mod verify` passes, its `/vendor` equals a fresh `go mod vendor` (which `go.sum` and the Go checksum database check), and the digest is the one the script makes of those files. A hand-built image fails the last check. The tools image holds binaries for `linux/amd64` (`OSBC_ARCH` for another architecture); its rebuild matches only with the same Go version.
 
 Also needed, once:
 
-- The read-only robot behind the secrets `HARBOR_PULL_USER` and `HARBOR_PULL_PASSWORD` must be allowed to pull the projects `tftsr` AND `dockerhub` (the Go job image and the Rocky image come through the proxy cache).
+- The read-only robot behind the secrets `HARBOR_PULL_USER` and `HARBOR_PULL_PASSWORD` is scoped to pull on the project `osbc-build` only, which holds all the build inputs (the Go and Rocky images, the module image, the tools image) and no cluster images.
 - To run `make sbc-image` by hand: `docker login harbor.tftsr.com` first.
-- Bumping Go: `docker buildx imagetools inspect golang:<tag>-bookworm`, put the new digest in the workflows, the `Containerfile` and the `Makefile` (a test keeps the three equal), and let the proxy cache pull it once.
+- Bumping Go: `docker buildx imagetools inspect golang:<tag>-bookworm`, put the new digest in the workflows, the `Containerfile` and the `Makefile` (a test keeps the three equal), and copy the new image with `skopeo copy --all --preserve-digests docker://docker.io/library/golang:<tag> docker://harbor.tftsr.com/osbc-build/golang:<tag>`.
 
-Until `packaging/tools.digest` holds a digest, the Gitea jobs `go` and `vulncheck` stop at the step "Fetch the tools from Harbor" with
+While `packaging/tools.digest` is PENDING (and the hygiene test fails), the Gitea jobs `go` and `vulncheck` stop at the step "Fetch the tools from Harbor" with
 "the tools image digest ... is PENDING ... The exact commands are in docs/BUILD-INPUTS.md". That is the intended failure.
 
 ## 4. The tools image
@@ -114,5 +111,5 @@ Harbor holds container images and OCI artifacts. It cannot proxy these, and they
 
 ## 8. Known limits
 
-- The fetch step runs `scripts/ci-fetch-inputs.sh` from the pull request's checkout with the read-only robot's credentials, so a same-repository pull request could change it. The script only sends them to `harbor.tftsr.com` (it refuses any other image host), the robot can only pull, and secrets are not given to fork pull requests. Keep the robot scoped to pull on `tftsr` and `dockerhub` only. Running the fetch from the default branch, as `cla.yml` does, is the stronger option.
+- The fetch step runs `scripts/ci-fetch-inputs.sh` from the pull request's checkout with the Harbor robot's credentials, so the code of a pull request can read them (so can the steps after it). The robot can only pull from the Harbor project `osbc-build`, which holds build inputs and nothing else (no cluster images), so that reads nothing the build does not read anyway. The script sends the credentials only to `harbor.tftsr.com/osbc-build/`, and fork pull requests get no CI. Running the fetch from the default branch, as `cla.yml` does, would be stronger.
 - `-mod=vendor` does not hash `vendor/`. The integrity of the module image rests on `scripts/build-input-images.sh modules --verify <digest>` being run before a digest is written to `packaging/modules.digest`.

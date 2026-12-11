@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 15
     container:
       # The same image as ci.yml, from the owner's Harbor (docs/BUILD-INPUTS.md).
-      image: harbor.tftsr.com/dockerhub/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+      image: harbor.tftsr.com/osbc-build/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
       credentials:
         username: ${{ secrets.HARBOR_PULL_USER }}
         password: ${{ secrets.HARBOR_PULL_PASSWORD }}
@@ -43,7 +43,9 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "checked out the wrong commit"; exit 1; }
           git fetch -q --depth=1 origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
       - name: Fetch the Go modules from Harbor (pinned by digest)
-        # Only this step holds the read-only Harbor credentials.
+        # These credentials are not hidden from pull-request code: this step runs scripts/ci-fetch-inputs.sh from the checkout, and so does the
+        # job after it. They belong to a robot that can only PULL from the Harbor project osbc-build, which holds build inputs and nothing else
+        # (no cluster images), so what such code can read with them is what the build reads anyway. Fork pull requests get no CI.
         env:
           HARBOR_PULL_USER: ${{ secrets.HARBOR_PULL_USER }}
           HARBOR_PULL_PASSWORD: ${{ secrets.HARBOR_PULL_PASSWORD }}

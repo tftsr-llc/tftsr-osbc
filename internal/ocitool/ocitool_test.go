@@ -282,3 +282,23 @@ func TestFetchUnpacksAGzipLayerAndRefusesWhatEscapesTheDestination(t *testing.T)
 		}
 	}
 }
+
+func TestFetchRefusesALayerLongerThanTheLimitWithoutKeepingIt(t *testing.T) {
+	old := maxBlob
+	maxBlob = 512
+	defer func() { maxBlob = old }()
+	big := layerTar(t, tar.Header{Name: "vendor/big", Typeflag: tar.TypeReg, Mode: 0o644}, strings.Repeat("x", 4096), false)
+	srv, d := serveLayer(t, big, "application/vnd.oci.image.layer.v1.tar")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dest := t.TempDir()
+	if err := registryFor(t, srv, "robot", "pw").Fetch(context.Background(), "p/r", d, dest); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("a layer over the limit was accepted: %v", err)
+	}
+	if ents, _ := os.ReadDir(tmp); len(ents) != 0 {
+		t.Errorf("the temporary copy of the blob was left behind: %d entries", len(ents))
+	}
+	if ents, _ := os.ReadDir(dest); len(ents) != 0 {
+		t.Error("something was unpacked")
+	}
+}

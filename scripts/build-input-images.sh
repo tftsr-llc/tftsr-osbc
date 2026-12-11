@@ -6,7 +6,8 @@
 #
 #   build-input-images.sh modules [OUTDIR]            /vendor, /go.mod, /go.sum from go.mod and go.sum  -> osbc-gomod:go-<12 hex of go.sum>
 #   build-input-images.sh modules --verify DIGEST     checks that the Harbor image DIGEST is what go.sum says: its /go.sum and /go.mod equal
-#                                                     the repository's, `go mod verify` passes, and its /vendor equals a fresh `go mod vendor`
+#                                                     the repository's, `go mod verify` passes, its /vendor equals a fresh `go mod vendor`,
+#                                                     and DIGEST is the digest this script makes of them (a hand-built image fails the last check)
 #   build-input-images.sh tools [OUTDIR]              golangci-lint and govulncheck from tools/go.mod  -> osbc-gotools:tools-<12 hex>-<go version>
 #   build-input-images.sh tools --verify DIGEST       checks that rebuilding gives that digest (same Go version: the builds are reproducible)
 #
@@ -32,38 +33,44 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 out=${out:-$work/layout}
 arch=${OSBC_ARCH:-amd64}
+# A Go older than go.mod asks for the toolchain it names (GOTOOLCHAIN=go1.27.5): that download is the one step that may use the proxy,
+# so it is done here once, before the builds that run with GOPROXY=off. The toolchain then comes from the module cache.
+GOTOOLCHAIN=${GOTOOLCHAIN:-local}
+export GOTOOLCHAIN
+GOFLAGS='' GOPROXY=https://proxy.golang.org go version >&2
 registry=harbor.tftsr.com
 
 hex12() { cat "$@" | sha256sum | cut -c1-12; }
 tool="$work/osbc-ocitool"
-(cd "$here" && GOFLAGS=-mod=readonly GOPROXY=off GOTOOLCHAIN=${GOTOOLCHAIN:-local} go build -trimpath -o "$tool" ./cmd/osbc-ocitool)
+(cd "$here" && GOFLAGS=-mod=readonly GOPROXY=off GOTOOLCHAIN=$GOTOOLCHAIN go build -trimpath -o "$tool" ./cmd/osbc-ocitool)
 
 case "$what" in
 modules)
 	key=$(hex12 "$here/go.sum")
 	tag=go-$key
-	repo=tftsr/osbc-gomod
+	repo=osbc-build/osbc-gomod
 	fresh=$work/fresh
 	mkdir -p "$fresh"
 	# go.sum has every hash: a missing or different one fails here (readonly), and so does a module the checksum database disagrees with.
-	(cd "$here" && GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOTOOLCHAIN=${GOTOOLCHAIN:-local} go mod vendor -o "$fresh/vendor" && GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOTOOLCHAIN=${GOTOOLCHAIN:-local} go mod verify)
+	(cd "$here" && GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOTOOLCHAIN=$GOTOOLCHAIN go mod vendor -o "$fresh/vendor" && GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOTOOLCHAIN=$GOTOOLCHAIN go mod verify)
 	cp "$here/go.mod" "$here/go.sum" "$fresh/"
+	digest=$("$tool" build -root "$fresh" -out "$out" -tag "$tag" -arch "$arch")
 	if [ -n "$verify" ]; then
 		HARBOR=$work/harbor
 		"$tool" fetch -registry "$registry" -repo "$repo" -digest "$verify" -dest "$HARBOR"
 		cmp "$HARBOR/go.sum" "$here/go.sum" || { echo "VERIFY FAILED: the image's go.sum is not the repository's" >&2; exit 1; }
 		cmp "$HARBOR/go.mod" "$here/go.mod" || { echo "VERIFY FAILED: the image's go.mod is not the repository's" >&2; exit 1; }
 		diff -r "$HARBOR/vendor" "$fresh/vendor" >/dev/null || { echo "VERIFY FAILED: the image's /vendor is not what go mod vendor makes from go.sum" >&2; exit 1; }
-		echo "VERIFIED $repo@$verify: /go.sum equals the repository's ($key), go mod verify passed, /vendor equals a fresh go mod vendor"
+		[ "$digest" = "$verify" ] || { echo "VERIFY FAILED: the content is right but this script makes $digest of it, not $verify: the image was built another way. Push the image this script makes and pin that digest." >&2; exit 1; }
+		echo "VERIFIED $repo@$verify: /go.sum equals the repository's ($key), go mod verify passed, /vendor equals a fresh go mod vendor, and the digest is the one this script makes"
 		exit 0
 	fi
-	digest=$("$tool" build -root "$fresh" -out "$out" -tag "$tag" -arch "$arch")
 	;;
 tools)
 	key=$(hex12 "$here/tools/go.mod" "$here/tools/go.sum")
 	gov=$(go env GOVERSION)
 	tag=tools-$key-$gov
-	repo=tftsr/osbc-gotools
+	repo=osbc-build/osbc-gotools
 	stage=$work/stage
 	mkdir -p "$stage/bin"
 	(cd "$here" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOTOOLCHAIN=${GOTOOLCHAIN:-local} \
