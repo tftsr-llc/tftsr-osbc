@@ -73,6 +73,10 @@ func full() config.Config {
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
+	c.Capture = &config.Capture{Feeds: []config.CaptureFeed{
+		{Name: "ops", Type: config.CaptureTypeHEP, Address: "capture.example.com:9060", TLSContext: "main", SIP: true, IncludeBodies: true, CaptureID: 2001, HEPVersion: 3, Interface: "eno3.100", AuthKeyFile: "/etc/osbc-capture/ops.secret", MaxPPS: 500},
+		{Name: "stats", Type: config.CaptureTypeHEP, Address: "198.51.100.30", Transport: config.CaptureTCP, InsecurePlaintext: true, RTCP: true, CaptureID: 2002, Interface: "eno3.100", AllowLocal: true},
+	}}
 	return c
 }
 
@@ -171,7 +175,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("the full sample is not valid: %v", err)
 	}
-	want, err := render.KamailioWith(renderable(c), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
+	want, err := render.KamailioWith(renderable(c), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +186,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if !reflect.DeepEqual(res.Config, c) {
 		t.Fatalf("the imported configuration differs:\n%+v\n%+v", res.Config, c)
 	}
-	got, err := render.KamailioWith(renderable(res.Config), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32)})
+	got, err := render.KamailioWith(renderable(res.Config), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,6 +464,8 @@ var reviewedFileFields = map[string]bool{
 	"Config.I3Logging.Signing":      true,
 	"Config.I3Logging.Signing.Key":  true,
 	"Config.I3Logging.Signing.Cert": true,
+	// the place of the file that holds the receiver's password: a .secret file directly in /etc/osbc-capture, never the password (there is no field for one)
+	"Config.Capture.Feeds.AuthKeyFile": true,
 }
 
 // A plain export never carries a secret. The configuration holds paths to key files and no key material, and this fails when a field that
@@ -709,6 +715,9 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 			// the document's own listen and media addresses replace the configuration's: they would not be on the links of `full`, which is refused
 			// (the addresses of the services must be on the links that carry them), so the host has no links here
 			base.Interfaces = nil
+			for i := range base.Capture.Feeds { // a feed names a link of the interfaces
+				base.Capture.Feeds[i].Interface = ""
+			}
 			base.HA = nil // a pair is named by the links it runs on
 		}
 		res, err := Import(raw, base, ImportOptions{IncludeHostBound: withHost})
@@ -784,5 +793,30 @@ func TestAnExportMadeBeforeI3LoggingStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.I3Logging != nil {
 		t.Fatalf("%v %+v", err, res.Config.I3Logging)
+	}
+}
+
+// The golden document of the format before the capture section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeCaptureStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_capture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.Capture != nil {
+		t.Fatalf("%v %+v", err, res.Config.Capture)
+	}
+}
+
+func TestTheCaptureSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"capture"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.Capture, src.Capture) {
+		t.Fatalf("%v %+v", err, res.Config.Capture)
+	}
+	src.Capture = nil
+	res, err = Import(mustExport(t, src, []string{"capture"}), full(), ImportOptions{})
+	if err != nil || res.Config.Capture != nil || !reflect.DeepEqual(res.Cleared, []string{"capture"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Capture)
 	}
 }
