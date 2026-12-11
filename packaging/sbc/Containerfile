@@ -7,7 +7,7 @@ ARG GO_IMAGE=golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e
 # The tools run on the SBC, built static from this repository for the image's architecture.
 FROM ${GO_IMAGE} AS tools
 WORKDIR /src
-COPY go.mod go.sum* ./
+COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly

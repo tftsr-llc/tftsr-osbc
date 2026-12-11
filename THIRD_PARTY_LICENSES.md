@@ -11,7 +11,11 @@ by `make bom` from the image itself (re-run it when the image changes).
 | Component | License | Notes |
 |---|---|---|
 | `tftsr-osbc` (everything under `cmd/`, `internal/`, `test/`, docs, build files) | AGPL-3.0-only | Contributions under the CLA ([CLA.md](CLA.md)). |
-| Go standard library and runtime (linked into our binaries) | BSD-3-Clause | We have **no third-party Go modules** (`go.mod` has no requirements), so there are none to list. Add every future module here. |
+| Go standard library and runtime (linked into our binaries) | BSD-3-Clause | |
+| `github.com/cloudflare/circl` `v1.6.5` (package `sign/ed448` and what it uses: `ecc/goldilocks`, `math/...`, `internal/...`) | BSD-3-Clause | Ed448 signatures for NENA i3 LogEvents (Go's standard library has no Ed448). Linked into the binaries that import `internal/i3log`. Its license text, with the Go authors' text that covers parts of it, is `packaging/licenses/circl-LICENSE`. |
+| `golang.org/x/crypto` `v0.54.0` (package `cryptobyte` only) | BSD-3-Clause | Required by circl's `sign/ed448`. Text: `packaging/licenses/x-crypto-LICENSE`. |
+| `golang.org/x/sys` `v0.47.0` | BSD-3-Clause | Named in `go.mod` because circl's own `go.mod` requires it; no package of it is built into our binaries. |
+| Every other Go dependency | | None. Add every future module here, with its version (a test compares the versions with `go.mod`). |
 | `packaging/rtpengine/rtpengine.spec` | **GPL-3.0-only** | Derived from the upstream `el/rtpengine.spec` (Sipwise, GPL-3.0). It stays GPL-3.0-only and carries that license header; it is not relicensed to the AGPL (the two licenses may be combined, AGPL-3.0 section 13). |
 | `packaging/kamailio/RPM-GPG-KEY-kamailio` | third-party data | The public signing key of the Kamailio RPM repository (kamailio.org), used to verify packages. Not our work; included unmodified, its fingerprint is checked at build time. |
 | `packaging/kamailio/kamailio.repo` | third-party configuration | Describes the upstream repository; short configuration text. |
