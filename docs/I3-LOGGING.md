@@ -1,7 +1,7 @@
 # NENA i3 logging (paid features `nena` and `lost`)
 
-**Status: configuration only.** The `i3_logging` section is validated, exported, imported and part of the shared configuration of a pair
-([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature-not-active-yet)). Nothing sends an event: a configuration that has the section is refused when it
+**Status: configuration, the event and signing library, the client, and the spool and sender library.** The `i3_logging` section is validated, exported, imported and part of the shared configuration of a pair
+([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature-not-active-yet)). Nothing is wired to send an event yet (the spool and sender are a library, `internal/i3log/spool`): a configuration that has the section is refused when it
 is offered as a candidate, imported or rendered ("not implemented yet", 501). Without the `nena` and `lost` features the refusal is "not licensed". The rest of
 this page is the design the later slices follow.
 
@@ -119,9 +119,58 @@ when it accepts that, else `ErrNoAlgorithm`.
 
 `Result` and its errors hold no event content and no text from the server.
 
+## The spool and sender (`internal/i3log/spool`)
+
+Not wired into Kamailio, rendering or configuration yet: a library the later slices call.
+
+**Intake.** `Spool.Submit(*Event)` puts the event in a bounded memory queue (4096) and returns. When it is full it waits at most 2 ms, then drops the event,
+counts it (reason `intake_full`) and returns false. A stuck disk, a slow fsync or a dead Logging Service never holds a call: the writer goroutine is the
+only one that touches the disk, and the sender goroutines never touch the intake.
+
+**Queues.** One per Logging Service (directory `srv-<digest of the URL>`), so an event is written once for each server and each has its own cursor.
+A queue is append-only segment files (`<16 digits>.seg`, up to `spool_max_mb / 16` and 8 MiB each) and a `cursor`. A record is
+`length | CRC-32C | type | enqueue time | JSON`; one fsync per batch of events. The cursor (segment, offset) is written to a temporary file, fsynced and
+renamed, after 64 deliveries or a second, when a segment is used up and at shutdown.
+
+**Crash recovery.** At start every segment is read. The valid records are kept; at the first record that is torn (a crash mid-write) or fails its CRC the
+file is truncated there and one drop is counted (`corrupt`). Records before it are never rewritten. A cursor that is missing, damaged or not on a record
+boundary means the queue is read from its first segment (at-least-once: more is sent, never less). A crash can repeat the deliveries made since the
+cursor was last saved (at most 64 events or a second).
+
+**Idempotence.** The Logging Service assigns `logEventId` in its 201 answer, so the client has no id to repeat. A repeat is the same JSON (timestamp,
+`callIdSIP` and content), at most once more per crash. A Logging Service that wants to remove repeats can key on that.
+
+**Files.** The spool directory is 0700 and its files 0600, made with `O_CREATE|O_EXCL|O_NOFOLLOW`; everything is opened with `O_NOFOLLOW` (and
+`O_NONBLOCK`, so a pipe does not hold the start), `fstat` is checked after opening (regular file, owner is the service's user, no group or other access),
+and a spool directory that is a link, owned by someone else or not 0700 refuses to open (`ErrInsecure`). The private signing key is opened the same way
+(`O_NOFOLLOW`, owner is the service's user or root, no group write, no other access).
+
+**Size.** The cap is `min(spool_max_mb, bytes held + free space - reserve)`, the reserve being 128 MiB, shared evenly by the queues and recomputed every
+two seconds. Events past `max_age_hours` are dropped (`expired`) at the head of a queue and, for whole segments, every 30 s and before shedding.
+
+**Overflow.** Priority, lowest first: `CallSignalingMessage`, then `MediaStart`/`MediaEnd`, then everything else (call, LoST, location, route). When a queue is
+over its budget a new SIP-message event is dropped; a media event removes SIP-message records from the segments behind the head; any other event removes
+SIP-message records, then media records, and only when nothing else is left the oldest segment behind the head (whole), and if that is not enough the new
+event is dropped. Every drop is counted by reason (`overflow`, `expired`, `intake_full`, `corrupt`, `write_error`) and type. `Stats()` gives `Overflow`
+(any overflow, intake or write drop: a warning alarm) and `LostCritical` (a non-SIP, non-media event dropped for that: a critical alarm), the counters,
+the budget and what is used, and each queue's depth, bytes and oldest age.
+
+**Sender.** `NewSender(spool, targets, opts).Run(ctx)`: one goroutine per Logging Service, events in order for each. A target is anything with
+`Send(ctx, *Event) i3log.Result` (`*i3log.Client`). Delivered: acknowledge. `Retry`: keep, wait `max(Retry-After, jittered backoff)` (1 s doubling to 60 s,
+half to full of the step), try the same event again, so order is kept. `Quarantine` (460 to 463, an unencodable event, a record that does not read
+back as an event): the payload goes to `quarantine/<queue>/` (0600, newest 1000 files and 16 MiB kept, the oldest evicted and counted), the queue moves
+on. If it cannot be kept it is dropped and counted (`QuarantineLost`). 434 and 438 are handled in the client. When `ctx` ends, a send in progress is
+cancelled and its event stays spooled; the cursors are saved. One server being down never delays another.
+`Health()` gives for each server: `Up` (false after a failed attempt, true again on an answer), `LastSuccess`, `LastError` (a fixed text, no content),
+`ConsecutiveFailures`, `QueueDepth`, `QueueBytes`, `OldestAge`, and the counters delivered, retries, quarantined, evicted and lost.
+
+**Identifiers.** `i3log.MakeURN(kind, id, element)` writes the element FQDN of a call or incident URN in lower case, so the same identifier is made on
+every node whatever case the configuration used.
+
 ## Testing
 
-Unit tests, fuzz tests (`FuzzBuilders`, `FuzzParseVersions`, `FuzzParseLogEventID`), and round trips against a fake Logging Service in `httptest`
+Unit tests, fuzz tests (`FuzzBuilders`, `FuzzParseVersions`, `FuzzParseLogEventID`, and `FuzzDecodeRecord` for the spool), crash-recovery tests of the spool
+(a segment truncated at many points inside its last record, a damaged middle), and round trips against a fake Logging Service in `httptest`
 that follows the call generator's simulator (strict flat JWS, `requiredAlgorithms`, Ed448 verification against `x5c`, `x5t#256`, conditional fields by type,
 201, 434, 438, 460, 461). A test against the real simulator runs when `OSBC_I3LOG_LAB_URL` is set:
 
@@ -143,10 +192,20 @@ without network access needs the module cache or a vendor directory (`go mod ven
 - Which conditional fields a type needs follows the call generator's simulator; the standard states them as "if associated with a call, an incident, a
   SIP call, or when the other element is known".
 
+- The spool is per node and never replicated; the sizes of `spool_max_mb` and `max_age_hours` are per node, not per server (shared by the queues).
+- A queue of one server that is removed from the configuration leaves its `srv-*` directory behind: nothing deletes it yet.
+- The private key is no longer read through a symbolic link (an earlier choice allowed Kubernetes secret mounts); the certificate chain may still be one.
+- Security review notes not done in this slice: the memory intake is bounded by count (4096), not bytes; quarantine (16 MiB per server) is outside the spool cap;
+  only the last path component is checked for links (a writable parent could race: the spool's parent must be root's or the service's); the queue
+  folder name hashes the URL as written, so a server removed from the configuration leaves its folder (see above); the key's symlink refusal rules out
+  Kubernetes secret mounts. After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
+  (descriptors, I/O) is retried and drops nothing.
+- The status file, metrics and alarms are not written yet: `Stats` and `Health` are the structs they will read.
+
 ## Order of work
 
-1. Configuration and gates (this slice).
-2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension. 5. SIP capture and call events. 6. LoST, location and route events.
+1. Configuration and gates.
+2. Event and JWS library. 3. Spool and sender (this slice). 4. Identifiers and the LoST extension. 5. SIP capture and call events. 6. LoST, location and route events.
 7. Alarms and docs.
 
 Open points: the exact bodies and base path of the Appendix E OpenAPI, the empty signature for `none`, how siptrace is packaged, the Ed448 library (likely

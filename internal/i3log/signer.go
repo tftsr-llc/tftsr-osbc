@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/cloudflare/circl/sign/ed448"
@@ -60,16 +61,21 @@ var (
 )
 
 // readBounded reads a file of at most maxKeyFile bytes. A private file (the key) must be a regular file that is not writable by group or others and
-// not readable by others; a symlink is followed, as a Kubernetes secret mount is made of them.
+// not readable by others, owned by the service's user or root, and is opened with O_NOFOLLOW: a key that is a symbolic link is refused (a certificate
+// chain is public and may be one).
 func readBounded(path string, private bool) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // an operator-configured file
+	flags := os.O_RDONLY | syscall.O_NONBLOCK // a pipe must not hold the start
+	if private {
+		flags |= syscall.O_NOFOLLOW
+	}
+	f, err := os.OpenFile(path, flags, 0) //nolint:gosec // an operator-configured file
 	if err != nil {
 		return nil, errors.New("cannot be opened")
 	}
 	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || private && st.Mode().Perm()&0o027 != 0 {
-		return nil, errors.New("is not a regular file with a private mode")
+	if err != nil || !st.Mode().IsRegular() || private && (st.Mode().Perm()&0o027 != 0 || !ownedByUs(st)) {
+		return nil, errors.New("is not a regular file with a private mode and an owner of this service")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
 	if err != nil || len(b) > maxKeyFile {
@@ -220,4 +226,10 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 		return nil, errChainFile
 	}
 	return &Signer{key: key, protected: base64.RawURLEncoding.EncodeToString(hb), thumb: thumb, notAfter: chain[0].NotAfter}, nil
+}
+
+// ownedByUs says whether the file belongs to the user this process runs as, or to root.
+func ownedByUs(st os.FileInfo) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && (int(sys.Uid) == os.Geteuid() || sys.Uid == 0)
 }

@@ -407,3 +407,18 @@ func TestCopiesAndWrappersRedactToo(t *testing.T) {
 		}
 	}
 }
+
+func TestMakeURNLowercasesTheElementAndKeepsTheId(t *testing.T) {
+	got, err := MakeURN("callid", "AbCdEfGhIj", "SBC.Example.NET")
+	if err != nil || got != "urn:emergency:uid:callid:AbCdEfGhIj:sbc.example.net" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if !validURN(got, "callid") {
+		t.Fatal("the builders do not accept what MakeURN makes")
+	}
+	for _, bad := range [][3]string{{"callid", "short", "a.example.net"}, {"nope", "abcdefghij", "a.example.net"}, {"callid", "abcdefghij", "10.0.0.1"}, {"callid", "abcdefghij", "x y.example.net"}} {
+		if _, err := MakeURN(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}

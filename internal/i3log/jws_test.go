@@ -465,12 +465,12 @@ func TestLoadSignerChecksTheKeyFile(t *testing.T) {
 			t.Errorf("mode %v: %v", mode, err)
 		}
 	}
-	// a symlink to a good file is fine (a Kubernetes secret mount is made of them); a directory is not a key
+	// the key is opened with O_NOFOLLOW: a symlink is refused, whatever it points to; a directory is not a key
 	if err := os.Symlink(key("real", 0o600), filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "link"), ChainFile: chain}); err != nil {
-		t.Errorf("symlink: %v", err)
+	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "link"), ChainFile: chain}); err == nil {
+		t.Error("a symlinked key was followed")
 	}
 	if _, err := LoadSigner(SignerConfig{KeyFile: dir, ChainFile: chain}); err == nil {
 		t.Error("a directory was read as a key")
