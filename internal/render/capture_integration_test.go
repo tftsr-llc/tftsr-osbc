@@ -76,6 +76,7 @@ func startCapture(t *testing.T, receiverCert string, keys map[string]string, ext
 		emergencyCfg(100, 100, "")(c)
 		c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
 		c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/server.crt", PrivateKeyFile: "/etc/osbc/tls/server.key", CAFile: "/etc/osbc/tls/ca.pem"}}
+		c.RTPEngine.MediaAddresses = []string{s.ip}
 		c.Capture = &config.Capture{Feeds: feeds(s.ip)}
 		if extra != nil {
 			extra(c)
@@ -424,5 +425,89 @@ func TestRenderedCaptureConfigPassesKamailioCheck(t *testing.T) {
 			}
 			checkWithKamailio(t, f)
 		})
+	}
+}
+
+// rtcpSender is run inside the container: it sends RTP and an RTCP sender report from a caller endpoint and a callee endpoint to the ports of the relay.
+const rtcpSender = `
+import socket, struct, sys, time
+ip, a, b, ra, rb = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+def sock(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((ip, port)); return s
+caller, callerc, callee, calleec = sock(a), sock(a + 1), sock(b), sock(b + 1)
+def rtp(seq, ssrc): return struct.pack("!BBHII", 0x80, 0, seq, seq * 160, ssrc) + b"\x00" * 160
+def sr(ssrc, n): return struct.pack("!BBHIIIIII", 0x80, 200, 6, ssrc, 0xe0000000, 0, n * 160, n, n * 160)
+for i in range(1, 60):
+    caller.sendto(rtp(i, 111), (ip, ra)); callee.sendto(rtp(i, 222), (ip, rb))
+    if i % 10 == 0:
+        callerc.sendto(sr(111, i), (ip, ra + 1)); calleec.sendto(sr(222, i), (ip, rb + 1))
+    time.sleep(0.05)
+`
+
+// The relay's RTCP reaches the feed that carries it: RTP and RTCP are driven through the media relay of a call, and the receiver gets RTCP chunks (payload
+// type 5, RTCP JSON as RTPEngine emits it) that carry the call's Call-ID as correlation id.
+func TestRTCPOfACallReachesTheFeed(t *testing.T) {
+	s := startCapture(t, "trunk", nil, nil, func(ip string) []config.CaptureFeed {
+		f := capFeed("stats", ip, capUDP, config.CaptureUDP)
+		f.SIP, f.RTCP = false, true
+		return []config.CaptureFeed{f}
+	})
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"), "go", "build", "-o", filepath.Join(s.dir, "ngtool"), "./test/ngtool"); err != nil {
+		t.Fatalf("building ngtool: %v\n%s", err, out)
+	}
+	sdp := func(port int) string {
+		return fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %[1]s\r\ns=-\r\nc=IN IP4 %[1]s\r\nt=0 0\r\nm=audio %[2]d RTP/AVP 0\r\na=sendrecv\r\n", s.ip, port)
+	}
+	const callID = "rtcp-call@probe"
+	for name, body := range map[string]string{"offer.sdp": sdp(40000), "answer.sdp": sdp(40002)} {
+		if err := os.WriteFile(filepath.Join(s.dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	port := func(out string) int {
+		m := regexp.MustCompile(`m=audio (\d+)`).FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("no media port in %s", out)
+		}
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	off, err := s.exec("/work/ngtool", "tcp:127.0.0.1:22222", "command=offer", "call-id="+callID, "from-tag=ft", "sdp=@/work/offer.sdp")
+	if err != nil {
+		t.Fatalf("offer: %v %s", err, off)
+	}
+	ans, err := s.exec("/work/ngtool", "tcp:127.0.0.1:22222", "command=answer", "call-id="+callID, "from-tag=ft", "to-tag=tt", "sdp=@/work/answer.sdp")
+	if err != nil {
+		t.Fatalf("answer: %v %s", err, ans)
+	}
+	// the offer's reply names the relay port the callee's side sends to, the answer's reply the one of the caller's
+	relayForCallee, relayForCaller := port(strings.ReplaceAll(off, `\r\n`, "\n")), port(strings.ReplaceAll(ans, `\r\n`, "\n"))
+	if out, err := s.exec("python3", "-c", rtcpSender, s.ip, "40000", "40002", strconv.Itoa(relayForCaller), strconv.Itoa(relayForCallee)); err != nil {
+		t.Fatalf("sending media: %v %s", err, out)
+	}
+	ps := s.waitPackets(1)
+	n := 0
+	for _, p := range ps {
+		if p.ProtoType != 5 {
+			t.Errorf("a chunk of payload type %d on a feed that carries rtcp only", p.ProtoType)
+			continue
+		}
+		n++
+		if p.Correlation != callID {
+			t.Errorf("rtcp correlated to %q, want the Call-ID %q", p.Correlation, callID)
+		}
+		if p.CaptureID != uint32(itCaptureID) { //nolint:gosec // masked to 31 bits
+			t.Errorf("capture id %d", p.CaptureID)
+		}
+		if !strings.Contains(p.Payload, "sender_information") {
+			t.Errorf("rtcp payload %.120q", p.Payload)
+		}
+	}
+	if n == 0 {
+		t.Fatalf("no rtcp chunk reached the feed (%d packets); ng answers:\n%s\n%s", len(ps), off, ans)
 	}
 }

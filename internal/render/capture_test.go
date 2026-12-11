@@ -158,8 +158,8 @@ func TestThePasswordIsInAFileOfItsOwnAndNowhereElse(t *testing.T) {
 func TestTheRelaySendsItsRTCPToTheFeedThatCarriesIt(t *testing.T) {
 	c := captureRenderConfig()
 	c.Capture.Feeds = append(c.Capture.Feeds, config.CaptureFeed{Name: "stats", Type: config.CaptureTypeHEP, Address: "198.51.100.30:9061", Transport: config.CaptureTCP, InsecurePlaintext: true, RTCP: true, CaptureID: 77})
-	r := captureFiles(t, c, nil)["rtpengine.conf"]
-	for _, w := range []string{"homer = 198.51.100.30:9061\n", "homer-protocol = tcp\n", "homer-id = 77\n"} {
+	r := "\n" + captureFiles(t, c, nil)["rtpengine.conf"] // each setting is on a line of its own, not a comment
+	for _, w := range []string{"\nhomer = 198.51.100.30:9061\n", "\nhomer-protocol = tcp\n", "\nhomer-id = 77\n"} {
 		if !strings.Contains(r, w) {
 			t.Errorf("rtpengine.conf lacks %q", w)
 		}

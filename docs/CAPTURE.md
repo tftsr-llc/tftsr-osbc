@@ -97,7 +97,7 @@ record.
 
 Unit and render tests run with `go test ./...`. The integration tests (`go test -tags integration ./internal/render -run Capture`) run the real SBC image against a HEP v3
 receiver written for the test (`test/heprecv`): they decode the chunks (capture id, protocol, timestamps, payload type, payload, correlation id), and prove that a PIDF-LO
-and an SDP do not reach a feed by default and do with `include_bodies`; and that a dead feed does not slow a call.
+and an SDP do not reach a feed by default and do with `include_bodies`; and that a dead feed does not slow a call. `TestRTCPOfACallReachesTheFeed` sends RTP and RTCP sender reports through the media relay of a call and checks that the receiver gets RTCP chunks (HEP payload type 5, RTCP JSON as RTPEngine emits it) whose correlation id is the call's Call-ID.
 
 ### The lab feed (on by default in the integration suite)
 
@@ -107,6 +107,7 @@ from run to run (the seconds since 2020), so its traces can be found. Before a r
 and the test does not fail.
 
 - `OSBC_IT_CAPTURE=off` leaves it out. `OSBC_IT_CAPTURE=host:port` sends it there instead (after the same probe).
+- The lab receiver offers no TLS and `include_bodies` needs TLS, so the lab feed is **headers only**, over plain TCP (`insecure_plaintext`).
 - The load and flood tests do not have it.
 - The feed and the receiver's data are **deliberately left in place** after a run: no test or helper removes or reverts them.
 

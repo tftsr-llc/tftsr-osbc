@@ -120,7 +120,7 @@ More (TLS, SRTP, NENA i3 headers, SIPREC, license cap) arrive with their milesto
 
 Every SBC container of the integration suite also gets a capture feed to the lab receiver (`172.0.0.93:9060`, TCP, HEP v3, no bodies, SIP and RTCP, 20 a second), so the
 runs send synthetic traffic there. A 2 s TCP probe skips it silently (one log line) when the receiver does not answer. `OSBC_IT_CAPTURE=off` turns it off;
-`OSBC_IT_CAPTURE=host:port` points it elsewhere. Load and flood tests are exempt. The feed and the receiver's data are left in place on purpose. See [CAPTURE.md](CAPTURE.md#the-lab-feed-on-by-default-in-the-integration-suite).
+`OSBC_IT_CAPTURE=host:port` points it elsewhere. The lab receiver has no TLS, so this feed is headers only (`include_bodies` needs TLS). Load and flood tests are exempt. The feed and the receiver's data are left in place on purpose. See [CAPTURE.md](CAPTURE.md#the-lab-feed-on-by-default-in-the-integration-suite).
 
 ## LoST lab test (opt-in)
 

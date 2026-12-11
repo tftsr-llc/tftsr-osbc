@@ -23,4 +23,6 @@ by default (headers only), udp/tcp/tls transports, per-feed rate cap, alarms and
 ## Testing Needed
 - `make lint`, `go vet -tags integration ./...`, `go test -race ./...`.
 - Integration (own image tag): headers-only vs bodies over udp, tcp and tls; HEP v2; password chunk; untrusted TLS receiver; two feeds; dead feed does not delay calls; rate cap; RTPEngine started with the receiver.
-- Not exercised end to end: RTCP chunks from a real media stream, and the lab receiver's own display of the copies.
+- RTCP end to end: RTP and RTCP sender reports through the relay reach the receiver as payload type 5 correlated to the Call-ID.
+- Render mutation checks: removing the body cut, the rate cap, the password and include_bodies TLS rules, the egress rule or the homer lines each fails a test.
+- Not exercised: the lab receiver's own display of the copies (the lab feed is headers only: the receiver has no TLS).

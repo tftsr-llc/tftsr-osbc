@@ -169,5 +169,6 @@ func TestTheLabFeedCarriesTheCopiesOfARun(t *testing.T) {
 	if cs.stat("cap_"+labCaptureName+"_sent") == 0 || cs.stat("cap_"+labCaptureName+"_down") != 0 {
 		t.Errorf("sent %d, down %d", cs.stat("cap_"+labCaptureName+"_sent"), cs.stat("cap_"+labCaptureName+"_down"))
 	}
+	t.Logf("lab feed counters: sent %d, errors %d, down %d, rate drops %d, queue drops %d", cs.stat("cap_"+labCaptureName+"_sent"), cs.stat("cap_"+labCaptureName+"_errors"), cs.stat("cap_"+labCaptureName+"_down"), cs.stat("cap_"+labCaptureName+"_drop_rate"), cs.stat("cap_"+labCaptureName+"_drop_queue"))
 	t.Logf("the copies of this run carry the agent id %d", itCaptureID)
 }

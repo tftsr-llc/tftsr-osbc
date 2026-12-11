@@ -171,6 +171,15 @@ func TestCaptureRefused(t *testing.T) {
 			c.Capture.Feeds = captureFeeds(2)
 			c.Capture.Feeds[0].AuthKeyFile = "/etc/osbc-capture/a.secret"
 		}, "auth_key"},
+		"auth key over udp": {func(c *Config) {
+			f := &c.Capture.Feeds[0]
+			f.Transport, f.TLSContext, f.InsecurePlaintext, f.AuthKeyFile = CaptureUDP, "", true, "/etc/osbc-capture/ops.secret"
+		}, "password"},
+		"auth key over tcp": {func(c *Config) {
+			f := &c.Capture.Feeds[0]
+			f.Transport, f.TLSContext, f.InsecurePlaintext, f.AuthKeyFile = CaptureTCP, "", true, "/etc/osbc-capture/ops.secret"
+			c.Listen.TCPPort = 5060
+		}, "password"},
 		"auth key in the tls dir":   {func(c *Config) { c.Capture.Feeds[0].AuthKeyFile = "/etc/osbc/tls/ops.key" }, "auth_key"},
 		"auth key traversal":        {func(c *Config) { c.Capture.Feeds[0].AuthKeyFile = "/etc/osbc-capture/../shadow.secret" }, "auth_key"},
 		"auth key is key material":  {func(c *Config) { c.Capture.Feeds[0].AuthKeyFile = "hunter2" }, "auth_key"},
