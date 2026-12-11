@@ -61,14 +61,11 @@ var (
 )
 
 // readBounded reads a file of at most maxKeyFile bytes. A private file (the key) must be a regular file that is not writable by group or others and
-// not readable by others, owned by the service's user or root, and is opened with O_NOFOLLOW: a key that is a symbolic link is refused (a certificate
-// chain is public and may be one).
+// not readable by others, owned by the service's user or root. A symbolic link is followed (a Kubernetes secret mount is made of them) and the file it
+// reaches is what is checked.
 func readBounded(path string, private bool) ([]byte, error) {
 	flags := os.O_RDONLY | syscall.O_NONBLOCK // a pipe must not hold the start
-	if private {
-		flags |= syscall.O_NOFOLLOW
-	}
-	f, err := os.OpenFile(path, flags, 0) //nolint:gosec // an operator-configured file
+	f, err := os.OpenFile(path, flags, 0)     //nolint:gosec // an operator-configured file
 	if err != nil {
 		return nil, errors.New("cannot be opened")
 	}

@@ -143,7 +143,7 @@ cursor was last saved (at most 64 events or a second).
 **Files.** The spool directory is 0700 and its files 0600, made with `O_CREATE|O_EXCL|O_NOFOLLOW`; everything is opened with `O_NOFOLLOW` (and
 `O_NONBLOCK`, so a pipe does not hold the start), `fstat` is checked after opening (regular file, owner is the service's user, no group or other access),
 and a spool directory that is a link, owned by someone else or not 0700 refuses to open (`ErrInsecure`). The private signing key is opened the same way
-(`O_NOFOLLOW`, owner is the service's user or root, no group write, no other access).
+(owner is the service's user or root, no group write, no other access; a symbolic link is followed and the file it reaches is checked).
 
 **Size.** The cap is `min(spool_max_mb, bytes held + free space - reserve)`, the reserve being 128 MiB, shared evenly by the queues and recomputed every
 two seconds. Events past `max_age_hours` are dropped (`expired`) at the head of a queue and, for whole segments, every 30 s and before shedding.
@@ -194,11 +194,10 @@ without network access needs the module cache or a vendor directory (`go mod ven
 
 - The spool is per node and never replicated; the sizes of `spool_max_mb` and `max_age_hours` are per node, not per server (shared by the queues).
 - A queue of one server that is removed from the configuration leaves its `srv-*` directory behind: nothing deletes it yet.
-- The private key is no longer read through a symbolic link (an earlier choice allowed Kubernetes secret mounts); the certificate chain may still be one.
+- O_NOFOLLOW applies to the spool only; key and certificate symlinks (Kubernetes secret mounts) are followed and the target is checked.
 - Security review notes not done in this slice: the memory intake is bounded by count (4096), not bytes; quarantine (16 MiB per server) is outside the spool cap;
   only the last path component is checked for links (a writable parent could race: the spool's parent must be root's or the service's); the queue
-  folder name hashes the URL as written, so a server removed from the configuration leaves its folder (see above); the key's symlink refusal rules out
-  Kubernetes secret mounts. After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
+  folder name hashes the URL as written, so a server removed from the configuration leaves its folder (see above)  After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
   (descriptors, I/O) is retried and drops nothing.
 - The status file, metrics and alarms are not written yet: `Stats` and `Health` are the structs they will read.
 

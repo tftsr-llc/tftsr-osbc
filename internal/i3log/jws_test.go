@@ -465,12 +465,18 @@ func TestLoadSignerChecksTheKeyFile(t *testing.T) {
 			t.Errorf("mode %v: %v", mode, err)
 		}
 	}
-	// the key is opened with O_NOFOLLOW: a symlink is refused, whatever it points to; a directory is not a key
+	// a symlink to a good file is fine (a Kubernetes secret mount is made of them), a symlink to a loose one is not; a directory is not a key
 	if err := os.Symlink(key("real", 0o600), filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "link"), ChainFile: chain}); err == nil {
-		t.Error("a symlinked key was followed")
+	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "link"), ChainFile: chain}); err != nil {
+		t.Errorf("symlink to a 0600 key: %v", err)
+	}
+	if err := os.Symlink(key("loose", 0o644), filepath.Join(dir, "looselink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSigner(SignerConfig{KeyFile: filepath.Join(dir, "looselink"), ChainFile: chain}); err == nil {
+		t.Error("a symlink to a world-readable key was accepted")
 	}
 	if _, err := LoadSigner(SignerConfig{KeyFile: dir, ChainFile: chain}); err == nil {
 		t.Error("a directory was read as a key")

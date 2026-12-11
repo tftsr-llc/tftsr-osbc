@@ -12,11 +12,11 @@ in Kamailio, rendering, configuration or the services uses it yet.
 - Submit never blocks a caller beyond a few milliseconds: when the memory intake is full it drops and counts.
 - One sender per Logging Service, ordered, every event to every server; retry with jittered capped backoff; permanent refusals are quarantined in a bounded folder; shutdown leaves unsent events spooled; restart resumes without repeats beyond at-least-once.
 - Per-server health (up, last success, depth, oldest age, counters) is a struct.
-- The private signing key is opened with O_NOFOLLOW and its owner checked; URN element FQDNs are written in lower case.
+- The private signing key keeps following symlinks (secret mounts) and its owner is checked; URN element FQDNs are written in lower case.
 
 ## Work Implemented
 - `internal/i3log/spool`: `record.go` (record format, decoder), `queue.go` (segments, cursor, recovery, shedding, expiry), `spool.go` (intake, writer, budget, stats), `sender.go` (per-server sender, backoff, quarantine, health), `unix.go` (O_NOFOLLOW opens, ownership and mode checks, statfs).
-- `internal/i3log/signer.go`: key opened with O_NOFOLLOW, owner check. `internal/i3log/event.go`: `MakeURN`.
+- `internal/i3log/signer.go`: key owner check (symlinks still followed). `internal/i3log/event.go`: `MakeURN`.
 - `docs/I3-LOGGING.md`: the spool and sender section, decisions, open points.
 
 ## Testing Needed
