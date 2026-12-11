@@ -506,3 +506,25 @@ func EventFromPayload(p []byte) (*Event, error) {
 	t, _ := m["logEventType"].(string)
 	return finish(Type(t), m)
 }
+
+// MakeURN makes an emergency call or incident identifier, urn:emergency:uid:<kind>:<id>:<element FQDN>, kind being "callid" or "incidentid". The element
+// FQDN is written in lower case, so the same identifier is made on every node whatever case the configuration used; id (10 to 32 alphanumerics) is
+// kept as given.
+func MakeURN(kind, id, elementFQDN string) (string, error) {
+	if kind != "callid" && kind != "incidentid" {
+		return "", errors.New("i3log: URN kind is callid or incidentid")
+	}
+	u := "urn:emergency:uid:" + kind + ":" + id + ":" + strings.ToLower(elementFQDN)
+	if !validURN(u, kind) {
+		return "", errors.New("i3log: URN needs 10 to 32 alphanumerics and an element host name")
+	}
+	return u, nil
+}
+
+// Size is the length of the event's JSON, for a byte budget.
+func (e Event) Size() int {
+	if e.d == nil {
+		return 0
+	}
+	return len(e.d.payload)
+}
