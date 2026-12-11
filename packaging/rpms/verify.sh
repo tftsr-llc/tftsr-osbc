@@ -42,7 +42,6 @@ listed=$(dnf -q --disablerepo='*' --repofrompath=snap,file:///snap/repo --enable
 printf '%s\n' "$body" | awk '{print $1}' | LC_ALL=C sort > /tmp/lock.names
 printf '%s\n' "$listed" > /tmp/listed.names
 [ "$listed" = "$(cat /tmp/lock.names)" ] || { comm -3 /tmp/lock.names /tmp/listed.names | head -5 >&2; die "the repository metadata does not list exactly the RPMs of the lock (above: the difference)"; }
-[ -z "" ] || die "the repository metadata does not list exactly the RPMs of the lock"
 [ -z "$(find /snap/repo -mindepth 2 -name '*.rpm')" ] || die "an RPM below repo/ is not at the top level"
 if zcat /snap/repo/repodata/*primary.xml.gz | grep -o 'href="[^"]*"' | grep -q '/'; then die "a package location in the metadata has a path"; fi
 echo "verify.sh: $(printf '%s\n' "$body" | wc -l) RPMs: every one is in the lock with its sha256, signed by a pinned key, and the repository lists exactly them"

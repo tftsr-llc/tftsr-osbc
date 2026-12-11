@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Regenerates docs/bom/osbc-sbc-image-rpms.tsv from the SBC image (run `make sbc-image` first).
-# The list is for the architecture of the image you pass (the committed file is aarch64 + noarch): generate one per
+# The list is for the architecture of the image you pass (the committed file is x86_64 + noarch, from an image built from the RPM snapshot): generate one per
 # release architecture (x86_64 too) before publishing.
 # Usage: packaging/bom/generate.sh [image]
 set -eu

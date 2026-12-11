@@ -18,7 +18,10 @@ FROM ${ROCKY_IMAGE} AS source
 # then make a new source image (scripts/build-input-images.sh rtpengine-src).
 ARG RTPENGINE_TAG=mr26.3.1.5
 ARG RTPENGINE_COMMIT=1bbbe15c5d7646a02a38fbbb75cd83c3306956ae
+COPY rtpengine-src.lock /tmp/rtpengine-src.lock
 RUN --mount=type=bind,from=src,target=/src set -eux; \
+    tree="$(cd /src/src && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)"; \
+    [ "${tree}" = "$(sed -n 's/^tree_sha256=//p' /tmp/rtpengine-src.lock)" ] || { echo "the source image's tree is not the tree_sha256 of packaging/rtpengine-src.lock" >&2; exit 1; }; \
     version="${RTPENGINE_TAG#mr}"; \
     [ "$(cat /src/COMMIT)" = "${RTPENGINE_COMMIT}" ] || { echo "commit mismatch: the source image holds $(cat /src/COMMIT), the Containerfile builds ${RTPENGINE_COMMIT}" >&2; exit 1; }; \
     [ "$(cat /src/TAG)" = "${RTPENGINE_TAG}" ] || { echo "tag mismatch: the source image holds $(cat /src/TAG), not ${RTPENGINE_TAG}" >&2; exit 1; }; \

@@ -449,11 +449,18 @@ func TestTheVendorKeysAreCommittedAndPinnedByFingerprint(t *testing.T) {
 		"RPM-GPG-KEY-EPEL-9":   "FF8AD1344597106ECE813B918A3872BF3228467C",
 		"RPM-GPG-KEY-kamailio": "13B55F7C63EA5879DE929C5CBC1DED8A17A12EE1",
 	}
+	wantSums := map[string]string{
+		"RPM-GPG-KEY-Rocky-9":  "3a66e521e7a4abac9768d889c7cd60a8250f59512b275cf576c8a10ff34624c1",
+		"RPM-GPG-KEY-EPEL-9":   "fcf0eab4f05a1c0de6363ac4b707600a27a9d774e9b491059e59e6921b255a84",
+		"RPM-GPG-KEY-kamailio": "10d8cf2db8c192e029c5418136d7db905878856973fc0ed05c23f3459f20865b",
+	}
 	for file, fpr := range want {
 		if pins[file] != fpr {
 			t.Errorf("packaging/rpm-keys/FINGERPRINTS pins %s to %q, want %s (the vendor's published fingerprint)", file, pins[file], fpr)
 		}
-		if sum := sha256.Sum256([]byte(read(t, "packaging/rpm-keys/"+file))); hex.EncodeToString(sum[:]) != sums[file] {
+		// the sha256 of each key file is written here too, not only in FINGERPRINTS: a change of a key file (a subkey, a second key) then needs a change
+		// of this test, which the owner has to approve (docs/BUILD-INPUTS.md section 7)
+		if sum := sha256.Sum256([]byte(read(t, "packaging/rpm-keys/"+file))); hex.EncodeToString(sum[:]) != wantSums[file] || sums[file] != wantSums[file] {
 			t.Errorf("packaging/rpm-keys/%s is not the file whose sha256 is pinned in FINGERPRINTS (nothing may be appended to a key file)", file)
 		}
 		if got := openpgpFingerprint(t, read(t, "packaging/rpm-keys/"+file)); got != fpr {
@@ -594,6 +601,20 @@ func TestTheMakefileBuildsWithoutANetworkAndPublicBuildsHaveTheirOwnSnapshot(t *
 
 func TestTheGiteaCIFetchesTheSnapshotAndTheSourceByDigest(t *testing.T) {
 	ci := read(t, ".gitea/workflows/ci.yml")
+	// the job "go" is the required check: it stays red while a digest is PENDING
+	goJob := ci[strings.Index(ci, "\n  go:\n"):strings.Index(ci, "\n  vulncheck:\n")]
+	if !strings.Contains(goJob, `OSBC_REQUIRE_DIGESTS: "1"`) {
+		t.Error("the job go of .gitea/workflows/ci.yml does not set OSBC_REQUIRE_DIGESTS=1: a PENDING digest could be merged")
+	}
+	if bs, _ := os.ReadFile(filepath.Join(root, "scripts", "build-input-images.sh")); !strings.Contains(string(bs), "docker build --no-cache --pull") {
+		t.Error("scripts/build-input-images.sh refreshes the snapshot with a cached or unpulled build")
+	}
+	if !strings.Contains(read(t, "packaging/rtpengine/Containerfile"), "tree_sha256") {
+		t.Error("the RTPEngine source stage does not check the tree hash of packaging/rtpengine-src.lock")
+	}
+	if strings.Contains(read(t, "packaging/rpms/verify.sh"), `[ -z "" ]`) {
+		t.Error("dead check in verify.sh")
+	}
 	for _, must := range []string{"sh scripts/ci-fetch-inputs.sh rpms", "sh scripts/ci-fetch-inputs.sh rtpengine-src", "\n  inputs:\n"} {
 		if !strings.Contains(ci, must) {
 			t.Errorf(".gitea/workflows/ci.yml lacks %q", must)

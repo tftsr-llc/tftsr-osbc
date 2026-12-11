@@ -113,7 +113,7 @@ rpms)
 		exit 0
 	fi
 	stage=$work/rpms
-	docker build --platform "linux/$arch" --target export --output "type=local,dest=$stage" -f "$here/packaging/rpms/Containerfile" "$here/packaging" >&2
+	docker build --no-cache --pull --platform "linux/$arch" --target export --output "type=local,dest=$stage" -f "$here/packaging/rpms/Containerfile" "$here/packaging" >&2
 	cp "$stage/rpms.lock" "$lockfile"
 	key=$(hex12 "$lockfile")
 	tag=rpms-$key

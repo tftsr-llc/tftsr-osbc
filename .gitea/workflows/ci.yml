@@ -99,6 +99,9 @@ jobs:
       - name: Test, vet, gofmt, lint
         env:
           CGO_ENABLED: "1"
+          # RED BY DESIGN while packaging/rpms.digest or packaging/rtpengine-src.digest says digest=PENDING: this job is the required check, so a change
+          # whose images the owner has not pushed and pinned cannot be merged (docs/BUILD-INPUTS.md section 3).
+          OSBC_REQUIRE_DIGESTS: "1"
         run: |
           set -eu
           export PATH="${RUNNER_TEMP:-/tmp}/osbc-tools/bin:$PATH"
