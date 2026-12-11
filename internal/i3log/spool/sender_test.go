@@ -216,16 +216,24 @@ func TestSenderRestartDoesNotResendAcknowledged(t *testing.T) {
 
 func TestSenderStuckServerNeverBlocksSubmit(t *testing.T) {
 	o := opts(t)
-	o.IntakeSize = 64
+	o.IntakeSize = 1
 	s := open(t, o)
 	a := &fakePoster{block: make(chan struct{})}
 	startSender(t, s, a, &fakePoster{})
-	start := time.Now()
+	// Each call may wait SubmitWait (2 ms) for room and then drops the event. The total grows with the number of drops and with how slow the
+	// machine's timers are (about 8 ms a call under -race on a loaded CI runner), so a bound on the total flaked. What must hold is that no
+	// single call waits on the stuck server: a Submit that really waits on the stuck server never returns, so a generous ceiling on the slowest call is enough.
+	var slowest time.Duration
 	for i := 0; i < 500; i++ {
-		s.Submit(ev(t, i3log.CallStart, i))
+		e := ev(t, i3log.CallStart, i)
+		begin := time.Now()
+		s.Submit(e)
+		if d := time.Since(begin); d > slowest {
+			slowest = d
+		}
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("Submit waited on a stuck server")
+	if slowest > time.Second {
+		t.Fatalf("a Submit waited %v on a stuck server", slowest)
 	}
 }
 
