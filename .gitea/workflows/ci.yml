@@ -54,6 +54,32 @@ jobs:
           git fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
           [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "checked out the wrong commit"; exit 1; }
+      - name: Fetch the history of this pull request
+        # Only this step holds the job token. The check below runs a script from the pull request, so it gets no token and no auth header.
+        if: github.event_name == 'pull_request'
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          [ -n "${BASE_SHA:-}" ] || { echo "the base commit is not known"; exit 1; }
+          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GITEA_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH"
+          # Enough history of both ends to find where the branch left the base (the checkout above is one commit deep).
+          git fetch -q --depth=500 origin "$GITHUB_SHA" "$BASE_SHA"
+          # A branch longer than the fetch would be checked only in part: refuse it instead of passing it.
+          git merge-base "$BASE_SHA" "$GITHUB_SHA" > /dev/null || { echo "the base is out of reach of the fetched history"; exit 1; }
+      - name: No mention of an AI assistant in the pull request
+        # The owner's rule: the history and the pull requests never say that a tool wrote them. This looks at the commit messages, authors and
+        # committers of this pull request, its title and its description (scripts/check-no-ai-cites.sh), not at the files. The title and the
+        # description reach the script through the environment, never the command line. No token here (see the step above).
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: sh scripts/check-no-ai-cites.sh "$BASE_SHA..$GITHUB_SHA"
       - name: Fetch the Go modules from Harbor (pinned by digest)
         # These credentials are not hidden from pull-request code: this step runs scripts/ci-fetch-inputs.sh from the checkout, and so does the
         # job after it. They belong to a robot that can only PULL from the Harbor project osbc-build, which holds build inputs and nothing else

@@ -7,8 +7,8 @@ enterprise SBC features. It is meant for mission-critical sites such as 911 call
 Deliverables: bare-metal ISO, qcow2 VM image, web GUI, AudioCodes-style CLI, documented REST API, offline-signed
 licensing with a separate license-server image, and active/standby HA.
 
-Status (2026-12-10): **M1 Foundation is largely built; the management plane, licensing, alarms, the network interface roles, log shipping and retention, the NENA preservation
-guarantee, preemption of regular calls at a trunk cap (first slice) and active/standby HA (floating addresses, fencing, replication of configuration, alarm state, dialogs, call slots and media sessions, first live runs on a two-node lab) are built ahead of the GUI and the NENA i3 services.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
+Status (2026-12-11): **M1 Foundation is largely built; the management plane, licensing, alarms, the network interface roles, log shipping and retention, the NENA preservation
+guarantee, preemption of regular calls at a trunk cap (first slice) and active/standby HA (floating addresses, fencing, replication of configuration, alarm state, dialogs, call slots and media sessions, first live runs on a two-node lab) are built, and so are LoST routing by location (licensed) and the first parts of NENA i3 logging; the GUI and the rest of the NENA i3 services are still ahead.** The roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) says, item by item, what is done and what is open.
 
 ## What works today
 
@@ -31,6 +31,15 @@ guarantee, preemption of regular calls at a trunk cap (first slice) and active/s
   NetworkManager, with a way back when a change cuts the SBC off; several service links carry signaling (a listener on each address, a sending address and a media realm per trunk, a routing table per link) ([NETWORK.md](docs/NETWORK.md)).
 - **High availability (active/standby pair, licensed):** the `ha` section, the failover decision with two heartbeat paths and a gateway tie-break, BMC fencing, the floating virtual addresses held by our own service (`osbc-ha`), graceful hand-over on a planned stop, replication of the shared configuration to the read-only standby (hash-acknowledged, audited, alarmed) and of the alarm state (acknowledgements and alarm numbers). Calls, media sessions and the live two-node tests are still open ([HA-REPLICATION.md](docs/HA-REPLICATION.md), [CONFIG.md](docs/CONFIG.md#ha-a-pair-of-sbcs-a-paid-feature)).
 - **Media relay hygiene:** `osbc-reaper` releases relay sessions that no dialog holds any more (what a restart of the signalling service leaves), and alarms say when 70% and 90% of the relay's ports are in use ([CONFIG.md](docs/CONFIG.md#the-relay-session-reaper-osbc-reaper)).
+- **LoST routing (licensed, `lost` with `nena`):** an emergency INVITE carrying a location is routed to a trunk chosen by a LoST query (RFC 5222) to the
+  agency's ECRF, through the `osbc-lost` sidecar that only the signalling service may ask. It runs in its own worker group so a slow ECRF never delays media anchoring.
+  A call that cannot be routed by location (no answer, an unknown or unmapped answer, the workers busy) still connects, by way of the default trunk, and the cause is
+  counted and alarmed (`lost.unreachable`, `lost.default_routing`, `lost.unmapped_uri`); the call and incident IDs go to the ECRF. Proved against a LoST simulator
+  and under load on a lab machine; the hardware capacity, HTTPS with mutual TLS and LoST redirects are not yet verified ([LOST.md](docs/LOST.md)).
+- **NENA i3 logging (licensed, in progress):** the `i3_logging` configuration (two or more Logging Services, mutual TLS, a signing key), its validation and license gate, the
+  LogEvent builders with Ed448 or unsigned JWS signing, a Logging Service client, and a durable on-disk spool and sender that never block a call and shed SIP-message
+  events before location, LoST and route events are built and tested. **Nothing is logged yet**: the configuration is refused until the SIP capture and the call, LoST, location, route and
+  media events are wired in ([I3-LOGGING.md](docs/I3-LOGGING.md)).
 - **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
 **Management**
@@ -57,7 +66,11 @@ security-relevant scenarios.
 
 A capture feed copies SIP (headers only unless asked) and RTCP statistics to a HEP receiver over udp, tcp or tls, without ever delaying a call (see [docs/CAPTURE.md](docs/CAPTURE.md)).
 
-Not built yet (see the roadmap): the NENA i3 services (HELD, SIPREC, and for LoST routing the overflow, alarms and location by reference), the web GUI, the rest of active/standby HA (the encrypted HA link, the live fence test against a real BMC, TLS and SRTP calls through a failover; see the roadmap),
+**Builds:** every input of an image build (Go modules, the lint and vulnerability tools, base images) comes from the maintainer's own registry and is pinned by digest, and
+
+every pull request is checked with `govulncheck` for vulnerabilities its code can reach ([BUILD-INPUTS.md](docs/BUILD-INPUTS.md)). The public build keeps the public sources and says so.
+
+Not built yet (see the roadmap): the rest of the NENA i3 services (the i3 logging events, location by reference through HELD and SIP SUBSCRIBE, SIPREC), the web GUI, the rest of active/standby HA (the encrypted HA link, the live fence test against a real BMC, TLS and SRTP calls through a failover; see the roadmap),
 the in-place upgrade from a mounted ISO, the ISO image (the qcow2 appliance is built), topology hiding (not implemented: internal addresses show in Via, Record-Route and Contact; planned to hide internal addresses only, see the roadmap), OCSP, and the MSRP relay.
 
 ## Docs
@@ -68,9 +81,9 @@ the in-place upgrade from a mounted ISO, the ISO image (the qcow2 appliance is b
 - [public mirror plan](docs/PUBLIC-MIRROR.md), [source-code licensing options](docs/CODE-LICENSING.md), [license v2](docs/LICENSE-V2.md) and [fleet management](docs/FLEET-MANAGEMENT.md) designs
 - [Licensing and free tier](docs/LICENSING.md)
 - [Network interfaces and their roles](docs/NETWORK.md) (the model, the firewall, the host network, the service links and the HA link's heartbeat and replication ports are built; the encrypted HA link is open)
-- [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
+- [Configuration](docs/CONFIG.md), [Emergency calls](docs/EMERGENCY.md), [LoST routing](docs/LOST.md), [NENA i3 logging](docs/I3-LOGGING.md), [API](docs/API.md), [CLI](docs/CLI.md), [Operations](docs/OPERATIONS.md)
 - [Alarms](docs/ALARMS.md) (with the [SNMP MIB](docs/OSBC-ALARM-MIB.txt)) and [Monitoring](docs/MONITORING.md)
-- [Testing](docs/TESTING.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work
+- [Testing](docs/TESTING.md), [Build inputs](docs/BUILD-INPUTS.md) and the [ticket summaries](docs/tickets/) of the work done, one per piece of work
 
 ## Contributing
 
@@ -82,8 +95,11 @@ Pull requests are welcome, and **the preferred place for them is the project's G
 
 - `make test`: go test -race ./...
 - `make lint`: go vet, gofmt, golangci-lint
+- `make integration`: the real-stack suite (about 50 minutes; builds the images and needs Docker). The image build needs the build inputs: log in to the maintainer's registry, or use
+  `make BUILD_INPUTS=public` for the public sources ([BUILD-INPUTS.md](docs/BUILD-INPUTS.md)).
 
-Go 1.27. Base OS for images: Rocky Linux 9 (RHEL build is an opt-in workflow).
+Go 1.27.5, with Go modules taken from a vendor tree pinned by digest. Base OS for images: Rocky Linux 9 (RHEL build is an opt-in workflow).
+Finished work is summarised in [docs/tickets/](docs/tickets/), one ticket summary per piece of work.
 
 ## License
 
