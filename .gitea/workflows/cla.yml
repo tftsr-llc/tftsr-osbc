@@ -24,8 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     container:
-      # Digest-pinned like ci.yml: this image runs our code and holds the job token.
-      image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+      # Digest-pinned like ci.yml, from the owner's Harbor (docs/BUILD-INPUTS.md): this image runs our code and holds the job token.
+      image: harbor.tftsr.com/osbc-build/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+      credentials:
+        username: ${{ secrets.HARBOR_PULL_USER }}
+        password: ${{ secrets.HARBOR_PULL_PASSWORD }}
+    # cla-check uses only the standard library: with the Go proxy off, nothing can be fetched.
+    env:
+      GOPROXY: "off"
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
     steps:
       - name: Fetch the default branch (trusted code and lists)
         env:

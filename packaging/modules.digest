@@ -1,0 +1,9 @@
+# The Go module tree every strict build uses (docs/BUILD-INPUTS.md): a FROM-scratch image in the owner's Harbor project osbc-build holding
+# /vendor, /go.mod and /go.sum, pinned by digest. go_sum is the first 12 hex digits of sha256(go.sum); a hygiene test fails when go.sum
+# changes and this file does not, and the build compares the image's /go.sum with the repository's. The owner pushes the image that
+# `sh scripts/build-input-images.sh modules` makes (reproducible: same go.sum, same digest); CI only pulls.
+# digest=PENDING is a draft state: the hygiene test fails until the real digest is here, and packaging/sbc/Containerfile
+# (ARG MODULES_IMAGE) must carry the same one.
+go_sum=11179659d4f6
+image=harbor.tftsr.com/osbc-build/osbc-gomod
+digest=sha256:5270f3885b2b1f7fb2f2f343fbb965f279b58e6b465fdcd2ce6cd9ed96263716

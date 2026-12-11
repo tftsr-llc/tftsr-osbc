@@ -71,14 +71,15 @@ Two notice duties, checked in the `osbc-sbc:dev` image on 2026-11-28:
 
 | Tool | Version used | License | Use |
 |---|---|---|---|
-| Go toolchain | 1.27.4 | BSD-3-Clause | build and test |
-| golangci-lint | 2.15.0 | GPL-3.0 | lint only (run as a program; none of its code is in OSBC) |
+| Go toolchain | 1.27.5 | BSD-3-Clause | build and test |
+| golangci-lint | 2.15.0 | GPL-3.0 | lint only (run as a program; none of its code is in OSBC; pinned in `tools/go.mod`) |
+| govulncheck (`golang.org/x/vuln`) | 1.11.0 | BSD-3-Clause | vulnerability scan only (run as a program; none of its code is in OSBC; pinned in `tools/go.mod`) |
 | Docker Engine and CLI | 29.7 | Apache-2.0 | build and test images |
 | Colima | 0.10.3 | MIT | local container VM |
 | tea (Gitea CLI) | 0.14.2 | MIT | pull requests and merges |
 | Gitea | server version of the hosting site | MIT | hosting |
 | rpmbuild, gcc, make, pkgconf and the RTPEngine build dependencies (glib2, libcurl, openssl, pcre2, zlib, hiredis, libpcap, libevent, json-glib, libnftnl, iptables, mosquitto, libjwt, libwebsockets, opus, mariadb-connector-c, systemd, gperf, pandoc and others) | Rocky 9 / EPEL | various | build RTPEngine in a build container (not shipped, except as linked into the RTPEngine RPM, covered by section 2) |
-| `golang:1.27-bookworm` container image (digest-pinned in `.gitea/workflows/*.yml`) | Debian and Go licenses (BSD-3-Clause for Go) | CI jobs, including the contributor check |
+| `golang:1.27.5-bookworm` container image (from the owner's Harbor proxy cache, digest-pinned in `.gitea/workflows/*.yml`) | Debian and Go licenses (BSD-3-Clause for Go) | CI jobs, including the contributor check |
 | Callgen (`tftsr-callgen`) | internal | as published by its owner | call generator for end-to-end tests |
 
 ## 4. Documents and data

@@ -1,0 +1,6 @@
+# The CI tools (golangci-lint, govulncheck), built from tools/go.mod and tools/go.sum, as a FROM-scratch image in the owner's Harbor
+# holding /bin/golangci-lint, /bin/govulncheck and /TOOLS_SUM, pinned by digest (docs/BUILD-INPUTS.md). tools_sum is the first 12 hex
+# digits of sha256(tools/go.mod + tools/go.sum). digest=PENDING until the owner has built and pushed the image: CI then stops and says so.
+tools_sum=afa554d876cf
+image=harbor.tftsr.com/osbc-build/osbc-gotools
+digest=sha256:2d8f4a7923cd0b0f492c6b6414623176a5086cddb063ea2c95dbf523b3ad3a0f

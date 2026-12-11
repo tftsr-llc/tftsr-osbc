@@ -19,3 +19,6 @@ __pycache__/
 
 # kernel modules built in the worktree (the appliance build makes them in a container): never in the history
 *.ko
+
+# the Go module tree comes from the Harbor module image (packaging/modules.digest), never from the repository
+/vendor/

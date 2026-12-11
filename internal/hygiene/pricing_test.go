@@ -45,7 +45,7 @@ func TestThePriceListIsNotInThePublicRepository(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if n := d.Name(); n == ".git" || n == "node_modules" || n == "out" || n == "kamailio-run" || strings.HasPrefix(n, "kamailio-run-") {
+			if n := d.Name(); n == ".git" || n == "node_modules" || n == "vendor" || n == "out" || n == "kamailio-run" || strings.HasPrefix(n, "kamailio-run-") {
 				return filepath.SkipDir
 			}
 			return nil
