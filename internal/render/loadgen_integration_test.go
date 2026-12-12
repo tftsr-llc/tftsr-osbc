@@ -75,6 +75,7 @@ type loadReport struct {
 func loadSBC(t *testing.T, mediaSecurity string) *sbc {
 	t.Helper()
 	s := newSBC(t)
+	s.noLabCapture = true // a load test sends thousands of messages: the lab receiver does not get them
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

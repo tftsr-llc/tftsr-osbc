@@ -73,6 +73,7 @@ func rtpengineConf(c config.Config, sessionPassword string) string {
 	secs := strconv.Itoa(c.Timers.MaxCall() + 300)
 	final := strconv.Itoa(c.Timers.Ring() + ackWaitSeconds + c.Timers.MaxCall() + 300)
 	s = strings.Replace(s, rtpengineTimeoutPlaceholder, "timeout = "+secs+"\nsilent-timeout = "+secs+"\nfinal-timeout = "+final+"\n", 1)
+	s += captureRTCP(c)
 	if c.HA != nil {
 		s += rtpengineSessions(c.HA.Link.Peer, sessionPassword)
 	}

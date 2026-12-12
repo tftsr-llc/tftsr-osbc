@@ -119,6 +119,12 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
 | `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
 
+## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
+
+Optional, not licensed, off unless present. `feeds[]` (up to 4), each with `name`, `type` (`hep`), `address`, `transport` (`udp`, `tcp`, `tls`; the first two need
+`insecure_plaintext: true`), `tls_context`, `sip`, `rtcp`, `include_bodies` (default false: headers only, no SDP and no location), `hep_version`, `capture_id`,
+`auth_key_file`, `interface`, `max_pps`, `allow_local`. The keys, the limits of each software and the failure behaviour are in [CAPTURE.md](CAPTURE.md).
+
 ## `i3_logging` (NENA i3 logging, a paid feature; **not active yet**)
 
 **Not active yet.** The section is validated, exported and imported, but nothing acts on it: it is not kept as a candidate and a commit is refused ("not implemented

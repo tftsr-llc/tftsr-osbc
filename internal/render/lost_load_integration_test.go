@@ -59,6 +59,7 @@ func TestLoSTLoad(t *testing.T) {
 		name := fmt.Sprintf("workers=%d,timeout_ms=%d,ecrf_ms=%d,cps=%d", c.workers, c.timeout, c.latency, c.rate)
 		t.Run(name, func(t *testing.T) {
 			s := newSBC(t)
+			s.noLabCapture = true // a load test: the lab receiver does not get its messages
 			ent := nenaLicense()
 			ent.Features = append(ent.Features, license.FeatureLoST)
 			s.ent = &ent

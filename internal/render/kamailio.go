@@ -109,7 +109,7 @@ loadmodule "ipops.so"
 {{- if .Hosts}}
 loadmodule "exec.so"
 {{- end}}
-{{- if or .Hosts .TLSTrunks .Failover .Preempt}}
+{{- if or .Hosts .TLSTrunks .Failover .Preempt .Capture}}
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
@@ -235,6 +235,9 @@ modparam("htable", "htable", "cpsts=>size=6;")
 {{- end}}
 # The counters the API will read (kept for the life of the process, not expired). Always there: the refusals over the rate limits are counted.
 modparam("htable", "htable", "stats=>size=8;")
+{{- if .Capture}}
+{{.CaptureHead}}
+{{- end}}
 {{- if .Preempt}}
 {{.PreemptTables}}
 {{- end}}
@@ -734,6 +737,9 @@ event_route[core:pre-routing] {
 	if ($Rp == {{.DMQPort}} || $rm == "KDMQ") {
 		return;
 	}
+{{- end}}
+{{- if .Capture}}
+	route(CAPTURE_RX);
 {{- end}}
 	if (($rm != "INVITE" && $rm != "CANCEL") || $tt != $null || $ci == $null || $via0(branch) == $null) {
 		return;
@@ -2276,6 +2282,9 @@ event_route[dialog:failed] {
 }
 {{.PreemptRoutes}}
 {{- end}}
+{{- if .Capture}}
+{{.CaptureRoutes}}
+{{- end}}
 
 include_file "routes.cfg"
 `))
@@ -2304,6 +2313,8 @@ type mainData struct {
 	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
 	CPS                                                                   bool // a trunk has max_cps
 	LoST                                                                  bool // a lost section: route by location
+	Capture                                                               bool // a feed carries SIP: the copy is made
+	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
@@ -2341,6 +2352,9 @@ type Runtime struct {
 	// SessionPassword is the password of the session database of a pair (ha.SessionPassword of the pair's key): 64 lower case hex characters. A pair cannot be
 	// rendered without it; it is in the relay's file, which is not world readable, and in the database's file only as a hash.
 	SessionPassword string
+	// CaptureKeys are the passwords of the capture receivers, by the path of the file the configuration names (auth_key_file): what the host read from them.
+	// They are in a file that is not world readable (CaptureKeyFile), and nowhere else.
+	CaptureKeys map[string]string
 }
 
 // KamailioFor is KamailioWith with nothing known of the host.
@@ -2401,6 +2415,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
 	d.Hosts = trustedHosts(c)
+	if captureSIP(c) {
+		head, err := captureHead(c, rt, len(d.Hosts) > 0)
+		if err != nil {
+			return nil, err
+		}
+		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST)
+	}
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {
 			d.UDP = append(d.UDP, net.JoinHostPort(a, strconv.Itoa(c.Listen.UDPPort)))
@@ -2474,6 +2495,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 				files[n] = releaseBeforeExit(s)
 			}
 		}
+	}
+	if k := captureSecretFile(c, rt); k != "" {
+		files[CaptureKeyFile] = k
 	}
 	if d.UseTLS {
 		tc, err := tlsConfig(c, rt)

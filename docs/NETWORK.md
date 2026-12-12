@@ -246,6 +246,12 @@ direction=<to realm>` with the `address-family` of the side the SDP goes to; a c
 against Kamailio and RTPEngine: two media addresses, the trunk with `media_address` 127.0.0.2 receives 127.0.0.2 and the caller 127.0.0.1. **Not tested live:** two media addresses on two real links (the container has one address
 of its own), and a caller that comes in on an IPv6 listener.
 
+## Capture feed
+
+A feed of the `capture` section may name an `interface` (a link whose role is `management` or `service`). The firewall then adds an `output` rule for every IP literal
+receiver: traffic to it leaves by that link only and is dropped on any other. A feed without `interface` is not restricted. The receiver's address is validated like a
+trunk's (see [CAPTURE.md](CAPTURE.md)).
+
 ## Slice 4 and 5
 
 Several service links mean one signaling listener per link that carries signaling, a link named per trunk (the SBC then sends from that link's address with its gateway:

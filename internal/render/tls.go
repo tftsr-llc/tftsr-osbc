@@ -108,6 +108,7 @@ func tlsConfig(c config.Config, rt Runtime) (string, error) {
 			writeCA(&b, tc, rt)
 		}
 	}
+	b.WriteString(captureTLS(c, rt))
 	return b.String(), nil
 }
 

@@ -59,6 +59,10 @@ scrape_configs:
 | `osbc_lost_servers_unavailable` | gauge | | LoST servers that calls are passing by (their circuit is open, or they are too slow) |
 | `osbc_lost_requests_total` | counter | `outcome` | requests the sidecar answered, by outcome (a closed list: `routed`, `no-location`, `bad-location`, `by-reference`, `routing-not-allowed`, `bad-service`, `timeout`, `unreachable`, `server-error`, `redirect`, `bad-response`, `rejected`, `unmapped-uri`, `overload`, `bad-request`, `too-large`, `internal`, `other`); they restart from zero with the sidecar |
 | `osbc_lost_request_duration_seconds` | histogram | `le` | the time the sidecar took to answer: `_bucket`, `_sum` and `_count` |
+| `osbc_capture_sent_total` | counter | `feed` | messages copied to a capture feed (only with a capture feed); they restart from zero with the signalling service |
+| `osbc_capture_dropped_total` | counter | `feed`, `reason` | copies a capture feed did not get, by reason (`queue`, `rate`, `size`, `down`) |
+| `osbc_capture_errors_total` | counter | `feed` | failed sends to a capture feed |
+| `osbc_capture_feed_down_events_total` | counter | `feed` | times a capture feed over tcp or tls was found unreachable or too slow |
 
 ## LoST routing
 

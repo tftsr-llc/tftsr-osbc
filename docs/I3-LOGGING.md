@@ -210,5 +210,7 @@ without network access needs the module cache or a vendor directory (`go mod ven
 2. Event and JWS library. 3. Spool and sender (this slice). 4. Identifiers and the LoST extension. 5. SIP capture and call events. 6. LoST, location and route events.
 7. Alarms and docs.
 
+The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.
+
 Open points: the exact bodies and base path of the Appendix E OpenAPI, the empty signature for `none`, how siptrace is packaged, the Ed448 library (likely
 `cloudflare/circl`, BSD-3).

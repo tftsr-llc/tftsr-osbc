@@ -341,12 +341,18 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
 				kinds := make([]string, 0, len(st.Counters))
 				for k := range st.Counters {
+					if isCaptureCounter(k) {
+						continue
+					}
 					kinds = append(kinds, k)
 				}
 				sort.Strings(kinds)
 				for _, k := range kinds {
 					p.sample("osbc_signalling_events_total", st.Counters[k], "kind", k)
 				}
+			}
+			if st.CountersOK {
+				captureMetrics(&p, st.Counters)
 			}
 			lostMetrics(&p, st.Lost)
 			if st.TLSKnown && s.deps.TLSTrunks != nil {

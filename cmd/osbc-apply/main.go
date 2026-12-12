@@ -66,6 +66,7 @@ func main() {
 			if c.HA != nil {
 				rt.SessionPassword = sessionPassword(log)
 			}
+			rt.CaptureKeys = captureKeys(root, c, log)
 			return rt
 		}
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {

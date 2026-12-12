@@ -125,6 +125,10 @@ type sbc struct {
 	ent *license.Entitlements
 	// capped keeps the license's bound on the calls held at once; every other test runs without one, as they open more calls than the free tier has
 	capped bool
+	// noLabCapture keeps the lab capture feed out of this SBC's configuration: the tests of load and floods are exempt (capture_harness_integration_test.go)
+	noLabCapture bool
+	// captureKeys are the passwords of the capture receivers the host read (Runtime.CaptureKeys)
+	captureKeys map[string]string
 }
 
 func (s *sbc) exec(args ...string) (string, error) {
@@ -335,9 +339,12 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	if cfg != nil {
 		cfg(&c)
 	}
-	ent, rt := nenaLicense(), Runtime{}
+	if !s.noLabCapture {
+		addLabCapture(t, &c, labCaptureReachable)
+	}
+	ent, rt := nenaLicense(), Runtime{CaptureKeys: s.captureKeys}
 	if s.ent != nil {
-		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword}
+		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword, CaptureKeys: s.captureKeys}
 	}
 	if !s.capped {
 		ent.Unlimited = true
@@ -354,6 +361,7 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	files["routes.cfg"] = strings.ReplaceAll(files["routes.cfg"], DNSScriptPath, "/work/osbc-dns.sh")
 	// the certificates and the profiles that name them sit in the work directory too
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], TLSConfigPath, "/work/tls.cfg")
+	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], "/etc/osbc/tls/", "/work/tls/") // the files a capture feed's probe reads
 	files["kamailio.cfg"] = strings.ReplaceAll(files["kamailio.cfg"], DispatcherListPath, "/work/dispatcher.list")
 	if _, ok := files["tls.cfg"]; ok {
 		files["tls.cfg"] = strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/")
