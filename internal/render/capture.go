@@ -33,6 +33,8 @@ const CaptureKeyFile = "capture-secret.cfg"
 const (
 	captureQueueSize  = 512  // copies a sink's queue holds
 	captureMaxPayload = 8192 // a message longer than this is not copied (a queue of 512 of them takes 4 MB of shared memory, 16 MB for the 4 feeds)
+	captureOuterTurns = 80   // turns of the outer loop of a consumer (Kamailio ends a while loop at 100 turns, and logs an error: both loops stay under it)
+	captureInnerTurns = 80   // copies an inner turn takes from the queue at most, so that a run takes 6400 copies at most
 	captureDrainSec   = 2    // one run of a consumer: it takes what the queue holds for this span of time (the clock counts whole seconds: 1 to 2 s), and looks again every 25 ms when it is empty
 	captureSlowSec    = 2    // a send that takes this many (whole) seconds of the clock or more is a feed that does not answer: one that takes a second can read as 0 or 1, so the limit is 2
 	captureBackoffSec = 10   // how long a feed whose send failed is left alone (its copies are dropped and counted)
@@ -306,8 +308,10 @@ func captureSender(s captureSink) string {
 		fmt.Fprintf(&b, "\tif ($sht(capdown=>%s-next) == $null || $sht(capdown=>%s-next) <= $TV(s)) {\n\t\t$sht(capdown=>%s-next) = $TV(s) + %d;\n\t\t$avp(capok) = $null;\n\t\texec_avp(\"%s\", \"$avp(capok)\");\n", n, n, n, captureProbeSec, s.Probe)
 		fmt.Fprintf(&b, "\t\tif ($avp(capok) == \"ok\") {\n\t\t\t$sht(capdown=>%s) = 0;\n\t\t} else {\n\t\t\t$sht(capdown=>%s) = $TV(s) + %d;\n\t\t\t$var(sk) = \"cap_%s_down\";\n\t\t\troute(STAT_INC);\n\t\t}\n\t\t$avp(capok) = $null;\n\t}\n", n, n, captureProbeSec+2, n)
 	}
-	fmt.Fprintf(&b, "\t$var(tw) = $TV(s);\n\twhile ($TV(s) - $var(tw) < %d) {\n", captureDrainSec)
-	fmt.Fprintf(&b, "\t\tif (mq_fetch(\"cap%d\")) {\n", s.Index)
+	// Two loops, each of fewer than 100 turns: the outer one ends after a span of time or captureOuterTurns turns (each turn is a pass over the queue, or a 25 ms wait
+	// when the queue is empty), the inner one takes at most captureInnerTurns copies and ends at the first look that finds the queue empty.
+	fmt.Fprintf(&b, "\t$var(tw) = $TV(s);\n\t$var(o) = 0;\n\twhile ($var(o) < %d && $TV(s) - $var(tw) < %d) {\n\t\t$var(o) = $var(o) + 1;\n\t\t$var(i) = 0;\n\t\t$var(more) = 1;\n\t\twhile ($var(more) == 1 && $var(i) < %d) {\n\t\t\t$var(i) = $var(i) + 1;\n", captureOuterTurns, captureDrainSec, captureInnerTurns)
+	fmt.Fprintf(&b, "\t\t\tif (mq_fetch(\"cap%d\")) {\n", s.Index)
 	fmt.Fprintf(&b, "\t\t\tif ($sht(capdown=>%s) != $null && $sht(capdown=>%s) > $TV(s)) {\n\t\t\t\t$var(sk) = \"cap_%s_drop_down\";\n\t\t\t\troute(STAT_INC);\n\t\t\t} else {\n", n, n, n)
 	fmt.Fprintf(&b, "\t\t\t\t$var(k) = $mqk(cap%d);\n\t\t\t\t$var(f) = $(var(k){s.select,0, });\n\t\t\t\t$var(t) = $(var(k){s.select,1, });\n\t\t\t\t$var(c) = $(var(k){s.select,2, });\n", s.Index)
 	if s.TLS {
@@ -322,7 +326,7 @@ func captureSender(s captureSink) string {
 		onFail = "\t\t\t\t\t$var(sk) = \"cap_" + n + "_errors\";\n\t\t\t\t\troute(STAT_INC);\n"
 	}
 	fmt.Fprintf(&b, "\t\t\t\tif (%s) {\n%s\t\t\t\t} else {\n\t\t\t\t\t$var(sk) = \"cap_%s_sent\";\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t}\n", cond, onFail, n)
-	b.WriteString("\t\t\t}\n\t\t} else {\n\t\t\tusleep(25000);\n\t\t}\n\t}\n}\n")
+	b.WriteString("\t\t\t}\n\t\t\t} else {\n\t\t\t\t$var(more) = 0;\n\t\t\t}\n\t\t}\n\t\tif ($var(i) == 1 && $var(more) == 0) {\n\t\t\tusleep(25000);\n\t\t}\n\t}\n}\n")
 	return b.String()
 }
 

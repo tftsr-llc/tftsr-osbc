@@ -515,3 +515,46 @@ func TestRTCPOfACallReachesTheFeed(t *testing.T) {
 		t.Fatalf("no rtcp chunk reached the feed (%d packets); ng answers:\n%s\n%s", len(ps), off, ans)
 	}
 }
+
+// scriptErrors are the lines of the log that Kamailio writes for a fault of the script (a runaway loop, a bad value).
+func (s *captureSBC) scriptErrors() []string {
+	s.t.Helper()
+	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var bad []string
+	for _, l := range strings.Split(string(log), "\n") {
+		if strings.Contains(l, "ERROR") || strings.Contains(l, "runaway") || strings.Contains(l, "lval_") || strings.Contains(l, "rval_") {
+			bad = append(bad, l)
+		}
+	}
+	return bad
+}
+
+// The consumer of a feed ends its loops under the limit of Kamailio's script (100 turns, "runaway while"): with an empty queue, which it waits on, and with a queue
+// that holds a burst, which it drains in turns of its own.
+func TestTheConsumerOfAFeedLogsNoScriptErrorsIdleOrBusy(t *testing.T) {
+	s := startCapture(t, "trunk", nil, nil, func(ip string) []config.CaptureFeed {
+		f := capFeed("ops", ip, capUDP, config.CaptureUDP)
+		f.MaxPPS = config.MaxCapturePPS
+		return []config.CaptureFeed{f}
+	})
+	time.Sleep(6 * time.Second) // several runs of the consumer on an empty queue
+	if bad := s.scriptErrors(); len(bad) > 0 {
+		t.Fatalf("idle: %d script error lines, first: %s", len(bad), bad[0])
+	}
+	s.probe("many-calls")
+	for deadline := time.Now().Add(20 * time.Second); s.stat("cap_ops_sent") < 300 && time.Now().Before(deadline); time.Sleep(time.Second) {
+	}
+	time.Sleep(4 * time.Second)
+	if bad := s.scriptErrors(); len(bad) > 0 {
+		t.Fatalf("busy: %d script error lines, first: %s", len(bad), bad[0])
+	}
+	if n := s.stat("cap_ops_sent"); n < 300 {
+		t.Errorf("only %d copies were sent of a burst", n)
+	}
+	if n := s.stat("cap_ops_drop_queue") + s.stat("cap_ops_errors"); n != 0 {
+		t.Errorf("%d copies lost in the queue or on the way", n)
+	}
+}

@@ -30,13 +30,20 @@ func TestACrashOfTheSignallingServiceLeavesItsCore(t *testing.T) {
 		return len(cores) > 0
 	})
 	dest := t.TempDir()
-	kept := keepCores(s.dir, dest)
+	kept := s.keepCores(dest)
 	if len(kept) != len(cores) {
 		t.Fatalf("kept %v of %v", kept, cores)
 	}
 	if fi, err := os.Stat(kept[0]); err != nil || fi.Size() == 0 {
 		t.Errorf("an empty copy: %v", err)
 	}
+}
+
+// keepCores makes the cores of the container readable (the kernel writes them as the container's root, mode 0600, and on a Linux host the user of the test is not
+// that root; on Docker Desktop the share maps the owner) and copies them to dest.
+func (s *sbc) keepCores(dest string) []string {
+	_, _ = s.exec("sh", "-c", "chmod a+r /work/core* 2>/dev/null; true")
+	return keepCores(s.dir, dest)
 }
 
 // keepCores copies the core files of a work directory to dest and returns the copies.
