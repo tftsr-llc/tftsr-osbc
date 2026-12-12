@@ -42,12 +42,11 @@ func TestACrashOfTheSignallingServiceLeavesItsCore(t *testing.T) {
 // keepCores makes the cores of the container readable (the kernel writes them as the container's root, mode 0600, and on a Linux host the user of the test is not
 // that root; on Docker Desktop the share maps the owner) and copies them to dest.
 func (s *sbc) keepCores(dest string) []string {
-	_, _ = s.exec("sh", "-c", "chmod a+r /work/core* 2>/dev/null; true")
-	return keepCores(s.dir, dest)
+	return keepCores(s.dir, dest, func() { _, _ = s.exec("sh", "-c", "chmod a+r /work/core* 2>/dev/null; true") })
 }
 
 // keepCores copies the core files of a work directory to dest and returns the copies.
-func keepCores(dir, dest string) []string {
+func keepCores(dir, dest string, ready func()) []string {
 	cores, _ := filepath.Glob(filepath.Join(dir, "core*"))
 	var kept []string
 	for _, core := range cores {
@@ -55,6 +54,7 @@ func keepCores(dir, dest string) []string {
 			return kept
 		}
 		waitUntilWritten(core, 30*time.Second)
+		ready() // after the wait: a core that is written late is made readable too
 		to := filepath.Join(dest, filepath.Base(core))
 		if err := copyFile(core, to); err == nil {
 			kept = append(kept, to)

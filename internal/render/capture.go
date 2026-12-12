@@ -31,14 +31,15 @@ const CaptureKeyFile = "capture-secret.cfg"
 
 // Limits of the copy.
 const (
-	captureQueueSize  = 512  // copies a sink's queue holds
-	captureMaxPayload = 8192 // a message longer than this is not copied (a queue of 512 of them takes 4 MB of shared memory, 16 MB for the 4 feeds)
-	captureOuterTurns = 80   // turns of the outer loop of a consumer (Kamailio ends a while loop at 100 turns, and logs an error: both loops stay under it)
-	captureInnerTurns = 80   // copies an inner turn takes from the queue at most, so that a run takes 6400 copies at most
-	captureDrainSec   = 2    // one run of a consumer: it takes what the queue holds for this span of time (the clock counts whole seconds: 1 to 2 s), and looks again every 25 ms when it is empty
-	captureSlowSec    = 2    // a send that takes this many (whole) seconds of the clock or more is a feed that does not answer: one that takes a second can read as 0 or 1, so the limit is 2
-	captureBackoffSec = 10   // how long a feed whose send failed is left alone (its copies are dropped and counted)
-	captureProbeSec   = 5    // how often a connection's feed is asked whether it can be reached
+	captureQueueSize  = 512    // copies a sink's queue holds
+	captureMaxPayload = 8192   // a message longer than this is not copied (a queue of 512 of them takes 4 MB of shared memory, 16 MB for the 4 feeds)
+	captureOuterTurns = 80     // turns of the outer loop of a consumer (Kamailio ends a while loop at 100 turns, and logs an error: both loops stay under it)
+	captureInnerTurns = 80     // copies an inner turn takes from the queue at most, so that a run takes 6400 copies at most
+	captureBudgetUs   = 500000 // one run of a consumer ends after this many microseconds of work (or when the queue is empty, after one 25 ms wait): the timer then starts again after captureTimerUs
+	captureTimerUs    = 100000 // the timer of a consumer sleeps this long AFTER each run (rtimer mode 1): the queue of 512 copies holds what arrives meanwhile
+	captureSlowSec    = 2      // a send that takes this many (whole) seconds of the clock or more is a feed that does not answer: one that takes a second can read as 0 or 1, so the limit is 2
+	captureBackoffSec = 10     // how long a feed whose send failed is left alone (its copies are dropped and counted)
+	captureProbeSec   = 5      // how often a connection's feed is asked whether it can be reached
 )
 
 // captureSink is one destination of the copy of the SIP.
@@ -177,7 +178,7 @@ func captureHead(c config.Config, rt Runtime, hosts bool) (string, error) {
 	b.WriteString("modparam(\"htable\", \"htable\", \"caprate=>size=4;autoexpire=3;\")\nmodparam(\"htable\", \"htable\", \"capdown=>size=2;\")\n")
 	for _, s := range sinks {
 		fmt.Fprintf(&b, "modparam(\"mqueue\", \"mqueue\", \"name=cap%d;size=%d;\")\n", s.Index, captureQueueSize)
-		fmt.Fprintf(&b, "modparam(\"rtimer\", \"timer\", \"name=cap%d;interval=1;mode=1;\")\n", s.Index)
+		fmt.Fprintf(&b, "modparam(\"rtimer\", \"timer\", \"name=cap%d;interval=%du;mode=1;\")\n", s.Index, captureTimerUs)
 		fmt.Fprintf(&b, "modparam(\"rtimer\", \"exec\", \"timer=cap%d;route=CAPTURE_SEND%d;\")\n", s.Index, s.Index)
 	}
 	return b.String(), nil
@@ -276,12 +277,14 @@ route[CAPTURE_SIP] {
 		if s.Bodies {
 			payload, guard = "$mb", "1 == 1"
 		}
-		fmt.Fprintf(&b, "\t# feed %s\n\tif (%s) {\n", s.Name, guard)
+		fmt.Fprintf(&b, "\t# feed %s\n\t$var(sk) = \"cap_%s_offered\";\n\troute(STAT_INC);\n\tif (%s) {\n", s.Name, s.Name, guard)
 		fmt.Fprintf(&b, "\t\tif ($ml > %d) {\n\t\t\t$var(sk) = \"cap_%s_drop_size\";\n\t\t\troute(STAT_INC);\n\t\t} else {\n", captureMaxPayload, s.Name)
 		fmt.Fprintf(&b, "\t\t\t$var(crk) = \"%s-$Ts\";\n\t\t\tsht_lock(\"caprate=>$var(crk)\");\n\t\t\tif ($sht(caprate=>$var(crk)) == $null) {\n\t\t\t\t$sht(caprate=>$var(crk)) = 0;\n\t\t\t}\n\t\t\t$var(crn) = $shtinc(caprate=>$var(crk));\n\t\t\tsht_unlock(\"caprate=>$var(crk)\");\n", s.Name)
 		fmt.Fprintf(&b, "\t\t\tif ($var(crn) > %d) {\n\t\t\t\t$var(sk) = \"cap_%s_drop_rate\";\n\t\t\t\troute(STAT_INC);\n\t\t\t} else {\n", s.Rate, s.Name)
-		fmt.Fprintf(&b, "\t\t\t\tif ($mq_size(cap%d) >= %d) {\n\t\t\t\t\t$var(sk) = \"cap_%s_drop_queue\";\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t} else {\n", s.Index, captureQueueSize, s.Name)
-		fmt.Fprintf(&b, "\t\t\t\t\tif (!mq_add(\"cap%d\", \"$var(ck)\", \"%s\")) {\n\t\t\t\t\t\t$var(sk) = \"cap_%s_drop_queue\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n", s.Index, payload, s.Name)
+		// the check of the queue and the add are one step under a lock: two workers at the last place would otherwise push the oldest copy out, uncounted
+		fmt.Fprintf(&b, "\t\t\t\tsht_lock(\"capdown=>mq%d\");\n\t\t\t\t$var(cqf) = 0;\n\t\t\t\tif ($mq_size(cap%d) >= %d) {\n\t\t\t\t\t$var(cqf) = 1;\n\t\t\t\t} else {\n", s.Index, s.Index, captureQueueSize)
+		fmt.Fprintf(&b, "\t\t\t\t\tif (!mq_add(\"cap%d\", \"$var(ck)\", \"%s\")) {\n\t\t\t\t\t\t$var(cqf) = 1;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tsht_unlock(\"capdown=>mq%d\");\n", s.Index, payload, s.Index)
+		fmt.Fprintf(&b, "\t\t\t\tif ($var(cqf) == 1) {\n\t\t\t\t\t$var(sk) = \"cap_%s_drop_queue\";\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n", s.Name)
 		b.WriteString("\t} else {\n")
 		fmt.Fprintf(&b, "\t\t$var(sk) = \"cap_%s_drop_size\";\n\t\troute(STAT_INC);\n\t}\n", s.Name)
 	}
@@ -292,14 +295,15 @@ route[CAPTURE_SIP] {
 	return b.String()
 }
 
-// captureSender is the route the process of one sink runs once a second: it looks at the queue for a second, sends what it finds and goes back to the timer. A
+// captureSender is the route the process of one sink runs every tenth of a second (the timer sleeps that long after each run): it takes what the queue holds for up
+// to half a second, or waits 25 ms when it is empty, and goes back to the timer. A
 // feed that does not answer (a send that fails, or takes a second or more) is left alone for captureBackoffSec seconds, and what is queued meanwhile is dropped and
 // counted: the process is held by one send at most, and nothing else waits for it.
 func captureSender(s captureSink) string {
 	var b strings.Builder
 	n := s.Name
-	if s.NoKey { // the timer counts the feed as down once a second: that is the alarm (capture.feed_unreachable) of a host that lacks the password file
-		return fmt.Sprintf("\n# The feed %s has no password on this host: it is counted as down, and nothing is copied to it.\nroute[CAPTURE_SEND%d] {\n\t$var(sk) = \"cap_%s_down\";\n\troute(STAT_INC);\n}\n", n, s.Index, n)
+	if s.NoKey { // the timer (every tenth of a second) counts the feed as down once a second: that is the alarm (capture.feed_unreachable) of a host that lacks the password file
+		return fmt.Sprintf("\n# The feed %s has no password on this host: it is counted as down, and nothing is copied to it.\nroute[CAPTURE_SEND%d] {\n\tif ($sht(capdown=>%s-nokey) != $TV(s)) {\n\t\t$sht(capdown=>%s-nokey) = $TV(s);\n\t\t$var(sk) = \"cap_%s_down\";\n\t\troute(STAT_INC);\n\t}\n}\n", n, s.Index, n, n, n)
 	}
 	fmt.Fprintf(&b, "\n# The process of the feed %s.\nroute[CAPTURE_SEND%d] {\n", n, s.Index)
 	if s.Probe != "" {
@@ -308,9 +312,10 @@ func captureSender(s captureSink) string {
 		fmt.Fprintf(&b, "\tif ($sht(capdown=>%s-next) == $null || $sht(capdown=>%s-next) <= $TV(s)) {\n\t\t$sht(capdown=>%s-next) = $TV(s) + %d;\n\t\t$avp(capok) = $null;\n\t\texec_avp(\"%s\", \"$avp(capok)\");\n", n, n, n, captureProbeSec, s.Probe)
 		fmt.Fprintf(&b, "\t\tif ($avp(capok) == \"ok\") {\n\t\t\t$sht(capdown=>%s) = 0;\n\t\t} else {\n\t\t\t$sht(capdown=>%s) = $TV(s) + %d;\n\t\t\t$var(sk) = \"cap_%s_down\";\n\t\t\troute(STAT_INC);\n\t\t}\n\t\t$avp(capok) = $null;\n\t}\n", n, n, captureProbeSec+2, n)
 	}
-	// Two loops, each of fewer than 100 turns: the outer one ends after a span of time or captureOuterTurns turns (each turn is a pass over the queue, or a 25 ms wait
-	// when the queue is empty), the inner one takes at most captureInnerTurns copies and ends at the first look that finds the queue empty.
-	fmt.Fprintf(&b, "\t$var(tw) = $TV(s);\n\t$var(o) = 0;\n\twhile ($var(o) < %d && $TV(s) - $var(tw) < %d) {\n\t\t$var(o) = $var(o) + 1;\n\t\t$var(i) = 0;\n\t\t$var(more) = 1;\n\t\twhile ($var(more) == 1 && $var(i) < %d) {\n\t\t\t$var(i) = $var(i) + 1;\n", captureOuterTurns, captureDrainSec, captureInnerTurns)
+	// Two loops, each of fewer than 100 turns and each bound by the time budget: the outer one takes turns until the budget or captureOuterTurns, the inner one takes at
+	// most captureInnerTurns copies from the queue in a turn and ends at the first look that finds it empty, after which the run ends with one 25 ms wait (the timer
+	// starts it again captureTimerUs later). $var(el) is the microseconds the run has taken (the clock of the seconds alone is too coarse for a budget under a second).
+	fmt.Fprintf(&b, "\t$var(ts) = $TV(s);\n\t$var(tu) = $TV(u);\n\t$var(el) = 0;\n\t$var(o) = 0;\n\t$var(idle) = 0;\n\twhile ($var(o) < %d && $var(idle) == 0 && $var(el) < %d) {\n\t\t$var(o) = $var(o) + 1;\n\t\t$var(i) = 0;\n\t\t$var(more) = 1;\n\t\twhile ($var(more) == 1 && $var(i) < %d && $var(el) < %d) {\n\t\t\t$var(i) = $var(i) + 1;\n", captureOuterTurns, captureBudgetUs, captureInnerTurns, captureBudgetUs)
 	fmt.Fprintf(&b, "\t\t\tif (mq_fetch(\"cap%d\")) {\n", s.Index)
 	fmt.Fprintf(&b, "\t\t\tif ($sht(capdown=>%s) != $null && $sht(capdown=>%s) > $TV(s)) {\n\t\t\t\t$var(sk) = \"cap_%s_drop_down\";\n\t\t\t\troute(STAT_INC);\n\t\t\t} else {\n", n, n, n)
 	fmt.Fprintf(&b, "\t\t\t\t$var(k) = $mqk(cap%d);\n\t\t\t\t$var(f) = $(var(k){s.select,0, });\n\t\t\t\t$var(t) = $(var(k){s.select,1, });\n\t\t\t\t$var(c) = $(var(k){s.select,2, });\n", s.Index)
@@ -326,7 +331,7 @@ func captureSender(s captureSink) string {
 		onFail = "\t\t\t\t\t$var(sk) = \"cap_" + n + "_errors\";\n\t\t\t\t\troute(STAT_INC);\n"
 	}
 	fmt.Fprintf(&b, "\t\t\t\tif (%s) {\n%s\t\t\t\t} else {\n\t\t\t\t\t$var(sk) = \"cap_%s_sent\";\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t}\n", cond, onFail, n)
-	b.WriteString("\t\t\t}\n\t\t\t} else {\n\t\t\t\t$var(more) = 0;\n\t\t\t}\n\t\t}\n\t\tif ($var(i) == 1 && $var(more) == 0) {\n\t\t\tusleep(25000);\n\t\t}\n\t}\n}\n")
+	b.WriteString("\t\t\t}\n\t\t\t} else {\n\t\t\t\t$var(more) = 0;\n\t\t\t}\n\t\t\t$var(el) = ($TV(s) - $var(ts)) * 1000000 + $TV(u) - $var(tu);\n\t\t}\n\t\tif ($var(i) == 1 && $var(more) == 0) {\n\t\t\tusleep(25000);\n\t\t\t$var(idle) = 1;\n\t\t}\n\t}\n}\n")
 	return b.String()
 }
 

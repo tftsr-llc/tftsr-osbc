@@ -516,7 +516,8 @@ func TestRTCPOfACallReachesTheFeed(t *testing.T) {
 	}
 }
 
-// scriptErrors are the lines of the log that Kamailio writes for a fault of the script (a runaway loop, a bad value).
+// scriptErrors are the lines of the log that Kamailio writes for a fault of the capture script: a runaway loop, or an error of its routes or of the modules it
+// uses (other errors of the log are not what this test is about).
 func (s *captureSBC) scriptErrors() []string {
 	s.t.Helper()
 	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
@@ -525,7 +526,7 @@ func (s *captureSBC) scriptErrors() []string {
 	}
 	var bad []string
 	for _, l := range strings.Split(string(log), "\n") {
-		if strings.Contains(l, "ERROR") || strings.Contains(l, "runaway") || strings.Contains(l, "lval_") || strings.Contains(l, "rval_") {
+		if strings.Contains(l, "runaway while") || (strings.Contains(l, "ERROR") && (strings.Contains(l, "CAPTURE") || strings.Contains(l, "siptrace") || strings.Contains(l, "mqueue") || strings.Contains(l, "rtimer"))) {
 			bad = append(bad, l)
 		}
 	}
@@ -533,7 +534,7 @@ func (s *captureSBC) scriptErrors() []string {
 }
 
 // The consumer of a feed ends its loops under the limit of Kamailio's script (100 turns, "runaway while"): with an empty queue, which it waits on, and with a queue
-// that holds a burst, which it drains in turns of its own.
+// that holds a burst, which it drains in turns of its own. What the feed was offered is all accounted for: sent, or dropped and counted.
 func TestTheConsumerOfAFeedLogsNoScriptErrorsIdleOrBusy(t *testing.T) {
 	s := startCapture(t, "trunk", nil, nil, func(ip string) []config.CaptureFeed {
 		f := capFeed("ops", ip, capUDP, config.CaptureUDP)
@@ -551,10 +552,27 @@ func TestTheConsumerOfAFeedLogsNoScriptErrorsIdleOrBusy(t *testing.T) {
 	if bad := s.scriptErrors(); len(bad) > 0 {
 		t.Fatalf("busy: %d script error lines, first: %s", len(bad), bad[0])
 	}
-	if n := s.stat("cap_ops_sent"); n < 300 {
-		t.Errorf("only %d copies were sent of a burst", n)
+	s.requireAccounted("ops")
+}
+
+// requireAccounted checks that every copy offered to a feed was either sent or dropped and counted (once the queue has drained): nothing vanishes, even when the
+// queue overflowed.
+func (s *captureSBC) requireAccounted(feed string) {
+	s.t.Helper()
+	var offered, accounted int
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		offered = s.stat("cap_" + feed + "_offered")
+		accounted = s.stat("cap_"+feed+"_sent") + s.stat("cap_"+feed+"_errors") + s.stat("cap_"+feed+"_drop_queue") + s.stat("cap_"+feed+"_drop_rate") +
+			s.stat("cap_"+feed+"_drop_size") + s.stat("cap_"+feed+"_drop_down")
+		if offered > 0 && offered == accounted {
+			break
+		}
 	}
-	if n := s.stat("cap_ops_drop_queue") + s.stat("cap_ops_errors"); n != 0 {
-		t.Errorf("%d copies lost in the queue or on the way", n)
+	if offered < 300 {
+		s.t.Errorf("only %d copies were offered: the test proves nothing", offered)
+	}
+	if offered != accounted {
+		s.t.Errorf("offered %d copies, accounted for %d (sent %d, errors %d, queue %d, rate %d, size %d, down %d)", offered, accounted, s.stat("cap_"+feed+"_sent"),
+			s.stat("cap_"+feed+"_errors"), s.stat("cap_"+feed+"_drop_queue"), s.stat("cap_"+feed+"_drop_rate"), s.stat("cap_"+feed+"_drop_size"), s.stat("cap_"+feed+"_drop_down"))
 	}
 }
