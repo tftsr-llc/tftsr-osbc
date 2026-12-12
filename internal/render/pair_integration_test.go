@@ -172,8 +172,14 @@ func TestTheReplicationWorkersWaitOnATimer(t *testing.T) {
 		// A worker that sleeps on its lock is never seen in a select; one that polls may now and then be seen waiting for the lock of
 		// its queue, which it takes and releases itself.
 		workers := strings.Split(strings.TrimSpace(out), "END")
-		if len(workers) != 2 || !strings.Contains(workers[0], "do_select") { // one worker, and what follows its END
+		if len(workers) != 2 || !sleepsInASelect(workers[0]) { // one worker, and what follows its END
 			t.Errorf("the one DMQ worker waits in:\n%s", out)
 		}
 	}
+}
+
+// sleepsInASelect says whether a worker's wait channel shows the select or poll with a timeout. The kernel names the leaf of that sleep differently by version:
+// do_select (6.x) or poll_schedule_timeout (the 5.14 kernel of Rocky 9). A lock or a futex wait is neither.
+func sleepsInASelect(wchans string) bool {
+	return strings.Contains(wchans, "do_select") || strings.Contains(wchans, "poll_schedule_timeout")
 }

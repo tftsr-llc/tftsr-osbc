@@ -311,7 +311,7 @@ func newSBCWith(t *testing.T, dockerArgs ...string) *sbc {
 			log, _ := os.ReadFile(filepath.Join(dir, "kamailio.log")) //nolint:gosec // path built from a directory this test created
 			t.Logf("kamailio log:\n%s", log)
 			// the work directory is removed after the test: a crash's core is kept beside the logs of the run
-			if kept := keepCores(dir, filepath.Join("..", "..", ".logs", "cores", s.name)); len(kept) > 0 {
+			if kept := s.keepCores(filepath.Join("..", "..", ".logs", "cores", s.name)); len(kept) > 0 {
 				t.Logf("cores of the crash: %v", kept)
 			}
 		}
