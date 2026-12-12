@@ -4,6 +4,8 @@ package render
 
 import (
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -158,7 +160,7 @@ func TestThePasswordIsInAFileOfItsOwnAndNowhereElse(t *testing.T) {
 			t.Errorf("%s: a secret file is made from a password that is not one", name)
 		}
 		k := f["kamailio.cfg"]
-		if !strings.Contains(k, "route[CAPTURE_SEND0] {\n\t$var(sk) = \"cap_ops_down\";") || strings.Contains(k, "sip_trace_msg") {
+		if !strings.Contains(k, "route[CAPTURE_SEND0] {\n\tif ($sht(capdown=>ops-nokey) != $TV(s)) {\n\t\t$sht(capdown=>ops-nokey) = $TV(s);\n\t\t$var(sk) = \"cap_ops_down\";") || strings.Contains(k, "sip_trace_msg") {
 			t.Errorf("%s: the feed is not switched off and counted as down", name)
 		}
 		if strings.Contains(k, `mq_add("cap0"`) {
@@ -241,7 +243,7 @@ func TestTheConsumerUsesAFreshClockAndATimeBudgetAndCountsAFullQueue(t *testing.
 	if strings.Contains(send, "$Ts") {
 		t.Error("the consumer reads $Ts, which does not change during a run")
 	}
-	if !strings.Contains(send, "while ($TV(s) - $var(tw) < 2)") || strings.Contains(send, "$var(i)") {
+	if !strings.Contains(send, "$var(el) < ") {
 		t.Error("the consumer does not drain for a span of time")
 	}
 	k2 := k[strings.Index(k, "route[CAPTURE_SIP]"):]
@@ -250,5 +252,66 @@ func TestTheConsumerUsesAFreshClockAndATimeBudgetAndCountsAFullQueue(t *testing.
 	}
 	if !strings.Contains(k2[strings.Index(k2, "$mq_size(cap0)"):], "cap_ops_drop_queue") {
 		t.Error("a full queue is not counted as a queue drop")
+	}
+}
+
+// Kamailio stops a while loop of a script at 100 turns (max_while_loops: "runaway while"), logs an error and leaves the route. Every loop the consumer renders
+// has a counter that ends it well under that, and the consumer does not spin on an empty queue.
+func TestEveryLoopOfTheConsumerIsBoundedBelowTheKamailioLimit(t *testing.T) {
+	k := captureFiles(t, captureRenderConfig(), nil)["kamailio.cfg"]
+	i := strings.Index(k, "route[CAPTURE_SEND0]")
+	if i < 0 {
+		t.Fatal("no consumer")
+	}
+	send := k[i:]
+	if j := strings.Index(send, "\n}\n"); j > 0 {
+		send = send[:j]
+	}
+	whiles := regexp.MustCompile(`while \(([^\n]*)\) \{`).FindAllStringSubmatch(send, -1)
+	if len(whiles) == 0 {
+		t.Fatal("no loop in the consumer")
+	}
+	for _, w := range whiles {
+		m := regexp.MustCompile(`\$var\((\w+)\) < (\d+)`).FindAllStringSubmatch(w[1], -1)
+		ok := false
+		for _, c := range m {
+			if n, _ := strconv.Atoi(c[2]); n > 0 && n < 100 && c[1] != "el" {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("a loop with no counter under 100: while (%s)", w[1])
+		}
+	}
+	// an empty queue ends the inner loop at once and the consumer sleeps: it does not spin
+	if !strings.Contains(send, "usleep(") {
+		t.Error("an empty queue is not waited on")
+	}
+}
+
+// The timer of a consumer sleeps its interval after each run (mode 1), so the interval is a tenth of a second and not a second (the copies that arrive meanwhile
+// wait in a queue of 512); the inner loop is bound by the time budget as well as by its turns (a receiver that takes a second to answer would hold the process for
+// eighty sends); the check of the queue and the add are one step under a lock, so that two workers at the last place do not push the oldest copy out uncounted;
+// and a copy offered to a feed is counted, so that sent plus dropped can be set against what was offered.
+func TestTheConsumerTimerBudgetLockAndOfferedCounter(t *testing.T) {
+	k := captureFiles(t, captureRenderConfig(), nil)["kamailio.cfg"]
+	if !strings.Contains(k, `name=cap0;interval=100000u;mode=1;`) {
+		t.Error("the timer of a consumer is not a tenth of a second")
+	}
+	send := k[strings.Index(k, "route[CAPTURE_SEND0]"):]
+	if j := strings.Index(send, "\n}\n"); j > 0 {
+		send = send[:j]
+	}
+	inner := regexp.MustCompile(`while \(\$var\(more\) == 1[^\n]*\) \{`).FindString(send)
+	if !strings.Contains(inner, "$var(i) < 80") || !strings.Contains(inner, "$var(el) < ") {
+		t.Errorf("the inner loop is not bound by turns and by time: %q", inner)
+	}
+	sip := k[strings.Index(k, "route[CAPTURE_SIP]"):]
+	lock, size, add, unlock := strings.Index(sip, `sht_lock("capdown=>mq0")`), strings.Index(sip, "$mq_size(cap0)"), strings.Index(sip, `mq_add("cap0"`), strings.Index(sip, `sht_unlock("capdown=>mq0")`)
+	if lock < 0 || lock >= size || size >= add || add >= unlock {
+		t.Errorf("the check of the queue and the add are not one step under a lock: %d %d %d %d", lock, size, add, unlock)
+	}
+	if !strings.Contains(sip, `"cap_ops_offered"`) {
+		t.Error("an offered copy is not counted")
 	}
 }
