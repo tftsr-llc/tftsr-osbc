@@ -9,6 +9,10 @@ ARG MODULES_IMAGE=harbor.tftsr.com/osbc-build/osbc-gomod@sha256:5270f3885b2b1f7f
 # harbor: the vendor tree of MODULES_IMAGE (the default, and the only source of a strict build). proxy: made here from the Go proxy, every
 # module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
 ARG MODULES_SOURCE=harbor
+# The packages of the image come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+
+FROM ${RPMS_IMAGE} AS rpms
 
 FROM ${MODULES_IMAGE} AS modules-harbor
 
@@ -63,14 +67,17 @@ FROM ${KAMAILIO_IMAGE}
 # Must match RTPENGINE_TAG in packaging/rtpengine/Containerfile (without "mr").
 ARG RTPENGINE_VERSION=26.3.1.5
 
-# Runtime libraries for RTPEngine come from EPEL (hiredis, libwebsockets,
-# libjwt, mosquitto). Only the daemon package is installed, not utils or debug.
-# The build fails unless exactly one RPM of the pinned version and this image's
-# architecture is present, so a stale or foreign RPM in out/ cannot slip in.
+# The runtime libraries of RTPEngine (hiredis, libwebsockets, libjwt, mosquitto, ...) and the rest of the image's packages are the set "sbc" of
+# packaging/rpms.list, installed from the snapshot with the two RTPEngine RPMs in ONE transaction (no repository, no network; every RPM is checked
+# against the pinned keys). Only the daemon package is installed, not utils or debug.
+# The build fails unless exactly one RPM of the pinned version and this image's architecture is present, so a stale or foreign RPM in out/ cannot slip in.
 # The kernel module's source (ngcp-rtpengine-kmod-src) comes with the daemon: the appliance image builds the module from it for its kernel.
+ARG RPMS_STRICT=1
+COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
+COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
 COPY packaging/rtpengine/out/ngcp-rtpengine-2*.rpm packaging/rtpengine/out/ngcp-rtpengine-kmod-src-2*.rpm /tmp/rtpengine/
-RUN set -eux; \
-    dnf -y install epel-release; \
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
     arch="$(rpm --eval '%{_arch}')"; \
     set -- /tmp/rtpengine/ngcp-rtpengine-"${RTPENGINE_VERSION}"-*."${arch}".rpm; \
     if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then \
@@ -88,11 +95,8 @@ RUN set -eux; \
     src="$1"; \
     got="$(rpm -qp --qf '%{VERSION}' "$daemon")"; \
     [ "${got}" = "${RTPENGINE_VERSION}" ] || { echo "RPM version ${got} != ${RTPENGINE_VERSION}" >&2; exit 1; }; \
-    dnf -y install "$daemon" "$src"; \
-    dnf -y install chrony; \
-    dnf -y install nftables NetworkManager iproute ipmitool valkey; \
-    dnf clean all; \
-    rm -rf /tmp/rtpengine /var/cache/dnf; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh sbc "$daemon" "$src"; \
+    rm -rf /tmp/rtpengine /tmp/osbc-rpms; \
     rpm -qa | sort > /etc/osbc-sbc-packages.txt; \
     rtpengine --version
 

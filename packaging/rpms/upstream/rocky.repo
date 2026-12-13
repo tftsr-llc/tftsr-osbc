@@ -1,0 +1,23 @@
+# The Rocky Linux 9 repositories, read ONLY by packaging/rpms/resolve.sh, on the owner's machine, when the snapshot is refreshed
+# (docs/BUILD-INPUTS.md). Never copied into an image: the images install from the snapshot (packaging/rpms/install.sh).
+[rocky-baseos]
+name=Rocky Linux 9 BaseOS
+baseurl=https://dl.rockylinux.org/pub/rocky/9/BaseOS/$basearch/os/
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9
+enabled=1
+[rocky-appstream]
+name=Rocky Linux 9 AppStream
+baseurl=https://dl.rockylinux.org/pub/rocky/9/AppStream/$basearch/os/
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9
+enabled=1
+[rocky-crb]
+name=Rocky Linux 9 CRB
+baseurl=https://dl.rockylinux.org/pub/rocky/9/CRB/$basearch/os/
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9
+enabled=1

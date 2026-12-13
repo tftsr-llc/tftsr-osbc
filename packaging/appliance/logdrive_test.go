@@ -350,7 +350,7 @@ func TestTheJournalIsSealedAndTheLogDriveIsAnOptionalMount(t *testing.T) {
 		t.Errorf("the image's fstab has an entry for the log drive:\n%s", fs)
 	}
 	c, _ := os.ReadFile("Containerfile")
-	for _, want := range []string{"COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/", "COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/", "osbc-journal-seal.service osbc-journal-sizing.service"} {
+	for _, want := range []string{"COPY appliance/osbc-logdisk appliance/osbc-journal-sizing appliance/osbc-journal-seal /usr/sbin/", "COPY appliance/osbc-journal-sizing.service appliance/osbc-journal-seal.service /usr/lib/systemd/system/", "osbc-journal-seal.service osbc-journal-sizing.service"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -467,8 +467,8 @@ func TestTheCheckRunsAfterEveryStartOfJournaldAndTheEffectiveConfigurationIsEnfo
 	}
 	c, _ := os.ReadFile("Containerfile")
 	for _, want := range []string{
-		"COPY journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf",
-		"COPY systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf",
+		"COPY appliance/journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf",
+		"COPY appliance/systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf",
 		"osbc-journal-check", "osbc-journal-retention",
 	} {
 		if !strings.Contains(string(c), want) {
@@ -615,7 +615,7 @@ func TestTheRetentionUnitIsHardenedAndWritesOnlyTheDropIns(t *testing.T) {
 		t.Error("the unit is started by the helper, not at boot (the drop-in it made stays)")
 	}
 	c, _ := os.ReadFile("Containerfile")
-	for _, want := range []string{"COPY osbc-journal-check osbc-journal-retention /usr/sbin/", "COPY osbc-journal-retention.service /usr/lib/systemd/system/", "install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal"} {
+	for _, want := range []string{"COPY appliance/osbc-journal-check appliance/osbc-journal-retention /usr/sbin/", "COPY appliance/osbc-journal-retention.service /usr/lib/systemd/system/", "install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -668,7 +668,7 @@ func TestTheAclUnitRunsBeforeTheJournalIsFlushedAndIsInstalledAndEnabled(t *test
 		}
 	}
 	c, _ := os.ReadFile("Containerfile")
-	for _, want := range []string{"COPY osbc-journal-acl /usr/sbin/", "COPY osbc-journal-acl.service /usr/lib/systemd/system/", "/usr/sbin/osbc-journal-acl", "systemctl enable osbc-journal-acl.service"} {
+	for _, want := range []string{"COPY appliance/osbc-journal-acl /usr/sbin/", "COPY appliance/osbc-journal-acl.service /usr/lib/systemd/system/", "/usr/sbin/osbc-journal-acl", "systemctl enable osbc-journal-acl.service"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}

@@ -1,0 +1,7 @@
+# The build context of the kamailio, rtpengine, appliance and snapshot-builder images is this folder: leave out what no build here reads.
+rtpengine/out
+**/kamailio-check-*
+**/kamailio-run-*
+**/.DS_Store
+**/*~
+**/*.swp

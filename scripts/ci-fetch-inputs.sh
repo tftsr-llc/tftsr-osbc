@@ -18,7 +18,9 @@ value() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 case "$what" in
 modules) file=$pk/modules.digest; key=go_sum ;;
 tools) file=$pk/tools.digest; key=tools_sum ;;
-*) die "usage: ci-fetch-inputs.sh modules|tools" ;;
+rpms) file=$pk/rpms.digest; key=rpms_lock; lockfile=$pk/rpms.lock ;;
+rtpengine-src) file=$pk/rtpengine-src.digest; key=src_lock; lockfile=$pk/rtpengine-src.lock ;;
+*) die "usage: ci-fetch-inputs.sh modules|tools|rpms|rtpengine-src" ;;
 esac
 [ -f "$file" ] || die "$file is missing ($doc)"
 digest=$(value digest "$file")
@@ -35,6 +37,11 @@ if [ "$what" = modules ]; then
 	have=$(sha256sum "$here/go.sum" | cut -c1-12)
 	[ "$have" = "$want" ] || die "go.sum is $have but $file is for $want: the module image is not the one of this go.sum. Build and push a new one and update $file ($doc)"
 fi
+case "$what" in rpms | rtpengine-src)
+	[ -f "$lockfile" ] || die "$lockfile is missing ($doc)"
+	have=$(sha256sum "$lockfile" | cut -c1-12)
+	[ "$have" = "$want" ] || die "$(basename "$lockfile") is $have but $file is for $want: the image is not the one of this lock. Build and push a new one and update $file ($doc)" ;;
+esac
 [ -n "${HARBOR_PULL_USER:-}" ] && [ -n "${HARBOR_PULL_PASSWORD:-}" ] || die "HARBOR_PULL_USER and HARBOR_PULL_PASSWORD are not set: they are the repository secrets of the read-only Harbor robot ($doc)"
 
 tmp=$(mktemp -d)
@@ -51,6 +58,22 @@ if [ "$what" = modules ]; then
 	cmp "$tmp/m/go.mod" "$here/go.mod" || die "the module image holds another go.mod than the repository's"
 	mv "$tmp/m/vendor" "$here/vendor"
 	echo "go modules: vendor/ from $image@$digest"
+elif [ "$what" = rpms ]; then
+	dest=${OSBC_RPMS_DIR:-${RUNNER_TEMP:-$tmp}/osbc-rpms}
+	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"
+	# the snapshot is the one of this lock: the lock, and every RPM with its sha256, and nothing else
+	cmp "$dest/rpms.lock" "$lockfile" || die "the snapshot image holds another rpms.lock than the repository's"
+	body=$(grep -v '^[[:space:]]*#' "$lockfile" | grep -v '^[[:space:]]*$' | LC_ALL=C sort)
+	have=$(cd "$dest/repo" && for f in *.rpm; do printf '%s %s\n' "${f%.rpm}" "$(sha256sum "$f" | cut -d' ' -f1)"; done | LC_ALL=C sort)
+	[ "$have" = "$body" ] || die "the RPMs of the snapshot image are not those of rpms.lock (a missing, an extra or a changed file)"
+	echo "rpms: $(printf '%s\n' "$body" | wc -l | tr -d ' ') RPMs of $image@$digest, every one as locked"
+elif [ "$what" = rtpengine-src ]; then
+	dest=${OSBC_SRC_DIR:-${RUNNER_TEMP:-$tmp}/osbc-rtpengine-src}
+	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"
+	[ "$(cat "$dest/COMMIT")" = "$(sed -n 's/^commit=//p' "$lockfile")" ] || die "the source image is not of the locked commit"
+	tree=$(cd "$dest/src" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)
+	[ "$tree" = "$(sed -n 's/^tree_sha256=//p' "$lockfile")" ] || die "the source image's tree is not the locked one"
+	echo "rtpengine-src: $image@$digest, commit and tree as locked"
 else
 	dest=${OSBC_TOOLS_DIR:-${RUNNER_TEMP:-$tmp}/osbc-tools}
 	"$tmp/osbc-ocitool" fetch -registry "$registry" -repo "$repo" -digest "$digest" -dest "$dest"

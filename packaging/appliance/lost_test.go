@@ -178,7 +178,7 @@ func TestTheLoSTSidecarIsSetUpByAUnitOfItsOwn(t *testing.T) {
 	if !strings.Contains(read("check-appliance.sh"), "osbc-lost-setup") {
 		t.Error("check-appliance.sh does not check the setup")
 	}
-	if !strings.Contains(read("../kamailio/Containerfile"), "kamailio-http_client-6.1.5-0.el9.rocky") {
+	if !strings.Contains(read("../rpms.list"), "kamailio kamailio-http_client-6.1.5-0.el9.rocky") {
 		t.Error("the module that calls the sidecar is not installed, pinned")
 	}
 }

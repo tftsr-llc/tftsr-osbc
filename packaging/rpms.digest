@@ -1,0 +1,9 @@
+# The RPM snapshot every image installs from (docs/BUILD-INPUTS.md section 7): a FROM-scratch image in the owner's Harbor holding /repo (every RPM of
+# packaging/rpms.lock and its repository metadata) and /rpms.lock, pinned by digest. rpms_lock is the first 12 hex digits of sha256(packaging/rpms.lock);
+# a hygiene test fails when the lock changes and this file does not. The owner pushes the image that
+# `sh scripts/build-input-images.sh rpms` makes; CI and the builds only pull it.
+# digest=PENDING is a draft state until the owner has pushed the image: the Containerfiles then carry a digest no registry has, and the CI job
+# "inputs" stops with the commands to run. The hygiene tests and the release check (OSBC_RELEASE=1) refuse it when digests are required.
+rpms_lock=0c6b41e958ba
+image=harbor.tftsr.com/osbc-build/osbc-rpms
+digest=sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56

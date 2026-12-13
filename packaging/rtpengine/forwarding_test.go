@@ -929,10 +929,16 @@ func TestTheApplianceBuildPinsKernelDevelToTheKernelCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	mustContain(t, "kmod stage", s, "install gcc make elfutils-libelf-devel kmod kernel-core")
-	mustContain(t, "kmod stage", s, "dnf -y --setopt=install_weak_deps=False install \"kernel-devel-${kv}\"")
-	if strings.Contains(s, "elfutils-libelf-devel kmod kernel-devel;") {
-		t.Errorf("kernel-devel must not be unpinned")
+	// the kmod stage installs the set appliance-kmod of packaging/rpms.list from the snapshot, which holds ONE kernel version (a hygiene test checks that
+	// kernel-core and kernel-devel are the same in packaging/rpms.lock); the stage then refuses a kernel-devel that is not the kernel-core's
+	mustContain(t, "kmod stage", s, "install.sh appliance-kmod")
+	mustContain(t, "kmod stage", s, "test \"${kver}\" = \"${kv}\"")
+	l, err := os.ReadFile("../rpms.list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\nappliance-kmod kernel-core\n", "\nappliance-kmod kernel-devel\n"} {
+		mustContain(t, "rpms.list", string(l), want)
 	}
 }
 
@@ -993,7 +999,7 @@ func TestThePackagePatchesTheRedisEndpointMessage(t *testing.T) {
 	}
 	for file, want := range map[string]string{
 		"rtpengine.spec": "Patch1:         " + patch,
-		"Containerfile":  "COPY " + patch + " /root/rpmbuild/SOURCES/",
+		"Containerfile":  "COPY rtpengine/" + patch + " /root/rpmbuild/SOURCES/",
 		"rpm-current.sh": patch,
 	} {
 		b, err := os.ReadFile(file) //nolint:gosec // fixed names of this directory

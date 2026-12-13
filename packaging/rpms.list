@@ -1,0 +1,95 @@
+# The packages every image of this repository installs, by SET (docs/BUILD-INPUTS.md section 7). One "set package" per line; a package is a name, or
+# name-version-release when the version matters. This file is the single source of truth: packaging/rpms/resolve.sh turns it, with the
+# full dependency closure, into the snapshot image and packaging/rpms.lock, and the Containerfiles install a set with
+#   sh .../rpms/install.sh SET
+# (no other way of installing a package is allowed: a hygiene test checks it). Change a line, then refresh the snapshot.
+
+# packaging/kamailio: Kamailio, the TLS module and the HTTP client that asks the LoST sidecar. M2 (not installed yet): kamailio-lost, kamailio-secfilter.
+kamailio kamailio-6.1.5-0.el9.rocky
+kamailio kamailio-tls-6.1.5-0.el9.rocky
+kamailio kamailio-http_client-6.1.5-0.el9.rocky
+
+# packaging/rtpengine: the build stage that makes the RTPEngine RPM (CRB carries the -devel packages, EPEL hiredis, libjwt, libwebsockets, mosquitto, pandoc).
+rtpengine-build rpm-build
+rtpengine-build rpmdevtools
+rtpengine-build redhat-rpm-config
+rtpengine-build gcc
+# redhat-rpm-config requires these only IF gcc is installed (a conditional dependency, which the resolver does not follow): listed by hand
+rtpengine-build annobin
+rtpengine-build gcc-plugin-annobin
+rtpengine-build make
+rtpengine-build pkgconf-pkg-config
+rtpengine-build gperf
+rtpengine-build perl-IPC-Cmd
+rtpengine-build perl-podlators
+rtpengine-build libatomic
+rtpengine-build glib2-devel
+rtpengine-build libcurl-devel
+rtpengine-build openssl-devel
+rtpengine-build pcre2-devel
+rtpengine-build zlib-devel
+rtpengine-build hiredis-devel
+rtpengine-build libpcap-devel
+rtpengine-build libevent-devel
+rtpengine-build json-glib-devel
+rtpengine-build libnftnl-devel
+rtpengine-build iptables-devel
+rtpengine-build mosquitto-devel
+rtpengine-build libjwt-devel
+rtpengine-build libwebsockets-devel
+rtpengine-build opus-devel
+rtpengine-build mariadb-connector-c-devel
+rtpengine-build systemd-devel
+rtpengine-build systemd-rpm-macros
+rtpengine-build ncurses-devel
+rtpengine-build pandoc
+
+# packaging/sbc: what the SBC image adds to the Kamailio image. The RTPEngine RPM itself is built here (packaging/rtpengine) and installed as a file; its
+# runtime dependencies (the libraries it links and the Requires of its spec) are listed so that the snapshot holds them.
+sbc chrony
+sbc nftables
+sbc NetworkManager
+sbc iproute
+sbc ipmitool
+sbc valkey
+sbc hiredis
+sbc libwebsockets
+sbc libjwt
+sbc mosquitto
+sbc opus
+sbc libpcap
+sbc libevent
+sbc json-glib
+sbc libnftnl
+sbc iptables-libs
+sbc mariadb-connector-c
+sbc perl-Config-Tiny
+sbc nmap-ncat
+sbc kmod
+sbc perl-interpreter
+sbc systemd
+
+# packaging/appliance: the boot layer on the product image.
+appliance grub2-pc
+appliance grub2-tools
+appliance dracut
+appliance selinux-policy-targeted
+appliance sudo
+appliance openssh-server
+appliance acl
+appliance cloud-init
+appliance cloud-utils-growpart
+appliance xfsprogs
+appliance qemu-guest-agent
+# the kernel, installed without its scriptlets (the transaction must add nothing but kernel packages)
+appliance-kernel kernel
+appliance-kernel kernel-core
+appliance-kernel kernel-modules
+appliance-kernel kernel-modules-core
+# the stage that builds the kernel module for that kernel: kernel-devel must be of the same version as kernel-core (a test checks the lock)
+appliance-kmod gcc
+appliance-kmod make
+appliance-kmod elfutils-libelf-devel
+appliance-kmod kmod
+appliance-kmod kernel-core
+appliance-kmod kernel-devel

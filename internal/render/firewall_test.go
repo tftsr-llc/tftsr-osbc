@@ -260,10 +260,11 @@ func TestThePackagingLoadsTheRulesAtBootAndLetsTheHelperLoadThem(t *testing.T) {
 		t.Error("the directory of the rules is not made (the helper's namespace needs it to exist)")
 	}
 	cf := read("packaging/sbc/Containerfile")
-	for _, want := range []string{"nftables", "osbc-firewall.service"} {
-		if !strings.Contains(cf, want) {
-			t.Errorf("the image does not have %q", want)
-		}
+	if !strings.Contains(read("packaging/rpms.list"), "\nsbc nftables\n") {
+		t.Error("nftables is not in the set sbc of packaging/rpms.list")
+	}
+	if !strings.Contains(cf, "osbc-firewall.service") {
+		t.Error("the image does not have osbc-firewall.service")
 	}
 }
 

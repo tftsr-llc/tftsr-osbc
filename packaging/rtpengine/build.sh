@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the RTPEngine RPM in a container and copy it to ./out/.
+# Build the RTPEngine RPM in a container and copy it to ./out/. (The build context is packaging/: the snapshot installer and the keys live there.)
 # Usage: ./build.sh [extra docker build args, e.g. --platform linux/amd64]
 set -eu
 
@@ -14,7 +14,7 @@ docker build \
     --target export \
     --output "type=local,dest=${out}" \
     "$@" \
-    "${here}"
+    "${here}/.."
 
 echo "RPMs written to ${out}:"
 ls -1 "${out}"

@@ -1,0 +1,8 @@
+# The RTPEngine source image (docs/BUILD-INPUTS.md section 7): the tree of the tag, from git, as files. tree_sha256 is the sha256 of the lines
+# "<sha256 of the file> <x if executable, - if not> <path>" of every file, in byte order of the path. Written by
+# scripts/build-input-images.sh rtpengine-src; do not edit by hand.
+tag=mr26.3.1.5
+commit=1bbbe15c5d7646a02a38fbbb75cd83c3306956ae
+tree_sha256=b14918dd6df4daea2cc6e5d453f8aaf9c4ab90c77e8efe60c5d8244118c50f4a
+files=564
+omitted_symlink=docs/overview.md

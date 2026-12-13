@@ -1,51 +1,51 @@
 # RTPEngine RPM for Rocky Linux 9, built from a pinned upstream tag.
-# Build with packaging/rtpengine/build.sh (or see docs/RTPENGINE-BUILD.md).
+# Build with packaging/rtpengine/build.sh (or see docs/RTPENGINE-BUILD.md). Build context: packaging/.
+# The source is the pinned image of the owner's Harbor (nothing is cloned), the build tools come from the snapshot image (docs/BUILD-INPUTS.md section 7).
 
 # Pinned by digest (rockylinux:9 as of this commit). Bump deliberately; see
 # docs/RTPENGINE-BUILD.md.
 ARG ROCKY_IMAGE=harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 
-# ---- Stage 1: fetch and verify upstream source ------------------------------
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+ARG RTPENGINE_SRC_IMAGE=harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
+
+FROM ${RPMS_IMAGE} AS rpms
+FROM ${RTPENGINE_SRC_IMAGE} AS src
+
+# ---- Stage 1: the upstream source, from the pinned image, as the tarball the spec wants -----------------------
 FROM ${ROCKY_IMAGE} AS source
-# Upstream tag and the commit it must resolve to. Both must match or the
-# build fails. Bump both together.
+# Upstream tag and the commit it must be (packaging/rtpengine-src.lock). Both must match what the source image says or the build fails. Bump both,
+# then make a new source image (scripts/build-input-images.sh rtpengine-src).
 ARG RTPENGINE_TAG=mr26.3.1.5
 ARG RTPENGINE_COMMIT=1bbbe15c5d7646a02a38fbbb75cd83c3306956ae
-RUN dnf -y install git-core tar gzip && dnf clean all
-RUN set -eux; \
+COPY rtpengine-src.lock /tmp/rtpengine-src.lock
+RUN --mount=type=bind,from=src,target=/src set -eux; \
+    tree="$(cd /src/src && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s %s %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$([ -x "$f" ] && echo x || echo -)" "$f"; done | sha256sum | cut -d' ' -f1)"; \
+    [ "${tree}" = "$(sed -n 's/^tree_sha256=//p' /tmp/rtpengine-src.lock)" ] || { echo "the source image's tree is not the tree_sha256 of packaging/rtpengine-src.lock" >&2; exit 1; }; \
     version="${RTPENGINE_TAG#mr}"; \
-    git clone --quiet --branch "${RTPENGINE_TAG}" https://github.com/sipwise/rtpengine.git /src; \
-    actual="$(git -C /src rev-parse HEAD)"; \
-    if [ "${actual}" != "${RTPENGINE_COMMIT}" ]; then \
-        echo "commit mismatch for ${RTPENGINE_TAG}: expected ${RTPENGINE_COMMIT}, got ${actual}" >&2; \
-        exit 1; \
-    fi; \
-    mkdir -p /out; \
-    git -C /src archive --format=tar.gz --prefix="ngcp-rtpengine-${version}/" \
-        -o "/out/ngcp-rtpengine-${version}.tar.gz" HEAD; \
-    cp /src/el/rtpengine.sysusers /out/rtpengine.sysusers; \
+    [ "$(cat /src/COMMIT)" = "${RTPENGINE_COMMIT}" ] || { echo "commit mismatch: the source image holds $(cat /src/COMMIT), the Containerfile builds ${RTPENGINE_COMMIT}" >&2; exit 1; }; \
+    [ "$(cat /src/TAG)" = "${RTPENGINE_TAG}" ] || { echo "tag mismatch: the source image holds $(cat /src/TAG), not ${RTPENGINE_TAG}" >&2; exit 1; }; \
+    mkdir -p /out /work; \
+    cp -a /src/src "/work/ngcp-rtpengine-${version}"; \
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /work -cf - "ngcp-rtpengine-${version}" | gzip -n > "/out/ngcp-rtpengine-${version}.tar.gz"; \
+    cp /src/src/el/rtpengine.sysusers /out/rtpengine.sysusers; \
     echo "${version}" > /out/version
 
 # ---- Stage 2: build the RPM --------------------------------------------------
 FROM ${ROCKY_IMAGE} AS build
-# CRB carries the -devel packages not in AppStream; EPEL carries hiredis,
-# libjwt, libwebsockets, mosquitto and pandoc. Both are the standard
-# Rocky/EPEL repos, no third-party repositories.
-RUN dnf -y install dnf-plugins-core epel-release && \
-    dnf config-manager --set-enabled crb && \
-    dnf -y install rpm-build rpmdevtools redhat-rpm-config \
-        gcc make pkgconf-pkg-config gperf perl-IPC-Cmd perl-podlators libatomic \
-        glib2-devel libcurl-devel openssl-devel pcre2-devel zlib-devel \
-        hiredis-devel libpcap-devel libevent-devel json-glib-devel \
-        libnftnl-devel iptables-devel mosquitto-devel libjwt-devel \
-        libwebsockets-devel opus-devel mariadb-connector-c-devel systemd-devel systemd-rpm-macros ncurses-devel pandoc && \
-    dnf clean all
+ARG RPMS_STRICT=1
+# The build tools and -devel packages are the set "rtpengine-build" of packaging/rpms.list (Rocky BaseOS, AppStream and CRB, and EPEL for hiredis, libjwt,
+# libwebsockets, mosquitto and pandoc), from the snapshot: no repository, no network.
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh rtpengine-build && rm -rf /tmp/osbc-rpms
 RUN rpmdev-setuptree
 COPY --from=source /out/ /tmp/src/
-COPY rtpengine-mr26.3.1.5-tcp-close-race.patch /root/rpmbuild/SOURCES/
-COPY rtpengine-mr26.3.1.5-redis-endpoint-log.patch /root/rpmbuild/SOURCES/
-COPY rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
-COPY rtpengine.conf rtpengine-hardening.conf forwarding.sh start.sh rtpengine-forwarding.service rtpengine-forwarding.conf /root/rpmbuild/SOURCES/
+COPY rtpengine/rtpengine-mr26.3.1.5-tcp-close-race.patch /root/rpmbuild/SOURCES/
+COPY rtpengine/rtpengine-mr26.3.1.5-redis-endpoint-log.patch /root/rpmbuild/SOURCES/
+COPY rtpengine/rtpengine.spec /root/rpmbuild/SPECS/rtpengine.spec
+COPY rtpengine/rtpengine.conf rtpengine/rtpengine-hardening.conf rtpengine/forwarding.sh rtpengine/start.sh rtpengine/rtpengine-forwarding.service rtpengine/rtpengine-forwarding.conf /root/rpmbuild/SOURCES/
 RUN set -eux; \
     version="$(cat /tmp/src/version)"; \
     cp "/tmp/src/ngcp-rtpengine-${version}.tar.gz" /tmp/src/rtpengine.sysusers /root/rpmbuild/SOURCES/; \

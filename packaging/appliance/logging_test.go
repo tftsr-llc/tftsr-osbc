@@ -49,7 +49,7 @@ func TestTheJournalDropInIsInstalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf") {
+	if !strings.Contains(string(b), "COPY appliance/journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf") {
 		t.Error("the Containerfile does not install the journal drop-in")
 	}
 	if !strings.Contains(string(b), "install -d -m 2755 -o root -g systemd-journal /var/log/journal") {
@@ -88,7 +88,7 @@ func nonComment(t *testing.T, file string) []string {
 // the same name takes the place of the vendor's, without those lines.
 func TestTheJournalIsNotReadableByTheAdmAndWheelGroups(t *testing.T) {
 	c, _ := os.ReadFile("Containerfile")
-	if !strings.Contains(string(c), "COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf") {
+	if !strings.Contains(string(c), "COPY appliance/tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf") {
 		t.Fatal("the Containerfile does not install the override of /usr/lib/tmpfiles.d/systemd.conf")
 	}
 	lines := nonComment(t, "tmpfiles-systemd-osbc-appliance.conf")
@@ -131,7 +131,7 @@ func TestTheBuildRemovesTheACLsThatAreOnTheJournal(t *testing.T) {
 	if !regexp.MustCompile(`\[ ! -d /var/log/journal \] \|\| setfacl -R -b /var/log/journal`).MatchString(c) {
 		t.Error("the removal of the ACLs is not guarded against a missing directory")
 	}
-	if !regexp.MustCompile(`install[^;]*\bacl\b`).MatchString(c) {
+	if l, err := os.ReadFile("../rpms.list"); err != nil || !strings.Contains(string(l), "\nappliance acl\n") {
 		t.Error("setfacl (the package acl) is not installed explicitly")
 	}
 	// after the directory is made and before the image is closed

@@ -13,8 +13,8 @@ Docker (or a compatible engine with BuildKit) is the only requirement.
 This runs `docker build --target export` and writes the RPMs to
 `packaging/rtpengine/out/`, which is git-ignored. Extra arguments are passed to
 `docker build`, for example `--platform linux/amd64` to cross-build, or
-`--build-arg RTPENGINE_TAG=... --build-arg RTPENGINE_COMMIT=...` to try another
-release.
+`--build-arg RTPENGINE_SRC_IMAGE=...` to use another source image. (`make rtpengine-rpm` passes what is needed: the build context is `packaging/`,
+the packages come from the RPM snapshot and the source from the pinned source image, [BUILD-INPUTS.md](BUILD-INPUTS.md) section 7; the build needs no network.)
 
 The build is natively architecture-specific. On an Apple Silicon host the
 container is aarch64 and produces aarch64 RPMs. The production target is amd64,
@@ -26,10 +26,10 @@ are actually deployed. The same Containerfile and spec are used for both.
 - Upstream tag: `mr26.3.1.5`
 - Commit: `1bbbe15c5d7646a02a38fbbb75cd83c3306956ae`
 
-The Containerfile clones the tag and fails the build if `HEAD` does not match
-the recorded commit, so a moved or re-pushed tag cannot change the result
-unnoticed. To upgrade, change both build arguments (`RTPENGINE_TAG`,
-`RTPENGINE_COMMIT`) together and re-verify.
+The source is the image in the owner's Harbor pinned by `packaging/rtpengine-src.digest`, made from a clone of the tag by
+`scripts/build-input-images.sh rtpengine-src`, which fails if `HEAD` is not the recorded commit and writes the commit and a hash of the whole tree to
+`packaging/rtpengine-src.lock`. The Containerfile fails the build if the image's commit or tag is not its own, so a moved or re-pushed tag cannot change
+the result unnoticed. To upgrade, change both build arguments (`RTPENGINE_TAG`, `RTPENGINE_COMMIT`) together, make and push a new source image, and pin it.
 
 ## Patches
 

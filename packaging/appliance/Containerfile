@@ -6,19 +6,26 @@
 # the product installs: the units, drop-ins, sysctl.d, modules-load.d and tmpfiles.d files are the ones of the product image, which
 # check-appliance.sh compares with the repository.
 ARG PRODUCT_IMAGE
+# The packages come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
+# Build context: packaging/ (make appliance-image).
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+
+FROM ${RPMS_IMAGE} AS rpms
 
 # The kernel module of the media relay (nft_rtpengine, in-kernel media forwarding), built for the kernel this image installs (the main stage
 # below checks that it is the same one). It is built from the source the product image carries (ngcp-rtpengine-kmod-src) in a stage of its
 # own, so that the compiler and the kernel headers do not reach the image. The recipe is kmod-build.sh.
 FROM ${PRODUCT_IMAGE} AS kmod
-COPY kmod-build.sh /tmp/kmod-build.sh
-RUN set -eux; \
-    dnf -y --setopt=install_weak_deps=False install gcc make elfutils-libelf-devel kmod kernel-core; \
+ARG RPMS_STRICT=1
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+COPY appliance/kmod-build.sh /tmp/kmod-build.sh
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh appliance-kmod; \
+    rm -rf /tmp/osbc-rpms; \
     kv="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
     test -n "${kv}"; \
-    dnf -y --setopt=install_weak_deps=False install "kernel-devel-${kv}"; \
-    dnf clean all; \
-    rm -rf /var/cache/dnf; \
     kver="$(ls /usr/src/kernels | sort -V | tail -n 1)"; \
     test -n "${kver}"; \
     test "${kver}" = "${kv}"; \
@@ -26,23 +33,24 @@ RUN set -eux; \
     sh /tmp/kmod-build.sh "${kver}" /usr/src/ngcp-rtpengine-kmod-*  /out
 
 FROM ${PRODUCT_IMAGE}
+ARG RPMS_STRICT=1
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
 
-COPY dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
+COPY appliance/dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
 
 # Everything but the kernel. Scriptlets run normally here.
-RUN set -eux; \
-    dnf -y --setopt=install_weak_deps=False install \
-        grub2-pc grub2-tools dracut selinux-policy-targeted sudo openssh-server acl \
-        cloud-init cloud-utils-growpart xfsprogs qemu-guest-agent; \
-    dnf clean all; \
-    rm -rf /var/cache/dnf
+# (the set "appliance" of packaging/rpms.list, from the snapshot)
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh appliance
 
 # The kernel without its scriptlets: kernel-install would write boot entries named after /etc/machine-id, which is empty in this image.
 # The kernel, its initramfs and the GRUB configuration are written below instead, for the one kernel installed. The transaction must add
 # nothing but kernel packages: anything else would be installed without its scriptlets.
-RUN set -eux; \
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
     rpm -qa | sort > /var/tmp/packages.before; \
-    dnf -y --setopt=install_weak_deps=False --setopt=tsflags=noscripts install kernel kernel-core kernel-modules kernel-modules-core; \
+    RPMS_STRICT="${RPMS_STRICT}" RPMS_DNF_OPTS=--setopt=tsflags=noscripts sh /tmp/osbc-rpms/install.sh appliance-kernel; \
     rpm -qa | sort > /var/tmp/packages.after; \
     added="$(comm -13 /var/tmp/packages.before /var/tmp/packages.after)"; \
     if [ -n "${added}" ] && printf '%s\n' "${added}" | grep -qv '^kernel'; then \
@@ -51,8 +59,6 @@ RUN set -eux; \
         exit 1; \
     fi; \
     rm -f /var/tmp/packages.before /var/tmp/packages.after; \
-    dnf clean all; \
-    rm -rf /var/cache/dnf; \
     kver="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
     test -n "${kver}"; \
     test -f "/usr/lib/modules/${kver}/vmlinuz"; \
@@ -62,7 +68,7 @@ RUN set -eux; \
     dracut --force --kver "${kver}" "/boot/initramfs-${kver}.img"; \
     test -f "/boot/initramfs-${kver}.img"
 
-COPY grub-osbc-appliance.cfg.in /tmp/grub-osbc-appliance.cfg.in
+COPY appliance/grub-osbc-appliance.cfg.in /tmp/grub-osbc-appliance.cfg.in
 RUN set -eux; \
     kver="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core | sort -V | tail -n 1)"; \
     sed "s/@KVER@/${kver}/g" /tmp/grub-osbc-appliance.cfg.in > /boot/grub2/grub.cfg; \
@@ -93,32 +99,32 @@ RUN set -eux; \
     printf 'exclude=kernel* grub2*\n' >> /etc/dnf/dnf.conf; \
     grep -qx 'exclude=kernel\* grub2\*' /etc/dnf/dnf.conf
 
-COPY fstab-osbc-appliance /etc/fstab
-COPY sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
-COPY journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
+COPY appliance/fstab-osbc-appliance /etc/fstab
+COPY appliance/sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
+COPY appliance/journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
 # The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
 # (in wheel) read it without sudo. A file of the same name in /etc takes the place of the vendor's.
-COPY tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
+COPY appliance/tmpfiles-systemd-osbc-appliance.conf /etc/tmpfiles.d/systemd.conf
 # The retention of the journal (logging.retention_days): the helper that installs the configuration writes a number into /etc/osbc-journal/retention_days, a
 # directory of its own, and starts osbc-journal-retention.service, which checks it and makes the drop-in /etc/systemd/journald.conf.d/61-osbc-retention.conf
 # itself. Nothing the helper writes is a setting of journald. 99-osbc-enforce.conf, the last drop-in by name, has the last word on Seal= and Storage=, and
 # osbc-journal-check says in the journal after every start of journald if the effective configuration is not that.
-COPY journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
-COPY systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf
-COPY osbc-journal-check osbc-journal-retention /usr/sbin/
-COPY osbc-journal-retention.service /usr/lib/systemd/system/
+COPY appliance/journald-osbc-enforce.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
+COPY appliance/systemd-journald-osbc-check.conf /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf
+COPY appliance/osbc-journal-check appliance/osbc-journal-retention /usr/sbin/
+COPY appliance/osbc-journal-retention.service /usr/lib/systemd/system/
 RUN set -eux; \
     install -d -m 0755 /etc/systemd/journald.conf.d /etc/osbc-journal; \
     chmod 0755 /usr/sbin/osbc-journal-check /usr/sbin/osbc-journal-retention; \
     chmod 0644 /usr/lib/systemd/system/osbc-journal-retention.service /usr/lib/systemd/system/systemd-journald.service.d/50-osbc-check.conf /usr/lib/systemd/journald.conf.d/99-osbc-enforce.conf
 # The ACLs of the journal are removed at every boot, before the journal is flushed (a machine that was upgraded or restored may have them).
-COPY osbc-journal-acl /usr/sbin/
-COPY osbc-journal-acl.service /usr/lib/systemd/system/
+COPY appliance/osbc-journal-acl /usr/sbin/
+COPY appliance/osbc-journal-acl.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-journal-acl && chmod 0644 /usr/lib/systemd/system/osbc-journal-acl.service
-COPY osbc-logdisk osbc-journal-sizing osbc-journal-seal /usr/sbin/
-COPY osbc-journal-sizing.service osbc-journal-seal.service /usr/lib/systemd/system/
+COPY appliance/osbc-logdisk appliance/osbc-journal-sizing appliance/osbc-journal-seal /usr/sbin/
+COPY appliance/osbc-journal-sizing.service appliance/osbc-journal-seal.service /usr/lib/systemd/system/
 RUN chmod 0755 /usr/sbin/osbc-logdisk /usr/sbin/osbc-journal-sizing /usr/sbin/osbc-journal-seal && chmod 0644 /usr/lib/systemd/system/osbc-journal-sizing.service /usr/lib/systemd/system/osbc-journal-seal.service
-COPY cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
+COPY appliance/cloud-init-osbc-appliance.cfg /etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg
 
 # SELinux enforcing with the targeted policy. build.sh labels the disk with the policy's file contexts after it is written.
 RUN set -eux; \

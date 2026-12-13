@@ -763,7 +763,7 @@ func TestEveryProgramStartedHasItsReason(t *testing.T) {
 // disk. The CI builds it from the product image, on a GitHub-hosted x86 runner (the architecture of the product).
 func TestCIBuildsTheApplianceImage(t *testing.T) {
 	mk := read(t, "Makefile")
-	if !regexp.MustCompile(`(?m)^appliance-image: sbc-image\n\tdocker build [^\n]*--platform linux/amd64[^\n]*--build-arg PRODUCT_IMAGE=osbc-sbc:dev[^\n]*-f packaging/appliance/Containerfile packaging/appliance$`).MatchString(mk) {
+	if !regexp.MustCompile(`(?m)^appliance-image: sbc-image\n\tdocker build [^\n]*--platform linux/amd64[^\n]*--build-arg PRODUCT_IMAGE=osbc-sbc:dev[^\n]*-f packaging/appliance/Containerfile packaging$`).MatchString(mk) {
 		t.Error("the Makefile has no appliance-image target that builds packaging/appliance/Containerfile from the product image")
 	}
 	ci := read(t, ".github/workflows/ci.yml")

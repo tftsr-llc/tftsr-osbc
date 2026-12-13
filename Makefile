@@ -6,14 +6,31 @@ BUILD_INPUTS ?= harbor
 # Keep equal to the ARG defaults of the Containerfiles (a hygiene test checks it).
 GO_IMAGE := harbor.tftsr.com/osbc-build/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ROCKY_IMAGE := harbor.tftsr.com/osbc-build/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
+# The RPM snapshot every image installs from (packaging/rpms.digest) and the RTPEngine source image (packaging/rtpengine-src.digest), docs/BUILD-INPUTS.md
+# section 7. A digest of zeros is a snapshot the owner has not pushed yet (digest=PENDING in the .digest file): `make rpms-check` says so before anything is built.
+RPMS_IMAGE := harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+RTPENGINE_SRC_IMAGE := harbor.tftsr.com/osbc-build/osbc-rtpengine-src@sha256:788126e53d7731cc50f9212c43d7d46edd93ea1a9cf0bf990c1e390c88d1560f
+# x86_64 only (owner decision 2026-12-11): the snapshot holds x86_64 and noarch RPMs.
+PLATFORM_ARG := --platform linux/amd64
 ifeq ($(BUILD_INPUTS),public)
 GO_IMAGE_USED := $(patsubst harbor.tftsr.com/osbc-build/%,%,$(GO_IMAGE))
 ROCKY_IMAGE_USED := $(patsubst harbor.tftsr.com/osbc-build/%,%,$(ROCKY_IMAGE))
 MODULES_ARG := --build-arg MODULES_SOURCE=proxy
+# NOT strict: the snapshot and the RTPEngine source are made on the runner from the live repositories and from git (the same keys pin every RPM's signature,
+# but the versions are whatever the repositories hold today, and the lock is not compared). Builds use the network.
+RPMS_IMAGE_USED := osbc-rpms-public:dev
+RTPENGINE_SRC_IMAGE_USED := osbc-rtpengine-src-public:dev
+RPMS_ARGS := --build-arg RPMS_STRICT=0
+NETWORK_ARG :=
 else ifeq ($(BUILD_INPUTS),harbor)
 GO_IMAGE_USED := $(GO_IMAGE)
 ROCKY_IMAGE_USED := $(ROCKY_IMAGE)
 MODULES_ARG :=
+RPMS_IMAGE_USED := $(RPMS_IMAGE)
+RTPENGINE_SRC_IMAGE_USED := $(RTPENGINE_SRC_IMAGE)
+RPMS_ARGS :=
+# the installs read the mounted snapshot only: nothing in an image build needs a network (the Go modules are the Harbor image's vendor tree)
+NETWORK_ARG := --network=none
 else
 $(error BUILD_INPUTS is harbor or public)
 endif
@@ -36,10 +53,28 @@ lint:
 vulncheck:
 	$(GOVULNCHECK) -mode=source ./...
 
-.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration bom release-check
+.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration bom release-check rpms-check rpms-public-image rtpengine-src-public-image
 
-kamailio-image:
-	docker build -q -t osbc-kamailio:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/kamailio/Containerfile packaging/kamailio
+# Stops a strict build, with the commands to run, while the owner has not pushed the snapshot or the source image (digest=PENDING).
+rpms-check:
+	@if [ "$(BUILD_INPUTS)" = harbor ] && grep -q '^digest=PENDING' packaging/rpms.digest packaging/rtpengine-src.digest; then \
+		echo "packaging/rpms.digest or packaging/rtpengine-src.digest says digest=PENDING: the owner has to build and push the images and write their digests there (docs/BUILD-INPUTS.md section 3)" >&2; exit 1; fi
+
+# BUILD_INPUTS=public only (the GitHub runners cannot reach Harbor): the same builder the owner refreshes the snapshot with, on the live repositories.
+rpms-public-image:
+	docker build -q $(PLATFORM_ARG) -t osbc-rpms-public:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/rpms/Containerfile packaging
+
+rtpengine-src-public-image:
+	docker build -q $(PLATFORM_ARG) -t osbc-rtpengine-src-public:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) -f packaging/rpms/public-rtpengine-src.Containerfile packaging
+
+ifeq ($(BUILD_INPUTS),public)
+PREREQ_IMAGES := rpms-public-image rtpengine-src-public-image
+else
+PREREQ_IMAGES := rpms-check
+endif
+
+kamailio-image: $(PREREQ_IMAGES)
+	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) -t osbc-kamailio:dev --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -f packaging/kamailio/Containerfile packaging
 
 # Keep in step with RTPENGINE_TAG in packaging/rtpengine/Containerfile and the
 # RTPENGINE_VERSION build arg in packaging/sbc/Containerfile.
@@ -47,16 +82,16 @@ RTPENGINE_VERSION := 26.3.1.5
 
 # Builds the RPM when the pinned version is not in packaging/rtpengine/out, and when the files that go into it (the packaged configuration, the hardening
 # drop-in, the spec) are not the ones it was built from: a stale RPM would put an old rtpengine.conf into every image.
-rtpengine-rpm:
-	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) && sh packaging/rtpengine/rpm-current.sh record; }
+rtpengine-rpm: $(PREREQ_IMAGES)
+	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh $(PLATFORM_ARG) $(NETWORK_ARG) --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) --build-arg RTPENGINE_SRC_IMAGE=$(RTPENGINE_SRC_IMAGE_USED) $(RPMS_ARGS) && sh packaging/rtpengine/rpm-current.sh record; }
 
 sbc-image: kamailio-image rtpengine-rpm
-	docker build -q -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) $(MODULES_ARG) -f packaging/sbc/Containerfile .
+	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.
 appliance-image: sbc-image
-	docker build -q --platform linux/amd64 --build-arg PRODUCT_IMAGE=osbc-sbc:dev -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging/appliance
+	docker build -q --platform linux/amd64 $(NETWORK_ARG) --build-arg PRODUCT_IMAGE=osbc-sbc:dev --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
