@@ -4,3 +4,10 @@
 8753e5effdca723d5d3005227f57b7227014a460:internal/license/release_test.go:generic-api-key:13
 # A fake session database password in a render test (commit 82803ed since the squash of #130): a fixture, 0123456789abcdef four times. Later commits build it at run time.
 82803ed2b8c2eb245333b9983f115ca367f17387:internal/render/kamailio_test.go:generic-api-key:2056
+# Public pins in the RPM-key hygiene test (commits below): the 40-hex GPG fingerprints and the SHA-256 of the three vendor PUBLIC keys. Public by design, they are what the test compares against.
+51045ca59b3a71f3e81a551eb1589b672a56b4d3:internal/hygiene/rpminputs_test.go:generic-api-key:448
+51045ca59b3a71f3e81a551eb1589b672a56b4d3:internal/hygiene/rpminputs_test.go:generic-api-key:449
+51045ca59b3a71f3e81a551eb1589b672a56b4d3:internal/hygiene/rpminputs_test.go:generic-api-key:450
+de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:generic-api-key:453
+de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:generic-api-key:454
+de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:generic-api-key:455
