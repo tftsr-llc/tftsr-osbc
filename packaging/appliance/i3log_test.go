@@ -53,14 +53,14 @@ func TestTheLoggingServiceUnitIsHardened(t *testing.T) {
 }
 
 // The socket unit holds the port, so no other local user can take it while the service is down and receive the copies; only the signalling service may send to it.
-func TestTheLoggingPortIsHeldAndOnlyTheSignallingServiceSendsToIt(t *testing.T) {
+func TestTheLoggingPortIsHeldAndOnlyTheSBCsOwnServicesSendToIt(t *testing.T) {
 	s := wantLines(t, "../sbc/osbc-i3log.socket", "ListenDatagram=127.0.0.1:8097", "ReceiveBuffer=8M", "FlushPending=yes", "TriggerLimitIntervalSec=0",
 		"ConditionPathExists=/etc/osbc-i3log/osbc.json", "WantedBy=sockets.target", "ExecStartPre=/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft")
 	if s["ReusePort=yes"] {
 		t.Error("a port that is reused can be bound a second time")
 	}
 	wantLines(t, "../sbc/osbc-i3log-guard.nft", "table inet osbc_i3log", "delete table inet osbc_i3log", "table inet osbc_i3log {", "chain output {",
-		"type filter hook output priority filter; policy accept;", `oifname "lo" udp dport 8097 meta skuid != "kamailio" reject`)
+		"type filter hook output priority filter; policy accept;", `oifname "lo" udp dport 8097 meta skuid != { "kamailio", "osbc-lost" } reject`)
 }
 
 func TestTheLoggingServiceIsSetUpByAUnitOfItsOwn(t *testing.T) {

@@ -183,3 +183,56 @@ func TestAFailedRestartDoesNotTouchASidecarThatWasBeingRemoved(t *testing.T) {
 	}
 	wantRan(t, ran, "kamailio", "kamailio")
 }
+
+// The LoST sidecar sends to the logging service's port too: the port is held before the sidecar can be told to send, and the sidecar stops sending before
+// the port is let go, on the way forward and on the way back from a failure.
+func TestThePortIsHeldWheneverTheLoSTSidecarMaySend(t *testing.T) {
+	both := func() config.Config {
+		c := lostCfg()
+		c.I3Logging = i3ApplyCfg().I3Logging
+		return c
+	}
+	newBoth := func(t *testing.T) (*SystemApplier, *[]string, *error) {
+		t.Helper()
+		a, ran, i3Fail, _ := i3Applier(t)
+		if err := a.Apply(lostCfg()); err != nil {
+			t.Fatal(err)
+		}
+		*ran = nil
+		return a, ran, i3Fail
+	}
+
+	a, ran, _ := newBoth(t)
+	if err := a.Apply(both()); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, ran, "i3:true", "lost:true", "kamailio") // turned on: the port first
+	if err := a.Apply(lostCfg()); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, ran, "lost:true", "kamailio", "i3:false") // turned off: the sender first
+	without := cfg(5060)
+	if err := a.Apply(both()); err != nil {
+		t.Fatal(err)
+	}
+	*ran = nil
+	if err := a.Apply(without); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, ran, "kamailio", "lost:false", "i3:false") // both off: the sender first
+
+	// enabling fails after the sidecar was told to send: it is put back before the port is let go
+	a, ran, _ = newBoth(t)
+	restarts := 0
+	a.Restart = func(context.Context) error {
+		*ran = append(*ran, "kamailio")
+		if restarts++; restarts == 1 {
+			return errors.New("did not start")
+		}
+		return nil
+	}
+	if err := a.Apply(both()); err == nil {
+		t.Fatal("applied")
+	}
+	wantRan(t, ran, "i3:true", "lost:true", "kamailio", "lost:true", "i3:false", "kamailio")
+}

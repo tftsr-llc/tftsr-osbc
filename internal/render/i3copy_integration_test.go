@@ -21,7 +21,7 @@ import (
 type i3Got struct {
 	Failed, ID string
 	Bad        int
-	Copies     []struct{ Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string }
+	Copies     []struct{ Dir, Kind, Cause, CallID, IncidentID, Peer, SIPCallID, SIP string }
 }
 
 const i3Second = "10.219.0.9"
@@ -179,7 +179,10 @@ func TestOthersCannotFillOrForgeTheRecordOfAnEmergencyCall(t *testing.T) {
 	}
 	ids := map[string]bool{}
 	for _, c := range r.Copies {
-		ids[c.CallID] = true
+		// the refused attempt is a call of its own: the query made for it is filed under its own identifiers
+		if !strings.HasPrefix(c.Kind, "Lost") {
+			ids[c.CallID] = true
+		}
 	}
 	if len(ids) != 1 {
 		t.Errorf("second: the record has the identifiers of %d calls", len(ids))
@@ -305,5 +308,91 @@ func TestARetriedCallHasItsOwnEndInTheRecord(t *testing.T) {
 	r := i3Call(t, s, "retry")
 	if starts, ends := i3Marks(r); starts != 2 || ends != 2 {
 		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+// The record says where a call was sent and why (Route): once for each address it went to, naming the URI it was sent to there.
+func TestTheRecordSaysWhereACallWasSent(t *testing.T) {
+	s := startI3(t, func(c *config.Config) {
+		c.Trunks[1].Alternates = []config.Alternate{{Host: c.Listen.Address, Port: 5083}}
+	})
+	for _, c := range []struct {
+		name   string
+		causes []string
+	}{
+		{"emergency", []string{"lost"}},
+		{"nolocation", []string{"default"}},
+		{"failover", []string{"lost", "failover"}},
+		{"plain", nil},
+	} {
+		r := i3Call(t, s, c.name)
+		var causes, sent, routed []string
+		for _, m := range r.Copies {
+			switch {
+			case m.Kind == "route":
+				causes = append(causes, m.Cause)
+				routed = append(routed, m.Peer)
+				if m.Dir != "outgoing" || !strings.HasPrefix(m.SIP, "sip:") && !strings.HasPrefix(m.SIP, "urn:") || strings.ContainsAny(m.SIP, " \r\n") {
+					t.Errorf("%s: a route %q to %q", c.name, m.Dir, m.SIP)
+				}
+			case m.Kind == "" && m.Dir == "outgoing" && strings.HasPrefix(m.SIP, "INVITE "):
+				if !slices.Contains(sent, m.Peer) {
+					sent = append(sent, m.Peer)
+				}
+			}
+		}
+		if !slices.Equal(causes, c.causes) || !slices.Equal(routed, sent) {
+			t.Errorf("%s: routes %q to %q, the INVITE went to %q", c.name, causes, routed, sent)
+		}
+	}
+}
+
+// The query that routed a call by location, and its answer, are in the record of the call.
+func TestTheLoSTQueryOfACallIsInTheRecord(t *testing.T) {
+	s := startI3(t)
+	r := i3Call(t, s, "emergency")
+	var call string
+	found := map[string]string{}
+	for _, c := range r.Copies {
+		switch c.Kind {
+		case "start":
+			call = c.CallID
+		case "LostQueryLogEvent", "LostResponseLogEvent":
+			if _, twice := found[c.Kind]; twice {
+				t.Errorf("two of %s", c.Kind)
+			}
+			found[c.Kind] = c.CallID
+			if c.SIPCallID != r.ID || c.Peer == "" || !strings.Contains(c.SIP, "findService") {
+				t.Errorf("%s: %q %q %s", c.Kind, c.SIPCallID, c.Peer, c.SIP)
+			}
+		}
+	}
+	if call == "" || found["LostQueryLogEvent"] != call || found["LostResponseLogEvent"] != call {
+		t.Errorf("the call %q has %v in %q", call, found, r.kinds())
+	}
+}
+
+// The cause says what decided: the move to the default trunk is "overflow", whether the chosen trunk was full or failed; and nothing is added to the record of
+// a call that has ended, though its Call-ID and tag are used again.
+func TestTheRouteOfACallThatMovesOrEnds(t *testing.T) {
+	s := startI3(t, func(c *config.Config) { c.Trunks[1].MaxCalls = 1 })
+	for _, c := range []struct {
+		name   string
+		causes []string
+	}{
+		{"reuse", []string{"lost"}},
+		{"moved", []string{"lost", "overflow"}},
+		{"full", []string{"overflow"}},
+	} {
+		r := i3Call(t, s, c.name)
+		var causes []string
+		for _, m := range r.Copies {
+			if m.Kind == "route" && m.SIPCallID == r.ID {
+				causes = append(causes, m.Cause)
+			}
+		}
+		if !slices.Equal(causes, c.causes) {
+			t.Errorf("%s: routes %q, want %q, in %q", c.name, causes, c.causes, r.kinds())
+		}
 	}
 }

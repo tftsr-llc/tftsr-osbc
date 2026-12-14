@@ -49,6 +49,19 @@ func i3Routes(c config.Config, capture, lost, dmq bool, dmqPort int) string {
 	if !capture {
 		b.WriteString("\nonsend_route {\n\troute(I3_TX);\n}\n")
 	}
+	cause := ""
+	if lost {
+		cause = `
+	if ($var(lostcall) == 1) {
+		$sht(i3done=>$var(i3rk)) = "default ,";
+		if ($var(lost) != "" && $var(rt) == $var(lost)) {
+			$sht(i3done=>$var(i3rk)) = "lost ,";
+		}
+		if ($var(ovf) == 1) {
+			$sht(i3done=>$var(i3rk)) = "overflow ,";
+		}
+	}`
+	}
 	fmt.Fprintf(&b, `
 # route[I3_START]: an emergency call or a test call that is admitted (it has its dialog). Its identifiers (route[I3_IDS]) are kept for the messages that follow,
 # with its From tag, its two sides and the addresses it uses, under a digest of the Call-ID (which may be long); the INVITE, which was received before there was
@@ -64,6 +77,8 @@ route[I3_START] {
 	$var(i3tok) = "" + $Ts + "." + $pp + "." + $mi;
 	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " " + $var(i3from) + " " + $var(i3to) + " " + $var(i3tok) + " ," + $si + ",";
 	$sht(i3call=>$var(i3key)) = $var(i3v);
+	$var(i3rk) = "r|" + $var(i3tok);
+	$sht(i3done=>$var(i3rk)) = "route ,";`+cause+`
 	# what the end of the call will need is kept with the dialog too
 	$dlg_var(i3key) = $var(i3key);
 	$dlg_var(i3ci) = $ci;
@@ -126,6 +141,8 @@ route[I3_END_ONCE] {
 	}
 	$sht(i3done=>$var(i3k)) = 1;
 	sht_unlock("i3done=>$var(i3k)");
+	$var(i3rk) = "r|" + $var(i3tok);
+	$sht(i3done=>$var(i3rk)) = $null;
 	$var(i3v) = $sht(i3call=>$var(i3key));
 	if ($var(i3v) != $null && $(var(i3v){s.select,5, }) == $var(i3tok)) {
 		$shtex(i3call=>$var(i3key)) = %d;
@@ -158,6 +175,11 @@ route[I3_RX] {
 		route(I3_SOURCE);
 	}
 	if ($var(i3s) == 1) {
+		# a new call under the Call-ID of one that has ended is not that call's
+		$var(i3rk) = "r|" + $(var(i3v){s.select,5, });
+		if (is_method("INVITE") && $tt == $null && $sht(i3done=>$var(i3rk)) == $null) {
+			return;
+		}
 		route(I3_COPY_IN);
 	}
 }
@@ -224,9 +246,54 @@ route[I3_TX] {
 	$var(i3pi) = $sndto(proto);
 	route(I3_PROTO);
 	$var(i3to) = $var(i3pn) + ":" + $var(i3l) + ":" + $sndto(port);
+	# a call being sent to a trunk (no tag of the far side yet)
+	if ($tt == $null && $(snd(buf){s.select,0, }) == "INVITE") {
+		route(I3_ROUTE);
+	}
 	$var(i3dir) = "out";
 	$var(i3len) = $(snd(buf){s.len});
 	route(I3_SEND);
+}
+
+# route[I3_ROUTE]: where the call is being sent and why (Route), once for each address it goes to: the first as the routing chose it (by the location's answer,
+# the default trunk, or the trunk's own route), a later one because the one before failed, or (route[I3_MOVED]) to the default trunk. The call's value here is
+# "<cause of the next> ,<addresses sent to>," and is gone once the call has ended.
+route[I3_ROUTE] {
+	$var(i3rk) = "r|" + $(var(i3v){s.select,5, });
+	$var(i3d) = "," + $sndto(ip) + ":" + $sndto(port) + ",";
+	sht_lock("i3done=>$var(i3rk)");
+	$var(i3w) = $sht(i3done=>$var(i3rk));
+	if ($var(i3w) == $null) {
+		sht_unlock("i3done=>$var(i3rk)");
+		return;
+	}
+	$var(i3why) = $(var(i3w){s.select,0, });
+	$var(i3p) = $(var(i3w){s.select,1, });
+	if ($(var(i3p){s.replace,$var(i3d),}) != $var(i3p)) {
+		sht_unlock("i3done=>$var(i3rk)");
+		return;
+	}
+	$sht(i3done=>$var(i3rk)) = "failover " + $var(i3p) + $sndto(ip) + ":" + $sndto(port) + ",";
+	sht_unlock("i3done=>$var(i3rk)");
+	# the URI it is sent to is the one in the message as it goes out
+	$var(i3uri) = $(snd(buf){s.select,1, });
+	$var(i3dir) = "route:" + $var(i3why);
+	$var(i3len) = 0;
+	route(I3_SEND);
+}
+
+# route[I3_MOVED]: a call routed by location is moved to the default trunk (its chosen trunk could not take it): the next Route says so.
+route[I3_MOVED] {
+	if ($dlg_var(i3tok) == $null) {
+		return;
+	}
+	$var(i3rk) = "r|" + $dlg_var(i3tok);
+	sht_lock("i3done=>$var(i3rk)");
+	$var(i3w) = $sht(i3done=>$var(i3rk));
+	if ($var(i3w) != $null) {
+		$sht(i3done=>$var(i3rk)) = "overflow " + $(var(i3w){s.select,1, });
+	}
+	sht_unlock("i3done=>$var(i3rk)");
 }
 
 # route[I3_PROTO]: the name of the protocol number $var(i3pi) of a sending address.
@@ -272,6 +339,8 @@ route[I3_SEND] {
 	if ($var(i3dir) == "start" || $var(i3dir) == "end") {
 		# a mark of the call, not a message
 		$var(i3r) = sip_trace_msg("call mark", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
+	} else if ($(var(i3dir){s.substr,0,6}) == "route:") {
+		$var(i3r) = sip_trace_msg("$var(i3uri)", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
 	} else if ($var(i3dir) == "in") {
 		$var(i3r) = sip_trace_msg("$mb", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
 	} else {
@@ -282,7 +351,7 @@ route[I3_SEND] {
 		$var(sk) = "i3_dropped";
 	}
 	route(STAT_INC);
-}`, i3MaxPPS, i3MaxCopy, config.I3Port, config.I3Port, config.I3Port)
+}`, i3MaxPPS, i3MaxCopy, config.I3Port, config.I3Port, config.I3Port, config.I3Port)
 	return b.String()
 }
 

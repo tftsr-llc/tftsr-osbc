@@ -335,3 +335,59 @@ func TestWhatIsQueuedAtAStopIsRead(t *testing.T) {
 		t.Errorf("stopping took %s", d)
 	}
 }
+
+// The LoST sidecar hands its events over whole, on the same port. Only LoST events are taken that way.
+func TestReceiveTakesTheEventsOfTheLoSTSidecar(t *testing.T) {
+	common := i3log.Common{Time: time.Now(), ElementID: "sbc1.example.com", AgencyID: "county.example.org",
+		CallID: "urn:emergency:uid:callid:abcdef0123456789:sbc1.example.com", IncidentID: "urn:emergency:uid:incidentid:0123456789abcdef:sbc1.example.com",
+		IPAddressPort: "192.0.2.9:443", CallIDSIP: "a@b"}
+	body, err := i3log.NewBody("<findService/>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := i3log.NewLostQuery(common, i3log.Outgoing, "urn:emergency:uid:queryid:abc123:sbc1.example.com", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := i3log.NewCallEnd(common, i3log.Incoming, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &taken{}
+	n, conn, stop := receive(t, s)
+	for _, e := range []*i3log.Event{q, end} {
+		b, err := e.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// under another element's or agency's name: not the sidecar of this SBC
+	for _, other := range []i3log.Common{{ElementID: "other.example.com", AgencyID: common.AgencyID}, {ElementID: common.ElementID, AgencyID: "other.example.org"}} {
+		c := common
+		c.ElementID, c.AgencyID = other.ElementID, other.AgencyID
+		e, err := i3log.NewLostQuery(c, i3log.Outgoing, "urn:emergency:uid:queryid:abc124:sbc1.example.com", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := e.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Write([]byte(`{"logEventType":"x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the datagrams", func() bool { return n.Received.Load() == 5 })
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if n.Submitted.Load() != 1 || n.Malformed.Load() != 4 {
+		t.Errorf("submitted %d, malformed %d", n.Submitted.Load(), n.Malformed.Load())
+	}
+}

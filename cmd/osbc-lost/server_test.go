@@ -96,11 +96,15 @@ func TestTheRequestBecomesAQueryAndTheReplyIsTheTrunkAlone(t *testing.T) {
 	h.Set("Lost-Content-Id", "<a@b>")
 	h.Set("Lost-Call-Id", "urn:emergency:uid:callid:abc:sbc.example")
 	h.Set("Lost-Incident-Id", "urn:emergency:uid:incidentid:def:sbc.example")
+	h.Set("Lost-Sip-Call-Id", "abc@192.0.2.1")
 	code, body := post(t, s.URL, h, "<presence/>")
 	if code != http.StatusOK || body != "trunk=psap-a" {
 		t.Fatalf("%d %q", code, body)
 	}
 	m := got.Message
+	if got.SIPCallID != "abc@192.0.2.1" {
+		t.Errorf("SIP Call-ID %q", got.SIPCallID)
+	}
 	if got.Service != "urn:service:sos.fire" || got.CallID != "urn:emergency:uid:callid:abc:sbc.example" || got.IncidentTrackingID != "urn:emergency:uid:incidentid:def:sbc.example" ||
 		!slices.Equal(m.Geolocation, lost.HeaderValues{"<cid:a@b>", "<geo:1,2>"}) || m.GeolocationRouting != "yes" || m.ContentID != "<a@b>" ||
 		m.ContentType != "application/pidf+xml" || string(m.Body) != "<presence/>" {

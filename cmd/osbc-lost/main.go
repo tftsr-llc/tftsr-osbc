@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -122,6 +123,12 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		rc.MaxInFlight = *maxRequests // no more queries than requests
 	}
+	observe, done, err := record(ctx, c, net.JoinHostPort("127.0.0.1", strconv.Itoa(config.I3Port)))
+	if err != nil {
+		return fail(1, err)
+	}
+	defer done()
+	rc.Observe = observe
 	router, err := lost.New(rc)
 	if err != nil {
 		return fail(2, err)

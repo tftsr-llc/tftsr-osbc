@@ -373,10 +373,14 @@ func finish(typ Type, m map[string]any) (*Event, error) {
 	if pair, ok := oneOf[typ]; ok && out[pair[0]] == nil && out[pair[1]] == nil {
 		return nil, fmt.Errorf("i3log: %s or %s is needed", pair[0], pair[1])
 	}
-	p, err := json.Marshal(out)
-	if err != nil {
+	// "<" and ">" are written as they are: the documents an event carries are full of them, and six bytes each would more than double one
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
 		return nil, errors.New("i3log: event cannot be encoded")
 	}
+	p := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(p) > MaxEventBytes {
 		return nil, fmt.Errorf("event: %w (at most %d bytes)", ErrTooLarge, MaxEventBytes)
 	}

@@ -50,11 +50,17 @@ var (
 	urn = regexp.MustCompile(`^urn:emergency:uid:(callid|incidentid):[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$`)
 )
 
+// causes are why a call is sent to a trunk, as the signalling service says it: by the location's answer, to the default trunk because there was none, to
+// the next address after one failed, to the default trunk because the
+// chosen one could not take it, or by the trunk's own route.
+var causes = map[string]bool{"lost": true, "default": true, "failover": true, "overflow": true, "route": true}
+
 // Message is one SIP message of an emergency call, as the signalling service copied it.
 type Message struct {
 	CallID, IncidentID string // the NENA identifiers (URNs)
 	Direction          i3log.Direction
-	Kind               string // "start" or "end" for a mark of the call, "" for a message
+	Kind               string // "start", "end" or "route" for a mark of the call, "" for a message
+	Cause              string // of a "route" mark: why the call was sent there
 	Peer               string // the other element, IP:port
 	Time               time.Time
 	SIPCallID          string
@@ -77,7 +83,7 @@ func Decode(packet []byte) (Message, error) {
 	if len(f) != 4 || f[3] == "" || !strings.HasPrefix(f[1], callPrefix) || !strings.HasPrefix(f[2], incidentPrefix) || !urn.MatchString(f[1]) || !urn.MatchString(f[2]) {
 		return Message{}, ErrMalformed
 	}
-	m.CallID, m.IncidentID, m.SIPCallID = f[1], f[2], callIDText(f[3])
+	m.CallID, m.IncidentID, m.SIPCallID = f[1], f[2], CallIDText(f[3])
 	// the other element is where an incoming message came from and where an outgoing one goes
 	ip4, ip6, port := chunkSourceIP4, chunkSourceIP6, chunkSourcePort
 	switch f[0] {
@@ -88,7 +94,11 @@ func Decode(packet []byte) (Message, error) {
 	case "out":
 		m.Direction, ip4, ip6, port = i3log.Outgoing, chunkDestIP4, chunkDestIP6, chunkDestPort
 	default:
-		return Message{}, ErrMalformed
+		cause, ok := strings.CutPrefix(f[0], "route:")
+		if !ok || !causes[cause] {
+			return Message{}, ErrMalformed
+		}
+		m.Direction, m.Kind, m.Cause, ip4, ip6, port = i3log.Outgoing, "route", cause, chunkDestIP4, chunkDestIP6, chunkDestPort
 	}
 	addr := c[ip4]
 	if len(addr) != net.IPv4len {
@@ -131,8 +141,8 @@ func text(b []byte) string {
 	return out.String()
 }
 
-// callIDText is the Call-ID as an event can hold it: visible ASCII, at most maxCallID bytes. A record with an altered Call-ID is better than none.
-func callIDText(s string) string {
+// CallIDText is the Call-ID as an event can hold it: visible ASCII, at most maxCallID bytes. A record with an altered Call-ID is better than none.
+func CallIDText(s string) string {
 	b := []byte(s[:min(len(s), maxCallID)])
 	for i, c := range b {
 		if c < '!' || c > '~' {
@@ -170,6 +180,8 @@ func (m Message) Event(elementID, agencyID string) (*i3log.Event, error) {
 		return i3log.NewCallStart(common, m.Direction, "")
 	case "end":
 		return i3log.NewCallEnd(common, m.Direction, "")
+	case "route":
+		return i3log.NewRoute(common, m.SIP, m.Cause)
 	}
 	body, err := i3log.NewBody(m.SIP)
 	if err != nil {

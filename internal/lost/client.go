@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"time"
 )
@@ -70,12 +71,18 @@ func transportError(ctx context.Context) error {
 	return errUnreachable
 }
 
-func (r *Router) ask(ctx context.Context, url string, query []byte) (response, error) {
+func (r *Router) ask(ctx context.Context, url string, query []byte) (_ response, failed error) {
+	var peer string
+	if r.observer != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) { peer = c.Conn.RemoteAddr().String() }})
+	}
+	sent := time.Now()
 	a, err := r.post(ctx, url, query)
+	var out response
+	defer func() { r.observe(ctx, url, query, a.body, peer, sent, failed) }()
 	if err != nil {
 		return response{}, err
 	}
-	var out response
 	err = errMalformed
 	if a.isLoST {
 		out, err = parseResponse(a.body)

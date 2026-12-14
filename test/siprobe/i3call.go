@@ -21,7 +21,7 @@ const i3SecondAddress = "10.219.0.9"
 
 // i3Copy is what the test sees of one copy.
 type i3Copy struct {
-	Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string
+	Dir, Kind, Cause, CallID, IncidentID, Peer, SIPCallID, SIP string
 }
 
 type i3Result struct {
@@ -49,6 +49,8 @@ func (e *env) i3Call(name string) string {
 		ruri = "urn:service:test.sos"
 	case "retry": // behind an element that gives the call its identifier: the same one on the retry
 		extra += "Call-Info: " + i3Callid + "\r\n"
+	case "nolocation": // nothing to route by: the default trunk
+		extra = ""
 	case "plain":
 		ruri, extra = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), ""
 	case "large": // longer than what a capture feed copies
@@ -71,16 +73,28 @@ func (e *env) i3Call(name string) string {
 			}
 		}
 	}()
-	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy" || name == "reuse", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
 	close(done)
 	<-read
 	for _, m := range got {
+		if strings.HasPrefix(m, "{") { // an event the LoST sidecar made, whole
+			var ev struct {
+				LogEventType, Direction, CallID, IncidentID, CallIDSIP, IPAddressPort string
+			}
+			if err := json.Unmarshal([]byte(m), &ev); err != nil {
+				r.Bad++
+				continue
+			}
+			r.Copies = append(r.Copies, i3Copy{Dir: ev.Direction, Kind: ev.LogEventType, CallID: ev.CallID, IncidentID: ev.IncidentID, Peer: ev.IPAddressPort,
+				SIPCallID: ev.CallIDSIP, SIP: m})
+			continue
+		}
 		d, err := capture.Decode([]byte(m))
 		if err != nil {
 			r.Bad++
 			continue
 		}
-		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
+		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, Cause: d.Cause, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -92,6 +106,13 @@ func (e *env) i3Call(name string) string {
 // i3Dialog is the call; it returns the step that failed.
 func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
+	var alt *peer // the second address of the trunk a call by location goes to
+	if c.i3Case == "failover" {
+		var err error
+		if alt, err = listen(e.ip, e.ip, psapBPort+2); err != nil {
+			return err.Error()
+		}
+	}
 	if c.i3Case == "retry" { // first an offer the SBC refuses once it has admitted the call: two SDPs
 		const b = "bnd2"
 		part := "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) + "\r\n"
@@ -104,6 +125,18 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 		}
 		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
 		time.Sleep(time.Second)
+	}
+	if c.i3Case == "full" { // another emergency call holds the only place on the trunk the location leads to
+		h := &call{id: c.id + "h", fromTag: "h" + c.id, ip: c.ip, branch: 300}
+		e.caller.send(sbcPort, h.request("INVITE", ruri, "", 1, nil, extra))
+		_, hinv := t.invite(h.id, 6*time.Second)
+		if hinv == "" {
+			return "no INVITE for the holding call"
+		}
+		t.peers["psap-b"].send(sbcPort, fixLength(strings.ReplaceAll(reply(hinv, "200 OK", "th", true), "TRUNKIP", e.ip)))
+		if e.caller.recvMatching(3*time.Second, forCall(h.id, isStatus("200"))) == "" {
+			return "no 200 for the holding call"
+		}
 	}
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	if c.i3Case == "refused" { // the SBC cannot take the call (the test stopped its media relay)
@@ -120,6 +153,34 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if c.i3Case == "moved" { // the trunk refuses before ringing: the call moves to the default trunk, which is busy
+		say(inv, "503 Service Unavailable")
+		second := t.peers["carrier-a"].recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+		if second == "" {
+			return "no INVITE at the default trunk"
+		}
+		t.peers["carrier-a"].send(sbcPort, fixLength(reply(second, "486 Busy Here", tag, false)))
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
+	}
+	if alt != nil { // the trunk's first address refuses, its second is busy
+		say(inv, "503 Service Unavailable")
+		second := alt.recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+		if second == "" {
+			return "no INVITE at the second address"
+		}
+		alt.send(sbcPort, fixLength(reply(second, "486 Busy Here", tag, false)))
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
 	}
 	if c.i3Case == "held" { // the SBC is told to end the call (the test does it); its BYEs are not answered, and the caller hangs up too
 		say(inv, "200 OK")
@@ -165,6 +226,19 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 		}
 		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
 		time.Sleep(time.Second)
+		if c.i3Case == "reuse" { // the caller then places an ordinary call with the same Call-ID and tag
+			c.branch += 400
+			number := fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
+			e.caller.send(sbcPort, c.request("INVITE", number, "", 5, nil, ""))
+			plain := t.peers["carrier-a"].recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+			if plain == "" {
+				return "no INVITE for the ordinary call: " + status(e.caller.recvMatching(time.Second, finalFor(c.id)))
+			}
+			t.peers["carrier-a"].send(sbcPort, fixLength(reply(plain, "486 Busy Here", "tp", false)))
+			e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486")))
+			e.caller.send(sbcPort, c.request("ACK", number, "tp", 5, nil, ""))
+			time.Sleep(time.Second)
+		}
 		return ""
 	}
 	say(inv, "180 Ringing")

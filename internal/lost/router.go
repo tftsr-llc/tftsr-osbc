@@ -96,6 +96,9 @@ type Config struct {
 	MaxStale        time.Duration // 1 h past expiry, only when no server answers; negative: never
 	CacheEntries    int           // 10000
 
+	// Observe, when set, is told of every query put to a server (never of the probes, which carry no location). It must not wait.
+	Observe func(Exchange)
+
 	allowAddr func(netip.Addr) bool // tests only: their server is on loopback
 }
 
@@ -103,6 +106,7 @@ type Config struct {
 type Query struct {
 	Service            string // the call's service URN, or the configured one
 	CallID             string // emergency call identifier (NENA-STA-010), not the SIP Call-ID
+	SIPCallID          string // the SIP Call-ID, for the record of the query only: it is not sent
 	IncidentTrackingID string
 	Message            Message
 }
@@ -115,6 +119,7 @@ func (Query) LogValue() slog.Value { return slog.StringValue(redacted) }
 
 // Router routes emergency calls by location. It is safe for concurrent use.
 type Router struct {
+	observer        func(Exchange)
 	trunks          map[string]string // normalized URI -> trunk name
 	servers         []*server
 	http            *http.Client
@@ -153,6 +158,7 @@ func New(c Config) (*Router, error) {
 	}
 	r := &Router{
 		flights:         map[cacheKey]*flight{},
+		observer:        c.Observe,
 		serverTimeout:   or(c.ServerTimeout, 800*time.Millisecond),
 		totalTimeout:    or(c.TotalTimeout, 1500*time.Millisecond),
 		probeInterval:   or(c.ProbeInterval, 2*time.Second),
@@ -295,6 +301,9 @@ func (r *Router) Route(ctx context.Context, q Query) Decision {
 	body, err := buildFindService(*ex.Location, service, q.CallID, q.IncidentTrackingID)
 	if err != nil {
 		return Decision{reason: ReasonBadService}
+	}
+	if r.observer != nil {
+		ctx = context.WithValue(ctx, callKey{}, q)
 	}
 	out, err := r.query(ctx, key, body)
 	switch {
