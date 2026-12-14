@@ -142,7 +142,7 @@ product_tag="osbc-product-build:${image_id#sha256:}"
 # the tag must name the image that was inspected, not one another process put under the same name in the meantime
 [ "$("$engine" image inspect --format '{{.Id}}' "$product_tag")" = "$image_id" ] || die "the tag $product_tag does not name the product image $image_id"
 iidfile=$work/image.iid
-"$engine" build -q --iidfile "$iidfile" --build-arg "PRODUCT_IMAGE=$product_tag" -t "$name:dev" -f "$here/Containerfile" "$here" >/dev/null
+"$engine" build -q --iidfile "$iidfile" --build-arg "PRODUCT_IMAGE=$product_tag" -t "$name:dev" -f "$here/Containerfile" "$here/.." >/dev/null
 appliance_id=$(cat "$iidfile")
 [ -n "$appliance_id" ] || die "the build did not write an image ID"
 cid=$("$engine" create "$appliance_id")
