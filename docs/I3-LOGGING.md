@@ -30,6 +30,13 @@ Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call
 - The variables are cleared for every request, so a call never inherits another's.
 - Not done: a test call (`urn:service:test.sos`) is not an emergency call to the script and gets no identifiers; the identifiers are not yet kept for the call's events (slice 5).
 
+## The copy from the signalling service (`internal/i3log/capture`)
+
+Slice 5a, nothing calls it yet. The signalling service will mirror each SIP message of an emergency call to the logging service as a HEP 3 datagram over loopback, with
+`i3|<in|out>|<emergency-CallId URN>|<emergency-IncidentId URN>` in the correlation id. `capture.Decode` takes exactly one packet: a packet without the mark is
+`ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type or a Call-ID header is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
+incoming message and the destination of an outgoing one. Bytes that are not UTF-8, and NUL, are replaced by U+FFFD: the record is altered there rather than lost.
+
 ## Delivery
 
 - `POST <base>/LogEvents` with a flat-serialization JWS (`protected`, `payload`, `signature`); `201` carries the `logEventId`. `GET <base>/Versions` returns
