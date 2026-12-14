@@ -2127,10 +2127,27 @@ onreply_route[MEDIA_REPLY] {
 		# whole call); otherwise a retransmission gets the media-less SDP, never the trunk's raw one.
 		$dlg_var(a_sdp) = $null;
 		$dlg_var(a_ct) = $null;
-		if ($var(sdp) == 1 && msg_apply_changes() && $(rb{s.len}) <= 8192) {
-			$dlg_var(a_sdp) = $rb;
-			$dlg_var(a_ct) = $cT;
-			$dlg_var(a_tt) = $tt;
+{{.ReplaySet}}		if ($var(sdp) == 1 && msg_apply_changes()) {
+			if ($(rb{s.len}) <= {{.ReplayMax}}) {
+				$dlg_var(a_sdp) = $rb;
+				$dlg_var(a_ct) = $cT;
+				$dlg_var(a_tt) = $tt;
+			} else if ($T_req($ft) == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
+				# The call's first answer is larger than the trunk may send (max_replay_body): refused like any other answer that is not
+				# relayed, rather than one whose retransmission would arrive without its media and parts. A later answer (a re-INVITE's) is
+				# relayed and not kept: refusing it would leave a call that is up without media.
+				$var(sk) = "replay_too_large";
+				if ($dlg_var(emergency) == "1") {
+					$var(sk) = "replay_too_large_emergency";
+				}
+				route(STAT_INC);
+				route(LOG_OK_R);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "answer body from $si refused: larger than the trunk's max_replay_body\n");
+				}
+				set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+				$dlg_var(endcall) = "1";
+			}
 		}
 		$dlg_var(a_cseq) = $cs;
 		$dlg_var(a_via) = $via1(host) + "|" + $via1(port) + "|" + $via1(branch) + "|" + $via1(received) + "|" + $via1(rport);
@@ -2456,6 +2473,7 @@ type mainData struct {
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
 	CapSet                                                                string   // the statements that put a call in its trunk's profile
+	ReplaySet, ReplayMax                                                  string   // the largest answer kept for retransmissions (trunk max_replay_body)
 	BlockRedirects                                                        string   // the condition that names the trunks whose 3xx answers are refused
 	DispatcherList                                                        string   // where dispatcher.list is installed
 	Routes                                                                bool     // the configuration has routes: the route table is loaded from a file
@@ -2587,6 +2605,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	d.CPS = len(cpsTrunks(c)) > 0
 	d.CapProfiles, d.CapSet = capProfiles(c), capSet(c)
+	d.ReplaySet, d.ReplayMax = replayLimit(c)
 	d.LicenseCap, d.CapProfiles = ent.SessionCap(), strings.TrimSuffix(licenseProfile+";"+d.CapProfiles, ";")
 	d.BlockRedirects = blockRedirects(c)
 	d.DispatcherList = DispatcherListPath
@@ -3064,4 +3083,19 @@ func overflowRoute(c config.Config) string {
 	}
 	b.WriteString("\t$var(ovfno) = 1;\n}\n")
 	return b.String()
+}
+
+// replayLimit is the comparison of the largest answer kept for retransmissions: one number for all trunks unless one lowers it, then a variable set from the
+// call's trunk (which an overflow may have changed since the call was set up).
+func replayLimit(c config.Config) (set, limit string) {
+	var b strings.Builder
+	for _, t := range sortedTrunks(c) {
+		if t.MaxReplayBody != 0 {
+			fmt.Fprintf(&b, "\t\tif ($dlg_var(trunk_id) =~ \"^%s$\") {\n\t\t\t$var(rmax) = %d;\n\t\t}\n", regexp.QuoteMeta(t.Name), t.MaxReplayBody)
+		}
+	}
+	if b.Len() == 0 {
+		return "", strconv.Itoa(config.MaxReplayBody)
+	}
+	return fmt.Sprintf("\t\t$var(rmax) = %d;\n", config.MaxReplayBody) + b.String(), "$var(rmax)"
 }
