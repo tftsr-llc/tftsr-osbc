@@ -11,7 +11,7 @@ Type=oneshot
 # osbc: the spool; osbc-ha: the derived password of the session database of a pair, which osbc-ha-password.service leaves in a file of that group (the key itself is
 # readable by that user alone); ngcp-rtpengine: the relay's configuration, which holds that password and is given to that group (a file may be given to a group its
 # owner is a member of; the unit has no capability to give it to any other)
-SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost
+SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log
 # the time of the last apply (the limit on how often the signalling service is restarted) is kept here
 StateDirectory=osbc-apply
 StateDirectoryMode=0700
@@ -40,7 +40,7 @@ RestrictNamespaces=yes
 RemoveIPC=yes
 PrivateIPC=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig -/etc/osbc-firewall -/etc/NetworkManager/system-connections -/var/lib/osbc-hostnet /var/spool/osbc-apply -/var/lib/osbc-crl -/var/lib/osbc-crl-sources -/etc/osbc-ha-runtime -/etc/valkey -/etc/osbc-journal -/etc/osbc-lost
+ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig -/etc/osbc-firewall -/etc/NetworkManager/system-connections -/var/lib/osbc-hostnet /var/spool/osbc-apply -/var/lib/osbc-crl -/var/lib/osbc-crl-sources -/etc/osbc-ha-runtime -/etc/valkey -/etc/osbc-journal -/etc/osbc-lost -/etc/osbc-i3log
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

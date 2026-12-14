@@ -152,7 +152,7 @@ func TestTheLoSTSidecarIsSetUpByAUnitOfItsOwn(t *testing.T) {
 		return string(b)
 	}
 	apply := unitLines(read("../sbc/osbc-apply.service"))
-	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost"] {
+	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log"] {
 		t.Error("the helper cannot give a file to the sidecar's group")
 	}
 	for line := range apply {

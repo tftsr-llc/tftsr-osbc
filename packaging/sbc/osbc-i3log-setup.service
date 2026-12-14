@@ -1,0 +1,33 @@
+# Installed as /usr/lib/systemd/system/osbc-i3log-setup.service. Started by the apply helper (osbc-apply) when the files of the i3 logging service in
+# /etc/osbc-i3log changed; never enabled. It does nothing but run /usr/sbin/osbc-i3log-setup, whose failure fails the apply.
+[Unit]
+Description=OSBC i3 logging set-up
+Documentation=file:///usr/share/doc/osbc/I3-LOGGING.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-i3log-setup
+TimeoutStartSec=60
+UMask=0022
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

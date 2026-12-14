@@ -59,6 +59,9 @@ var restartJournalCommand = []string{"/usr/bin/systemctl", "start", "osbc-journa
 // network to resolve the servers' names with and does not write unit drop-ins.
 var lostSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-lost-setup.service"}
 
+// i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
+var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
+
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
@@ -128,6 +131,8 @@ type SystemApplier struct {
 	// not (osbc-lost-setup.service). It runs before the signalling service that calls the sidecar is restarted, and after the restart that stops calling
 	// it. Nil does nothing.
 	LoSTSetup func(context.Context) error
+	// I3Setup does the same for the logging service (osbc-i3log-setup.service).
+	I3Setup func(context.Context) error
 
 	journalFailed atomic.Bool
 }
@@ -152,6 +157,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		HAService:         haService,
 		RestartJournal:    func(ctx context.Context) error { return run(ctx, restartJournalCommand) },
 		LoSTSetup:         func(ctx context.Context) error { return run(ctx, lostSetupCommand) },
+		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 	}
 }
 
@@ -297,6 +303,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	if err := addLoSTTLSFiles(a.Root, c, files); err != nil {
 		return err
 	}
+	if err := addI3Files(a.Root, c, files); err != nil {
+		return err
+	}
 	// also for a configuration with no interfaces: a change of the network that waits for its confirmation is undone by it (the revert of a commit
 	// that was made on a configuration with none), and with nothing waiting the host is left alone
 	if a.Network != nil {
@@ -337,21 +346,13 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		*journal = true
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
-	// The sidecar's files are not the signalling service's or the relay's: a change of them alone drops no call.
-	lostChanged := false
-	changed = slices.DeleteFunc(slices.Clone(changed), func(f string) bool {
-		own := slices.Contains(lostFiles, f)
-		lostChanged = lostChanged || own && (f != render.LoSTConfigFile || lostSettings(old[f]) != lostSettings(files[f]))
-		return own
-	})
-	hadLoST := old[render.LoSTConfigFile] != ""
-	lostSetup := func() error {
-		if a.LoSTSetup == nil {
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
-		defer cancel()
-		return a.LoSTSetup(ctx)
+	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.
+	sides := []*sidecar{
+		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
+		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
+	}
+	for _, s := range sides {
+		changed = s.take(changed, old, files)
 	}
 	localRelay := a.RestartMedia != nil && render.LocalRelay(c) // a relay on another host is not ours to restart
 	relayDown := func() bool {
@@ -379,20 +380,38 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		undone = true
 		return why
 	}
-	// lostFailed puts the previous files back after a failed set-up of the sidecar, and sets it up on them.
-	lostFailed := func(why error) error {
-		err := undo(fmt.Errorf("the LoST sidecar was not set up: %w", why))
+	// sideFailed puts the previous files back after a sidecar could not be set up, and sets up on them every sidecar that was set up on the new ones.
+	sideFailed := func(why error) error {
+		err := undo(why)
 		if undone {
-			if e := lostSetup(); e != nil {
-				err = fmt.Errorf("%w; and not on the previous files either: %w", err, e)
+			for _, s := range sides {
+				if !s.tried {
+					continue
+				}
+				if e := s.run(); e != nil {
+					err = fmt.Errorf("%w; and %s was not set up on the previous files either: %w", err, s.what, e)
+				}
 			}
 		}
 		return err
 	}
+	// setUp sets up the sidecars that have something new to read and pass the test.
+	setUp := func(pick func(*sidecar) bool) error {
+		for _, s := range sides {
+			if !s.changed || !pick(s) {
+				continue
+			}
+			s.tried = true
+			if err := s.run(); err != nil {
+				return fmt.Errorf("%s was not set up: %w", s.what, err)
+			}
+		}
+		return nil
+	}
 	// alone: nothing else changes with it, so there is no restart it has to come before
-	if lostChanged && (len(changed) == 0 || len(changed) == 1 && changed[0] == "osbc.nft") {
-		if err := lostSetup(); err != nil {
-			return lostFailed(err)
+	if len(changed) == 0 || len(changed) == 1 && changed[0] == "osbc.nft" {
+		if err := setUp(func(*sidecar) bool { return true }); err != nil {
+			return sideFailed(err)
 		}
 	}
 	if len(changed) == 0 {
@@ -453,14 +472,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		return undo(fmt.Errorf("the firewall rules did not load: %w", err))
 	}
 	// Before the restart: the signalling service must not call a port nobody holds.
-	if c.LoST != nil && lostChanged {
-		if err := lostSetup(); err != nil {
-			err = lostFailed(err)
-			if e := firewallBack(); e != nil {
-				err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
-			}
-			return err
+	if err := setUp(func(s *sidecar) bool { return s.wanted }); err != nil {
+		err = sideFailed(err)
+		if e := firewallBack(); e != nil {
+			err = fmt.Errorf("%w; and the previous firewall rules did not load again: %w", err, e)
 		}
+		return err
 	}
 	// The relay is restarted when its file changed, or when it is not running (an earlier apply may have left it down, and Kamailio
 	// would then start against a relay that is not there).
@@ -515,9 +532,11 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
 		// cannot keep Kamailio (the signalling) down too.
 		var errs []error
-		if lostChanged && undone {
-			if e := lostSetup(); e != nil {
-				errs = append(errs, e)
+		for _, s := range sides {
+			if s.changed && undone {
+				if e := s.run(); e != nil {
+					errs = append(errs, e)
+				}
 			}
 		}
 		if media && !mediaDownOnly { // a relay whose file did not change is not restarted again
@@ -535,10 +554,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		}
 		return err
 	}
-	// LoST routing is gone: the signalling service no longer calls the sidecar, which is stopped. A failure is no reason to undo the change.
-	if c.LoST == nil && hadLoST {
-		if err := lostSetup(); err != nil {
-			log.Printf("cfgstore: the LoST sidecar was not stopped (osbc-lost-setup.service): %v", err)
+	// A section that is gone: the signalling service no longer uses the sidecar, which is stopped. A failure is no reason to undo the change.
+	for _, s := range sides {
+		if !s.wanted && s.had {
+			if err := s.run(); err != nil {
+				log.Printf("cfgstore: %s was not stopped (%s): %v", s.what, s.unit, err)
+			}
 		}
 	}
 	return nil
@@ -568,33 +589,106 @@ var lostFiles = []string{render.LoSTConfigFile, render.LoSTCAFile, render.LoSTCe
 // maxTLSFile bounds a file of a TLS context that is copied.
 const maxTLSFile = 1 << 20
 
-// addLoSTTLSFiles adds to files the sidecar's copies of the files of the TLS context of the LoST servers, read from where the configuration names them
-// under root.
-func addLoSTTLSFiles(root string, c config.Config, files render.Files) error {
-	if c.LoST == nil || c.LoST.TLSContext == "" {
+// i3Files are the generated names of the logging service's files.
+var i3Files = []string{render.I3ConfigFile, render.I3CAFile, render.I3CertificateFile, render.I3PrivateKeyFile, render.I3SigningKeyFile, render.I3SigningCertFile}
+
+// i3Settings is what the logging service reads of its configuration document: the i3_logging section and its TLS context.
+func i3Settings(document string) string {
+	var c config.Config
+	if json.Unmarshal([]byte(document), &c) != nil || c.I3Logging == nil {
+		return document
+	}
+	s := config.Config{I3Logging: c.I3Logging}
+	for _, t := range c.TLSContexts {
+		if t.Name == c.I3Logging.TLSContext {
+			s.TLSContexts = append(s.TLSContexts, t)
+		}
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return document
+	}
+	return string(b)
+}
+
+// sidecar is a service of its own that reads files of its own, made from the configuration (LoST routing, i3 logging): the apply sets it up when what it
+// reads changes, and stops it when its section goes.
+type sidecar struct {
+	what, unit string
+	setup      func(context.Context) error
+	doc        string   // the generated name of its configuration
+	files      []string // the generated names of its files
+	settings   func(string) string
+	wanted     bool // the configuration being applied has its section
+
+	had, changed, tried bool
+}
+
+// take removes the sidecar's files from the changed ones and notes whether what it reads changed.
+func (s *sidecar) take(changed []string, old, files render.Files) []string {
+	s.had = old[s.doc] != ""
+	return slices.DeleteFunc(slices.Clone(changed), func(f string) bool {
+		own := slices.Contains(s.files, f)
+		s.changed = s.changed || own && (f != s.doc || s.settings(old[f]) != s.settings(files[f]))
+		return own
+	})
+}
+
+func (s *sidecar) run() error {
+	if s.setup == nil {
 		return nil
 	}
-	i := slices.IndexFunc(c.TLSContexts, func(t config.TLSContext) bool { return t.Name == c.LoST.TLSContext })
-	if i < 0 {
-		return nil // Validate has refused it
-	}
-	t := c.TLSContexts[i]
-	for name, path := range map[string]string{render.LoSTCAFile: t.CAFile, render.LoSTCertificateFile: t.CertificateFile, render.LoSTPrivateKeyFile: t.PrivateKeyFile} {
+	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	defer cancel()
+	return s.setup(ctx)
+}
+
+// copyFiles adds to files a sidecar's copies (by generated name) of files of the configuration, read from where it names them under root.
+func copyFiles(root, what string, from map[string]string, files render.Files) error {
+	for name, path := range from {
 		if path == "" {
 			continue
 		}
 		f, err := os.Open(filepath.Join(root, path)) //nolint:gosec // a validated file name in /etc/osbc/tls
 		if err != nil {
-			return fmt.Errorf("the TLS context of the LoST servers: %w", err)
+			return fmt.Errorf("%s: %w", what, err)
 		}
 		b, err := io.ReadAll(io.LimitReader(f, maxTLSFile+1))
 		_ = f.Close()
 		if err != nil || len(b) > maxTLSFile {
-			return fmt.Errorf("the TLS context of the LoST servers: %s cannot be read or is too large: %w", path, err)
+			return fmt.Errorf("%s: %s cannot be read or is too large: %w", what, path, err)
 		}
 		files[name] = string(b)
 	}
 	return nil
+}
+
+// tlsContext is the context of that name, or one with no files.
+func tlsContext(c config.Config, name string) config.TLSContext {
+	if i := slices.IndexFunc(c.TLSContexts, func(t config.TLSContext) bool { return t.Name == name }); name != "" && i >= 0 {
+		return c.TLSContexts[i]
+	}
+	return config.TLSContext{}
+}
+
+// addLoSTTLSFiles adds the sidecar's copies of the files of the TLS context of the LoST servers.
+func addLoSTTLSFiles(root string, c config.Config, files render.Files) error {
+	if c.LoST == nil {
+		return nil
+	}
+	t := tlsContext(c, c.LoST.TLSContext)
+	return copyFiles(root, "the TLS context of the LoST servers",
+		map[string]string{render.LoSTCAFile: t.CAFile, render.LoSTCertificateFile: t.CertificateFile, render.LoSTPrivateKeyFile: t.PrivateKeyFile}, files)
+}
+
+// addI3Files adds the logging service's copies of the files of its TLS context and of the signing key and certificate.
+func addI3Files(root string, c config.Config, files render.Files) error {
+	if c.I3Logging == nil {
+		return nil
+	}
+	t, sig := tlsContext(c, c.I3Logging.TLSContext), c.I3Logging.Signing
+	return copyFiles(root, "the files of i3 logging", map[string]string{render.I3CAFile: t.CAFile, render.I3CertificateFile: t.CertificateFile,
+		render.I3PrivateKeyFile: t.PrivateKeyFile, render.I3SigningKeyFile: sig.Key, render.I3SigningCertFile: sig.Cert}, files)
 }
 
 // hostHasLinks checks that the host has what the model of the interfaces names: every link with a role exists and has each of its addresses. The rules

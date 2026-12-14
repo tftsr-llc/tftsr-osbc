@@ -1,8 +1,8 @@
-# i3 logging slice 5b (first part): the osbc-i3log service
+# i3 logging slice 5b: the osbc-i3log service
 
 ## Description
 
-The program that receives the mirrored SIP copies over loopback and delivers them as LogEvents. Packaging and apply wiring follow in their own change.
+The program that receives the mirrored SIP copies over loopback and delivers them as LogEvents, in the image and installed by the apply.
 
 ## Acceptance Criteria
 
@@ -14,7 +14,7 @@ The program that receives the mirrored SIP copies over loopback and delivers the
 
 ## Work Implemented
 
-`internal/i3log/service`, `cmd/osbc-i3log`, unit tests, `docs/I3-LOGGING.md`. Not in the image and not started by anything yet.
+`internal/i3log/service`, `cmd/osbc-i3log`; the renderer's configuration file for the service; deploy targets (group `osbc-i3log`); the apply helper treats it and the LoST sidecar alike (set up before the signalling restart, restarted alone, stopped with its section, undone on failure); units, socket, firewall guard, set-up script, user and image; unit tests. Nothing sends it copies yet.
 
 ## Security review
 
@@ -22,4 +22,4 @@ Three findings, fixed with tests: the daemon bound the port itself when no socke
 
 ## Testing Needed
 
-Unit (image, unit, firewall guard) and live tests with the signalling side (slices 5b second part and 5c).
+A built image under systemd (units, socket, guard, apply), and live tests with the signalling side (slice 5c).
