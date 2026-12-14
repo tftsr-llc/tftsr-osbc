@@ -49,7 +49,11 @@ write the whole mark). There is no queue (a
 datagram to this host does not wait).
 
 **CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer, when the SBC refuses it
-without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it. Counters `i3_copied` and `i3_dropped`.
+without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it.
+
+**Route.** Each time an emergency or test call is sent to a trunk address for the first time, a `Route` event records the Request-URI as it was sent
+(`recipientUri`; a call that keeps its service URN names that, and `ipAddressPort` says where it went) and why (`cause`): `lost` (the trunk the location
+answer chose), `default` (routed by location, no answer to go by), `route` (not routed by location), `failover` (the address before failed). Counters `i3_copied` and `i3_dropped`.
 
 Limits:
 - With a capture feed that has an `auth_key_file`, the sending module puts that password in these copies too (it has one setting for all it sends). They go over loopback to
@@ -268,7 +272,7 @@ without network access needs the module cache or a vendor directory (`go mod ven
 ## Order of work
 
 1. Configuration and gates.
-2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events.
+2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (route events done).
 7. Alarms and docs.
 
 The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.

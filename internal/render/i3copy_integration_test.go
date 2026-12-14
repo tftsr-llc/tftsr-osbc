@@ -21,7 +21,7 @@ import (
 type i3Got struct {
 	Failed, ID string
 	Bad        int
-	Copies     []struct{ Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string }
+	Copies     []struct{ Dir, Kind, Cause, CallID, IncidentID, Peer, SIPCallID, SIP string }
 }
 
 const i3Second = "10.219.0.9"
@@ -305,5 +305,41 @@ func TestARetriedCallHasItsOwnEndInTheRecord(t *testing.T) {
 	r := i3Call(t, s, "retry")
 	if starts, ends := i3Marks(r); starts != 2 || ends != 2 {
 		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+// The record says where a call was sent and why (Route): once for each address it went to, naming the URI it was sent to there.
+func TestTheRecordSaysWhereACallWasSent(t *testing.T) {
+	s := startI3(t, func(c *config.Config) {
+		c.Trunks[1].Alternates = []config.Alternate{{Host: c.Listen.Address, Port: 5083}}
+	})
+	for _, c := range []struct {
+		name   string
+		causes []string
+	}{
+		{"emergency", []string{"lost"}},
+		{"nolocation", []string{"default"}},
+		{"failover", []string{"lost", "failover"}},
+		{"plain", nil},
+	} {
+		r := i3Call(t, s, c.name)
+		var causes, sent, routed []string
+		for _, m := range r.Copies {
+			switch {
+			case m.Kind == "route":
+				causes = append(causes, m.Cause)
+				routed = append(routed, m.Peer)
+				if m.Dir != "outgoing" || !strings.HasPrefix(m.SIP, "sip:") && !strings.HasPrefix(m.SIP, "urn:") || strings.ContainsAny(m.SIP, " \r\n") {
+					t.Errorf("%s: a route %q to %q", c.name, m.Dir, m.SIP)
+				}
+			case m.Kind == "" && m.Dir == "outgoing" && strings.HasPrefix(m.SIP, "INVITE "):
+				if !slices.Contains(sent, m.Peer) {
+					sent = append(sent, m.Peer)
+				}
+			}
+		}
+		if !slices.Equal(causes, c.causes) || !slices.Equal(routed, sent) {
+			t.Errorf("%s: routes %q to %q, the INVITE went to %q", c.name, causes, routed, sent)
+		}
 	}
 }

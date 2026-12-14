@@ -21,7 +21,7 @@ const i3SecondAddress = "10.219.0.9"
 
 // i3Copy is what the test sees of one copy.
 type i3Copy struct {
-	Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string
+	Dir, Kind, Cause, CallID, IncidentID, Peer, SIPCallID, SIP string
 }
 
 type i3Result struct {
@@ -49,6 +49,8 @@ func (e *env) i3Call(name string) string {
 		ruri = "urn:service:test.sos"
 	case "retry": // behind an element that gives the call its identifier: the same one on the retry
 		extra += "Call-Info: " + i3Callid + "\r\n"
+	case "nolocation": // nothing to route by: the default trunk
+		extra = ""
 	case "plain":
 		ruri, extra = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), ""
 	case "large": // longer than what a capture feed copies
@@ -80,7 +82,7 @@ func (e *env) i3Call(name string) string {
 			r.Bad++
 			continue
 		}
-		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
+		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, Cause: d.Cause, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -92,6 +94,13 @@ func (e *env) i3Call(name string) string {
 // i3Dialog is the call; it returns the step that failed.
 func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
+	var alt *peer // the second address of the trunk a call by location goes to
+	if c.i3Case == "failover" {
+		var err error
+		if alt, err = listen(e.ip, e.ip, psapBPort+2); err != nil {
+			return err.Error()
+		}
+	}
 	if c.i3Case == "retry" { // first an offer the SBC refuses once it has admitted the call: two SDPs
 		const b = "bnd2"
 		part := "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) + "\r\n"
@@ -120,6 +129,20 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if alt != nil { // the trunk's first address refuses, its second is busy
+		say(inv, "503 Service Unavailable")
+		second := alt.recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+		if second == "" {
+			return "no INVITE at the second address"
+		}
+		alt.send(sbcPort, fixLength(reply(second, "486 Busy Here", tag, false)))
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
 	}
 	if c.i3Case == "held" { // the SBC is told to end the call (the test does it); its BYEs are not answered, and the caller hangs up too
 		say(inv, "200 OK")

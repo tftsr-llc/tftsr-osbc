@@ -50,11 +50,16 @@ var (
 	urn = regexp.MustCompile(`^urn:emergency:uid:(callid|incidentid):[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$`)
 )
 
+// causes are why a call is sent to a trunk, as the signalling service says it: by the location's answer, to the default trunk because there was none, to
+// the next address or trunk after one failed, or by the trunk's own route.
+var causes = map[string]bool{"lost": true, "default": true, "failover": true, "route": true}
+
 // Message is one SIP message of an emergency call, as the signalling service copied it.
 type Message struct {
 	CallID, IncidentID string // the NENA identifiers (URNs)
 	Direction          i3log.Direction
-	Kind               string // "start" or "end" for a mark of the call, "" for a message
+	Kind               string // "start", "end" or "route" for a mark of the call, "" for a message
+	Cause              string // of a "route" mark: why the call was sent there
 	Peer               string // the other element, IP:port
 	Time               time.Time
 	SIPCallID          string
@@ -88,7 +93,11 @@ func Decode(packet []byte) (Message, error) {
 	case "out":
 		m.Direction, ip4, ip6, port = i3log.Outgoing, chunkDestIP4, chunkDestIP6, chunkDestPort
 	default:
-		return Message{}, ErrMalformed
+		cause, ok := strings.CutPrefix(f[0], "route:")
+		if !ok || !causes[cause] {
+			return Message{}, ErrMalformed
+		}
+		m.Direction, m.Kind, m.Cause, ip4, ip6, port = i3log.Outgoing, "route", cause, chunkDestIP4, chunkDestIP6, chunkDestPort
 	}
 	addr := c[ip4]
 	if len(addr) != net.IPv4len {
@@ -170,6 +179,8 @@ func (m Message) Event(elementID, agencyID string) (*i3log.Event, error) {
 		return i3log.NewCallStart(common, m.Direction, "")
 	case "end":
 		return i3log.NewCallEnd(common, m.Direction, "")
+	case "route":
+		return i3log.NewRoute(common, m.SIP, m.Cause)
 	}
 	body, err := i3log.NewBody(m.SIP)
 	if err != nil {
