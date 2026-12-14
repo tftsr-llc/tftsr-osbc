@@ -6,7 +6,8 @@
 # /etc/osbc-i3log. It writes its spool (/var/lib/osbc-i3log) and its status (/run/osbc-i3log) and nothing else.
 #
 # Who may send to it: the signalling service alone (osbc-i3log-guard.nft, loaded as root before the service, which does not start without it). The network
-# is open to it (the Logging Services, and name servers when they are names), except link-local addresses; the client refuses those and loopback itself.
+# is open to it (the Logging Services, and name servers when they are names), except loopback and link-local addresses: a service that was taken over must
+# not reach the media relay's or Kamailio's local ports. (The socket it is handed keeps the socket unit's rules, so it still receives over loopback.)
 
 [Unit]
 Description=OSBC NENA i3 logging service
@@ -74,7 +75,7 @@ PrivateUsers=yes
 KeyringMode=private
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6
-IPAddressDeny=link-local
+IPAddressDeny=localhost link-local
 # it binds nothing: the socket unit hands it its port
 SocketBindDeny=any
 

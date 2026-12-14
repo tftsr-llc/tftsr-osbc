@@ -7,10 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -115,4 +118,68 @@ func TestTheLoggingServiceGetsCopiesOfItsTLSAndSigningFiles(t *testing.T) {
 			t.Errorf("%s: %v %v", name, fi, err)
 		}
 	}
+}
+
+// A rules change alone sets the sidecar up before the rules load: when they do not load, the previous files come back and the sidecar is set up on them.
+func TestRulesThatDoNotLoadSetTheSidecarUpAgainOnThePreviousFiles(t *testing.T) {
+	a, _, f := newFirewallApplier(t)
+	a.Entitlements = func() license.Entitlements {
+		e := license.Free()
+		e.Features = append(e.Features, license.FeatureNENA, license.FeatureLoST)
+		return e
+	}
+	var seen []int
+	a.I3Setup = func(context.Context) error {
+		b, err := os.ReadFile(filepath.Join(a.Root, "etc/osbc-i3log/osbc.json"))
+		if err != nil {
+			return err
+		}
+		c, err := config.Parse(strings.NewReader(string(b)))
+		if err != nil {
+			return err
+		}
+		seen = append(seen, c.I3Logging.SpoolMaxMB)
+		return nil
+	}
+	with := func(mb int, source string) config.Config {
+		c, i := netCfg(5060), i3ApplyCfg()
+		c.Emergency, c.I3Logging = i.Emergency, i.I3Logging
+		c.I3Logging.SpoolMaxMB = mb
+		c.Interfaces[0].AllowedSources = []string{source}
+		return c
+	}
+	if err := a.Apply(with(100, "10.0.0.0/24")); err != nil {
+		t.Fatal(err)
+	}
+	seen, f.loadErr = nil, errors.New("nft said no")
+	if err := a.Apply(with(200, "10.0.1.0/24")); err == nil {
+		t.Fatal("applied")
+	}
+	if !slices.Equal(seen, []int{200, 100}) {
+		t.Errorf("the service was set up on %v, want the new then the previous", seen)
+	}
+}
+
+// A sidecar whose section is going is left alone when the signalling service does not restart: it still runs on what it has.
+func TestAFailedRestartDoesNotTouchASidecarThatWasBeingRemoved(t *testing.T) {
+	a, ran, _, _ := i3Applier(t)
+	if err := a.Apply(i3ApplyCfg()); err != nil {
+		t.Fatal(err)
+	}
+	*ran = nil
+	fails := 1
+	a.Restart = func(context.Context) error {
+		*ran = append(*ran, "kamailio")
+		if fails > 0 {
+			fails--
+			return errors.New("did not start")
+		}
+		return nil
+	}
+	without := i3ApplyCfg()
+	without.I3Logging = nil
+	if err := a.Apply(without); err == nil {
+		t.Fatal("applied")
+	}
+	wantRan(t, ran, "kamailio", "kamailio")
 }

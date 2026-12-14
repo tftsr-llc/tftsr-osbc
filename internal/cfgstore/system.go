@@ -447,7 +447,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	}
 	if len(changed) == 1 && fwChanged {
 		if err := loadFirewall(); err != nil {
-			return undo(fmt.Errorf("the firewall rules did not load: %w", err))
+			return sideFailed(fmt.Errorf("the firewall rules did not load: %w", err))
 		}
 		return nil
 	}
@@ -533,7 +533,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		// cannot keep Kamailio (the signalling) down too.
 		var errs []error
 		for _, s := range sides {
-			if s.changed && undone {
+			if s.tried && undone {
 				if e := s.run(); e != nil {
 					errs = append(errs, e)
 				}

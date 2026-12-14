@@ -303,27 +303,35 @@ func TestLoadRefusesAPrivateKeyOthersCanReadAndFilesThatAreNotFiles(t *testing.T
 	}
 }
 
-// stopping is a socket whose one datagram arrives as the service is told to stop.
-type stopping struct {
-	net.PacketConn
-	stop func()
-	b    []byte
-}
-
-func (s *stopping) ReadFrom(p []byte) (int, net.Addr, error) {
-	s.stop()
-	return copy(p, s.b), nil, nil
-}
-
-func (s *stopping) SetReadDeadline(time.Time) error { return nil }
-
-func TestADatagramReadAsTheServiceStopsIsNotLost(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	to, n := &taken{}, &Counters{}
-	if err := Receive(ctx, &stopping{stop: cancel, b: copyOf(goodMark, "BYE sip:a SIP/2.0\r\n\r\n")}, to, "sbc1.example.com", "a.example.org", n); err != nil {
+// What is waiting on the socket when the service is told to stop is read before it ends: a socket unit throws it away once the process has gone.
+func TestWhatIsQueuedAtAStopIsRead(t *testing.T) {
+	l, err := net.ListenPacket("udp", "127.0.0.1:0") //nolint:noctx // test
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(to.all()) != 1 || n.Submitted.Load() != 1 {
-		t.Errorf("%d events, %d submitted", len(to.all()), n.Submitted.Load())
+	defer func() { _ = l.Close() }()
+	c, err := net.Dial("udp", l.LocalAddr().String()) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	const queued = 20
+	for range queued {
+		if _, err := c.Write(copyOf(goodMark, "BYE sip:a SIP/2.0\r\n\r\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // they are in the socket's buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	to, n, started := &taken{}, &Counters{}, time.Now()
+	if err := Receive(ctx, l, to, "sbc1.example.com", "a.example.org", n); err != nil {
+		t.Fatal(err)
+	}
+	if len(to.all()) != queued {
+		t.Errorf("%d of %d read", len(to.all()), queued)
+	}
+	if d := time.Since(started); d > 5*time.Second {
+		t.Errorf("stopping took %s", d)
 	}
 }

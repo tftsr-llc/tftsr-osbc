@@ -44,11 +44,15 @@ type Counters struct {
 // maxDatagram is the largest datagram there is: a copy is never cut off.
 const maxDatagram = 65535
 
+// drainFor is how long a stopping service goes on reading what was queued.
+const drainFor = 500 * time.Millisecond
+
 // Receive reads copies from conn until ctx ends (nil) or conn cannot be read. It never waits for a Logging Service or a disk: the spool takes an event
 // into memory or drops it.
 func Receive(ctx context.Context, conn net.PacketConn, to Submitter, elementID, agencyID string, n *Counters) error {
-	// a read that is waiting ends when the context does
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Unix(1, 0)) })
+	// once the context has ended, what is already queued on the socket is still read (a socket unit throws it away when the process has gone), for
+	// drainFor at most
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now().Add(drainFor)) })
 	defer stop()
 	buf := make([]byte, maxDatagram)
 	for {
@@ -59,13 +63,8 @@ func Receive(ctx context.Context, conn net.PacketConn, to Submitter, elementID, 
 			}
 			return fmt.Errorf("reading the copies: %w", err)
 		}
-		// a datagram that was read as the service stops is handled all the same
-		last := ctx.Err() != nil
 		n.Received.Add(1)
 		handle(buf[:l], to, elementID, agencyID, n)
-		if last {
-			return nil
-		}
 	}
 }
 

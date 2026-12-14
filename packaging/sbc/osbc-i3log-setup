@@ -13,3 +13,6 @@ fi
 # the port first: the signalling service must never send to a port that another user could hold
 systemctl start osbc-i3log.socket
 systemctl restart osbc-i3log.service
+# the check above ran as root: a service that cannot read its files as its own user ends at once, which a restart does not report
+sleep "${OSBC_I3LOG_SETTLE:-2}"
+systemctl is-active --quiet osbc-i3log.service

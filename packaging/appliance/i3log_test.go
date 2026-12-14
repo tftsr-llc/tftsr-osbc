@@ -38,7 +38,7 @@ func TestTheLoggingServiceUnitIsHardened(t *testing.T) {
 		"StateDirectory=osbc-i3log", "StateDirectoryMode=0700", "RuntimeDirectory=osbc-i3log", "RuntimeDirectoryMode=0750", "UMask=0077", "LimitCORE=0",
 		"ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft", "PartOf=nftables.service", "ReloadPropagatedFrom=nftables.service",
 		"ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft",
-		"IPAddressDeny=link-local", "SocketBindDeny=any",
+		"IPAddressDeny=localhost link-local", "SocketBindDeny=any",
 		"CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
 		"PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"ProtectHostname=yes", "ProtectClock=yes", "ProtectProc=invisible", "ProcSubset=pid", "PrivateIPC=yes", "RemoveIPC=yes", "PrivateUsers=yes",
@@ -64,7 +64,8 @@ func TestTheLoggingPortIsHeldAndOnlyTheSignallingServiceSendsToIt(t *testing.T) 
 
 func TestTheLoggingServiceIsSetUpByAUnitOfItsOwn(t *testing.T) {
 	wantLines(t, "../sbc/osbc-i3log-setup.service", "Type=oneshot", "ExecStart=/usr/sbin/osbc-i3log-setup", "CapabilityBoundingSet=",
-		"NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes")
+		"NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+		"PrivateNetwork=yes", "IPAddressDeny=any", "RestrictAddressFamilies=AF_UNIX")
 	apply := unitLines(readFile(t, "../sbc/osbc-apply.service"))
 	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log"] {
 		t.Error("the helper cannot give a file to the logging service's group")
@@ -120,7 +121,7 @@ func TestTheLoggingSetupScript(t *testing.T) {
 	run := func(env ...string) (string, error) {
 		_ = os.Remove(calls)
 		cmd := exec.Command("sh", "../sbc/osbc-i3log-setup") //nolint:noctx // a test
-		cmd.Env = append(os.Environ(), append([]string{"PATH=" + dir + ":" + os.Getenv("PATH"), "OSBC_I3LOG_BIN=" + filepath.Join(dir, "osbc-i3log"), "OSBC_I3LOG_CONFIG=" + conf}, env...)...)
+		cmd.Env = append(os.Environ(), append([]string{"PATH=" + dir + ":" + os.Getenv("PATH"), "OSBC_I3LOG_BIN=" + filepath.Join(dir, "osbc-i3log"), "OSBC_I3LOG_CONFIG=" + conf, "OSBC_I3LOG_SETTLE=0"}, env...)...)
 		out, err := cmd.CombinedOutput()
 		b, _ := os.ReadFile(calls) //nolint:gosec // the test's own file
 		t.Logf("%s", out)
@@ -132,10 +133,16 @@ func TestTheLoggingSetupScript(t *testing.T) {
 	if err := os.WriteFile(conf, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := "osbc-i3log check -config " + conf + " -tls-dir " + dir + "\nsystemctl start osbc-i3log.socket\nsystemctl restart osbc-i3log.service\n"
+	want := "osbc-i3log check -config " + conf + " -tls-dir " + dir + "\nsystemctl start osbc-i3log.socket\nsystemctl restart osbc-i3log.service\nsystemctl is-active --quiet osbc-i3log.service\n"
 	if got, err := run(); err != nil || got != want {
 		t.Errorf("with a configuration: %v %q, want %q", err, got, want)
 	}
+	// a service that ended right after it was started fails the set-up, and with it the apply
+	stub("systemctl", `[ "$1" != is-active ]`+"\n")
+	if _, err := run(); err == nil {
+		t.Error("a service that did not stay up passed")
+	}
+	stub("systemctl", "")
 	if got, err := run("FAIL=1"); err == nil || strings.Contains(got, "systemctl") {
 		t.Errorf("a configuration the service refuses: %v %q", err, got)
 	}

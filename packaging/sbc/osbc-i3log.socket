@@ -10,7 +10,7 @@ ConditionPathExists=/etc/osbc-i3log/osbc.json
 [Socket]
 ExecStartPre=/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft
 ListenDatagram=127.0.0.1:8097
-# copies wait here while the service restarts
+# copies wait here while the process is busy. A restart of the service empties it (FlushPending): a stopping service first reads what is queued.
 ReceiveBuffer=8M
 # a service that cannot start must neither free the port nor be started again and again for the same waiting datagrams
 FlushPending=yes

@@ -16,9 +16,10 @@ SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log
 StateDirectory=osbc-apply
 StateDirectoryMode=0700
 ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
-# the check (30 s), the question whether the relay runs (10 s) and up to four restarts (Kamailio and the media relay, and again on the
-# previous files; 90 s each at most): 400 s, with margin
-TimeoutStartSec=600
+# the longest apply: the network (90 s), the check (30 s), the firewall rules (30 s), the question whether the relay runs (10 s), the set-up of the two
+# sidecars (90 s each at most) and the restarts of the media relay and Kamailio (90 s each); and back again on the previous files: the rules, the two
+# sidecars and the two restarts. 790 s, with margin
+TimeoutStartSec=900
 UMask=0022
 
 # What it needs is to write /etc/kamailio, /etc/rtpengine, /etc/sysconfig, /etc/osbc-firewall (the firewall rules: osbc-firewall.service loads them, so the helper needs no capability) and /etc/osbc-journal (the retention of the journal, logging.retention_days: a number: osbc-journal-retention.service, which the helper starts through systemd, makes the drop-in of journald from it; the helper may not write the drop-ins of journald), run kamailio -c and ask systemd to restart a service. It is root because
