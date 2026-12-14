@@ -60,7 +60,9 @@ route[I3_START] {
 	}
 	$var(i3key) = $(ci{s.md5});
 	route(I3_SIDES);
-	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " " + $var(i3from) + " " + $var(i3to) + " ," + $si + ",";
+	# this admission's own mark: a retry has the same Call-ID, and behind an element that names the call the same identifiers
+	$var(i3tok) = "" + $Ts + "." + $pp + "." + $mi;
+	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " " + $var(i3from) + " " + $var(i3to) + " " + $var(i3tok) + " ," + $si + ",";
 	$sht(i3call=>$var(i3key)) = $var(i3v);
 	# what the end of the call will need is kept with the dialog too
 	$dlg_var(i3key) = $var(i3key);
@@ -69,6 +71,7 @@ route[I3_START] {
 	$dlg_var(i3i) = $var(i3i);
 	$dlg_var(i3from) = $var(i3from);
 	$dlg_var(i3to) = $var(i3to);
+	$dlg_var(i3tok) = $var(i3tok);
 	$var(i3dir) = "in";
 	$var(i3len) = $ml;
 	route(I3_SEND);
@@ -89,6 +92,7 @@ route[I3_END] {
 	$var(i3i) = $dlg_var(i3i);
 	$var(i3from) = $dlg_var(i3from);
 	$var(i3to) = $dlg_var(i3to);
+	$var(i3tok) = $dlg_var(i3tok);
 	route(I3_END_ONCE);
 }
 
@@ -107,13 +111,14 @@ route[I3_END_LOCAL] {
 	$var(i3i) = $(var(i3v){s.select,2, });
 	$var(i3from) = $(var(i3v){s.select,3, });
 	$var(i3to) = $(var(i3v){s.select,4, });
+	$var(i3tok) = $(var(i3v){s.select,5, });
 	route(I3_END_ONCE);
 }
 
-# route[I3_END_ONCE]: one CallEnd a call, however many ways its end is seen (a BYE of each side, the SBC's own and then the peer's). A newer call that reused the
+# route[I3_END_ONCE]: one CallEnd an admitted call, however many ways its end is seen (a BYE of each side, the SBC's own and then the peer's). A newer call that reused the
 # Call-ID keeps its entry: only the entry of the call that ended is shortened.
 route[I3_END_ONCE] {
-	$var(i3k) = $var(i3key) + "|" + $var(i3c);
+	$var(i3k) = $var(i3key) + "|" + $var(i3tok);
 	sht_lock("i3done=>$var(i3k)");
 	if ($sht(i3done=>$var(i3k)) != $null) {
 		sht_unlock("i3done=>$var(i3k)");
@@ -122,7 +127,7 @@ route[I3_END_ONCE] {
 	$sht(i3done=>$var(i3k)) = 1;
 	sht_unlock("i3done=>$var(i3k)");
 	$var(i3v) = $sht(i3call=>$var(i3key));
-	if ($var(i3v) != $null && $(var(i3v){s.select,1, }) == $var(i3c)) {
+	if ($var(i3v) != $null && $(var(i3v){s.select,5, }) == $var(i3tok)) {
 		$shtex(i3call=>$var(i3key)) = %d;
 	}
 	$var(i3v) = "- " + $var(i3c) + " " + $var(i3i);
@@ -146,7 +151,7 @@ route[I3_RX] {
 	if ($ft != $var(i3t) && $tt != $var(i3t)) {
 		return;
 	}
-	$var(i3p) = $(var(i3v){s.select,5, });
+	$var(i3p) = $(var(i3v){s.select,6, });
 	$var(i3q) = "," + $si + ",";
 	$var(i3s) = 1;
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
@@ -194,12 +199,12 @@ route[I3_TX] {
 	}
 	# an address the call is sent to is one it may be heard from. Written only when it is new: a write starts the entry's life again.
 	$var(i3q) = "," + $sndto(ip) + ",";
-	$var(i3p) = $(var(i3v){s.select,5, });
+	$var(i3p) = $(var(i3v){s.select,6, });
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
 		# read again under the lock: another send of the call may be adding one
 		sht_lock("i3call=>$var(i3key)");
 		$var(i3w) = $sht(i3call=>$var(i3key));
-		$var(i3p) = $(var(i3w){s.select,5, });
+		$var(i3p) = $(var(i3w){s.select,6, });
 		if ($var(i3w) != $null && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
 			$sht(i3call=>$var(i3key)) = $var(i3w) + $sndto(ip) + ",";
 		}

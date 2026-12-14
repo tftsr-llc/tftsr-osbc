@@ -47,6 +47,8 @@ func (e *env) i3Call(name string) string {
 	switch name {
 	case "test":
 		ruri = "urn:service:test.sos"
+	case "retry": // behind an element that gives the call its identifier: the same one on the retry
+		extra += "Call-Info: " + i3Callid + "\r\n"
 	case "plain":
 		ruri, extra = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), ""
 	case "large": // longer than what a capture feed copies
@@ -90,6 +92,19 @@ func (e *env) i3Call(name string) string {
 // i3Dialog is the call; it returns the step that failed.
 func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
+	if c.i3Case == "retry" { // first an offer the SBC refuses once it has admitted the call: two SDPs
+		const b = "bnd2"
+		part := "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) + "\r\n"
+		bad := c.request("INVITE", ruri, "", 1, nil, extra)
+		head, _, _ := strings.Cut(bad, "\r\nContent-Type: application/sdp")
+		body := part + part + "--" + b + "--\r\n"
+		e.caller.send(sbcPort, head+"\r\nContent-Type: multipart/mixed;boundary="+b+"\r\nContent-Length: "+strconv.Itoa(len(body))+"\r\n\r\n"+body)
+		if got := e.caller.recvMatching(5*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 488") {
+			return "the first offer was not refused: " + status(got)
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
+		time.Sleep(time.Second)
+	}
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	if c.i3Case == "refused" { // the SBC cannot take the call (the test stopped its media relay)
 		if got := e.caller.recvMatching(10*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 503") {

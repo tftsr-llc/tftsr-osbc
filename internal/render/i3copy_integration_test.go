@@ -298,3 +298,12 @@ var (
 	i3HEntry = regexp.MustCompile(`h_entry:\s*(\d+)`)
 	i3HID    = regexp.MustCompile(`h_id:\s*(\d+)`)
 )
+
+// A retry after a refusal has the same Call-ID and, behind an element that names the call, the same identifier: each attempt has its start and its end.
+func TestARetriedCallHasItsOwnEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	r := i3Call(t, s, "retry")
+	if starts, ends := i3Marks(r); starts != 2 || ends != 2 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
