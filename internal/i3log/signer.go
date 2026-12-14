@@ -60,10 +60,10 @@ var (
 	errChainFile = errors.New("i3log: the certificate file cannot be read or holds no usable certificate chain")
 )
 
-// readBounded reads a file of at most maxKeyFile bytes. A private file (the key) must be a regular file that is not writable by group or others and
+// ReadKeyFile reads a file of at most maxKeyFile bytes. A private file (the key) must be a regular file that is not writable by group or others and
 // not readable by others, owned by the service's user or root. A symbolic link is followed (a Kubernetes secret mount is made of them) and the file it
 // reaches is what is checked.
-func readBounded(path string, private bool) ([]byte, error) {
+func ReadKeyFile(path string, private bool) ([]byte, error) {
 	flags := os.O_RDONLY | syscall.O_NONBLOCK // a pipe must not hold the start
 	f, err := os.OpenFile(path, flags, 0)     //nolint:gosec // an operator-configured file
 	if err != nil {
@@ -183,7 +183,7 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 			return nil, err
 		}
 	}
-	kb, err := readBounded(c.KeyFile, true)
+	kb, err := ReadKeyFile(c.KeyFile, true)
 	if err != nil {
 		return nil, errKeyFile
 	}
@@ -191,7 +191,7 @@ func LoadSigner(c SignerConfig) (*Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	cb, err := readBounded(c.ChainFile, false)
+	cb, err := ReadKeyFile(c.ChainFile, false)
 	if err != nil {
 		return nil, errChainFile
 	}

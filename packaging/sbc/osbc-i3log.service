@@ -1,0 +1,83 @@
+# Installed as /usr/lib/systemd/system/osbc-i3log.service. The NENA i3 logging service (docs/I3-LOGGING.md): it takes the copies of the SIP messages of
+# emergency calls from the signalling service over loopback (127.0.0.1:8097) and posts them as LogEvents to the Logging Services, keeping on disk what is not
+# delivered yet. It is enabled in the image and stays inert until a configuration with an i3_logging section is installed as /etc/osbc-i3log/osbc.json.
+#
+# It runs as a user of its own with no other group. The configuration and the copies of its TLS and signing files are root's, read through its group, in
+# /etc/osbc-i3log. It writes its spool (/var/lib/osbc-i3log) and its status (/run/osbc-i3log) and nothing else.
+#
+# Who may send to it: the signalling service alone (osbc-i3log-guard.nft, loaded as root before the service, which does not start without it). The network
+# is open to it (the Logging Services, and name servers when they are names), except loopback and link-local addresses: a service that was taken over must
+# not reach the media relay's or Kamailio's local ports. (The socket it is handed keeps the socket unit's rules, so it still receives over loopback.)
+
+[Unit]
+Description=OSBC NENA i3 logging service
+Documentation=file:///usr/share/doc/osbc/I3-LOGGING.md
+After=network-online.target nftables.service firewalld.service osbc-firewall.service
+Wants=network-online.target
+Requires=osbc-i3log.socket
+After=osbc-i3log.socket
+StartLimitIntervalSec=0
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+ConditionPathExists=/etc/osbc-i3log/osbc.json
+
+[Service]
+Type=simple
+User=osbc-i3log
+Group=osbc-i3log
+ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft
+Sockets=osbc-i3log.socket
+ExecStart=/usr/sbin/osbc-i3log run
+ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft
+Restart=on-failure
+# exit status 2 is a mistake in the arguments, the configuration or its files: restarting cannot cure it
+RestartPreventExitStatus=2
+RestartSec=2s
+# the events in memory are written to the spool at a stop
+TimeoutStopSec=30s
+StateDirectory=osbc-i3log
+StateDirectoryMode=0700
+RuntimeDirectory=osbc-i3log
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+# calls' data is in memory
+LimitCORE=0
+MemoryMax=512M
+Environment=GOMEMLIMIT=384MiB
+TasksMax=256
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+PrivateUsers=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=localhost link-local
+# it binds nothing: the socket unit hands it its port
+SocketBindDeny=any
+
+[Install]
+WantedBy=multi-user.target

@@ -14,7 +14,7 @@ func TestALongRunningResponseOutlastsTheSpoolWait(t *testing.T) {
 	if longRunningWrite <= applyspool.DefaultTimeout {
 		t.Errorf("write deadline %s <= the spool's wait %s", longRunningWrite, applyspool.DefaultTimeout)
 	}
-	if applyspool.DefaultTimeout <= 10*time.Minute {
-		t.Errorf("the spool's wait %s is not longer than the helper's 600 s", applyspool.DefaultTimeout)
+	if applyspool.DefaultTimeout <= 15*time.Minute {
+		t.Errorf("the spool's wait %s is not longer than the helper's 900 s", applyspool.DefaultTimeout)
 	}
 }

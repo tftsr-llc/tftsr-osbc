@@ -34,6 +34,11 @@ func TestTheWaitsOfAnApplyNest(t *testing.T) {
 	if helper >= applyspool.DefaultTimeout || applyspool.DefaultTimeout >= closeWait || closeWait >= stop {
 		t.Errorf("helper %s < spool wait %s < close wait %s < TimeoutStopSec %s does not hold", helper, applyspool.DefaultTimeout, closeWait, stop)
 	}
+	// the longest apply: the network (90 s), the check (30), the rules (30), two sidecars (90 each), the media and signalling restarts (90 each), and back
+	// again: the rules, the sidecars and the two restarts
+	if helper < 870*time.Second {
+		t.Errorf("TimeoutStartSec %s does not cover the longest apply", helper)
+	}
 	if stop < closeWait+2*time.Minute {
 		t.Errorf("TimeoutStopSec %s leaves no room for the drain and the flushes after the %s wait", stop, closeWait)
 	}

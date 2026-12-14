@@ -26,7 +26,7 @@ service cannot influence: compare it with the audit log (`journalctl -u osbc-app
    standard input. The stores belong to osbc, so the host commands (`osbc-api user ...`, `osbc-audit ...`) are run as osbc; they need the
    service stopped (they own the stores while they run).
 4. `systemctl enable --now osbc-apply.path osbc-api`. The service starts only once `/etc/osbc-api/osbc-api.conf` exists and does not restart
-   after a mistake in its arguments or files (exit status 2). If `osbc-apply.path` is not active a commit times out after 11 minutes
+   after a mistake in its arguments or files (exit status 2). If `osbc-apply.path` is not active a commit times out after 16 minutes
    ("the helper did not answer").
 
 Both units run in a sandbox (read-only file system except what each needs, no home directories, a private `/tmp` and `/dev`, no kernel

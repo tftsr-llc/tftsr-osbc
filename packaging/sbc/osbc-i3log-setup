@@ -1,0 +1,18 @@
+#!/bin/sh
+# Makes the i3 logging service what its installed configuration says (docs/I3-LOGGING.md), run by osbc-i3log-setup.service after the apply helper has written
+# /etc/osbc-i3log. With a configuration: it is checked, the port is held and the service restarted. Without one: both are stopped.
+set -eu
+bin=${OSBC_I3LOG_BIN:-/usr/sbin/osbc-i3log}
+conf=${OSBC_I3LOG_CONFIG:-/etc/osbc-i3log/osbc.json}
+
+if [ ! -f "$conf" ]; then
+    systemctl stop osbc-i3log.socket osbc-i3log.service
+    exit 0
+fi
+"$bin" check -config "$conf" -tls-dir "$(dirname "$conf")"
+# the port first: the signalling service must never send to a port that another user could hold
+systemctl start osbc-i3log.socket
+systemctl restart osbc-i3log.service
+# the check above ran as root: a service that cannot read its files as its own user ends at once, which a restart does not report
+sleep "${OSBC_I3LOG_SETTLE:-3}"
+systemctl is-active --quiet osbc-i3log.service

@@ -2579,6 +2579,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 			}
 		}
 	}
+	if c.I3Logging != nil {
+		sc, err := i3ServiceConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files[I3ConfigFile] = sc
+	}
 	if k := captureSecretFile(c, rt); k != "" {
 		files[CaptureKeyFile] = k
 	}

@@ -40,6 +40,28 @@ reads headers, so line endings or a second header written by a caller cannot cha
 `ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type, a Call-ID or a payload is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
 incoming message and the destination of an outgoing one. Each byte that is not UTF-8, and NUL, becomes `?`, so the message never grows and is never too large for an event: the record is altered there rather than lost.
 
+**Requirement for the signalling side (5c), from the security review:** the mark is built by the script alone, from its own identifier variables and `$ci`, on a path of its
+own. The capture feeds' queue uses the caller's Call-ID as the correlation id; reused for this sink, a caller could write the whole mark and file messages under another
+emergency call.
+
+## The service (`osbc-i3log`, `internal/i3log/service`)
+
+In the image (user `osbc-i3log`, units `osbc-i3log.service`, `.socket` and `-setup.service`). Nothing sends it copies until slice 5c. `osbc-i3log run` listens for the copies on `127.0.0.1:8097`. It takes the socket from a socket unit and refuses to start without one, so no other local user can take
+the port while it is down (`-no-socket-unit` opens it itself, for a lab). It, hands each event to the spool in
+`/var/lib/osbc-i3log/spool` without waiting, and runs one sender a server. It reads the installed configuration and the TLS and signing files from `/etc/osbc-i3log`,
+writes `/run/osbc-i3log/status.json` (mode 0640: counts, spool size, each server's state, no content) every 5 seconds, does not run as root, and exits 2 on a mistake in
+the configuration or its files. `osbc-i3log check` only validates.
+
+**Installed by the apply.** A configuration with the section renders `/etc/osbc-i3log/osbc.json` and copies of the TLS context's files and of the signing key and
+certificate (`i3-*.`, mode 0640, group `osbc-i3log`). The apply helper then starts `osbc-i3log-setup.service`, which runs `osbc-i3log check`, holds the port and restarts the
+service; a configuration the service refuses fails the apply and the previous files come back. A change of only what the service reads drops no call. Without the section the
+socket and service are stopped. Only the user `kamailio` may send to the port (`osbc-i3log-guard.nft`). The unit's network is open except to loopback and link-local addresses.
+A name server on the appliance itself (127.0.0.1 or 127.0.0.53) cannot be used by the service: name Logging Services by address then, or point the appliance at a remote name server.
+The set-up fails, and with it the apply, when the service does not stay up for three seconds after it is started. A stopping service reads what is already queued on its
+socket (half a second at most); copies that arrive later in a stop, or while it is down, are lost, as is what was queued when it crashed.
+Known limit: when the service has failed and the distribution's `nftables` service is restarted, the guard of the port is not loaded again until the service or socket
+starts, so a local user could queue forged copies meanwhile.
+
 ## Delivery
 
 - `POST <base>/LogEvents` with a flat-serialization JWS (`protected`, `payload`, `signature`); `201` carries the `logEventId`. `GET <base>/Versions` returns

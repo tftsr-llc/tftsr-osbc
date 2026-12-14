@@ -1,0 +1,20 @@
+# Installed as /usr/lib/systemd/system/osbc-i3log.socket. It holds the port of the i3 logging service (docs/I3-LOGGING.md) from boot on, so that no other
+# local user can take it while the service is stopped, starting or failed and receive the SIP of emergency calls. Like the service it does nothing until a
+# configuration is installed.
+
+[Unit]
+Description=OSBC i3 logging port
+Documentation=file:///usr/share/doc/osbc/I3-LOGGING.md
+ConditionPathExists=/etc/osbc-i3log/osbc.json
+
+[Socket]
+ExecStartPre=/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft
+ListenDatagram=127.0.0.1:8097
+# copies wait here while the process is busy. A restart of the service empties it (FlushPending): a stopping service first reads what is queued.
+ReceiveBuffer=8M
+# a service that cannot start must neither free the port nor be started again and again for the same waiting datagrams
+FlushPending=yes
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
