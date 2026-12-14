@@ -271,14 +271,14 @@ func TestLoadRefusesAPrivateKeyOthersCanReadAndFilesThatAreNotFiles(t *testing.T
 	writeTLS(t, dir)
 	key := filepath.Join(dir, "logs.key")
 	for _, mode := range []os.FileMode{0o644, 0o660, 0o604} {
-		if err := os.Chmod(key, mode); err != nil {
+		if err := os.Chmod(key, mode); err != nil { //nolint:gosec // the modes that must be refused
 			t.Fatal(err)
 		}
 		if _, err := Load(loadable(), dir, dir); err == nil {
 			t.Errorf("a key with mode %o was taken", mode)
 		}
 	}
-	if err := os.Chmod(key, 0o640); err != nil {
+	if err := os.Chmod(key, 0o640); err != nil { //nolint:gosec // a mode that must be taken
 		t.Fatal(err)
 	}
 	if _, err := Load(loadable(), dir, dir); err != nil {
