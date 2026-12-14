@@ -6,6 +6,7 @@ package render
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -241,3 +242,59 @@ func TestACallHasOneStartAndOneEndInTheRecord(t *testing.T) {
 		}
 	}
 }
+
+// i3Marks counts the starts and ends of the record.
+func i3Marks(r i3Got) (starts, ends int) {
+	for _, c := range r.Copies {
+		switch c.Kind {
+		case "start":
+			starts++
+		case "end":
+			ends++
+		}
+	}
+	return starts, ends
+}
+
+// A call the SBC refuses after it admitted it (its media relay is down) has no dialog to end, and its record still ends.
+func TestARefusedCallHasItsEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	if out, err := s.exec("sh", "-c", "for p in /proc/[0-9]*; do grep -qx rtpengine $p/comm 2>/dev/null && kill ${p#/proc/}; done; sleep 1"); err != nil {
+		t.Fatalf("stopping the media relay: %v\n%s", err, out)
+	}
+	r := i3Call(t, s, "refused")
+	if starts, ends := i3Marks(r); starts != 1 || ends != 1 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+// A call the SBC ends itself has one end, though the caller then hangs up too.
+func TestACallTheSBCEndsHasOneEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	ended := make(chan error, 1)
+	go func() { // as an operator does (kamcmd dlg.end_dlg), once the call is up
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
+			out := s.kamcmd("dlg.list")
+			h, id := i3HEntry.FindStringSubmatch(out), i3HID.FindStringSubmatch(out)
+			if h == nil || id == nil || !strings.Contains(out, "state: 4") {
+				continue
+			}
+			s.kamcmd("dlg.end_dlg", h[1], id[1])
+			ended <- nil
+			return
+		}
+		ended <- errors.New("no call to end")
+	}()
+	r := i3Call(t, s, "held")
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if starts, ends := i3Marks(r); starts != 1 || ends != 1 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+var (
+	i3HEntry = regexp.MustCompile(`h_entry:\s*(\d+)`)
+	i3HID    = regexp.MustCompile(`h_id:\s*(\d+)`)
+)

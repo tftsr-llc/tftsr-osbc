@@ -48,8 +48,8 @@ script alone, from its own identifiers and `$ci`: the capture feeds use the call
 write the whole mark). There is no queue (a
 datagram to this host does not wait).
 
-**CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer (a mark, not a message: the
-service makes the event from it). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it. Counters `i3_copied` and `i3_dropped`.
+**CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer, when the SBC refuses it
+without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it. Counters `i3_copied` and `i3_dropped`.
 
 Limits:
 - With a capture feed that has an `auth_key_file`, the sending module puts that password in these copies too (it has one setting for all it sends). They go over loopback to
@@ -57,7 +57,8 @@ Limits:
 - A message over 65000 bytes, and more than 50 a second of one call each way (received ones counted by address), are counted and not copied.
 - A message received from an address that is neither one the call has used nor one configured for a trunk is not copied (a hostname trunk with no `sources` that answers from
   an address it was not sent to).
-- A call that is refused before it is admitted (over a limit, no route) has no copies, nor do replies the SBC makes without a transaction (`sl_send_reply`).
+- The BYEs the SBC makes itself (an operator's `dlg.end_dlg`, the cap on a call's length, preemption) and the replies it makes without a transaction are not copied as messages.
+- A call that is refused before it is admitted (over a limit, no route) has no copies.
 - A call that has ended is filed for 120 s more; an entry that nothing ended expires with the call cap plus an hour. The entries are copied to the other node of a pair.
 
 ## The service (`osbc-i3log`, `internal/i3log/service`)

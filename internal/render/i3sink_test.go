@@ -58,9 +58,12 @@ func TestI3CopiesInTheScript(t *testing.T) {
 	}
 	for _, ev := range []string{"event_route[dialog:end] {", "event_route[dialog:failed] {"} {
 		i := strings.Index(k, ev)
-		if i < 0 || !strings.Contains(k[i:i+strings.Index(k[i:], "\n}")], "$shtex(i3call=>$dlg_var(i3key))") {
-			t.Errorf("%s does not shorten the entry", ev)
+		if i < 0 || !strings.Contains(k[i:i+strings.Index(k[i:], "\n}")], "route(I3_END);") {
+			t.Errorf("%s does not end the record", ev)
 		}
+	}
+	if once := routeText(t, k, "I3_END_ONCE"); !strings.Contains(once, "$shtex(i3call=>$var(i3key))") {
+		t.Errorf("the end does not shorten the entry:\n%s", once)
 	}
 	plain, err := KamailioFor(emergencyConfig(), ent)
 	if err != nil {

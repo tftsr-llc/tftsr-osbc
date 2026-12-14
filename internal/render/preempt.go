@@ -366,6 +366,10 @@ func preemptEnd(c config.Config) string {
 // refused with 503 "Emergency Call Failed".
 func preemptGate(c config.Config, ns []int) string {
 	var b strings.Builder
+	i3End := ""
+	if c.I3Logging != nil {
+		i3End = "\t\troute(I3_END);\n" // the refusal has no transaction: the call's record ends here (docs/I3-LOGGING.md)
+	}
 	b.WriteString("\n# Run once the call is accepted: an emergency call that needs room ends a call, or is refused.\nroute[PREEMPT_GATE] {\n\tif ($var(pvneed) == 0) {\n\t\treturn;\n\t}\n\t$var(pvdone) = 0;\n")
 	for _, n := range ns {
 		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
@@ -394,7 +398,7 @@ func preemptGate(c config.Config, ns []int) string {
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
 	// The slot is freed last, after the answer: until then a retransmission is absorbed by it.
-	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\t$sht(calls=>$var(ckey)) = $null;\n\t\texit;\n\t}\n}\n")
+	b.WriteString("\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Emergency Call Failed\");\n\t\t$sht(calls=>$var(ckey)) = $null;\n" + i3End + "\t\texit;\n\t}\n}\n")
 	return b.String()
 }
 

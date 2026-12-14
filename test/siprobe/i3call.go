@@ -41,7 +41,7 @@ func (e *env) i3Call(name string) string {
 		return "ERROR " + err.Error()
 	}
 	id := "i3c" + strconv.FormatInt(time.Now().UnixNano()%1000000000000, 10)
-	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip, i3Case: name}
 	r := i3Result{ID: id + "@probe"}
 	ruri, extra := "urn:service:sos", "Geolocation: <geo:10,1>\r\nGeolocation-Routing: yes\r\n"
 	switch name {
@@ -91,6 +91,13 @@ func (e *env) i3Call(name string) string {
 func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
+	if c.i3Case == "refused" { // the SBC cannot take the call (the test stopped its media relay)
+		if got := e.caller.recvMatching(10*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 503") {
+			return "not refused: " + status(got)
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
+		return ""
+	}
 	name, inv := t.invite(c.id, 6*time.Second)
 	if inv == "" {
 		return "no INVITE at a trunk: " + status(e.caller.recvMatching(time.Second, finalFor(c.id)))
@@ -98,6 +105,23 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if c.i3Case == "held" { // the SBC is told to end the call (the test does it); its BYEs are not answered, and the caller hangs up too
+		say(inv, "200 OK")
+		ok := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200")))
+		rrs := headers(ok, "Record-Route")
+		if len(rrs) == 0 {
+			return "no 200 at the caller"
+		}
+		target := fmt.Sprintf("sip:trunk@%s:%d", e.ip, t.ports[name])
+		e.caller.send(sbcPort, c.request("ACK", target, tag, 1, rrs[:1], ""))
+		if e.caller.recvMatching(20*time.Second, forCall(c.id, isRequest("BYE"))) == "" {
+			return "the SBC did not end the call"
+		}
+		time.Sleep(time.Second)
+		e.caller.send(sbcPort, c.request("BYE", target, tag, 2, rrs[:1], ""))
+		time.Sleep(2 * time.Second)
+		return ""
 	}
 	if cancel { // the caller gives up while it rings
 		say(inv, "180 Ringing")

@@ -32,7 +32,7 @@ func i3Head(capture, dmq bool, keep int) string {
 	if dmq {
 		replicate = "dmqreplicate=1;"
 	}
-	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"i3call=>size=12;autoexpire=%d;%s\")\nmodparam(\"htable\", \"htable\", \"i3rate=>size=8;autoexpire=3;\")", keep, replicate)
+	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"i3call=>size=12;autoexpire=%d;%s\")\nmodparam(\"htable\", \"htable\", \"i3rate=>size=8;autoexpire=3;\")\nmodparam(\"htable\", \"htable\", \"i3done=>size=10;autoexpire=%d;%s\")", keep, replicate, keep, replicate)
 	return b.String()
 }
 
@@ -51,41 +51,83 @@ func i3Routes(c config.Config, capture, lost, dmq bool, dmqPort int) string {
 	}
 	fmt.Fprintf(&b, `
 # route[I3_START]: an emergency call or a test call that is admitted (it has its dialog). Its identifiers (route[I3_IDS]) are kept for the messages that follow,
-# with its From tag and the addresses it uses, under a digest of the Call-ID (which may be long); the INVITE, which was received before there was anything to
-# file it under, is copied. One call for a Call-ID is admitted at a time, so a later one takes the place of one that ended.
+# with its From tag, its two sides and the addresses it uses, under a digest of the Call-ID (which may be long); the INVITE, which was received before there was
+# anything to file it under, is copied, and the start of the SBC's handling of the call is marked (CallStart). One call for a Call-ID is admitted at a time, so a
+# later one takes the place of one that ended.
 route[I3_START] {
 	if ($ci == $null || $var(i3c) == "" || $var(i3i) == "") {
 		return;
 	}
 	$var(i3key) = $(ci{s.md5});
-	$dlg_var(i3key) = $var(i3key);
-	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " ," + $si + ",";
+	route(I3_SIDES);
+	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " " + $var(i3from) + " " + $var(i3to) + " ," + $si + ",";
 	$sht(i3call=>$var(i3key)) = $var(i3v);
-	route(I3_COPY_IN);
-	# the start of the SBC's handling of the call (CallStart); what its end will need is kept with the dialog
+	# what the end of the call will need is kept with the dialog too
+	$dlg_var(i3key) = $var(i3key);
 	$dlg_var(i3ci) = $ci;
+	$dlg_var(i3c) = $var(i3c);
+	$dlg_var(i3i) = $var(i3i);
 	$dlg_var(i3from) = $var(i3from);
 	$dlg_var(i3to) = $var(i3to);
+	$var(i3dir) = "in";
+	$var(i3len) = $ml;
+	route(I3_SEND);
 	$var(i3dir) = "start";
+	$var(i3len) = 0;
 	route(I3_SEND);
 }
 
-# route[I3_END]: the dialog of a kept call ended, or failed before it was answered (CallEnd). It runs in the dialog's event, where the message at hand need
-# not be the call's: everything comes from what was kept.
+# route[I3_END]: the call of the dialog at hand is over (CallEnd): its dialog ended or failed, or the SBC refused it without a transaction. In a dialog's event
+# the message at hand need not be the call's, so everything comes from what was kept with the dialog.
 route[I3_END] {
 	if ($dlg_var(i3key) == $null) {
 		return;
 	}
 	$var(i3key) = $dlg_var(i3key);
+	$var(i3ci) = $dlg_var(i3ci);
+	$var(i3c) = $dlg_var(i3c);
+	$var(i3i) = $dlg_var(i3i);
+	$var(i3from) = $dlg_var(i3from);
+	$var(i3to) = $dlg_var(i3to);
+	route(I3_END_ONCE);
+}
+
+# route[I3_END_LOCAL]: a BYE the SBC made. Kamailio skips the dialog's event for a few of these, so the end is marked here as well.
+route[I3_END_LOCAL] {
+	if ($ci == $null) {
+		return;
+	}
+	$var(i3key) = $(ci{s.md5});
 	$var(i3v) = $sht(i3call=>$var(i3key));
 	if ($var(i3v) == $null) {
 		return;
 	}
-	$var(i3from) = $dlg_var(i3from);
-	$var(i3to) = $dlg_var(i3to);
-	$var(i3ci) = $dlg_var(i3ci);
-	$var(i3len) = 0;
+	$var(i3ci) = $ci;
+	$var(i3c) = $(var(i3v){s.select,1, });
+	$var(i3i) = $(var(i3v){s.select,2, });
+	$var(i3from) = $(var(i3v){s.select,3, });
+	$var(i3to) = $(var(i3v){s.select,4, });
+	route(I3_END_ONCE);
+}
+
+# route[I3_END_ONCE]: one CallEnd a call, however many ways its end is seen (a BYE of each side, the SBC's own and then the peer's). A newer call that reused the
+# Call-ID keeps its entry: only the entry of the call that ended is shortened.
+route[I3_END_ONCE] {
+	$var(i3k) = $var(i3key) + "|" + $var(i3c);
+	sht_lock("i3done=>$var(i3k)");
+	if ($sht(i3done=>$var(i3k)) != $null) {
+		sht_unlock("i3done=>$var(i3k)");
+		return;
+	}
+	$sht(i3done=>$var(i3k)) = 1;
+	sht_unlock("i3done=>$var(i3k)");
+	$var(i3v) = $sht(i3call=>$var(i3key));
+	if ($var(i3v) != $null && $(var(i3v){s.select,1, }) == $var(i3c)) {
+		$shtex(i3call=>$var(i3key)) = %d;
+	}
+	$var(i3v) = "- " + $var(i3c) + " " + $var(i3i);
 	$var(i3dir) = "end";
+	$var(i3len) = 0;
 	route(I3_SEND);
 }
 
@@ -104,7 +146,7 @@ route[I3_RX] {
 	if ($ft != $var(i3t) && $tt != $var(i3t)) {
 		return;
 	}
-	$var(i3p) = $(var(i3v){s.select,3, });
+	$var(i3p) = $(var(i3v){s.select,5, });
 	$var(i3q) = "," + $si + ",";
 	$var(i3s) = 1;
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
@@ -116,6 +158,14 @@ route[I3_RX] {
 }
 
 route[I3_COPY_IN] {
+	route(I3_SIDES);
+	$var(i3dir) = "in";
+	$var(i3len) = $ml;
+	route(I3_SEND);
+}
+
+# route[I3_SIDES]: where the message received came from and went to.
+route[I3_SIDES] {
 	$var(i3h) = $si;
 	$var(i3l) = $Ri;
 	if ($var(i3h) =~ ":") {
@@ -126,9 +176,6 @@ route[I3_COPY_IN] {
 	}
 	$var(i3from) = $pr + ":" + $var(i3h) + ":" + $sp;
 	$var(i3to) = $pr + ":" + $var(i3l) + ":" + $Rp;
-	$var(i3dir) = "in";
-	$var(i3len) = $ml;
-	route(I3_SEND);
 }
 
 # route[I3_TX]: a message about to be sent, as it will be.
@@ -147,12 +194,12 @@ route[I3_TX] {
 	}
 	# an address the call is sent to is one it may be heard from. Written only when it is new: a write starts the entry's life again.
 	$var(i3q) = "," + $sndto(ip) + ",";
-	$var(i3p) = $(var(i3v){s.select,3, });
+	$var(i3p) = $(var(i3v){s.select,5, });
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
 		# read again under the lock: another send of the call may be adding one
 		sht_lock("i3call=>$var(i3key)");
 		$var(i3w) = $sht(i3call=>$var(i3key));
-		$var(i3p) = $(var(i3w){s.select,3, });
+		$var(i3p) = $(var(i3w){s.select,5, });
 		if ($var(i3w) != $null && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
 			$sht(i3call=>$var(i3key)) = $var(i3w) + $sndto(ip) + ",";
 		}
@@ -187,7 +234,7 @@ route[I3_PROTO] {
 		$var(i3pn) = "tls";
 	}
 }
-`, i3Peers+1)
+`, i3Linger, i3Peers+1)
 	// every address a trunk is configured to send from: the SBC acts on a message from one the call was never sent to (a PSAP's second node)
 	b.WriteString("\n# route[I3_SOURCE]: $var(i3s) = 1 when the source is an address of a trunk. With the call's tag it is enough for a message to be of the call.\nroute[I3_SOURCE] {\n\t$var(i3s) = 0;\n")
 	for _, ip := range i3TrunkAddresses(c) {
@@ -217,9 +264,10 @@ route[I3_SEND] {
 		return;
 	}
 	$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $var(i3ci);
-	if ($var(i3dir) == "end") {
-		$var(i3r) = sip_trace_msg("call ended", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
-	} else if ($var(i3dir) != "out") {
+	if ($var(i3dir) == "start" || $var(i3dir) == "end") {
+		# a mark of the call, not a message
+		$var(i3r) = sip_trace_msg("call mark", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
+	} else if ($var(i3dir) == "in") {
 		$var(i3r) = sip_trace_msg("$mb", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
 	} else {
 		$var(i3r) = sip_trace_msg("$snd(buf)", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");

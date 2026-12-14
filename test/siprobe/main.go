@@ -186,6 +186,7 @@ type call struct {
 	pidfOnly    bool   // INVITE carries only a PIDF-LO body
 	pidfWord    string // ... whose civic text is this (it contains the word "candidate" without being a candidate)
 	offerPort   int    // the media port of a nested SDP offer (default 40000)
+	i3Case      string // the case of i3-call this call is
 }
 
 func (c *call) port() int {
