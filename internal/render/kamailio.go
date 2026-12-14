@@ -53,6 +53,10 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
+{{- if or .Capture .I3ElementID}}
+# the replies the SBC sends run onsend_route too: without this a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
+onsend_route_reply=yes
+{{- end}}
 {{- range .UDP}}
 listen=udp:{{.}}
 {{- end}}
@@ -237,6 +241,9 @@ modparam("htable", "htable", "cpsts=>size=6;")
 modparam("htable", "htable", "stats=>size=8;")
 {{- if .Capture}}
 {{.CaptureHead}}
+{{- end}}
+{{- if .I3ElementID}}
+{{.I3Head}}
 {{- end}}
 {{- if .Preempt}}
 {{.PreemptTables}}
@@ -797,6 +804,9 @@ event_route[core:pre-routing] {
 {{- if .Capture}}
 	route(CAPTURE_RX);
 {{- end}}
+{{- if .I3ElementID}}
+	route(I3_RX);
+{{- end}}
 	if (($rm != "INVITE" && $rm != "CANCEL") || $tt != $null || $ci == $null || $via0(branch) == $null) {
 		return;
 	}
@@ -1329,6 +1339,12 @@ request_route {
 {{- if .Emergency}}
 	if (isflagset(2)) {
 		$dlg_var(emergency) = "1";
+	}
+{{- end}}
+{{- if .I3ElementID}}
+	# admitted: what follows of an emergency or test call is copied to the logging service
+	if ($var(i3c) != "") {
+		route(I3_START);
 	}
 {{- end}}
 	route(RELAY);
@@ -2337,6 +2353,11 @@ event_route[tm:local-request] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
+{{- if .I3ElementID}}
+	if ($dlg_var(i3key) != $null) {
+		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
+	}
+{{- end}}
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
 	# session once more: harmless), the cap on the length of the call, the lack of an ACK, an end ordered by the dialog module. A restart that
 	# kept no dialog is not one of them. An early-offer session is released under the tag of the offer, unless route[ENDCALL] did it (it ends the
@@ -2353,16 +2374,28 @@ event_route[dialog:end] {
 {{.PreemptEnd}}
 {{- end}}
 }
-{{- if .Preempt}}
+{{- if or .Preempt .I3ElementID}}
 
-# A call that failed before it was answered leaves the registry of the calls that may be preempted.
+# A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
+{{- if .I3ElementID}}
+	if ($dlg_var(i3key) != $null) {
+		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
+	}
+{{- end}}
+{{- if .Preempt}}
 {{.PreemptEnd}}
+{{- end}}
 }
+{{- end}}
+{{- if .Preempt}}
 {{.PreemptRoutes}}
 {{- end}}
 {{- if .Capture}}
 {{.CaptureRoutes}}
+{{- end}}
+{{- if .I3ElementID}}
+{{.I3Routes}}
 {{- end}}
 
 include_file "routes.cfg"
@@ -2393,6 +2426,8 @@ type mainData struct {
 	CPS                                                                   bool // a trunk has max_cps
 	LoST                                                                  bool // a lost section: route by location
 	Capture                                                               bool // a feed carries SIP: the copy is made
+	I3Head, I3Routes                                                      string
+	I3Linger                                                              int
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	CapUnset                                                              string
@@ -2503,7 +2538,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		if err != nil {
 			return nil, err
 		}
-		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST)
+		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST, c.I3Logging != nil)
+	}
+	if c.I3Logging != nil {
+		d.I3Head, d.I3Linger = i3Head(d.Capture, d.DMQ, d.SlotAfter), i3Linger
+		d.I3Routes = i3Routes(c, d.Capture, d.LoST, d.DMQ, d.DMQPort)
 	}
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {
