@@ -635,6 +635,59 @@ route[STAT_INC] {
 	}
 	sht_unlock("stats=>$var(sk)");
 }
+{{- if .I3ElementID}}
+
+# route[I3_IDS]: the emergency call and incident identifiers of NENA-STA-010 (urn:emergency:uid:callid and incidentid:<10 to 32 characters>:<this element>)
+# of an emergency call. One that arrived and is valid is kept and used; a missing one is made (24 characters of a digest of the call, so a retransmission gets
+# the same one) and added to the request. A malformed one, one that names this element and one that is not on one of the first 8 Call-Info lines are left as they are and not used (the first is logged): ours is added after them. Sets $var(i3c) and $var(i3i)
+# (the URNs) for the routes after it. Up to 8 Call-Info header lines are read.
+route[I3_IDS] {
+	$var(i3c) = "";
+	$var(i3i) = "";
+	$var(i3sc) = 0;
+	$var(i3si) = 0;
+	$var(hc) = $hdrc(Call-Info);
+	$var(i) = 0;
+	while ($var(i) < 8 && $var(i) < $var(hc)) {
+		$var(ci) = $(hdr(Call-Info)[$var(i)]);
+		if ($var(ci) =~ "purpose=emergency-CallId") {
+			$var(i3sc) = 1;
+		}
+		if ($var(ci) =~ "purpose=emergency-IncidentId") {
+			$var(i3si) = 1;
+		}
+		if ($var(i3c) == "" && $var(ci) =~ "<urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$)") {
+			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$).*$/\1/i});
+			if ($var(x) =~ "^urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
+				$var(i3c) = $var(x);
+			}
+		}
+		if ($var(i3i) == "" && $var(ci) =~ "<urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$)") {
+			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$).*$/\1/i});
+			if ($var(x) =~ "^urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
+				$var(i3i) = $var(x);
+			}
+		}
+		$var(i) = $var(i) + 1;
+	}
+	if (($var(i3sc) == 1 && $var(i3c) == "") || ($var(i3si) == 1 && $var(i3i) == "")) {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "i3: an emergency call or incident identifier from $si in call $ci is malformed, names this element or is misplaced: not used, one is made\n");
+		}
+	}
+	if ($var(i3c) == "") {
+		$var(raw) = $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|callid";
+		$var(i3c) = "urn:emergency:uid:callid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
+		append_hf("Call-Info: <$var(i3c)>;purpose=emergency-CallId\r\n");
+	}
+	if ($var(i3i) == "") {
+		$var(raw) = $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|incidentid";
+		$var(i3i) = "urn:emergency:uid:incidentid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
+		append_hf("Call-Info: <$var(i3i)>;purpose=emergency-IncidentId\r\n");
+	}
+}
+{{- end}}
 {{- if .Emergency}}
 
 # route[EMERGENCY]: $var(emerg) = 1 when this initial INVITE carries an emergency marker AND comes from an address
@@ -857,6 +910,12 @@ route[LOST_QUERY] {
 	if ($hdr(Content-ID) != $null) {
 		$var(lh) = $var(lh) + "\r\nLost-Content-Id: " + $hdr(Content-ID);
 	}
+{{- if .I3ElementID}}
+	# the emergency call and incident identifiers (NENA-STA-010) that route[I3_IDS] settled on: arrived and valid, or made
+	if ($var(i3c) != "" && $var(i3i) != "") {
+		$var(lh) = $var(lh) + "\r\nLost-Call-Id: " + $var(i3c) + "\r\nLost-Incident-Id: " + $var(i3i);
+	}
+{{- else}}
 	# the emergency call and incident identifiers (NENA-STA-010), which the LoST server is told
 	$var(hc) = $hdrc(Call-Info);
 	$var(i) = 0;
@@ -874,6 +933,7 @@ route[LOST_QUERY] {
 		}
 		$var(i) = $var(i) + 1;
 	}
+{{- end}}
 	$var(lrep) = "";
 	$var(lrc) = http_client_query("{{.LoSTURL}}", "$rb", "$var(lh)", "$var(lrep)");
 	if ($var(lrc) != 200) {
@@ -943,6 +1003,11 @@ request_route {
 		}
 		exit;
 	}
+{{- end}}
+{{- if .I3ElementID}}
+	# script variables outlive the message in a worker: another call's identifiers must not reach this one
+	$var(i3c) = "";
+	$var(i3i) = "";
 {{- end}}
 {{- if .LoST}}
 	# script variables outlive the message in a worker
@@ -1106,6 +1171,11 @@ request_route {
 	remove_hf("Route");
 {{- if .Preempt}}
 	$var(pvneed) = 0;
+{{- end}}
+{{- if .I3ElementID}}
+	if ($var(emerg) == 1) {
+		route(I3_IDS);
+	}
 {{- end}}
 {{- if .LoST}}
 	if ($var(lheld) == 1 && $var(lostcall) == 1) {
@@ -2319,6 +2389,8 @@ type mainData struct {
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
 	LoSTURL                                                               string
+	I3ElementRe                                                           string   // the same, as a regular expression
+	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
 	LicenseCap                                                            int      // the calls the license allows at once; 0 is no bound
 	CapSet                                                                string   // the statements that put a call in its trunk's profile
@@ -2380,9 +2452,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.HA != nil && !ent.Has(license.FeatureHA) {
 		return nil, fmt.Errorf("%w: a pair of SBCs needs the %q feature", ErrNotLicensed, license.FeatureHA)
 	}
-	if c.I3Logging != nil {
-		return nil, fmt.Errorf("%w: i3 logging (the i3_logging section) would have no effect in this build, so nothing is rendered: remove the i3_logging section", ErrNotImplemented)
-	}
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
 	}
@@ -2403,6 +2472,10 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.Emergency != nil {
 		d.Emergency, d.EmergencyMax, d.EmergencyPerSource = true, c.Emergency.Max(), c.Emergency.PerSource()
 		d.EmergencyNumbers = append([]string(nil), c.Emergency.Numbers...)
+	}
+	if c.I3Logging != nil {
+		d.I3ElementID = c.I3Logging.ElementID
+		d.I3ElementRe = strings.ReplaceAll(c.I3Logging.ElementID, ".", "[.]")
 	}
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL

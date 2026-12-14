@@ -4,6 +4,7 @@ package render
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -38,16 +39,93 @@ func TestI3LoggingNeedsTheNENAAndLoSTFeatures(t *testing.T) {
 	}
 }
 
-// Until the logging exists, a licensed host must not take the section and then log nothing.
-func TestI3LoggingIsRefusedAsNotImplemented(t *testing.T) {
+// The section renders with both features. Slice 4 makes the emergency call and incident identifiers; the events themselves come in later slices.
+func TestI3LoggingRendersWithBothFeatures(t *testing.T) {
 	f, err := KamailioFor(i3RenderConfig(), licenseWith(license.FeatureNENA, license.FeatureLoST))
-	if !errors.Is(err, ErrNotImplemented) || errors.Is(err, ErrNotLicensed) || f != nil {
-		t.Fatalf("files %d, err %v, want ErrNotImplemented and no files", len(f), err)
+	if err != nil || f["kamailio.cfg"] == "" {
+		t.Fatalf("files %d, err %v", len(f), err)
 	}
-	for _, s := range []string{"not implemented yet", "i3 logging", "i3_logging"} {
-		if !strings.Contains(err.Error(), s) {
-			t.Errorf("%q does not say %q", err, s)
+}
+
+func i3Script(t *testing.T) string {
+	t.Helper()
+	f, err := KamailioFor(i3RenderConfig(), licenseWith(license.FeatureNENA, license.FeatureLoST))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f["kamailio.cfg"]
+}
+
+// routeText is the body of route[name] up to the next top-level route.
+func routeText(t *testing.T, k, name string) string {
+	t.Helper()
+	i := strings.Index(k, "route["+name+"] {")
+	if i < 0 {
+		t.Fatalf("no route[%s]", name)
+	}
+	rest := k[i:]
+	if j := strings.Index(rest, "\n}\n"); j > 0 {
+		return rest[:j]
+	}
+	return rest
+}
+
+func TestI3IdentifiersAreMadeForEmergencyCallsOnly(t *testing.T) {
+	k := i3Script(t)
+	r := routeText(t, k, "I3_IDS")
+	for _, want := range []string{
+		"sbc1.example.com", "emergency-CallId", "emergency-IncidentId", "urn:emergency:uid:callid:", "urn:emergency:uid:incidentid:", "append_hf(",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("route[I3_IDS] lacks %q", want)
 		}
+	}
+	// called for emergency calls only, before the call is dispatched
+	re := regexp.MustCompile(`(?s)if \(\$var\(emerg\) == 1\) \{\s*route\(I3_IDS\);\s*\}.*route\(DISPATCH\);`)
+	if !re.MatchString(k) {
+		t.Error("route(I3_IDS) is not called under $var(emerg) == 1 before route(DISPATCH)")
+	}
+}
+
+// A valid identifier that arrives is kept (nothing is added for it); a missing one is added. The made identifier is 10 to 32 characters.
+func TestI3IdentifierRulesInTheScript(t *testing.T) {
+	r := routeText(t, i3Script(t), "I3_IDS")
+	if !strings.Contains(r, "{10,32}") {
+		t.Error("the valid length of an identifier (10 to 32) is not checked")
+	}
+	if !strings.Contains(r, "s.md5") || !strings.Contains(r, "s.substr,0,24") {
+		t.Error("the made identifier is not a 24 character digest of the call")
+	}
+	for _, want := range []string{"$var(i3c)", "$var(i3i)"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("route[I3_IDS] does not keep %s for the later routes", want)
+		}
+	}
+}
+
+// With i3 logging the LoST query is told the identifiers the script settled on (arrived and valid, or made), not whatever the header held.
+func TestTheLoSTQueryUsesTheSettledIdentifiers(t *testing.T) {
+	c := lostRenderConfig()
+	c.TLSContexts = i3RenderConfig().TLSContexts
+	c.I3Logging = i3RenderConfig().I3Logging
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureLoST))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := routeText(t, f["kamailio.cfg"], "LOST_QUERY")
+	if !strings.Contains(r, `"\r\nLost-Call-Id: " + $var(i3c)`) || !strings.Contains(r, `"\r\nLost-Incident-Id: " + $var(i3i)`) {
+		t.Errorf("LOST_QUERY does not send the settled identifiers:\n%s", r)
+	}
+}
+
+// Without the section nothing of it is rendered.
+func TestNoI3ScriptWithoutTheSection(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f["kamailio.cfg"], "I3_IDS") || strings.Contains(f["kamailio.cfg"], "$var(i3c)") {
+		t.Error("the i3 identifiers appear in a render without i3_logging")
 	}
 }
 
@@ -77,5 +155,36 @@ func TestWithoutAnI3LoggingSectionTheRenderIsUnchanged(t *testing.T) {
 		if both[name] != content {
 			t.Errorf("%s differs", name)
 		}
+	}
+}
+
+// Script variables outlive the message in a worker: another call's identifiers must not reach a call that makes none (a test call, a retransmission).
+func TestI3IdentifiersAreResetForEveryRequest(t *testing.T) {
+	k := i3Script(t)
+	k = strings.Replace(k, routeText(t, k, "I3_IDS"), "", 1) // the route's own reset does not count
+	call := strings.Index(k, "route(I3_IDS);")
+	if call < 0 {
+		t.Fatal("route(I3_IDS) is not called")
+	}
+	head := k[:call]
+	if !strings.Contains(head, `$var(i3c) = "";`) || !strings.Contains(head, `$var(i3i) = "";`) {
+		t.Error("$var(i3c) and $var(i3i) are not reset in the request route, ahead of the call")
+	}
+}
+
+// An identifier that names this element is not accepted from a caller: it is made here. The purpose parameter ends at ; , or the end, wherever it stands.
+func TestI3AcceptedIdentifierRules(t *testing.T) {
+	r := routeText(t, i3Script(t), "I3_IDS")
+	if !strings.Contains(r, ":sbc1[.]example[.]com$") {
+		t.Error("an arrived identifier of this element is not refused (compared in lower case)")
+	}
+	if !strings.Contains(r, "emergency-CallId[[:space:]]*(;|,|$)") || !strings.Contains(r, "emergency-IncidentId[[:space:]]*(;|,|$)") {
+		t.Error("the purpose parameter has no end boundary")
+	}
+	if !strings.Contains(r, `$(ci{s.len})`) || !strings.Contains(r, `$(ft{s.len})`) {
+		t.Error("the digest input does not carry the lengths of the Call-ID and the From-tag")
+	}
+	if !strings.Contains(r, "LOG_OK") {
+		t.Error("a malformed identifier is not logged")
 	}
 }

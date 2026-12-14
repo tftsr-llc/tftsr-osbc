@@ -48,15 +48,14 @@ func i3APICfg() config.Config {
 	return c
 }
 
-// i3 logging is not implemented: the candidate is refused with 501 and nothing is stored.
-func TestACandidateWithI3LoggingIsAnError501(t *testing.T) {
+// i3 logging is a candidate like any section.
+func TestACandidateWithI3LoggingIsStored(t *testing.T) {
 	h, cs, _ := newConfigHarness(t)
 	op := h.login("oscar")
-	r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Config: i3APICfg()})
-	if r.status != 501 || r.errCode(t) != "not_implemented" {
+	if r := h.do("PUT", "/v1/config/candidate", op, CandidateRequest{Config: i3APICfg()}); r.status != 200 {
 		t.Errorf("%d %s", r.status, r.body)
 	}
-	if _, _, ok := cs.Candidate(); ok {
-		t.Error("a candidate was stored")
+	if c, _, ok := cs.Candidate(); !ok || c.I3Logging == nil {
+		t.Error("the candidate lacks the i3_logging section")
 	}
 }

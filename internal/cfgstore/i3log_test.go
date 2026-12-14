@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
-	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 func i3Cfg() config.Config {
@@ -18,26 +17,24 @@ func i3Cfg() config.Config {
 	return c
 }
 
-// Nothing renders i3 logging yet, and a build that does not know the key could not open a store that holds it after a downgrade.
-func TestAConfigurationWithI3LoggingIsNotStored(t *testing.T) {
+// i3 logging is stored like any section: as a candidate and by import.
+func TestAConfigurationWithI3LoggingIsStored(t *testing.T) {
 	s, _, _, _ := newStore(t)
-	_, err := s.SetCandidate("alice", 0, i3Cfg())
-	if !errors.Is(err, render.ErrNotImplemented) {
-		t.Fatalf("candidate: %v, want ErrNotImplemented", err)
+	if _, err := s.SetCandidate("alice", 0, i3Cfg()); err != nil {
+		t.Fatalf("candidate: %v", err)
 	}
-	if _, _, ok := s.Candidate(); ok {
-		t.Error("a candidate was stored")
+	if c, _, ok := s.Candidate(); !ok || c.I3Logging == nil || c.I3Logging.ElementID != "sbc1.example.com" {
+		t.Error("the candidate lacks the i3_logging section")
 	}
 }
 
-func TestAnImportWithI3LoggingIsNotStored(t *testing.T) {
+func TestAnImportWithI3LoggingIsStored(t *testing.T) {
 	s, _, _, _ := newStore(t)
-	_, err := s.Import("alice", 0, true, func(base config.Config) (config.Config, error) { return i3Cfg(), nil })
-	if !errors.Is(err, render.ErrNotImplemented) {
-		t.Fatalf("import: %v, want ErrNotImplemented", err)
+	if _, err := s.Import("alice", 0, true, func(base config.Config) (config.Config, error) { return i3Cfg(), nil }); err != nil {
+		t.Fatalf("import: %v", err)
 	}
-	if _, _, ok := s.Candidate(); ok {
-		t.Error("a candidate was stored")
+	if c, _, ok := s.Candidate(); !ok || c.I3Logging == nil {
+		t.Error("the candidate lacks the i3_logging section")
 	}
 }
 
