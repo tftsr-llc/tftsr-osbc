@@ -113,9 +113,10 @@ anchor the media on the relay. The script has no statement that edits any header
   certainty (an encoded part, two SDP parts, more than three levels of multipart, more than 16 parts): refused, the call or the request is not relayed.
 
 **Limits of the guarantee (stated, not hidden).**
-- A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory, up to **8192 bytes** of body per call.
-  Over that, the second copy carries a media-less SDP and none of the parts. The first 200 and the caller's ACK are what matter; this only shows when the
-  first 200 never arrived. Pinned by a test; raising the limit costs shared memory per call. **Planned, not done (owner decision 2026-12-10):** the limit becomes a configurable per-trunk setting with a higher default (about 32 KB); a 200 over the limit is refused and counted.
+- A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory for the life of the call. The trunk's
+  `max_replay_body` sets how large an answer's body may be (default 32000 bytes, also the largest body accepted at all; 8192 at the least). A larger answer
+  is **refused**: the caller gets no media, its ACK ends the call, and `replay_too_large` is counted. Lowering it saves shared memory and refuses calls whose
+  answer is larger, emergency calls included, so lower it only for a trunk whose answers are known to be small.
 - `SUBSCRIBE`, `NOTIFY`, `REFER` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items).
 - The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.
 - Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk

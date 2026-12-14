@@ -3097,6 +3097,10 @@ func main() {
 		res = e.iceOffer()
 	case "retransmit-200":
 		res = e.retransmit200()
+	case "large-answer-12000":
+		res = e.largeAnswer(12000)
+	case "large-answer-30000":
+		res = e.largeAnswer(30000)
 	case "forged-late-200":
 		res = e.forgedLate200()
 	case "unresolvable":
@@ -3423,4 +3427,52 @@ func (e *env) licenseCap() string {
 	push("0")
 	res += " pushed-none=" + attempt("lc11", plain)
 	return res
+}
+
+// largeAnswer is retransmit200 with an answer whose SDP is about size bytes: what each copy of the 200 the caller gets carries. "media" counts those with the
+// call's audio, "bare" those without any.
+func (e *env) largeAnswer(size int) string {
+	c := &call{id: "la1", fromTag: "fla1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	ok := strings.ReplaceAll(reply(inv, "200 OK", "ttla1", true), "TRUNKIP", e.ip)
+	head, body, _ := strings.Cut(ok, "\r\n\r\n")
+	for len(body) < size {
+		body += "a=x-padding:" + strings.Repeat("p", 100) + "\r\n"
+	}
+	ok200 := fixLength(head + "\r\n\r\n" + body)
+	for range 3 {
+		e.trunk.send(sbcPort, ok200)
+		time.Sleep(400 * time.Millisecond)
+	}
+	media, bare, leaked := 0, 0, false
+	var rr string
+	for {
+		m := e.caller.recvMatching(1500*time.Millisecond, isStatus("200"))
+		if m == "" {
+			break
+		}
+		if rrs := headers(m, "Record-Route"); rr == "" && len(rrs) > 0 {
+			rr = rrs[0]
+		}
+		_, got, _ := strings.Cut(m, "\r\n\r\n")
+		if strings.Contains(got, "m=audio ") && !strings.Contains(got, "m=audio 0 ") && len(got) >= size {
+			media++
+		} else {
+			bare++
+		}
+		if sdpLeak(e, got) {
+			leaked = true
+		}
+	}
+	if rr == "" {
+		return fmt.Sprintf("media=%d bare=%d leaked=%t ack=no-route", media, bare, leaked)
+	}
+	// a refused answer's call is ended by the caller's ACK
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttla1", 1, []string{rr}, ""))
+	ended := e.trunk.recvMatching(3*time.Second, isRequest("BYE")) != ""
+	return fmt.Sprintf("media=%d bare=%d leaked=%t ended=%t", media, bare, leaked, ended)
 }

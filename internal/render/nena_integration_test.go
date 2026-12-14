@@ -99,16 +99,14 @@ func TestNENAAnEpilogueNamingAnAddressIsRefused(t *testing.T) {
 	}
 }
 
-// A trunk's 200 sent a second time (the first was lost) reaches the caller with the same body, parts and all, when the body is small. The SBC keeps a copy of the
-// rewritten answer for this, up to 8 KB per call (shared memory): over that, the second copy carries a media-less SDP and none of the parts. That is a stated
-// limit (docs/EMERGENCY.md): the test pins it, so that a change of the limit has to change the document with it.
+// A trunk's 200 sent a second time (the first was lost) reaches the caller with the same body, parts and all, a large one included. The SBC keeps a copy of the
+// rewritten answer for this, in shared memory, up to the trunk's max_replay_body (docs/EMERGENCY.md).
 func TestNENAARetransmittedAnswerKeepsItsPartsUpToTheStoredSize(t *testing.T) {
 	s := startSBC(t, nil)
-	if got := s.probe("nena-shape:retx"); !strings.Contains(got, "retx_same_body=true retx_has_pidf=true") {
-		t.Errorf("a small answer's retransmission lost its parts: %q", got)
-	}
-	if got := s.probe("nena-shape:big+retx"); !strings.Contains(got, "retx_same_body=false retx_has_pidf=false") {
-		t.Errorf("the stored size of an answer for its retransmission changed: update the limit in docs/EMERGENCY.md and this test: %q", got)
+	for _, sh := range []string{"retx", "big+retx"} {
+		if got := s.probe("nena-shape:" + sh); !strings.Contains(got, "retx_same_body=true retx_has_pidf=true") {
+			t.Errorf("%s: the answer's retransmission lost its parts: %q", sh, got)
+		}
 	}
 }
 

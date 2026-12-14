@@ -829,7 +829,7 @@ func TestALateAnswerReplaysTheSDPAlreadyRelayedAndTouchesNoMediaState(t *testing
 		t.Error("textopsx is needed for msg_apply_changes()")
 	}
 	reply := replySection(m)
-	for _, want := range []string{"msg_apply_changes()", "$dlg_var(a_sdp) = $rb;", "$dlg_var(a_ct) = $cT;", "$(rb{s.len}) <= 8192", "$dlg_var(a_sdp) = $null;"} {
+	for _, want := range []string{"msg_apply_changes()", "$dlg_var(a_sdp) = $rb;", "$dlg_var(a_ct) = $cT;", "$(rb{s.len}) <= 32000", "$dlg_var(a_sdp) = $null;"} {
 		if !strings.Contains(reply, want) {
 			t.Errorf("the relayed 2xx's SDP must be stored (%q):\n%s", want, reply)
 		}
