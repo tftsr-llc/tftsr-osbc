@@ -49,12 +49,27 @@ func (e *env) i3Call(name string) string {
 	case "large": // longer than what a capture feed copies
 		extra += "X-Filler: " + strings.Repeat("a", 3000) + "\r\nX-Filler2: " + strings.Repeat("b", 3000) + "\r\nX-Filler3: " + strings.Repeat("c", 3000) + "\r\n"
 	}
-	r.Failed = e.i3Dialog(t, c, ruri, extra)
-	for {
-		m := sink.recv(500 * time.Millisecond)
-		if m == "" {
-			break
+	// the port is read all through the call: a socket buffer that fills would lose copies for a reason that is not the SBC's
+	var got []string
+	done, read := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(read)
+		for {
+			if m := sink.recv(500 * time.Millisecond); m != "" {
+				got = append(got, m)
+				continue
+			}
+			select {
+			case <-done:
+				return
+			default:
+			}
 		}
+	}()
+	r.Failed = e.i3Dialog(t, c, ruri, extra, func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	close(done)
+	<-read
+	for _, m := range got {
 		d, err := capture.Decode([]byte(m))
 		if err != nil {
 			r.Bad++
@@ -70,7 +85,7 @@ func (e *env) i3Call(name string) string {
 }
 
 // i3Dialog is the call; it returns the step that failed.
-func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string) string {
+func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	name, inv := t.invite(c.id, 6*time.Second)
@@ -96,6 +111,7 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string) string {
 	if trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("ACK"))) == "" {
 		return "no ACK at the trunk"
 	}
+	during(target, tag, rrs[:1])
 	e.caller.send(sbcPort, c.request("BYE", target, tag, 2, rrs[:1], ""))
 	bye := trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("BYE")))
 	if bye == "" {
@@ -106,4 +122,30 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string) string {
 		return "no 200 for the BYE"
 	}
 	return ""
+}
+
+// i3Intrude is what a case does while the call is up; every message of it carries X-Probe with the case's name, so the test tells them from the call's own.
+func (e *env) i3Intrude(name string, c *call, target, tag string, route []string) {
+	mark := "X-Probe: " + name + "\r\n"
+	switch name {
+	case "flood": // far more messages under the Call-ID than any call sends in a second
+		for i := range 200 {
+			e.caller.send(sbcPort, c.request("OPTIONS", target, tag, 10+i, route, mark))
+		}
+		// into another second, so the hang-up is counted on its own
+		time.Sleep(2 * time.Second)
+	case "forged": // the Call-ID is known to someone who is not in the call
+		for i := range 5 {
+			// the right tags from another address
+			e.attack.send(sbcPort, strings.Replace(c.request("OPTIONS", target, tag, 10+i, nil, "X-Probe: forged-address\r\n"), "branch=z9hG4bK", "branch=z9hG4bKfa", 1))
+			// the call's address with a tag of its own
+			other := &call{id: c.id, fromTag: "evil", ip: c.ip, branch: 100 + i}
+			e.caller.send(sbcPort, other.request("OPTIONS", target, "", 20+i, nil, "X-Probe: forged-tag\r\n"))
+		}
+		time.Sleep(time.Second)
+	case "second": // another caller uses the Call-ID while the call is up
+		other := &call{id: c.id, fromTag: "second", ip: c.ip, branch: 200}
+		e.caller.send(sbcPort, other.request("INVITE", "urn:service:sos", "", 1, nil, "Geolocation: <geo:10,1>\r\n"+mark))
+		time.Sleep(time.Second)
+	}
 }

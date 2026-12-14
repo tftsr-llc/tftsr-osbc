@@ -696,7 +696,6 @@ route[I3_IDS] {
 		$var(i3i) = "urn:emergency:uid:incidentid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
 		append_hf("Call-Info: <$var(i3i)>;purpose=emergency-IncidentId\r\n");
 	}
-	route(I3_START);
 }
 {{- end}}
 {{- if .Emergency}}
@@ -1340,6 +1339,12 @@ request_route {
 {{- if .Emergency}}
 	if (isflagset(2)) {
 		$dlg_var(emergency) = "1";
+	}
+{{- end}}
+{{- if .I3ElementID}}
+	# admitted: what follows of an emergency or test call is copied to the logging service
+	if ($var(i3c) != "") {
+		route(I3_START);
 	}
 {{- end}}
 	route(RELAY);
@@ -2348,6 +2353,11 @@ event_route[tm:local-request] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
+{{- if .I3ElementID}}
+	if ($dlg_var(i3key) != $null) {
+		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
+	}
+{{- end}}
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
 	# session once more: harmless), the cap on the length of the call, the lack of an ACK, an end ordered by the dialog module. A restart that
 	# kept no dialog is not one of them. An early-offer session is released under the tag of the offer, unless route[ENDCALL] did it (it ends the
@@ -2364,12 +2374,21 @@ event_route[dialog:end] {
 {{.PreemptEnd}}
 {{- end}}
 }
-{{- if .Preempt}}
+{{- if or .Preempt .I3ElementID}}
 
-# A call that failed before it was answered leaves the registry of the calls that may be preempted.
+# A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
+{{- if .I3ElementID}}
+	if ($dlg_var(i3key) != $null) {
+		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
+	}
+{{- end}}
+{{- if .Preempt}}
 {{.PreemptEnd}}
+{{- end}}
 }
+{{- end}}
+{{- if .Preempt}}
 {{.PreemptRoutes}}
 {{- end}}
 {{- if .Capture}}
@@ -2408,6 +2427,7 @@ type mainData struct {
 	LoST                                                                  bool // a lost section: route by location
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
+	I3Linger                                                              int
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	CapUnset                                                              string
@@ -2521,7 +2541,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST, c.I3Logging != nil)
 	}
 	if c.I3Logging != nil {
-		d.I3Head = i3Head(d.Capture, d.DMQ, d.SlotAfter)
+		d.I3Head, d.I3Linger = i3Head(d.Capture, d.DMQ, d.SlotAfter), i3Linger
 		d.I3Routes = i3Routes(d.Capture, d.LoST, d.DMQ, d.DMQPort)
 	}
 	for _, a := range c.Listen.All() {

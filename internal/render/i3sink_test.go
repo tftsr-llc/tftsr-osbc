@@ -47,6 +47,21 @@ func TestI3CopiesInTheScript(t *testing.T) {
 			t.Errorf("%s: the copy does not go to the logging service", name)
 		}
 	}
+	// an entry is made once the call is admitted, and soon goes when it ends
+	f, err := KamailioFor(i3RenderConfig(), ent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	if strings.Contains(routeText(t, k, "I3_IDS"), "I3_START") || strings.Index(k, "route(I3_START);") < strings.Index(k, "if (!dlg_manage())") {
+		t.Error("the entry is made before the call is admitted")
+	}
+	for _, ev := range []string{"event_route[dialog:end] {", "event_route[dialog:failed] {"} {
+		i := strings.Index(k, ev)
+		if i < 0 || !strings.Contains(k[i:i+strings.Index(k[i:], "\n}")], "$shtex(i3call=>$dlg_var(i3key))") {
+			t.Errorf("%s does not shorten the entry", ev)
+		}
+	}
 	plain, err := KamailioFor(emergencyConfig(), ent)
 	if err != nil {
 		t.Fatal(err)

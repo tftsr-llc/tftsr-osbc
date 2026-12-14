@@ -13,5 +13,7 @@ Every SIP message of an emergency call or a test call is sent, whole, from the s
 ## Work Implemented
 `internal/render/i3script.go`, hooks in the script template, the two configuration rules, `onsend_route_reply` for feeds and i3 logging, a probe scenario that runs a whole call and decodes the copies, unit and live tests, `docs/I3-LOGGING.md`, `docs/CAPTURE.md`. The test harness for feeds no longer reads a half-written line.
 
+Security review: the per-call rate limit never applied; anyone who knew a Call-ID could file messages under that call; entries named by the raw Call-ID and made before admission could fill shared memory. All fixed, each with a live test that failed first except the memory bound (a script check). One finding is accepted and documented: with a password feed, the password also goes in the loopback copies to osbc-i3log (refusing the combination would break configurations in use).
+
 ## Testing Needed
 CallStart and CallEnd events (next slice). A built appliance posting to a Logging Service. Behaviour after an HA failover in mid call.

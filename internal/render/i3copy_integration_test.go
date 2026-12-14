@@ -119,3 +119,68 @@ func TestI3CopiesBesideACaptureFeed(t *testing.T) {
 		t.Errorf("the feed was offered nothing:\n%s", out)
 	}
 }
+
+// Whoever knows the Call-ID of an emergency call must not fill its record, or file messages into it.
+func TestOthersCannotFillOrForgeTheRecordOfAnEmergencyCall(t *testing.T) {
+	s := startI3(t)
+	marked := func(r i3Got, name string) (n int) {
+		for _, c := range r.Copies {
+			if strings.Contains(c.SIP, "X-Probe: "+name) {
+				n++
+			}
+		}
+		return n
+	}
+	bye := func(r i3Got, name string) {
+		t.Helper()
+		for _, want := range []string{"incoming BYE", "outgoing BYE", "outgoing 200 BYE"} {
+			if !slices.Contains(r.kinds(), want) {
+				t.Errorf("%s: the call's own %s is missing from its record", name, want)
+			}
+		}
+	}
+
+	r := i3Call(t, s, "flood")
+	// 200 sent in one burst: at most 50 a second each way are filed (a burst can straddle two seconds)
+	in, out := 0, 0
+	for _, c := range r.Copies {
+		if strings.HasPrefix(c.SIP, "OPTIONS ") && c.Dir == "incoming" {
+			in++
+		}
+		if strings.HasPrefix(c.SIP, "OPTIONS ") && c.Dir == "outgoing" {
+			out++
+		}
+	}
+	if in == 0 || in > 100 || out > 100 {
+		t.Errorf("flood: %d received and %d sent copies of 200 messages", in, out)
+	}
+	bye(r, "flood")
+	if got := s.kamcmd("htable.get", "stats", "i3_dropped"); !regexp.MustCompile(`value:\s+[1-9]`).MatchString(got) {
+		t.Errorf("flood: nothing was counted as not copied: %s", got)
+	}
+
+	r = i3Call(t, s, "forged")
+	if a, b := marked(r, "forged-address"), marked(r, "forged-tag"); a != 0 || b != 0 {
+		t.Errorf("forged: %d from another address and %d with another tag are in the record", a, b)
+	}
+	bye(r, "forged")
+
+	r = i3Call(t, s, "second")
+	if n := marked(r, "second"); n != 0 {
+		t.Errorf("second: %d copies of another call's messages are in the record", n)
+	}
+	ids := map[string]bool{}
+	for _, c := range r.Copies {
+		ids[c.CallID] = true
+	}
+	if len(ids) != 1 {
+		t.Errorf("second: the record has the identifiers of %d calls", len(ids))
+	}
+	bye(r, "second")
+
+	// an entry is as small as it can be: its name does not grow with the Call-ID
+	dump := s.kamcmd("htable.dump", "i3call")
+	if strings.Contains(dump, "@probe") && regexp.MustCompile(`name:\s*\S*@probe`).MatchString(dump) {
+		t.Errorf("an entry is named by the Call-ID itself:\n%s", dump)
+	}
+}

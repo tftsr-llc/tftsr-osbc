@@ -40,18 +40,21 @@ reads headers, so line endings or a second header written by a caller cannot cha
 `ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type, a Call-ID or a payload is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
 incoming message and the destination of an outgoing one. Each byte that is not UTF-8, and NUL, becomes `?`, so the message never grows and is never too large for an event: the record is altered there rather than lost.
 
-**The signalling side** (`internal/render/i3script.go`). The identifiers are kept under the Call-ID when they are settled (the first call to use a Call-ID keeps it), and from
-then every message with that Call-ID is copied: what is received, as it came (`$mb`), and what is sent, as it goes out (`$snd(buf)`, forwarded replies included). Copies are
-whole, bodies and all, so they hold the caller's location; they stay on this host until `osbc-i3log` sends them on over TLS. The mark is built by the script alone, from its
-own identifiers and `$ci`: the capture feeds use the caller's Call-ID as their correlation id, so no feed may use port 8097 (a caller could otherwise write the whole mark).
-There is no queue (a datagram to this host does not wait). Counters `i3_copied` and `i3_dropped`.
+**The signalling side** (`internal/render/i3script.go`). When an emergency or test call is admitted (it has its dialog), its identifiers are kept under a digest of the Call-ID,
+with its From tag and the addresses it uses (the caller's, and each one the call is sent to), and the INVITE is copied. From then a message with that Call-ID is copied when it
+carries that tag and, if received, comes from one of those addresses: what is received as it came (`$mb`), what is sent as it goes out (`$snd(buf)`, forwarded replies
+included). Copies are whole, bodies and all, so they hold the caller's location; they stay on this host until `osbc-i3log` sends them on over TLS. The mark is built by the
+script alone, from its own identifiers and `$ci`: the capture feeds use the caller's Call-ID as their correlation id, so no feed may use port 8097 (a caller could otherwise
+write the whole mark). There is no queue (a
+datagram to this host does not wait). Counters `i3_copied` and `i3_dropped`.
 
 Limits:
-- A message over 65000 bytes, and more than 50 a second under one Call-ID, are counted and not copied. Anyone who knows the Call-ID of an emergency call can have messages
-  of theirs filed with it (each names its source address), within that rate.
-- Replies the SBC makes itself without a transaction (`sl_send_reply`, such as a refusal before the call is set up) are not copied.
-- A call refused before its identifiers are made (over a limit, a source that may not mark) has no copies.
-- The kept identifiers expire with the call cap plus an hour; they are copied to the other node of a pair.
+- With a capture feed that has an `auth_key_file`, the sending module puts that password in these copies too (it has one setting for all it sends). They go over loopback to
+  `osbc-i3log`, which ignores it; the port is held by its socket unit while the SBC has the section.
+- A message over 65000 bytes, and more than 50 a second of one call each way (received ones counted by address), are counted and not copied.
+- A message received from an address the call has not used (a trunk that answers from another one of its addresses) is not copied.
+- A call that is refused before it is admitted (over a limit, no route) has no copies, nor do replies the SBC makes without a transaction (`sl_send_reply`).
+- A call that has ended is filed for 120 s more; an entry that nothing ended expires with the call cap plus an hour. The entries are copied to the other node of a pair.
 
 ## The service (`osbc-i3log`, `internal/i3log/service`)
 

@@ -13,7 +13,9 @@ import (
 // it receives and sends for the call, whole, as HEP 3 over loopback. Unlike a capture feed there is no queue: a datagram to this host does not wait.
 const (
 	i3MaxCopy = 65000 // a longer message does not fit a datagram with its HEP fields; it is counted and not copied
-	i3MaxPPS  = 50    // copies a second filed under one Call-ID: whoever knows it cannot fill the log
+	i3MaxPPS  = 50    // copies a second of one call, each way and (received) each address: whoever knows the Call-ID cannot fill the log
+	i3Linger  = 120   // seconds a call that ended is still filed: its BYE and the answer to it, and their retransmissions
+	i3Peers   = 8     // addresses a call can use: the caller's and those it is sent to (failover, overflow)
 )
 
 // i3Head is the modules and tables of the copies. capture says that a feed has loaded and set the sending module already.
@@ -46,22 +48,39 @@ func i3Routes(capture, lost, dmq bool, dmqPort int) string {
 	if !capture {
 		b.WriteString("\nonsend_route {\n\troute(I3_TX);\n}\n")
 	}
-	b.WriteString(`
-# route[I3_START]: an emergency call or a test call has its identifiers (route[I3_IDS]): they are kept under its Call-ID for the messages that follow, and the
-# INVITE, which was received before there was anything to file it under, is copied. The first call to use a Call-ID keeps it.
+	fmt.Fprintf(&b, `
+# route[I3_START]: an emergency call or a test call that is admitted (it has its dialog). Its identifiers (route[I3_IDS]) are kept for the messages that follow,
+# with its From tag and the addresses it uses, under a digest of the Call-ID (which may be long); the INVITE, which was received before there was anything to
+# file it under, is copied. One call for a Call-ID is admitted at a time, so a later one takes the place of one that ended.
 route[I3_START] {
 	if ($ci == $null || $var(i3c) == "" || $var(i3i) == "") {
 		return;
 	}
-	if ($sht(i3call=>$ci) == $null || $(sht(i3call=>$ci){s.select,0, }) == $ft) {
-		$sht(i3call=>$ci) = $ft + " " + $var(i3c) + " " + $var(i3i);
-		route(I3_COPY_IN);
-	}
+	$var(i3key) = $(ci{s.md5});
+	$dlg_var(i3key) = $var(i3key);
+	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " ," + $si + ",";
+	$sht(i3call=>$var(i3key)) = $var(i3v);
+	route(I3_COPY_IN);
 }
 
-# route[I3_RX]: a message received for a call that is kept.
+# route[I3_RX]: a message received. It is of a kept call when it has that Call-ID, the caller's tag (in From, or in To when the other side speaks) and comes
+# from an address of the call: who only knows the Call-ID files nothing.
 route[I3_RX] {
-	if ($ci == $null || $rm == "KDMQ" || $sht(i3call=>$ci) == $null) {
+	if ($ci == $null || $rm == "KDMQ") {
+		return;
+	}
+	$var(i3key) = $(ci{s.md5});
+	$var(i3v) = $sht(i3call=>$var(i3key));
+	if ($var(i3v) == $null) {
+		return;
+	}
+	$var(i3t) = $(var(i3v){s.select,0, });
+	if ($ft != $var(i3t) && $tt != $var(i3t)) {
+		return;
+	}
+	$var(i3p) = $(var(i3v){s.select,3, });
+	$var(i3q) = "," + $si + ",";
+	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
 		return;
 	}
 	route(I3_COPY_IN);
@@ -85,8 +104,25 @@ route[I3_COPY_IN] {
 
 # route[I3_TX]: a message about to be sent, as it will be.
 route[I3_TX] {
-	if ($ci == $null || $rm == "KDMQ" || $sht(i3call=>$ci) == $null) {
+	if ($ci == $null || $rm == "KDMQ") {
 		return;
+	}
+	$var(i3key) = $(ci{s.md5});
+	$var(i3v) = $sht(i3call=>$var(i3key));
+	if ($var(i3v) == $null) {
+		return;
+	}
+	$var(i3t) = $(var(i3v){s.select,0, });
+	if ($ft != $var(i3t) && $tt != $var(i3t)) {
+		return;
+	}
+	# an address the call is sent to is one it may be heard from. Written only when it is new: a write starts the entry's life again.
+	$var(i3p) = $(var(i3v){s.select,3, });
+	$var(i3q) = "," + $sndto(ip) + ",";
+	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
+		sht_lock("i3call=>$var(i3key)");
+		$sht(i3call=>$var(i3key)) = $var(i3v) + $sndto(ip) + ",";
+		sht_unlock("i3call=>$var(i3key)");
 	}
 	$var(i3h) = $sndfrom(ip);
 	$var(i3l) = $sndto(ip);
@@ -117,13 +153,21 @@ route[I3_PROTO] {
 		$var(i3pn) = "tls";
 	}
 }
-`)
+`, i3Peers+1)
 	// the mark is made here and only here, from the identifiers the script settled on and the Call-ID the parser read, which comes last
 	fmt.Fprintf(&b, `
 route[I3_SEND] {
-	$var(i3v) = $sht(i3call=>$ci);
-	$var(i3k) = "" + $ci + "|" + $Ts;
+	$var(i3k) = "" + $var(i3key) + "|" + $var(i3dir) + "|" + $Ts;
+	if ($var(i3dir) == "in") {
+		$var(i3k) = $var(i3k) + "|" + $si;
+	}
+	# $shtinc does nothing to an item that is not there: it is made first, under the lock
+	sht_lock("i3rate=>$var(i3k)");
+	if ($sht(i3rate=>$var(i3k)) == $null) {
+		$sht(i3rate=>$var(i3k)) = 0;
+	}
 	$var(i3n) = $shtinc(i3rate=>$var(i3k));
+	sht_unlock("i3rate=>$var(i3k)");
 	if ($var(i3n) > %d || $var(i3len) > %d) {
 		$var(sk) = "i3_dropped";
 		route(STAT_INC);

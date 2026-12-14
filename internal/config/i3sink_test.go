@@ -39,3 +39,11 @@ func TestACaptureFeedAimedAtTheLoggingServiceIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The sending module puts the password of a feed in every copy it sends, so the logging service's copies carry it too, over loopback only (docs/I3-LOGGING.md).
+// The combination stays accepted: a site with both features uses it.
+func TestAFeedWithAPasswordBesideI3LoggingIsAccepted(t *testing.T) {
+	if err := i3AndFeed(func(f *CaptureFeed) { f.AuthKeyFile = "/etc/osbc-capture/ops.secret" }).Validate(); err != nil {
+		t.Errorf("a feed with a password beside i3 logging: %v", err)
+	}
+}

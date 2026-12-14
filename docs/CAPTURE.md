@@ -98,7 +98,8 @@ A feed's traffic leaves by the link named by `interface` (the firewall's `output
 ## Another sink beside the NENA i3 logging service
 
 [I3-LOGGING.md](I3-LOGGING.md): `osbc-i3log` also receives copies of SIP, those of emergency calls only. A capture feed and that service do not share state (the i3 copies are sent
-at once over loopback, with no queue); `siptrace` is loaded and set once for both. With i3 logging a feed must use HEP 3 and may not use port 8097, the service's. Capture
+at once over loopback, with no queue); `siptrace` is loaded and set once for both. With i3 logging a feed must use HEP 3 and may not use port 8097, the service's; a feed's password also goes, over loopback, with the copies for
+that service. Capture
 feeds are for troubleshooting; the i3 service is the record.
 
 ## Tests
