@@ -69,7 +69,7 @@ func TestRunDeliversToEveryServerAndWritesTheStatus(t *testing.T) {
 		t.Errorf("updated %v", got.Updated)
 	}
 	fi, err := os.Stat(status)
-	if err != nil || fi.Mode().Perm() != 0o640 {
+	if err != nil || fi.Mode().Perm() != 0o644 {
 		t.Errorf("status file mode %v err %v", fi.Mode(), err)
 	}
 	cancel()

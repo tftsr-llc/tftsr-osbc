@@ -1,8 +1,8 @@
 # NENA i3 logging (paid features `nena` and `lost`)
 
-**Status: configuration, the event and signing library, the client, the spool and sender library, and the emergency identifiers.** The `i3_logging` section is validated, exported, imported, rendered and part of the shared configuration of a pair
-([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature-identifiers-only-so-far)). **No event is sent yet**: the spool and sender are a library (`internal/i3log/spool`) that nothing calls, so a configuration that has the section
-only makes the identifiers below. Without the `nena` and `lost` features it is refused as "not licensed". The rest of this page is the design the later slices follow.
+**Status:** events are recorded and sent for emergency and test calls: CallStart, CallEnd, CallSignalingMessage, Route, LostQuery and LostResponse, with
+alarms ([ALARMS.md](ALARMS.md#i3-logging)). Still to come: LocationQuery and LocationResponse (the fetch by reference), MediaStart, MediaEnd and Versions
+events. The section ([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature)) is refused as "not licensed" without the `nena` and `lost` features.
 
 ## What is logged
 
@@ -78,7 +78,7 @@ Limits:
 In the image (user `osbc-i3log`, units `osbc-i3log.service`, `.socket` and `-setup.service`). `osbc-i3log run` listens for the copies on `127.0.0.1:8097`. It takes the socket from a socket unit and refuses to start without one, so no other local user can take
 the port while it is down (`-no-socket-unit` opens it itself, for a lab). It, hands each event to the spool in
 `/var/lib/osbc-i3log/spool` without waiting, and runs one sender a server. It reads the installed configuration and the TLS and signing files from `/etc/osbc-i3log`,
-writes `/run/osbc-i3log/status.json` (mode 0640: counts, spool size, each server's state, no content) every 5 seconds, does not run as root, and exits 2 on a mistake in
+writes `/run/osbc-i3log/status.json` (mode 0644: counts, spool size, each server's state, no content) every 5 seconds, does not run as root, and exits 2 on a mistake in
 the configuration or its files. `osbc-i3log check` only validates.
 
 **Installed by the apply.** A configuration with the section renders `/etc/osbc-i3log/osbc.json` and copies of the TLS context's files and of the signing key and
@@ -277,13 +277,13 @@ without network access needs the module cache or a vendor directory (`go mod ven
 - Security review notes not done in this slice: only the last path component is checked for links (a writable parent could race: the spool's parent must be root's or the service's); the queue
   folder name hashes the URL as written. After a failed write or fsync a queue goes on in a new segment and never trusts the old one; a read error that is not damage
   (descriptors, I/O) is retried and drops nothing.
-- The status file, metrics and alarms are not written yet: `Stats` and `Health` are the structs they will read.
+- No metrics are exported yet; the status file holds the counts.
 
 ## Order of work
 
 1. Configuration and gates.
 2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (LoST and route events done; location events come with the fetch by reference).
-7. Alarms and docs.
+7. Alarms and docs (alarms done; metrics not yet).
 
 The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.
 

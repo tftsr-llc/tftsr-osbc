@@ -38,7 +38,7 @@ TimeoutStopSec=30s
 StateDirectory=osbc-i3log
 StateDirectoryMode=0700
 RuntimeDirectory=osbc-i3log
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 UMask=0077
 # calls' data is in memory

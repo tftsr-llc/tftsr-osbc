@@ -185,6 +185,8 @@ type Status struct {
 	Malformed uint64    `json:"malformed"`
 	Rejected  uint64    `json:"rejected"`
 	Dropped   uint64    `json:"dropped"`
+	// Lost counts the events the spool dropped, for whatever reason, since the service started.
+	Lost uint64 `json:"lost"`
 	// Overflow: the spool or its intake was full and an event was lost; LostCritical: one that is not a SIP or media event.
 	Overflow     bool                 `json:"overflow"`
 	LostCritical bool                 `json:"lost_critical"`
@@ -212,8 +214,14 @@ func Run(ctx context.Context, conn net.PacketConn, s Settings, targets []spool.T
 	var wg sync.WaitGroup
 	write := func() error {
 		st := sp.Stats()
+		var lost uint64
+		for _, byType := range st.Drops {
+			for _, v := range byType {
+				lost += v
+			}
+		}
 		return writeStatus(statusPath, Status{Updated: time.Now(), Received: n.Received.Load(), Submitted: n.Submitted.Load(), NotMarked: n.NotMarked.Load(),
-			Malformed: n.Malformed.Load(), Rejected: n.Rejected.Load(), Dropped: n.Dropped.Load(), Overflow: st.Overflow, LostCritical: st.LostCritical,
+			Malformed: n.Malformed.Load(), Rejected: n.Rejected.Load(), Dropped: n.Dropped.Load(), Lost: lost, Overflow: st.Overflow, LostCritical: st.LostCritical,
 			SpoolBytes: st.Used, SpoolBudget: st.Budget, Servers: sender.Health()})
 	}
 	wg.Add(2)
@@ -253,7 +261,7 @@ func writeStatus(path string, s Status) error {
 	}
 	defer func() { _ = os.Remove(f.Name()) }() // nothing to remove once it has been renamed
 	_, werr := f.Write(b)
-	if err := errors.Join(werr, f.Chmod(0o640), f.Close()); err != nil {
+	if err := errors.Join(werr, f.Chmod(0o644), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)

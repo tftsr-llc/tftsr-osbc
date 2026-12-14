@@ -116,6 +116,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `signalling.status.unknown` | major | The state of the signalling service is not known: its status is missing or out of date |
 | `invite.refused` | major | Calls were refused with a 503 over a trunk's call limit or rate of calls |
 | `invite.ratelimited` | minor | INVITEs were refused with a 503 over a source's rate or the global rate: a flood (a spoofed source can cause it), or a peer sending more than its limit |
+| `i3log.status.unknown` | major | The status of the i3 logging service is missing or not current: it may not be running, and events of emergency calls may not be recorded or delivered |
+| `i3log.server_unreachable` | major | A Logging Service cannot be reached: the events of calls wait in the spool, which has a limit of size and age |
+| `i3log.events_lost` | critical | Events of emergency calls were lost: the record at the Logging Service is incomplete |
+| `i3log.events_refused` | major | A Logging Service refused events (they are kept in the spool's quarantine for the operator) |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
@@ -211,6 +215,16 @@ was raised is held for another full hold.
 
 **Metrics only, no alarm:** the outcomes `no-location`, `bad-location`, `by-reference`, `routing-not-allowed` and `bad-service` (the caller or the policy caused them, and a call that carries no location is routed to the
 default trunk as designed), `routed`, and the counters `lost_overflow_cac`, `lost_overflow_setup` and `lost_overflow_unavailable` ([MONITORING.md](MONITORING.md#lost-routing)).
+
+## i3 logging
+
+Raised when the configuration has `i3_logging`, from the status `osbc-i3log` writes (`/run/osbc-i3log/status.json`; counts and server names only) and the signalling service's counter `i3_dropped`
+([I3-LOGGING.md](I3-LOGGING.md)). They end when the section is removed. While the status is missing or older than 30 seconds only `i3log.status.unknown` is decided; the others stay as they were.
+
+- `i3log.server_unreachable` (major, one for each server): the last three attempts or more to deliver to it failed. It ends with the next delivery or answer.
+- `i3log.events_lost` (critical): the spool or its intake dropped an event, one could not be built or handed over, or the signalling service did not copy a message. Held for 30 minutes after the last.
+  Events that the LoST sidecar could not make are not counted.
+- `i3log.events_refused` (major, one for each server): events went to the quarantine (the server refused them, or they could not be read). Held for 30 minutes after the last.
 
 ## Logins and users
 
