@@ -638,7 +638,7 @@ route[STAT_INC] {
 {{- if .I3ElementID}}
 
 # route[I3_IDS]: the emergency call and incident identifiers of NENA-STA-010 (urn:emergency:uid:callid and incidentid:<10 to 32 characters>:<this element>)
-# of an emergency call. One that arrived and is valid is kept and used; a missing one is made (24 characters of a digest of the call, so a retransmission gets
+# of an emergency call or a test call. One that arrived and is valid is kept and used; a missing one is made (24 characters of a digest of the call, so a retransmission gets
 # the same one) and added to the request. A malformed one, one that names this element and one that is not on one of the first 8 Call-Info lines are left as they are and not used (the first is logged): ours is added after them. Sets $var(i3c) and $var(i3i)
 # (the URNs) for the routes after it. An expression takes the type of its left operand (an integer first makes + an addition that fails and leaves the variable as it was),
 # and an assignment that fails (a value too big for re.subst) leaves the old value: so the digest input starts with a string and $var(x) is cleared before each re.subst. Up to 8 Call-Info header lines are read.
@@ -1176,7 +1176,13 @@ request_route {
 	$var(pvneed) = 0;
 {{- end}}
 {{- if .I3ElementID}}
-	if ($var(emerg) == 1) {
+	# A test call (urn:service:test.sos) is not an emergency call to the SBC, but gets the identifiers too, under the same rule on who may mark one.
+	$var(i3test) = 0;
+	if ($(ru{s.tolower}) =~ "^urn:service:test[.]sos([.][a-z0-9_.-]+)?(;.*)?$") {
+		route(EMERG_SRC);
+		$var(i3test) = $var(esrc);
+	}
+	if ($var(emerg) == 1 || $var(i3test) == 1) {
 		route(I3_IDS);
 	}
 {{- end}}

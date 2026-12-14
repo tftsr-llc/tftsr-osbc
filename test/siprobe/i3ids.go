@@ -27,6 +27,7 @@ var i3Cases = map[string][]string{
 	"toolong": {"Call-Info: <urn:emergency:uid:callid:" + strings.Repeat("a", 33) + ":bcf.example.com>;purpose=emergency-CallId"},
 	"badfqdn": {"Call-Info: <urn:emergency:uid:callid:abcdef0123456789:bcf.example.com/x>;purpose=emergency-CallId"},
 	"wrong":   {"Call-Info: <urn:emergency:uid:callid:abcdef0123456789:bcf.example.com>;purpose=emergency-IncidentId"},
+	"testsos": nil, // a test call: the Request-URI is urn:service:test.sos
 }
 
 func (e *env) i3IDs(name string) string {
@@ -48,7 +49,11 @@ func (e *env) i3IDs(name string) string {
 		extra += l + "\r\n"
 	}
 	extra += "Geolocation: <geo:10,1>\r\nGeolocation-Routing: yes\r\n"
-	e.caller.send(sbcPort, c.request("INVITE", "urn:service:sos", "", 1, nil, extra))
+	ruri := "urn:service:sos"
+	if name == "testsos" {
+		ruri = "urn:service:test.sos"
+	}
+	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	trunk, inv := t.invite(id, 6*time.Second)
 	if inv == "" {
 		return "trunk=none status=" + status(e.caller.recvMatching(time.Second, finalFor(id)))
