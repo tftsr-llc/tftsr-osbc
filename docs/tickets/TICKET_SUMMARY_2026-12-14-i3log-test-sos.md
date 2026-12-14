@@ -20,6 +20,10 @@ Owner decision (2026-12-14): a test call (`urn:service:test.sos`) gets the NENA-
 
 - Full integration run on the build VM.
 
+## Security review
+
+No security findings. Noted: test calls reach this step only where LoST routing is configured (documented).
+
 ## Known limit
 
 Identifiers of a test call look like those of a real one. The event slices must mark test calls by the service URN.

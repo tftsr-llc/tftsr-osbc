@@ -28,6 +28,7 @@ Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call
   used**: ours is made and added after it, so a forwarded INVITE can then carry two of that kind, theirs first. A rate-limited warning names the source address and Call-ID.
 - The LoST query is told the identifiers settled on (`Lost-Call-Id`, `Lost-Incident-Id` to `osbc-lost`, which sends `emergencyCallIncidentId`), never a malformed one.
 - The variables are cleared for every request, so a call never inherits another's.
+- Only where LoST routing is configured: without it the SBC refuses a `test.sos` call (403) before this step.
 - A test call is still not an emergency call to the SBC: no emergency limits, priority or relay label. Its identifiers have the same form as a real call's, so whatever reads them later has to tell the two apart by the service URN.
 - Not done: the identifiers are not yet kept for the call's events (slice 5).
 
