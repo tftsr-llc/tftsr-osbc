@@ -51,6 +51,12 @@ datagram to this host does not wait).
 **CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer, when the SBC refuses it
 without a transaction, or when the SBC itself makes a BYE for it (a mark, not a message: the service makes the event from it; one a call, whatever the number of BYEs). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it.
 
+**LostQuery and LostResponse.** `osbc-lost` makes them for every query it puts to a LoST server (the whole documents, the server's address, one
+`queryId` for the pair) and sends each as one datagram to the same port. An answer that cannot be carried (none, not text, over 65507 bytes) is a
+response with a status: the reason's name, or `too-large`. They are filed under the identifiers and the SIP Call-ID of the call that had the query
+made: a call answered from the cache, or one that waited for a query another call started, has none of its own. A query is made before admission,
+so a call the SBC then refuses can have them.
+
 **Route.** Each time an emergency or test call is sent to a trunk address for the first time, a `Route` event records the Request-URI as it was sent
 (`recipientUri`; a call that keeps its service URN names that, and `ipAddressPort` says where it went) and why (`cause`): `lost` (the trunk the location
 answer chose), `default` (routed by location, no answer to go by), `route` (not routed by location), `failover` (the address before failed). Counters `i3_copied` and `i3_dropped`.
@@ -76,7 +82,7 @@ the configuration or its files. `osbc-i3log check` only validates.
 **Installed by the apply.** A configuration with the section renders `/etc/osbc-i3log/osbc.json` and copies of the TLS context's files and of the signing key and
 certificate (`i3-*.`, mode 0640, group `osbc-i3log`). The apply helper then starts `osbc-i3log-setup.service`, which runs `osbc-i3log check`, holds the port and restarts the
 service; a configuration the service refuses fails the apply and the previous files come back. A change of only what the service reads drops no call. Without the section the
-socket and service are stopped. Only the user `kamailio` may send to the port (`osbc-i3log-guard.nft`). The unit's network is open except to loopback and link-local addresses.
+socket and service are stopped. Only the users `kamailio` and `osbc-lost` may send to the port (`osbc-i3log-guard.nft`). The unit's network is open except to loopback and link-local addresses.
 A name server on the appliance itself (127.0.0.1 or 127.0.0.53) cannot be used by the service: name Logging Services by address then, or point the appliance at a remote name server.
 The set-up fails, and with it the apply, when the service does not stay up for three seconds after it is started. A stopping service reads what is already queued on its
 socket (half a second at most); copies that arrive later in a stop, or while it is down, are lost, as is what was queued when it crashed.
@@ -254,6 +260,8 @@ without network access needs the module cache or a vendor directory (`go mod ven
 
 ## Not decided or not verified
 
+- `LostResponse.responseId` is the `queryId` of its query. The status of a response that carries none is this SBC's reason name, not a value looked up
+  in the Status Codes Registry.
 - Appendix E (the OpenAPI document) was not read: the base path, the exact JSON of LostQuery's `queryAdapter` and `responseAdapter` (sent here as a JSON
   string holding the XML), and whether `mediaLabel` is one string per event (here it is) are readings of the prose.
 - The 434 rule: the design said "recorded, no retry". The library re-reads Versions and signs again once, as for 438, then keeps the event.
@@ -272,7 +280,7 @@ without network access needs the module cache or a vendor directory (`go mod ven
 ## Order of work
 
 1. Configuration and gates.
-2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (route events done).
+2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events (LoST and route events done; location events come with the fetch by reference).
 7. Alarms and docs.
 
 The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.

@@ -179,7 +179,10 @@ func TestOthersCannotFillOrForgeTheRecordOfAnEmergencyCall(t *testing.T) {
 	}
 	ids := map[string]bool{}
 	for _, c := range r.Copies {
-		ids[c.CallID] = true
+		// the refused attempt is a call of its own: the query made for it is filed under its own identifiers
+		if !strings.HasPrefix(c.Kind, "Lost") {
+			ids[c.CallID] = true
+		}
 	}
 	if len(ids) != 1 {
 		t.Errorf("second: the record has the identifiers of %d calls", len(ids))
@@ -341,5 +344,30 @@ func TestTheRecordSaysWhereACallWasSent(t *testing.T) {
 		if !slices.Equal(causes, c.causes) || !slices.Equal(routed, sent) {
 			t.Errorf("%s: routes %q to %q, the INVITE went to %q", c.name, causes, routed, sent)
 		}
+	}
+}
+
+// The query that routed a call by location, and its answer, are in the record of the call.
+func TestTheLoSTQueryOfACallIsInTheRecord(t *testing.T) {
+	s := startI3(t)
+	r := i3Call(t, s, "emergency")
+	var call string
+	found := map[string]string{}
+	for _, c := range r.Copies {
+		switch c.Kind {
+		case "start":
+			call = c.CallID
+		case "LostQueryLogEvent", "LostResponseLogEvent":
+			if _, twice := found[c.Kind]; twice {
+				t.Errorf("two of %s", c.Kind)
+			}
+			found[c.Kind] = c.CallID
+			if c.SIPCallID != r.ID || c.Peer == "" || !strings.Contains(c.SIP, "findService") {
+				t.Errorf("%s: %q %q %s", c.Kind, c.SIPCallID, c.Peer, c.SIP)
+			}
+		}
+	}
+	if call == "" || found["LostQueryLogEvent"] != call || found["LostResponseLogEvent"] != call {
+		t.Errorf("the call %q has %v in %q", call, found, r.kinds())
 	}
 }

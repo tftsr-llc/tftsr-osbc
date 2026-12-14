@@ -82,7 +82,7 @@ func Decode(packet []byte) (Message, error) {
 	if len(f) != 4 || f[3] == "" || !strings.HasPrefix(f[1], callPrefix) || !strings.HasPrefix(f[2], incidentPrefix) || !urn.MatchString(f[1]) || !urn.MatchString(f[2]) {
 		return Message{}, ErrMalformed
 	}
-	m.CallID, m.IncidentID, m.SIPCallID = f[1], f[2], callIDText(f[3])
+	m.CallID, m.IncidentID, m.SIPCallID = f[1], f[2], CallIDText(f[3])
 	// the other element is where an incoming message came from and where an outgoing one goes
 	ip4, ip6, port := chunkSourceIP4, chunkSourceIP6, chunkSourcePort
 	switch f[0] {
@@ -140,8 +140,8 @@ func text(b []byte) string {
 	return out.String()
 }
 
-// callIDText is the Call-ID as an event can hold it: visible ASCII, at most maxCallID bytes. A record with an altered Call-ID is better than none.
-func callIDText(s string) string {
+// CallIDText is the Call-ID as an event can hold it: visible ASCII, at most maxCallID bytes. A record with an altered Call-ID is better than none.
+func CallIDText(s string) string {
 	b := []byte(s[:min(len(s), maxCallID)])
 	for i, c := range b {
 		if c < '!' || c > '~' {

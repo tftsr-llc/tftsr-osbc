@@ -1,11 +1,11 @@
 # Installed as /usr/share/osbc/osbc-i3log-guard.nft and loaded by osbc-i3log.socket and osbc-i3log.service before they start: only the signalling service
-# (user kamailio) may send to the port of the i3 logging service (docs/I3-LOGGING.md). The file creates the table, deletes it and makes it again, which nft
+# (user kamailio) and the LoST sidecar (user osbc-lost) may send to the port of the i3 logging service (docs/I3-LOGGING.md). The file creates the table, deletes it and makes it again, which nft
 # applies as one transaction.
 table inet osbc_i3log
 delete table inet osbc_i3log
 table inet osbc_i3log {
 	chain output {
 		type filter hook output priority filter; policy accept;
-		oifname "lo" udp dport 8097 meta skuid != "kamailio" reject
+		oifname "lo" udp dport 8097 meta skuid != { "kamailio", "osbc-lost" } reject
 	}
 }

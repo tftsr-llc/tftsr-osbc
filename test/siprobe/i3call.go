@@ -77,6 +77,18 @@ func (e *env) i3Call(name string) string {
 	close(done)
 	<-read
 	for _, m := range got {
+		if strings.HasPrefix(m, "{") { // an event the LoST sidecar made, whole
+			var ev struct {
+				LogEventType, Direction, CallID, IncidentID, CallIDSIP, IPAddressPort string
+			}
+			if err := json.Unmarshal([]byte(m), &ev); err != nil {
+				r.Bad++
+				continue
+			}
+			r.Copies = append(r.Copies, i3Copy{Dir: ev.Direction, Kind: ev.LogEventType, CallID: ev.CallID, IncidentID: ev.IncidentID, Peer: ev.IPAddressPort,
+				SIPCallID: ev.CallIDSIP, SIP: m})
+			continue
+		}
 		d, err := capture.Decode([]byte(m))
 		if err != nil {
 			r.Bad++

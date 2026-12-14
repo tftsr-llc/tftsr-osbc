@@ -70,6 +70,10 @@ func Receive(ctx context.Context, conn net.PacketConn, to Submitter, elementID, 
 
 // handle counts one datagram and hands its event on.
 func handle(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
+	if len(b) > 0 && b[0] == '{' {
+		handleEvent(b, to, n)
+		return
+	}
 	m, err := capture.Decode(b)
 	switch {
 	case errors.Is(err, capture.ErrNotOurs):
@@ -83,6 +87,19 @@ func handle(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
 	switch {
 	case err != nil:
 		n.Rejected.Add(1)
+	case to.Submit(e):
+		n.Submitted.Add(1)
+	default:
+		n.Dropped.Add(1)
+	}
+}
+
+// handleEvent takes an event the LoST sidecar made (only this user and the signalling service may send here): a LoST query or answer, nothing else.
+func handleEvent(b []byte, to Submitter, n *Counters) {
+	e, err := i3log.EventFromPayload(b)
+	switch {
+	case err != nil || (e.Type() != i3log.LostQuery && e.Type() != i3log.LostResponse):
+		n.Malformed.Add(1)
 	case to.Submit(e):
 		n.Submitted.Add(1)
 	default:

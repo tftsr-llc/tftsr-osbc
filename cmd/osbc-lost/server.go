@@ -141,6 +141,7 @@ func (a *api) serveRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	q := lost.Query{
 		Service: r.Header.Get("Lost-Service"), CallID: r.Header.Get("Lost-Call-Id"), IncidentTrackingID: r.Header.Get("Lost-Incident-Id"),
+		SIPCallID: r.Header.Get("Lost-Sip-Call-Id"),
 		Message: lost.Message{
 			Geolocation: r.Header.Values("Lost-Geolocation"), GeolocationRouting: r.Header.Get("Lost-Geolocation-Routing"),
 			ContentType: r.Header.Get("Content-Type"), ContentID: r.Header.Get("Lost-Content-Id"), Body: body,
