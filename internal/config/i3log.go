@@ -114,6 +114,9 @@ func (c Config) validateI3Logging() error {
 	if !i3AgencyRe.MatchString(l.AgencyID) {
 		return bad("i3_logging: agency_id must be 1 to %d letters, digits, '.', '-' or '_', starting and ending with a letter or digit", MaxI3AgencyID)
 	}
+	if err := c.validateI3Capture(); err != nil {
+		return err
+	}
 	https, err := l.validateServers()
 	if err != nil {
 		return err
@@ -215,6 +218,27 @@ func (s I3Signing) validate() error {
 		return bad("i3_logging: signing mode %q needs a key and a cert", I3SignRequire)
 	case s.Key != "" && s.Key == s.Cert:
 		return bad("i3_logging: signing key and cert must be different files")
+	}
+	return nil
+}
+
+// I3Port is the loopback port of the logging service (osbc-i3log.socket), where the signalling service sends the copies of emergency calls.
+const I3Port = 8097
+
+// validateI3Capture checks what a capture feed beside i3 logging may be. The signalling service has one HEP version for all it sends, and the logging
+// service reads 3. A feed files its copies under the caller's Call-ID, so one that reached the logging service's port would let a caller write the mark of
+// any emergency call: no feed may use that port, whatever the address (a name can resolve to this host).
+func (c Config) validateI3Capture() error {
+	if c.Capture == nil {
+		return nil
+	}
+	for _, f := range c.Capture.Feeds {
+		if _, port, ok := CaptureHostPort(f.Address); ok && port == I3Port {
+			return bad("i3_logging: capture feed %q uses port %d, which is the logging service's", f.Name, I3Port)
+		}
+		if f.SIP && f.Version() != 3 {
+			return bad("i3_logging: capture feed %q has hep_version 2: the logging service needs version 3, and the signalling service sends one version", f.Name)
+		}
 	}
 	return nil
 }

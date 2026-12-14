@@ -10,6 +10,7 @@ package main
 //	lost-call:RURI:LOCATION  one call; RURI: urn, fire, test, number, callback; LOCATION: geo=LAT, pidf=LAT, big=LAT, none. Prints which trunk it
 //	                         reached and how the call went
 //	i3-ids:CASE              one emergency call with the Call-Info headers of CASE (i3ids.go); prints the Call-Info of the INVITE the trunk gets
+//	i3-call:CASE             one whole call, with the copies the SBC sent to the logging service's port (i3call.go)
 //	lost-load:RATE:SECONDS   service URN calls at RATE a second, each with its own location; the lost-server latency is LOST_LATENCY_MS (lostload.go)
 //	lost-cancel              a service URN call cancelled while it waits for the location answer
 //	lost-retransmit          the same INVITE sent while it waits, twice more
@@ -509,6 +510,8 @@ func (e *env) lostScenario(name string) (string, bool) {
 	switch head {
 	case "i3-ids":
 		return e.i3IDs(rest), true
+	case "i3-call":
+		return e.i3Call(rest), true
 	case "lost-call":
 		kind, loc, _ := strings.Cut(rest, ":")
 		return e.lostCall(kind, loc), true

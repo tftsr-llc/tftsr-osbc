@@ -53,8 +53,8 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
-{{- if .Capture}}
-# the replies the SBC sends run onsend_route too: without this a capture feed (docs/CAPTURE.md) sees only the replies it receives
+{{- if or .Capture .I3ElementID}}
+# the replies the SBC sends run onsend_route too: without this a capture feed (docs/CAPTURE.md) and i3 logging see only the replies the SBC receives
 onsend_route_reply=yes
 {{- end}}
 {{- range .UDP}}
@@ -241,6 +241,9 @@ modparam("htable", "htable", "cpsts=>size=6;")
 modparam("htable", "htable", "stats=>size=8;")
 {{- if .Capture}}
 {{.CaptureHead}}
+{{- end}}
+{{- if .I3ElementID}}
+{{.I3Head}}
 {{- end}}
 {{- if .Preempt}}
 {{.PreemptTables}}
@@ -693,6 +696,7 @@ route[I3_IDS] {
 		$var(i3i) = "urn:emergency:uid:incidentid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
 		append_hf("Call-Info: <$var(i3i)>;purpose=emergency-IncidentId\r\n");
 	}
+	route(I3_START);
 }
 {{- end}}
 {{- if .Emergency}}
@@ -800,6 +804,9 @@ event_route[core:pre-routing] {
 {{- end}}
 {{- if .Capture}}
 	route(CAPTURE_RX);
+{{- end}}
+{{- if .I3ElementID}}
+	route(I3_RX);
 {{- end}}
 	if (($rm != "INVITE" && $rm != "CANCEL") || $tt != $null || $ci == $null || $via0(branch) == $null) {
 		return;
@@ -2368,6 +2375,9 @@ event_route[dialog:failed] {
 {{- if .Capture}}
 {{.CaptureRoutes}}
 {{- end}}
+{{- if .I3ElementID}}
+{{.I3Routes}}
+{{- end}}
 
 include_file "routes.cfg"
 `))
@@ -2397,6 +2407,7 @@ type mainData struct {
 	CPS                                                                   bool // a trunk has max_cps
 	LoST                                                                  bool // a lost section: route by location
 	Capture                                                               bool // a feed carries SIP: the copy is made
+	I3Head, I3Routes                                                      string
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	CapUnset                                                              string
@@ -2507,7 +2518,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		if err != nil {
 			return nil, err
 		}
-		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST)
+		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST, c.I3Logging != nil)
+	}
+	if c.I3Logging != nil {
+		d.I3Head = i3Head(d.Capture, d.DMQ, d.SlotAfter)
+		d.I3Routes = i3Routes(d.Capture, d.LoST, d.DMQ, d.DMQPort)
 	}
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {

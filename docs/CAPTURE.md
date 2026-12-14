@@ -89,7 +89,7 @@ dropped and counted (`down`). A send that fails or takes 1 to 2 seconds of the c
 
 - **RTCP is not headers-only and has no TLS.** RTPEngine sends its RTCP statistics as JSON that includes the SDES items the endpoints put in the packets (CNAME, NAME, EMAIL, PHONE, LOC, as the endpoint wrote them), with the media addresses and the Call-ID. An `rtcp` feed is plain TCP or UDP only (`insecure_plaintext`): send it to a receiver on a network you trust, and name its `interface`.
 - **A headers-only SIP copy is not free of personal data:** it still carries From, P-Asserted-Identity, Call-Info and a Geolocation URI (a reference, not the location itself).
-- **What the copy of a forwarded message shows.** The copy of a message the SBC sends is taken in `onsend_route`, where the script reads the message it received (`$mb`), not the buffer that goes out (`$snd(buf)`). A copy of an outgoing request therefore shows the headers as they came in (the address and Via of the inbound leg), not as the SBC rewrote them for the trunk; a body of an outgoing message is the inbound one. The body of the outgoing buffer cannot be told from its headers by a safe cut in this build (no search transformation exists), so the copy is not taken from it. Replies the SBC makes itself (`sl_send_reply`) are not copied.
+- **What the copy of a forwarded message shows.** The copy of a message the SBC sends is taken in `onsend_route`, where the script reads the message it received (`$mb`), not the buffer that goes out (`$snd(buf)`). A copy of an outgoing request therefore shows the headers as they came in (the address and Via of the inbound leg), not as the SBC rewrote them for the trunk; a body of an outgoing message is the inbound one. The body of the outgoing buffer cannot be told from its headers by a safe cut in this build (no search transformation exists), so the copy is not taken from it. A reply the SBC forwards is copied as it is sent (`onsend_route_reply`; before that was set, a feed had only the replies the SBC received). Replies the SBC makes itself (`sl_send_reply`) are not copied.
 
 ## Network
 
@@ -97,9 +97,9 @@ A feed's traffic leaves by the link named by `interface` (the firewall's `output
 
 ## Another sink beside the NENA i3 logging service
 
-[I3-LOGGING.md](I3-LOGGING.md) plans `osbc-i3log`, which also mirrors SIP. A capture feed and that service do not share state: each has its own queue and sender process,
-and `siptrace` is configured once (for the feeds) with the i3 mirror added as one more sink when it is built. Capture feeds are for troubleshooting; the i3 service is the
-record.
+[I3-LOGGING.md](I3-LOGGING.md): `osbc-i3log` also receives copies of SIP, those of emergency calls only. A capture feed and that service do not share state (the i3 copies are sent
+at once over loopback, with no queue); `siptrace` is loaded and set once for both. With i3 logging a feed must use HEP 3 and may not use port 8097, the service's. Capture
+feeds are for troubleshooting; the i3 service is the record.
 
 ## Tests
 

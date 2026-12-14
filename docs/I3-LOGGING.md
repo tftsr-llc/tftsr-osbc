@@ -34,19 +34,28 @@ Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call
 
 ## The copy from the signalling service (`internal/i3log/capture`)
 
-Slice 5a, nothing calls it yet. The signalling service will mirror each SIP message of an emergency call to the logging service as a HEP 3 datagram over loopback, with
+The signalling service mirrors each SIP message of an emergency call, and of a test call, to the logging service as a HEP 3 datagram over loopback, with
 `i3|<in|out>|<emergency-CallId URN>|<emergency-IncidentId URN>|<SIP Call-ID>` in the correlation id. The Call-ID is the one Kamailio parsed: the decoder never
 reads headers, so line endings or a second header written by a caller cannot change which call a record names. Bytes of it that are not visible ASCII become `?` and it is cut at 512. `capture.Decode` takes exactly one packet: a packet without the mark is
 `ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type, a Call-ID or a payload is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
 incoming message and the destination of an outgoing one. Each byte that is not UTF-8, and NUL, becomes `?`, so the message never grows and is never too large for an event: the record is altered there rather than lost.
 
-**Requirement for the signalling side (5c), from the security review:** the mark is built by the script alone, from its own identifier variables and `$ci`, on a path of its
-own. The capture feeds' queue uses the caller's Call-ID as the correlation id; reused for this sink, a caller could write the whole mark and file messages under another
-emergency call.
+**The signalling side** (`internal/render/i3script.go`). The identifiers are kept under the Call-ID when they are settled (the first call to use a Call-ID keeps it), and from
+then every message with that Call-ID is copied: what is received, as it came (`$mb`), and what is sent, as it goes out (`$snd(buf)`, forwarded replies included). Copies are
+whole, bodies and all, so they hold the caller's location; they stay on this host until `osbc-i3log` sends them on over TLS. The mark is built by the script alone, from its
+own identifiers and `$ci`: the capture feeds use the caller's Call-ID as their correlation id, so no feed may use port 8097 (a caller could otherwise write the whole mark).
+There is no queue (a datagram to this host does not wait). Counters `i3_copied` and `i3_dropped`.
+
+Limits:
+- A message over 65000 bytes, and more than 50 a second under one Call-ID, are counted and not copied. Anyone who knows the Call-ID of an emergency call can have messages
+  of theirs filed with it (each names its source address), within that rate.
+- Replies the SBC makes itself without a transaction (`sl_send_reply`, such as a refusal before the call is set up) are not copied.
+- A call refused before its identifiers are made (over a limit, a source that may not mark) has no copies.
+- The kept identifiers expire with the call cap plus an hour; they are copied to the other node of a pair.
 
 ## The service (`osbc-i3log`, `internal/i3log/service`)
 
-In the image (user `osbc-i3log`, units `osbc-i3log.service`, `.socket` and `-setup.service`). Nothing sends it copies until slice 5c. `osbc-i3log run` listens for the copies on `127.0.0.1:8097`. It takes the socket from a socket unit and refuses to start without one, so no other local user can take
+In the image (user `osbc-i3log`, units `osbc-i3log.service`, `.socket` and `-setup.service`). `osbc-i3log run` listens for the copies on `127.0.0.1:8097`. It takes the socket from a socket unit and refuses to start without one, so no other local user can take
 the port while it is down (`-no-socket-unit` opens it itself, for a lab). It, hands each event to the spool in
 `/var/lib/osbc-i3log/spool` without waiting, and runs one sender a server. It reads the installed configuration and the TLS and signing files from `/etc/osbc-i3log`,
 writes `/run/osbc-i3log/status.json` (mode 0640: counts, spool size, each server's state, no content) every 5 seconds, does not run as root, and exits 2 on a mistake in

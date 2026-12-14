@@ -194,7 +194,7 @@ func captureSecretFile(c config.Config, rt Runtime) string {
 }
 
 // captureRoutes are the routes of the copy: what a process that handles a message calls, and what the process of each sink runs.
-func captureRoutes(c config.Config, rt Runtime, withPreRouting bool) string {
+func captureRoutes(c config.Config, rt Runtime, withPreRouting, i3 bool) string {
 	sinks := captureSinksFor(c, rt)
 	if len(sinks) == 0 {
 		return ""
@@ -205,7 +205,11 @@ func captureRoutes(c config.Config, rt Runtime, withPreRouting bool) string {
 # answers by itself (sl_send_reply) are not sent by a path the script can see: the request they answer is in the feed, they are not.
 `)
 	if withPreRouting {
-		b.WriteString("event_route[core:pre-routing] {\n\troute(CAPTURE_RX);\n}\n")
+		b.WriteString("event_route[core:pre-routing] {\n\troute(CAPTURE_RX);\n")
+		if i3 {
+			b.WriteString("\troute(I3_RX);\n")
+		}
+		b.WriteString("}\n")
 	}
 	b.WriteString(`route[CAPTURE_RX] {
 	$var(caf) = $si;
@@ -222,7 +226,11 @@ func captureRoutes(c config.Config, rt Runtime, withPreRouting bool) string {
 }
 
 onsend_route {
-	$var(caf) = $sndfrom(ip);
+`)
+	if i3 {
+		b.WriteString("\troute(I3_TX);\n")
+	}
+	b.WriteString(`	$var(caf) = $sndfrom(ip);
 	$var(cat) = $sndto(ip);
 	if ($var(caf) =~ ":") {
 		$var(caf) = "[" + $var(caf) + "]";

@@ -21,12 +21,15 @@ var (
 	i3Purposes = regexp.MustCompile(`(?i)purpose=emergency-(callid|incidentid)`)
 )
 
-func startI3(t *testing.T) *sbc {
+func startI3(t *testing.T, more ...func(*config.Config)) *sbc {
 	t.Helper()
 	return startLoST(t, 4, "", nil, func(c *config.Config) {
 		c.TLSContexts = []config.TLSContext{{Name: "logs", CAFile: "/etc/osbc/tls/logs-ca.pem", CertificateFile: "/etc/osbc/tls/logs.crt", PrivateKeyFile: "/etc/osbc/tls/logs.key"}}
 		c.I3Logging = &config.I3Logging{ElementID: i3Element, AgencyID: "county.example.org", TLSContext: "logs",
 			Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3"}, {URL: "https://log2.example.com/i3"}}}
+		for _, f := range more {
+			f(c)
+		}
 	})
 }
 
