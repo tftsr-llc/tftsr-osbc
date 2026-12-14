@@ -79,6 +79,8 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `lost_overflow_setup` | the chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504, or did not answer, and the call went to `default_trunk` |
 | `lost_overflow_unavailable` | an overflow was needed and was not possible: the default trunk was full, or its media settings differ from the chosen trunk's |
 | `lost_overflow_unavailable_emergency` | the same, for an emergency call (it is counted with the emergency refusals: alarm `emergency.refused`) |
+| `replay_too_large` | a call's first answer was larger than the trunk's `max_replay_body` and was refused |
+| `replay_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
 | `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
 
@@ -244,7 +246,7 @@ groups:
         for: 10m
         labels: {severity: ticket}
       - alert: OsbcEmergencyCallRefused
-        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency|lost_overflow_unavailable_emergency"}[10m])) > 0
+        expr: sum(increase(osbc_signalling_events_total{kind=~"cac_refused_emergency|license_refused_emergency|emergency_refused_cap|emergency_refused_source|tls_gate_refused_emergency|lost_overflow_unavailable_emergency|replay_too_large_emergency"}[10m])) > 0
         labels: {severity: page}
 ```
 

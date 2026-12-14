@@ -5,7 +5,8 @@ A trunk's 200 sent again lost its media and parts when the body was over a fixed
 
 ## Acceptance Criteria
 - By default an answer up to 32000 bytes is replayed with its media and parts.
-- A trunk's `max_replay_body` (8192 to 32000) lowers the limit; a larger answer is refused, the call ends on the ACK, and `replay_too_large` is counted.
+- A trunk's `max_replay_body` (8192 to 32000) lowers the limit; a larger first answer is refused, the call ends on the ACK, and `replay_too_large` (or `replay_too_large_emergency`, which raises `emergency.refused`) is counted.
+- A call that is up is not harmed by a large later answer.
 - Nothing of the trunk's media addresses reaches the caller either way.
 
 ## Work Implemented

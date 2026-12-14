@@ -3101,6 +3101,12 @@ func main() {
 		res = e.largeAnswer(12000)
 	case "large-answer-30000":
 		res = e.largeAnswer(30000)
+	case "large-reanswer":
+		res = e.largeReAnswer(12000)
+	case "large-fork-answer":
+		res = e.largeForkAnswer(12000)
+	case "large-emergency-answer":
+		res = e.largeEmergencyAnswer(12000)
 	case "forged-late-200":
 		res = e.forgedLate200()
 	case "unresolvable":
@@ -3475,4 +3481,75 @@ func (e *env) largeAnswer(size int) string {
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttla1", 1, []string{rr}, ""))
 	ended := e.trunk.recvMatching(3*time.Second, isRequest("BYE")) != ""
 	return fmt.Sprintf("media=%d bare=%d leaked=%t ended=%t", media, bare, leaked, ended)
+}
+
+// padded is the trunk's 200 to inv with the tag, its SDP made about size bytes long.
+func (e *env) padded(inv, tag string, size int) string {
+	ok := strings.ReplaceAll(reply(inv, "200 OK", tag, true), "TRUNKIP", e.ip)
+	head, body, _ := strings.Cut(ok, "\r\n\r\n")
+	for len(body) < size {
+		body += "a=x-padding:" + strings.Repeat("p", 100) + "\r\n"
+	}
+	return fixLength(head + "\r\n\r\n" + body)
+}
+
+func hasAudio(m string) bool {
+	_, body, _ := strings.Cut(m, "\r\n\r\n")
+	return strings.Contains(body, "m=audio ") && !strings.Contains(body, "m=audio 0 ")
+}
+
+// largeReAnswer: a call that is up is offered again, and the trunk's answer to that is large. "media" says it reached the caller with its audio, "ended" that the
+// call was ended.
+func (e *env) largeReAnswer(size int) string {
+	c, rr, ok := e.establish("lr1")
+	if !ok {
+		return "FAIL establish"
+	}
+	ruri := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+	e.caller.send(sbcPort, c.request("INVITE", ruri, "ttlr1", 2, []string{rr}, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-reinvite"
+	}
+	e.trunk.send(sbcPort, e.padded(inv, "ttlr1", size))
+	got := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	e.caller.send(sbcPort, c.request("ACK", ruri, "ttlr1", 2, []string{rr}, ""))
+	ended := e.trunk.recvMatching(3*time.Second, isRequest("BYE")) != ""
+	return fmt.Sprintf("media=%t ended=%t", hasAudio(got), ended)
+}
+
+// largeForkAnswer: a second 200 to the same INVITE, under another tag, is large. The first answer keeps its call and its stored copy.
+func (e *env) largeForkAnswer(size int) string {
+	c := &call{id: "lf1", fromTag: "flf1", ip: e.ip}
+	e.caller.send(sbcPort, e.rawInvite(c))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	first := e.padded(inv, "ttlfa", 0)
+	e.trunk.send(sbcPort, first)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if len(rrs) == 0 {
+		return "FAIL no-first-answer"
+	}
+	e.trunk.send(sbcPort, e.padded(inv, "ttlfb", size))
+	e.caller.recvMatching(3*time.Second, isStatus("200"))
+	e.trunk.send(sbcPort, first)
+	again := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttlfa", 1, []string{rrs[0]}, ""))
+	ended := e.trunk.recvMatching(3*time.Second, isRequest("BYE")) != ""
+	return fmt.Sprintf("again=%t ended=%t", hasAudio(again), ended)
+}
+
+// largeEmergencyAnswer is an emergency call whose answer is large.
+func (e *env) largeEmergencyAnswer(size int) string {
+	c := &call{id: "le1", fromTag: "fle1", ip: e.ip}
+	e.caller.send(sbcPort, addHeader(e.rawInvite(c), "Resource-Priority: esnet.1"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL trunk-never-saw-invite"
+	}
+	e.trunk.send(sbcPort, e.padded(inv, "ttle1", size))
+	return fmt.Sprintf("media=%t", hasAudio(e.caller.recvMatching(3*time.Second, isStatus("200"))))
 }

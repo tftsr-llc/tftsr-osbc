@@ -115,7 +115,9 @@ anchor the media on the relay. The script has no statement that edits any header
 **Limits of the guarantee (stated, not hidden).**
 - A trunk's 200 that is sent again (the first copy was lost) is replayed from a copy the SBC keeps in shared memory for the life of the call. The trunk's
   `max_replay_body` sets how large an answer's body may be (default 32000 bytes, also the largest body accepted at all; 8192 at the least). A larger answer
-  is **refused**: the caller gets no media, its ACK ends the call, and `replay_too_large` is counted. Lowering it saves shared memory and refuses calls whose
+  to a call's first INVITE is **refused**: the caller gets no media, its ACK ends the call, and `replay_too_large` is counted (`replay_too_large_emergency`,
+  and the `emergency.refused` alarm, for an emergency call). The size is that of the body as relayed, after the media relay rewrote it. A larger answer to a
+  re-INVITE is relayed and not kept, so that its retransmission carries no media. Lowering it saves shared memory and refuses calls whose
   answer is larger, emergency calls included, so lower it only for a trunk whose answers are known to be small.
 - `SUBSCRIBE`, `NOTIFY`, `REFER` and `MESSAGE` are refused (405): location rebid by SUBSCRIBE and the i3 event packages are not carried yet (separate roadmap items).
 - The SBC does not parse or validate the PIDF-LO or the EmergencyCallData documents, and does not check that a `cid:` in `Geolocation` or `Call-Info` names a part that exists.

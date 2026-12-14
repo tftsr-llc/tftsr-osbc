@@ -34,3 +34,32 @@ func TestARetransmittedLargeAnswerKeepsItsMedia(t *testing.T) {
 		})
 	}
 }
+
+// The limit refuses a call's first answer only: an established call keeps its media, and a second answer does not end the call the first one made.
+func TestALargeLaterAnswerDoesNotHarmTheCall(t *testing.T) {
+	for _, c := range []struct{ probe, want string }{
+		{"large-reanswer", "media=true ended=false"},
+		{"large-fork-answer", "again=true ended=false"},
+	} {
+		t.Run(c.probe, func(t *testing.T) {
+			s := startSBCConfig(t, func(cfg *config.Config) { cfg.Trunks[0].MaxReplayBody = config.MinReplayBody }, nil)
+			if got := s.probe(c.probe); got != c.want {
+				t.Errorf("want %q, got %q", c.want, got)
+			}
+		})
+	}
+}
+
+// A refused answer of an emergency call is counted apart, where the emergency alarm reads it.
+func TestARefusedLargeAnswerOfAnEmergencyCallIsCountedAsOne(t *testing.T) {
+	s := startSBCConfig(t, func(cfg *config.Config) {
+		cfg.Trunks[0].MaxReplayBody = config.MinReplayBody
+		cfg.Emergency = &config.Emergency{Numbers: []string{"911"}}
+	}, nil)
+	if got := s.probe("large-emergency-answer"); got != "media=false" {
+		t.Fatalf("got %q", got)
+	}
+	if e, o := s.stat("replay_too_large_emergency"), s.stat("replay_too_large"); e != 1 || o != 0 {
+		t.Errorf("replay_too_large_emergency = %d, replay_too_large = %d", e, o)
+	}
+}

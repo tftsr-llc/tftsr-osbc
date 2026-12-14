@@ -2101,19 +2101,21 @@ onreply_route[MEDIA_REPLY] {
 				$dlg_var(a_sdp) = $rb;
 				$dlg_var(a_ct) = $cT;
 				$dlg_var(a_tt) = $tt;
-			} else {
-				# Larger than the trunk may send (max_replay_body): refused like any other answer that is not relayed, rather than one
-				# whose retransmission would arrive without its media and parts.
+			} else if ($T_req($ft) == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
+				# The call's first answer is larger than the trunk may send (max_replay_body): refused like any other answer that is not
+				# relayed, rather than one whose retransmission would arrive without its media and parts. A later answer (a re-INVITE's) is
+				# relayed and not kept: refusing it would leave a call that is up without media.
 				$var(sk) = "replay_too_large";
+				if ($dlg_var(emergency) == "1") {
+					$var(sk) = "replay_too_large_emergency";
+				}
 				route(STAT_INC);
 				route(LOG_OK_R);
 				if ($var(logok) == 1) {
 					xlog("L_WARN", "answer body from $si refused: larger than the trunk's max_replay_body\n");
 				}
 				set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
-				if ($T_req($ft) == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
-					$dlg_var(endcall) = "1";
-				}
+				$dlg_var(endcall) = "1";
 			}
 		}
 		$dlg_var(a_cseq) = $cs;
