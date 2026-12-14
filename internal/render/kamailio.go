@@ -53,6 +53,10 @@ server_signature=no
 {{- if .IPv6}}
 dns_try_ipv6=yes
 {{- end}}
+{{- if .Capture}}
+# the replies the SBC sends run onsend_route too: without this a capture feed (docs/CAPTURE.md) sees only the replies it receives
+onsend_route_reply=yes
+{{- end}}
 {{- range .UDP}}
 listen=udp:{{.}}
 {{- end}}

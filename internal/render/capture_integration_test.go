@@ -6,6 +6,7 @@ package render
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -107,7 +108,8 @@ func (s *captureSBC) packets() []hepPacket {
 		return nil
 	}
 	var out []hepPacket
-	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	// the receiver may be in the middle of a line: only whole lines are read
+	sc := bufio.NewScanner(strings.NewReader(string(b[:bytes.LastIndexByte(b, '\n')+1])))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
 		var p hepPacket
@@ -228,6 +230,16 @@ func TestAFeedWithoutBodiesReceivesHeadersOnly(t *testing.T) {
 					t.Logf("%s:%d>%s:%d %.40q", p.Src, p.SrcPort, p.Dst, p.DstPort, p.Payload)
 				}
 				t.Errorf("the INVITE is in the feed on %d side(s): %v", len(sides), sides)
+			}
+			// and so is its answer: received from the trunk, and sent to the caller
+			answers := map[string]bool{}
+			for _, p := range ps {
+				if strings.HasPrefix(p.Payload, "SIP/2.0 200 ") && strings.Contains(p.Payload, " INVITE\r\n") {
+					answers[fmt.Sprintf("%s:%d>%s:%d", p.Src, p.SrcPort, p.Dst, p.DstPort)] = true
+				}
+			}
+			if len(answers) < 2 {
+				t.Errorf("the 200 of the INVITE is in the feed on %d side(s): %v", len(answers), answers)
 			}
 			if s.stat("cap_ops_sent") < 10 {
 				t.Errorf("cap_ops_sent is %d", s.stat("cap_ops_sent"))
