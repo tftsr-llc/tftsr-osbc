@@ -36,7 +36,7 @@ func TestTheLoggingServiceUnitIsHardened(t *testing.T) {
 	u := wantLines(t, "../sbc/osbc-i3log.service",
 		"User=osbc-i3log", "Group=osbc-i3log", "ConditionPathExists=/etc/osbc-i3log/osbc.json", "ExecStart=/usr/sbin/osbc-i3log run",
 		"Requires=osbc-i3log.socket", "Sockets=osbc-i3log.socket", "Restart=on-failure", "RestartPreventExitStatus=2", "StartLimitIntervalSec=0",
-		"StateDirectory=osbc-i3log", "StateDirectoryMode=0700", "RuntimeDirectory=osbc-i3log", "RuntimeDirectoryMode=0750", "UMask=0077", "LimitCORE=0",
+		"StateDirectory=osbc-i3log", "StateDirectoryMode=0700", "RuntimeDirectory=osbc-i3log", "RuntimeDirectoryMode=0755", "UMask=0077", "LimitCORE=0",
 		"ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft", "PartOf=nftables.service", "ReloadPropagatedFrom=nftables.service",
 		"ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-i3log-guard.nft",
 		"IPAddressDeny=localhost link-local", "SocketBindDeny=any",

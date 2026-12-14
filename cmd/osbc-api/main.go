@@ -36,6 +36,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	i3service "github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -207,6 +208,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	alarmFile := fs.String("alarm-channels", defaultAlarmChannels, "the file that says where alarms are delivered (syslog and webhook channels; none when the file is absent)")
 	crlFetchFile := fs.String("crl-fetch-file", "/run/osbc-crl/fetch.json", "what the fetcher of the revocation lists published (alarms are raised from it)")
 	crlInstallFile := fs.String("crl-install-file", "/run/osbc-crl-installed/status.json", "what the installer of the revocation lists published (alarms are raised from it)")
+	i3File := fs.String("i3-status-file", "/run/osbc-i3log/status.json", "the status of the i3 logging service (osbc-i3log), from which the i3log.* alarms are raised when the configuration has i3 logging")
 	haFile := fs.String("ha-status-file", "/run/osbc-ha/status.json", "the conditions of the HA service (osbc-ha), from which the ha.* alarms are raised on a node in a pair")
 	haUser := fs.String("ha-user", "osbc-ha", "the user of the HA service: the replication of the configuration talks to the programs of that user only (empty: no replication)")
 	haSyncSock := fs.String("ha-sync-socket", "/run/osbc-ha-sync/sync.sock", "the socket on which osbc-ha takes this service's offers for the standby")
@@ -368,7 +370,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), I3: i3Status(cs, *i3File), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -720,6 +722,18 @@ func pushMetrics(ctx context.Context, eng *alarm.Engine, c alarm.Channel, host s
 			logf("metrics to the channel %s are written again", c.Name)
 			_ = eng.Clear("alarm.delivery.failing", c.Name+":metrics")
 		}
+	}
+}
+
+// i3Status gives the status of the logging service, and whether the running configuration has i3 logging at all.
+func i3Status(cs *cfgstore.Store, path string) func() (i3service.Status, bool, error) {
+	return func() (i3service.Status, bool, error) {
+		c, ok := cs.Running()
+		if !ok || c.I3Logging == nil {
+			return i3service.Status{}, false, nil
+		}
+		st, err := i3service.ReadStatus(path, time.Now())
+		return st, true, err
 	}
 }
 

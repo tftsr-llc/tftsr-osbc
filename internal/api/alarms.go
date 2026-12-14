@@ -191,6 +191,11 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, mc...)
 		managed = append(managed, ids...)
 	}
+	if s.deps.I3 != nil {
+		ic, ids := s.i3Conditions()
+		conds = append(conds, ic...)
+		managed = append(managed, ids...)
+	}
 	if s.deps.HA != nil {
 		hc, ids := s.haConditions()
 		conds = append(conds, hc...)

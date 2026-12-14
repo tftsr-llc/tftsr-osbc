@@ -126,13 +126,12 @@ Optional, not licensed, off unless present. `feeds[]` (up to 4), each with `name
 `insecure_plaintext: true`), `tls_context`, `sip`, `rtcp`, `include_bodies` (default false: headers only, no SDP and no location), `hep_version`, `capture_id`,
 `auth_key_file`, `interface`, `max_pps`, `allow_local`. The keys, the limits of each software and the failure behaviour are in [CAPTURE.md](CAPTURE.md).
 
-## `i3_logging` (NENA i3 logging, a paid feature; **identifiers only so far**)
+## `i3_logging` (NENA i3 logging, a paid feature)
 
-**No event is logged yet.** The section is validated, exported, imported, kept as a candidate and rendered. What it does today: for an emergency call, Kamailio
-makes the emergency call and incident identifiers that the call lacks (`Call-Info` with `purpose=emergency-CallId` and `emergency-IncidentId`, written with
-`element_id` in lower case) and the LoST query carries the identifiers ([I3-LOGGING.md](I3-LOGGING.md#identifiers)). The events, the spool and the sending come in
-later slices, so a configuration that has the section does not yet send anything to the Logging Services. It needs the `nena` and `lost` license features, and the
-`emergency` section.
+With the section, the SBC records each emergency call and test call at the Logging Services: its start and end, its SIP messages, where it was sent, and the
+LoST query that routed it ([I3-LOGGING.md](I3-LOGGING.md)). For an emergency call it also makes the call and incident identifiers the call lacks
+(`Call-Info` with `purpose=emergency-CallId` and `emergency-IncidentId`, written with `element_id` in lower case). Not logged yet: media events and the
+location fetched by reference. It needs the `nena` and `lost` license features, and the `emergency` section.
 
 ```json
 "i3_logging": {

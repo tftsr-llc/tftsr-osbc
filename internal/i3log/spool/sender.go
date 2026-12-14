@@ -22,6 +22,11 @@ type Poster interface {
 	Send(ctx context.Context, e *i3log.Event) i3log.Result
 }
 
+// prober is a Poster that can ask its server whether it is there without sending an event: *i3log.Client.
+type prober interface {
+	Versions(ctx context.Context) (i3log.Policy, error)
+}
+
 // Target is a Logging Service the sender posts to. Targets are in the order of Options.Servers.
 type Target struct {
 	Name   string
@@ -34,6 +39,8 @@ type SenderOptions struct {
 	MaxBackoff  time.Duration
 	Rand        func() float64 // [0,1): tests
 	ReloadEvery time.Duration  // how often an idle sender looks at its queue even without a wake-up (1 s)
+	// ProbeEvery is how long a server may go without being spoken to before an idle sender asks it whether it is there (1 min).
+	ProbeEvery time.Duration
 }
 
 // ServerHealth is the state of one Logging Service, for metrics and the alarm status file. It holds no event content.
@@ -90,6 +97,9 @@ func NewSender(sp *Spool, ts []Target, o SenderOptions) (*Sender, error) {
 	}
 	if o.ReloadEvery <= 0 {
 		o.ReloadEvery = time.Second
+	}
+	if o.ProbeEvery <= 0 {
+		o.ProbeEvery = time.Minute
 	}
 	s := &Sender{sp: sp, ts: ts, opt: o}
 	for i, t := range ts {
@@ -163,9 +173,14 @@ func (s *Sender) serve(ctx context.Context, i int) {
 	backoff := s.opt.MinBackoff
 	idle := time.NewTimer(s.opt.ReloadEvery)
 	defer idle.Stop()
+	spoken := time.Now() // when the server was last sent to or asked
 	for ctx.Err() == nil {
 		it, ok := q.peek()
 		if !ok {
+			if p, can := target.Poster.(prober); can && time.Since(spoken) >= s.opt.ProbeEvery {
+				s.probe(ctx, i, p)
+				spoken = time.Now()
+			}
 			if !idle.Stop() {
 				select {
 				case <-idle.C:
@@ -187,6 +202,7 @@ func (s *Sender) serve(ctx context.Context, i int) {
 			continue
 		}
 		res := target.Poster.Send(ctx, e)
+		spoken = time.Now()
 		switch res.Disposition {
 		case i3log.Delivered:
 			q.ack(it)
@@ -214,6 +230,22 @@ func (s *Sender) serve(ctx context.Context, i int) {
 			backoff = min(backoff*2, s.opt.MaxBackoff)
 		}
 	}
+}
+
+// probe asks an idle server whether it is there, so that one that is gone shows before there is something to send it. It changes only the server's health.
+func (s *Sender) probe(ctx context.Context, i int, p prober) {
+	_, err := p.Versions(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	s.update(i, func(h *ServerHealth) {
+		if err != nil {
+			h.Up, h.LastError = false, "no answer when asked for its versions"
+			h.ConsecutiveFailures++
+			return
+		}
+		h.Up, h.LastError, h.ConsecutiveFailures = true, "", 0
+	})
 }
 
 // errText names what failed, from the fixed texts of the i3log package: they hold no event content and nothing the server wrote.
