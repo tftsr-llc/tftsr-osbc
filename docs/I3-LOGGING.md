@@ -46,7 +46,10 @@ carries that tag and, if received, comes from one of those addresses or from one
 included). Copies are whole, bodies and all, so they hold the caller's location; they stay on this host until `osbc-i3log` sends them on over TLS. The mark is built by the
 script alone, from its own identifiers and `$ci`: the capture feeds use the caller's Call-ID as their correlation id, so no feed may use port 8097 (a caller could otherwise
 write the whole mark). There is no queue (a
-datagram to this host does not wait). Counters `i3_copied` and `i3_dropped`.
+datagram to this host does not wait).
+
+**CallStart and CallEnd.** The script marks them itself, with `start` when a call is admitted and `end` when its dialog ends or fails before an answer (a mark, not a message: the
+service makes the event from it). Both name the incoming direction and the caller's address. A Kamailio that is restarted during a call sends no end for it. Counters `i3_copied` and `i3_dropped`.
 
 Limits:
 - With a capture feed that has an `auth_key_file`, the sending module puts that password in these copies too (it has one setting for all it sends). They go over loopback to

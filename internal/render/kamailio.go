@@ -2354,6 +2354,7 @@ event_route[tm:local-request] {
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
 {{- if .I3ElementID}}
+	route(I3_END);
 	if ($dlg_var(i3key) != $null) {
 		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
 	}
@@ -2379,6 +2380,7 @@ event_route[dialog:end] {
 # A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
 {{- if .I3ElementID}}
+	route(I3_END);
 	if ($dlg_var(i3key) != $null) {
 		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
 	}

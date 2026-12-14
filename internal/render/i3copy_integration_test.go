@@ -20,7 +20,7 @@ import (
 type i3Got struct {
 	Failed, ID string
 	Bad        int
-	Copies     []struct{ Dir, CallID, IncidentID, Peer, SIPCallID, SIP string }
+	Copies     []struct{ Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string }
 }
 
 const i3Second = "10.219.0.9"
@@ -44,6 +44,10 @@ func i3Call(t *testing.T, s *sbc, name string) i3Got {
 func (r i3Got) kinds() []string {
 	var out []string
 	for _, c := range r.Copies {
+		if c.Kind != "" { // a mark of the call, not a message
+			out = append(out, c.Kind)
+			continue
+		}
 		first, _, _ := strings.Cut(c.SIP, "\r\n")
 		f := strings.Fields(first)
 		kind := f[0]
@@ -208,5 +212,32 @@ func TestAnAnswerFromATrunksOtherAddressIsInTheRecord(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no copy of the answer from the trunk's other address: %q", r.kinds())
+	}
+}
+
+// One CallStart and one CallEnd a call, whether it was answered and hung up, the trunk refused it or the caller gave up.
+func TestACallHasOneStartAndOneEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	for _, name := range []string{"emergency", "test", "busy", "cancel"} {
+		r := i3Call(t, s, name)
+		starts, ends := 0, 0
+		ids := map[string]bool{}
+		for _, c := range r.Copies {
+			switch c.Kind {
+			case "start":
+				starts++
+			case "end":
+				ends++
+			default:
+				continue
+			}
+			ids[c.CallID+" "+c.IncidentID+" "+c.SIPCallID] = true
+			if c.Peer == "" || c.SIPCallID != r.ID {
+				t.Errorf("%s: the %s names %q of %q", name, c.Kind, c.Peer, c.SIPCallID)
+			}
+		}
+		if starts != 1 || ends != 1 || len(ids) != 1 {
+			t.Errorf("%s: %d starts, %d ends, %d calls in %q", name, starts, ends, len(ids), r.kinds())
+		}
 	}
 }

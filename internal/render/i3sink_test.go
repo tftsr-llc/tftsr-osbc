@@ -40,7 +40,7 @@ func TestI3CopiesInTheScript(t *testing.T) {
 		}
 		// the mark is made by the script from its own identifiers, and the Call-ID comes last (the decoder takes the rest as the Call-ID)
 		send := routeText(t, k, "I3_SEND")
-		if !strings.Contains(send, `$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $ci;`) {
+		if !strings.Contains(send, `$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $var(i3ci);`) {
 			t.Errorf("%s: the mark is not built as expected:\n%s", name, send)
 		}
 		if !strings.Contains(send, "sip:127.0.0.1:8097;transport=udp") {

@@ -62,6 +62,31 @@ route[I3_START] {
 	$var(i3v) = $ft + " " + $var(i3c) + " " + $var(i3i) + " ," + $si + ",";
 	$sht(i3call=>$var(i3key)) = $var(i3v);
 	route(I3_COPY_IN);
+	# the start of the SBC's handling of the call (CallStart); what its end will need is kept with the dialog
+	$dlg_var(i3ci) = $ci;
+	$dlg_var(i3from) = $var(i3from);
+	$dlg_var(i3to) = $var(i3to);
+	$var(i3dir) = "start";
+	route(I3_SEND);
+}
+
+# route[I3_END]: the dialog of a kept call ended, or failed before it was answered (CallEnd). It runs in the dialog's event, where the message at hand need
+# not be the call's: everything comes from what was kept.
+route[I3_END] {
+	if ($dlg_var(i3key) == $null) {
+		return;
+	}
+	$var(i3key) = $dlg_var(i3key);
+	$var(i3v) = $sht(i3call=>$var(i3key));
+	if ($var(i3v) == $null) {
+		return;
+	}
+	$var(i3from) = $dlg_var(i3from);
+	$var(i3to) = $dlg_var(i3to);
+	$var(i3ci) = $dlg_var(i3ci);
+	$var(i3len) = 0;
+	$var(i3dir) = "end";
+	route(I3_SEND);
 }
 
 # route[I3_RX]: a message received. It is of a kept call when it has that Call-ID, the caller's tag (in From, or in To when the other side speaks) and comes
@@ -172,6 +197,9 @@ route[I3_PROTO] {
 	// the mark is made here and only here, from the identifiers the script settled on and the Call-ID the parser read, which comes last
 	fmt.Fprintf(&b, `
 route[I3_SEND] {
+	if ($var(i3dir) != "end") {
+		$var(i3ci) = $ci;
+	}
 	$var(i3k) = "" + $var(i3key) + "|" + $var(i3dir) + "|" + $Ts;
 	if ($var(i3dir) == "in") {
 		$var(i3k) = $var(i3k) + "|" + $si;
@@ -188,8 +216,10 @@ route[I3_SEND] {
 		route(STAT_INC);
 		return;
 	}
-	$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $ci;
-	if ($var(i3dir) == "in") {
+	$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $var(i3ci);
+	if ($var(i3dir) == "end") {
+		$var(i3r) = sip_trace_msg("call ended", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
+	} else if ($var(i3dir) != "out") {
 		$var(i3r) = sip_trace_msg("$mb", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
 	} else {
 		$var(i3r) = sip_trace_msg("$snd(buf)", "$var(i3from)", "$var(i3to)", "sip:127.0.0.1:%d;transport=udp", "$var(i3corr)");
@@ -199,7 +229,7 @@ route[I3_SEND] {
 		$var(sk) = "i3_dropped";
 	}
 	route(STAT_INC);
-}`, i3MaxPPS, i3MaxCopy, config.I3Port, config.I3Port)
+}`, i3MaxPPS, i3MaxCopy, config.I3Port, config.I3Port, config.I3Port)
 	return b.String()
 }
 

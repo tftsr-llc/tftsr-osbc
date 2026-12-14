@@ -54,6 +54,7 @@ var (
 type Message struct {
 	CallID, IncidentID string // the NENA identifiers (URNs)
 	Direction          i3log.Direction
+	Kind               string // "start" or "end" for a mark of the call, "" for a message
 	Peer               string // the other element, IP:port
 	Time               time.Time
 	SIPCallID          string
@@ -82,6 +83,8 @@ func Decode(packet []byte) (Message, error) {
 	switch f[0] {
 	case "in":
 		m.Direction = i3log.Incoming
+	case "start", "end":
+		m.Direction, m.Kind = i3log.Incoming, f[0]
 	case "out":
 		m.Direction, ip4, ip6, port = i3log.Outgoing, chunkDestIP4, chunkDestIP6, chunkDestPort
 	default:
@@ -158,12 +161,19 @@ func chunks(b []byte) (map[uint16][]byte, error) {
 	return out, nil
 }
 
-// Event builds the LogEvent of the message.
+// Event builds the LogEvent of the message: CallStart or CallEnd for a mark of the call, else the message itself.
 func (m Message) Event(elementID, agencyID string) (*i3log.Event, error) {
+	common := i3log.Common{Time: m.Time, ElementID: elementID, AgencyID: agencyID, CallID: m.CallID, IncidentID: m.IncidentID, CallIDSIP: m.SIPCallID,
+		IPAddressPort: m.Peer}
+	switch m.Kind {
+	case "start":
+		return i3log.NewCallStart(common, m.Direction, "")
+	case "end":
+		return i3log.NewCallEnd(common, m.Direction, "")
+	}
 	body, err := i3log.NewBody(m.SIP)
 	if err != nil {
 		return nil, err
 	}
-	return i3log.NewCallSignalingMessage(i3log.Common{Time: m.Time, ElementID: elementID, AgencyID: agencyID,
-		CallID: m.CallID, IncidentID: m.IncidentID, CallIDSIP: m.SIPCallID, IPAddressPort: m.Peer}, m.Direction, body)
+	return i3log.NewCallSignalingMessage(common, m.Direction, body)
 }

@@ -21,7 +21,7 @@ const i3SecondAddress = "10.219.0.9"
 
 // i3Copy is what the test sees of one copy.
 type i3Copy struct {
-	Dir, CallID, IncidentID, Peer, SIPCallID, SIP string
+	Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string
 }
 
 type i3Result struct {
@@ -69,7 +69,7 @@ func (e *env) i3Call(name string) string {
 			}
 		}
 	}()
-	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
 	close(done)
 	<-read
 	for _, m := range got {
@@ -78,7 +78,7 @@ func (e *env) i3Call(name string) string {
 			r.Bad++
 			continue
 		}
-		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
+		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -88,7 +88,7 @@ func (e *env) i3Call(name string) string {
 }
 
 // i3Dialog is the call; it returns the step that failed.
-func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second bool, during func(target, tag string, route []string)) string {
+func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	name, inv := t.invite(c.id, 6*time.Second)
@@ -98,6 +98,35 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second bool, 
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if cancel { // the caller gives up while it rings
+		say(inv, "180 Ringing")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180"))) == "" {
+			return "no 180 at the caller"
+		}
+		c.branch-- // a CANCEL has the branch of its INVITE
+		e.caller.send(sbcPort, c.request("CANCEL", ruri, "", 1, nil, ""))
+		cancelled := trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("CANCEL")))
+		if cancelled == "" {
+			return "no CANCEL at the trunk"
+		}
+		trunk.send(sbcPort, fixLength(reply(cancelled, "200 OK", tag, false)))
+		say(inv, "487 Request Terminated")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("487"))) == "" {
+			return "no 487 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
+	}
+	if busy { // the trunk refuses the call
+		say(inv, "486 Busy Here")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
 	}
 	say(inv, "180 Ringing")
 	if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180"))) == "" {
