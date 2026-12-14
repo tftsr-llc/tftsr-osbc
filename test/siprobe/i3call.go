@@ -16,6 +16,9 @@ import (
 // JSON the copies the SBC sent there, each decoded as the service decodes it (docs/I3-LOGGING.md).
 const i3Port = 8097
 
+// i3SecondAddress is a second address the test gives the container, for a trunk that sends from more than one.
+const i3SecondAddress = "10.219.0.9"
+
 // i3Copy is what the test sees of one copy.
 type i3Copy struct {
 	Dir, CallID, IncidentID, Peer, SIPCallID, SIP string
@@ -66,7 +69,7 @@ func (e *env) i3Call(name string) string {
 			}
 		}
 	}()
-	r.Failed = e.i3Dialog(t, c, ruri, extra, func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
 	close(done)
 	<-read
 	for _, m := range got {
@@ -85,7 +88,7 @@ func (e *env) i3Call(name string) string {
 }
 
 // i3Dialog is the call; it returns the step that failed.
-func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, during func(target, tag string, route []string)) string {
+func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	name, inv := t.invite(c.id, 6*time.Second)
@@ -100,7 +103,15 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, during func(t
 	if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180"))) == "" {
 		return "no 180 at the caller"
 	}
-	say(inv, "200 OK")
+	if second { // the trunk answers from another of its configured addresses
+		other, err := listen(i3SecondAddress, e.ip, 5099)
+		if err != nil {
+			return err.Error()
+		}
+		other.send(sbcPort, fixLength(strings.ReplaceAll(reply(inv, "200 OK", tag, true), "TRUNKIP", e.ip)))
+	} else {
+		say(inv, "200 OK")
+	}
 	ok := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200")))
 	rrs := headers(ok, "Record-Route")
 	if len(rrs) == 0 {

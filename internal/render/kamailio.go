@@ -2542,7 +2542,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if c.I3Logging != nil {
 		d.I3Head, d.I3Linger = i3Head(d.Capture, d.DMQ, d.SlotAfter), i3Linger
-		d.I3Routes = i3Routes(d.Capture, d.LoST, d.DMQ, d.DMQPort)
+		d.I3Routes = i3Routes(c, d.Capture, d.LoST, d.DMQ, d.DMQPort)
 	}
 	for _, a := range c.Listen.All() {
 		if c.Listen.UDPPort != 0 {

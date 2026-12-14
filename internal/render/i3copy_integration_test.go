@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -21,6 +22,8 @@ type i3Got struct {
 	Bad        int
 	Copies     []struct{ Dir, CallID, IncidentID, Peer, SIPCallID, SIP string }
 }
+
+const i3Second = "10.219.0.9"
 
 var i3CSeq = regexp.MustCompile(`(?m)^CSeq: *\d+ +([A-Z]+)`)
 
@@ -182,5 +185,28 @@ func TestOthersCannotFillOrForgeTheRecordOfAnEmergencyCall(t *testing.T) {
 	dump := s.kamcmd("htable.dump", "i3call")
 	if strings.Contains(dump, "@probe") && regexp.MustCompile(`name:\s*\S*@probe`).MatchString(dump) {
 		t.Errorf("an entry is named by the Call-ID itself:\n%s", dump)
+	}
+}
+
+// The SBC takes messages from every address a trunk is configured to send from, so the record has them too (a PSAP that answers from its second node).
+func TestAnAnswerFromATrunksOtherAddressIsInTheRecord(t *testing.T) {
+	s := startI3(t, func(c *config.Config) {
+		// (not the first trunk: in this container the caller has its address, which is what lets it mark an emergency call)
+		for i := range c.Trunks[1:] {
+			c.Trunks[1+i].Sources = []string{i3Second}
+		}
+	})
+	if out, err := run(30*time.Second, "", nil, "docker", "exec", "--privileged", s.name, "ip", "addr", "add", i3Second+"/32", "dev", "lo"); err != nil {
+		t.Fatalf("a second address: %v\n%s", err, out)
+	}
+	r := i3Call(t, s, "secondsource")
+	found := false
+	for _, c := range r.Copies {
+		if c.Dir == "incoming" && strings.HasPrefix(c.SIP, "SIP/2.0 200 ") && strings.HasPrefix(c.Peer, i3Second+":") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no copy of the answer from the trunk's other address: %q", r.kinds())
 	}
 }

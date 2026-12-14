@@ -4,6 +4,7 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -36,7 +37,7 @@ func i3Head(capture, dmq bool, keep int) string {
 }
 
 // i3Routes are the routes of the copies. A capture feed or LoST routing already has the event routes, which then call these.
-func i3Routes(capture, lost, dmq bool, dmqPort int) string {
+func i3Routes(c config.Config, capture, lost, dmq bool, dmqPort int) string {
 	var b strings.Builder
 	if !capture && !lost {
 		b.WriteString("\nevent_route[core:pre-routing] {\n")
@@ -80,10 +81,13 @@ route[I3_RX] {
 	}
 	$var(i3p) = $(var(i3v){s.select,3, });
 	$var(i3q) = "," + $si + ",";
+	$var(i3s) = 1;
 	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
-		return;
+		route(I3_SOURCE);
 	}
-	route(I3_COPY_IN);
+	if ($var(i3s) == 1) {
+		route(I3_COPY_IN);
+	}
 }
 
 route[I3_COPY_IN] {
@@ -117,11 +121,16 @@ route[I3_TX] {
 		return;
 	}
 	# an address the call is sent to is one it may be heard from. Written only when it is new: a write starts the entry's life again.
-	$var(i3p) = $(var(i3v){s.select,3, });
 	$var(i3q) = "," + $sndto(ip) + ",";
-	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
+	$var(i3p) = $(var(i3v){s.select,3, });
+	if ($(var(i3p){s.replace,$var(i3q),}) == $var(i3p)) {
+		# read again under the lock: another send of the call may be adding one
 		sht_lock("i3call=>$var(i3key)");
-		$sht(i3call=>$var(i3key)) = $var(i3v) + $sndto(ip) + ",";
+		$var(i3w) = $sht(i3call=>$var(i3key));
+		$var(i3p) = $(var(i3w){s.select,3, });
+		if ($var(i3w) != $null && $(var(i3p){s.replace,$var(i3q),}) == $var(i3p) && $(var(i3p){s.count,,}) <= %d) {
+			$sht(i3call=>$var(i3key)) = $var(i3w) + $sndto(ip) + ",";
+		}
 		sht_unlock("i3call=>$var(i3key)");
 	}
 	$var(i3h) = $sndfrom(ip);
@@ -154,6 +163,12 @@ route[I3_PROTO] {
 	}
 }
 `, i3Peers+1)
+	// every address a trunk is configured to send from: the SBC acts on a message from one the call was never sent to (a PSAP's second node)
+	b.WriteString("\n# route[I3_SOURCE]: $var(i3s) = 1 when the source is an address of a trunk. With the call's tag it is enough for a message to be of the call.\nroute[I3_SOURCE] {\n\t$var(i3s) = 0;\n")
+	for _, ip := range i3TrunkAddresses(c) {
+		fmt.Fprintf(&b, "\tif ($si == \"%s\") {\n\t\t$var(i3s) = 1;\n\t}\n", ip)
+	}
+	b.WriteString("}\n")
 	// the mark is made here and only here, from the identifiers the script settled on and the Call-ID the parser read, which comes last
 	fmt.Fprintf(&b, `
 route[I3_SEND] {
@@ -186,4 +201,14 @@ route[I3_SEND] {
 	route(STAT_INC);
 }`, i3MaxPPS, i3MaxCopy, config.I3Port, config.I3Port)
 	return b.String()
+}
+
+// i3TrunkAddresses are the addresses the trunks send from, each once, in order.
+func i3TrunkAddresses(c config.Config) []string {
+	var out []string
+	for _, t := range c.Trunks {
+		out = append(out, sourcesOf(t)...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
