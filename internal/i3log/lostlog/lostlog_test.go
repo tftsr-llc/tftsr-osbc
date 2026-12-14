@@ -101,3 +101,31 @@ func TestACallWithoutIdentifiersHasNoEvents(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// Nothing about a server's address or an element's long name may cost the record its events.
+func TestAnyServerAndAnyElementNameHaveEvents(t *testing.T) {
+	for _, server := range []string{"[2001:db8::5]", "2001:db8::5", "ecrf.example.com.", "ecrf.example.com.:443", "[2001:db8::5]:443"} {
+		x := exchange()
+		x.Server = server
+		if got := events(t, x); len(got) != 2 {
+			t.Errorf("%q: %d events", server, len(got))
+		}
+	}
+	long := strings.Repeat("abcdefgh.", 26) + "example.com" // 245 characters
+	var n int
+	x := exchange()
+	Observer(long, "county.example.org", func([]byte) { n++ })(x)
+	if n != 2 {
+		t.Errorf("an element of %d characters: %d events", len(long), n)
+	}
+}
+
+// A document is mostly angle brackets: they are not written as six bytes each, which would push an ordinary answer past a datagram.
+func TestALargeDocumentIsCarried(t *testing.T) {
+	x := exchange()
+	x.Response = []byte(strings.Repeat("<a/>", 10000))
+	got := events(t, x)
+	if len(got) != 2 || got[1]["responseAdapter"] != string(x.Response) {
+		t.Errorf("%d events, status %v", len(got), got[len(got)-1]["responseStatus"])
+	}
+}

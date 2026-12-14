@@ -354,6 +354,17 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	for _, s := range sides {
 		changed = s.take(changed, old, files)
 	}
+	// The LoST sidecar sends to the logging service's port: the service is set up first where it is wanted (the port is held before the sidecar can send)
+	// and last where it goes (the sidecar stops sending before the port is let go).
+	lostSide, i3Side := sides[0], sides[1]
+	portFirst := func(held bool) {
+		if held {
+			sides = []*sidecar{i3Side, lostSide}
+		} else {
+			sides = []*sidecar{lostSide, i3Side}
+		}
+	}
+	portFirst(c.I3Logging != nil)
 	localRelay := a.RestartMedia != nil && render.LocalRelay(c) // a relay on another host is not ours to restart
 	relayDown := func() bool {
 		if !localRelay || a.MediaDown == nil {
@@ -384,6 +395,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	sideFailed := func(why error) error {
 		err := undo(why)
 		if undone {
+			portFirst(i3Side.had)
 			for _, s := range sides {
 				if !s.tried {
 					continue
@@ -532,6 +544,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		// Back on the previous files: both are tried whatever the first one does, so that a relay that will not start on the old file
 		// cannot keep Kamailio (the signalling) down too.
 		var errs []error
+		portFirst(i3Side.had)
 		for _, s := range sides {
 			if s.tried && undone {
 				if e := s.run(); e != nil {
@@ -573,6 +586,10 @@ func lostSettings(document string) string {
 		return document
 	}
 	s := config.Config{LoST: c.LoST}
+	// with i3 logging it records its queries under these names
+	if l := c.I3Logging; l != nil {
+		s.I3Logging = &config.I3Logging{ElementID: l.ElementID, AgencyID: l.AgencyID}
+	}
 	for _, t := range c.Trunks {
 		s.Trunks = append(s.Trunks, config.Trunk{Name: t.Name, LoSTURIs: t.LoSTURIs})
 	}

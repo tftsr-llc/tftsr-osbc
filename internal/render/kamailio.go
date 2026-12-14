@@ -1345,6 +1345,9 @@ request_route {
 	# admitted: what follows of an emergency or test call is copied to the logging service
 	if ($var(i3c) != "") {
 		route(I3_START);
+	} else if ($sht(i3call=>$(ci{s.md5})) != $null) {
+		# an ordinary call now has this Call-ID: what is left of an ended emergency call's entry must not take its messages
+		$sht(i3call=>$(ci{s.md5})) = $null;
 	}
 {{- end}}
 	route(RELAY);
@@ -2177,6 +2180,11 @@ route[LOST_MOVE] {
 	}
 	if ($var(tfam) != $var(ovm0)) {
 		$var(ovok) = 0;
+	}
+{{- end}}
+{{- if .I3ElementID}}
+	if ($var(ovok) == 1) {
+		route(I3_MOVED);
 	}
 {{- end}}
 	if ($var(ovok) == 0) {

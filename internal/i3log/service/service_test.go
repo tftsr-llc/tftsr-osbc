@@ -364,14 +364,30 @@ func TestReceiveTakesTheEventsOfTheLoSTSidecar(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// under another element's or agency's name: not the sidecar of this SBC
+	for _, other := range []i3log.Common{{ElementID: "other.example.com", AgencyID: common.AgencyID}, {ElementID: common.ElementID, AgencyID: "other.example.org"}} {
+		c := common
+		c.ElementID, c.AgencyID = other.ElementID, other.AgencyID
+		e, err := i3log.NewLostQuery(c, i3log.Outgoing, "urn:emergency:uid:queryid:abc124:sbc1.example.com", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := e.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := conn.Write([]byte(`{"logEventType":"x"}`)); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, "the datagrams", func() bool { return n.Received.Load() == 3 })
+	wait(t, "the datagrams", func() bool { return n.Received.Load() == 5 })
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
-	if n.Submitted.Load() != 1 || n.Malformed.Load() != 2 {
+	if n.Submitted.Load() != 1 || n.Malformed.Load() != 4 {
 		t.Errorf("submitted %d, malformed %d", n.Submitted.Load(), n.Malformed.Load())
 	}
 }

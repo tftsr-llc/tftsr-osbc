@@ -51,8 +51,9 @@ var (
 )
 
 // causes are why a call is sent to a trunk, as the signalling service says it: by the location's answer, to the default trunk because there was none, to
-// the next address or trunk after one failed, or by the trunk's own route.
-var causes = map[string]bool{"lost": true, "default": true, "failover": true, "route": true}
+// the next address after one failed, to the default trunk because the
+// chosen one could not take it, or by the trunk's own route.
+var causes = map[string]bool{"lost": true, "default": true, "failover": true, "overflow": true, "route": true}
 
 // Message is one SIP message of an emergency call, as the signalling service copied it.
 type Message struct {

@@ -73,7 +73,7 @@ func (e *env) i3Call(name string) string {
 			}
 		}
 	}()
-	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy" || name == "reuse", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
 	close(done)
 	<-read
 	for _, m := range got {
@@ -126,6 +126,18 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
 		time.Sleep(time.Second)
 	}
+	if c.i3Case == "full" { // another emergency call holds the only place on the trunk the location leads to
+		h := &call{id: c.id + "h", fromTag: "h" + c.id, ip: c.ip, branch: 300}
+		e.caller.send(sbcPort, h.request("INVITE", ruri, "", 1, nil, extra))
+		_, hinv := t.invite(h.id, 6*time.Second)
+		if hinv == "" {
+			return "no INVITE for the holding call"
+		}
+		t.peers["psap-b"].send(sbcPort, fixLength(strings.ReplaceAll(reply(hinv, "200 OK", "th", true), "TRUNKIP", e.ip)))
+		if e.caller.recvMatching(3*time.Second, forCall(h.id, isStatus("200"))) == "" {
+			return "no 200 for the holding call"
+		}
+	}
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
 	if c.i3Case == "refused" { // the SBC cannot take the call (the test stopped its media relay)
 		if got := e.caller.recvMatching(10*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 503") {
@@ -141,6 +153,20 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if c.i3Case == "moved" { // the trunk refuses before ringing: the call moves to the default trunk, which is busy
+		say(inv, "503 Service Unavailable")
+		second := t.peers["carrier-a"].recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+		if second == "" {
+			return "no INVITE at the default trunk"
+		}
+		t.peers["carrier-a"].send(sbcPort, fixLength(reply(second, "486 Busy Here", tag, false)))
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
 	}
 	if alt != nil { // the trunk's first address refuses, its second is busy
 		say(inv, "503 Service Unavailable")
@@ -200,6 +226,19 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy,
 		}
 		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
 		time.Sleep(time.Second)
+		if c.i3Case == "reuse" { // the caller then places an ordinary call with the same Call-ID and tag
+			c.branch += 400
+			number := fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
+			e.caller.send(sbcPort, c.request("INVITE", number, "", 5, nil, ""))
+			plain := t.peers["carrier-a"].recvMatching(4*time.Second, forCall(c.id, isRequest("INVITE")))
+			if plain == "" {
+				return "no INVITE for the ordinary call: " + status(e.caller.recvMatching(time.Second, finalFor(c.id)))
+			}
+			t.peers["carrier-a"].send(sbcPort, fixLength(reply(plain, "486 Busy Here", "tp", false)))
+			e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486")))
+			e.caller.send(sbcPort, c.request("ACK", number, "tp", 5, nil, ""))
+			time.Sleep(time.Second)
+		}
 		return ""
 	}
 	say(inv, "180 Ringing")

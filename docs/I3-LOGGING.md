@@ -54,12 +54,14 @@ without a transaction, or when the SBC itself makes a BYE for it (a mark, not a 
 **LostQuery and LostResponse.** `osbc-lost` makes them for every query it puts to a LoST server (the whole documents, the server's address, one
 `queryId` for the pair) and sends each as one datagram to the same port. An answer that cannot be carried (none, not text, over 65507 bytes) is a
 response with a status: the reason's name, or `too-large`. They are filed under the identifiers and the SIP Call-ID of the call that had the query
-made: a call answered from the cache, or one that waited for a query another call started, has none of its own. A query is made before admission,
+made. The service takes them only under its own `element_id` and `agency_id`. `osbc-lost` does not yet count an event it could not make or send.
+The apply sets the logging service up before a sidecar that will record, and stops it after. A call answered from the cache, or one that waited for a query another call started, has none of its own. A query is made before admission,
 so a call the SBC then refuses can have them.
 
 **Route.** Each time an emergency or test call is sent to a trunk address for the first time, a `Route` event records the Request-URI as it was sent
 (`recipientUri`; a call that keeps its service URN names that, and `ipAddressPort` says where it went) and why (`cause`): `lost` (the trunk the location
-answer chose), `default` (routed by location, no answer to go by), `route` (not routed by location), `failover` (the address before failed). Counters `i3_copied` and `i3_dropped`.
+answer chose), `default` (routed by location, no answer to go by), `route` (not routed by location), `failover` (the address before failed), `overflow` (moved to the default trunk: the chosen one was full,
+unusable or failed). Counters `i3_copied` and `i3_dropped`.
 
 Limits:
 - With a capture feed that has an `auth_key_file`, the sending module puts that password in these copies too (it has one setting for all it sends). They go over loopback to

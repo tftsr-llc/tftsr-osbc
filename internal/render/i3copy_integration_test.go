@@ -371,3 +371,28 @@ func TestTheLoSTQueryOfACallIsInTheRecord(t *testing.T) {
 		t.Errorf("the call %q has %v in %q", call, found, r.kinds())
 	}
 }
+
+// The cause says what decided: the move to the default trunk is "overflow", whether the chosen trunk was full or failed; and nothing is added to the record of
+// a call that has ended, though its Call-ID and tag are used again.
+func TestTheRouteOfACallThatMovesOrEnds(t *testing.T) {
+	s := startI3(t, func(c *config.Config) { c.Trunks[1].MaxCalls = 1 })
+	for _, c := range []struct {
+		name   string
+		causes []string
+	}{
+		{"reuse", []string{"lost"}},
+		{"moved", []string{"lost", "overflow"}},
+		{"full", []string{"overflow"}},
+	} {
+		r := i3Call(t, s, c.name)
+		var causes []string
+		for _, m := range r.Copies {
+			if m.Kind == "route" && m.SIPCallID == r.ID {
+				causes = append(causes, m.Cause)
+			}
+		}
+		if !slices.Equal(causes, c.causes) {
+			t.Errorf("%s: routes %q, want %q, in %q", c.name, causes, c.causes, r.kinds())
+		}
+	}
+}

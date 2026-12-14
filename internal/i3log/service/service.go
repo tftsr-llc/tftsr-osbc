@@ -71,7 +71,7 @@ func Receive(ctx context.Context, conn net.PacketConn, to Submitter, elementID, 
 // handle counts one datagram and hands its event on.
 func handle(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
 	if len(b) > 0 && b[0] == '{' {
-		handleEvent(b, to, n)
+		handleEvent(b, to, elementID, agencyID, n)
 		return
 	}
 	m, err := capture.Decode(b)
@@ -94,11 +94,14 @@ func handle(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
 	}
 }
 
-// handleEvent takes an event the LoST sidecar made (only this user and the signalling service may send here): a LoST query or answer, nothing else.
-func handleEvent(b []byte, to Submitter, n *Counters) {
+// handleEvent takes an event the LoST sidecar made (only it and the signalling service may send here): a LoST query or answer under this element's and
+// agency's names, nothing else.
+func handleEvent(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
 	e, err := i3log.EventFromPayload(b)
+	var own struct{ ElementID, AgencyID string }
 	switch {
-	case err != nil || (e.Type() != i3log.LostQuery && e.Type() != i3log.LostResponse):
+	case err != nil || (e.Type() != i3log.LostQuery && e.Type() != i3log.LostResponse),
+		json.Unmarshal(b, &own) != nil || own.ElementID != elementID || own.AgencyID != agencyID:
 		n.Malformed.Add(1)
 	case to.Submit(e):
 		n.Submitted.Add(1)

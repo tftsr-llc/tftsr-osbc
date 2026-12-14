@@ -74,6 +74,15 @@ func TestDecodeTheRouteOfACall(t *testing.T) {
 	}
 }
 
+func TestDecodeEveryRouteCause(t *testing.T) {
+	for _, cause := range []string{"lost", "default", "failover", "overflow", "route"} {
+		m, err := Decode(good(chunk{17, []byte(mark("route:"+cause, callURN, incURN, "a@b"))}, chunk{15, []byte("sip:x@y")}))
+		if err != nil || m.Cause != cause {
+			t.Errorf("%s: %q %v", cause, m.Cause, err)
+		}
+	}
+}
+
 // A cause is a short code of the script's; anything else is not a mark of ours.
 func TestDecodeRefusesAnUnknownRouteCause(t *testing.T) {
 	for _, kind := range []string{"route", "route:", "route:some street 1", "route:" + string(make([]byte, 80))} {
