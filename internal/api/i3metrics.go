@@ -2,6 +2,8 @@
 
 package api
 
+import "github.com/tftsr-llc/tftsr-osbc/internal/config"
+
 // i3Metrics adds the metrics of the i3 logging service from its status, only on a host configured for it. A status that cannot be read says nothing but
 // that the service is not up. The labels are the configured names of the Logging Services and a fixed list of reasons: nothing of a call is a label.
 func (s *Server) i3Metrics(p *prom) {
@@ -33,9 +35,17 @@ func (s *Server) i3Metrics(p *prom) {
 	p.family("osbc_i3log_spool_budget_bytes", "gauge", "The size the spool may reach.")
 	p.sample("osbc_i3log_spool_budget_bytes", st.SpoolBudget)
 
+	// the file is another service's: it names no more series than a configuration could
+	var listed []int
+	seen := map[string]bool{}
+	for i, v := range st.Servers {
+		if len(listed) < config.MaxI3LogServers && config.ValidI3ServerName(v.Name) && !seen[v.Name] {
+			listed, seen[v.Name] = append(listed, i), true
+		}
+	}
 	perServer := func(name, typ, help string, value func(i int) int64) {
 		p.family(name, typ, help)
-		for i := range st.Servers {
+		for _, i := range listed {
 			p.sample(name, value(i), "server", st.Servers[i].Name)
 		}
 	}
@@ -47,6 +57,6 @@ func (s *Server) i3Metrics(p *prom) {
 	perServer("osbc_i3log_server_retries_total", "counter", "Attempts to deliver that failed and were tried again.", func(i int) int64 { return u2i(st.Servers[i].Retries) })
 	perServer("osbc_i3log_server_refused_total", "counter", "Events the Logging Service refused, kept in quarantine or lost from it.", func(i int) int64 {
 		v := st.Servers[i]
-		return u2i(v.Quarantined + v.QuarantineEvicted + v.QuarantineLost)
+		return u2i(v.Quarantined + v.QuarantineLost) // an evicted one was counted when it was put there
 	})
 }

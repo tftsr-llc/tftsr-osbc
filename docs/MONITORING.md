@@ -76,7 +76,7 @@ scrape_configs:
 | `osbc_i3log_server_oldest_event_seconds` | gauge | `server` | age of the oldest |
 | `osbc_i3log_server_delivered_total` | counter | `server` | events it took |
 | `osbc_i3log_server_retries_total` | counter | `server` | failed attempts that were tried again |
-| `osbc_i3log_server_refused_total` | counter | `server` | events it refused (quarantine, evicted and lost ones) |
+| `osbc_i3log_server_refused_total` | counter | `server` | events it refused (kept in quarantine, or that could not be kept) |
 
 ## LoST routing
 

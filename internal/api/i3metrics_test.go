@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestTheI3LoggingMetricsAreExposed(t *testing.T) {
 		`osbc_i3log_server_up{server="primary"}`: "1", `osbc_i3log_server_up{server="backup"}`: "0",
 		`osbc_i3log_server_queue_events{server="primary"}`: "4", `osbc_i3log_server_queue_bytes{server="primary"}`: "2048",
 		`osbc_i3log_server_oldest_event_seconds{server="primary"}`: "90", `osbc_i3log_server_delivered_total{server="primary"}`: "11",
-		`osbc_i3log_server_retries_total{server="primary"}`: "2", `osbc_i3log_server_refused_total{server="primary"}`: "6",
+		`osbc_i3log_server_retries_total{server="primary"}`: "2", `osbc_i3log_server_refused_total{server="primary"}`: "4",
 	} {
 		if got := m[k]; got != v {
 			t.Errorf("%s: %q, want %s", k, got, v)
@@ -71,5 +72,25 @@ func TestTheI3LoggingMetricsSayOnlyWhatIsKnown(t *testing.T) {
 		if strings.HasPrefix(k, "osbc_i3log_") && k != "osbc_i3log_up" {
 			t.Errorf("%s from a status that could not be read", k)
 		}
+	}
+}
+
+// The status is written by another service: no more servers than can be configured, each once, and only names a configuration could give.
+func TestTheI3LoggingStatusCannotMakeSeriesWithoutBound(t *testing.T) {
+	st := service.Status{}
+	for _, n := range []string{"a", "a", "", "b c", strings.Repeat("x", 65), "b", "c", "d", "e", "f"} {
+		st.Servers = append(st.Servers, spool.ServerHealth{Name: n, Up: true})
+	}
+	h := i3Harness(t, st, true, nil)
+	m := parseProm(t, string(h.do("GET", "/v1/metrics", h.login("vera"), nil).body))
+	var got []string
+	for k := range m {
+		if name, ok := strings.CutPrefix(k, `osbc_i3log_server_up{server="`); ok {
+			got = append(got, strings.TrimSuffix(name, `"}`))
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"a", "b", "c", "d"}) {
+		t.Errorf("%v", got)
 	}
 }

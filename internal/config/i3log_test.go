@@ -250,3 +250,16 @@ func TestADereferencingLoSTNeedsI3Logging(t *testing.T) {
 		t.Fatalf("by value alone must stay valid: %v", err)
 	}
 }
+
+// A server without a name is called server1, server2, ... by its place: a name set on another must not be that, or two servers would be one in the alarms and metrics.
+func TestI3LoggingServerNamesAreDistinctWithTheDefaults(t *testing.T) {
+	c := i3Config()
+	c.I3Logging.Servers[0].Name = "server2"
+	if err := c.Validate(); err == nil {
+		t.Error("two servers named server2 accepted")
+	}
+	c.I3Logging.Servers[0].Name = "server1" // its own default
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+}
