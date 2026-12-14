@@ -76,8 +76,8 @@ func (g *generator) offered(invite *message, from netip.AddrPort) {
 	// each costs a goroutine and a socket; twice the target leaves room for calls whose end is still on its way
 	if g.trunkUp >= 2*g.cfg.Concurrent {
 		g.mu.Unlock()
-		g.send(g.trunk, response(invite, "503 Service Unavailable", c.tag, "", nil), from)
 		g.stats.unexpected("more calls at the trunk than twice the target")
+		g.send(g.trunk, response(invite, "503 Service Unavailable", c.tag, "", nil), from)
 		return
 	}
 	g.trunkUp++
