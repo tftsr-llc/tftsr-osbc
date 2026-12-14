@@ -205,3 +205,22 @@ func TestI3AcceptedIdentifierRules(t *testing.T) {
 		t.Error("a malformed identifier is not logged")
 	}
 }
+
+// In Kamailio an expression takes the type of its left operand: an integer first makes "+" an addition that fails and leaves the variable as it was.
+func TestI3DigestInputStartsWithAString(t *testing.T) {
+	r := routeText(t, i3Script(t), "I3_IDS")
+	if strings.Contains(r, "$var(raw) = $(") {
+		t.Error("the digest input starts with an integer expression")
+	}
+	if n := strings.Count(r, `$var(raw) = "" + $(ci{s.len})`); n != 2 {
+		t.Errorf("%d digest inputs start with a string, want 2", n)
+	}
+}
+
+// A value too big for re.subst fails the assignment and leaves the variable as it was: it is cleared first.
+func TestI3SubstResultIsClearedFirst(t *testing.T) {
+	r := routeText(t, i3Script(t), "I3_IDS")
+	if n := strings.Count(r, "$var(x) = \"\";\n\t\t\t$var(x) = $(var(ci){re.subst"); n != 2 {
+		t.Errorf("%d re.subst are preceded by a reset of $var(x), want 2", n)
+	}
+}

@@ -19,7 +19,7 @@ no event is sent yet (slices 5 to 7).
 - `internal/cfgstore/store.go`: the candidate refusal removed.
 - Tests: `internal/render/i3log_test.go` (script rules), `internal/render/i3ids_integration_test.go` and `test/siprobe/i3ids.go` (ten Call-Info cases against a running Kamailio, and the queries at the LoST server), cfgstore and API tests now expect the section to be stored.
 - Docs: `docs/I3-LOGGING.md` (the identifiers section, order of work), `docs/CONFIG.md`, `docs/ROADMAP.md`, `README.md`.
-- Security review: stale per-worker variables, a caller naming this element, loose purpose matching, separator collisions in the digest input, and the element's case: all fixed. Not changed: a test call (`urn:service:test.sos`) gets no identifiers; a duplicate kind can be forwarded when a malformed one arrives.
+- Security review (twice): the digest input was never built (an integer first operand turns + into a failing addition, so every made identifier was the same digest; the integration test now requires every made identifier to differ), a re.subst that fails left an old value, stale per-worker variables, a caller naming this element, loose purpose matching, separator collisions in the digest input, and the element's case: all fixed. Not changed: a test call (`urn:service:test.sos`) gets no identifiers; a duplicate kind can be forwarded when a malformed one arrives.
 
 ## Testing Needed
 - `go test ./...`, `go vet -tags integration ./...`, lint.

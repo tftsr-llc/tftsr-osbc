@@ -50,6 +50,7 @@ func TestI3IdentifiersInARunningSBC(t *testing.T) {
 		return out
 	}
 
+	seen := map[string]string{} // every identifier that was made is different: a call's from the incident's, and one call's from another's
 	type want struct {
 		callMade, incMade bool // the SBC made the identifier
 		kept              []string
@@ -71,6 +72,10 @@ func TestI3IdentifiersInARunningSBC(t *testing.T) {
 		made := map[string]int{}
 		for _, m := range i3Made.FindAllStringSubmatch(all, -1) {
 			made[m[1]]++
+			if prev, dup := seen[m[2]]; dup {
+				t.Errorf("the digest %s was made twice (%s, %s)", m[2], prev, name+"/"+m[1])
+			}
+			seen[m[2]] = name + "/" + m[1]
 		}
 		if (made["callid"] == 1) != w.callMade || (made["incidentid"] == 1) != w.incMade || made["callid"] > 1 || made["incidentid"] > 1 {
 			t.Errorf("%s: made %v, want call=%v incident=%v\n%s", name, made, w.callMade, w.incMade, all)
@@ -86,6 +91,10 @@ func TestI3IdentifiersInARunningSBC(t *testing.T) {
 				t.Errorf("%s: %d identifier headers, want the 2 that arrived\n%s", name, n, got)
 			}
 		}
+	}
+
+	if len(seen) < 12 {
+		t.Errorf("%d different identifiers made over all cases, want at least 12", len(seen))
 	}
 
 	// the LoST server was asked with the settled identifiers: the arrived valid ones, the made ones where there were none

@@ -640,7 +640,8 @@ route[STAT_INC] {
 # route[I3_IDS]: the emergency call and incident identifiers of NENA-STA-010 (urn:emergency:uid:callid and incidentid:<10 to 32 characters>:<this element>)
 # of an emergency call. One that arrived and is valid is kept and used; a missing one is made (24 characters of a digest of the call, so a retransmission gets
 # the same one) and added to the request. A malformed one, one that names this element and one that is not on one of the first 8 Call-Info lines are left as they are and not used (the first is logged): ours is added after them. Sets $var(i3c) and $var(i3i)
-# (the URNs) for the routes after it. Up to 8 Call-Info header lines are read.
+# (the URNs) for the routes after it. An expression takes the type of its left operand (an integer first makes + an addition that fails and leaves the variable as it was),
+# and an assignment that fails (a value too big for re.subst) leaves the old value: so the digest input starts with a string and $var(x) is cleared before each re.subst. Up to 8 Call-Info header lines are read.
 route[I3_IDS] {
 	$var(i3c) = "";
 	$var(i3i) = "";
@@ -657,12 +658,14 @@ route[I3_IDS] {
 			$var(i3si) = 1;
 		}
 		if ($var(i3c) == "" && $var(ci) =~ "<urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$)") {
+			$var(x) = "";
 			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$).*$/\1/i});
 			if ($var(x) =~ "^urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
 				$var(i3c) = $var(x);
 			}
 		}
 		if ($var(i3i) == "" && $var(ci) =~ "<urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$)") {
+			$var(x) = "";
 			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$).*$/\1/i});
 			if ($var(x) =~ "^urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
 				$var(i3i) = $var(x);
@@ -677,12 +680,12 @@ route[I3_IDS] {
 		}
 	}
 	if ($var(i3c) == "") {
-		$var(raw) = $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|callid";
+		$var(raw) = "" + $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|callid";
 		$var(i3c) = "urn:emergency:uid:callid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
 		append_hf("Call-Info: <$var(i3c)>;purpose=emergency-CallId\r\n");
 	}
 	if ($var(i3i) == "") {
-		$var(raw) = $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|incidentid";
+		$var(raw) = "" + $(ci{s.len}) + ":" + $ci + "|" + $(ft{s.len}) + ":" + $ft + "|" + $cs + "|" + $si + "|incidentid";
 		$var(i3i) = "urn:emergency:uid:incidentid:" + $(var(raw){s.md5}{s.substr,0,24}) + ":{{.I3ElementID}}";
 		append_hf("Call-Info: <$var(i3i)>;purpose=emergency-IncidentId\r\n");
 	}
