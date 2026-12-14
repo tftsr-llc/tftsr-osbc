@@ -33,9 +33,10 @@ Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call
 ## The copy from the signalling service (`internal/i3log/capture`)
 
 Slice 5a, nothing calls it yet. The signalling service will mirror each SIP message of an emergency call to the logging service as a HEP 3 datagram over loopback, with
-`i3|<in|out>|<emergency-CallId URN>|<emergency-IncidentId URN>` in the correlation id. `capture.Decode` takes exactly one packet: a packet without the mark is
-`ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type or a Call-ID header is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
-incoming message and the destination of an outgoing one. Bytes that are not UTF-8, and NUL, are replaced by U+FFFD: the record is altered there rather than lost.
+`i3|<in|out>|<emergency-CallId URN>|<emergency-IncidentId URN>|<SIP Call-ID>` in the correlation id. The Call-ID is the one Kamailio parsed: the decoder never
+reads headers, so line endings or a second header written by a caller cannot change which call a record names. Bytes of it that are not visible ASCII become `?` and it is cut at 512. `capture.Decode` takes exactly one packet: a packet without the mark is
+`ErrNotOurs`, anything short, wrong or without source, time, SIP protocol type, a Call-ID or a payload is `ErrMalformed`. The other element (`ipAddressPort`) is the source of an
+incoming message and the destination of an outgoing one. Each byte that is not UTF-8, and NUL, becomes `?`, so the message never grows and is never too large for an event: the record is altered there rather than lost.
 
 ## Delivery
 

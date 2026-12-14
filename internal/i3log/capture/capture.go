@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log"
 )
@@ -38,6 +39,7 @@ const (
 	chunkCorrelation  uint16 = 17
 
 	protocolSIP = 1
+	maxCallID   = 512
 
 	callPrefix     = "urn:emergency:uid:callid:"
 	incidentPrefix = "urn:emergency:uid:incidentid:"
@@ -45,8 +47,7 @@ const (
 
 var (
 	// the form of the identifiers (NENA-STA-010), as internal/i3log checks them
-	urn     = regexp.MustCompile(`^urn:emergency:uid:(callid|incidentid):[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$`)
-	visible = regexp.MustCompile(`^[!-~]{1,512}$`)
+	urn = regexp.MustCompile(`^urn:emergency:uid:(callid|incidentid):[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$`)
 )
 
 // Message is one SIP message of an emergency call, as the signalling service copied it.
@@ -70,11 +71,12 @@ func Decode(packet []byte) (Message, error) {
 		return Message{}, ErrNotOurs
 	}
 	var m Message
-	f := strings.Split(mark, "|")
-	if len(f) != 3 || !strings.HasPrefix(f[1], callPrefix) || !strings.HasPrefix(f[2], incidentPrefix) || !urn.MatchString(f[1]) || !urn.MatchString(f[2]) {
+	// the Call-ID comes last and may itself hold a bar; it is the one the signalling service parsed, so the headers here are never read
+	f := strings.SplitN(mark, "|", 4)
+	if len(f) != 4 || f[3] == "" || !strings.HasPrefix(f[1], callPrefix) || !strings.HasPrefix(f[2], incidentPrefix) || !urn.MatchString(f[1]) || !urn.MatchString(f[2]) {
 		return Message{}, ErrMalformed
 	}
-	m.CallID, m.IncidentID = f[1], f[2]
+	m.CallID, m.IncidentID, m.SIPCallID = f[1], f[2], callIDText(f[3])
 	// the other element is where an incoming message came from and where an outgoing one goes
 	ip4, ip6, port := chunkSourceIP4, chunkSourceIP6, chunkSourcePort
 	switch f[0] {
@@ -103,12 +105,38 @@ func Decode(packet []byte) (Message, error) {
 		return Message{}, ErrMalformed
 	}
 	m.Time = time.Unix(int64(sec), int64(usec)*1000)
-	sip := string(c[chunkPayload])
-	if m.SIPCallID = callIDOf(sip); m.SIPCallID == "" {
+	if m.SIP = text(c[chunkPayload]); m.SIP == "" {
 		return Message{}, ErrMalformed
 	}
-	m.SIP = strings.ReplaceAll(strings.ToValidUTF8(sip, "\uFFFD"), "\x00", "\uFFFD")
 	return m, nil
+}
+
+// text is the message as an event can hold it: each byte that is not part of UTF-8 text, and NUL, becomes "?" (never longer than what arrived, so a message
+// cannot be grown past what an event takes).
+func text(b []byte) string {
+	var out strings.Builder
+	out.Grow(len(b))
+	for len(b) > 0 {
+		r, n := utf8.DecodeRune(b)
+		if r == 0 || (r == utf8.RuneError && n == 1) {
+			out.WriteByte('?')
+		} else {
+			out.Write(b[:n])
+		}
+		b = b[n:]
+	}
+	return out.String()
+}
+
+// callIDText is the Call-ID as an event can hold it: visible ASCII, at most maxCallID bytes. A record with an altered Call-ID is better than none.
+func callIDText(s string) string {
+	b := []byte(s[:min(len(s), maxCallID)])
+	for i, c := range b {
+		if c < '!' || c > '~' {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 // chunks reads the chunks of the packet by type (the vendor is not looked at: the sender is our own signalling service).
@@ -128,27 +156,6 @@ func chunks(b []byte) (map[uint16][]byte, error) {
 		out[typ], b = b[6:l], b[l:]
 	}
 	return out, nil
-}
-
-// callIDOf is the value of the first Call-ID header (or its compact form), never anything of the body. A value that is not visible ASCII is none.
-func callIDOf(sip string) string {
-	_, rest, ok := strings.Cut(sip, "\r\n") // the start line
-	for ok {
-		var line string
-		line, rest, ok = strings.Cut(rest, "\r\n")
-		if line == "" {
-			break
-		}
-		name, value, colon := strings.Cut(line, ":")
-		name = strings.TrimRight(name, " \t")
-		if colon && (strings.EqualFold(name, "Call-ID") || strings.EqualFold(name, "i")) {
-			if v := strings.Trim(value, " \t"); visible.MatchString(v) {
-				return v
-			}
-			return ""
-		}
-	}
-	return ""
 }
 
 // Event builds the LogEvent of the message.

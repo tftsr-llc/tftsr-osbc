@@ -41,6 +41,11 @@ func hep(chunks ...chunk) []byte {
 	return b
 }
 
+// mark is the correlation id the signalling service writes: the Call-ID it parsed comes last, so it may hold anything.
+func mark(dir, call, incident, callID string) string {
+	return "i3|" + dir + "|" + call + "|" + incident + "|" + callID
+}
+
 // good are the chunks of a copy as Kamailio's siptrace sends it; with replaces the chunk of a type (nil data removes it) or adds one of a type it lacks.
 func good(with ...chunk) []byte {
 	cs := []chunk{
@@ -49,7 +54,7 @@ func good(with ...chunk) []byte {
 		{7, u16(5060)}, {8, u16(5070)},
 		{9, u32(1765708800)}, {10, u32(123000)},
 		{11, []byte{1}},
-		{17, []byte("i3|in|" + callURN + "|" + incURN)},
+		{17, []byte(mark("in", callURN, incURN, "AbC@192.0.2.1"))},
 		{15, []byte(invite)},
 	}
 	for _, w := range with {
@@ -87,7 +92,7 @@ func TestDecodeAnIncomingMessage(t *testing.T) {
 
 // The other element is where an outgoing message goes, not where it comes from.
 func TestDecodeAnOutgoingMessageNamesTheDestination(t *testing.T) {
-	m, err := Decode(good(chunk{17, []byte("i3|out|" + callURN + "|" + incURN)}))
+	m, err := Decode(good(chunk{17, []byte(mark("out", callURN, incURN, "AbC@192.0.2.1"))}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,20 +109,41 @@ func TestDecodeAnIPv6Peer(t *testing.T) {
 	}
 }
 
-func TestTheSIPCallIDIsReadFromTheHeadersOnly(t *testing.T) {
-	for name, c := range map[string]struct{ sip, want string }{
-		"compact":    {"BYE sip:a SIP/2.0\r\ni: x1@h\r\n\r\n", "x1@h"},
-		"lower case": {"BYE sip:a SIP/2.0\r\ncall-id :  x2@h \r\n\r\n", "x2@h"},
-		"body":       {"BYE sip:a SIP/2.0\r\nFrom: a\r\n\r\nCall-ID: forged@h\r\n", ""},
-		"none":       {"BYE sip:a SIP/2.0\r\n\r\n", ""},
+// The Call-ID is the one the signalling service parsed and put in the mark: what the headers of the message say (bare line ends, folding, a second Call-ID, a
+// Call-ID in the body) is never read, so a caller cannot make the record name another call or keep its own out.
+func TestTheSIPCallIDIsTheOneTheSignallingServiceParsed(t *testing.T) {
+	for name, c := range map[string]struct{ mark, sip, want string }{
+		"spoofed header": {"real@h", "INVITE urn:service:sos SIP/2.0\r\nX-A: a\nCall-ID: real@h\r\nCall-ID: victim@h\r\n\r\n", "real@h"},
+		"body":           {"real@h", "INVITE urn:service:sos SIP/2.0\nCall-ID: real@h\n\nx\r\nCall-ID: forged@h\r\n\r\n", "real@h"},
+		"no header":      {"real@h", "BYE sip:a SIP/2.0\r\n\r\n", "real@h"},
+		"a bar":          {"a|b|c@h", invite, "a|b|c@h"},
+		"not visible":    {"a b\tc\xff@h", invite, "a?b?c?@h"},
+		"too long":       {strings.Repeat("x", 600), invite, strings.Repeat("x", 512)},
 	} {
-		m, err := Decode(good(chunk{15, []byte(c.sip)}))
-		if c.want == "" {
-			if !errors.Is(err, ErrMalformed) {
-				t.Errorf("%s: err %v, want ErrMalformed", name, err)
-			}
-		} else if err != nil || m.SIPCallID != c.want {
-			t.Errorf("%s: Call-ID %q err %v", name, m.SIPCallID, err)
+		m, err := Decode(good(chunk{17, []byte(mark("in", callURN, incURN, c.mark))}, chunk{15, []byte(c.sip)}))
+		if err != nil || m.SIPCallID != c.want {
+			t.Errorf("%s: Call-ID %q err %v, want %q", name, m.SIPCallID, err, c.want)
+			continue
+		}
+		if _, err := m.Event("sbc1.example.com", "county.example.org"); err != nil {
+			t.Errorf("%s: event: %v", name, err)
+		}
+	}
+}
+
+// Replacing bytes must not grow a message past what an event holds.
+func TestALargeMessageOfOtherBytesStillMakesAnEvent(t *testing.T) {
+	for name, filler := range map[string]string{"nul": "\x00", "mixed": "\xffA"} {
+		sip := "INFO sip:a SIP/2.0\r\n\r\n" + strings.Repeat(filler, 60000/len(filler))
+		m, err := Decode(good(chunk{15, []byte(sip)}))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(m.SIP) > len(sip) {
+			t.Errorf("%s: grew from %d to %d", name, len(sip), len(m.SIP))
+		}
+		if _, err := m.Event("sbc1.example.com", "county.example.org"); err != nil {
+			t.Errorf("%s: event: %v", name, err)
 		}
 	}
 }
@@ -143,11 +169,12 @@ func TestMalformedPacketsAreRefused(t *testing.T) {
 		"empty": nil, "not HEP": []byte("INVITE sip:a SIP/2.0"), "total too long": short, "cut": whole[:len(whole)-3], "bad chunk": badChunk,
 		"trailing bytes": append(append([]byte(nil), whole...), 0),
 		"no payload":     good(chunk{typ: 15}), "no time": good(chunk{typ: 9}), "no source": good(chunk{typ: 3}), "no source port": good(chunk{typ: 7}),
-		"not SIP":   good(chunk{11, []byte{5}}),
-		"direction": good(chunk{17, []byte("i3|sideways|" + callURN + "|" + incURN)}),
-		"one urn":   good(chunk{17, []byte("i3|in|" + callURN)}),
-		"swapped":   good(chunk{17, []byte("i3|in|" + incURN + "|" + callURN)}),
-		"bad urn":   good(chunk{17, []byte("i3|in|urn:emergency:uid:callid:short:x.example.com|" + incURN)}),
+		"not SIP":    good(chunk{11, []byte{5}}),
+		"direction":  good(chunk{17, []byte(mark("sideways", callURN, incURN, "a@h"))}),
+		"one urn":    good(chunk{17, []byte("i3|in|" + callURN)}),
+		"swapped":    good(chunk{17, []byte(mark("in", incURN, callURN, "a@h"))}),
+		"bad urn":    good(chunk{17, []byte(mark("in", "urn:emergency:uid:callid:short:x.example.com", incURN, "a@h"))}),
+		"no call-id": good(chunk{17, []byte(mark("in", callURN, incURN, ""))}),
 	} {
 		if _, err := Decode(p); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: err %v, want ErrMalformed", name, err)
@@ -161,7 +188,7 @@ func TestBytesThatAreNotTextAreReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(m.SIP, "\r\n\r\n��") {
+	if !strings.HasSuffix(m.SIP, "\r\n\r\n??") {
 		t.Errorf("SIP %q", m.SIP)
 	}
 	if _, err := m.Event("sbc1.example.com", "county.example.org"); err != nil {
