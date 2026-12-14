@@ -93,7 +93,7 @@ func TestItDoesNotRunAsRoot(t *testing.T) {
 	old := geteuid
 	geteuid = func() int { return 0 }
 	t.Cleanup(func() { geteuid = old })
-	if rc, out := run(t, "-config", writeConfig(t, nil), "-listen", "127.0.0.1:0"); rc != 1 || !strings.Contains(out, "root") {
+	if rc, out := run(t, "-config", writeConfig(t, nil), "-listen", "127.0.0.1:0", "-no-socket-unit"); rc != 1 || !strings.Contains(out, "root") {
 		t.Errorf("rc %d %q", rc, out)
 	}
 }
@@ -119,7 +119,7 @@ func TestRunServesUntilItIsStopped(t *testing.T) {
 	done := make(chan int, 1)
 	config := writeConfig(t, nil)
 	go func() {
-		done <- realMain(ctx, []string{"run", "-config", config, "-spool", filepath.Join(dir, "spool"), "-status", status, "-listen", "127.0.0.1:0"}, out, out)
+		done <- realMain(ctx, []string{"run", "-config", config, "-spool", filepath.Join(dir, "spool"), "-status", status, "-listen", "127.0.0.1:0", "-no-socket-unit"}, out, out)
 	}()
 	select {
 	case a := <-out.ready:
@@ -149,5 +149,15 @@ func TestRunServesUntilItIsStopped(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("did not stop")
+	}
+}
+
+// Without a socket unit any local user could take the port while the service is down and receive the copies: it opens none itself unless told to (a lab).
+func TestWithoutASocketUnitItDoesNotListen(t *testing.T) {
+	notRoot(t)
+	t.Setenv("LISTEN_PID", "")
+	rc, out := run(t, "run", "-config", writeConfig(t, nil), "-spool", t.TempDir(), "-listen", "127.0.0.1:0")
+	if rc != 2 || !strings.Contains(out, "socket unit") {
+		t.Errorf("rc %d %q", rc, out)
 	}
 }

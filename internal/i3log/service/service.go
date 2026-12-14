@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -54,31 +53,41 @@ func Receive(ctx context.Context, conn net.PacketConn, to Submitter, elementID, 
 	buf := make([]byte, maxDatagram)
 	for {
 		l, _, err := conn.ReadFrom(buf)
-		if ctx.Err() != nil {
-			return nil
-		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return fmt.Errorf("reading the copies: %w", err)
 		}
+		// a datagram that was read as the service stops is handled all the same
+		last := ctx.Err() != nil
 		n.Received.Add(1)
-		m, err := capture.Decode(buf[:l])
-		if errors.Is(err, capture.ErrNotOurs) {
-			n.NotMarked.Add(1)
-			continue
+		handle(buf[:l], to, elementID, agencyID, n)
+		if last {
+			return nil
 		}
-		if err != nil {
-			n.Malformed.Add(1)
-			continue
-		}
-		e, err := m.Event(elementID, agencyID)
-		switch {
-		case err != nil:
-			n.Rejected.Add(1)
-		case to.Submit(e):
-			n.Submitted.Add(1)
-		default:
-			n.Dropped.Add(1)
-		}
+	}
+}
+
+// handle counts one datagram and hands its event on.
+func handle(b []byte, to Submitter, elementID, agencyID string, n *Counters) {
+	m, err := capture.Decode(b)
+	switch {
+	case errors.Is(err, capture.ErrNotOurs):
+		n.NotMarked.Add(1)
+		return
+	case err != nil:
+		n.Malformed.Add(1)
+		return
+	}
+	e, err := m.Event(elementID, agencyID)
+	switch {
+	case err != nil:
+		n.Rejected.Add(1)
+	case to.Submit(e):
+		n.Submitted.Add(1)
+	default:
+		n.Dropped.Add(1)
 	}
 }
 
@@ -89,9 +98,6 @@ type Settings struct {
 	Servers             []i3log.ClientConfig // in the order of the spool's queues
 	Names               []string             // what the status calls each server
 }
-
-// maxFile is the largest certificate or key file read.
-const maxFile = 1 << 20
 
 // Load makes the settings from the i3_logging section of c, which has been validated. The files of the TLS context and of the signing key are read from
 // tlsDir by their base names.
@@ -106,7 +112,7 @@ func Load(c config.Config, tlsDir, spoolDir string) (Settings, error) {
 	base := i3log.ClientConfig{InsecureHTTP: l.InsecureHTTP, RequireSigned: l.Signing.EffectiveMode() == config.I3SignRequire}
 	if i := slices.IndexFunc(c.TLSContexts, func(t config.TLSContext) bool { return t.Name == l.TLSContext }); l.TLSContext != "" && i >= 0 {
 		tc := c.TLSContexts[i]
-		ca, err := readBounded(here(tc.CAFile))
+		ca, err := i3log.ReadKeyFile(here(tc.CAFile), false)
 		if err != nil {
 			return Settings{}, fmt.Errorf("ca_file: %w", err)
 		}
@@ -115,11 +121,11 @@ func Load(c config.Config, tlsDir, spoolDir string) (Settings, error) {
 			return Settings{}, errors.New("ca_file holds no certificate")
 		}
 		if tc.HasIdentity() {
-			cert, err := readBounded(here(tc.CertificateFile))
+			cert, err := i3log.ReadKeyFile(here(tc.CertificateFile), false)
 			if err != nil {
 				return Settings{}, fmt.Errorf("certificate_file: %w", err)
 			}
-			key, err := readBounded(here(tc.PrivateKeyFile))
+			key, err := i3log.ReadKeyFile(here(tc.PrivateKeyFile), true)
 			if err != nil {
 				return Settings{}, fmt.Errorf("private_key_file: %w", err)
 			}
@@ -149,19 +155,6 @@ func Load(c config.Config, tlsDir, spoolDir string) (Settings, error) {
 		out.Names = append(out.Names, name)
 	}
 	return out, nil
-}
-
-func readBounded(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // a validated file name in the service's folder
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-	if err == nil && len(b) > maxFile {
-		err = fmt.Errorf("%s is too large", path)
-	}
-	return b, err
 }
 
 // Status is what the service writes for the alarms and for an operator. It holds no event content.

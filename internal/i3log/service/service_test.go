@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -261,5 +262,68 @@ func TestLoadWithoutHTTPSNeedsNoFiles(t *testing.T) {
 	s, err := Load(c, "/nonexistent", t.TempDir())
 	if err != nil || len(s.Servers) != 1 || !s.Servers[0].InsecureHTTP {
 		t.Errorf("servers %d err %v", len(s.Servers), err)
+	}
+}
+
+// The client's private key gets the checks the signing key gets; the other files must be regular files.
+func TestLoadRefusesAPrivateKeyOthersCanReadAndFilesThatAreNotFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeTLS(t, dir)
+	key := filepath.Join(dir, "logs.key")
+	for _, mode := range []os.FileMode{0o644, 0o660, 0o604} {
+		if err := os.Chmod(key, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(loadable(), dir, dir); err == nil {
+			t.Errorf("a key with mode %o was taken", mode)
+		}
+	}
+	if err := os.Chmod(key, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(loadable(), dir, dir); err != nil {
+		t.Errorf("a key its group reads: %v", err)
+	}
+	ca := filepath.Join(dir, "logs-ca.pem")
+	if err := os.Remove(ca); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Load(loadable(), dir, dir); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a pipe was taken for the CA file")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a pipe holds the start")
+	}
+}
+
+// stopping is a socket whose one datagram arrives as the service is told to stop.
+type stopping struct {
+	net.PacketConn
+	stop func()
+	b    []byte
+}
+
+func (s *stopping) ReadFrom(p []byte) (int, net.Addr, error) {
+	s.stop()
+	return copy(p, s.b), nil, nil
+}
+
+func (s *stopping) SetReadDeadline(time.Time) error { return nil }
+
+func TestADatagramReadAsTheServiceStopsIsNotLost(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	to, n := &taken{}, &Counters{}
+	if err := Receive(ctx, &stopping{stop: cancel, b: copyOf(goodMark, "BYE sip:a SIP/2.0\r\n\r\n")}, to, "sbc1.example.com", "a.example.org", n); err != nil {
+		t.Fatal(err)
+	}
+	if len(to.all()) != 1 || n.Submitted.Load() != 1 {
+		t.Errorf("%d events, %d submitted", len(to.all()), n.Submitted.Load())
 	}
 }

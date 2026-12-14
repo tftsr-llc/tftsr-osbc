@@ -44,7 +44,8 @@ emergency call.
 
 ## The service (`osbc-i3log`, `internal/i3log/service`)
 
-Built, not yet in the image. `osbc-i3log run` listens for the copies on `127.0.0.1:8097` (or takes the socket of a socket unit), hands each event to the spool in
+Built, not yet in the image. `osbc-i3log run` listens for the copies on `127.0.0.1:8097`. It takes the socket from a socket unit and refuses to start without one, so no other local user can take
+the port while it is down (`-no-socket-unit` opens it itself, for a lab). It, hands each event to the spool in
 `/var/lib/osbc-i3log/spool` without waiting, and runs one sender a server. It reads the installed configuration and the TLS and signing files from `/etc/osbc-i3log`,
 writes `/run/osbc-i3log/status.json` (mode 0640: counts, spool size, each server's state, no content) every 5 seconds, does not run as root, and exits 2 on a mistake in
 the configuration or its files. `osbc-i3log check` only validates.

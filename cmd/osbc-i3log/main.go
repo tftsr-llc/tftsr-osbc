@@ -4,7 +4,7 @@
 // over loopback and delivers them as LogEvents to the configured Logging Services. It reads the i3_logging section of the OSBC configuration installed for it
 // (/etc/osbc-i3log/osbc.json) and the files of its TLS context and signing key from the same folder.
 //
-//	osbc-i3log [run]  [-config FILE] [-tls-dir DIR] [-spool DIR] [-listen ADDR:PORT] [-status FILE]   serve until stopped
+//	osbc-i3log [run]  [-config FILE] [-tls-dir DIR] [-spool DIR] [-listen ADDR:PORT] [-status FILE] [-no-socket-unit]   serve until stopped
 //	osbc-i3log check  [-config FILE] [-tls-dir DIR]                                                   check the configuration and its files (no network)
 package main
 
@@ -50,7 +50,7 @@ const (
 )
 
 func usage(stderr io.Writer) int {
-	_, _ = fmt.Fprintln(stderr, "usage: osbc-i3log [run] [-config FILE] [-tls-dir DIR] [-spool DIR] [-listen ADDR:PORT] [-status FILE]\n"+
+	_, _ = fmt.Fprintln(stderr, "usage: osbc-i3log [run] [-config FILE] [-tls-dir DIR] [-spool DIR] [-listen ADDR:PORT] [-status FILE] [-no-socket-unit]\n"+
 		"       osbc-i3log check [-config FILE] [-tls-dir DIR]")
 	return 2
 }
@@ -65,11 +65,12 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.SetOutput(stderr)
 	path := fs.String("config", defaultConfig, "the configuration file")
 	tlsDir := fs.String("tls-dir", defaultTLSDir, "the folder of the files of the TLS context and of the signing key")
-	spoolDir, listen, status := new(string), new(string), new(string)
+	spoolDir, listen, status, noSocketUnit := new(string), new(string), new(string), new(bool)
 	if cmd == "run" {
 		spoolDir = fs.String("spool", defaultSpool, "the folder of the events that wait")
 		listen = fs.String("listen", defaultListen, "the loopback address to listen on")
 		status = fs.String("status", defaultStatus, "the status file")
+		noSocketUnit = fs.Bool("no-socket-unit", false, "open the port itself (a lab): while the service is down any local user can take it")
 	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
@@ -107,6 +108,9 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 	if geteuid() == 0 {
 		return fail(1, errors.New("it does not run as root: the unit runs it as the user osbc-i3log"))
+	}
+	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) && !*noSocketUnit {
+		return fail(2, errors.New("there is no socket unit to hand over the port (it keeps other local users off it); -no-socket-unit opens it here, for a lab"))
 	}
 	conn, err := receivingSocket(*listen)
 	if err != nil {
