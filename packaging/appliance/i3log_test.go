@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -145,5 +146,19 @@ func TestTheLoggingSetupScript(t *testing.T) {
 	stub("systemctl", "")
 	if got, err := run("FAIL=1"); err == nil || strings.Contains(got, "systemctl") {
 		t.Errorf("a configuration the service refuses: %v %q", err, got)
+	}
+}
+
+// A service that crashes is started again after RestartSec: the set-up looks later than that, or it can find the new instance briefly running.
+func TestTheLoggingSetupWaitsLongerThanARestart(t *testing.T) {
+	restart := regexp.MustCompile(`(?m)^RestartSec=(\d+)s$`).FindStringSubmatch(readFile(t, "../sbc/osbc-i3log.service"))
+	settle := regexp.MustCompile(`OSBC_I3LOG_SETTLE:-(\d+)\}`).FindStringSubmatch(readFile(t, "../sbc/osbc-i3log-setup"))
+	if restart == nil || settle == nil {
+		t.Fatal("no RestartSec or no settle time")
+	}
+	r, _ := strconv.Atoi(restart[1])
+	s, _ := strconv.Atoi(settle[1])
+	if s <= r {
+		t.Errorf("the set-up looks after %d s, the service is restarted after %d s", s, r)
 	}
 }

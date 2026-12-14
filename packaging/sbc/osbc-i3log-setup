@@ -14,5 +14,5 @@ fi
 systemctl start osbc-i3log.socket
 systemctl restart osbc-i3log.service
 # the check above ran as root: a service that cannot read its files as its own user ends at once, which a restart does not report
-sleep "${OSBC_I3LOG_SETTLE:-2}"
+sleep "${OSBC_I3LOG_SETTLE:-3}"
 systemctl is-active --quiet osbc-i3log.service

@@ -54,7 +54,8 @@ the configuration or its files. `osbc-i3log check` only validates.
 certificate (`i3-*.`, mode 0640, group `osbc-i3log`). The apply helper then starts `osbc-i3log-setup.service`, which runs `osbc-i3log check`, holds the port and restarts the
 service; a configuration the service refuses fails the apply and the previous files come back. A change of only what the service reads drops no call. Without the section the
 socket and service are stopped. Only the user `kamailio` may send to the port (`osbc-i3log-guard.nft`). The unit's network is open except to loopback and link-local addresses.
-The set-up fails, and with it the apply, when the service does not stay up for two seconds after it is started. A stopping service reads what is already queued on its
+A name server on the appliance itself (127.0.0.1 or 127.0.0.53) cannot be used by the service: name Logging Services by address then, or point the appliance at a remote name server.
+The set-up fails, and with it the apply, when the service does not stay up for three seconds after it is started. A stopping service reads what is already queued on its
 socket (half a second at most); copies that arrive later in a stop, or while it is down, are lost, as is what was queued when it crashed.
 Known limit: when the service has failed and the distribution's `nftables` service is restarted, the guard of the port is not loaded again until the service or socket
 starts, so a local user could queue forged copies meanwhile.
