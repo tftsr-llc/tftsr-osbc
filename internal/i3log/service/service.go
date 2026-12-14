@@ -249,7 +249,8 @@ func Run(ctx context.Context, conn net.PacketConn, s Settings, targets []spool.T
 	return err
 }
 
-// writeStatus replaces the file in one step, readable by the service's group (the management service is in it).
+// writeStatus replaces the file in one step. Anyone on the host may read it (counts and server names only): the management service raises its alarms
+// from it and is not in this service's group, which can read the signing key.
 func writeStatus(path string, s Status) error {
 	b, err := json.Marshal(s)
 	if err != nil {

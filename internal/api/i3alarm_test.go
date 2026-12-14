@@ -82,8 +82,9 @@ func TestTheI3AlarmsFollowTheStatus(t *testing.T) {
 		}
 	}
 	r = i3Run{}
+	look(0, i3Up(ok), 0)
 	q := spool.ServerHealth{Name: "primary", Up: true, Quarantined: 2}
-	if got := look(0, i3Up(q), 0); !slices.Equal(got, []string{"i3log.events_refused/primary"}) {
+	if got := look(time.Second, i3Up(q), 0); !slices.Equal(got, []string{"i3log.events_refused/primary"}) {
 		t.Errorf("refused: %v", got)
 	}
 }
@@ -103,12 +104,13 @@ func TestTheServerRaisesAndEndsTheI3Alarms(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, configured := i3Up(spool.ServerHealth{Name: "primary", ConsecutiveFailures: 5}), true
+	dropped := int64(0)
 	h := newHarnessWith(t, func(d *Deps) {
 		d.Alarms = e
 		d.I3 = func() (service.Status, bool, error) { return st, configured, nil }
 		d.Signalling = func() (sigstatus.Status, error) {
 			s := up()
-			s.CountersOK, s.Counters = true, map[string]int64{"i3_dropped": 2}
+			s.CountersOK, s.Counters = true, map[string]int64{"i3_dropped": dropped}
 			return s, nil
 		}
 	})
@@ -122,6 +124,8 @@ func TestTheServerRaisesAndEndsTheI3Alarms(t *testing.T) {
 		return out
 	}
 	_ = h.srv.SyncAlarms()
+	dropped = 2
+	_ = h.srv.SyncAlarms()
 	if got := active(); !slices.Equal(got, []string{"i3log.events_lost", "i3log.server_unreachable/primary"}) {
 		t.Fatalf("%v", got)
 	}
@@ -129,5 +133,46 @@ func TestTheServerRaisesAndEndsTheI3Alarms(t *testing.T) {
 	_ = h.srv.SyncAlarms()
 	if got := active(); len(got) != 0 {
 		t.Errorf("%v", got)
+	}
+}
+
+// The counts are since their processes started: what is there at the first look was not lost now (the management service restarted, not the record).
+func TestARestartOfTheManagementServiceRaisesNoI3Alarm(t *testing.T) {
+	var r i3Run
+	st := i3Up(spool.ServerHealth{Name: "primary", Up: true, Quarantined: 7})
+	st.Lost, st.Rejected, st.Dropped = 3, 2, 1
+	cs, _ := r.conditions(t0, st, nil, 5)
+	if len(cs) != 0 {
+		t.Errorf("%v", keys(cs))
+	}
+	st.Lost = 4
+	if cs, _ = r.conditions(t0.Add(time.Minute), st, nil, 5); !slices.Equal(keys(cs), []string{"i3log.events_lost"}) {
+		t.Errorf("a later loss: %v", keys(cs))
+	}
+	// an alarm that was raised before the restart keeps its hold
+	r = i3Run{}
+	r.seed(t0, []alarm.Alarm{{ID: "i3log.events_lost"}, {ID: "i3log.events_refused", Key: "primary"}})
+	if cs, _ = r.conditions(t0.Add(time.Minute), st, nil, 5); !slices.Equal(keys(cs), []string{"i3log.events_lost", "i3log.events_refused/primary"}) {
+		t.Errorf("after a restart: %v", keys(cs))
+	}
+}
+
+// A look without the signalling service's counters says nothing of them: they are not taken to be zero, and then to have risen.
+func TestAMissingSignallingCountIsNotZero(t *testing.T) {
+	var r i3Run
+	r.conditions(t0, i3Up(), nil, 5)
+	r.conditions(t0.Add(time.Minute), i3Up(), nil, -1)
+	if cs, _ := r.conditions(t0.Add(2*time.Minute), i3Up(), nil, 5); len(cs) != 0 {
+		t.Errorf("%v", keys(cs))
+	}
+}
+
+// The detail says what lost them, so that what a caller can cause is told apart from a failing spool.
+func TestTheLostAlarmSaysWhatLostThem(t *testing.T) {
+	var r i3Run
+	r.conditions(t0, i3Up(), nil, 0)
+	cs, _ := r.conditions(t0.Add(time.Minute), i3Up(), nil, 1)
+	if len(cs) != 1 || !strings.Contains(cs[0].Detail, "not copied by the signalling service") || strings.Contains(cs[0].Detail, "spool") {
+		t.Errorf("%+v", cs)
 	}
 }

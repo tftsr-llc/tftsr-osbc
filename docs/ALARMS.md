@@ -221,8 +221,12 @@ default trunk as designed), `routed`, and the counters `lost_overflow_cac`, `los
 Raised when the configuration has `i3_logging`, from the status `osbc-i3log` writes (`/run/osbc-i3log/status.json`; counts and server names only) and the signalling service's counter `i3_dropped`
 ([I3-LOGGING.md](I3-LOGGING.md)). They end when the section is removed. While the status is missing or older than 30 seconds only `i3log.status.unknown` is decided; the others stay as they were.
 
-- `i3log.server_unreachable` (major, one for each server): the last three attempts or more to deliver to it failed. It ends with the next delivery or answer.
+- `i3log.server_unreachable` (major, one for each server): the last three attempts or more to reach it failed. A server with nothing to take is asked for
+  its versions once a minute, so one that is gone shows before there is a call. It ends with the next delivery or answer.
 - `i3log.events_lost` (critical): the spool or its intake dropped an event, one could not be built or handed over, or the signalling service did not copy a message. Held for 30 minutes after the last.
+  The detail says what lost them. A caller can cause the signalling service not to copy (a message over 65000 bytes, or more than 50 a second of one
+  call), so that cause alone may be an attack rather than a fault. The counts are since each service started: what they hold when the management
+  service starts raises nothing.
   Events that the LoST sidecar could not make are not counted.
 - `i3log.events_refused` (major, one for each server): events went to the quarantine (the server refused them, or they could not be read). Held for 30 minutes after the last.
 
