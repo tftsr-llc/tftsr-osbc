@@ -1,9 +1,8 @@
 # NENA i3 logging (paid features `nena` and `lost`)
 
-**Status: configuration, the event and signing library, the client, and the spool and sender library.** The `i3_logging` section is validated, exported, imported and part of the shared configuration of a pair
-([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature-not-active-yet)). Nothing is wired to send an event yet (the spool and sender are a library, `internal/i3log/spool`): a configuration that has the section is refused when it
-is offered as a candidate, imported or rendered ("not implemented yet", 501). Without the `nena` and `lost` features the refusal is "not licensed". The rest of
-this page is the design the later slices follow.
+**Status: configuration, the event and signing library, the client, the spool and sender library, and the emergency identifiers.** The `i3_logging` section is validated, exported, imported, rendered and part of the shared configuration of a pair
+([CONFIG.md](CONFIG.md#i3_logging-nena-i3-logging-a-paid-feature-identifiers-only-so-far)). **No event is sent yet**: the spool and sender are a library (`internal/i3log/spool`) that nothing calls, so a configuration that has the section
+only makes the identifiers below. Without the `nena` and `lost` features it is refused as "not licensed". The rest of this page is the design the later slices follow.
 
 ## What is logged
 
@@ -17,6 +16,19 @@ location.
 
 A missing `emergency-CallId` or `emergency-IncidentId` Call-Info header is added (`urn:emergency:uid:callid|incidentid:<10 to 32 characters>:<element FQDN>`,
 made in Kamailio); a valid one that arrives is kept. LoST queries carry the `emergencyCallIncidentId` extension, which is left out of the cache key.
+
+Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call (`$var(emerg) == 1`) before it is dispatched:
+
+- Up to 8 `Call-Info` lines are read. An identifier is accepted when it is `<urn:emergency:uid:callid|incidentid:<10 to 32 letters or digits>:<host name>>` with
+  `purpose=emergency-CallId` or `emergency-IncidentId` (in any case, in any position among the parameters, ending at `;`, `,` or the end) and the host name is not this
+  element. The first of each kind that qualifies is kept as it came and used.
+- A missing one is made: 24 hex characters of an MD5 over the lengths and values of the Call-ID and From-tag, the CSeq number, the source address and the kind, then `:` and
+  `element_id` in lower case (as `i3log.MakeURN` writes it). A retransmission gets the same one. It is added as a `Call-Info` header of the forwarded INVITE.
+- One that is malformed (wrong length, characters or host), names this element (a caller cannot pass off an identifier as ours) or stands after the 8th line is left in the message and **not
+  used**: ours is made and added after it, so a forwarded INVITE can then carry two of that kind, theirs first. A rate-limited warning names the source address and Call-ID.
+- The LoST query is told the identifiers settled on (`Lost-Call-Id`, `Lost-Incident-Id` to `osbc-lost`, which sends `emergencyCallIncidentId`), never a malformed one.
+- The variables are cleared for every request, so a call never inherits another's.
+- Not done: a test call (`urn:service:test.sos`) is not an emergency call to the script and gets no identifiers; the identifiers are not yet kept for the call's events (slice 5).
 
 ## Delivery
 
@@ -207,7 +219,7 @@ without network access needs the module cache or a vendor directory (`go mod ven
 ## Order of work
 
 1. Configuration and gates.
-2. Event and JWS library. 3. Spool and sender (this slice). 4. Identifiers and the LoST extension. 5. SIP capture and call events. 6. LoST, location and route events.
+2. Event and JWS library. 3. Spool and sender. 4. Identifiers and the LoST extension (done). 5. SIP capture and call events. 6. LoST, location and route events.
 7. Alarms and docs.
 
 The capture feed ([CAPTURE.md](CAPTURE.md)) is a separate, earlier user of siptrace: it has its own queue and sender process per feed, so the i3 mirror is a further sink beside it, not a replacement.
