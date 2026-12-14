@@ -370,6 +370,7 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 			}
 		}
 	}
+	s.i3Metrics(&p)
 	return &p
 }
 
