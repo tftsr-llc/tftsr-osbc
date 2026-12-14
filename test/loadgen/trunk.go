@@ -50,10 +50,10 @@ func (g *generator) trunkReceives(m *message, from netip.AddrPort) {
 		g.send(g.trunk, response(m, "488 Not Acceptable Here", "", "", nil), from)
 		g.stats.unexpected("re-INVITE at the trunk")
 	case c == nil:
+		g.stats.unexpected("request for an unknown call at the trunk")
 		if m.method != "ACK" {
 			g.send(g.trunk, response(m, "481 Call/Transaction Does Not Exist", g.tag(), "", nil), from)
 		}
-		g.stats.unexpected("request for an unknown call at the trunk")
 	case m.method == "ACK":
 		deliver(c.inbox, m)
 	case m.method == "BYE" || m.method == "CANCEL":
