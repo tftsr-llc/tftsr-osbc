@@ -80,10 +80,19 @@ func TestI3IdentifiersAreMadeForEmergencyCallsOnly(t *testing.T) {
 			t.Errorf("route[I3_IDS] lacks %q", want)
 		}
 	}
-	// called for emergency calls only, before the call is dispatched
-	re := regexp.MustCompile(`(?s)if \(\$var\(emerg\) == 1\) \{\s*route\(I3_IDS\);\s*\}.*route\(DISPATCH\);`)
+	// called for emergency calls and test calls only, before the call is dispatched
+	re := regexp.MustCompile(`(?s)if \(\$var\(emerg\) == 1 \|\| \$var\(i3test\) == 1\) \{\s*route\(I3_IDS\);\s*\}.*route\(DISPATCH\);`)
 	if !re.MatchString(k) {
-		t.Error("route(I3_IDS) is not called under $var(emerg) == 1 before route(DISPATCH)")
+		t.Error("route(I3_IDS) is not called under $var(emerg) or $var(i3test) before route(DISPATCH)")
+	}
+}
+
+// A test call (urn:service:test.sos) gets identifiers too, only from a source that may mark emergency calls. The flag is cleared for every request.
+func TestI3TestCallsGetIdentifiersFromAnEligibleSourceOnly(t *testing.T) {
+	k := i3Script(t)
+	re := regexp.MustCompile(`(?s)\$var\(i3test\) = 0;\s*if \(\$\(ru\{s\.tolower\}\) =~ "\^urn:service:test\[\.\]sos\(\[\.\]\[a-z0-9_\.-\]\+\)\?\(;\.\*\)\?\$"\) \{\s*route\(EMERG_SRC\);\s*\$var\(i3test\) = \$var\(esrc\);\s*\}`)
+	if !re.MatchString(k) {
+		t.Error("a test call is not marked for identifiers from an eligible source only")
 	}
 }
 

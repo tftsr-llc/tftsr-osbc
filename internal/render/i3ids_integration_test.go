@@ -66,6 +66,7 @@ func TestI3IdentifiersInARunningSBC(t *testing.T) {
 		"toolong": {callMade: true, incMade: true, kept: []string{"urn:emergency:uid:callid:" + strings.Repeat("a", 33) + ":bcf.example.com"}},
 		"badfqdn": {callMade: true, incMade: true, kept: []string{"urn:emergency:uid:callid:abcdef0123456789:bcf.example.com/x"}},
 		"wrong":   {callMade: true, incMade: true, kept: []string{"urn:emergency:uid:callid:abcdef0123456789:bcf.example.com"}},
+		"testsos": {callMade: true, incMade: true},
 	} {
 		got := s.probe("i3-ids:" + name)
 		all := callInfoOf(t, got)
@@ -93,8 +94,8 @@ func TestI3IdentifiersInARunningSBC(t *testing.T) {
 		}
 	}
 
-	if len(seen) < 12 {
-		t.Errorf("%d different identifiers made over all cases, want at least 12", len(seen))
+	if len(seen) < 14 {
+		t.Errorf("%d different identifiers made over all cases, want at least 14", len(seen))
 	}
 
 	// the LoST server was asked with the settled identifiers: the arrived valid ones, the made ones where there were none
