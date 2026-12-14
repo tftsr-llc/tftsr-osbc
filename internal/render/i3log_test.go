@@ -173,6 +173,23 @@ func TestI3IdentifiersAreResetForEveryRequest(t *testing.T) {
 }
 
 // An identifier that names this element is not accepted from a caller: it is made here. The purpose parameter ends at ; , or the end, wherever it stands.
+// The element is written in lower case, as i3log.MakeURN does, and an identifier is 10 to 32 alphanumerics.
+func TestI3IdentifierFormatMatchesTheLibrary(t *testing.T) {
+	c := i3RenderConfig()
+	c.I3Logging.ElementID = "SBC1.Example.COM"
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureLoST))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := routeText(t, f["kamailio.cfg"], "I3_IDS")
+	if !strings.Contains(r, ":sbc1.example.com\"") || strings.Contains(r, "SBC1") {
+		t.Error("the element is not written in lower case")
+	}
+	if strings.Contains(r, "[A-Za-z0-9._-]{10,32}") || !strings.Contains(r, ":[A-Za-z0-9]{10,32}:") {
+		t.Error("an identifier is not 10 to 32 alphanumerics")
+	}
+}
+
 func TestI3AcceptedIdentifierRules(t *testing.T) {
 	r := routeText(t, i3Script(t), "I3_IDS")
 	if !strings.Contains(r, ":sbc1[.]example[.]com$") {

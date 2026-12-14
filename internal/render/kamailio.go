@@ -656,15 +656,15 @@ route[I3_IDS] {
 		if ($var(ci) =~ "purpose=emergency-IncidentId") {
 			$var(i3si) = 1;
 		}
-		if ($var(i3c) == "" && $var(ci) =~ "<urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$)") {
-			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$).*$/\1/i});
-			if ($var(x) =~ "^urn:emergency:uid:callid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
+		if ($var(i3c) == "" && $var(ci) =~ "<urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$)") {
+			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-CallId[[:space:]]*(;|,|$).*$/\1/i});
+			if ($var(x) =~ "^urn:emergency:uid:callid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
 				$var(i3c) = $var(x);
 			}
 		}
-		if ($var(i3i) == "" && $var(ci) =~ "<urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$)") {
-			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$).*$/\1/i});
-			if ($var(x) =~ "^urn:emergency:uid:incidentid:[A-Za-z0-9._-]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
+		if ($var(i3i) == "" && $var(ci) =~ "<urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$)") {
+			$var(x) = $(var(ci){re.subst,/^.*<(urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+)>([[:space:]]*;[^,;]*)*[[:space:]]*;[[:space:]]*purpose=emergency-IncidentId[[:space:]]*(;|,|$).*$/\1/i});
+			if ($var(x) =~ "^urn:emergency:uid:incidentid:[A-Za-z0-9]{10,32}:[A-Za-z0-9.-]+$" && !($var(x) =~ ":{{.I3ElementRe}}$")) {
 				$var(i3i) = $var(x);
 			}
 		}
@@ -2474,8 +2474,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.EmergencyNumbers = append([]string(nil), c.Emergency.Numbers...)
 	}
 	if c.I3Logging != nil {
-		d.I3ElementID = c.I3Logging.ElementID
-		d.I3ElementRe = strings.ReplaceAll(c.I3Logging.ElementID, ".", "[.]")
+		// lower case, as i3log.MakeURN writes it: the same identifier on every node whatever case the configuration used
+		d.I3ElementID = strings.ToLower(c.I3Logging.ElementID)
+		d.I3ElementRe = strings.ReplaceAll(d.I3ElementID, ".", "[.]")
 	}
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL

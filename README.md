@@ -38,7 +38,7 @@ guarantee, preemption of regular calls at a trunk cap (first slice) and active/s
   and under load on a lab machine; the hardware capacity, HTTPS with mutual TLS and LoST redirects are not yet verified ([LOST.md](docs/LOST.md)).
 - **NENA i3 logging (licensed, in progress):** the `i3_logging` configuration (two or more Logging Services, mutual TLS, a signing key), its validation and license gate, the
   LogEvent builders with Ed448 or unsigned JWS signing, a Logging Service client, and a durable on-disk spool and sender that never block a call and shed SIP-message
-  events before location, LoST and route events are built and tested. **Nothing is logged yet**: the configuration is refused until the SIP capture and the call, LoST, location, route and
+  events before location, LoST and route events are built and tested. Kamailio makes the emergency call and incident identifiers a call lacks and the LoST query carries them. **No event is logged yet**: the section renders but sends nothing until the SIP capture and the call, LoST, location, route and
   media events are wired in ([I3-LOGGING.md](docs/I3-LOGGING.md)).
 - **Emergency class (licensed, `nena`):** an emergency INVITE from a configured trunk is exempt from the INVITE limits and has its own caps ([EMERGENCY.md](docs/EMERGENCY.md)).
 
