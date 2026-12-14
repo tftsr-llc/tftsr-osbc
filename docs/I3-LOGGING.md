@@ -17,7 +17,7 @@ location.
 A missing `emergency-CallId` or `emergency-IncidentId` Call-Info header is added (`urn:emergency:uid:callid|incidentid:<10 to 32 characters>:<element FQDN>`,
 made in Kamailio); a valid one that arrives is kept. LoST queries carry the `emergencyCallIncidentId` extension, which is left out of the cache key.
 
-Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call (`$var(emerg) == 1`) before it is dispatched:
+Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call (`$var(emerg) == 1`) and a test call (`urn:service:test.sos` or a sub-service of it, from a source that may mark emergency calls) before it is dispatched:
 
 - Up to 8 `Call-Info` lines are read. An identifier is accepted when it is `<urn:emergency:uid:callid|incidentid:<10 to 32 letters or digits>:<host name>>` with
   `purpose=emergency-CallId` or `emergency-IncidentId` (in any case, in any position among the parameters, ending at `;`, `,` or the end) and the host name is not this
@@ -28,7 +28,8 @@ Done (slice 4), in `route[I3_IDS]` of the rendered script, for an emergency call
   used**: ours is made and added after it, so a forwarded INVITE can then carry two of that kind, theirs first. A rate-limited warning names the source address and Call-ID.
 - The LoST query is told the identifiers settled on (`Lost-Call-Id`, `Lost-Incident-Id` to `osbc-lost`, which sends `emergencyCallIncidentId`), never a malformed one.
 - The variables are cleared for every request, so a call never inherits another's.
-- Not done: a test call (`urn:service:test.sos`) is not an emergency call to the script and gets no identifiers; the identifiers are not yet kept for the call's events (slice 5).
+- A test call is still not an emergency call to the SBC: no emergency limits, priority or relay label. Its identifiers have the same form as a real call's, so whatever reads them later has to tell the two apart by the service URN.
+- Not done: the identifiers are not yet kept for the call's events (slice 5).
 
 ## Delivery
 
