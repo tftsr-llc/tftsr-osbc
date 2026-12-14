@@ -289,6 +289,10 @@ type Trunk struct {
 	// the cap is refused with 503 before anything is sent to the trunk, and counted. It is separate from the flood limits
 	// (security.limits), which count requests a second.
 	MaxCalls int `json:"max_calls,omitempty"`
+	// MaxReplayBody is the largest answer (its SDP body, in bytes) that is accepted from this trunk. It is kept for the life of the call, so that a retransmission
+	// carries the same media and parts; a larger one is refused (the caller gets no media and its ACK ends the call) and counted as replay_too_large. 0 is the default, MaxReplayBody, which is also the largest body the SBC accepts; a lower
+	// value saves shared memory.
+	MaxReplayBody int `json:"max_replay_body,omitempty"`
 	// EmergencyReserved is how many of MaxCalls only emergency calls may use (the emergency class must be configured): regular
 	// calls are refused once MaxCalls minus this many are in use, emergency calls up to MaxCalls.
 	EmergencyReserved int `json:"emergency_reserved,omitempty"`
@@ -330,6 +334,12 @@ func (t Trunk) RedirectPolicy() string {
 
 // MaxCallsLimit bounds Trunk.MaxCalls.
 const MaxCallsLimit = 100000
+
+// The bounds of Trunk.MaxReplayBody. The upper one is the largest body the SDP screening passes (docs/CONFIG.md), and the default.
+const (
+	MinReplayBody = 8192
+	MaxReplayBody = 32000
+)
 
 // The bounds of Trunk.MaxCPS and Trunk.CPSBurst.
 const (
@@ -716,6 +726,8 @@ func (t Trunk) validate() error {
 		return bad("trunk %q redirects must be %q or %q", t.Name, RedirectsBlock, RedirectsPass)
 	}
 	switch {
+	case t.MaxReplayBody != 0 && (t.MaxReplayBody < MinReplayBody || t.MaxReplayBody > MaxReplayBody):
+		return bad("trunk %q max_replay_body must be 0 (%d) or %d to %d", t.Name, MaxReplayBody, MinReplayBody, MaxReplayBody)
 	case t.MaxCalls < 0 || t.MaxCalls > MaxCallsLimit:
 		return bad("trunk %q max_calls must be 0 (no cap) to %d", t.Name, MaxCallsLimit)
 	case t.EmergencyReserved < 0 || t.EmergencyReserved > t.MaxCalls:

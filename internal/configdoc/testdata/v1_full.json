@@ -268,6 +268,7 @@
         "distribution": "weighted",
         "weight": 3,
         "max_calls": 50,
+        "max_replay_body": 16000,
         "emergency_reserved": 5,
         "preemption": true,
         "max_cps": 20,
