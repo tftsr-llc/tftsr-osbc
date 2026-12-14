@@ -6,6 +6,7 @@ package render
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ import (
 type i3Got struct {
 	Failed, ID string
 	Bad        int
-	Copies     []struct{ Dir, CallID, IncidentID, Peer, SIPCallID, SIP string }
+	Copies     []struct{ Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string }
 }
 
 const i3Second = "10.219.0.9"
@@ -44,6 +45,10 @@ func i3Call(t *testing.T, s *sbc, name string) i3Got {
 func (r i3Got) kinds() []string {
 	var out []string
 	for _, c := range r.Copies {
+		if c.Kind != "" { // a mark of the call, not a message
+			out = append(out, c.Kind)
+			continue
+		}
 		first, _, _ := strings.Cut(c.SIP, "\r\n")
 		f := strings.Fields(first)
 		kind := f[0]
@@ -208,5 +213,97 @@ func TestAnAnswerFromATrunksOtherAddressIsInTheRecord(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no copy of the answer from the trunk's other address: %q", r.kinds())
+	}
+}
+
+// One CallStart and one CallEnd a call, whether it was answered and hung up, the trunk refused it or the caller gave up.
+func TestACallHasOneStartAndOneEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	for _, name := range []string{"emergency", "test", "busy", "cancel"} {
+		r := i3Call(t, s, name)
+		starts, ends := 0, 0
+		ids := map[string]bool{}
+		for _, c := range r.Copies {
+			switch c.Kind {
+			case "start":
+				starts++
+			case "end":
+				ends++
+			default:
+				continue
+			}
+			ids[c.CallID+" "+c.IncidentID+" "+c.SIPCallID] = true
+			if c.Peer == "" || c.SIPCallID != r.ID {
+				t.Errorf("%s: the %s names %q of %q", name, c.Kind, c.Peer, c.SIPCallID)
+			}
+		}
+		if starts != 1 || ends != 1 || len(ids) != 1 {
+			t.Errorf("%s: %d starts, %d ends, %d calls in %q", name, starts, ends, len(ids), r.kinds())
+		}
+	}
+}
+
+// i3Marks counts the starts and ends of the record.
+func i3Marks(r i3Got) (starts, ends int) {
+	for _, c := range r.Copies {
+		switch c.Kind {
+		case "start":
+			starts++
+		case "end":
+			ends++
+		}
+	}
+	return starts, ends
+}
+
+// A call the SBC refuses after it admitted it (its media relay is down) has no dialog to end, and its record still ends.
+func TestARefusedCallHasItsEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	if out, err := s.exec("sh", "-c", "for p in /proc/[0-9]*; do grep -qx rtpengine $p/comm 2>/dev/null && kill ${p#/proc/}; done; sleep 1"); err != nil {
+		t.Fatalf("stopping the media relay: %v\n%s", err, out)
+	}
+	r := i3Call(t, s, "refused")
+	if starts, ends := i3Marks(r); starts != 1 || ends != 1 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+// A call the SBC ends itself has one end, though the caller then hangs up too.
+func TestACallTheSBCEndsHasOneEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	ended := make(chan error, 1)
+	go func() { // as an operator does (kamcmd dlg.end_dlg), once the call is up
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
+			out := s.kamcmd("dlg.list")
+			h, id := i3HEntry.FindStringSubmatch(out), i3HID.FindStringSubmatch(out)
+			if h == nil || id == nil || !strings.Contains(out, "state: 4") {
+				continue
+			}
+			s.kamcmd("dlg.end_dlg", h[1], id[1])
+			ended <- nil
+			return
+		}
+		ended <- errors.New("no call to end")
+	}()
+	r := i3Call(t, s, "held")
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if starts, ends := i3Marks(r); starts != 1 || ends != 1 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
+	}
+}
+
+var (
+	i3HEntry = regexp.MustCompile(`h_entry:\s*(\d+)`)
+	i3HID    = regexp.MustCompile(`h_id:\s*(\d+)`)
+)
+
+// A retry after a refusal has the same Call-ID and, behind an element that names the call, the same identifier: each attempt has its start and its end.
+func TestARetriedCallHasItsOwnEndInTheRecord(t *testing.T) {
+	s := startI3(t)
+	r := i3Call(t, s, "retry")
+	if starts, ends := i3Marks(r); starts != 2 || ends != 2 {
+		t.Errorf("%d starts, %d ends in %q", starts, ends, r.kinds())
 	}
 }

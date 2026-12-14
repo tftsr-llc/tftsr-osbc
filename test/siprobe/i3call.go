@@ -21,7 +21,7 @@ const i3SecondAddress = "10.219.0.9"
 
 // i3Copy is what the test sees of one copy.
 type i3Copy struct {
-	Dir, CallID, IncidentID, Peer, SIPCallID, SIP string
+	Dir, Kind, CallID, IncidentID, Peer, SIPCallID, SIP string
 }
 
 type i3Result struct {
@@ -41,12 +41,14 @@ func (e *env) i3Call(name string) string {
 		return "ERROR " + err.Error()
 	}
 	id := "i3c" + strconv.FormatInt(time.Now().UnixNano()%1000000000000, 10)
-	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip, i3Case: name}
 	r := i3Result{ID: id + "@probe"}
 	ruri, extra := "urn:service:sos", "Geolocation: <geo:10,1>\r\nGeolocation-Routing: yes\r\n"
 	switch name {
 	case "test":
 		ruri = "urn:service:test.sos"
+	case "retry": // behind an element that gives the call its identifier: the same one on the retry
+		extra += "Call-Info: " + i3Callid + "\r\n"
 	case "plain":
 		ruri, extra = fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), ""
 	case "large": // longer than what a capture feed copies
@@ -69,7 +71,7 @@ func (e *env) i3Call(name string) string {
 			}
 		}
 	}()
-	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
+	r.Failed = e.i3Dialog(t, c, ruri, extra, name == "secondsource", name == "busy", name == "cancel", func(target, tag string, route []string) { e.i3Intrude(name, c, target, tag, route) })
 	close(done)
 	<-read
 	for _, m := range got {
@@ -78,7 +80,7 @@ func (e *env) i3Call(name string) string {
 			r.Bad++
 			continue
 		}
-		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
+		r.Copies = append(r.Copies, i3Copy{Dir: string(d.Direction), Kind: d.Kind, CallID: d.CallID, IncidentID: d.IncidentID, Peer: d.Peer, SIPCallID: d.SIPCallID, SIP: d.SIP})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -88,9 +90,29 @@ func (e *env) i3Call(name string) string {
 }
 
 // i3Dialog is the call; it returns the step that failed.
-func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second bool, during func(target, tag string, route []string)) string {
+func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second, busy, cancel bool, during func(target, tag string, route []string)) string {
 	tag := "tt" + c.id
+	if c.i3Case == "retry" { // first an offer the SBC refuses once it has admitted the call: two SDPs
+		const b = "bnd2"
+		part := "--" + b + "\r\nContent-Type: application/sdp\r\n\r\n" + sdp(c.ip, 40000) + "\r\n"
+		bad := c.request("INVITE", ruri, "", 1, nil, extra)
+		head, _, _ := strings.Cut(bad, "\r\nContent-Type: application/sdp")
+		body := part + part + "--" + b + "--\r\n"
+		e.caller.send(sbcPort, head+"\r\nContent-Type: multipart/mixed;boundary="+b+"\r\nContent-Length: "+strconv.Itoa(len(body))+"\r\n\r\n"+body)
+		if got := e.caller.recvMatching(5*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 488") {
+			return "the first offer was not refused: " + status(got)
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
+		time.Sleep(time.Second)
+	}
 	e.caller.send(sbcPort, c.request("INVITE", ruri, "", 1, nil, extra))
+	if c.i3Case == "refused" { // the SBC cannot take the call (the test stopped its media relay)
+		if got := e.caller.recvMatching(10*time.Second, finalFor(c.id)); !strings.HasPrefix(got, "SIP/2.0 503") {
+			return "not refused: " + status(got)
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, "", 1, nil, ""))
+		return ""
+	}
 	name, inv := t.invite(c.id, 6*time.Second)
 	if inv == "" {
 		return "no INVITE at a trunk: " + status(e.caller.recvMatching(time.Second, finalFor(c.id)))
@@ -98,6 +120,52 @@ func (e *env) i3Dialog(t *lostTrunks, c *call, ruri, extra string, second bool, 
 	trunk := t.peers[name]
 	say := func(req, st string) {
 		trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(req, st, tag, true), "TRUNKIP", e.ip)))
+	}
+	if c.i3Case == "held" { // the SBC is told to end the call (the test does it); its BYEs are not answered, and the caller hangs up too
+		say(inv, "200 OK")
+		ok := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("200")))
+		rrs := headers(ok, "Record-Route")
+		if len(rrs) == 0 {
+			return "no 200 at the caller"
+		}
+		target := fmt.Sprintf("sip:trunk@%s:%d", e.ip, t.ports[name])
+		e.caller.send(sbcPort, c.request("ACK", target, tag, 1, rrs[:1], ""))
+		if e.caller.recvMatching(20*time.Second, forCall(c.id, isRequest("BYE"))) == "" {
+			return "the SBC did not end the call"
+		}
+		time.Sleep(time.Second)
+		e.caller.send(sbcPort, c.request("BYE", target, tag, 2, rrs[:1], ""))
+		time.Sleep(2 * time.Second)
+		return ""
+	}
+	if cancel { // the caller gives up while it rings
+		say(inv, "180 Ringing")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180"))) == "" {
+			return "no 180 at the caller"
+		}
+		c.branch-- // a CANCEL has the branch of its INVITE
+		e.caller.send(sbcPort, c.request("CANCEL", ruri, "", 1, nil, ""))
+		cancelled := trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("CANCEL")))
+		if cancelled == "" {
+			return "no CANCEL at the trunk"
+		}
+		trunk.send(sbcPort, fixLength(reply(cancelled, "200 OK", tag, false)))
+		say(inv, "487 Request Terminated")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("487"))) == "" {
+			return "no 487 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
+	}
+	if busy { // the trunk refuses the call
+		say(inv, "486 Busy Here")
+		if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("486"))) == "" {
+			return "no 486 at the caller"
+		}
+		e.caller.send(sbcPort, c.request("ACK", ruri, tag, 1, nil, ""))
+		time.Sleep(time.Second)
+		return ""
 	}
 	say(inv, "180 Ringing")
 	if e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180"))) == "" {

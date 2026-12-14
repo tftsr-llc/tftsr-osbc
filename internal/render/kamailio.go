@@ -1646,6 +1646,9 @@ route[RELAY] {
 		# Release the slot the INVITE took: this path runs no failure route.
 		if (is_method("INVITE") && !has_totag()) {
 			$sht(calls=>$var(ckey)) = $null;
+{{- if $.I3ElementID}}
+			route(I3_END);
+{{- end}}
 		}
 		if (!is_method("ACK")) {
 			sl_send_reply("488", "Not Acceptable Here");
@@ -1701,6 +1704,9 @@ route[RELAY] {
 				# no failure route, and leaked slots would let them fill shared memory.
 				rtpengine_delete();
 				$sht(calls=>$var(ckey)) = $null;
+{{- if $.I3ElementID}}
+				route(I3_END);
+{{- end}}
 			}
 			if ($var(egress) == 1) {
 				route(LOG_OK);
@@ -1742,6 +1748,9 @@ route[RELAY] {
 			} else {
 				if (is_method("INVITE") && !has_totag()) {
 					$sht(calls=>$var(ckey)) = $null;
+{{- if $.I3ElementID}}
+					route(I3_END);
+{{- end}}
 				}
 				sl_send_reply("488", "Not Acceptable Here");
 				exit;
@@ -1809,6 +1818,9 @@ route[RELAY] {
 				rtpengine_delete();
 			}
 			$sht(calls=>$var(ckey)) = $null;
+{{- if $.I3ElementID}}
+			route(I3_END);
+{{- end}}
 		}
 		sl_reply_error();
 	}
@@ -2338,6 +2350,9 @@ event_route[tm:local-request] {
 	if (is_method("BYE")) {
 		$var(ckey) = $(ci{s.md5});
 		$sht(calls=>$var(ckey)) = $null;
+{{- if .I3ElementID}}
+		route(I3_END_LOCAL);
+{{- end}}
 {{- if .Preempt}}
 		# A call ended to make room for an emergency call: RFC 4411 section 5, protocol "preemption", the generic cause; the text names nothing of the SBC.
 		if ($sht(pvm=>$var(ckey)) != $null) {
@@ -2354,9 +2369,7 @@ event_route[tm:local-request] {
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
 {{- if .I3ElementID}}
-	if ($dlg_var(i3key) != $null) {
-		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
-	}
+	route(I3_END);
 {{- end}}
 	# The end of a confirmed dialog: a BYE (this runs inside loose_route(), before the script's own BYE handling, which then deletes the
 	# session once more: harmless), the cap on the length of the call, the lack of an ACK, an end ordered by the dialog module. A restart that
@@ -2379,9 +2392,7 @@ event_route[dialog:end] {
 # A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
 {{- if .I3ElementID}}
-	if ($dlg_var(i3key) != $null) {
-		$shtex(i3call=>$dlg_var(i3key)) = {{.I3Linger}};
-	}
+	route(I3_END);
 {{- end}}
 {{- if .Preempt}}
 {{.PreemptEnd}}
@@ -2427,7 +2438,6 @@ type mainData struct {
 	LoST                                                                  bool // a lost section: route by location
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
-	I3Linger                                                              int
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	CapUnset                                                              string
@@ -2541,7 +2551,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.Capture, d.CaptureHead, d.CaptureRoutes = true, head, captureRoutes(c, rt, !d.LoST, c.I3Logging != nil)
 	}
 	if c.I3Logging != nil {
-		d.I3Head, d.I3Linger = i3Head(d.Capture, d.DMQ, d.SlotAfter), i3Linger
+		d.I3Head = i3Head(d.Capture, d.DMQ, d.SlotAfter)
 		d.I3Routes = i3Routes(c, d.Capture, d.LoST, d.DMQ, d.DMQPort)
 	}
 	for _, a := range c.Listen.All() {

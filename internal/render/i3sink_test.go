@@ -40,7 +40,7 @@ func TestI3CopiesInTheScript(t *testing.T) {
 		}
 		// the mark is made by the script from its own identifiers, and the Call-ID comes last (the decoder takes the rest as the Call-ID)
 		send := routeText(t, k, "I3_SEND")
-		if !strings.Contains(send, `$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $ci;`) {
+		if !strings.Contains(send, `$var(i3corr) = "i3|" + $var(i3dir) + "|" + $(var(i3v){s.select,1, }) + "|" + $(var(i3v){s.select,2, }) + "|" + $var(i3ci);`) {
 			t.Errorf("%s: the mark is not built as expected:\n%s", name, send)
 		}
 		if !strings.Contains(send, "sip:127.0.0.1:8097;transport=udp") {
@@ -58,9 +58,12 @@ func TestI3CopiesInTheScript(t *testing.T) {
 	}
 	for _, ev := range []string{"event_route[dialog:end] {", "event_route[dialog:failed] {"} {
 		i := strings.Index(k, ev)
-		if i < 0 || !strings.Contains(k[i:i+strings.Index(k[i:], "\n}")], "$shtex(i3call=>$dlg_var(i3key))") {
-			t.Errorf("%s does not shorten the entry", ev)
+		if i < 0 || !strings.Contains(k[i:i+strings.Index(k[i:], "\n}")], "route(I3_END);") {
+			t.Errorf("%s does not end the record", ev)
 		}
+	}
+	if once := routeText(t, k, "I3_END_ONCE"); !strings.Contains(once, "$shtex(i3call=>$var(i3key))") {
+		t.Errorf("the end does not shorten the entry:\n%s", once)
 	}
 	plain, err := KamailioFor(emergencyConfig(), ent)
 	if err != nil {
