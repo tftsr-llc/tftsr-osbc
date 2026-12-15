@@ -41,6 +41,11 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
   REPORT's `Status`; a leg the relay connects out on goes only to an address on its list that is not unspecified, loopback, link-local, multicast or broadcast,
   on a port of 1024 or more; the end of such a leg ends the session; a failed write ends the connection; a connection that has said what it is for no longer
   counts against the room for new connections, which is also limited per address.
+- Second review, fixed: a failed write to a leg a peer connects to leaves the session (the sender gets 481); a binding SEND with `Byte-Range: 1-0/0` is
+  answered; the range of a SEND or REPORT must agree with itself (end, start and total) and a REPORT is always written as a complete one; a SEND chunk
+  has a range or is refused; `Failure-Report: partial` requests have a room of their own; the relay's own refusals follow `Failure-Report`; a chunk that is
+  refused later does not use up a message slot; an answer for a connection that has ended is not sent to the peer that took the leg after it; closing
+  the relay ends connections that have not yet said what they are for.
 - Counters: `Stats()`.
 
 ## Not built yet (the next slices, in this order)

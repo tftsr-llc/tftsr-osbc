@@ -962,3 +962,180 @@ func TestAPrefixInV4MappedFormMatches(t *testing.T) {
 		t.Fatal("no match")
 	}
 }
+
+// ---- second round of the review ----
+
+type failingConn struct{ net.Conn }
+
+func (failingConn) Write([]byte) (int, error)        { return 0, fmt.Errorf("broken") }
+func (failingConn) Read([]byte) (int, error)         { select {} }
+func (failingConn) Close() error                     { return nil }
+func (failingConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestAFailedWriteToAnAcceptedLegKeepsTheSession(t *testing.T) {
+	g := newRig(t, testConfig())
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callersess"}
+	trunkURI := URI{Host: "127.0.0.1", Port: 40002, Session: "trunksess"}
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{callerURI}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: true, Peer: []URI{trunkURI}, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.bind(s.legs[1], failingConn{})
+	caller := g.dial(callerURI, s.Local(0))
+	caller.bind()
+	m := caller.text("m", "x")
+	caller.write(m)
+	if r := caller.read(); r.Status != 481 || r.TID != m.TID {
+		t.Fatalf("got %+v", r)
+	}
+	if st := g.relay.Stats(); st.Sessions != 1 {
+		t.Fatalf("%+v", st)
+	}
+	s.mu.Lock()
+	n, p := s.legs[0].pendN, len(s.pending)
+	s.mu.Unlock()
+	if n != 0 || p != 0 {
+		t.Fatalf("an entry is left: %d %d", n, p)
+	}
+}
+
+func TestABindingSendWithAnEmptyRangeIsAnswered(t *testing.T) {
+	g := newRig(t, testConfig())
+	caller, trunk, _ := g.pair()
+	m := caller.request("SEND", "Message-ID", "ka", "Byte-Range", "1-0/0")
+	caller.write(m)
+	if r := caller.read(); r.Status != 200 {
+		t.Fatalf("got %+v", r)
+	}
+	if f, err := trunk.readErr(150 * time.Millisecond); err == nil {
+		t.Fatalf("crossed: %+v", f)
+	}
+}
+
+func TestARangeThatContradictsItselfIsRefused(t *testing.T) {
+	g := newRig(t, testConfig())
+	caller, trunk, _ := g.pair()
+	for _, br := range []string{"1-*/1", "100-*/5", "6-*/5"} {
+		m := caller.text("br", "0123456789")
+		m.Set("Byte-Range", br)
+		caller.write(m)
+		if r := caller.read(); r.Status != 400 {
+			t.Fatalf("%s: %+v", br, r)
+		}
+	}
+	for _, br := range []string{"1-50/50", "5-2/10"} {
+		m := caller.request("SEND", "Message-ID", "e", "Content-Type", "text/plain", "Byte-Range", br)
+		caller.write(m)
+		if r := caller.read(); r.Status != 400 {
+			t.Fatalf("empty body, %s: %+v", br, r)
+		}
+	}
+	rep := trunk.request("REPORT", "Message-ID", "m1", "Byte-Range", "5-2/10", "Status", "000 200 OK")
+	trunk.write(rep)
+	if f, err := caller.readErr(200 * time.Millisecond); err == nil {
+		t.Fatalf("a REPORT with a bad range crossed: %+v", f)
+	}
+	rep = trunk.request("REPORT", "Message-ID", "m1", "Byte-Range", "1-4/4", "Status", "000 200 OK")
+	rep.Flag = '+'
+	trunk.write(rep)
+	if got := caller.read(); got.Flag != '$' {
+		t.Fatalf("flag %c", got.Flag)
+	}
+}
+
+func TestPartialReportRequestsDoNotUseUpTheOpenRequests(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxPending = 2
+	cfg.TransactionTimeout = 5 * time.Second
+	g := newRig(t, cfg)
+	caller, trunk, _ := g.pair()
+	for i := 0; i < 6; i++ {
+		m := caller.text(fmt.Sprintf("p%d", i), "x")
+		m.Set("Failure-Report", "partial")
+		caller.write(m)
+		trunk.read()
+	}
+}
+
+func TestTheRelaysOwnRefusalsFollowFailureReport(t *testing.T) {
+	g := newRig(t, testConfig())
+	caller, _, _ := g.pair()
+	m := caller.text("fr", "x")
+	m.Set("Content-Type", "application/x-evil")
+	m.Set("Failure-Report", "no")
+	caller.write(m)
+	if f, err := caller.readErr(200 * time.Millisecond); err == nil {
+		t.Fatalf("answered: %+v", f)
+	}
+	ka := caller.request("SEND", "Message-ID", "ka2", "Failure-Report", "partial")
+	caller.write(ka)
+	if f, err := caller.readErr(200 * time.Millisecond); err == nil {
+		t.Fatalf("a keep-alive with partial was answered: %+v", f)
+	}
+}
+
+func TestAChunkRefusedLaterDoesNotUseUpAMessageSlot(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxOpenMessages = 2
+	g := newRig(t, cfg)
+	caller, trunk, _ := g.pair()
+	for i := 0; i < 4; i++ {
+		m := caller.text(fmt.Sprintf("bad%d", i), "x")
+		m.Set("Byte-Range", "1-1/*")
+		m.Flag = '+'
+		m.Set("Success-Report", "maybe")
+		caller.write(m)
+		if r := caller.read(); r.Status != 400 {
+			t.Fatalf("%+v", r)
+		}
+	}
+	caller.write(caller.text("fine", "ok"))
+	if got := trunk.read(); string(got.Body) != "ok" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestChunksWithoutAByteRangeAreRefused(t *testing.T) {
+	g := newRig(t, testConfig())
+	caller, trunk, _ := g.pair()
+	m := caller.text("nr", "x")
+	m.Headers = removeHeader(m.Headers, "Byte-Range")
+	m.Flag = '+'
+	caller.write(m)
+	if r := caller.read(); r.Status != 400 {
+		t.Fatalf("%+v", r)
+	}
+	if f, err := trunk.readErr(150 * time.Millisecond); err == nil {
+		t.Fatalf("crossed: %+v", f)
+	}
+}
+
+func TestAnAnswerAfterTheLegWasTakenAgainDoesNotCrossToTheNewConnection(t *testing.T) {
+	g := newRig(t, testConfig())
+	caller, trunk, s := g.pair()
+	m := caller.text("old", "x")
+	caller.write(m)
+	got := trunk.read()
+	_ = caller.conn.Close()
+	time.Sleep(100 * time.Millisecond)
+	again := g.dial(caller.me, s.Local(0))
+	again.bind()
+	ans := &Frame{TID: got.TID, Status: 200, Flag: '$'}
+	ans.Set("To-Path", got.Get("From-Path"))
+	ans.Set("From-Path", got.Get("To-Path"))
+	trunk.write(ans)
+	if f, err := again.readErr(200 * time.Millisecond); err == nil {
+		t.Fatalf("the new connection got %+v", f)
+	}
+}
+
+func TestClosingTheRelayEndsConnectionsThatSaidNothing(t *testing.T) {
+	g := newRig(t, testConfig())
+	e := g.dial(URI{Host: "127.0.0.1", Port: 1, Session: "x"}, URI{Host: "127.0.0.1", Port: 2, Session: "y"})
+	time.Sleep(50 * time.Millisecond)
+	g.relay.Close()
+	if _, err := e.readErr(100 * time.Millisecond); err == nil || strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("%v", err)
+	}
+}

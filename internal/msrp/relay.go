@@ -117,6 +117,7 @@ type Relay struct {
 	count    int
 	unbound  int
 	perIP    map[netip.Addr]int
+	waiting  map[net.Conn]struct{} // accepted, no first frame yet
 	lns      []net.Listener
 	closed   bool
 
@@ -182,7 +183,7 @@ func NewRelay(cfg Config) *Relay {
 		d := net.Dialer{Timeout: timeout}
 		cfg.Dial = func(addr string) (net.Conn, error) { return d.DialContext(context.Background(), "tcp", addr) }
 	}
-	return &Relay{cfg: cfg, sessions: map[string]*Session{}, perIP: map[netip.Addr]int{}}
+	return &Relay{cfg: cfg, sessions: map[string]*Session{}, perIP: map[netip.Addr]int{}, waiting: map[net.Conn]struct{}{}}
 }
 
 // Stats returns the counters.
@@ -200,6 +201,9 @@ func (r *Relay) Close() {
 	r.closed = true
 	lns := r.lns
 	r.lns = nil
+	for c := range r.waiting {
+		_ = c.Close()
+	}
 	var all []*Session
 	seen := map[*Session]bool{}
 	for _, s := range r.sessions {
@@ -238,6 +242,7 @@ func (r *Relay) Serve(ln net.Listener) error {
 		if !over {
 			r.unbound++
 			r.perIP[ip]++
+			r.waiting[c] = struct{}{}
 		}
 		r.mu.Unlock()
 		if over {
@@ -303,10 +308,11 @@ type leg struct {
 	wmu    sync.Mutex
 
 	// what the peer on this leg is allowed to use: each side has its own budgets, so one cannot use up the other's
-	tokens float64
-	refill time.Time
-	pendN  int
-	msgs   map[string]*message
+	tokens  float64
+	refill  time.Time
+	pendN   int
+	silentN int
+	msgs    map[string]*message
 }
 
 type pend struct {
@@ -314,7 +320,8 @@ type pend struct {
 	origin   int    // the leg it came in on, -1 for the relay's own bind
 	origTID  string // the sender's transaction id
 	origFrom string // the sender's From-Path, the To-Path of the answer
-	silent   bool   // Failure-Report: partial, no answer is an answer
+	silent   bool   // Failure-Report: partial, no answer is an answer (not counted in pendN)
+	ogen     int    // the connection of the origin leg the request came in on
 	timer    *time.Timer
 }
 
@@ -499,6 +506,7 @@ func (r *Relay) accepted(c net.Conn) {
 		if !released {
 			released = true
 			r.mu.Lock()
+			delete(r.waiting, c)
 			r.unbound--
 			if r.perIP[ip]--; r.perIP[ip] <= 0 {
 				delete(r.perIP, ip)
@@ -644,7 +652,7 @@ func (s *Session) write(l *leg, f *Frame) error {
 	_ = c.SetWriteDeadline(time.Now().Add(s.r.cfg.WriteTimeout))
 	_, err := f.WriteTo(c)
 	l.wmu.Unlock()
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrMalformed) {
 		s.mu.Lock()
 		if l.conn == c {
 			l.conn = nil
@@ -782,10 +790,11 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	if !f.IsRequest() {
 		return s.response(l, f)
 	}
-	report := f.Method == "REPORT" // a REPORT is never answered, not even to refuse it
+	fr := strings.ToLower(f.Get("Failure-Report"))
+	report := f.Method == "REPORT" // a REPORT is never answered, not even to refuse it; a SEND that asked for no failure report is not either
 	drop := func() bool { s.r.refPolicy.Add(1); return true }
 	refuse := func(status int) bool {
-		if report {
+		if report || fr == "no" {
 			return drop()
 		}
 		return s.answer(l, f, status)
@@ -807,14 +816,17 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	case "SEND", "REPORT":
 	default:
 		s.r.refPolicy.Add(1)
-		return s.answer(l, f, 501)
+		return refuse(501)
 	}
-	if f.Method == "SEND" && len(f.Body) == 0 && f.Get("Content-Type") == "" && f.Get("Byte-Range") == "" {
+	if f.Method == "SEND" && len(f.Body) == 0 && f.Get("Content-Type") == "" {
 		if !s.take(l) {
 			s.r.refRate.Add(1)
 			return true
 		}
-		return s.answer(l, f, 200) // the binding or keep-alive SEND: it is the relay's to answer
+		if fr == "no" || fr == "partial" {
+			return true
+		}
+		return s.answer(l, f, 200) // the binding or keep-alive SEND (often with a range of 1-0/0): it is the relay's to answer
 	}
 	id := f.Get("Message-ID")
 	if id == "" || len(id) > 64 {
@@ -829,8 +841,10 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	out.Set("From-Path", other.local.String())
 	out.Set("Message-ID", id)
 	silent := false
+	undo := func() {}
 	switch f.Method {
 	case "REPORT":
+		out.Flag = '$'
 		if len(f.Body) != 0 || f.Get("Content-Type") != "" {
 			return drop()
 		}
@@ -841,7 +855,7 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 		out.Set("Status", st)
 		if br := f.Get("Byte-Range"); br != "" {
 			r, ok := parseRange(br)
-			if !ok {
+			if !ok || (r.end >= 0 && (r.end < r.start-1 || (r.total >= 0 && r.end > r.total))) {
 				return drop()
 			}
 			out.Set("Byte-Range", r.String())
@@ -849,51 +863,60 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	case "SEND":
 		if !s.allowed(f.Get("Content-Type")) {
 			s.r.refPolicy.Add(1)
-			return s.answer(l, f, 415)
+			return refuse(415)
 		}
 		out.Body = f.Body
 		out.Set("Content-Type", f.Get("Content-Type"))
-		n := int64(len(f.Body))
-		var high int64
-		if br := f.Get("Byte-Range"); br == "" {
-			high = n
-		} else {
-			r, ok := parseRange(br)
-			if !ok || (n > 0 && r.end >= 0 && r.end != r.start+n-1) || (r.end >= 0 && r.total >= 0 && r.end > r.total) {
-				return s.answer(l, f, 400)
-			}
-			if n > 0 {
-				r.end = r.start + n - 1
-			}
-			high = r.start + n - 1
-			if r.total > s.r.cfg.MaxMessage || high > s.r.cfg.MaxMessage {
-				s.r.refPolicy.Add(1)
-				return s.answer(l, f, 413)
-			}
-			out.Set("Byte-Range", r.String())
-		}
-		if !s.account(l, id, high, f.Flag) {
-			s.r.refPolicy.Add(1)
-			return s.answer(l, f, 413)
-		}
 		for _, h := range []string{"Success-Report", "Failure-Report"} {
 			v := strings.ToLower(f.Get(h))
 			if v == "" {
 				continue
 			}
 			if v != "yes" && v != "no" && (h != "Failure-Report" || v != "partial") {
-				return s.answer(l, f, 400)
+				return refuse(400)
 			}
 			out.Set(h, v)
 		}
-		fr := strings.ToLower(f.Get("Failure-Report"))
 		silent = fr == "partial"
-		if fr == "no" {
-			out.TID = "" // no answer comes back for it, so nothing waits for one
-		}
 		if cd := f.Get("Content-Disposition"); cd != "" {
 			out.Set("Content-Disposition", cd)
 		}
+		n := int64(len(f.Body))
+		var high int64
+		if br := f.Get("Byte-Range"); br == "" {
+			if f.Flag == '+' || s.inProgress(l, id) {
+				return refuse(400) // chunks of a message say where they go
+			}
+			high = n
+		} else {
+			r, ok := parseRange(br)
+			if !ok {
+				return refuse(400)
+			}
+			end := r.start - 1
+			if n > 0 {
+				end = r.start + n - 1
+			}
+			if r.end >= 0 && r.end != end {
+				return refuse(400)
+			}
+			r.end = end
+			if r.total >= 0 && r.end > r.total {
+				return refuse(400)
+			}
+			high = end
+			if r.total > s.r.cfg.MaxMessage || high > s.r.cfg.MaxMessage {
+				s.r.refPolicy.Add(1)
+				return refuse(413)
+			}
+			out.Set("Byte-Range", r.String())
+		}
+		ok, u := s.account(l, id, high, f.Flag)
+		if !ok {
+			s.r.refPolicy.Add(1)
+			return refuse(413)
+		}
+		undo = u
 	}
 	// the other side must be connected: a peer that connects late is waited for, for a moment
 	deadline := time.NewTimer(s.r.cfg.BindTimeout)
@@ -913,35 +936,90 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 		select {
 		case <-ch:
 		case <-deadline.C:
+			undo()
 			return refuse(481)
 		case <-s.done:
 			return false
 		}
 	}
-	if out.TID == "" {
-		out.TID = newTID()
-	} else if f.Method == "SEND" {
+	entered := false
+	if f.Method == "SEND" && fr != "no" {
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
 			return false
 		}
-		if l.pendN >= s.r.cfg.MaxPending {
+		if (!silent && l.pendN >= s.r.cfg.MaxPending) || (silent && l.silentN >= 8*s.r.cfg.MaxPending) {
 			s.mu.Unlock()
+			undo()
 			s.r.refRate.Add(1)
-			return s.answer(l, f, 403)
+			return refuse(403)
 		}
 		tid := out.TID
-		l.pendN++
-		s.pending[tid] = &pend{via: other.idx, origin: l.idx, origTID: f.TID, origFrom: f.Get("From-Path"), silent: silent,
+		if silent {
+			l.silentN++
+		} else {
+			l.pendN++
+		}
+		s.pending[tid] = &pend{via: other.idx, origin: l.idx, origTID: f.TID, origFrom: f.Get("From-Path"), silent: silent, ogen: l.gen,
 			timer: time.AfterFunc(s.r.cfg.TransactionTimeout, func() { s.expire(tid) })}
 		s.mu.Unlock()
+		entered = true
 	}
 	if err := s.write(other, out); err != nil {
+		if errors.Is(err, ErrMalformed) {
+			if entered {
+				s.forget(out.TID)
+			}
+			undo()
+			return drop()
+		}
+		if other.accept {
+			// the peer of an accepted leg can connect again: this message did not cross, the sender is told, the session stays
+			if entered {
+				s.forget(out.TID)
+			}
+			undo()
+			return refuse(481)
+		}
 		return false
 	}
 	s.r.forwarded.Add(1)
 	return true
+}
+
+// forget removes a request that was entered and not sent.
+func (s *Session) forget(tid string) {
+	s.mu.Lock()
+	p := s.pending[tid]
+	if p != nil {
+		delete(s.pending, tid)
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		s.release(p)
+	}
+	s.mu.Unlock()
+}
+
+// release gives back the room a request took (s.mu is held).
+func (s *Session) release(p *pend) {
+	if p.origin < 0 {
+		return
+	}
+	if p.silent {
+		s.legs[p.origin].silentN--
+	} else {
+		s.legs[p.origin].pendN--
+	}
+}
+
+// inProgress tells whether the leg has a message under way with this identifier.
+func (s *Session) inProgress(l *leg, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := l.msgs[id]
+	return ok
 }
 
 // reportStatus checks the Status of a REPORT ("000 200 text") and writes it with the relay's own text.
@@ -960,9 +1038,10 @@ func reportStatus(v string) (string, bool) {
 	return parts[0] + " " + parts[1] + " " + phrase(int(code)), true
 }
 
-// account notes the highest byte the message has had and tells whether the relay may take another chunk of it. A message that is neither ended nor
-// added to for a while is forgotten, so that a peer cannot hold the room for messages by never ending them.
-func (s *Session) account(l *leg, id string, high int64, flag byte) bool {
+// account notes the highest byte the message has had and tells whether the relay may take another chunk of it; undo puts the message back as it was, for a
+// chunk that is refused after all. A message that is neither ended nor added to for a while is forgotten, so that a peer cannot hold the room for messages
+// by never ending them.
+func (s *Session) account(l *leg, id string, high int64, flag byte) (bool, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -971,10 +1050,24 @@ func (s *Session) account(l *leg, id string, high int64, flag byte) bool {
 			delete(l.msgs, k)
 		}
 	}
+	var before *message
+	if m := l.msgs[id]; m != nil {
+		c := *m
+		before = &c
+	}
+	undo := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if before == nil {
+			delete(l.msgs, id)
+		} else {
+			l.msgs[id] = before
+		}
+	}
 	m := l.msgs[id]
 	if m == nil {
 		if len(l.msgs) >= s.r.cfg.MaxOpenMessages {
-			return false
+			return false, nil
 		}
 		m = &message{}
 		l.msgs[id] = m
@@ -983,12 +1076,12 @@ func (s *Session) account(l *leg, id string, high int64, flag byte) bool {
 	m.high = max(m.high, high)
 	if m.high > s.r.cfg.MaxMessage {
 		delete(l.msgs, id)
-		return false
+		return false, nil
 	}
 	if flag != '+' {
 		delete(l.msgs, id)
 	}
-	return true
+	return true, undo
 }
 
 // response takes an answer from leg l to a request the relay sent there.
@@ -1004,14 +1097,17 @@ func (s *Session) response(l *leg, f *Frame) bool {
 	if p.timer != nil {
 		p.timer.Stop()
 	}
-	if p.origin >= 0 {
-		s.legs[p.origin].pendN--
-	}
-	s.mu.Unlock()
+	s.release(p)
 	if p.origin < 0 {
+		s.mu.Unlock()
 		return f.Status == 200 // the answer to the relay's own binding SEND
 	}
 	back := s.legs[p.origin]
+	stale := back.gen != p.ogen // the sender's connection ended and the leg was taken again
+	s.mu.Unlock()
+	if stale {
+		return true
+	}
 	a := &Frame{TID: p.origTID, Status: f.Status, Comment: phrase(f.Status), Flag: '$'}
 	a.Set("To-Path", p.origFrom)
 	a.Set("From-Path", back.local.String())
@@ -1028,11 +1124,10 @@ func (s *Session) expire(tid string) {
 		return
 	}
 	delete(s.pending, tid)
-	if p.origin >= 0 {
-		s.legs[p.origin].pendN--
-	}
+	s.release(p)
+	stale := p.origin >= 0 && s.legs[p.origin].gen != p.ogen
 	s.mu.Unlock()
-	if p.silent {
+	if p.silent || stale {
 		return
 	}
 	s.r.timedOut.Add(1)
