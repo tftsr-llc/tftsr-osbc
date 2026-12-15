@@ -95,7 +95,7 @@ appliance-image: sbc-image
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
-	go test -race -count=1 -timeout 90m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
+	go test -race -p 1 -count=1 -timeout 120m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
 
 # Regenerates the image bill of materials (docs/bom) from the image: run after `make sbc-image`, review the diff.
 bom:
