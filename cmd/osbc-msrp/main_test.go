@@ -33,7 +33,7 @@ func TestTheControlAddressMustBeLoopback(t *testing.T) {
 
 func TestBadArgumentsAreExit2(t *testing.T) {
 	var out, errb bytes.Buffer
-	for _, args := range [][]string{{"-bogus"}, {"extra"}, {"-max-sessions", "0"}, {"-listen", ""}, {"-listen", "nonsense"}} {
+	for _, args := range [][]string{{"-bogus"}, {"extra"}, {"-max-sessions", "0"}, {"-listen", ""}, {"-listen", "nonsense"}, {"-listen", "127.0.0.1:0"}, {"-control", "127.0.0.1:0", "-listen", "127.0.0.1:2855"}} {
 		if rc := realMain(t.Context(), args, &out, &errb); rc != 2 {
 			t.Fatalf("%v: rc %d", args, rc)
 		}

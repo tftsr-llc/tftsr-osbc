@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 )
 
 // ErrPeerSet is returned by SetPeer for a leg that has its peer already.
@@ -67,6 +68,10 @@ func Control(r *Relay) http.Handler {
 	mux := http.NewServeMux()
 	fail := func(w http.ResponseWriter, code int) { http.Error(w, http.StatusText(code), code) }
 	readJSON := func(w http.ResponseWriter, req *http.Request, v any) bool {
+		if mt, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";"); strings.TrimSpace(strings.ToLower(mt)) != "application/json" {
+			fail(w, http.StatusUnsupportedMediaType)
+			return false
+		}
 		req.Body = http.MaxBytesReader(w, req.Body, maxControlBody)
 		dec := json.NewDecoder(req.Body)
 		dec.DisallowUnknownFields()

@@ -66,7 +66,7 @@ func TestASessionIsOpenedThroughTheControlInterface(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.ID == "" || !strings.HasPrefix(out.A.Path, "msrp://127.0.0.1:") || !strings.HasSuffix(out.B.Path, ";tcp") || out.A.Path == out.B.Path {
+	if out.ID == "" || !strings.HasPrefix(out.A.Path, "msrp://127.0.0.9:") || !strings.HasSuffix(out.B.Path, ";tcp") || out.A.Path == out.B.Path {
 		t.Fatalf("%+v", out)
 	}
 	if st := g.relay.Stats(); st.Sessions != 1 {
@@ -146,5 +146,22 @@ func TestTheStatsAreShown(t *testing.T) {
 	code, body := do(t, "GET", srv.URL+"/v1/stats", "")
 	if code != 200 || !strings.Contains(body, `"sessions":1`) || !strings.Contains(body, `"opened":1`) {
 		t.Fatalf("%d %s", code, body)
+	}
+}
+
+func TestAPostWithoutJSONIsRefused(t *testing.T) {
+	g, srv := ctl(t)
+	req, err := http.NewRequestWithContext(t.Context(), "POST", srv.URL+"/v1/sessions", strings.NewReader(openBody(g)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 415 {
+		t.Fatalf("%d", resp.StatusCode)
 	}
 }

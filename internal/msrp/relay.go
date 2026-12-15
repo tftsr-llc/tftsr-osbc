@@ -53,6 +53,8 @@ type Config struct {
 	DialTimeout  time.Duration
 	// MaxUnboundPerIP is the connections one address may hold that have not yet sent a frame.
 	MaxUnboundPerIP int
+	// OwnAddresses are the addresses of the SBC itself (the listen addresses): a leg is never connected to one of them, or to the address a session advertises.
+	OwnAddresses []netip.Addr
 	// MinPeerPort is the lowest port a leg the relay connects out on may go to; AllowLoopback lets it go to a loopback address (tests, a local peer).
 	MinPeerPort   int
 	AllowLoopback bool
@@ -231,11 +233,20 @@ func (r *Relay) Serve(ln net.Listener) error {
 	}
 	r.lns = append(r.lns, ln)
 	r.mu.Unlock()
+	var pause time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			// out of descriptors or the like: wait and try again, as net/http does; only a closed listener ends the loop
+			var ne net.Error
+			if errors.As(err, &ne) && !errors.Is(err, net.ErrClosed) && (ne.Timeout() || isTemporary(ne)) {
+				pause = min(max(2*pause, 5*time.Millisecond), time.Second)
+				time.Sleep(pause)
+				continue
+			}
 			return err
 		}
+		pause = 0
 		ip := remoteIP(c)
 		r.mu.Lock()
 		over := r.unbound >= r.cfg.MaxUnbound || r.perIP[ip] >= r.cfg.MaxUnboundPerIP
@@ -252,6 +263,11 @@ func (r *Relay) Serve(ln net.Listener) error {
 		}
 		go r.accepted(c)
 	}
+}
+
+func isTemporary(e net.Error) bool {
+	t, ok := e.(interface{ Temporary() bool })
+	return ok && t.Temporary()
 }
 
 func newID(n int) string {
@@ -359,6 +375,14 @@ func (r *Relay) peerAddressOK(sp LegSpec) bool {
 	if a.IsLoopback() && !r.cfg.AllowLoopback {
 		return false
 	}
+	for _, o := range r.cfg.OwnAddresses {
+		if o.Unmap() == a {
+			return false
+		}
+	}
+	if l, err := netip.ParseAddr(sp.Local.Host); err == nil && l.Unmap() == a {
+		return false
+	}
 	return within(sp.Allow, a) && sp.Peer[0].Port >= r.cfg.MinPeerPort
 }
 
@@ -401,9 +425,9 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 	r.mu.Unlock()
 	r.opened.Add(1)
 	go s.watch()
-	for _, l := range s.legs {
-		if !l.accept && len(l.peer) > 0 {
-			go s.dial(l, l.peer)
+	for i, sp := range specs {
+		if !sp.Accept && len(sp.Peer) > 0 {
+			go s.dial(s.legs[i], append([]URI(nil), sp.Peer...))
 		}
 	}
 	return s, nil
@@ -416,7 +440,8 @@ func (s *Session) SetPeer(i int, peer []URI) error {
 		return fmt.Errorf("%w: no such leg or a peer path of a wrong length", ErrPolicy)
 	}
 	l := s.legs[i]
-	if !l.accept && !s.r.peerAddressOK(LegSpec{Peer: peer, Allow: l.allow}) {
+	peer = append([]URI(nil), peer...) // what is checked is what is used, whatever the caller does with its slice
+	if !l.accept && !s.r.peerAddressOK(LegSpec{Local: l.local, Peer: peer, Allow: l.allow}) {
 		return fmt.Errorf("%w: the leg would connect to an address or port that is not allowed", ErrPolicy)
 	}
 	s.mu.Lock()
@@ -428,7 +453,7 @@ func (s *Session) SetPeer(i int, peer []URI) error {
 		s.mu.Unlock()
 		return ErrPeerSet
 	}
-	l.peer = append([]URI(nil), peer...)
+	l.peer = peer
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.mu.Unlock()
