@@ -59,6 +59,27 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
 - `cmd/osbc-msrp`: the program. The control address must be a loopback address. The unit, the table that lets only the signalling service reach it, the
   image entries and the configuration come with the configuration slice below.
 
+## Third slice, designed: the signalling side (not built)
+
+Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP`, one `a=path`), from a caller to a trunk that is marked `msrp`. A call
+with audio and MSRP in one SDP, an `msrps` stream, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
+
+- **Configuration.** A top-level `msrp` section (enabled; the control address, 127.0.0.1:8097 by default; the port the relay listens on per service address;
+  the limits of `msrp.Config`) and `msrp: true` on a trunk. Without the section, or without the licence (`nena`), the code that refuses MSRP stays exactly as it is.
+- **Offer (caller to trunk).** Before the media relay is touched, a stream of the one allowed shape is read: the caller's `a=path` (one URI), its
+  `a=setup` (`active`, `passive`, or `actpass`, which the relay answers as it must), and the caller's source address (the leg's allow list: the trunk's list for
+  the other leg). The signalling service asks the relay for a session: `POST /v1/sessions` with the caller leg (peer = the caller's path, accept or connect by its
+  setup) and the trunk leg (peer unknown until the answer, allow = the trunk's addresses). The offer that goes to the trunk has `c=` and the port of
+  the relay's address for the trunk's realm, `a=path` the relay's own path of the trunk leg, and `a=setup` for the trunk leg. The handle is kept in the dialog.
+- **Answer (trunk to caller).** The trunk's `a=path` is passed to `POST .../legs/1/peer`; the answer to the caller carries the relay's path of the caller leg.
+  A refusal at any step (no relay, 503, 422) is a 488 to the caller before anything reached the trunk, or a 500 answer replaced by a media-less one.
+- **End.** `DELETE /v1/sessions/{id}` where the call ends: BYE, CANCEL, a failed call, `event_route[dialog:end]`; the relay's idle time covers a lost end.
+- **Egress check.** The check that refuses MSRP lets through exactly the shape the relay wrote (the relay's `c=` address and a path of its own); nothing else
+  with MSRP. A stream that was not rewritten is still refused.
+- **Tests.** A static test of every route (the order: before the media relay, only on a trunk with `msrp`, DELETE in every end path), a live test with a
+  caller and a trunk speaking MSRP through Kamailio and the relay in the container (a text crosses, the caller's path and address are not in the trunk's
+  SDP, the trunk's are not in the caller's), and mutation tests (a path that is not the relay's, a second stream, audio with MSRP).
+
 ## Not built yet (the next slices, in this order)
 
 1. The unit, the guard table and the image entries of `osbc-msrp` (with the configuration slice).
