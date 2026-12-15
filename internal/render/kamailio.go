@@ -2568,7 +2568,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	// Fixed, not derived from the global limit: these bound the memory spoofed addresses can take (about 200 bytes
 	// an entry, entries gone after a few seconds).
 	d.UnknownAll, d.TrustedAll = 2000, 20000
-	d.Hosts = trustedHosts(c)
+	d.Hosts = c.Plan().Hosts()
 	if captureSIP(c) {
 		head, err := captureHead(c, rt, len(d.Hosts) > 0)
 		if err != nil {
@@ -2683,12 +2683,14 @@ func routes(c config.Config) string {
 	// The route of a call is found by looking up the leading digits of the number in the "routes" table (prefix -> the trunk's name),
 	// the longest prefix length in use first, so the cost of a call does not depend on how many routes
 	// there are. Each trunk's setup is written once, whatever the number of routes that lead to it.
-	rs := append([]config.Route(nil), c.Routes...)
-	sort.Slice(rs, func(i, j int) bool { return rs[i].Prefix < rs[j].Prefix })
+	plan := c.Plan()
+	rs := plan.Routing
 	used := map[string]bool{}
 	lengths := map[int]bool{}
 	for _, r := range rs {
-		used[r.Trunk] = true
+		for _, t := range r.To {
+			used[t] = true
+		}
 		lengths[len(r.Prefix)] = true
 	}
 	var lens []int
@@ -2745,66 +2747,56 @@ func routes(c config.Config) string {
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks
 	// exhausts the parser's private memory); networks are tested one by one (at most 256).
-	trusted := map[string]bool{}
+	trusted, eligible := map[string]bool{}, map[string]bool{}
 	var singles, nets, bound []string
+	// Addresses that may mark an emergency call: written in the configuration, never resolved from a name.
+	var esingles, enets, ebound []string
+	// eligibleSource files an unbound emergency source, once.
+	eligibleSource := func(a string) {
+		if eligible[a] {
+			return
+		}
+		eligible[a] = true
+		if a = singleAddress(a); strings.Contains(a, "/") {
+			enets = append(enets, a)
+		} else {
+			esingles = append(esingles, a)
+		}
+	}
 	multi := len(c.Listen.All()) > 1
-	for _, t := range c.Trunks {
-		for _, ip := range sourcesOf(t) {
-			if multi {
-				// with several listeners a trunk's source is trusted on the address of the trunk's own link only: the source address of a packet that comes
-				// in on another listener (another link) is no proof of anything
-				bound = append(bound, ip+"@"+t.Local(c.Listen))
+	for _, r := range plan.Classification {
+		for _, ip := range r.Addresses {
+			// with several listeners a trunk's source is trusted on the address of the trunk's own link only (r.Local): the source address of a packet
+			// that comes in on another listener (another link) is no proof of anything
+			if r.Local != "" {
+				bound = append(bound, ip+"@"+r.Local)
+				if r.Emergency {
+					ebound = append(ebound, ip+"@"+r.Local)
+				}
 				continue
 			}
 			if !trusted[ip] {
 				trusted[ip] = true
 				singles = append(singles, ip)
 			}
-		}
-	}
-	for _, cidr := range c.Security.Canonical() {
-		if ip, ok := strings.CutSuffix(cidr, "/32"); ok {
-			cidr = ip
-		} else if ip, ok := strings.CutSuffix(cidr, "/128"); ok {
-			cidr = ip
-		}
-		if !strings.Contains(cidr, "/") {
-			if !trusted[cidr] {
-				trusted[cidr] = true
-				singles = append(singles, cidr)
+			if r.Emergency {
+				eligibleSource(ip)
 			}
-			continue
 		}
-		nets = append(nets, cidr)
+		for _, n := range r.Networks {
+			if r.Emergency {
+				eligibleSource(n)
+			}
+			if a := singleAddress(n); strings.Contains(a, "/") {
+				nets = append(nets, a)
+			} else if !trusted[a] {
+				trusted[a] = true
+				singles = append(singles, a)
+			}
+		}
 	}
 	sort.Strings(singles)
 	sort.Strings(nets)
-	// Addresses that may mark an emergency call: written in the configuration, never resolved from a name.
-	var esingles, enets, ebound []string
-	emergencySources := c.EmergencySources()
-	if multi && c.Emergency != nil {
-		emergencySources = nil // the trunks' addresses are bound to the trunk's address; the allowed ones are not
-		for _, t := range c.Trunks {
-			for _, a := range t.StaticAddresses() {
-				ebound = append(ebound, a+"@"+t.Local(c.Listen))
-			}
-		}
-		if c.Emergency.Mode() == config.EmergencyFromTrunksAndAllowed {
-			emergencySources = c.Security.Canonical()
-		}
-	}
-	for _, a := range emergencySources {
-		if ip, ok := strings.CutSuffix(a, "/32"); ok {
-			a = ip
-		} else if ip, ok := strings.CutSuffix(a, "/128"); ok {
-			a = ip
-		}
-		if strings.Contains(a, "/") {
-			enets = append(enets, a)
-		} else {
-			esingles = append(esingles, a)
-		}
-	}
 	sort.Strings(esingles)
 	sort.Strings(enets)
 	sort.Strings(bound)
@@ -2830,7 +2822,7 @@ func routes(c config.Config) string {
 	if multi {
 		b.WriteString("\t$var(sk) = $si + \"@\" + $Ri;\n\tif ($sht(trusted=>$var(sk)) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
 	}
-	hosts := trustedHosts(c)
+	hosts := plan.Hosts()
 	if len(hosts) > 0 {
 		b.WriteString("\tif ($sht(dnstrusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
 	}
@@ -2954,24 +2946,13 @@ func dnsScript(hosts []string) string {
 	return b.String()
 }
 
-// trustedHosts returns the host names whose addresses are trusted: hostname trunks and the allowed host names,
-// lower-cased and without duplicates.
-func trustedHosts(c config.Config) []string {
-	set := map[string]bool{}
-	for _, t := range c.Trunks {
-		if net.ParseIP(t.Host) == nil {
-			set[strings.ToLower(t.Host)] = true
-		}
+// singleAddress is a network of one address written as the address, as Kamailio's table holds it; any other stays a network.
+func singleAddress(cidr string) string {
+	if ip, ok := strings.CutSuffix(cidr, "/32"); ok {
+		return ip
 	}
-	for _, h := range c.Security.Hosts() {
-		set[h] = true
-	}
-	out := make([]string, 0, len(set))
-	for h := range set {
-		out = append(out, h)
-	}
-	sort.Strings(out)
-	return out
+	ip, _ := strings.CutSuffix(cidr, "/128")
+	return ip
 }
 
 // sourcesOf returns the canonical addresses a trunk may send from: its configured sources, or its

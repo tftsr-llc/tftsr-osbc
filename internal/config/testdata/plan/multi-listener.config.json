@@ -1,0 +1,11 @@
+{
+  "listen": {"address": "192.0.2.10", "addresses": ["2001:db8::10"], "udp_port": 5060},
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["192.0.2.11", "2001:db8::11"]},
+  "trunks": [
+    {"name": "v4", "host": "203.0.113.5", "port": 5060, "transport": "udp"},
+    {"name": "v6", "host": "2001:DB8::1", "port": 5060, "transport": "udp", "local_address": "2001:db8::10"}
+  ],
+  "routes": [{"name": "all", "prefix": "1", "trunk": "v4"}],
+  "security": {"allowed_sources": ["198.51.100.20"], "limits": {}},
+  "emergency": {}
+}

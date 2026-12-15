@@ -1,0 +1,11 @@
+{
+  "groups": [
+    {"name": "psap", "trunk": "psap"},
+    {"name": "~allowed"}
+  ],
+  "classification": [
+    {"group": "psap", "addresses": ["203.0.113.5"], "emergency": true},
+    {"group": "~allowed", "networks": ["198.51.100.0/24"], "hosts": ["cpe.example.com"], "emergency": true}
+  ],
+  "routing": [{"name": "all", "prefix": "9", "to": ["psap"]}]
+}

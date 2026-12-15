@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+import (
+	"net"
+	"slices"
+	"strings"
+)
+
+// The call-processing model: what a configuration means, whatever it is written as. A call is classified into a group by where it comes from, a call
+// that no rule takes is refused, and the number it asks for picks a routing rule. Today's trunks, routes and allowed_sources compile into it
+// (docs/AUDIOCODES-GAP-ANALYSIS.md, section 7); the renderer works from the model, so that what is written explicitly later (classification and
+// ordered routing) goes through the same path.
+
+// AllowedGroup is the implicit group of security.allowed_sources. It is not a name a trunk can have.
+const AllowedGroup = "~allowed"
+
+// Plan is a compiled configuration.
+type Plan struct {
+	Groups []Group `json:"groups"`
+	// Classification is read top down. A call that no rule takes is refused.
+	Classification []ClassRule `json:"classification"`
+	// Routing is ordered by prefix; of the rules whose prefix a number starts with, the longest wins.
+	Routing []RoutingRule `json:"routing"`
+}
+
+// Group is who a call comes from.
+type Group struct {
+	Name string `json:"name"`
+	// Trunk is the trunk (the set of peer addresses) of the group. The group of the allowed list has none.
+	Trunk string `json:"trunk,omitempty"`
+}
+
+// ClassRule puts a call into a group by its source address.
+type ClassRule struct {
+	Group string `json:"group"`
+	// Local, set when the SBC listens on several addresses, is the one a packet from Addresses must arrive on: a source address that comes in on
+	// another link proves nothing. It does not bind Networks or Hosts.
+	Local     string   `json:"local,omitempty"`
+	Addresses []string `json:"addresses,omitempty"` // canonical IP addresses
+	Networks  []string `json:"networks,omitempty"`  // canonical CIDRs, a single address as /32 or /128
+	Hosts     []string `json:"hosts,omitempty"`     // host names in lower case: the addresses they resolve to
+	// Emergency says that a source in Addresses or Networks may mark a call as an emergency call. An address a host name resolved to never may.
+	Emergency bool `json:"emergency,omitempty"`
+}
+
+// RoutingRule sends the numbers that start with Prefix to a destination.
+type RoutingRule struct {
+	Name   string   `json:"name"`
+	Prefix string   `json:"prefix"`
+	To     []string `json:"to"` // trunk names; one for a compiled route
+}
+
+// Plan compiles the configuration. It reads it only, and it is meaningful for a configuration that passes Validate.
+func (c Config) Plan() Plan {
+	p := Plan{Groups: []Group{}, Classification: []ClassRule{}, Routing: []RoutingRule{}}
+	multi := len(c.Listen.All()) > 1
+	for _, t := range c.Trunks {
+		r := ClassRule{Group: t.Name, Addresses: t.StaticAddresses(), Emergency: c.Emergency != nil}
+		if multi {
+			r.Local = t.Local(c.Listen)
+		}
+		if net.ParseIP(t.Host) == nil {
+			r.Hosts = []string{strings.ToLower(t.Host)}
+		}
+		p.Groups = append(p.Groups, Group{Name: t.Name, Trunk: t.Name})
+		p.Classification = append(p.Classification, r)
+	}
+	if len(c.Security.AllowedSources) > 0 {
+		p.Groups = append(p.Groups, Group{Name: AllowedGroup})
+		p.Classification = append(p.Classification, ClassRule{
+			Group: AllowedGroup, Networks: c.Security.Canonical(), Hosts: c.Security.Hosts(),
+			Emergency: c.Emergency != nil && c.Emergency.Mode() == EmergencyFromTrunksAndAllowed,
+		})
+	}
+	for _, r := range c.Routes {
+		p.Routing = append(p.Routing, RoutingRule{Name: r.Name, Prefix: r.Prefix, To: []string{r.Trunk}})
+	}
+	slices.SortStableFunc(p.Routing, func(a, b RoutingRule) int { return strings.Compare(a.Prefix, b.Prefix) })
+	return p
+}
+
+// Hosts are the host names of the classification rules, sorted, each once.
+func (p Plan) Hosts() []string {
+	out := []string{}
+	for _, r := range p.Classification {
+		out = append(out, r.Hosts...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// EmergencySources are the addresses and networks whose emergency markers are honoured, in rule order, each once.
+func (p Plan) EmergencySources() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range p.Classification {
+		if !r.Emergency {
+			continue
+		}
+		for _, a := range slices.Concat(r.Addresses, r.Networks) {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}

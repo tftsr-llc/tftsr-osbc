@@ -1,0 +1,6 @@
+{
+  "listen": {"address": "192.0.2.10", "udp_port": 5060},
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["192.0.2.11"]},
+  "trunks": [],
+  "routes": []
+}

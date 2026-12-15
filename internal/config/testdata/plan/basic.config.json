@@ -1,0 +1,14 @@
+{
+  "listen": {"address": "192.0.2.10", "udp_port": 5060, "tcp_port": 5060},
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["192.0.2.11"]},
+  "trunks": [
+    {"name": "carrier-a", "host": "203.0.113.5", "port": 5060, "transport": "udp", "alternates": [{"host": "203.0.113.6", "port": 5060}]},
+    {"name": "pbx", "host": "PBX.example.com", "port": 5070, "transport": "tcp", "sources": ["198.51.100.7"]},
+    {"name": "cloud", "host": "sip.example.net", "port": 5060, "transport": "udp"}
+  ],
+  "routes": [
+    {"name": "tollfree", "prefix": "1800", "trunk": "pbx"},
+    {"name": "us", "prefix": "1", "trunk": "carrier-a"}
+  ],
+  "security": {"allowed_sources": ["198.51.100.20", "10.1.0.0/16", "cpe.example.com"], "limits": {}}
+}

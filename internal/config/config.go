@@ -1253,25 +1253,7 @@ func (c Config) EmergencySources() []string {
 	if c.Emergency == nil {
 		return nil
 	}
-	var out []string
-	seen := map[string]bool{}
-	add := func(a string) {
-		if !seen[a] {
-			seen[a] = true
-			out = append(out, a)
-		}
-	}
-	for _, t := range c.Trunks {
-		for _, a := range t.StaticAddresses() {
-			add(a)
-		}
-	}
-	if c.Emergency.Mode() == EmergencyFromTrunksAndAllowed {
-		for _, a := range c.Security.Canonical() {
-			add(a)
-		}
-	}
-	return out
+	return c.Plan().EmergencySources()
 }
 
 // StaticAddresses are the addresses of the trunk written in the configuration, in canonical form: its sources,

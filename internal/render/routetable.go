@@ -4,7 +4,6 @@ package render
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -25,12 +24,10 @@ const (
 // name of its trunk, a string: the script names the trunk too, so the two files cannot disagree about a number). A prefix is digits only and a trunk name is lower case letters, digits, "-" and "_", so none
 // of the format's special characters can occur in a row.
 func routesTable(c config.Config) string {
-	rs := append([]config.Route(nil), c.Routes...)
-	sort.Slice(rs, func(i, j int) bool { return rs[i].Prefix < rs[j].Prefix })
 	var b strings.Builder
 	b.WriteString("id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n")
-	for i, r := range rs {
-		fmt.Fprintf(&b, "%d:%s:0:0:%s:0\n", i+1, r.Prefix, r.Trunk)
+	for i, r := range c.Plan().Routing {
+		fmt.Fprintf(&b, "%d:%s:0:0:%s:0\n", i+1, r.Prefix, r.To[0]) // a compiled route has one destination
 	}
 	return b.String()
 }

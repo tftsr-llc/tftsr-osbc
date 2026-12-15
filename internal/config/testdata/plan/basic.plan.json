@@ -1,0 +1,18 @@
+{
+  "groups": [
+    {"name": "carrier-a", "trunk": "carrier-a"},
+    {"name": "pbx", "trunk": "pbx"},
+    {"name": "cloud", "trunk": "cloud"},
+    {"name": "~allowed"}
+  ],
+  "classification": [
+    {"group": "carrier-a", "addresses": ["203.0.113.5", "203.0.113.6"]},
+    {"group": "pbx", "addresses": ["198.51.100.7"], "hosts": ["pbx.example.com"]},
+    {"group": "cloud", "hosts": ["sip.example.net"]},
+    {"group": "~allowed", "networks": ["198.51.100.20/32", "10.1.0.0/16"], "hosts": ["cpe.example.com"]}
+  ],
+  "routing": [
+    {"name": "us", "prefix": "1", "to": ["carrier-a"]},
+    {"name": "tollfree", "prefix": "1800", "to": ["pbx"]}
+  ]
+}
