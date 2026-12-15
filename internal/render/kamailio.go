@@ -1580,14 +1580,20 @@ route[MSRP_OFFER] {
 # (a provisional one is dropped, a final one ends the call at the caller's ACK).
 route[MSRP_ANSWER] {
 	if ($dlg_var(msrp_ans) != $null) {
-		set_body("$dlg_var(msrp_ans)", "application/sdp");
+		if (!set_body("$dlg_var(msrp_ans)", "application/sdp")) {
+			$var(ok) = 0;
+			if (status =~ "^1") {
+				drop;
+			}
+		}
 		return;
 	}
 	$var(msid) = $dlg_var(msrp_sid);
 	$var(mh) = "Content-Type: application/sdp\r\nX-Reply-Format: hex";
 	$var(mrep) = "";
 	$var(mok) = 0;
-	if ($var(msid) =~ "^[a-z2-7]+$") {
+	# bytes beyond the Content-Length are not part of the description: the relay would read them and set_body would leave them after its own
+	if ($var(msid) =~ "^[a-z2-7]+$" && $cl == $(rb{s.len})) {
 		$var(mrc) = http_client_query("{{.MSRPURL}}/v1/calls/$var(msid)/answer", "$rb", "$var(mh)", "$var(mrep)");
 		if ($var(mrc) == 200 && $var(mrep) =~ "^[0-9a-f]+$") {
 			$var(msdp) = $(var(mrep){s.decode.hexa});
@@ -1847,7 +1853,7 @@ route[RELAY] {
 	}
 	# The call's first INVITE with an MSRP stream, to a trunk that took the flag: the relay reads the description, checks it and writes the one that goes on.
 	# Any other message with MSRP in it is refused below, as ever.
-	if ($var(sdp) == 1 && is_method("INVITE") && !has_totag() && $var(msrpok) == 1 && $var(multisdp) == 0 && has_body("application/sdp") && $rb =~ "(^|\n)m=message ") {
+	if ($var(sdp) == 1 && is_method("INVITE") && !has_totag() && $var(msrpok) == 1 && $var(multisdp) == 0 && has_body("application/sdp") && $(hdr(Content-Length)[1]) == $null && $(hdr(l)[1]) == $null && $cl == $(rb{s.len}) && $rb =~ "(^|\n)m=message ") {
 		route(MSRP_OFFER);
 	} else
 {{- end}}
@@ -2007,6 +2013,10 @@ route[RELAY] {
 			if (isflagset(1)) {
 				rtpengine_delete();
 			}
+{{- if .MSRP}}
+			$var(msid) = $dlg_var(msrp_sid);
+			route(MSRP_END);
+{{- end}}
 			$sht(calls=>$var(ckey)) = $null;
 {{- if $.I3ElementID}}
 			route(I3_END);
@@ -2184,9 +2194,12 @@ onreply_route[MEDIA_REPLY] {
 		}
 		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
 {{- if .MSRP}}
-	} else if ($dlg_var(msrp) == "1" && $var(sdp) == 1 && is_method("INVITE") && status =~ "^[12]" && status != 100) {
-		# The answer of the trunk to an MSRP call goes to the relay, which writes the one for the caller.
+	} else if ($dlg_var(msrp) == "1" && $var(sdp) == 1 && is_method("INVITE") && status =~ "^[12]" && status != 100 && $cs == $dlg_var(init_cseq) && $T_req($ft) == $dlg(from_tag)) {
+		# The answer of the trunk to the call's first INVITE goes to the relay, which writes the one for the caller.
 		route(MSRP_ANSWER);
+	} else if ($dlg_var(msrp) == "1" && $var(sdp) == 1) {
+		# Any other description in a reply of an MSRP call (to a later request, an error reply) is not carried: the media relay knows nothing of it.
+		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
 {{- end}}
 	} else if ($var(sdp) == 1) {
 		if (status =~ "^[3-9]") {
@@ -2829,6 +2842,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.I3ElementRe = strings.ReplaceAll(d.I3ElementID, ".", "[.]")
 	}
 	d.HTTPTimeoutMS, d.HTTPMaxData = lostQueryTimeoutMS, 256
+	if c.MSRP != nil && c.LoST == nil {
+		d.HTTPTimeoutMS = msrpQueryTimeoutMS // a relay that hangs holds a SIP worker for this long
+	}
 	if c.MSRP != nil {
 		d.MSRP, d.MSRPURL, d.HTTPMaxData = true, "http://"+config.MSRPControl, 4096
 	}

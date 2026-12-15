@@ -37,7 +37,7 @@ const (
 func Control(r *Relay) http.Handler { return ControlWith(r, ControlOptions{}) }
 
 const (
-	maxCallHeader = 512
+	maxCallHeader = 700
 	maxTrunkAddrs = 16
 )
 
@@ -64,7 +64,13 @@ type calls struct {
 	opt  ControlOptions
 	mu   sync.Mutex
 	open map[string]call // by session, until the answer
+	// ansMu serialises the answers: two replies of a trunk to one INVITE come in two workers at once, and the second must find what the first made
+	ansMu    sync.Mutex
+	answered map[string]string // the description given to the caller, for a while after the answer
 }
+
+// answeredFor is how long the answer given is kept for a second reply of the trunk.
+const answeredFor = 30 * time.Second
 
 // pendingOf counts the offers of a source that wait for their answer.
 func (c *calls) pendingOf(src netip.Addr) int {
@@ -292,6 +298,15 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	id := s.ID()
+	c.ansMu.Lock()
+	defer c.ansMu.Unlock()
+	c.mu.Lock()
+	again, done := c.answered[id]
+	c.mu.Unlock()
+	if done { // the first answer stands
+		sdpReply(w, oneLine, "", again)
+		return
+	}
 	v, pending := c.take(id)
 	if !pending {
 		fail(http.StatusConflict)
@@ -323,13 +338,25 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	sdpReply(w, oneLine, "", d.Render(v.callerLocal, c.opt.Port, s.Local(0), v.callerSetup, types))
+	out := d.Render(v.callerLocal, c.opt.Port, s.Local(0), v.callerSetup, types)
+	c.mu.Lock()
+	c.answered[id] = out
+	c.mu.Unlock()
+	time.AfterFunc(answeredFor, func() {
+		c.mu.Lock()
+		delete(c.answered, id)
+		c.mu.Unlock()
+	})
+	sdpReply(w, oneLine, "", out)
 }
 
 // end is POST /v1/calls/{id}/end: the end of a call, by the identifier of either leg. The signalling service's client only gets and posts, so this is its
 // DELETE. A call that is not known is ended already (204): the end is said on every path a call can end by, and more than once.
 func (c *calls) end(w http.ResponseWriter, req *http.Request) {
 	if s := c.r.Lookup(req.PathValue("id")); s != nil {
+		c.mu.Lock()
+		delete(c.answered, s.ID())
+		c.mu.Unlock()
 		c.take(s.ID()) // an offer that waited for its answer does not count against its source any more
 		s.Close()
 	}

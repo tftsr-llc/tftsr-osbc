@@ -66,7 +66,7 @@ func (j legJSON) spec() (LegSpec, error) {
 //	GET    /v1/stats                      the counters
 func ControlWith(r *Relay, opt ControlOptions) http.Handler {
 	mux := http.NewServeMux()
-	cl := &calls{r: r, opt: opt, open: map[string]call{}}
+	cl := &calls{r: r, opt: opt, open: map[string]call{}, answered: map[string]string{}}
 	mux.HandleFunc("POST /v1/calls", cl.offer)
 	mux.HandleFunc("POST /v1/calls/{id}/answer", cl.answer)
 	mux.HandleFunc("POST /v1/calls/{id}/end", cl.end)

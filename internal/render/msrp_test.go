@@ -266,3 +266,70 @@ func scriptRoute(t *testing.T, f Files, name string) string {
 	t.Helper()
 	return block(t, f["kamailio.cfg"]+f["routes.cfg"], "route["+name+"] {")
 }
+
+func TestThePreemptionGateDoesNotMoveAnMSRPCallAndEndsItsSessionWhenItRefuses(t *testing.T) {
+	c := msrpRenderConfig()
+	c.Trunks[0].MaxCalls, c.Trunks[0].Preemption = 3, true
+	c.Routing = []config.RoutingRule{{Name: "e911", Prefix: "911", To: []string{"carrier-a", "psap"}}}
+	c.Routes = nil
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := scriptRoute(t, f, "PREEMPT_GATE")
+	if !strings.Contains(g, `while ($dlg_var(rn1) != $null && $dlg_var(msrp) != "1")`) {
+		t.Errorf("the gate moves an MSRP call:\n%s", g)
+	}
+	i := strings.Index(g, `sl_send_reply("503", "Emergency Call Failed")`)
+	if i < 0 || !strings.Contains(g[:i], "route(MSRP_END)") {
+		t.Errorf("the gate's refusal leaves the relay's session:\n%s", g)
+	}
+}
+
+func TestTheOfferAndTheAnswerTakeNoBytesBeyondTheContentLength(t *testing.T) {
+	f := msrpFiles(t, msrpRenderConfig())
+	r := scriptRoute(t, f, "RELAY")
+	i := strings.Index(r, "route(MSRP_OFFER)")
+	guard := r[strings.LastIndex(r[:i], "if ("):i]
+	for _, want := range []string{`$cl == $(rb{s.len})`, `$(hdr(Content-Length)[1]) == $null`, `$(hdr(l)[1]) == $null`} {
+		if !strings.Contains(guard, want) {
+			t.Errorf("the offer's guard lacks %q", want)
+		}
+	}
+	if a := scriptRoute(t, f, "MSRP_ANSWER"); !strings.Contains(a, `$cl == $(rb{s.len})`) {
+		t.Error("the answer is posted whatever follows the Content-Length")
+	}
+}
+
+func TestOnlyTheFirstInvitesAnswerGoesToTheRelayAndNoOtherDescriptionIsCarried(t *testing.T) {
+	f := msrpFiles(t, msrpRenderConfig())
+	rep := block(t, f["kamailio.cfg"]+f["routes.cfg"], "onreply_route[MEDIA_REPLY] {")
+	a := strings.Index(rep, "route(MSRP_ANSWER)")
+	guard := rep[strings.LastIndex(rep[:a], "if ("):a]
+	for _, want := range []string{`$cs == $dlg_var(init_cseq)`, `$T_req($ft) == $dlg(from_tag)`} {
+		if !strings.Contains(guard, want) {
+			t.Errorf("the answer's guard lacks %q", want)
+		}
+	}
+	// a description in any other reply of the call is replaced, before the branch that gives it to the media relay
+	other := strings.Index(rep[a:], `} else if ($dlg_var(msrp) == "1" && $var(sdp) == 1) {`)
+	if other < 0 || a+other > strings.Index(rep, `rtpengine_manage("$var(rf)")`) {
+		t.Error("another description in an MSRP call's reply is not replaced before the media relay's branch")
+	}
+}
+
+func TestAnMSRPCallThatCannotBeSentEndsItsSession(t *testing.T) {
+	f := msrpFiles(t, msrpRenderConfig())
+	r := scriptRoute(t, f, "RELAY")
+	i := strings.Index(r, "sl_reply_error()")
+	if i < 0 || !strings.Contains(r[strings.LastIndex(r[:i], "if ($var(sockok) != 1 || !t_relay())"):i], "route(MSRP_END)") {
+		t.Error("a call that cannot be relayed leaves the relay's session")
+	}
+}
+
+func TestTheRelaysWaitIsShortWithoutLoST(t *testing.T) {
+	f := msrpFiles(t, msrpRenderConfig())
+	if !strings.Contains(f["kamailio.cfg"], `modparam("http_client", "connection_timeout", 750)`) {
+		t.Error("a SIP worker waits for a relay that hangs as long as for LoST")
+	}
+}

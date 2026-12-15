@@ -60,6 +60,15 @@ func TestMSRPRefused(t *testing.T) {
 		"a capture feed to the control port": func(c *Config) {
 			c.Capture = &Capture{Feeds: []CaptureFeed{{Name: "x", Type: CaptureTypeHEP, Address: "127.0.0.1:8097", Transport: "tcp", InsecurePlaintext: true, SIP: true}}}
 		},
+		"content types that are too much together": func(c *Config) {
+			c.MSRP.ContentTypes = nil
+			for _, l := range "abcdefghijkl" {
+				c.MSRP.ContentTypes = append(c.MSRP.ContentTypes, "application/"+strings.Repeat(string(l), 60)+"x")
+			}
+			c.MSRP.ContentTypes = append(c.MSRP.ContentTypes, "application/"+strings.Repeat("m", 63))
+			c.MSRP.ContentTypes = append(c.MSRP.ContentTypes, "application/"+strings.Repeat("n", 63))
+			c.MSRP.ContentTypes = append(c.MSRP.ContentTypes, "application/"+strings.Repeat("o", 63))
+		},
 		"a content type with a dollar sign": func(c *Config) { c.MSRP.ContentTypes = []string{"text/$ru"} },
 		"no emergency class":                func(c *Config) { c.Emergency = nil },
 		// the relay lets only the addresses of the trunk connect to a session, so a trunk whose address is not known has none

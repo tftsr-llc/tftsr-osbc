@@ -4,6 +4,8 @@ package msrp
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -230,17 +232,22 @@ func TestAnAnswerTheRelayCannotUseEndsTheSession(t *testing.T) {
 	}
 }
 
-func TestAnAnswerForNoCallOrTwiceIsRefused(t *testing.T) {
+func TestAnAnswerForNoCallIsRefusedAndAnAnswerTwiceGetsTheFirstAgain(t *testing.T) {
 	_, srv := callServer(t, testConfig())
 	if a := post(t, srv.URL+"/v1/calls/nosuchcall/answer", nil, trunkAnswer("active"), "application/sdp"); a.code != 404 {
 		t.Errorf("no call: %d", a.code)
 	}
 	r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
-	if a := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("active"), "application/sdp"); a.code != 200 {
-		t.Fatalf("%d", a.code)
+	first := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("active"), "application/sdp")
+	if first.code != 200 {
+		t.Fatalf("%d", first.code)
 	}
-	if a := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("active"), "application/sdp"); a.code != 409 {
-		t.Errorf("twice: %d", a.code)
+	// two replies of the trunk (a 183 and the 200, a retransmission) reach the relay at once in two workers: the second must not end the call the first set up
+	if a := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("passive"), "application/sdp"); a.code != 200 || a.body != first.body {
+		t.Errorf("twice: %d %q, want the first answer %q", a.code, a.body, first.body)
+	}
+	if g, _ := srvStats(t, srv.URL); g.Sessions != 1 {
+		t.Errorf("the session was ended by the second answer: %+v", g)
 	}
 }
 
@@ -459,5 +466,32 @@ func TestTheReplyMayBeAskedForInOneLine(t *testing.T) {
 	h2["X-Reply-Format"] = "base64"
 	if r := post(t, srv.URL+"/v1/calls", h2, callerOffer("active"), "application/sdp"); r.code != 400 {
 		t.Errorf("%d", r.code)
+	}
+}
+
+func srvStats(t *testing.T, base string) (Stats, error) {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", base+"/v1/stats", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var st Stats
+	return st, json.NewDecoder(resp.Body).Decode(&st)
+}
+
+// sixteen full-length IPv6 addresses are the most a trunk may have: the header that carries them must not be refused for its length
+func TestSixteenLongIPv6AddressesOfATrunkAreAccepted(t *testing.T) {
+	g, srv := callServer(t, testConfig())
+	_ = g
+	var all []string
+	for i := 0; i < 16; i++ {
+		all = append(all, fmt.Sprintf("2001:0db8:85a3:0000:0000:8a2e:0370:%04x", 0x7000+i))
+	}
+	h := offerHeaders()
+	h["X-Trunk-Allow"] = strings.Join(all, ",")
+	if r := post(t, srv.URL+"/v1/calls", h, callerOffer("active"), "application/sdp"); r.code != 200 {
+		t.Fatalf("%d %q", r.code, r.body)
 	}
 }

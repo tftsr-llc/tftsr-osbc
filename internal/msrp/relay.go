@@ -79,7 +79,7 @@ var DefaultConfig = Config{
 	Burst:              40,
 	BindTimeout:        5 * time.Second,
 	TransactionTimeout: 30 * time.Second,
-	IdleTimeout:        10 * time.Minute,
+	IdleTimeout:        6 * time.Hour, // a quiet session is not an ended call (an emergency one is never released for silence): the signalling ends it with the call, this covers an end that was lost
 	FrameTimeout:       30 * time.Second,
 	WriteTimeout:       10 * time.Second,
 	DialTimeout:        5 * time.Second,

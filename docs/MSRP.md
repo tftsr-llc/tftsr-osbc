@@ -102,6 +102,12 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
   with 488 (no re-INVITE changes the stream). Such a call is not moved to another trunk when its trunk fails (the session lets only the first trunk's addresses
   connect): a trunk's own alternate addresses are tried, a routing list or a LoST overflow is not.
+- **Two replies at once.** The trunk's replies to one INVITE (a 183 and the 200, a retransmission) can be handled by two workers at once: `/answer` is serialised and a
+  second answer within 30 seconds gets the first one again (the session is not ended). Only the first INVITE's reply goes to the relay; a description in any other
+  reply of an MSRP call is replaced by one with no media. Bytes beyond the Content-Length of an offer or an answer are refused.
+- **Waits and idle time.** A SIP worker waits for the relay 750 ms (2000 ms when LoST is on: the module's wait is shared), so a relay that hangs costs workers only
+  briefly. A session idles out after 6 hours, not minutes: a quiet emergency session is not an ended call, and the signalling ends the session with the call; the
+  long limit only covers an end that was lost (a restart of Kamailio loses its dialogs: no reaper covers MSRP sessions yet).
 - **The types in the descriptions** are negotiated by the SBC but enforced by the relay per its own list (`content_types`), not per call. A caller that is passive
   is connected to at the address it names when the offer is made, so the relay trusts the address only because it is the packet source.
 - **Tests.** Static ones on the script (the order of the routes, the guards, the end in every path, no MSRP code without the section); live ones through Kamailio and

@@ -389,16 +389,22 @@ func preemptGate(c config.Config, ns []int) string {
 		fmt.Fprintf(&b, "\tif ($var(pvneed) == %d) {\n\t\troute(PREEMPT_%d);\n\t}\n", n, n)
 	}
 	b.WriteString("\tif ($var(pvdone) == 0) {\n")
+	// a call the MSRP relay holds is not moved: the session lets only the first trunk's addresses connect, and ends with the refusal
+	noMSRP, endMSRP := "", ""
+	if c.MSRP != nil {
+		noMSRP = " && $dlg_var(msrp) != \"1\""
+		endMSRP = "\t\t$var(msid) = $dlg_var(msrp_sid);\n\t\troute(MSRP_END);\n"
+	}
 	if overflowOn(c) {
 		// Nobody could be ended (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile): a call routed by location goes to the
 		// default trunk, with the media session it has, instead of being refused. The destination was set by the route; the send socket is the default trunk's.
-		b.WriteString(gateMove(c, ns, "if ($dlg_var(lovf) == \"1\") {", "LOST_MOVE", "lost_overflow", ""))
+		b.WriteString(gateMove(c, ns, "if ($dlg_var(lovf) == \"1\""+noMSRP+") {", "LOST_MOVE", "lost_overflow", ""))
 	}
 	if listFailover(c) {
 		// the same for a call with destinations left in its rule's list: one after another, until one serves it
-		b.WriteString(gateMove(c, ns, "while ($dlg_var(rn1) != $null) {", "ROUTE_MOVE", "route_failover", "$var(sockok) = 1;\n\t\t\t\t"))
+		b.WriteString(gateMove(c, ns, "while ($dlg_var(rn1) != $null"+noMSRP+") {", "ROUTE_MOVE", "route_failover", "$var(sockok) = 1;\n\t\t\t\t"))
 	}
-	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
+	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n" + endMSRP)
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
 	// The slot is freed last, after the answer: until then a retransmission is absorbed by it.
