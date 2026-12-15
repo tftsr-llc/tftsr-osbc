@@ -77,6 +77,8 @@ func full() config.Config {
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
+	c.MSRP = &config.MSRP{Control: "127.0.0.1:9100", Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}}
+	c.Trunks[0].MSRP = true
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
@@ -569,6 +571,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 	src := full()
 	src = renderable(src) // LoST routing needs the emergency class
 	src.Emergency = nil
+	src.MSRP, src.Trunks[0].MSRP = nil, false // so does the MSRP relay
 	src.TLSContexts = nil
 	src.Listen.TLSPort, src.Listen.TLSContext = 0, ""
 	src.Trunks = src.Trunks[:1]
@@ -578,6 +581,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 		t.Fatalf("dropping the TLS contexts while the listener and a trunk use them must not validate: %+v", res.Config.TLSContexts)
 	}
 	base := renderable(full())
+	base.MSRP, base.Trunks[0].MSRP = nil, false
 	base.Trunks[0].EmergencyReserved, base.Trunks[0].Preemption = 0, false // a trunk that reserves capacity for emergency calls needs the class (so does one that preempts)
 	res, err = Import(mustExport(t, src, []string{"emergency"}), base, ImportOptions{})
 	if err != nil {
@@ -721,6 +725,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base.NumberRules = nil
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
+		base.MSRP, base.Trunks[0].MSRP = nil, false // the old document has no trunk with msrp, and keeps the section otherwise
 		base.Listen.Address = "192.0.2.10"
 		base.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
 		if withHost {
@@ -883,5 +888,32 @@ func TestTheRoutingSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"routing"}), full(), ImportOptions{})
 	if err != nil || len(res.Config.Routing) != 0 || !reflect.DeepEqual(res.Cleared, []string{"routing"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Routing)
+	}
+}
+
+// The golden document of the format before the msrp section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeMSRPStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_msrp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.MSRP != nil {
+		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+}
+
+func TestTheMSRPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"msrp"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.MSRP, src.MSRP) {
+		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+	src.MSRP = nil
+	without := full()
+	without.Trunks[0].MSRP = false // a trunk with msrp needs the section
+	res, err = Import(mustExport(t, src, []string{"msrp"}), without, ImportOptions{})
+	if err != nil || res.Config.MSRP != nil {
+		t.Fatalf("%v %+v", err, res.Config.MSRP)
 	}
 }

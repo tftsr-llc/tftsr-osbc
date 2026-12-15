@@ -63,6 +63,8 @@ type Config struct {
 	Emergency *Emergency `json:"emergency,omitempty"`
 	// LoST routes emergency calls by location (a paid, licensed feature): see LoST. Nil means off.
 	LoST *LoST `json:"lost,omitempty"`
+	// MSRP is the relay of text-to-911 and RCS sessions (a paid feature, docs/MSRP.md). Nil means off.
+	MSRP *MSRP `json:"msrp,omitempty"`
 	// I3Logging sends NENA i3 LogEvents to the agency's Logging Services (a paid, licensed feature): see I3Logging. Nil means off. Not active yet.
 	I3Logging *I3Logging `json:"i3_logging,omitempty"`
 	// Capture sends a copy of the signalling and of the media statistics to monitoring tools: see Capture. Nil means off.
@@ -331,6 +333,8 @@ type Trunk struct {
 	Redirects string `json:"redirects,omitempty"`
 	// LoSTURIs are the service URIs a LoST answer may name this trunk by (the lost section must be present). No two trunks share one.
 	LoSTURIs []string `json:"lost_uris,omitempty"`
+	// MSRP lets MSRP sessions go to this trunk through the relay (the msrp section must be present).
+	MSRP bool `json:"msrp,omitempty"`
 	// EmergencyRequestURI is what a call routed by LoST carries to this trunk: "keep" (the default) leaves the service URN and adds a Route to the
 	// trunk, "rewrite" sends sip:911@trunk.
 	EmergencyRequestURI string `json:"emergency_request_uri,omitempty"`
@@ -631,6 +635,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateLoST(); err != nil {
+		return err
+	}
+	if err := c.validateMSRP(); err != nil {
 		return err
 	}
 	if err := c.validateI3Logging(); err != nil {

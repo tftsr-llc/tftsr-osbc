@@ -2660,6 +2660,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.LoST != nil && (!ent.Has(license.FeatureNENA) || !ent.Has(license.FeatureLoST)) {
 		return nil, fmt.Errorf("%w: LoST routing needs the %q and %q features", ErrNotLicensed, license.FeatureNENA, license.FeatureLoST)
 	}
+	if c.MSRP != nil && !ent.Has(license.FeatureNENA) {
+		return nil, fmt.Errorf("%w: the MSRP relay needs the %q feature", ErrNotLicensed, license.FeatureNENA)
+	}
 	if c.I3Logging != nil && (!ent.Has(license.FeatureNENA) || !ent.Has(license.FeatureLoST)) {
 		return nil, fmt.Errorf("%w: i3 logging needs the %q and %q features", ErrNotLicensed, license.FeatureNENA, license.FeatureLoST)
 	}
