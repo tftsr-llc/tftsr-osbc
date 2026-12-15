@@ -56,11 +56,7 @@ func ruleTests(plan config.Plan, marked bool) string {
 			conds = append(conds, sources...)
 		}
 		// a number is digits, as in the route table
-		number := "^[0-9]+$"
-		if r.Prefix != "" {
-			number = "^" + r.Prefix + "[0-9]*$"
-		}
-		conds = append(conds, fmt.Sprintf("$var(num) =~ \"%s\"", number))
+		conds = append(conds, fmt.Sprintf("$var(num) =~ \"%s\"", r.Numbers().Regexp()))
 		fmt.Fprintf(&b, "\t# routing rule %s\n\tif (%s) {\n\t\t$var(rt) = \"%s\";\n", r.Name, strings.Join(conds, " && "), r.To[0])
 		if len(r.To) > 1 {
 			for i, n := range r.To[1:] {

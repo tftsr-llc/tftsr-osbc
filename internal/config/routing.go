@@ -4,7 +4,8 @@ package config
 
 import (
 	"slices"
-	"strings"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/numpattern"
 )
 
 // The routing rules (routing[]) are read top down and the first whose conditions all hold picks the trunk. A number no rule takes is left to
@@ -31,6 +32,8 @@ type RoutingRule struct {
 	FromRules  []string `json:"from_rules,omitempty"`
 	// Prefix is the leading digits of the number asked for (one "+" before it is not counted); empty takes any Request-URI.
 	Prefix string `json:"prefix"`
+	// Pattern matches the whole number instead (numpattern: digits, x, [...], a * at the end). Not with a prefix.
+	Pattern string `json:"pattern,omitempty"`
 	// To is the trunk the call goes to, and after it, in order, the ones it moves on to when that one cannot take it.
 	To []string `json:"to"`
 	// FailoverOn is the replies that move the call on to the next destination; none means the default of FailoverReplies.
@@ -93,6 +96,16 @@ func (r RoutingRule) clone() RoutingRule {
 	return r
 }
 
+// Numbers is the numbers the rule takes: its pattern, else those that start with its prefix.
+func (r RoutingRule) Numbers() numpattern.Pattern {
+	written := r.Pattern
+	if written == "" {
+		written = r.Prefix + "*"
+	}
+	p, _ := numpattern.Parse(written) // validated: a rule in force always parses
+	return p
+}
+
 // emergencyNumbers are the numbers that stay with routes[] unless a rule names them: 911 whatever is configured, and the configured ones.
 func (c Config) emergencyNumbers() []string {
 	out := []string{"911"}
@@ -103,9 +116,9 @@ func (c Config) emergencyNumbers() []string {
 	return slices.Compact(out)
 }
 
-// NamesEmergency says whether the prefix of a rule starts with one of the emergency numbers, so that the rule takes emergency calls.
+// NamesEmergency says whether the rule is written for one of the emergency numbers, digit for digit, so that it takes emergency calls.
 func (r RoutingRule) NamesEmergency(numbers []string) bool {
-	return slices.ContainsFunc(numbers, func(n string) bool { return strings.HasPrefix(r.Prefix, n) })
+	return slices.ContainsFunc(numbers, r.Numbers().Names)
 }
 
 // unreachable says whether the rules before r already take every call r could.
@@ -113,7 +126,7 @@ func unreachable(earlier []RoutingRule, r RoutingRule, emergency []string) bool 
 	trunks, rules := map[string]bool{}, map[string]bool{}
 	for _, e := range earlier {
 		// an earlier rule that leaves emergency calls alone does not keep them from a later one that names them
-		if !strings.HasPrefix(r.Prefix, e.Prefix) || (r.NamesEmergency(emergency) && !e.NamesEmergency(emergency)) {
+		if !e.Numbers().Covers(r.Numbers()) || (r.NamesEmergency(emergency) && !e.NamesEmergency(emergency)) {
 			continue
 		}
 		if len(e.FromTrunks)+len(e.FromRules) == 0 {
@@ -172,12 +185,19 @@ func (c Config) validateRouting() error {
 			return bad("duplicate routing rule name %q", r.Name)
 		case r.Prefix != "" && (len(r.Prefix) > maxRoutingPrefix || !allDigits(r.Prefix)):
 			return bad("routing rule %q: prefix must be 1 to %d digits", r.Name, maxRoutingPrefix)
-		case r.Prefix == "" && len(r.FromTrunks)+len(r.FromRules) == 0:
-			return bad("routing rule %q needs a prefix, from_trunks or from_rules", r.Name)
+		case r.Prefix != "" && r.Pattern != "":
+			return bad("routing rule %q takes a prefix or a pattern, not both", r.Name)
+		case r.Prefix == "" && r.Pattern == "" && len(r.FromTrunks)+len(r.FromRules) == 0:
+			return bad("routing rule %q needs a prefix, a pattern, from_trunks or from_rules", r.Name)
 		case len(r.FromTrunks) > MaxRoutingSources || len(r.FromRules) > MaxRoutingSources:
 			return bad("routing rule %q names more than %d sources", r.Name, MaxRoutingSources)
 		}
 		names[r.Name] = true
+		if r.Pattern != "" {
+			if _, err := numpattern.Parse(r.Pattern); err != nil {
+				return bad("routing rule %q: pattern: %v", r.Name, err)
+			}
+		}
 		if err := c.validateDestinations(r, trunks); err != nil {
 			return err
 		}

@@ -30,6 +30,10 @@ func toCarrier(name, prefix string, trunks, rules []string) config.RoutingRule {
 	return config.RoutingRule{Name: name, Prefix: prefix, FromTrunks: trunks, FromRules: rules, To: []string{"carrier-a"}}
 }
 
+func patterned(pattern string) config.RoutingRule {
+	return config.RoutingRule{Name: "a", Pattern: pattern, To: []string{"carrier-a"}}
+}
+
 func TestRoutingRulesPickTheTrunkBySourceAndNumber(t *testing.T) {
 	lab, carrier := []string{"lab"}, []string{"carrier-a"}
 	for name, tc := range map[string]struct {
@@ -45,6 +49,8 @@ func TestRoutingRulesPickTheTrunkBySourceAndNumber(t *testing.T) {
 		"the caller's trunk":                        {[]config.RoutingRule{toCarrier("a", "", carrier, nil)}, "route-invite", true},
 		"a catch-all leaves 911 to the route table": {[]config.RoutingRule{{Name: "all", FromRules: lab, To: []string{"elsewhere"}}}, "acl-invite-911", true},
 		"a rule that names 911 takes it":            {[]config.RoutingRule{{Name: "sos", FromRules: lab, Prefix: "911", To: []string{"elsewhere"}}}, "acl-invite-911", false},
+		"a pattern of the whole number":             {[]config.RoutingRule{patterned("1[45]55xxxxxxx")}, "acl-invite", true},
+		"a pattern one digit short":                 {[]config.RoutingRule{patterned("1[45]55xxxxxx")}, "acl-invite", false},
 		"the first rule that matches wins": {[]config.RoutingRule{
 			{Name: "first", Prefix: "15551", To: []string{"elsewhere"}},
 			toCarrier("second", "", nil, lab),

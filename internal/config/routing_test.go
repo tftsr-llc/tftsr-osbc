@@ -44,7 +44,7 @@ func TestRoutingRulesRejected(t *testing.T) {
 		"duplicate name": {func(c *Config) { c.Routing[1].Name = "esinet-911" }, "duplicate"},
 		"nothing to match": {func(c *Config) {
 			c.Routing[1].FromTrunks = nil
-		}, "prefix, from_trunks or from_rules"},
+		}, "prefix, a pattern, from_trunks or from_rules"},
 		"prefix not digits":   {func(c *Config) { c.Routing[0].Prefix = "+911" }, "digits"},
 		"prefix injection":    {func(c *Config) { c.Routing[0].Prefix = `9") {exit;}` }, "digits"},
 		"prefix too long":     {func(c *Config) { c.Routing[0].Prefix = strings.Repeat("9", 33) }, "digits"},
