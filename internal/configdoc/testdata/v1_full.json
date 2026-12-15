@@ -16,6 +16,7 @@
     "interfaces",
     "emergency",
     "lost",
+    "msrp",
     "i3_logging",
     "capture",
     "ha",
@@ -220,6 +221,16 @@
       "max_cache_seconds": 600,
       "workers": 8
     },
+    "msrp": {
+      "control": "127.0.0.1:9100",
+      "port": 2900,
+      "max_sessions": 500,
+      "max_message_bytes": 4096,
+      "content_types": [
+        "text/plain",
+        "message/imdn+xml"
+      ]
+    },
     "number_rules": [
       {
         "name": "us-in",
@@ -361,6 +372,7 @@
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],
+        "msrp": true,
         "emergency_request_uri": "rewrite"
       },
       {

@@ -31,6 +31,7 @@ type Shared struct {
 	TLSContexts    []TLSContext         `json:"tls_contexts,omitempty"`
 	Emergency      *Emergency           `json:"emergency,omitempty"`
 	LoST           *LoST                `json:"lost,omitempty"`
+	MSRP           *MSRP                `json:"msrp,omitempty"`
 	I3Logging      *I3Logging           `json:"i3_logging,omitempty"`
 	Capture        *Capture             `json:"capture,omitempty"`
 	// HA is the policy of the pair: the part of the section that is the same on both nodes.

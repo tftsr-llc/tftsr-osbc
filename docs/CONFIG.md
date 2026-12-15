@@ -229,6 +229,33 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 | `lost_uris` | Up to 16 `sip:` or `sips:` URIs by which a LoST answer names this trunk: an optional user, a host, an optional port and parameters; no password, headers or escapes; at most 255 characters. No URI may appear twice, on one trunk or on two (the host and parameters compare without regard to case, the parameters in any order, the user part as written). |
 | `emergency_request_uri` | What a call routed by LoST carries to this trunk: `keep` (default) leaves the service URN and adds a `Route` to the trunk; `rewrite` sends `sip:911@trunk` for `urn:service:sos` and its sub-services. With either, a dialled number stays that number and `urn:service:test.sos` stays the URN. |
 
+## `msrp` (the MSRP relay, a paid feature)
+
+The relay of text-to-911 and RCS sessions: see [MSRP.md](MSRP.md), which also says what is not built yet (the signalling service does not use the relay yet,
+so MSRP in an SDP is still refused with 488). It needs the `nena` license feature and the `emergency` section, and at least one trunk with `msrp: true` for a
+session to go to. Without the feature a configuration with this section is not applied and the running configuration is kept. Every field is optional.
+
+```json
+"msrp": {
+  "port": 2855,
+  "max_message_bytes": 65536
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `control` | The loopback address and port the signalling service reaches the relay on: default `127.0.0.1:8097`. Anything but a loopback address and port written in its plain form (no zone, no v4-mapped form, no leading zero) is refused, and so are the ports of other services of the SBC (8095, 8096, 2223, 6379, 22222) and a `capture` feed that sends there. |
+| `port` | The port the relay listens on at each service address: 1024 to 65535, default 2855. Not the control port, not a SIP listener's port (5060, 5061 and the configured ones), not in the kernel's ephemeral range 10000-16383. |
+| `max_sessions` | How many sessions are open at once: 1 to 100000, default 2048. |
+| `max_message_bytes` | The most bytes of one message (it is sent as chunks): 1 to 67108864, default 65536. |
+| `content_types` | The media types that cross: up to 16 distinct, lower case, without parameters or wildcards; others are answered 415. Default `text/plain`, `application/im-iscomposing+xml`, `message/imdn+xml`. `message/cpim` is not in the default: its inner headers carry addresses. |
+
+One field of `trunks[]` belongs to it, and is refused without an `msrp` section:
+
+| Field | Meaning |
+|---|---|
+| `msrp` | `true` lets MSRP sessions go to this trunk through the relay. |
+
 ## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
 
 Optional, not licensed, off unless present. `feeds[]` (up to 4), each with `name`, `type` (`hep`), `address`, `transport` (`udp`, `tcp`, `tls`; the first two need
