@@ -1434,7 +1434,7 @@ func scriptCommands(script string) (map[string]bool, error) {
 // The resolver script may run exactly the programs DNSScriptTools names, and the image build must check
 // exactly those: a new tool in the script that the image lacks would otherwise fail only on a live SBC.
 func TestTheResolverScriptUsesExactlyTheToolsTheImageIsCheckedFor(t *testing.T) {
-	found, err := scriptCommands(dnsScript([]string{"pbx.example.com"}))
+	found, err := scriptCommands(dnsScript([]string{"pbx.example.com"}, []string{"psap.example.com"}))
 	if err != nil {
 		t.Fatal(err)
 	}
