@@ -63,7 +63,7 @@ With `lost`, a call routed by location goes where LoST says; no rule applies to 
 - before anything is sent, when the trunk cannot take it (`max_calls`, `max_cps`, no verified TLS certificate, no address up). Counter `route_skipped`; the call is not counted as refused.
 - after the INVITE was sent, when nothing at all comes back from the trunk within 3 s, or it answers one of the `failover_on` replies without having rung (no provisional reply other than 100 before it). No answer moves a call whatever `failover_on` says; so does a destination the INVITE cannot be sent to after a move. Counter `route_failover`.
 
-**A 100 Trying counts as an answer.** A trunk that sends `100` and then nothing keeps the call until `ring_seconds` runs out, and the next name is not tried. A trunk's own `alternates` are tried first for no answer, 408 and 503; any other `failover_on` reply goes straight to the next name. A first destination the INVITE cannot be sent to at all (a host name that does not resolve) fails the call.
+**A 100 Trying counts as an answer, unless `timers.no_progress_seconds` is set.** A trunk that sends `100` and then nothing keeps the call until `ring_seconds` runs out, and the next name is not tried. With `no_progress_seconds` set (2..20, under `ring_seconds`; off by default), a destination that has sent nothing but `100` for that long is given up on like one that sent nothing, and the call moves on; one that has sent `180` or `183` has taken the call and keeps it for the ring time. The same limit applies to a trunk's `alternates` (the first address only: a moved call has the whole ring time at the next one) and to the default trunk of a location overflow; the last name of a rule's list is never limited. Each move starts the ring time again. A destination whose `180` crosses the SBC's CANCEL on the wire may still be treated as having rung. A trunk's own `alternates` are tried first for no answer, 408 and 503; any other `failover_on` reply goes straight to the next name. A first destination the INVITE cannot be sent to at all (a host name that does not resolve) fails the call.
 
 A call that rang is not moved (it would ring twice), and neither is a cancelled one. The last name's refusal is the caller's (a 503 reaches the caller as 500). Where no name left can take the call, it fails with the last reply, counted `route_failover_unavailable` (`route_failover_unavailable_emergency` for an emergency call, alarm `emergency.refused`).
 
@@ -114,6 +114,7 @@ Limits: only the called number (the Request-URI) is edited, not the To, From or 
 |---|---|---|---|
 | `ring_seconds` | 300 | 30..3600 | Longest an INVITE may ring before the SBC answers 408 and frees the call slot. |
 | `max_call_seconds` | 43200 | 3600..172800 | Hard cap on an answered call. TCP connections outlive it. |
+| `no_progress_seconds` | 0 (off) | 0, or 2..20 and under `ring_seconds` | How long a destination that answers only `100 Trying` keeps a call that has another destination to go to (see [routing](#routing-ordered-rules-that-pick-a-trunk-max-256)). An older standby refuses a shared config that has it: upgrade the standby first. |
 
 The dialog timer starts at the 200 OK, not the ACK; a call whose ACK never arrives is ended after about 70 to 160 s (Kamailio sweeps every 90 s).
 

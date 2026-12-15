@@ -64,17 +64,21 @@ const moveApplyTmpl = `{{define "moveApply"}}
 {{- end}}
 	# the 3 s given to the chosen trunk's first answer are not the default trunk's
 	t_reset_fr();
+{{- if .NoProgMS}}
+	# the destination it moves to has the whole ring time, whatever the first one used
+	t_set_max_lifetime({{.RingMS}}, 0);
+{{- end}}
 	$dlg_var(failover) = $null;
 {{- if .Failover}}
 	if ($var(failover) == 1) {
 		$dlg_var(failover) = "1";
-		t_set_fr(0, 3000);
+		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
 {{- if .RouteFailover}}
 	# with destinations still to come, this one is given 3 s to answer too
 	if ($dlg_var(rn1) != $null) {
-		t_set_fr(0, 3000);
+		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
 	if ($avp(lrt) != $null) {
@@ -210,6 +214,10 @@ modparam("tm", "auto_inv_100_reason", "Trying")
 # is absolute) and early dialogs may live a minute longer.
 modparam("tm", "fr_inv_timer", {{.RingMS}})
 modparam("tm", "max_inv_lifetime", {{.RingMS}})
+{{- if .NoProgMS}}
+# a repeated 100 Trying is no sign of life: the wait for one (timers.no_progress_seconds) counts from the first
+modparam("tm", "restart_fr_on_each_reply", 0)
+{{- end}}
 modparam("dialog", "early_timeout", {{.EarlySec}})
 # Answered calls: the ACK must arrive within noack_timeout (60 s). The dialog module only
 # enforces it in a sweep that runs every 90 s (not configurable), so in practice an ACK that
@@ -1346,7 +1354,7 @@ request_route {
 	if ($var(failover) == 1) {
 		$dlg_var(failover) = "1";
 		# Without any reply in 3 s the first address is given up on (the call then goes to the next one).
-		t_set_fr(0, 3000);
+		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
 {{- if .LoST}}
@@ -1360,7 +1368,7 @@ request_route {
 	if ($var(lovf) == 1) {
 		$dlg_var(lovf) = "1";
 		$dlg_var(oru) = $var(oru);
-		t_set_fr(0, 3000);
+		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
 {{- if .RouteFailover}}
@@ -1376,7 +1384,7 @@ request_route {
 		}
 		$dlg_var(rset) = $var(rset);
 		$dlg_var(oru) = $var(oru);
-		t_set_fr(0, 3000);
+		t_set_fr({{.NoProgFR}}, 3000);
 	}
 {{- end}}
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
@@ -2008,6 +2016,13 @@ onreply_route[MEDIA_REPLY] {
 {{- if .TLSTrunks}}
 	route(TLSREPLY);
 {{- end}}
+{{- if .NoProgMS}}
+	# A destination that rang has taken the call: from here the limit is the ring time, not the wait for a first sign of life. Only a reply this SBC
+	# accepts does it (a stray or refused 180 is no sign of life).
+	if ($dlg_var(progress) == "1" && status =~ "^1" && status != 100 && $var(foreign) == 0 && $ft != $tt && $var(multisdp) != 1{{if .TLSTrunks}} && $var(tlsbad) != 1{{end}}) {
+		t_set_fr({{.RingMS}}, 0);
+	}
+{{- end}}
 	$var(sig) = $via1(host) + "|" + $via1(port) + "|" + $via1(branch) + "|" + $via1(received) + "|" + $via1(rport);
 {{- if .TLSTrunks}}
 	if ($var(tlsbad) == 1) {
@@ -2347,7 +2362,7 @@ failure_route[MEDIA_FAIL] {
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
 	# Only an address that never answered, or refused before any provisional reply, hands the call on: a call that rang is not sent
 	# to another address (it would ring twice), and a cancelled call is not sent anywhere.
-	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}})) {
+	if ($dlg_var(failover) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|503"){{if .LoST}} || ($dlg_var(lostc) != $null && t_check_status("500|504")){{end}})) {
 		if (ds_next_dst()) {
 {{- if .TLSAlt}}
 			route(TLSALTNEXT);
@@ -2360,7 +2375,10 @@ failure_route[MEDIA_FAIL] {
 			if ($var(logok) == 1) {
 				xlog("L_WARN", "call $ci: the trunk's address failed, trying $du\n");
 			}
-			t_set_fr(0, 3000);
+			t_set_fr({{.NoProgMoved}}, 3000);
+{{- if .NoProgMS}}
+			t_set_max_lifetime({{.RingMS}}, 0);
+{{- end}}
 			t_on_failure("MEDIA_FAIL");
 {{- if .LoST}}
 			if ($avp(lrt) != $null) {
@@ -2388,7 +2406,7 @@ failure_route[MEDIA_FAIL] {
 {{- if .LoSTOverflow}}
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || t_check_status("408|500|503|504"))) {
+	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"))) {
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");
@@ -2410,7 +2428,7 @@ failure_route[MEDIA_FAIL] {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
-	if ($dlg_var(rn1) != $null && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || {{.RouteReplies}})) {
+	if ($dlg_var(rn1) != $null && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}})) {
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");
@@ -2591,6 +2609,9 @@ type mainData struct {
 	IPv6                                                                  bool
 	// Timers, derived from config.Timers. Milliseconds for tm, seconds for dialog and htable.
 	Ring, RingMS, EarlySec, PreSlot, MaxCall, SlotAfter int
+	// NoProgMS is timers.no_progress_seconds in ms (0: off); NoProgFR is what a moving call is given as its INVITE timer, until a provisional reply other than 100.
+	NoProgMS              int
+	NoProgFR, NoProgMoved string
 	// NulChecked lists the identity values checked for embedded NUL bytes.
 	NulChecked []string
 	EgressJS   string // path of the generated egress checker
@@ -2647,9 +2668,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		RTPEngine: c.RTPEngine.Socket, IPv6: slices.ContainsFunc(c.Listen.All(), func(a string) bool { return strings.Contains(a, ":") }),
 		Ring: ring, RingMS: ring * 1000, EarlySec: ring + 60, PreSlot: ring + 120,
 		MaxCall: maxCall, SlotAfter: maxCall + 3600,
+		NoProgMS: c.Timers.NoProgress() * 1000, NoProgFR: "0", NoProgMoved: "0",
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
 	d.EgressJS = EgressJSPath
+	if d.NoProgMS > 0 {
+		d.NoProgFR, d.NoProgMoved = strconv.Itoa(d.NoProgMS), strconv.Itoa(d.RingMS)
+	}
 	if c.HA != nil {
 		d.DMQ, d.DMQPort = true, DMQPort
 		d.DMQHost, d.DMQPeerHost = uriHost(c.HA.Link.Local), uriHost(c.HA.Link.Peer)

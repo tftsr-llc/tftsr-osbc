@@ -99,17 +99,21 @@ func TestValidateRejects(t *testing.T) {
 		"too many sources": func(c *Config) {
 			c.Trunks[0].Sources = []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.113.5", "203.0.113.6", "203.0.113.7", "203.0.113.8", "203.0.113.9"}
 		},
-		"source with newline": func(c *Config) { c.Trunks[0].Sources = []string{"203.0.113.6\n"} },
-		"ring too short":      func(c *Config) { c.Timers.RingSeconds = 29 },
-		"ring too long":       func(c *Config) { c.Timers.RingSeconds = 3601 },
-		"ring negative":       func(c *Config) { c.Timers.RingSeconds = -1 },
-		"max call too short":  func(c *Config) { c.Timers.MaxCallSeconds = 3599 },
-		"max call too long":   func(c *Config) { c.Timers.MaxCallSeconds = 172801 },
-		"retention negative":  func(c *Config) { c.Logging = &Logging{RetentionDays: -1} },
-		"retention too short": func(c *Config) { c.Logging = &Logging{RetentionDays: 6} },
-		"retention too long":  func(c *Config) { c.Logging = &Logging{RetentionDays: 3651} },
-		"v6 listen, v4 trunk": func(c *Config) { c.Listen.Address = "2001:db8::10" },
-		"v4 listen, v6 trunk": func(c *Config) { c.Trunks[0].Host = "2001:db8::1" },
+		"source with newline":        func(c *Config) { c.Trunks[0].Sources = []string{"203.0.113.6\n"} },
+		"ring too short":             func(c *Config) { c.Timers.RingSeconds = 29 },
+		"ring too long":              func(c *Config) { c.Timers.RingSeconds = 3601 },
+		"ring negative":              func(c *Config) { c.Timers.RingSeconds = -1 },
+		"no progress negative":       func(c *Config) { c.Timers.NoProgressSeconds = -1 },
+		"no progress too short":      func(c *Config) { c.Timers.NoProgressSeconds = 1 },
+		"no progress too long":       func(c *Config) { c.Timers.NoProgressSeconds = 21 },
+		"no progress not under ring": func(c *Config) { c.Timers.RingSeconds, c.Timers.NoProgressSeconds = 30, 30 },
+		"max call too short":         func(c *Config) { c.Timers.MaxCallSeconds = 3599 },
+		"max call too long":          func(c *Config) { c.Timers.MaxCallSeconds = 172801 },
+		"retention negative":         func(c *Config) { c.Logging = &Logging{RetentionDays: -1} },
+		"retention too short":        func(c *Config) { c.Logging = &Logging{RetentionDays: 6} },
+		"retention too long":         func(c *Config) { c.Logging = &Logging{RetentionDays: 3651} },
+		"v6 listen, v4 trunk":        func(c *Config) { c.Listen.Address = "2001:db8::10" },
+		"v4 listen, v6 trunk":        func(c *Config) { c.Trunks[0].Host = "2001:db8::1" },
 	}
 	for name, mutate := range cases {
 		c := valid()
@@ -193,6 +197,21 @@ func TestTimerDefaultsAndBounds(t *testing.T) {
 	c.Timers = Timers{RingSeconds: 3600, MaxCallSeconds: 172800}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("upper bounds must be accepted: %v", err)
+	}
+	c.Timers = Timers{NoProgressSeconds: 2}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("2 s without progress must be accepted: %v", err)
+	}
+	c.Timers = Timers{RingSeconds: 30, NoProgressSeconds: 20}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("20 s without progress under a 30 s ring must be accepted: %v", err)
+	}
+	c.Timers = Timers{NoProgressSeconds: 20}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("20 s without progress must be accepted: %v", err)
+	}
+	if (Timers{}).NoProgress() != 0 || (Timers{NoProgressSeconds: 8}).NoProgress() != 8 {
+		t.Fatal("no progress timer is off unless set")
 	}
 	if (Timers{RingSeconds: 600, MaxCallSeconds: 86400}).Ring() != 600 {
 		t.Fatal("explicit values must be kept")

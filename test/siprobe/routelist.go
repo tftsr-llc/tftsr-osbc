@@ -4,7 +4,7 @@ package main
 
 // Routing rules with several destinations (docs/CONFIG.md): the trunks "one", "two" and "three" listen on their own ports.
 //
-//	list:A,B,C    one, two and three answer A, B and C: a status code, "ok" (200, then ACK and BYE), "silent", or "ring503" (180, then 503)
+//	list:A,B,C    one, two and three answer A, B and C: a status code, "ok" (200, then ACK and BYE), "silent", "trying" (100 Trying and nothing more), "ringing" (180 and nothing more), "ringing12" (180, then silence for 12 s), "slowring" (100, 5 s, then 180) or "ring503" (180, then 503)
 //	list-held:A,B,C  like list, while a call for 1444... stands where it arrived
 //	list-cancel   one answers 503, two rings, and the caller cancels
 //	list-full     two calls, neither ended: where each INVITE goes, then both are ended
@@ -84,8 +84,15 @@ func (e *env) listRun(t *lostTrunks, answers string) string {
 	c, _ := e.listCall(id, "15551234567")
 	var seen []string
 	out := ""
+	// a destination that is held for a long time (ringing12) is followed after a long wait too
+	wait := 6 * time.Second
+	for _, a := range how {
+		if a == "ringing12" {
+			wait = 25 * time.Second
+		}
+	}
 	for {
-		name, inv := e.next(t, id, seen, 6*time.Second)
+		name, inv := e.next(t, id, seen, wait)
 		if name == "" {
 			break
 		}
@@ -97,6 +104,17 @@ func (e *env) listRun(t *lostTrunks, answers string) string {
 			out = fmt.Sprintf("ruri=%s %s", ruri, e.ovFinish(t, name, inv, id, c))
 		case "silent":
 			continue
+		case "trying":
+			answer("100 Trying", "")
+		case "ringing":
+			answer("180 Ringing", "t"+name)
+		case "ringing12":
+			answer("180 Ringing", "t"+name)
+			time.Sleep(12 * time.Second)
+		case "slowring":
+			answer("100 Trying", "")
+			time.Sleep(5 * time.Second)
+			answer("180 Ringing", "t"+name)
 		case "ring503":
 			answer("180 Ringing", "t"+name)
 			time.Sleep(300 * time.Millisecond)
@@ -104,7 +122,7 @@ func (e *env) listRun(t *lostTrunks, answers string) string {
 		default:
 			answer(a+" Refused", "t"+name)
 		}
-		if how[name] == "ok" {
+		if how[name] == "ok" || how[name] == "ringing12" {
 			break
 		}
 	}
