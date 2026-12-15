@@ -37,7 +37,7 @@ var ErrNotLicensed = errors.New("render: the configuration uses a feature that n
 var ErrNotImplemented = errors.New("render: not implemented yet")
 
 // moveApplyTmpl is what a moved call takes from the destination it goes to (route[LOST_MOVE], route[ROUTE_MOVE]).
-const moveApplyTmpl = `{{define "moveApply"}}
+const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFailover}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}{{end}}{{define "moveApply"}}
 {{- if .Preempt}}
 	$var(pvneed) = $var(ovpv);
 {{.PreemptEnd}}
@@ -1998,9 +1998,9 @@ onreply_route[MEDIA_REPLY] {
 		remove_hf("History-Info");
 	}
 {{- end}}
-{{- if or .Failover .LoSTOverflow .RouteFailover}}
+{{- if and (or .Failover .LoSTOverflow .RouteFailover) (not .NoProgMS)}}
 	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later.
-	if (status =~ "^1" && status != 100 && {{if or .LoSTOverflow .RouteFailover}}($dlg_var(failover) == "1"{{if .LoSTOverflow}} || $dlg_var(lovf) == "1"{{end}}{{if .RouteFailover}} || $dlg_var(rn1) != $null{{end}}){{else}}$dlg_var(failover) == "1"{{end}}) {
+	if (status =~ "^1" && status != 100 && {{template "progressCond" .}}) {
 		$dlg_var(progress) = "1";
 	}
 {{- end}}
@@ -2016,10 +2016,11 @@ onreply_route[MEDIA_REPLY] {
 {{- if .TLSTrunks}}
 	route(TLSREPLY);
 {{- end}}
-{{- if .NoProgMS}}
-	# A destination that rang has taken the call: from here the limit is the ring time, not the wait for a first sign of life. Only a reply this SBC
-	# accepts does it (a stray or refused 180 is no sign of life).
-	if ($dlg_var(progress) == "1" && status =~ "^1" && status != 100 && $var(foreign) == 0 && $ft != $tt && $var(multisdp) != 1{{if .TLSTrunks}} && $var(tlsbad) != 1{{end}}) {
+{{- if and (or .Failover .LoSTOverflow .RouteFailover) .NoProgMS}}
+	# A provisional reply (not 100) means the address rang or at least took the call: it is not handed to another address later, and from here the
+	# limit is the ring time, not the wait for a first sign of life. Only a reply this SBC accepts does it (a stray or refused 180 is no sign of life).
+	if (status =~ "^1" && status != 100 && {{template "progressCond" .}} && $var(foreign) == 0 && $ft != $tt && $var(multisdp) != 1{{if .TLSTrunks}} && $var(tlsbad) != 1{{end}}) {
+		$dlg_var(progress) = "1";
 		t_set_fr({{.RingMS}}, 0);
 	}
 {{- end}}
@@ -2673,6 +2674,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	d.EgressJS = EgressJSPath
 	if d.NoProgMS > 0 {
+		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
+		extra := config.MaxRoutingDestinations * (c.Timers.NoProgress() + config.MaxAlternates*3)
+		d.EarlySec, d.PreSlot = d.EarlySec+extra, d.PreSlot+extra
 		d.NoProgFR, d.NoProgMoved = strconv.Itoa(d.NoProgMS), strconv.Itoa(d.RingMS)
 	}
 	if c.HA != nil {

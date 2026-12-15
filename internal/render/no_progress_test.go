@@ -3,6 +3,7 @@
 package render
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestEachMovingCallWaitsTheNoProgressTimeAfterAProvisionalReply(t *testing.T
 func TestAProvisionalReplyRestoresTheRingTime(t *testing.T) {
 	routes := mustRender(t, withNoProgress(failingOver(), 8))["kamailio.cfg"]
 	reply := block(t, routes, "onreply_route[MEDIA_REPLY] {")
-	inOrder(t, reply, `$dlg_var(progress) = "1";`, "route(HAS_SDP);", "t_set_fr(300000, 0);")
+	inOrder(t, reply, "route(HAS_SDP);", `$dlg_var(progress) = "1";`, "t_set_fr(300000, 0);")
 }
 
 // The failure route moves a call whose destination sent 100 and then nothing, but never one that rang.
@@ -101,5 +102,41 @@ func TestOnlyAnAcceptedProvisionalReplyRestoresTheRingTime(t *testing.T) {
 	}
 	if strings.Contains(mustRender(t, failingOver())["kamailio.cfg"], "restart_fr_on_each_reply") {
 		t.Errorf("the timer is touched without the setting")
+	}
+}
+
+// Every move starts the ring time again, so the early dialog and the call slot must outlast the most the moves can add: the destinations of a rule, each
+// with the limit, and each of the alternates of a trunk with its 3 s.
+func TestTheEarlyDialogAndTheSlotOutlastTheMoves(t *testing.T) {
+	const extra = config.MaxRoutingDestinations * (20 + config.MaxAlternates*3) // seconds, at the most the setting allows
+	kam := mustRender(t, withNoProgress(failingOver(), 20))["kamailio.cfg"]
+	for _, want := range []string{
+		`modparam("dialog", "early_timeout", ` + strconv.Itoa(300+60+extra) + `)`,
+		"$shtex(calls=>$var(ckey)) = " + strconv.Itoa(300+120+extra) + ";",
+	} {
+		if !strings.Contains(kam, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	if !strings.Contains(mustRender(t, failingOver())["kamailio.cfg"], `"early_timeout", 360)`) {
+		t.Errorf("the early dialog changes without the setting")
+	}
+}
+
+// A provisional reply pins the call to its destination only when this SBC accepts it, as it restores the ring time only then: a refused 180 must not
+// leave the call pinned and short of time.
+func TestAReplyIsNoSignOfLifeUnlessAccepted(t *testing.T) {
+	reply := block(t, mustRender(t, withNoProgress(failingOver(), 8))["kamailio.cfg"], "onreply_route[MEDIA_REPLY] {")
+	i, j := strings.Index(reply, `$dlg_var(progress) = "1";`), strings.Index(reply, "route(HAS_SDP);")
+	if i < 0 || j < 0 || i < j {
+		t.Errorf("the call is pinned before the reply is checked (progress at %d, checks at %d)", i, j)
+	}
+	if !strings.Contains(reply, "$var(foreign) == 0 && $ft != $tt && $var(multisdp) != 1") {
+		t.Errorf("no guard")
+	}
+	// without the setting the order is what it was
+	old := block(t, mustRender(t, failingOver())["kamailio.cfg"], "onreply_route[MEDIA_REPLY] {")
+	if a, b := strings.Index(old, `$dlg_var(progress) = "1";`), strings.Index(old, "route(HAS_SDP);"); a < 0 || a > b {
+		t.Errorf("the order changed without the setting")
 	}
 }
