@@ -95,6 +95,56 @@ func (e *env) tlsListener() string {
 		e.tlsAttempt("client", tls.VersionTLS12, tls.VersionTLS12))
 }
 
+// tlsInvite: an initial INVITE over TLS from 127.0.0.1, which is no trunk address, with the named client certificate (or none). The result is the
+// first final answer the caller gets, if any, and what the trunk saw.
+func (e *env) tlsInvite(clientCert string) string {
+	roots, err := loadPool("ca.pem")
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	cfg := &tls.Config{RootCAs: roots, ServerName: e.ip, MinVersion: tls.VersionTLS12}
+	if clientCert != "" {
+		cert, err := tls.LoadX509KeyPair(tlsDir+clientCert+".crt", tlsDir+clientCert+".key")
+		if err != nil {
+			return "error:" + err.Error()
+		}
+		cfg.Certificates = []tls.Certificate{cert}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	d := tls.Dialer{Config: cfg, NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1")}}}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(e.ip, fmt.Sprint(tlsListenPort)))
+	if err != nil {
+		return "error:" + err.Error()
+	}
+	defer func() { _ = conn.Close() }()
+	_, msg := e.invite("tl" + clientCert)
+	if _, err := conn.Write([]byte(strings.Replace(msg, "SIP/2.0/UDP", "SIP/2.0/TLS", 1))); err != nil {
+		return "error:" + err.Error()
+	}
+	resp := ""
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for buf, got := make([]byte, 4096), ""; resp == ""; {
+		n, err := conn.Read(buf)
+		got += string(buf[:n])
+		for _, l := range strings.Split(got, "\r\n") {
+			if strings.HasPrefix(l, "SIP/2.0 ") && !strings.HasPrefix(l, "SIP/2.0 1") {
+				resp = strings.ReplaceAll(l, " ", "_")
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	// this call only: an earlier probe's unanswered INVITE is still being retransmitted to the trunk's address
+	saw := "none"
+	if e.trunk.recvMatching(1500*time.Millisecond, forCall("tl"+clientCert, isRequest("INVITE"))) != "" {
+		saw = "INVITE"
+	}
+	return fmt.Sprintf("resp=%s trunk=%s", resp, saw)
+}
+
 // trunkSrv plays a TLS trunk on the trunk port. The SBC probes a TLS trunk with an OPTIONS before it routes a call there (it
 // reads the certificate's name from the answer), so the OPTIONS is answered here and every other message goes to onMsg.
 type trunkSrv struct {

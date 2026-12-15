@@ -70,6 +70,36 @@ An optional section. Without it the journal is kept 30 days, as the image sets i
 - **Log lines** an outsider can trigger on every request (a refused INVITE, a refused SDP, a ban, a 503) share a budget of 20 a second, and the refusals of trusted sources (a 503 to a PSAP) have a budget of their own; when a second left lines out, the first line of the next second says how many. Kamailio's own parser still logs one error per packet that lacks required headers; that is outside the script's control.
 - **Limits of the design.** The source address of a UDP packet can be forged, also by an attacker who is not on the path: someone who spoofs a trunk's address can send INVITEs "from" it and use up its per-second limit and the global one (TLS, planned, addresses that). A ban is per address: many sources behind one NAT share it. A flood of unknown sources above the aggregate cap also silences legitimate unknown senders (for example a carrier's monitoring OPTIONS from an address not on any list).
 
+## `classification[]` (rules that admit or refuse a source)
+
+```json
+"classification": [
+  {"name": "block-lab", "action": "reject", "sources": ["198.51.100.66"]},
+  {"name": "esinet", "action": "allow", "tls_peer_name": "esrp.example.gov"}
+]
+```
+
+The rules are read top down for every initial request, and the first whose conditions **all** hold decides. When none does, the trunks and `security.allowed_sources` decide as described
+above, and what they do not know is refused. A rule matches what the connection shows, never what the message claims.
+
+| Field | |
+|---|---|
+| `name` | Required, unique, as a trunk name. |
+| `action` | `allow` (the source is trusted, like an allowed source) or `reject` (it is treated as an unknown source: an INVITE gets `403` and counts towards the ban). |
+| `sources` | Up to 16 IP addresses or CIDRs of a family a listener has. No host names. |
+| `transport` | `udp`, `tcp` or `tls`; unset is any. |
+| `local_address` | The listen address the request arrives on; unset is any. |
+| `tls_peer_name` | A DNS name or IP address that the **verified** client certificate must name (a DNS name is read from the certificate's DNS entries, and from the common name only when there are none). Needs a TLS listener whose context sets `verify_client` to `optional` or `required`. Implies `transport` `tls`. |
+
+A rule needs `sources` or `tls_peer_name`. A rule with only `tls_peer_name` admits that certificate **from any address**. At most 64 rules. Refused when saved: a rule that is never
+reached because the rules before it take every request it could (ranges are compared one by one, so two halves that together cover a later range are not detected), and reject rules
+that leave a trunk no way at all to reach the SBC.
+
+An `allow` rule does **not** make a source eligible to mark emergency calls: the [emergency class](#emergency-the-emergency-class-a-paid-feature) is still honoured only from trunk
+addresses and, with `trusted_from`, the allowed list. A peer known only by its certificate is admitted as a regular caller. A `tls_peer_name` rule does not bind a trunk to its
+certificate either: the trunk's addresses are still trusted on any transport; add a `reject` rule with `transport` to narrow that. Requests inside an established call are matched to
+the call's peers and are not classified again.
+
 ## Installing the generated files (`osbc-render`)
 
 ```sh

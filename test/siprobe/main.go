@@ -3030,6 +3030,8 @@ func main() {
 		res = e.toTagged("maxfwd")
 	case "banned-bye":
 		res = e.bannedBye()
+	case "tls-invite-peer", "tls-invite-peer-cn", "tls-invite-peer-other", "tls-invite-client", "tls-invite-":
+		res = e.tlsInvite(strings.TrimPrefix(os.Args[2], "tls-invite-"))
 	case "tls-listener":
 		res = e.tlsListener()
 	case "tls-conn-limit":

@@ -9,6 +9,7 @@
     "routes",
     "timers",
     "security",
+    "classification",
     "tls_contexts",
     "interfaces",
     "emergency",
@@ -53,6 +54,25 @@
         }
       ]
     },
+    "classification": [
+      {
+        "name": "block-lab",
+        "action": "reject",
+        "sources": [
+          "198.51.100.66"
+        ]
+      },
+      {
+        "name": "esinet",
+        "action": "allow",
+        "sources": [
+          "198.51.100.0/24"
+        ],
+        "transport": "tls",
+        "local_address": "192.0.2.20",
+        "tls_peer_name": "esrp.example.gov"
+      }
+    ],
     "emergency": {
       "numbers": [
         "911"

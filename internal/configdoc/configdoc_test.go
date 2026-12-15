@@ -66,6 +66,8 @@ func full() config.Config {
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
+	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
+		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
@@ -707,6 +709,8 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base := full()
 		// the document is older than several listen addresses: its trunks are host names, which a configuration with listeners of both families refuses
 		base.Listen.Addresses = nil
+		// and older than the classification rules: those of `full` name its listen addresses
+		base.Classification = nil
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
 		base.Listen.Address = "192.0.2.10"
@@ -818,5 +822,30 @@ func TestTheCaptureSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"capture"}), full(), ImportOptions{})
 	if err != nil || res.Config.Capture != nil || !reflect.DeepEqual(res.Cleared, []string{"capture"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Capture)
+	}
+}
+
+// The golden document of the format before the classification section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeClassificationStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_classification.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.Classification != nil {
+		t.Fatalf("%v %+v", err, res.Config.Classification)
+	}
+}
+
+func TestTheClassificationSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"classification"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.Classification, src.Classification) {
+		t.Fatalf("%v %+v", err, res.Config.Classification)
+	}
+	src.Classification = nil
+	res, err = Import(mustExport(t, src, []string{"classification"}), full(), ImportOptions{})
+	if err != nil || len(res.Config.Classification) != 0 || !reflect.DeepEqual(res.Cleared, []string{"classification"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Classification)
 	}
 }

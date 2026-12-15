@@ -32,11 +32,16 @@ type Group struct {
 	Trunk string `json:"trunk,omitempty"`
 }
 
-// ClassRule puts a call into a group by its source address.
+// ClassRule puts a call into a group by its source, or refuses it. A rule with a name (Rule) is an explicit one: all its conditions must hold.
 type ClassRule struct {
-	Group string `json:"group"`
-	// Local, set when the SBC listens on several addresses, is the one a packet from Addresses must arrive on: a source address that comes in on
-	// another link proves nothing. It does not bind Networks or Hosts.
+	Rule   string `json:"rule,omitempty"`
+	Reject bool   `json:"reject,omitempty"`
+	Group  string `json:"group,omitempty"`
+	// Transport and TLSPeerName are conditions of explicit rules.
+	Transport   string `json:"transport,omitempty"`
+	TLSPeerName string `json:"tls_peer_name,omitempty"`
+	// Local is the listen address a packet must arrive on. For a trunk's rule it is set when the SBC listens on several addresses and binds
+	// Addresses only (a source address that comes in on another link proves nothing), not Hosts.
 	Local     string   `json:"local,omitempty"`
 	Addresses []string `json:"addresses,omitempty"` // canonical IP addresses
 	Networks  []string `json:"networks,omitempty"`  // canonical CIDRs, a single address as /32 or /128
@@ -56,6 +61,9 @@ type RoutingRule struct {
 func (c Config) Plan() Plan {
 	p := Plan{Groups: []Group{}, Classification: []ClassRule{}, Routing: []RoutingRule{}}
 	multi := len(c.Listen.All()) > 1
+	for _, r := range c.Classification {
+		p.Classification = append(p.Classification, r.compiled())
+	}
 	for _, t := range c.Trunks {
 		r := ClassRule{Group: t.Name, Addresses: t.StaticAddresses(), Emergency: c.Emergency != nil}
 		if multi {

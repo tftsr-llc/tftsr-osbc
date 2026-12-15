@@ -107,6 +107,9 @@ func writeTestPKI(t *testing.T, dir, ip string) *testCA {
 	root.issue(t, tdir, "wild-trunk", "wild", x509.ExtKeyUsageServerAuth, []string{"*.pbx.test"}, ip)
 	root.issue(t, tdir, "sbc-client", "osbc-sbc", x509.ExtKeyUsageClientAuth, nil)
 	rogue.issue(t, tdir, "rogue-client", "a stranger", x509.ExtKeyUsageClientAuth, nil)
+	root.issue(t, tdir, "peer", "an esrp", x509.ExtKeyUsageClientAuth, []string{"ESRP.test"})
+	root.issue(t, tdir, "peer-cn", "esrp.test", x509.ExtKeyUsageClientAuth, nil)
+	root.issue(t, tdir, "peer-other", "esrp.test", x509.ExtKeyUsageClientAuth, []string{"other.test"})
 	rogue.issue(t, tdir, "untrusted-trunk", "pbx.test", x509.ExtKeyUsageServerAuth, []string{"pbx.test"}, ip)
 	return root
 }
