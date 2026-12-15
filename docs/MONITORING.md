@@ -63,6 +63,20 @@ scrape_configs:
 | `osbc_capture_dropped_total` | counter | `feed`, `reason` | copies a capture feed did not get, by reason (`queue`, `rate`, `size`, `down`) |
 | `osbc_capture_errors_total` | counter | `feed` | failed sends to a capture feed |
 | `osbc_capture_feed_down_events_total` | counter | `feed` | times a capture feed over tcp or tls was found unreachable or too slow |
+| `osbc_i3log_up` | gauge |  | 1 while the status of the i3 logging service is current; the other rows are absent when it is not (only with `i3_logging`) |
+| `osbc_i3log_copies_received_total` | counter |  | copies of SIP messages the service received; its counters restart from zero with it |
+| `osbc_i3log_events_submitted_total` | counter |  | events given to the spool |
+| `osbc_i3log_copies_discarded_total` | counter | `reason` | copies and events that did not reach the spool (`not_marked`, `malformed`, `rejected`, `dropped`) |
+| `osbc_i3log_events_lost_total` | counter |  | events the spool dropped |
+| `osbc_i3log_spool_bytes` | gauge |  | size of the events waiting |
+| `osbc_i3log_spool_budget_bytes` | gauge |  | size the spool may reach |
+| `osbc_i3log_server_up` | gauge | `server` | 1 unless the last attempt to reach the Logging Service failed |
+| `osbc_i3log_server_queue_events` | gauge | `server` | events waiting for it |
+| `osbc_i3log_server_queue_bytes` | gauge | `server` | their size |
+| `osbc_i3log_server_oldest_event_seconds` | gauge | `server` | age of the oldest |
+| `osbc_i3log_server_delivered_total` | counter | `server` | events it took |
+| `osbc_i3log_server_retries_total` | counter | `server` | failed attempts that were tried again |
+| `osbc_i3log_server_refused_total` | counter | `server` | events it refused (kept in quarantine, or that could not be kept) |
 
 ## LoST routing
 

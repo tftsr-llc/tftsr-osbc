@@ -165,10 +165,7 @@ func Load(c config.Config, tlsDir, spoolDir string) (Settings, error) {
 	for i, s := range l.Servers {
 		client := base
 		client.BaseURL = s.URL
-		name := s.Name
-		if name == "" {
-			name = fmt.Sprintf("server%d", i+1)
-		}
+		name := config.I3ServerName(i, s.Name)
 		out.Spool.Servers = append(out.Spool.Servers, s.URL)
 		out.Servers = append(out.Servers, client)
 		out.Names = append(out.Names, name)

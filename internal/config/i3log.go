@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"net"
 	"regexp"
 	"slices"
@@ -154,15 +155,14 @@ func (l *I3Logging) validateServers() (https bool, err error) {
 			return false, bad("i3_logging: server %d is listed twice", i+1)
 		}
 		seen[key], https = true, https || scheme == "https"
-		if s.Name != "" {
-			if !i3NameRe.MatchString(s.Name) {
-				return false, bad("i3_logging: server %d: name must be 1 to %d letters, digits, '.', '-' or '_'", i+1, MaxI3LogName)
-			}
-			if names[strings.ToLower(s.Name)] {
-				return false, bad("i3_logging: server %d: the name is used by another server", i+1)
-			}
-			names[strings.ToLower(s.Name)] = true
+		if s.Name != "" && !i3NameRe.MatchString(s.Name) {
+			return false, bad("i3_logging: server %d: name must be 1 to %d letters, digits, '.', '-' or '_'", i+1, MaxI3LogName)
 		}
+		name := strings.ToLower(I3ServerName(i, s.Name))
+		if names[name] {
+			return false, bad("i3_logging: server %d: the name is used by another server (one without a name is server1, server2, ... by its place)", i+1)
+		}
+		names[name] = true
 	}
 	return https, nil
 }
@@ -241,4 +241,15 @@ func (c Config) validateI3Capture() error {
 		}
 	}
 	return nil
+}
+
+// ValidI3ServerName says whether a configuration can give a Logging Service this name.
+func ValidI3ServerName(s string) bool { return i3NameRe.MatchString(s) }
+
+// I3ServerName is what the alarms and metrics call server i (from 0): its configured name, or its place.
+func I3ServerName(i int, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	return fmt.Sprintf("server%d", i+1)
 }
