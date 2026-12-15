@@ -182,3 +182,60 @@ func TestADestinationThatCannotBeSentToIsPassedOverAfterAReply(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A first destination whose name does not resolve cannot be sent to at all: the call goes on to the one after it, and the caller is not told 500.
+func TestAFirstDestinationThatCannotBeSentToIsPassedOver(t *testing.T) {
+	s := startSBCConfig(t, destinationList(func(c *config.Config) { trunkNamed(c, "one").Host = "nowhere.invalid" }), nil)
+	waitForNameDown(t, s)
+	if got := s.probe("list:ok,ok,ok"); !strings.HasPrefix(got, "seen=two ") || !strings.Contains(got, "status=200") {
+		t.Errorf("got %q", got)
+	}
+	if n := s.stat("route_skipped"); n != 1 {
+		t.Errorf("route_skipped = %d, want 1", n)
+	}
+}
+
+// When no destination of the list resolves, each but the last is passed over and the last is tried as before (tm answers the caller): an emergency call is
+// never refused on a lookup that failed.
+func TestAListWhoseDestinationsCannotAllBeSentToEndsWithTheLastOne(t *testing.T) {
+	s := startSBCConfig(t, destinationList(func(c *config.Config) {
+		for _, n := range []string{"one", "two", "three"} {
+			trunkNamed(c, n).Host = "nowhere.invalid"
+		}
+	}), nil)
+	waitForNameDown(t, s)
+	if got := s.probe("list:ok,ok,ok"); strings.Contains(got, "status=200") || !strings.Contains(got, "final=") {
+		t.Errorf("got %q", got)
+	}
+	if n := s.stat("route_skipped"); n != 2 {
+		t.Errorf("route_skipped = %d, want 2", n)
+	}
+	// the call slot is free again: the next call is not taken for a retransmission
+	if got := s.probe("list:ok,ok,ok"); !strings.Contains(got, "final=") {
+		t.Errorf("second call: %q", got)
+	}
+}
+
+// waitForNameDown waits until the resolver has found that a destination's name does not resolve (it runs a few seconds after the start).
+func waitForNameDown(t *testing.T, s *sbc) {
+	t.Helper()
+	for i := 0; i < 60; i++ {
+		if strings.Contains(s.kamcmd("htable.dump", "dnsdest"), "down") {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("the resolver never marked the name down:\n%s", s.kamcmd("htable.dump", "dnsdest"))
+}
+
+// A move from the failure route passes over a name that did not resolve too, without a send that tm would answer with 478.
+func TestAMoveFromTheFailureRoutePassesOverANameThatDoesNotResolve(t *testing.T) {
+	s := startSBCConfig(t, destinationList(func(c *config.Config) { trunkNamed(c, "two").Host = "nowhere.invalid" }), nil)
+	waitForNameDown(t, s)
+	if got := s.probe("list:503,ok,ok"); !strings.HasPrefix(got, "seen=one,three ") || !strings.Contains(got, "status=200") {
+		t.Errorf("got %q", got)
+	}
+	if n := s.stat("route_skipped"); n != 1 {
+		t.Errorf("route_skipped = %d, want 1", n)
+	}
+}

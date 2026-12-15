@@ -148,3 +148,48 @@ func TestADestinationThatCannotBeSentToIsPassedOver(t *testing.T) {
 	inOrder(t, block(t, cfg, "failure_route[MEDIA_FAIL] {"),
 		"route(ROUTE_MOVE);\n\t\twhile ($var(ovok) == 1) {", "t_on_failure(\"MEDIA_FAIL\");", "t_relay()", "if (t_is_canceled()) {\n\t\t\t\t$var(ovok) = 0;\n\t\t\t} else {\n\t\t\t\troute(ROUTE_MOVE);\n\t\t\t}")
 }
+
+// A destination of a list whose name did not resolve at the last run of the resolver is passed over before anything is sent (tm answers such a send with 478
+// itself and runs no failure route): the check is the setup's own refusal, so a move from the failure route and from the emergency gate passes it over too, and
+// the SIP worker looks at a table only (the resolver script, in a timer process, fills it).
+func TestADestinationWhoseNameDoesNotResolveIsPassedOverBeforeSending(t *testing.T) {
+	c := failingOver()
+	for i := range c.Trunks {
+		if c.Trunks[i].Name == "psap" {
+			c.Trunks[i].Host = "psap.example.net"
+		}
+	}
+	f := mustRender(t, c)
+	// ahead of the call limit and rate checks: a name that cannot be sent to is no call to admit; with none after it the send is tried
+	inOrder(t, dispatchBlock(t, f["routes.cfg"], "psap"), "$var(trunkdyn) = ", "if ($sht(dnsdest=>psap.example.net) == \"down\") {", "if ($var(rn1) =~ \".\") {", "route(NEXT_TRUNK);")
+	if strings.Contains(dispatchBlock(t, f["routes.cfg"], "psap"), "if ($sht(dnsdest=>psap.example.net) == \"down\") {\n\t\t\troute(LOG_OK_T);") {
+		t.Errorf("a name that is down with nothing after it must not be refused")
+	}
+	alt := block(t, f["kamailio.cfg"]+f["routes.cfg"], "route[DISPATCH_ALT] {")
+	inOrder(t, alt, "# trunk psap", "$var(trunkdyn) = ", "if ($sht(dnsdest=>psap.example.net) == \"down\" && $dlg_var(rn1) != $null) {\n\t\t\t$var(ovfno) = 1;\n\t\t\treturn;", "$du = ")
+	if strings.Contains(f["kamailio.cfg"], "dns_query") {
+		t.Errorf("a SIP worker must not wait on a resolver")
+	}
+	inOrder(t, f["kamailio.cfg"]+f["routes.cfg"], "dnsdest=>size=", "route[DNS_REFRESH] {")
+	script := f["osbc-dns.sh"]
+	inOrder(t, script, "psap.example.net", "getent ahosts", "case $? in 0) v=up ;; 2) v=down ;; *) exit 0 ;; esac", "kamcmd htable.sets dnsdest")
+}
+
+// Addresses get none of it.
+func TestAnAddressIsNeverChecked(t *testing.T) {
+	c := failingOver()
+	for i := range c.Trunks {
+		if c.Trunks[i].Name == "pbx" {
+			c.Trunks[i].Host = "203.0.113.70"
+		}
+	}
+	f := mustRender(t, c)
+	for name, s := range map[string]string{"kamailio.cfg": f["kamailio.cfg"], "routes.cfg": f["routes.cfg"], "osbc-dns.sh": f["osbc-dns.sh"]} {
+		if strings.Contains(s, "dnsdest") {
+			t.Errorf("%s: dnsdest with only addresses", name)
+		}
+	}
+	if _, ok := f["osbc-dns.sh"]; ok {
+		t.Errorf("a resolver script with nothing to resolve")
+	}
+}
