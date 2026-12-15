@@ -140,6 +140,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			own = append(own, ap.Addr())
 		}
 	}
+	relayPort := int(netip.MustParseAddrPort(addrs[0]).Port()) // every listen address carries the relay's port
 	cfg := msrp.DefaultConfig
 	cfg.MaxSessions = *maxSessions
 	cfg.MaxMessage = *maxMessage
@@ -162,7 +163,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}()
 	}
 	cln := ls.control
-	srv := &http.Server{Handler: msrp.Control(relay), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
+	srv := &http.Server{Handler: msrp.ControlWith(relay, msrp.ControlOptions{Port: relayPort}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
 	go func() { errc <- srv.Serve(cln) }()
 	select {
 	case <-ctx.Done():

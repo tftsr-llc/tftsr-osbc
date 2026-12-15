@@ -56,7 +56,7 @@ func (j legJSON) spec() (LegSpec, error) {
 	return sp, nil
 }
 
-// Control is the interface the signalling service uses to make and end sessions: JSON over HTTP, to be served on a loopback address that only that
+// ControlWith is the interface the signalling service uses to make and end sessions: JSON over HTTP, to be served on a loopback address that only that
 // service can reach. Paths are the a=path values of the SDP: the relay's own for each leg (in the answer), the peer's for each leg (in the offer
 // or the answer).
 //
@@ -64,8 +64,11 @@ func (j legJSON) spec() (LegSpec, error) {
 //	POST   /v1/sessions/{id}/legs/{0|1}/peer   {"peer": "<path>"}  the path of the peer, when it was not known at open -> 204
 //	DELETE /v1/sessions/{id}              end the session (again is fine) -> 204
 //	GET    /v1/stats                      the counters
-func Control(r *Relay) http.Handler {
+func ControlWith(r *Relay, opt ControlOptions) http.Handler {
 	mux := http.NewServeMux()
+	cl := &calls{r: r, opt: opt, open: map[string]call{}}
+	mux.HandleFunc("POST /v1/calls", cl.offer)
+	mux.HandleFunc("POST /v1/calls/{id}/answer", cl.answer)
 	fail := func(w http.ResponseWriter, code int) { http.Error(w, http.StatusText(code), code) }
 	readJSON := func(w http.ResponseWriter, req *http.Request, v any) bool {
 		if mt, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";"); strings.TrimSpace(strings.ToLower(mt)) != "application/json" {

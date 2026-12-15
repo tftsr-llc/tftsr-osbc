@@ -183,3 +183,29 @@ func TestDropInPrintsTheSocketUnitsListeners(t *testing.T) {
 		t.Errorf("a bad file: rc %d %q", rc, out.String())
 	}
 }
+
+// The call interface knows the relay's port (the one of its listen addresses): without it every call would be refused 503, with it a call without headers is a
+// bad request.
+func TestTheCallInterfaceIsOnWithThePortOfTheListenAddresses(t *testing.T) {
+	ctl, data := freeAddr(t), freeAddr(t)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	var out, errb bytes.Buffer
+	go func() { done <- realMain(ctx, []string{"-control", ctl, "-listen", data}, &out, &errb) }()
+	var code int
+	for range 100 {
+		req, _ := http.NewRequestWithContext(ctx, "POST", "http://"+ctl+"/v1/calls", strings.NewReader("v=0\r\n"))
+		req.Header.Set("Content-Type", "application/sdp")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			code = resp.StatusCode
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	<-done
+	if code != http.StatusBadRequest {
+		t.Fatalf("%d (%s)", code, errb.String())
+	}
+}
