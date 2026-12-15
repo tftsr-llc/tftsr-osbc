@@ -57,6 +57,9 @@ func relayContainer(ctx context.Context, t *testing.T, tools ...string) (func(ar
 
 var newConnection = regexp.MustCompile(`New TCP control ng connection from `)
 
+// retriedCount is how many connections ngstorm made again, from its last line.
+var retriedCount = regexp.MustCompile(`retried=(\d+) sent=`)
+
 // The relay of mr26.3.1.5 could close one TCP control connection twice (two poller threads both saw it open). The second close hits whatever has been
 // given that file descriptor since, a media socket among others, and a call is left with audio one way. The package carries the upstream fix
 // (docs/RTPENGINE-BUILD.md). Every close of a connection is logged, so under many short connections there must be no more "is closing" lines than
@@ -74,7 +77,7 @@ func TestTheRelayClosesEachControlConnectionOnce(t *testing.T) {
 		hangup string
 		n      int
 	}{{"answered", 40000}, {"mixed", 40000}} {
-		out := strings.TrimSpace(docker("exec", name, "ngstorm", "-hangup", phase.hangup, "-n", strconv.Itoa(phase.n)))
+		out := strings.TrimSpace(docker("exec", name, "ngstorm", "-hangup", phase.hangup, "-n", strconv.Itoa(phase.n), "-deadline", "6m"))
 		made += phase.n
 		time.Sleep(2 * time.Second) // the last closes
 		log := docker("exec", name, "cat", "/tmp/relay.log")
@@ -87,7 +90,16 @@ func TestTheRelayClosesEachControlConnectionOnce(t *testing.T) {
 		if !strings.HasSuffix(out, "failed=0") {
 			t.Errorf("%s: not every connection went through: %s", phase.hangup, out)
 		}
-		if opens < made*99/100 {
+		// ngstorm makes a connection that failed on the way again (the suite runs on a loaded host): a few are no matter, but a relay that drops
+		// connections must not hide behind it
+		retried := 0
+		if m := retriedCount.FindStringSubmatch(out); m != nil {
+			retried, _ = strconv.Atoi(m[1])
+		}
+		if retried*100 > phase.n {
+			t.Errorf("%s: %d of %d connections had to be made again: %s", phase.hangup, retried, phase.n, out)
+		}
+		if opens-retried < made*99/100 {
 			t.Fatalf("%s: %d connections made and %d logged: the log is not complete, so closes cannot be counted", phase.hangup, made, opens)
 		}
 		if closes > opens {
