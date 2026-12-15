@@ -1,0 +1,8 @@
+{
+  "listen": {"address": "192.0.2.10", "udp_port": 5060},
+  "rtpengine": {"socket": "udp:127.0.0.1:22222", "media_addresses": ["192.0.2.11"]},
+  "trunks": [{"name": "psap", "host": "203.0.113.5", "port": 5060, "transport": "udp"}],
+  "routes": [{"name": "all", "prefix": "9", "trunk": "psap"}],
+  "security": {"allowed_sources": ["198.51.100.0/24", "cpe.example.com"], "limits": {}},
+  "emergency": {"trusted_from": "trunks_and_allowed"}
+}
