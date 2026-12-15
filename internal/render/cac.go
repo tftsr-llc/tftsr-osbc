@@ -98,9 +98,9 @@ func capCheck(c config.Config, t config.Trunk) string {
 		if t.Preemption {
 			// At the whole cap an emergency call ends a regular call, and is refused with "Emergency Call Failed" only when none can be ended.
 			atCap = preemptCheck(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
-			if overflowTrunk(c, t) {
-				// A call routed by location that finds nobody to end here goes to the default trunk.
-				atCap = preemptOrOverflow(capIndex(c, t), refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
+			if elsewhere := goesElsewhere(c, t); elsewhere != "" {
+				// A call with somewhere else to go that finds nobody to end here goes there.
+				atCap = preemptOrOverflow(capIndex(c, t), elsewhere, refuse("\t\t\t\t\t\t", "cac_refused_emergency"))
 			}
 		}
 		fmt.Fprintf(&b, "\t\t\tif (isflagset(2)) {\n\t\t\t\tif ($var(capn) >= %d) {\n%s\t\t\t\t}\n\t\t\t} else if ($var(capn) >= %d) {\n%s\t\t\t}\n",

@@ -40,7 +40,8 @@ Rules read top down before `routes[]`: the first whose conditions all hold picks
 | `from_trunks` | The call comes from one of these trunks (by source address). |
 | `from_rules` | The call was admitted by one of these `classification[]` rules (an `allow` rule). |
 | `prefix` | The number starts with these digits (1 to 32). Empty takes any number. As in `routes[]`, one leading `+` is taken off and the number must be all digits. |
-| `to` | The trunk the call goes to: a list with one name. |
+| `to` | The trunk the call goes to: a list of 1 to 4 names. With more than one, a call moves along the list (below). |
+| `failover_on` | The replies that move the call to the next name: codes from 400 to 599 other than 401, 407, 486 and 487. Default 408 and 503. Only with more than one name in `to`. |
 
 A rule needs a `prefix`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
 
@@ -53,6 +54,19 @@ The source of a call is known by its address (not its transport), so:
 - A call a `classification[]` rule admits from a trunk's address comes from that rule and from that trunk: either list matches it.
 
 With `lost`, a call routed by location goes where LoST says; no rule applies to it.
+
+**Several destinations.** The call goes to the first name in `to`, and on to the next:
+
+- before anything is sent, when the trunk cannot take it (`max_calls`, `max_cps`, no verified TLS certificate, no address up). Counter `route_skipped`; the call is not counted as refused.
+- after the INVITE was sent, when nothing at all comes back from the trunk within 3 s, or it answers one of the `failover_on` replies without having rung (no provisional reply other than 100 before it). No answer moves a call whatever `failover_on` says; so does a destination the INVITE cannot be sent to after a move. Counter `route_failover`.
+
+**A 100 Trying counts as an answer.** A trunk that sends `100` and then nothing keeps the call until `ring_seconds` runs out, and the next name is not tried. A trunk's own `alternates` are tried first for no answer, 408 and 503; any other `failover_on` reply goes straight to the next name. A first destination the INVITE cannot be sent to at all (a host name that does not resolve) fails the call.
+
+A call that rang is not moved (it would ring twice), and neither is a cancelled one. The last name's refusal is the caller's (a 503 reaches the caller as 500). Where no name left can take the call, it fails with the last reply, counted `route_failover_unavailable` (`route_failover_unavailable_emergency` for an emergency call, alarm `emergency.refused`).
+
+An emergency call at a trunk that is full and has `preemption` ends a regular call there, if there is one, before it moves on. A trunk reached after the INVITE was sent and found full is passed over: no call is ended to make room there.
+
+The call keeps its media session when it moves, so the names of one rule must have the same `media_security`, media address and address family. A call makes at most 12 attempts, counting every address of every trunk.
 
 ## `timers`
 

@@ -18,6 +18,8 @@ const (
 	MaxRoutingRules   = 256
 	MaxRoutingSources = 32
 	maxRoutingPrefix  = 32
+	// MaxRoutingDestinations is how many trunks a rule may try for one call.
+	MaxRoutingDestinations = 4
 )
 
 // RoutingRule sends calls to a destination. The same type is a compiled route in the model, with a prefix and one destination only.
@@ -29,12 +31,65 @@ type RoutingRule struct {
 	FromRules  []string `json:"from_rules,omitempty"`
 	// Prefix is the leading digits of the number asked for (one "+" before it is not counted); empty takes any Request-URI.
 	Prefix string `json:"prefix"`
-	// To is the trunk the call goes to. A list, for the failover that is to come; one entry now.
+	// To is the trunk the call goes to, and after it, in order, the ones it moves on to when that one cannot take it.
 	To []string `json:"to"`
+	// FailoverOn is the replies that move the call on to the next destination; none means the default of FailoverReplies.
+	FailoverOn []int `json:"failover_on,omitempty"`
+}
+
+// FailoverReplies is the replies that move a call of the rule on, in order; nil with one destination.
+func (r RoutingRule) FailoverReplies() []int {
+	if len(r.To) < 2 {
+		return nil
+	}
+	if len(r.FailoverOn) == 0 {
+		return []int{408, 503}
+	}
+	out := slices.Clone(r.FailoverOn)
+	slices.Sort(out)
+	return out
+}
+
+// answersNotFailures are the replies that say nothing against the destination: it asks the caller to authenticate, the person called is busy, or the
+// caller gave up. A call is not moved on for them, and a 6xx is an answer for the whole network.
+var answersNotFailures = []int{401, 407, 486, 487}
+
+// validateDestinations checks the list of trunks a rule tries and what moves a call along it.
+func (c Config) validateDestinations(r RoutingRule, trunks map[string]Trunk) error {
+	if len(r.To) < 1 || len(r.To) > MaxRoutingDestinations {
+		return bad("routing rule %q: to must name 1 to %d destinations", r.Name, MaxRoutingDestinations)
+	}
+	for i, n := range r.To {
+		t, ok := trunks[n]
+		if !ok {
+			return bad("routing rule %q refers to unknown trunk %s", r.Name, show(n))
+		}
+		if slices.Contains(r.To[:i], n) {
+			return bad("routing rule %q names destination %q twice", r.Name, n)
+		}
+		// a call that is moved on keeps its media session, so the next destination has to be offered the same media
+		first := trunks[r.To[0]]
+		if t.MediaSecurity != first.MediaSecurity || t.MediaOf(c) != first.MediaOf(c) || isV6(t.Local(c.Listen)) != isV6(first.Local(c.Listen)) {
+			return bad("routing rule %q: trunks %q and %q differ in media security, media address or address family, so a call cannot move between them", r.Name, first.Name, n)
+		}
+	}
+	if len(r.FailoverOn) > 0 && len(r.To) < 2 {
+		return bad("routing rule %q: failover_on needs several destinations", r.Name)
+	}
+	for i, code := range r.FailoverOn {
+		if code < 400 || code > 599 || slices.Contains(answersNotFailures, code) {
+			return bad("routing rule %q: failover_on %d is not a failure of a destination (400 to 599, without %v)", r.Name, code, answersNotFailures)
+		}
+		if slices.Contains(r.FailoverOn[:i], code) {
+			return bad("routing rule %q names failover_on %d twice", r.Name, code)
+		}
+	}
+	return nil
 }
 
 func (r RoutingRule) clone() RoutingRule {
 	r.FromTrunks, r.FromRules, r.To = slices.Clone(r.FromTrunks), slices.Clone(r.FromRules), slices.Clone(r.To)
+	r.FailoverOn = slices.Clone(r.FailoverOn)
 	return r
 }
 
@@ -121,12 +176,10 @@ func (c Config) validateRouting() error {
 			return bad("routing rule %q needs a prefix, from_trunks or from_rules", r.Name)
 		case len(r.FromTrunks) > MaxRoutingSources || len(r.FromRules) > MaxRoutingSources:
 			return bad("routing rule %q names more than %d sources", r.Name, MaxRoutingSources)
-		case len(r.To) != 1:
-			return bad("routing rule %q: to must name one destination", r.Name)
 		}
 		names[r.Name] = true
-		if _, ok := trunks[r.To[0]]; !ok {
-			return bad("routing rule %q refers to unknown trunk %s", r.Name, show(r.To[0]))
+		if err := c.validateDestinations(r, trunks); err != nil {
+			return err
 		}
 		for k, n := range r.FromTrunks {
 			t, ok := trunks[n]

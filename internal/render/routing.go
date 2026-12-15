@@ -35,6 +35,7 @@ func ruleTests(plan config.Plan, marked bool) string {
 		sos = "isflagset(2) || " + sos
 	}
 	fmt.Fprintf(&b, "\t# an emergency call goes where a rule that names its number sends it, else by the route table\n\t$var(sos) = 0;\n\tif (%s) {\n\t\t$var(sos) = 1;\n\t}\n", sos)
+	lists := failoverReplyLists(plan.Rules)
 	for _, r := range plan.Rules {
 		conds := []string{"$var(found) == 0"}
 		if !r.NamesEmergency(plan.EmergencyNumbers) {
@@ -60,7 +61,14 @@ func ruleTests(plan config.Plan, marked bool) string {
 			number = "^" + r.Prefix + "[0-9]*$"
 		}
 		conds = append(conds, fmt.Sprintf("$var(num) =~ \"%s\"", number))
-		fmt.Fprintf(&b, "\t# routing rule %s\n\tif (%s) {\n\t\t$var(rt) = \"%s\";\n\t\t$var(found) = 1;\n\t}\n", r.Name, strings.Join(conds, " && "), r.To[0])
+		fmt.Fprintf(&b, "\t# routing rule %s\n\tif (%s) {\n\t\t$var(rt) = \"%s\";\n", r.Name, strings.Join(conds, " && "), r.To[0])
+		if len(r.To) > 1 {
+			for i, n := range r.To[1:] {
+				fmt.Fprintf(&b, "\t\t$var(rn%d) = \"%s\";\n", i+1, n)
+			}
+			fmt.Fprintf(&b, "\t\t$var(rset) = \"%d\";\n", slices.Index(lists, replyList(r))+1)
+		}
+		b.WriteString("\t\t$var(found) = 1;\n\t}\n")
 	}
 	return b.String()
 }
