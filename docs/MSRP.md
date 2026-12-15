@@ -1,0 +1,59 @@
+# MSRP relay
+
+Text-to-911 (NENA i3 text, RFC 6443) and RCS carry their text over MSRP (RFC 4975). RTPEngine does not relay MSRP, so today the SBC answers 488 to
+an offer that has an MSRP stream, rather than let the sender's address through in the SDP. The relay in `internal/msrp` is the part that ends
+this: a **back-to-back relay**. It ends the caller's MSRP session and opens its own toward the trunk, so neither side learns the other's address.
+
+## Decision: our own relay in Go, not Kamailio's `msrp` module
+
+The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not used, for these reasons:
+
+- It runs in the signalling workers. A hostile peer's frame would be parsed in the process that carries every call, and a slow MSRP peer would
+  hold a worker that SIP needs. The LoST and i3 logging services are sidecars for the same reason.
+- The relay needs limits the module does not have (content types, message size over chunks, request rate, pending requests, a leg bound to an
+  address list). They are cheaper to build and to test as a library than as script.
+- A Go package can be fuzzed, run with `-race` and tested with plain TCP, with no Kamailio.
+
+## What is built (first slice)
+
+- `Frame`, `ReadFrame`, `WriteTo`: the frame format with a limit on every line, on the headers and on the body. A body is found by its end
+  line, never by a length the sender states. Nothing is written that could end a frame early (a line break in a value, a body holding its own
+  end line). `FuzzReadFrame` checks that what is read is written and read back as the same frame.
+- `URI`, `ParsePath`: `msrp` and `msrps` URIs with a host, a port, a session identifier and `;tcp`. No user information, no zone identifier, an
+  IPv6 address only in brackets.
+- `Relay`, `Session`: two legs per session. A leg is either **accepted** (the peer connects to the relay) or **dialled** (the relay connects to the
+  peer's path, after a check that the address is on the leg's list; a name is never resolved here). A connection finds its session by the session
+  identifier in the To-Path of its first frame (128 random bits), and only from an address on the leg's list; a leg holds one connection at a time.
+- What crosses: SEND and REPORT, with the To-Path and From-Path rewritten for the other leg, and only `Message-ID`, `Byte-Range`, `Content-Type`,
+  `Success-Report`, `Failure-Report`, `Status` and `Content-Disposition`. Every other header stops at the relay. The caller's own path never
+  reaches the trunk.
+- The empty SEND that binds a connection (and keeps it alive) is answered by the relay and not passed on. Answers cross back with the sender's
+  transaction identifier; a request nobody answers is answered 408 to its sender after `TransactionTimeout`.
+- Policy: content types (default: `text/plain`, `application/im-iscomposing+xml`, `message/imdn+xml`; others get 415. `message/cpim` is left out until its inner headers, which can hold addresses and a second content type, are parsed and filtered), message
+  size over all its chunks (413), requests per second per session (403), requests waiting for an answer (403), messages under way, an unknown
+  method (501), a To-Path that is not the leg's own (481). Idle sessions end; a frame has `FrameTimeout` to arrive once it has begun; a frame that is
+  wrong or too slow ends the session, a dropped connection leaves the leg free for the peer to connect again.
+- Found by the security review and fixed: a header that may be there once is refused when repeated (the other side could take the unchecked value);
+  `Byte-Range` is read as plain digits, must fit the body and the size limit, and is written back in canonical form; the size of a message is its highest byte,
+  not a sum that a flag resets; an incomplete message is forgotten after twice the transaction time; each leg has its own request budget, its own open
+  messages and its own open requests, so one side cannot use up the other's; `Failure-Report: no` makes no entry waiting for an answer and `partial` expires
+  without a 408; a REPORT is never answered and carries no body; the text after a status is the relay's own, never the peer's, and so is the text of a
+  REPORT's `Status`; a leg the relay connects out on goes only to an address on its list that is not unspecified, loopback, link-local, multicast or broadcast,
+  on a port of 1024 or more; the end of such a leg ends the session; a failed write ends the connection; a connection that has said what it is for no longer
+  counts against the room for new connections, which is also limited per address.
+- Second review, fixed: a failed write to a leg a peer connects to leaves the session (the sender gets 481); a binding SEND with `Byte-Range: 1-0/0` is
+  answered; the range of a SEND or REPORT must agree with itself (end, start and total) and a REPORT is always written as a complete one; a SEND chunk
+  has a range or is refused; `Failure-Report: partial` requests have a room of their own; the relay's own refusals follow `Failure-Report`; a chunk that is
+  refused later does not use up a message slot; an answer for a connection that has ended is not sent to the peer that took the leg after it; closing
+  the relay ends connections that have not yet said what they are for.
+- Counters: `Stats()`.
+
+## Not built yet (the next slices, in this order)
+
+1. The control interface and the program: `osbc-msrp` (a unit, a guard table, an address of its own on loopback for the signalling service), a
+   way to bind the second leg when its answer arrives (`SetPeer`).
+2. Kamailio: the SDP of an MSRP stream rewritten to the relay's address and path (offer and answer), `a=setup` handling, the egress check
+   accepting the relay's address only, and the session ended with the call (BYE, CANCEL, a failed call, the dialog's end).
+3. Configuration (`msrp`, per trunk), the license gate (`nena`), alarms and metrics, the firewall's MSRP port.
+4. MSRPS (TLS on both legs, certificate checks like the SIP trunks), and a `file` policy for RCS (content types and sizes on purpose).
+5. Audio and MSRP in one call, and live tests with the call generator on both sides.
