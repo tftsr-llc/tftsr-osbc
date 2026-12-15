@@ -15,8 +15,8 @@ import (
 // its INVITE gets 403 and it counts towards the ban of unknown sources. Every value written into the script is validated (names, canonical
 // addresses, a DNS name or IP address).
 
-// classTests are the statements of the explicit rules.
-func classTests(plan config.Plan) string {
+// classTests are the statements of the explicit rules; verdict is what a rule that takes the request does before it returns.
+func classTests(plan config.Plan, verdict func(config.ClassRule) string) string {
 	var b strings.Builder
 	for _, r := range plan.Classification {
 		if r.Rule == "" {
@@ -40,18 +40,22 @@ func classTests(plan config.Plan) string {
 		if len(sources) > 0 {
 			conds = append(conds, "("+strings.Join(sources, " || ")+")")
 		}
-		verdict := 1
-		if r.Reject {
-			verdict = 0
-		}
 		fmt.Fprintf(&b, "\t# classification rule %s\n\tif (%s) {\n", r.Rule, strings.Join(conds, " && "))
 		if r.TLSPeerName == "" {
-			fmt.Fprintf(&b, "\t\t$var(trusted) = %d;\n\t\treturn;\n\t}\n", verdict)
+			fmt.Fprintf(&b, "\t\t%s\n\t\treturn;\n\t}\n", verdict(r))
 			continue
 		}
-		fmt.Fprintf(&b, "\t\t$var(cn) = \"%s\";\n\t\troute(%s);\n\t\tif ($var(cnameok) == 1) {\n\t\t\t$var(trusted) = %d;\n\t\t\treturn;\n\t\t}\n\t}\n", r.TLSPeerName, peerRoute(r), verdict)
+		fmt.Fprintf(&b, "\t\t$var(cn) = \"%s\";\n\t\troute(%s);\n\t\tif ($var(cnameok) == 1) {\n\t\t\t%s\n\t\t\treturn;\n\t\t}\n\t}\n", r.TLSPeerName, peerRoute(r), verdict(r))
 	}
 	return b.String()
+}
+
+// trustVerdict is what a rule does in route[SRC_TRUSTED].
+func trustVerdict(r config.ClassRule) string {
+	if r.Reject {
+		return "$var(trusted) = 0;"
+	}
+	return "$var(trusted) = 1;"
 }
 
 // peerRoute is the route that reads the certificate for the rule's peer name: an address is matched on the IP entries of the certificate.

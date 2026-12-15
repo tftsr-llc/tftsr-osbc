@@ -26,6 +26,7 @@ type Shared struct {
 	Security  Security  `json:"security"`
 	// Classification is the pair's: both nodes admit and refuse alike.
 	Classification []ClassificationRule `json:"classification,omitempty"`
+	Routing        []RoutingRule        `json:"routing,omitempty"`
 	TLSContexts    []TLSContext         `json:"tls_contexts,omitempty"`
 	Emergency      *Emergency           `json:"emergency,omitempty"`
 	LoST           *LoST                `json:"lost,omitempty"`

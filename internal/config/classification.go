@@ -98,6 +98,27 @@ func shadowed(earlier []ClassRule, r ClassRule) bool {
 	return !slices.ContainsFunc(r.Networks, func(n string) bool { return !networkWithin(n, nets) })
 }
 
+// takingRule is the rule that takes every request from the address a, or nil: the first whose sources hold it and that has no other condition. A rule
+// with a condition takes only some of the address's requests, so it is passed over when it rejects, and ends the search when it admits.
+func takingRule(rules []ClassRule, a string) *ClassRule {
+	cidr := a + "/32"
+	if isV6(a) {
+		cidr = a + "/128"
+	}
+	for i, r := range rules {
+		if len(r.Networks) != 0 && !networkWithin(cidr, r.Networks) {
+			continue
+		}
+		if len(r.Networks) != 0 && r.Transport == "" && r.Local == "" && r.TLSPeerName == "" {
+			return &rules[i]
+		}
+		if !r.Reject {
+			return nil
+		}
+	}
+	return nil
+}
+
 // refusesAll says whether the rules leave the trunk no request at all: from each of its static addresses, a reject rule without conditions is
 // reached before any rule that admits something. A trunk with a host name is also trusted at whatever the name resolves to, which is not known here.
 func refusesAll(rules []ClassRule, t Trunk) bool {
@@ -106,24 +127,7 @@ func refusesAll(rules []ClassRule, t Trunk) bool {
 	}
 	addresses := t.StaticAddresses()
 	for _, a := range addresses {
-		cidr := a + "/32"
-		if isV6(a) {
-			cidr = a + "/128"
-		}
-		refused := false
-		for _, r := range rules {
-			if len(r.Networks) != 0 && !networkWithin(cidr, r.Networks) {
-				continue
-			}
-			if !r.Reject {
-				break
-			}
-			if len(r.Networks) != 0 && r.Transport == "" && r.Local == "" && r.TLSPeerName == "" {
-				refused = true
-				break
-			}
-		}
-		if !refused {
+		if r := takingRule(rules, a); r == nil || !r.Reject {
 			return false
 		}
 	}

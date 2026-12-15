@@ -10,6 +10,7 @@
     "timers",
     "security",
     "classification",
+    "routing",
     "tls_contexts",
     "interfaces",
     "emergency",
@@ -228,6 +229,28 @@
         "name": "psap",
         "prefix": "911",
         "trunk": "psap-1"
+      }
+    ],
+    "routing": [
+      {
+        "name": "esinet-911",
+        "from_rules": [
+          "esinet"
+        ],
+        "prefix": "911",
+        "to": [
+          "psap-1"
+        ]
+      },
+      {
+        "name": "from-carrier",
+        "from_trunks": [
+          "carrier-a"
+        ],
+        "prefix": "",
+        "to": [
+          "psap-1"
+        ]
       }
     ],
     "rtpengine": {

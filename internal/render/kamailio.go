@@ -369,10 +369,15 @@ route[FLOOD] {
 	# No transaction yet while the media relay is still working on it: the call slot already holds this branch.
 	$var(fk) = $(ci{s.md5});
 	if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {
+{{- if .Rules}}
+		# With routing rules it is absorbed here: it is not read for emergency markers, so a rule could route it elsewhere and refuse it there.
+		exit;
+{{- else}}
 {{- if or .CAC .CPS}}
 		$var(retx) = 1;
 {{- end}}
 		return;
+{{- end}}
 	}
 {{- if .Emergency}}
 	# An emergency call (a marker from an eligible address) has its own cap and spends neither the per-source nor
@@ -2457,6 +2462,7 @@ type mainData struct {
 	Failover                                                              bool     // a trunk has alternate addresses: the dispatcher module
 	TLSAlt                                                                bool     // a TLS trunk has alternate addresses: each address has its own certificate check
 	CAC                                                                   bool     // a trunk has max_calls
+	Rules                                                                 bool     // routing rules are set
 	Preempt                                                               bool     // a capped trunk has preemption
 	PreemptTables, PreemptReason, PreemptStart, PreemptEnd, PreemptRoutes string
 	CPS                                                                   bool // a trunk has max_cps
@@ -2598,6 +2604,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0
+	d.Rules = len(c.Routing) > 0
 	d.Preempt = preemptOn(c)
 	if d.Preempt {
 		d.PreemptTables, d.PreemptReason = preemptTables(c, d.SlotAfter, d.DMQ), preemptReason
@@ -2693,6 +2700,9 @@ func routes(c config.Config) string {
 		}
 		lengths[len(r.Prefix)] = true
 	}
+	for _, r := range plan.Rules {
+		used[r.To[0]] = true
+	}
 	var lens []int
 	for l := range lengths {
 		lens = append(lens, l)
@@ -2705,21 +2715,26 @@ func routes(c config.Config) string {
 		// The call as the caller sent it, for the default trunk if the one chosen cannot take it; not yet marked as one that may overflow later.
 		b.WriteString("\t$var(lovf) = 0;\n\tif ($var(lostcall) == 1) {\n\t\t$var(oru) = $ru;\n\t}\n")
 	}
-	if len(rs) > 0 {
+	if len(rs)+len(plan.Rules) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
 		if c.LoST != nil {
 			b.WriteString("\tif ($var(lostcall) == 0) {\n")
 		}
 		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
-		b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
+		b.WriteString(ruleTests(plan, c.Emergency != nil))
+		if len(rs) > 0 {
+			b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
+		}
 		for i, l := range lens {
 			guard := ""
-			if i > 0 {
+			if i > 0 || len(plan.Rules) > 0 {
 				guard = "$var(found) == 0 && "
 			}
 			fmt.Fprintf(&b, "\t\tif (%s$var(nl) >= %d) {\n\t\t\t$var(pfx) = $(var(num){s.substr,0,%d});\n\t\t\tif ($sht(routes=>$var(pfx)) != $null) {\n\t\t\t\t$var(rt) = $sht(routes=>$var(pfx));\n\t\t\t\t$var(found) = 1;\n\t\t\t}\n\t\t}\n", guard, l, l)
 		}
-		b.WriteString("\t}\n")
+		if len(rs) > 0 {
+			b.WriteString("\t}\n")
+		}
 		if c.LoST != nil {
 			b.WriteString("\t}\n")
 		}
@@ -2821,7 +2836,7 @@ func routes(c config.Config) string {
 		b.WriteString("}\n")
 	}
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
-	b.WriteString(classTests(plan))
+	b.WriteString(classTests(plan, trustVerdict))
 	b.WriteString("\tif ($sht(trusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
 	if multi {
 		b.WriteString("\t$var(sk) = $si + \"@\" + $Ri;\n\tif ($sht(trusted=>$var(sk)) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
@@ -2834,6 +2849,7 @@ func routes(c config.Config) string {
 		fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n", n)
 	}
 	b.WriteString("}\n")
+	b.WriteString(groupRoute(c, plan))
 	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {
 		b.WriteString("\n# $var(esrc) = 1 when the packet's source is an address written in the configuration as eligible to mark\n# emergency calls, and $var(eid) names the matching entry (the address, or the range as a whole). Table lookups and\n# subnet tests only: no resolver, and an address a name resolved to never matches.\nroute[EMERG_SRC] {\n\t$var(esrc) = 0;\n")
