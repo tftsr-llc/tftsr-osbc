@@ -2805,6 +2805,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 			}
 		}
 	}
+	if c.MSRP != nil {
+		sc, err := msrpSidecarConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files[MSRPConfigFile] = sc
+	}
 	if c.I3Logging != nil {
 		sc, err := i3ServiceConfig(c)
 		if err != nil {

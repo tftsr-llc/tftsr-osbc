@@ -222,7 +222,6 @@
       "workers": 8
     },
     "msrp": {
-      "control": "127.0.0.1:9100",
       "port": 2900,
       "max_sessions": 500,
       "max_message_bytes": 4096,

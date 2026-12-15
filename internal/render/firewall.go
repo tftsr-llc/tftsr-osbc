@@ -228,7 +228,7 @@ func carries(l config.Interface, what string) bool {
 	return false
 }
 
-// signalingRules lets the SIP ports in on every listen address that is one of this link's.
+// signalingRules lets the SIP ports (and the MSRP relay's port, with the msrp section) in on every listen address that is one of this link's.
 func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 	var out []string
 	for _, la := range c.Listen.All() {
@@ -248,6 +248,9 @@ func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 		}
 		if t := ports(c.Listen.TCPPort, c.Listen.TLSPort); t != "" {
 			out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %s accept", fam, a, t))
+		}
+		if c.MSRP != nil {
+			out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %d accept", fam, a, c.MSRP.RelayPort()))
 		}
 	}
 	return out

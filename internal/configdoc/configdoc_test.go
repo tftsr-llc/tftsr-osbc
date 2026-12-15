@@ -77,7 +77,7 @@ func full() config.Config {
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
-	c.MSRP = &config.MSRP{Control: "127.0.0.1:9100", Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}}
+	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}}
 	c.Trunks[0].MSRP = true
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,

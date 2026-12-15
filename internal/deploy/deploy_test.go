@@ -966,3 +966,32 @@ func TestTheSidecarsFilesAreReadableByItsGroupOnly(t *testing.T) {
 		}
 	}
 }
+
+// The MSRP sidecar's configuration is read by its group alone, and goes when the section does.
+func TestTheMSRPSidecarsFileIsReadableByItsGroupOnly(t *testing.T) {
+	var asked []string
+	old, oldRoot, oldHas := setGroup, groupRoot, hasGroup
+	t.Cleanup(func() { setGroup, groupRoot, hasGroup = old, oldRoot, oldHas })
+	setGroup = func(_ *os.File, group string) error { asked = append(asked, group); return nil }
+	hasGroup = func(os.FileInfo, string) bool { return true }
+	root := t.TempDir()
+	groupRoot = root
+	f := files()
+	f[render.MSRPConfigFile] = "{}\n"
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != "osbc-msrp" {
+		t.Errorf("groups set: %v", asked)
+	}
+	fi, err := os.Stat(filepath.Join(root, "etc/osbc-msrp/osbc.json"))
+	if err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("%v %v", fi, err)
+	}
+	if _, err := Install(root, files()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "etc/osbc-msrp/osbc.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the file is left: %v", err)
+	}
+}

@@ -3,6 +3,8 @@
 // Command osbc-msrp is the MSRP relay of text-to-911 and RCS (internal/msrp, docs/MSRP.md). The signalling service opens and ends sessions on a loopback
 // address; the peers connect to the listen addresses, which are service addresses of the SBC.
 //
+//	osbc-msrp check -config FILE
+//	osbc-msrp [run] -config FILE
 //	osbc-msrp [run] [-control ADDR:PORT] [-listen ADDR:PORT[,ADDR:PORT...]] [-max-sessions N] [-max-message BYTES]
 package main
 
@@ -56,7 +58,9 @@ func loopback(addr string) bool {
 
 // realMain returns 2 for a mistake in the arguments (the unit does not restart on it) and 1 for anything else.
 func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "run" {
+	check := false
+	if len(args) > 0 && (args[0] == "run" || args[0] == "check") {
+		check = args[0] == "check"
 		args = args[1:]
 	}
 	fs := flag.NewFlagSet("osbc-msrp", flag.ContinueOnError)
@@ -65,12 +69,45 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	listen := fs.String("listen", defaultListen, "the addresses the peers connect to, separated by commas")
 	maxSessions := fs.Int("max-sessions", msrp.DefaultConfig.MaxSessions, "the most sessions at once")
 	maxMessage := fs.Int64("max-message", msrp.DefaultConfig.MaxMessage, "the most bytes of one message")
+	confFile := fs.String("config", "", "a configuration file (written by the SBC), instead of the other options")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(stderr, "osbc-msrp: no arguments are taken, only options")
 		return 2
+	}
+	var types []string
+	if check && *confFile == "" {
+		_, _ = fmt.Fprintln(stderr, "osbc-msrp: check needs -config")
+		return 2
+	}
+	if *confFile != "" {
+		if fs.NFlag() != 1 {
+			_, _ = fmt.Fprintln(stderr, "osbc-msrp: -config takes no other option")
+			return 2
+		}
+		f, err := os.Open(*confFile)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
+			return 2
+		}
+		sc, err := msrp.ParseServiceConfig(f)
+		_ = f.Close()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-msrp: the configuration file:", err)
+			return 2
+		}
+		if check {
+			return 0
+		}
+		*control, *listen, types = sc.Control, strings.Join(sc.Listen, ","), sc.ContentTypes
+		if sc.MaxSessions != 0 {
+			*maxSessions = sc.MaxSessions
+		}
+		if sc.MaxMessageBytes != 0 {
+			*maxMessage = sc.MaxMessageBytes
+		}
 	}
 	fail := func(rc int, err error) int {
 		_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
@@ -100,6 +137,9 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	cfg.MaxSessions = *maxSessions
 	cfg.MaxMessage = *maxMessage
 	cfg.OwnAddresses = own
+	if len(types) > 0 {
+		cfg.ContentTypes = types
+	}
 	relay := msrp.NewRelay(cfg) //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
 	defer relay.Close()
 	var lc net.ListenConfig
@@ -115,7 +155,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 			}
 		}()
 	}
-	cln, err := lc.Listen(ctx, "tcp", *control)
+	cln, err := controlListener(ctx, *control)
 	if err != nil {
 		return fail(1, err)
 	}

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Makes the MSRP relay what its installed configuration says (docs/MSRP.md), run by osbc-msrp-setup.service after the apply helper has written
+# /etc/osbc-msrp. With a configuration: it is checked by the relay itself, the control port is held and the service restarted. Without one: the port is given up
+# (nothing calls it any more).
+set -eu
+bin=${OSBC_MSRP_BIN:-/usr/sbin/osbc-msrp}
+conf=${OSBC_MSRP_CONFIG:-/etc/osbc-msrp/osbc.json}
+
+if [ ! -f "$conf" ]; then
+    systemctl stop osbc-msrp.socket osbc-msrp.service
+    exit 0
+fi
+"$bin" check -config "$conf"
+# the port first: the signalling service must never call a port that nobody holds
+systemctl start osbc-msrp.socket
+systemctl restart osbc-msrp.service

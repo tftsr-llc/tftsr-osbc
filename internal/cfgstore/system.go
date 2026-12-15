@@ -59,6 +59,9 @@ var restartJournalCommand = []string{"/usr/bin/systemctl", "start", "osbc-journa
 // network to resolve the servers' names with and does not write unit drop-ins.
 var lostSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-lost-setup.service"}
 
+// msrpSetupCommand runs the unit that makes the MSRP relay what its installed configuration says (packaging/sbc/osbc-msrp-setup).
+var msrpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-msrp-setup.service"}
+
 // i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
@@ -131,6 +134,9 @@ type SystemApplier struct {
 	// not (osbc-lost-setup.service). It runs before the signalling service that calls the sidecar is restarted, and after the restart that stops calling
 	// it. Nil does nothing.
 	LoSTSetup func(context.Context) error
+	// MSRPSetup makes the MSRP relay what the installed file says: running when its configuration is there, stopped when it is not
+	// (osbc-msrp-setup.service). The same order as the LoST sidecar's applies: before the signalling service is restarted, and after it where it goes.
+	MSRPSetup func(context.Context) error
 	// I3Setup does the same for the logging service (osbc-i3log-setup.service).
 	I3Setup func(context.Context) error
 
@@ -157,6 +163,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		HAService:         haService,
 		RestartJournal:    func(ctx context.Context) error { return run(ctx, restartJournalCommand) },
 		LoSTSetup:         func(ctx context.Context) error { return run(ctx, lostSetupCommand) },
+		MSRPSetup:         func(ctx context.Context) error { return run(ctx, msrpSetupCommand) },
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 	}
 }
@@ -349,6 +356,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.
 	sides := []*sidecar{
 		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
+		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: []string{render.MSRPConfigFile}, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
 		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
 	}
 	for _, s := range sides {
@@ -356,12 +364,13 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	}
 	// The LoST sidecar sends to the logging service's port: the service is set up first where it is wanted (the port is held before the sidecar can send)
 	// and last where it goes (the sidecar stops sending before the port is let go).
-	lostSide, i3Side := sides[0], sides[1]
+	lostSide, i3Side := sides[0], sides[2]
+	msrpSide := sides[1]
 	portFirst := func(held bool) {
 		if held {
-			sides = []*sidecar{i3Side, lostSide}
+			sides = []*sidecar{i3Side, lostSide, msrpSide}
 		} else {
-			sides = []*sidecar{lostSide, i3Side}
+			sides = []*sidecar{lostSide, msrpSide, i3Side}
 		}
 	}
 	portFirst(c.I3Logging != nil)
