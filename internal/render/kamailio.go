@@ -166,14 +166,18 @@ loadmodule "exec.so"
 loadmodule "rtimer.so"
 {{- end}}
 loadmodule "rtpengine.so"
+{{- if or .LoST .MSRP}}
+# The sidecars on the loopback (LoST: docs/LOST.md; the MSRP relay: docs/MSRP.md) are asked with http_client. A reply is stored whole (the MSRP relay's, one line of hex, is some
+# hundred bytes: LoST's is a trunk name).
+loadmodule "http_client.so"
+modparam("http_client", "timeout_mode", 2)
+modparam("http_client", "connection_timeout", {{.HTTPTimeoutMS}})
+modparam("http_client", "httpredirect", 0)
+modparam("http_client", "query_maxdatasize", {{.HTTPMaxData}})
+{{- end}}
 {{- if .LoST}}
 # LoST routing (docs/LOST.md): the INVITE is handed to the lost workers (sworker), which ask the sidecar and wait for its answer (http_client).
 loadmodule "sworker.so"
-loadmodule "http_client.so"
-modparam("http_client", "timeout_mode", 2)
-modparam("http_client", "connection_timeout", {{.LoSTTimeoutMS}})
-modparam("http_client", "httpredirect", 0)
-modparam("http_client", "query_maxdatasize", 256)
 # A sanity check that fails returns to the script, which ends the request itself and gives a worker's place back (see route[LOST_DONE]).
 modparam("sanity", "autodrop", 0)
 # lostq: the calls handed over, by a hash of Call-ID, branch and source: 1 waiting for the answer, 2 cancelled while waiting, 3 done, 4 ended by the
@@ -1469,6 +1473,10 @@ route[ENDCALL] {
 		rtpengine_delete();
 		$dlg_var(media_end) = "1";
 	}
+{{- if .MSRP}}
+	$var(msid) = $dlg_var(msrp_sid);
+	route(MSRP_END);
+{{- end}}
 {{- if .TLSTrunks}}
 	route(TLSCTX);
 {{- end}}
@@ -1525,6 +1533,92 @@ route[MP_JOIN] {
 		$var(mpbad) = 1;
 	}
 }
+
+{{- if .MSRP}}
+# route[MSRP_OFFER]: the call's first INVITE has one MSRP stream and the trunk takes MSRP (docs/MSRP.md). The relay reads the description as it was sent (it checks it and writes
+# its own: its address, port and path, the roles, the types), and what it writes is the body that goes to the trunk. The caller's address for the relay is the one the INVITE
+# came from ($si), never what the INVITE says. A reply the relay does not give (an offer it refuses, no answer) refuses the call here. The reply is one line of hex
+# ("<call>:<bytes>"): the client keeps one line only.
+route[MSRP_OFFER] {
+	$var(mh) = "Content-Type: application/sdp\r\nX-Reply-Format: hex\r\nX-Caller-Source: " + $si + "\r\nX-Caller-Local: " + $Ri + "\r\nX-Trunk-Allow: " + $var(msrpallow) + "\r\nX-Trunk-Local: " + $var(msrptloc);
+	$var(mrep) = "";
+	$var(msid) = "";
+	$var(mok) = 0;
+	$var(mrc) = http_client_query("{{.MSRPURL}}/v1/calls", "$rb", "$var(mh)", "$var(mrep)");
+	if ($var(mrc) == 200 && $var(mrep) =~ "^[a-z2-7]+:[0-9a-f]+$") {
+		$var(msid) = $(var(mrep){s.select,0,:});
+		$var(msdp) = $(var(mrep){s.select,1,:}{s.decode.hexa});
+		if (set_body("$var(msdp)", "application/sdp") && msg_apply_changes()) {
+			$dlg_var(msrp) = "1";
+			$dlg_var(msrp_sid) = $var(msid);
+			$var(mok) = 1;
+		} else {
+			route(MSRP_END);
+		}
+	}
+	if ($var(mok) != 1) {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "MSRP offer from $si refused ($var(mrc))\n");
+		}
+		$sht(calls=>$var(ckey)) = $null;
+{{- if $.I3ElementID}}
+		route(I3_END);
+{{- end}}
+		# an HTTP status is 100 or more: below it is the client's own failure (no connection to the relay)
+		if ($var(mrc) == 503 || $var(mrc) < 100) {
+			sl_send_reply("503", "Media Unavailable");
+		} else {
+			sl_send_reply("488", "Not Acceptable Here");
+		}
+		exit;
+	}
+}
+
+# route[MSRP_ANSWER]: the trunk's answer to an MSRP call (a reply with an SDP, 1xx but 100, or 2xx). The relay answers once, so what the caller was given is given again to a later
+# reply (the 200 after a 183 with an SDP, a retransmission). An answer the relay does not take is no answer: the reply is refused like any other refused answer
+# (a provisional one is dropped, a final one ends the call at the caller's ACK).
+route[MSRP_ANSWER] {
+	if ($dlg_var(msrp_ans) != $null) {
+		set_body("$dlg_var(msrp_ans)", "application/sdp");
+		return;
+	}
+	$var(msid) = $dlg_var(msrp_sid);
+	$var(mh) = "Content-Type: application/sdp\r\nX-Reply-Format: hex";
+	$var(mrep) = "";
+	$var(mok) = 0;
+	if ($var(msid) =~ "^[a-z2-7]+$") {
+		$var(mrc) = http_client_query("{{.MSRPURL}}/v1/calls/$var(msid)/answer", "$rb", "$var(mh)", "$var(mrep)");
+		if ($var(mrc) == 200 && $var(mrep) =~ "^[0-9a-f]+$") {
+			$var(msdp) = $(var(mrep){s.decode.hexa});
+			if (set_body("$var(msdp)", "application/sdp") && msg_apply_changes()) {
+				$dlg_var(msrp_ans) = $var(msdp);
+				$var(mok) = 1;
+			}
+		}
+	}
+	if ($var(mok) != 1) {
+		$var(ok) = 0;
+		route(LOG_OK_R);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "the answer of $si to an MSRP call was refused ($var(mrc))\n");
+		}
+		route(MSRP_END);
+		if (status =~ "^1") {
+			drop;
+		}
+		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+	}
+}
+
+# route[MSRP_END]: the call's session ends in the relay ($var(msid), the call's; none is none). Said on every path a call ends by; ending twice is no error.
+route[MSRP_END] {
+	if ($var(msid) =~ "^[a-z2-7]+$") {
+		$var(mend) = "";
+		$var(merc) = http_client_query("{{.MSRPURL}}/v1/calls/$var(msid)/end", "end", "Content-Type: text/plain", "$var(mend)");
+	}
+}
+{{- end}}
 
 # $var(sdp) = 1 when the message carries an SDP, as the body or as a part of a multipart body
 # (mixed, related, alternative...).
@@ -1743,6 +1837,20 @@ route[RELAY] {
 		sl_send_reply("415", "Unsupported Media Type");
 		exit;
 	}
+{{- if .MSRP}}
+	# A call the MSRP relay holds takes no other description: its media is the relay's session, and the media relay knows nothing of it.
+	if ($dlg_var(msrp) == "1" && $var(sdp) == 1 && has_totag() && is_method("INVITE|UPDATE|PRACK|ACK")) {
+		if (!is_method("ACK")) {
+			sl_send_reply("488", "Not Acceptable Here");
+		}
+		exit;
+	}
+	# The call's first INVITE with an MSRP stream, to a trunk that took the flag: the relay reads the description, checks it and writes the one that goes on.
+	# Any other message with MSRP in it is refused below, as ever.
+	if ($var(sdp) == 1 && is_method("INVITE") && !has_totag() && $var(msrpok) == 1 && $var(multisdp) == 0 && has_body("application/sdp") && $rb =~ "(^|\n)m=message ") {
+		route(MSRP_OFFER);
+	} else
+{{- end}}
 	if (is_method("INVITE|UPDATE|PRACK|ACK") && $var(sdp) == 1) {
 		# Fail closed: never relay an SDP the media relay did not process, or the caller's
 		# internal media addresses leak to the trunk. This covers every multipart type.
@@ -2075,6 +2183,11 @@ onreply_route[MEDIA_REPLY] {
 			drop;
 		}
 		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+{{- if .MSRP}}
+	} else if ($dlg_var(msrp) == "1" && $var(sdp) == 1 && is_method("INVITE") && status =~ "^[12]" && status != 100) {
+		# The answer of the trunk to an MSRP call goes to the relay, which writes the one for the caller.
+		route(MSRP_ANSWER);
+{{- end}}
 	} else if ($var(sdp) == 1) {
 		if (status =~ "^[3-9]") {
 			# An error reply's SDP describes media that was never established. rtpengine_manage
@@ -2412,7 +2525,7 @@ failure_route[MEDIA_FAIL] {
 {{- if .LoSTOverflow}}
 	# A call routed by location whose chosen trunk (and its alternate addresses) answered 408, 500, 503 or 504 (a proxy in front of the PSAP says 500 and 504
 	# for what a PSAP says 503 and 408), or not at all, and has not rung goes to the default trunk, once (route[LOST_MOVE]). A cancelled call is sent nowhere.
-	if ($dlg_var(lovf) == "1" && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"))) {
+	if ($dlg_var(lovf) == "1" && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || t_check_status("408|500|503|504"))) {
 		route(LOST_MOVE);
 		if ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");
@@ -2434,7 +2547,7 @@ failure_route[MEDIA_FAIL] {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one that can take it (route[ROUTE_MOVE]) when this one did not answer,
 	# or answered one of the rule's replies, and has not rung. A cancelled call is sent nowhere.
-	if ($dlg_var(rn1) != $null && is_method("INVITE") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}})) {
+	if ($dlg_var(rn1) != $null && is_method("INVITE"){{if .MSRP}} && $dlg_var(msrp) != "1"{{end}} && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout(){{if not .NoProgMS}} && !t_branch_replied(){{end}}) || {{.RouteReplies}})) {
 		route(ROUTE_MOVE);
 		while ($var(ovok) == 1) {
 			t_on_failure("MEDIA_FAIL");
@@ -2462,6 +2575,11 @@ failure_route[MEDIA_FAIL] {
 	if (isflagset(1) || $dlg_var(media) == "1") {
 		rtpengine_delete();
 	}
+{{- if .MSRP}}
+	# A call the relay held and no trunk took (a call that moves to another address of the trunk left above)
+	$var(msid) = $dlg_var(msrp_sid);
+	route(MSRP_END);
+{{- end}}
 	# A late-offer session (created by a reply): a local timeout or a final reply under another tag
 	# runs no reply-route delete that matches, so release it here under the tag it was created with.
 	if ($dlg_var(media) == "2") {
@@ -2534,6 +2652,11 @@ event_route[dialog:end] {
 	if ($dlg_var(media) == "2" && $dlg_var(m_tag) != $null) {
 		rtpengine_delete("call-id=$dlg(callid) from-tag=$dlg_var(m_tag)");
 	}
+{{- if .MSRP}}
+	# the relay's session of an MSRP call (its own idle time ends one this does not reach)
+	$var(msid) = $dlg_var(msrp_sid);
+	route(MSRP_END);
+{{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
 {{- if .Preempt}}
 {{.PreemptEnd}}
@@ -2598,6 +2721,9 @@ type mainData struct {
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
 	LoSTURL                                                               string
+	MSRP                                                                  bool     // the MSRP relay is on (docs/MSRP.md)
+	MSRPURL                                                               string   // its call interface on the loopback
+	HTTPTimeoutMS, HTTPMaxData                                            int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
 	I3ElementRe                                                           string   // the same, as a regular expression
 	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
 	CapProfiles                                                           string   // the dialog profiles: every call's (licenseProfile) and those of the capped trunks
@@ -2701,6 +2827,10 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		// lower case, as i3log.MakeURN writes it: the same identifier on every node whatever case the configuration used
 		d.I3ElementID = strings.ToLower(c.I3Logging.ElementID)
 		d.I3ElementRe = strings.ReplaceAll(d.I3ElementID, ".", "[.]")
+	}
+	d.HTTPTimeoutMS, d.HTTPMaxData = lostQueryTimeoutMS, 256
+	if c.MSRP != nil {
+		d.MSRP, d.MSRPURL, d.HTTPMaxData = true, "http://"+config.MSRPControl, 4096
 	}
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
@@ -3195,6 +3325,9 @@ func dispatchInit(c config.Config) string {
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
+	if c.MSRP != nil {
+		b.WriteString("\t$var(msrpok) = 0;\n") // a trunk that takes MSRP says so below
+	}
 	if len(c.Listen.All()) > 1 {
 		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
 	}
@@ -3238,6 +3371,10 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(tlsSelection(t))
 	if f := mediaFlags(t); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
+	}
+	if c.MSRP != nil && t.MSRP {
+		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows
+		fmt.Fprintf(&b, "\t\t$var(msrpok) = 1;\n\t\t$var(msrpallow) = \"%s\";\n\t\t$var(msrptloc) = \"%s\";\n", strings.Join(sourcesOf(t), ","), t.Local(c.Listen))
 	}
 	if set := failoverSet(c, t.Name); set > 0 {
 		b.WriteString(failoverSelect(c, set, t))

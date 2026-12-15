@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+// MSRP calls through the SBC (docs/MSRP.md): a caller and a trunk that speak MSRP, the relay between them. The caller and the trunk are this tool, at one address (the
+// container's), so what is looked at is what the descriptions say and which paths and ports are in them, not who the address is.
+//
+//	msrp-call           a call with an MSRP stream: the descriptions each side gets name only the relay, a text crosses each way, the hang-up ends the session
+//	msrp-status         the INVITE with an MSRP stream: prints the first final status and whether the trunk saw the INVITE
+//	msrp-audio-too      the same with an audio stream beside the MSRP one
+//	msrp-bad-answer     the trunk answers with a role the offer does not allow: the caller must get no MSRP, and the call must end
+//	msrp-cancel         the caller cancels before the trunk answers
+//	msrp-reinvite       an established call is re-offered, with audio and with MSRP: both refused
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
+)
+
+const (
+	msrpCallerPort = 7000
+	msrpTrunkPort  = 7100
+)
+
+func (e *env) msrpScenario(name string) (string, bool) {
+	switch name {
+	case "msrp-call":
+		return e.msrpCall(), true
+	case "msrp-status":
+		return e.msrpStatus(false), true
+	case "msrp-audio-too":
+		return e.msrpStatus(true), true
+	case "msrp-bad-answer":
+		return e.msrpBadAnswer(), true
+	case "msrp-cancel":
+		return e.msrpCancel(), true
+	case "msrp-reinvite":
+		return e.msrpReinvite(), true
+	}
+	return "", false
+}
+
+func msrpDoc(ip string, port int, session, setup string) string {
+	return msrp.SDP{SessID: "1", SessVer: "1"}.Render(ip, port, msrp.URI{Host: ip, Port: port, Session: session}, setup, []string{"text/plain"})
+}
+
+// msrpPeer is one end of an MSRP connection to the relay.
+type msrpPeer struct {
+	conn net.Conn
+	r    *bufio.Reader
+	me   msrp.URI
+	to   msrp.URI
+	n    int
+}
+
+func msrpDial(host string, port int, me, to msrp.URI) (*msrpPeer, error) {
+	c, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(context.Background(), "tcp", net.JoinHostPort(host, fmt.Sprint(port)))
+	if err != nil {
+		return nil, err
+	}
+	return &msrpPeer{conn: c, r: bufio.NewReader(c), me: me, to: to}, nil
+}
+
+func (m *msrpPeer) send(msgID, body string) error {
+	m.n++
+	f := &msrp.Frame{TID: fmt.Sprintf("p%s%d", m.me.Session, m.n), Method: "SEND", Flag: '$'}
+	f.Set("To-Path", m.to.String())
+	f.Set("From-Path", m.me.String())
+	f.Set("Message-ID", msgID)
+	if body != "" {
+		f.Set("Byte-Range", fmt.Sprintf("1-%d/%d", len(body), len(body)))
+		f.Set("Content-Type", "text/plain")
+		f.Body = []byte(body)
+	}
+	_ = m.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_, err := f.WriteTo(m.conn)
+	return err
+}
+
+func (m *msrpPeer) read() (*msrp.Frame, error) {
+	_ = m.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	return msrp.ReadFrame(m.r, msrp.DefaultLimits)
+}
+
+// bind connects the leg: the empty SEND, and the relay's 200.
+func (m *msrpPeer) bind() error {
+	if err := m.send("bind"+m.me.Session, ""); err != nil {
+		return err
+	}
+	f, err := m.read()
+	if err != nil {
+		return err
+	}
+	if f.Status != 200 {
+		return fmt.Errorf("bind answered %d", f.Status)
+	}
+	return nil
+}
+
+// trunkBody replies to a request of the SBC with a body of the trunk's own.
+func (e *env) trunkReplyBody(req, status, tag, body string) {
+	r := strings.ReplaceAll(reply(req, status, tag, true), "TRUNKIP", e.ip)
+	head, _, _ := strings.Cut(r, "\r\n\r\n")
+	e.lastTrunkMsg = fixLength(head + "\r\n\r\n" + body)
+	e.trunk.send(sbcPort, e.lastTrunkMsg)
+}
+
+func (e *env) msrpInvite(id string, offer string) (c *call, inv string) {
+	c = &call{id: id, fromTag: "f" + id, ip: e.ip, sdpBody: offer}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	return c, ""
+}
+
+func (e *env) msrpCall() string {
+	c, _ := e.msrpInvite("ms1", msrpDoc(e.ip, msrpCallerPort, "callersess", "active"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE: " + firstLine(e.caller.recvMatching(time.Second, isStatus("4")))
+	}
+	toTrunk, err := msrp.ParseSDP(bodyOf(inv))
+	if err != nil {
+		return "FAIL the trunk's offer: " + err.Error()
+	}
+	// what the trunk is offered names the relay and nothing of the caller
+	if b := bodyOf(inv); strings.Contains(b, "callersess") || strings.Contains(b, fmt.Sprint(":", msrpCallerPort)) || strings.Contains(b, fmt.Sprint(" ", msrpCallerPort, " ")) {
+		return "FAIL the caller's path is in the trunk's offer: " + b
+	}
+	if toTrunk.Setup != "passive" || toTrunk.Port == msrpCallerPort || len(toTrunk.Path) != 1 {
+		return fmt.Sprintf("FAIL the trunk's offer: %+v", toTrunk)
+	}
+	e.trunkReplyBody(inv, "200 OK", "ttms1", msrpDoc(e.ip, msrpTrunkPort, "trunksess", "active"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL the caller got no 200"
+	}
+	toCaller, err := msrp.ParseSDP(bodyOf(ok200))
+	if err != nil {
+		return "FAIL the caller's answer: " + err.Error()
+	}
+	if b := bodyOf(ok200); strings.Contains(b, "trunksess") || strings.Contains(b, fmt.Sprint(":", msrpTrunkPort)) || strings.Contains(b, fmt.Sprint(" ", msrpTrunkPort, " ")) {
+		return "FAIL the trunk's path is in the caller's answer: " + b
+	}
+	if toCaller.Setup != "passive" || len(toCaller.Path) != 1 || toCaller.Path[0] == toTrunk.Path[0] {
+		return fmt.Sprintf("FAIL the caller's answer: %+v", toCaller)
+	}
+	rr := rrs[0]
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms1", 1, []string{rr}, ""))
+	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		return "FAIL the trunk got no ACK"
+	}
+
+	callerMe := msrp.URI{Host: e.ip, Port: msrpCallerPort, Session: "callersess"}
+	trunkMe := msrp.URI{Host: e.ip, Port: msrpTrunkPort, Session: "trunksess"}
+	cp, err := msrpDial(e.ip, toCaller.Port, callerMe, toCaller.Path[0])
+	if err != nil {
+		return "FAIL the caller cannot connect: " + err.Error()
+	}
+	tp, err := msrpDial(e.ip, toTrunk.Port, trunkMe, toTrunk.Path[0])
+	if err != nil {
+		return "FAIL the trunk cannot connect: " + err.Error()
+	}
+	if err := cp.bind(); err != nil {
+		return "FAIL caller bind: " + err.Error()
+	}
+	if err := tp.bind(); err != nil {
+		return "FAIL trunk bind: " + err.Error()
+	}
+	// caller to trunk
+	if err := cp.send("m1", "help, I am at 12 Main"); err != nil {
+		return "FAIL " + err.Error()
+	}
+	got, err := tp.read()
+	if err != nil || string(got.Body) != "help, I am at 12 Main" || got.Get("To-Path") != trunkMe.String() || got.Get("From-Path") != toTrunk.Path[0].String() {
+		return fmt.Sprintf("FAIL at the trunk: %v %+v", err, got)
+	}
+	// trunk to caller
+	if err := tp.send("m2", "send a unit"); err != nil {
+		return "FAIL " + err.Error()
+	}
+	var back *msrp.Frame
+	for i := 0; i < 2; i++ { // the 200 of the first message may come first
+		if back, err = cp.read(); err != nil || back.Method == "SEND" {
+			break
+		}
+	}
+	if err != nil || back == nil || string(back.Body) != "send a unit" || back.Get("To-Path") != callerMe.String() || back.Get("From-Path") != toCaller.Path[0].String() {
+		return fmt.Sprintf("FAIL at the caller: %v %+v", err, back)
+	}
+
+	e.caller.send(sbcPort, c.request("BYE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms1", 2, []string{rr}, ""))
+	bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE"))
+	if bye == "" {
+		return "FAIL the BYE did not arrive"
+	}
+	e.trunkReply(bye, "200 OK", "", false)
+	if e.caller.recvMatching(3*time.Second, isStatus("200")) == "" {
+		return "FAIL no 200 to the BYE"
+	}
+	// the session ends with the call: the connections close
+	_ = cp.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := cp.r.ReadByte(); err == nil || strings.Contains(err.Error(), "timeout") {
+		return fmt.Sprintf("FAIL the caller's connection stays: %v", err)
+	}
+	return "OK"
+}
+
+// msrpStatus offers an MSRP stream (with an audio one beside it for audio=true) and prints the first final status and whether the trunk saw the INVITE.
+func (e *env) msrpStatus(audio bool) string {
+	offer := msrpDoc(e.ip, msrpCallerPort, "callersess", "active")
+	if audio {
+		offer += "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	}
+	e.msrpInvite("ms2", offer)
+	st := ""
+	for _, m := range []string{e.caller.recvMatching(4*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") })} {
+		st = firstLine(m)
+	}
+	trunk := "none"
+	if e.trunk.recvMatching(500*time.Millisecond, isRequest("INVITE")) != "" {
+		trunk = "saw"
+	}
+	return fmt.Sprintf("status=%q trunk=%s", st, trunk)
+}
+
+// msrpBadAnswer: the relay offered passive, so a trunk that answers passive too has no way to connect. The caller gets an answer without media, and the call is ended.
+func (e *env) msrpBadAnswer() string {
+	c, _ := e.msrpInvite("ms3", msrpDoc(e.ip, msrpCallerPort, "callersess", "active"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE"
+	}
+	e.trunkReplyBody(inv, "200 OK", "ttms3", msrpDoc(e.ip, msrpTrunkPort, "trunksess", "passive"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL the caller got no 200"
+	}
+	b := bodyOf(ok200)
+	empty := strings.Contains(b, "c=IN IP4 0.0.0.0") && !strings.Contains(b, "m=message")
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms3", 1, []string{rrs[0]}, ""))
+	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
+	// the SBC ends a call whose answer it refused: a BYE to each side
+	byeTrunk := e.trunk.recvMatching(4*time.Second, isRequest("BYE")) != ""
+	byeCaller := e.caller.recvMatching(4*time.Second, isRequest("BYE")) != ""
+	return fmt.Sprintf("empty=%v bye-trunk=%v bye-caller=%v", empty, byeTrunk, byeCaller)
+}
+
+func (e *env) msrpCancel() string {
+	c, _ := e.msrpInvite("ms4", msrpDoc(e.ip, msrpCallerPort, "callersess", "active"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE"
+	}
+	e.caller.send(sbcPort, c.request("CANCEL", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	if cx := e.trunk.recvMatching(3*time.Second, isRequest("CANCEL")); cx != "" {
+		e.trunkReply(cx, "200 OK", "", false)
+	}
+	e.trunkReply(inv, "487 Request Terminated", "ttms4", false)
+	st := firstLine(e.caller.recvMatching(3*time.Second, isStatus("487")))
+	return "status=" + st
+}
+
+func (e *env) msrpReinvite() string {
+	c, _ := e.msrpInvite("ms5", msrpDoc(e.ip, msrpCallerPort, "callersess", "active"))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE"
+	}
+	e.trunkReplyBody(inv, "200 OK", "ttms5", msrpDoc(e.ip, msrpTrunkPort, "trunksess", "active"))
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL the caller got no 200"
+	}
+	rr := rrs[0]
+	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms5", 1, []string{rr}, ""))
+	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
+	out := ""
+	for i, body := range []string{"", msrpDoc(e.ip, msrpCallerPort, "callersess", "active")} {
+		c.sdpBody = body // "" is the audio offer the tool makes by default
+		e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms5", 2+i, []string{rr}, ""))
+		st := firstLine(e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") }))
+		reached := e.trunk.recvMatching(300*time.Millisecond, isRequest("INVITE")) != ""
+		out += fmt.Sprintf("%q reached=%v ", st, reached)
+	}
+	return strings.TrimSpace(out)
+}

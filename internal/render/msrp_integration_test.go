@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//go:build integration
+
+package render
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// MSRP calls through the real signalling script and the real relay, in one container (docs/MSRP.md): the caller and the trunk are siprobe (test/siprobe/msrp.go).
+
+// msrpSBC boots the SBC with the relay's section (and the flag on the first trunk when flagged), and the relay from this tree beside it unless relay is false.
+func msrpSBC(t *testing.T, flagged, relay bool, post ...func(Files)) *sbc {
+	t.Helper()
+	s := startSBCConfig(t, func(c *config.Config) {
+		c.Emergency = &config.Emergency{Numbers: []string{"911", "933"}}
+		c.MSRP = &config.MSRP{}
+		c.Trunks[0].MSRP = flagged
+	}, func(f Files) {
+		for _, p := range post {
+			p(f)
+		}
+	})
+	if !relay {
+		return s
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(120*time.Second, root, append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0"), "go", "build", "-o", filepath.Join(s.dir, "osbc-msrp"), "./cmd/osbc-msrp"); err != nil {
+		t.Fatalf("building the relay: %v\n%s", err, out)
+	}
+	s.detach("", "/work/osbc-msrp run -config /work/"+MSRPConfigFile)
+	s.waitPort("127.0.0.1", 8097)
+	return s
+}
+
+// relaySessions is how many sessions the relay holds.
+func (s *sbc) relaySessions() int {
+	s.t.Helper()
+	out, err := s.exec("curl", "-s", "-m", "3", "http://127.0.0.1:8097/v1/stats")
+	if err != nil {
+		s.t.Fatalf("stats: %v\n%s", err, out)
+	}
+	var st struct {
+		Sessions int `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		s.t.Fatalf("stats %q: %v", out, err)
+	}
+	return st.Sessions
+}
+
+// settles waits for what the end of a call frees: the relay's sessions and the call slots.
+func (s *sbc) settles(sessions int) {
+	s.t.Helper()
+	var n, slots int
+	for end := time.Now().Add(8 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		n, slots = s.relaySessions(), s.callSlots()
+		if n == sessions && slots == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			s.t.Fatalf("the relay holds %d sessions (want %d) and %d call slots (want 0)", n, sessions, slots)
+		}
+	}
+}
+
+func TestAnMSRPCallCrossesTheSBCAndEndsWithTheCall(t *testing.T) {
+	s := msrpSBC(t, true, true)
+	if got := s.probe("msrp-call"); got != "OK" {
+		t.Fatal(got)
+	}
+	s.settles(0)
+}
+
+func TestAnMSRPOfferToATrunkWithoutTheFlagIsRefused(t *testing.T) {
+	s := msrpSBC(t, false, true)
+	got := s.probe("msrp-status")
+	if !strings.Contains(got, `status="SIP/2.0 488`) || !strings.Contains(got, "trunk=none") {
+		t.Fatal(got)
+	}
+	s.settles(0)
+}
+
+func TestAnMSRPOfferWithAudioBesideItIsRefusedBeforeTheTrunkSeesIt(t *testing.T) {
+	s := msrpSBC(t, true, true)
+	got := s.probe("msrp-audio-too")
+	if !strings.Contains(got, `status="SIP/2.0 488`) || !strings.Contains(got, "trunk=none") {
+		t.Fatal(got)
+	}
+	s.settles(0)
+}
+
+func TestAnMSRPOfferIsRefusedWhenTheRelayIsDown(t *testing.T) {
+	s := msrpSBC(t, true, false)
+	got := s.probe("msrp-status")
+	if !strings.Contains(got, `status="SIP/2.0 503`) || !strings.Contains(got, "trunk=none") {
+		t.Fatal(got)
+	}
+	if n := s.callSlots(); n != 0 {
+		t.Errorf("%d call slots held", n)
+	}
+}
+
+func TestAnAnswerTheRelayRefusesEndsTheCallWithNoMediaToTheCaller(t *testing.T) {
+	s := msrpSBC(t, true, true)
+	if got := s.probe("msrp-bad-answer"); got != "empty=true bye-trunk=true bye-caller=true" {
+		t.Fatal(got)
+	}
+	s.settles(0)
+}
+
+func TestACancelledMSRPCallEndsTheRelaysSession(t *testing.T) {
+	s := msrpSBC(t, true, true)
+	if got := s.probe("msrp-cancel"); !strings.Contains(got, "487") {
+		t.Fatal(got)
+	}
+	s.settles(0)
+}
+
+func TestAnMSRPCallTakesNoOtherDescriptionLater(t *testing.T) {
+	s := msrpSBC(t, true, true)
+	got := s.probe("msrp-reinvite")
+	if strings.Count(got, `"SIP/2.0 488`) != 2 || strings.Contains(got, "reached=true") {
+		t.Fatal(got)
+	}
+}
+
+// The mutation tests: a script that does one thing less must fail the probe that looks for it.
+
+func TestProbeDetectsAnMSRPSessionThatIsNeverEnded(t *testing.T) {
+	s := msrpSBC(t, true, true, func(f Files) { weakenAll(t, f, "route(MSRP_END);", "$var(mx) = 0;") })
+	// the probe watches the caller's connection close with the call, and the relay's count shows it too
+	if got := s.probe("msrp-call"); got == "OK" && s.relaySessions() == 0 {
+		t.Fatal("the session ended without the script saying so")
+	}
+}
+
+func TestProbeDetectsATrunkWithoutTheFlagTakingMSRP(t *testing.T) {
+	s := msrpSBC(t, false, true, func(f Files) { weaken(t, f, "$var(msrpok) == 1 && ", "") })
+	s.probe("msrp-status")
+	// what refuses the call of an unflagged trunk is the flag: without it the script goes to the relay (which refuses an offer with no trunk addresses)
+	if !strings.Contains(s.read("kamailio.log"), "MSRP offer from") {
+		t.Fatal("the script did not go to the relay: the flag is not what keeps the call from it")
+	}
+}
+
+func TestProbeDetectsAnMSRPDialogTakingAnotherDescription(t *testing.T) {
+	s := msrpSBC(t, true, true, func(f Files) {
+		weaken(t, f, `$dlg_var(msrp) == "1" && $var(sdp) == 1 && has_totag() && is_method("INVITE|UPDATE|PRACK|ACK")`, "0 == 1")
+	})
+	got := s.probe("msrp-reinvite")
+	if strings.Count(got, `"SIP/2.0 488`) == 2 && !strings.Contains(got, "reached=true") {
+		t.Fatalf("the refusal of a later description is held by something else: %s", got)
+	}
+}
+
+func TestProbeDetectsAnAnswerThatIsNotGivenToTheRelay(t *testing.T) {
+	s := msrpSBC(t, true, true, func(f Files) { weaken(t, f, "route(MSRP_ANSWER);", "$var(mx) = 0;") })
+	if got := s.probe("msrp-call"); got == "OK" {
+		t.Fatal("without the relay's answer the caller still got a description it could use")
+	}
+}

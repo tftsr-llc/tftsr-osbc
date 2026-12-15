@@ -31,6 +31,8 @@ const (
 	DefaultMSRPMessageBytes = 65536
 	MaxMSRPMessageBytes     = 64 << 20
 	MaxMSRPContentTypes     = 16
+	// MaxMSRPTrunkAddresses is the most addresses a trunk for MSRP may have (its sources and its alternates): the signalling service hands them to the relay.
+	MaxMSRPTrunkAddresses = 16
 )
 
 // DefaultMSRPTypes are the content types that cross unless the section lists others. message/cpim is not among them: its inner headers carry addresses.
@@ -75,6 +77,12 @@ func (c Config) validateMSRP() error {
 			return bad("a trunk has msrp set: that needs the relay (an msrp section)")
 		}
 		return nil
+	}
+	for _, t := range c.Trunks {
+		// the relay lets only the addresses of the trunk connect to its session
+		if n := len(t.StaticAddresses()); t.MSRP && (n == 0 || n > MaxMSRPTrunkAddresses) {
+			return bad("trunk %q has msrp set: it needs 1 to %d addresses (a host that is an address, or sources), it has %d", t.Name, MaxMSRPTrunkAddresses, n)
+		}
 	}
 	if c.Emergency == nil {
 		return bad("msrp: the MSRP relay needs the emergency class (an emergency section)")

@@ -22,7 +22,11 @@ func TestMSRPAccepted(t *testing.T) {
 		"every value": func(c *Config) {
 			c.MSRP = &MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}}
 		},
-		"every trunk":              func(c *Config) { c.Trunks[1].MSRP = true },
+		"every trunk": func(c *Config) { c.Trunks[1].MSRP = true; c.Trunks[1].Sources = []string{"198.51.100.40"} },
+		"a name and its sources": func(c *Config) {
+			c.Trunks[0].Host = "carrier.example.com"
+			c.Trunks[0].Sources = []string{"203.0.113.5", "203.0.113.6"}
+		},
 		"the section and no trunk": func(c *Config) { c.Trunks[0].MSRP = false },
 	} {
 		c := msrpConfig()
@@ -58,6 +62,11 @@ func TestMSRPRefused(t *testing.T) {
 		},
 		"a content type with a dollar sign": func(c *Config) { c.MSRP.ContentTypes = []string{"text/$ru"} },
 		"no emergency class":                func(c *Config) { c.Emergency = nil },
+		// the relay lets only the addresses of the trunk connect to a session, so a trunk whose address is not known has none
+		"a trunk by name and no sources": func(c *Config) { c.Trunks[0].Host = "carrier.example.com" },
+		"a trunk with too many addresses": func(c *Config) {
+			c.Trunks[0].Sources = many(MaxMSRPTrunkAddresses+1, "198.51.100.%d")
+		},
 	} {
 		c := msrpConfig()
 		mut(&c)
