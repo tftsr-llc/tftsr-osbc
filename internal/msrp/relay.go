@@ -53,6 +53,8 @@ type Config struct {
 	DialTimeout  time.Duration
 	// MaxUnboundPerIP is the connections one address may hold that have not yet sent a frame.
 	MaxUnboundPerIP int
+	// OwnAddresses are the addresses of the SBC itself (the listen addresses): a leg is never connected to one of them, or to the address a session advertises.
+	OwnAddresses []netip.Addr
 	// MinPeerPort is the lowest port a leg the relay connects out on may go to; AllowLoopback lets it go to a loopback address (tests, a local peer).
 	MinPeerPort   int
 	AllowLoopback bool
@@ -85,15 +87,15 @@ var DefaultConfig = Config{
 
 // Stats are the counters of a relay.
 type Stats struct {
-	Sessions       int
-	Opened         uint64
-	Forwarded      uint64
-	RefusedSource  uint64 // a connection from an address outside the leg's list
-	RefusedUnknown uint64 // a connection or a request for a session the relay does not hold
-	RefusedPolicy  uint64 // content type, size, method or message that is not allowed
-	RefusedRate    uint64
-	TimedOut       uint64
-	DialFailed     uint64
+	Sessions       int    `json:"sessions"`
+	Opened         uint64 `json:"opened"`
+	Forwarded      uint64 `json:"forwarded"`
+	RefusedSource  uint64 `json:"refused_source"`  // a connection from an address outside the leg's list
+	RefusedUnknown uint64 `json:"refused_unknown"` // a connection or a request for a session the relay does not hold
+	RefusedPolicy  uint64 `json:"refused_policy"`  // content type, size, method or message that is not allowed
+	RefusedRate    uint64 `json:"refused_rate"`
+	TimedOut       uint64 `json:"timed_out"`
+	DialFailed     uint64 `json:"dial_failed"`
 }
 
 // LegSpec describes one side of a session.
@@ -231,11 +233,20 @@ func (r *Relay) Serve(ln net.Listener) error {
 	}
 	r.lns = append(r.lns, ln)
 	r.mu.Unlock()
+	var pause time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			// out of descriptors or the like: wait and try again, as net/http does; only a closed listener ends the loop
+			var ne net.Error
+			if errors.As(err, &ne) && !errors.Is(err, net.ErrClosed) && (ne.Timeout() || isTemporary(ne)) {
+				pause = min(max(2*pause, 5*time.Millisecond), time.Second)
+				time.Sleep(pause)
+				continue
+			}
 			return err
 		}
+		pause = 0
 		ip := remoteIP(c)
 		r.mu.Lock()
 		over := r.unbound >= r.cfg.MaxUnbound || r.perIP[ip] >= r.cfg.MaxUnboundPerIP
@@ -252,6 +263,11 @@ func (r *Relay) Serve(ln net.Listener) error {
 		}
 		go r.accepted(c)
 	}
+}
+
+func isTemporary(e net.Error) bool {
+	t, ok := e.(interface{ Temporary() bool })
+	return ok && t.Temporary()
 }
 
 func newID(n int) string {
@@ -359,6 +375,14 @@ func (r *Relay) peerAddressOK(sp LegSpec) bool {
 	if a.IsLoopback() && !r.cfg.AllowLoopback {
 		return false
 	}
+	for _, o := range r.cfg.OwnAddresses {
+		if o.Unmap() == a {
+			return false
+		}
+	}
+	if l, err := netip.ParseAddr(sp.Local.Host); err == nil && l.Unmap() == a {
+		return false
+	}
 	return within(sp.Allow, a) && sp.Peer[0].Port >= r.cfg.MinPeerPort
 }
 
@@ -369,10 +393,10 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 		if sp.Local.Host == "" || sp.Local.Port < 1 || sp.Local.Port > 65535 {
 			return nil, fmt.Errorf("%w: leg %d has no local address", ErrPolicy, i)
 		}
-		if len(sp.Allow) == 0 || len(sp.Peer) == 0 || len(sp.Peer) > MaxPath {
-			return nil, fmt.Errorf("%w: leg %d needs an address list and a peer path", ErrPolicy, i)
+		if len(sp.Allow) == 0 || len(sp.Peer) > MaxPath {
+			return nil, fmt.Errorf("%w: leg %d needs an address list and a peer path of at most %d URIs", ErrPolicy, i, MaxPath)
 		}
-		if !sp.Accept && !r.peerAddressOK(sp) {
+		if !sp.Accept && len(sp.Peer) > 0 && !r.peerAddressOK(sp) {
 			return nil, fmt.Errorf("%w: leg %d would connect to an address or port that is not allowed", ErrPolicy, i)
 		}
 	}
@@ -401,12 +425,42 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 	r.mu.Unlock()
 	r.opened.Add(1)
 	go s.watch()
-	for _, l := range s.legs {
-		if !l.accept {
-			go s.dial(l)
+	for i, sp := range specs {
+		if !sp.Accept && len(sp.Peer) > 0 {
+			go s.dial(s.legs[i], append([]URI(nil), sp.Peer...))
 		}
 	}
 	return s, nil
+}
+
+// SetPeer gives a leg the path its peer sent (the a=path of the SDP), when that was not known at Open. It can be done once. A leg the relay connects
+// out on is connected now, after the same checks as at Open.
+func (s *Session) SetPeer(i int, peer []URI) error {
+	if i < 0 || i > 1 || len(peer) == 0 || len(peer) > MaxPath {
+		return fmt.Errorf("%w: no such leg or a peer path of a wrong length", ErrPolicy)
+	}
+	l := s.legs[i]
+	peer = append([]URI(nil), peer...) // what is checked is what is used, whatever the caller does with its slice
+	if !l.accept && !s.r.peerAddressOK(LegSpec{Local: l.local, Peer: peer, Allow: l.allow}) {
+		return fmt.Errorf("%w: the leg would connect to an address or port that is not allowed", ErrPolicy)
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrNoSession
+	}
+	if len(l.peer) > 0 {
+		s.mu.Unlock()
+		return ErrPeerSet
+	}
+	l.peer = peer
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	if !l.accept {
+		go s.dial(l, peer)
+	}
+	return nil
 }
 
 // Close ends the session and its connections.
@@ -573,8 +627,8 @@ func reply(c net.Conn, req *Frame, status int, comment string, d time.Duration) 
 }
 
 // dial connects a leg the relay connects out on and binds the connection with an empty SEND, as the active end of a session does.
-func (s *Session) dial(l *leg) {
-	addr := net.JoinHostPort(l.peer[0].Host, strconv.Itoa(l.peer[0].Port))
+func (s *Session) dial(l *leg, peer []URI) {
+	addr := net.JoinHostPort(peer[0].Host, strconv.Itoa(peer[0].Port))
 	c, err := s.r.cfg.Dial(addr)
 	if err != nil {
 		s.r.dialFailed.Add(1)
@@ -595,7 +649,7 @@ func (s *Session) dial(l *leg) {
 	s.pending[tid] = &pend{via: l.idx, origin: -1, timer: time.AfterFunc(s.r.cfg.TransactionTimeout, func() { s.expire(tid) })}
 	s.mu.Unlock()
 	f := &Frame{TID: tid, Method: "SEND", Flag: '$'}
-	f.Set("To-Path", FormatPath(l.peer))
+	f.Set("To-Path", FormatPath(peer))
 	f.Set("From-Path", l.local.String())
 	f.Set("Message-ID", newTID())
 	if err := s.write(l, f); err != nil {
@@ -837,7 +891,6 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 		return refuse(403)
 	}
 	out := &Frame{TID: newTID(), Method: f.Method, Flag: f.Flag}
-	out.Set("To-Path", FormatPath(other.peer))
 	out.Set("From-Path", other.local.String())
 	out.Set("Message-ID", id)
 	silent := false
@@ -928,9 +981,13 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 			return false
 		}
 		oc := other.conn
+		ready := oc != nil && len(other.peer) > 0
+		if ready {
+			out.Set("To-Path", FormatPath(other.peer))
+		}
 		ch := s.changed
 		s.mu.Unlock()
-		if oc != nil {
+		if ready {
 			break
 		}
 		select {

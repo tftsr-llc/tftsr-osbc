@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-msrp is the MSRP relay of text-to-911 and RCS (internal/msrp, docs/MSRP.md). The signalling service opens and ends sessions on a loopback
+// address; the peers connect to the listen addresses, which are service addresses of the SBC.
+//
+//	osbc-msrp [run] [-control ADDR:PORT] [-listen ADDR:PORT[,ADDR:PORT...]] [-max-sessions N] [-max-message BYTES]
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
+)
+
+const (
+	defaultControl = "127.0.0.1:8097" // for the signalling service alone: the unit's nftables rule names this port
+	defaultListen  = "0.0.0.0:2855"
+	stopTimeout    = 3 * time.Second
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	rc := realMain(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(rc)
+}
+
+// interfaceAddrs are the addresses of the host's interfaces.
+func interfaceAddrs() []netip.Addr {
+	var out []netip.Addr
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr())
+		}
+	}
+	return out
+}
+
+func loopback(addr string) bool {
+	ap, err := netip.ParseAddrPort(addr)
+	return err == nil && ap.Addr().IsLoopback() && ap.Port() != 0
+}
+
+// realMain returns 2 for a mistake in the arguments (the unit does not restart on it) and 1 for anything else.
+func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "run" {
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("osbc-msrp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	control := fs.String("control", defaultControl, "the loopback address of the control interface")
+	listen := fs.String("listen", defaultListen, "the addresses the peers connect to, separated by commas")
+	maxSessions := fs.Int("max-sessions", msrp.DefaultConfig.MaxSessions, "the most sessions at once")
+	maxMessage := fs.Int64("max-message", msrp.DefaultConfig.MaxMessage, "the most bytes of one message")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "osbc-msrp: no arguments are taken, only options")
+		return 2
+	}
+	fail := func(rc int, err error) int {
+		_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
+		return rc
+	}
+	if !loopback(*control) {
+		return fail(2, errors.New("-control must be a loopback address and port"))
+	}
+	if *maxSessions < 1 || *maxSessions > 100000 || *maxMessage < 1 || *maxMessage > 1<<30 {
+		return fail(2, errors.New("-max-sessions or -max-message is out of range"))
+	}
+	var addrs []string
+	var own []netip.Addr
+	for _, a := range strings.Split(*listen, ",") {
+		ap, err := netip.ParseAddrPort(a)
+		if err != nil || ap.Port() == 0 {
+			return fail(2, fmt.Errorf("-listen: %q is not an address and a port", a))
+		}
+		addrs = append(addrs, a)
+		if ap.Addr().IsUnspecified() {
+			own = append(own, interfaceAddrs()...) // listening on every address makes every address of the host the SBC's own
+		} else {
+			own = append(own, ap.Addr())
+		}
+	}
+	cfg := msrp.DefaultConfig
+	cfg.MaxSessions = *maxSessions
+	cfg.MaxMessage = *maxMessage
+	cfg.OwnAddresses = own
+	relay := msrp.NewRelay(cfg) //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
+	defer relay.Close()
+	var lc net.ListenConfig
+	errc := make(chan error, len(addrs)+1)
+	for _, a := range addrs {
+		ln, err := lc.Listen(ctx, "tcp", a)
+		if err != nil {
+			return fail(1, err)
+		}
+		go func() {
+			if err := relay.Serve(ln); !errors.Is(err, net.ErrClosed) {
+				errc <- fmt.Errorf("the listener %s ended: %w", ln.Addr(), err) // the unit restarts the program: a relay that takes no connections is down
+			}
+		}()
+	}
+	cln, err := lc.Listen(ctx, "tcp", *control)
+	if err != nil {
+		return fail(1, err)
+	}
+	srv := &http.Server{Handler: msrp.Control(relay), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
+	go func() { errc <- srv.Serve(cln) }()
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		return fail(1, err)
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
+	_ = srv.Shutdown(sctx) //nolint:contextcheck // the stop has its own time: ctx is already done
+	return 0
+}

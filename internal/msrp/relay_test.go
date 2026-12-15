@@ -52,7 +52,8 @@ func newRig(t *testing.T, cfg Config) *rig {
 
 func (g *rig) local() URI {
 	ap := netip.MustParseAddrPort(g.addr)
-	return URI{Host: ap.Addr().String(), Port: int(ap.Port())}
+	// the host the relay advertises is another loopback address than the one it listens on: a leg is never dialled to the advertised address
+	return URI{Host: "127.0.0.9", Port: int(ap.Port())}
 }
 
 // endpoint is a test peer: it connects to the relay and speaks MSRP.
@@ -1137,5 +1138,215 @@ func TestClosingTheRelayEndsConnectionsThatSaidNothing(t *testing.T) {
 	g.relay.Close()
 	if _, err := e.readErr(100 * time.Millisecond); err == nil || strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// ---- the peer path of a leg that is known only when the answer arrives ----
+
+func TestALegWhosePeerIsSetLaterIsWaitedFor(t *testing.T) {
+	g := newRig(t, testConfig())
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callersess"}
+	trunkURI := URI{Host: "127.0.0.1", Port: 40002, Session: "trunksess"}
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{callerURI}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: true, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := g.dial(callerURI, s.Local(0))
+	trunk := g.dial(trunkURI, s.Local(1))
+	caller.bind()
+	trunk.bind()
+	caller.write(caller.text("m", "help"))
+	time.Sleep(80 * time.Millisecond)
+	if err := s.SetPeer(1, []URI{trunkURI}); err != nil {
+		t.Fatal(err)
+	}
+	got := trunk.read()
+	if string(got.Body) != "help" || got.Get("To-Path") != trunkURI.String() {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAMessageForALegWithNoPeerPathIsRefusedAfterAWhile(t *testing.T) {
+	g := newRig(t, testConfig())
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callersess"}
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{callerURI}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: true, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunk := g.dial(URI{Host: "127.0.0.1", Port: 40002, Session: "t"}, s.Local(1))
+	trunk.bind()
+	caller := g.dial(callerURI, s.Local(0))
+	caller.bind()
+	m := caller.text("m", "x")
+	caller.write(m)
+	if r := caller.read(); r.Status != 481 || r.TID != m.TID {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestADialledLegIsConnectedWhenItsPeerIsSet(t *testing.T) {
+	g := newRig(t, testConfig())
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			close(accepted)
+			_, _ = bufio.NewReader(c).Peek(1)
+		}
+	}()
+	ap := netip.MustParseAddrPort(ln.Addr().String())
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{{Host: "127.0.0.1", Port: 40001, Session: "c"}}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: false, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+		t.Fatal("connected before the peer was known")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := s.SetPeer(1, []URI{{Host: ap.Addr().String(), Port: int(ap.Port()), Session: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(wait):
+		t.Fatal("not connected")
+	}
+}
+
+func TestSetPeerRefusesWhatOpenWouldRefuse(t *testing.T) {
+	g := newRig(t, testConfig())
+	g.relay.cfg.Dial = func(string) (net.Conn, error) { return nil, fmt.Errorf("must not be called") }
+	g.relay.cfg.MinPeerPort = 1024
+	open := func(accept bool) *Session {
+		s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{{Host: "127.0.0.1", Port: 40001, Session: "c"}}, Allow: lo()},
+			LegSpec{Local: g.local(), Accept: accept, Allow: lo()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open(false)
+	for _, p := range [][]URI{
+		nil,
+		{{Host: "203.0.113.9", Port: 5000, Session: "r"}}, // not on the list
+		{{Host: "127.0.0.1", Port: 80, Session: "r"}},     // a low port
+		{{Host: "example.com", Port: 5000, Session: "r"}},
+	} {
+		if err := s.SetPeer(1, p); err == nil {
+			t.Fatalf("accepted %+v", p)
+		}
+	}
+	if err := s.SetPeer(2, []URI{{Host: "127.0.0.1", Port: 5000, Session: "r"}}); err == nil {
+		t.Fatal("a leg that does not exist")
+	}
+	a := open(true)
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5000, Session: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5001, Session: "r"}}); err == nil {
+		t.Fatal("a peer that is set twice")
+	}
+	a.Close()
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5002, Session: "r"}}); err == nil {
+		t.Fatal("a closed session")
+	}
+}
+
+// ---- review of the control interface ----
+
+func TestTheRelayNeverConnectsToItsOwnAddresses(t *testing.T) {
+	cfg := testConfig()
+	cfg.OwnAddresses = []netip.Addr{netip.MustParseAddr("203.0.113.5")}
+	g := newRig(t, cfg)
+	g.relay.cfg.Dial = func(string) (net.Conn, error) { return nil, fmt.Errorf("must not be called") }
+	g.relay.cfg.MinPeerPort = 1024
+	all := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	spec := LegSpec{Local: URI{Host: "203.0.113.77", Port: 2855}, Accept: true, Peer: []URI{{Host: "198.51.100.1", Port: 40000, Session: "p"}}, Allow: all}
+	for _, host := range []string{"203.0.113.5", "203.0.113.77"} { // a listen address, and the address the session itself advertises
+		out := LegSpec{Local: URI{Host: "203.0.113.77", Port: 2855}, Accept: false, Peer: []URI{{Host: host, Port: 2855, Session: "p"}}, Allow: all}
+		if _, err := g.relay.Open(spec, out); err == nil {
+			t.Fatalf("a leg to %s opened", host)
+		}
+		out.Peer = nil
+		s, err := g.relay.Open(spec, out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetPeer(1, []URI{{Host: host, Port: 2855, Session: "p"}}); err == nil {
+			t.Fatalf("SetPeer accepted %s", host)
+		}
+	}
+}
+
+func TestSetPeerDialsWhatItChecked(t *testing.T) {
+	g := newRig(t, testConfig())
+	g.relay.cfg.MinPeerPort = 1024
+	dialed := make(chan string, 64)
+	g.relay.cfg.Dial = func(addr string) (net.Conn, error) { dialed <- addr; return nil, fmt.Errorf("no") }
+	for i := 0; i < 20; i++ {
+		s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{{Host: "127.0.0.1", Port: 40001, Session: "c"}}, Allow: lo()},
+			LegSpec{Local: g.local(), Accept: false, Allow: lo()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := []URI{{Host: "127.0.0.1", Port: 5000, Session: "r"}}
+		if err := s.SetPeer(1, p); err != nil {
+			t.Fatal(err)
+		}
+		p[0].Host, p[0].Port = "203.0.113.9", 22 // the caller reuses its slice
+		if got := <-dialed; got != "127.0.0.1:5000" {
+			t.Fatalf("dialed %s", got)
+		}
+	}
+}
+
+type tempErr struct{}
+
+func (tempErr) Error() string   { return "too many open files" }
+func (tempErr) Timeout() bool   { return false }
+func (tempErr) Temporary() bool { return true }
+
+type flakyListener struct {
+	net.Listener
+	n atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.n.Add(1) <= 3 {
+		return nil, tempErr{}
+	}
+	return l.Listener.Accept()
+}
+
+func TestAcceptingGoesOnAfterATemporaryError(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(testConfig())
+	t.Cleanup(r.Close)
+	errc := make(chan error, 1)
+	go func() { errc <- r.Serve(&flakyListener{Listener: ln}) }()
+	c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	select {
+	case err := <-errc:
+		t.Fatalf("Serve ended: %v", err)
+	case <-time.After(600 * time.Millisecond):
+	}
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	if _, err := bufio.NewReader(c).Peek(1); err == nil || strings.Contains(err.Error(), "refused") {
+		t.Fatalf("the connection was not taken up: %v", err) // it is closed after BindTimeout, for it said nothing: that is taking it up
 	}
 }
