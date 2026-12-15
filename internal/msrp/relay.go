@@ -1,0 +1,1048 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package msrp
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ErrBusy is returned by Open when the relay holds as many sessions as it may.
+var ErrBusy = errors.New("msrp: no room for another session")
+
+// ErrPolicy is returned by Open for a leg the relay will not make.
+var ErrPolicy = errors.New("msrp: leg refused")
+
+// Config is the relay's limits and times. NewRelay fills in what is zero from DefaultConfig.
+type Config struct {
+	Limits Limits
+	// MaxSessions is how many sessions (two legs each) are open at once. MaxUnbound is the connections that have not yet sent a frame.
+	MaxSessions int
+	MaxUnbound  int
+	// MaxPending is the requests a session has forwarded and not had an answer to.
+	MaxPending int
+	// MaxMessage is the most bytes of one message (a message is sent as chunks), and MaxOpenMessages the most messages a session has under way.
+	MaxMessage      int64
+	MaxOpenMessages int
+	// ContentTypes are the media types that cross (without parameters, lower case); anything else is answered 415.
+	ContentTypes []string
+	// RequestsPerSecond and Burst limit the requests of one session (both directions together).
+	RequestsPerSecond float64
+	Burst             int
+	// BindTimeout is the time a new connection has for its first frame, and a leg the relay waits for its peer to be connected.
+	BindTimeout time.Duration
+	// TransactionTimeout is how long a forwarded request waits for its answer before the sender gets 408.
+	TransactionTimeout time.Duration
+	IdleTimeout        time.Duration // a session that carries nothing for this long ends
+	// FrameTimeout is the time a frame has to arrive complete once its first byte has: a peer cannot hold a connection with a frame that never ends.
+	FrameTimeout time.Duration
+	WriteTimeout time.Duration
+	DialTimeout  time.Duration
+	// MaxUnboundPerIP is the connections one address may hold that have not yet sent a frame.
+	MaxUnboundPerIP int
+	// MinPeerPort is the lowest port a leg the relay connects out on may go to; AllowLoopback lets it go to a loopback address (tests, a local peer).
+	MinPeerPort   int
+	AllowLoopback bool
+	// Dial opens the connection of a leg the relay connects out on; the address is a literal IP and port that were checked against the leg's list.
+	Dial func(addr string) (net.Conn, error)
+}
+
+// DefaultConfig is what a relay uses where the configuration says nothing. 911 text sessions are short messages; files (RCS) need a higher
+// MaxMessage and more ContentTypes, set on purpose.
+var DefaultConfig = Config{
+	Limits:          DefaultLimits,
+	MaxSessions:     2048,
+	MaxUnbound:      256,
+	MaxPending:      64,
+	MaxMessage:      65536,
+	MaxOpenMessages: 16,
+	// message/cpim is not here: its inner headers hold addresses and a second content type that nothing here looks at yet.
+	ContentTypes:       []string{"text/plain", "application/im-iscomposing+xml", "message/imdn+xml"},
+	MaxUnboundPerIP:    8,
+	MinPeerPort:        1024,
+	RequestsPerSecond:  20,
+	Burst:              40,
+	BindTimeout:        5 * time.Second,
+	TransactionTimeout: 30 * time.Second,
+	IdleTimeout:        10 * time.Minute,
+	FrameTimeout:       30 * time.Second,
+	WriteTimeout:       10 * time.Second,
+	DialTimeout:        5 * time.Second,
+}
+
+// Stats are the counters of a relay.
+type Stats struct {
+	Sessions       int
+	Opened         uint64
+	Forwarded      uint64
+	RefusedSource  uint64 // a connection from an address outside the leg's list
+	RefusedUnknown uint64 // a connection or a request for a session the relay does not hold
+	RefusedPolicy  uint64 // content type, size, method or message that is not allowed
+	RefusedRate    uint64
+	TimedOut       uint64
+	DialFailed     uint64
+}
+
+// LegSpec describes one side of a session.
+type LegSpec struct {
+	// Local is the host and port the relay advertises for this leg (the address the peer reaches it on); the session identifier is made by Open.
+	Local URI
+	// Accept is true when the peer connects to the relay, false when the relay connects to the first URI of Peer.
+	Accept bool
+	// Peer is the path the peer gave: the To-Path of what the relay sends it.
+	Peer []URI
+	// Allow lists the addresses the peer may connect from, and for a leg the relay connects out on, the addresses it may connect to.
+	Allow []netip.Prefix
+}
+
+// Relay is the MSRP back-to-back relay: it holds the sessions and the listeners that accept the peers' connections.
+type Relay struct {
+	cfg Config
+
+	mu       sync.Mutex
+	sessions map[string]*Session // by the session identifier of either leg
+	count    int
+	unbound  int
+	perIP    map[netip.Addr]int
+	lns      []net.Listener
+	closed   bool
+
+	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed atomic.Uint64
+}
+
+// NewRelay makes a relay.
+func NewRelay(cfg Config) *Relay {
+	d := DefaultConfig
+	if cfg.Limits == (Limits{}) {
+		cfg.Limits = d.Limits
+	}
+	if cfg.MaxSessions == 0 {
+		cfg.MaxSessions = d.MaxSessions
+	}
+	if cfg.MaxUnbound == 0 {
+		cfg.MaxUnbound = d.MaxUnbound
+	}
+	if cfg.MaxPending == 0 {
+		cfg.MaxPending = d.MaxPending
+	}
+	if cfg.MaxMessage == 0 {
+		cfg.MaxMessage = d.MaxMessage
+	}
+	if cfg.MaxOpenMessages == 0 {
+		cfg.MaxOpenMessages = d.MaxOpenMessages
+	}
+	if cfg.ContentTypes == nil {
+		cfg.ContentTypes = d.ContentTypes
+	}
+	if cfg.RequestsPerSecond == 0 {
+		cfg.RequestsPerSecond = d.RequestsPerSecond
+	}
+	if cfg.Burst == 0 {
+		cfg.Burst = d.Burst
+	}
+	if cfg.BindTimeout == 0 {
+		cfg.BindTimeout = d.BindTimeout
+	}
+	if cfg.TransactionTimeout == 0 {
+		cfg.TransactionTimeout = d.TransactionTimeout
+	}
+	if cfg.IdleTimeout == 0 {
+		cfg.IdleTimeout = d.IdleTimeout
+	}
+	if cfg.MaxUnboundPerIP == 0 {
+		cfg.MaxUnboundPerIP = d.MaxUnboundPerIP
+	}
+	if cfg.MinPeerPort == 0 {
+		cfg.MinPeerPort = d.MinPeerPort
+	}
+	if cfg.FrameTimeout == 0 {
+		cfg.FrameTimeout = d.FrameTimeout
+	}
+	if cfg.WriteTimeout == 0 {
+		cfg.WriteTimeout = d.WriteTimeout
+	}
+	if cfg.DialTimeout == 0 {
+		cfg.DialTimeout = d.DialTimeout
+	}
+	if cfg.Dial == nil {
+		timeout := cfg.DialTimeout
+		d := net.Dialer{Timeout: timeout}
+		cfg.Dial = func(addr string) (net.Conn, error) { return d.DialContext(context.Background(), "tcp", addr) }
+	}
+	return &Relay{cfg: cfg, sessions: map[string]*Session{}, perIP: map[netip.Addr]int{}}
+}
+
+// Stats returns the counters.
+func (r *Relay) Stats() Stats {
+	r.mu.Lock()
+	n := r.count
+	r.mu.Unlock()
+	return Stats{Sessions: n, Opened: r.opened.Load(), Forwarded: r.forwarded.Load(), RefusedSource: r.refSource.Load(), RefusedUnknown: r.refUnknown.Load(),
+		RefusedPolicy: r.refPolicy.Load(), RefusedRate: r.refRate.Load(), TimedOut: r.timedOut.Load(), DialFailed: r.dialFailed.Load()}
+}
+
+// Close ends every session and stops the listeners.
+func (r *Relay) Close() {
+	r.mu.Lock()
+	r.closed = true
+	lns := r.lns
+	r.lns = nil
+	var all []*Session
+	seen := map[*Session]bool{}
+	for _, s := range r.sessions {
+		if !seen[s] {
+			seen[s] = true
+			all = append(all, s)
+		}
+	}
+	r.mu.Unlock()
+	for _, ln := range lns {
+		_ = ln.Close()
+	}
+	for _, s := range all {
+		s.Close()
+	}
+}
+
+// Serve accepts the peers' connections on ln until the listener or the relay is closed. A TLS listener makes MSRPS.
+func (r *Relay) Serve(ln net.Listener) error {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		_ = ln.Close()
+		return net.ErrClosed
+	}
+	r.lns = append(r.lns, ln)
+	r.mu.Unlock()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		ip := remoteIP(c)
+		r.mu.Lock()
+		over := r.unbound >= r.cfg.MaxUnbound || r.perIP[ip] >= r.cfg.MaxUnboundPerIP
+		if !over {
+			r.unbound++
+			r.perIP[ip]++
+		}
+		r.mu.Unlock()
+		if over {
+			r.refUnknown.Add(1)
+			_ = c.Close()
+			continue
+		}
+		go r.accepted(c)
+	}
+}
+
+func newID(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic("msrp: no random bytes: " + err.Error())
+	}
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+}
+
+func newTID() string {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		panic("msrp: no random bytes: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
+
+func remoteIP(c net.Conn) netip.Addr {
+	if t, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		if a, ok := netip.AddrFromSlice(t.IP); ok {
+			return a.Unmap()
+		}
+	}
+	return netip.Addr{}
+}
+
+// unmapPrefix writes a prefix of v4-mapped form (::ffff:a.b.c.d/n) as the IPv4 prefix it means.
+func unmapPrefix(x netip.Prefix) netip.Prefix {
+	if a := x.Addr(); a.Is4In6() && x.Bits() >= 96 {
+		return netip.PrefixFrom(a.Unmap(), x.Bits()-96)
+	}
+	return x
+}
+
+func within(p []netip.Prefix, a netip.Addr) bool {
+	a = a.Unmap()
+	for _, x := range p {
+		if unmapPrefix(x).Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+type leg struct {
+	idx    int
+	local  URI
+	accept bool
+	peer   []URI
+	allow  []netip.Prefix
+	conn   net.Conn
+	gen    int // grows with every connection the leg takes, so a late close does not unbind a newer one
+	wmu    sync.Mutex
+
+	// what the peer on this leg is allowed to use: each side has its own budgets, so one cannot use up the other's
+	tokens float64
+	refill time.Time
+	pendN  int
+	msgs   map[string]*message
+}
+
+type pend struct {
+	via      int    // the leg the request went out on
+	origin   int    // the leg it came in on, -1 for the relay's own bind
+	origTID  string // the sender's transaction id
+	origFrom string // the sender's From-Path, the To-Path of the answer
+	silent   bool   // Failure-Report: partial, no answer is an answer
+	timer    *time.Timer
+}
+
+type message struct {
+	high int64 // the highest byte the message has had
+	seen time.Time
+}
+
+// Session is two legs and the frames between them.
+type Session struct {
+	r    *Relay
+	legs [2]*leg
+
+	mu      sync.Mutex
+	closed  bool
+	changed chan struct{} // closed and replaced when a leg gets a connection
+	pending map[string]*pend
+	active  time.Time
+	done    chan struct{}
+}
+
+// Local is the URI the relay advertises for a leg (0 or 1), session identifier included.
+func (s *Session) Local(i int) URI { return s.legs[i].local }
+
+// peerAddressOK is the check of an address the relay would connect to: on the leg's list, and not an address that means this host or a whole network.
+func (r *Relay) peerAddressOK(sp LegSpec) bool {
+	a, err := netip.ParseAddr(sp.Peer[0].Host)
+	if err != nil || a.Zone() != "" {
+		return false
+	}
+	a = a.Unmap()
+	if a.IsUnspecified() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.IsInterfaceLocalMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return false
+	}
+	if a.IsLoopback() && !r.cfg.AllowLoopback {
+		return false
+	}
+	return within(sp.Allow, a) && sp.Peer[0].Port >= r.cfg.MinPeerPort
+}
+
+// Open makes a session. The legs the peers connect to are served by Serve; a leg the relay connects out on is connected at once.
+func (r *Relay) Open(a, b LegSpec) (*Session, error) {
+	specs := [2]LegSpec{a, b}
+	for i, sp := range specs {
+		if sp.Local.Host == "" || sp.Local.Port < 1 || sp.Local.Port > 65535 {
+			return nil, fmt.Errorf("%w: leg %d has no local address", ErrPolicy, i)
+		}
+		if len(sp.Allow) == 0 || len(sp.Peer) == 0 || len(sp.Peer) > MaxPath {
+			return nil, fmt.Errorf("%w: leg %d needs an address list and a peer path", ErrPolicy, i)
+		}
+		if !sp.Accept && !r.peerAddressOK(sp) {
+			return nil, fmt.Errorf("%w: leg %d would connect to an address or port that is not allowed", ErrPolicy, i)
+		}
+	}
+	r.mu.Lock()
+	if r.closed || r.count >= r.cfg.MaxSessions {
+		r.mu.Unlock()
+		return nil, ErrBusy
+	}
+	s := &Session{r: r, changed: make(chan struct{}), pending: map[string]*pend{}, active: time.Now(), done: make(chan struct{})}
+	for i, sp := range specs {
+		var id string
+		for {
+			id = newID(16)
+			if _, dup := r.sessions[id]; !dup {
+				break
+			}
+		}
+		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...),
+			tokens: float64(r.cfg.Burst), refill: time.Now(), msgs: map[string]*message{}}
+		l.local = sp.Local
+		l.local.Session = id
+		s.legs[i] = l
+		r.sessions[id] = s
+	}
+	r.count++
+	r.mu.Unlock()
+	r.opened.Add(1)
+	go s.watch()
+	for _, l := range s.legs {
+		if !l.accept {
+			go s.dial(l)
+		}
+	}
+	return s, nil
+}
+
+// Close ends the session and its connections.
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	close(s.done)
+	for _, p := range s.pending {
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+	}
+	s.pending = nil
+	var conns []net.Conn
+	for _, l := range s.legs {
+		if l.conn != nil {
+			conns = append(conns, l.conn)
+			l.conn = nil
+		}
+	}
+	s.mu.Unlock()
+	r := s.r
+	r.mu.Lock()
+	for _, l := range s.legs {
+		delete(r.sessions, l.local.Session)
+	}
+	r.count--
+	r.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (s *Session) touch() {
+	s.mu.Lock()
+	s.active = time.Now()
+	s.mu.Unlock()
+}
+
+// watch ends the session that has carried nothing for the idle time.
+func (s *Session) watch() {
+	idle := s.r.cfg.IdleTimeout
+	t := time.NewTicker(max(idle/4, time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-t.C:
+			s.mu.Lock()
+			quiet := time.Since(s.active)
+			s.mu.Unlock()
+			if quiet >= idle {
+				s.Close()
+				return
+			}
+		}
+	}
+}
+
+// bind gives the leg its connection, or refuses when it has one already.
+func (s *Session) bind(l *leg, c net.Conn) (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || l.conn != nil {
+		return 0, false
+	}
+	l.conn = c
+	l.gen++
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return l.gen, true
+}
+
+func (s *Session) unbind(l *leg, gen int) {
+	var c net.Conn
+	s.mu.Lock()
+	if l.gen == gen && l.conn != nil {
+		c = l.conn
+		l.conn = nil
+	}
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.Close() // not under the lock: closing a TLS connection can wait for the peer
+	}
+}
+
+// accepted handles a connection from a peer: its first frame says which leg of which session it is for.
+func (r *Relay) accepted(c net.Conn) {
+	ip := remoteIP(c)
+	released := false
+	release := func() { // the connection no longer counts as one that has not said what it is for
+		if !released {
+			released = true
+			r.mu.Lock()
+			r.unbound--
+			if r.perIP[ip]--; r.perIP[ip] <= 0 {
+				delete(r.perIP, ip)
+			}
+			r.mu.Unlock()
+		}
+	}
+	bound := false
+	defer func() {
+		if !bound {
+			_ = c.Close()
+		}
+		release()
+	}()
+	br := bufio.NewReader(c)
+	_ = c.SetReadDeadline(time.Now().Add(r.cfg.BindTimeout))
+	f, err := ReadFrame(br, r.cfg.Limits)
+	if err != nil || !f.IsRequest() {
+		return
+	}
+	path, err := ParsePath(f.Get("To-Path"))
+	if err != nil || len(path) != 1 {
+		r.refUnknown.Add(1)
+		return
+	}
+	r.mu.Lock()
+	s := r.sessions[path[0].Session]
+	r.mu.Unlock()
+	if s == nil {
+		r.refUnknown.Add(1)
+		reply(c, f, 481, "session does not exist", r.cfg.WriteTimeout)
+		return
+	}
+	var l *leg
+	for _, x := range s.legs {
+		if x.local.Session == path[0].Session {
+			l = x
+		}
+	}
+	if l == nil || !l.accept || !ip.IsValid() {
+		r.refUnknown.Add(1)
+		return
+	}
+	if !within(l.allow, ip) {
+		r.refSource.Add(1)
+		return
+	}
+	gen, ok := s.bind(l, c)
+	if !ok {
+		r.refUnknown.Add(1)
+		reply(c, f, 481, "the leg has a connection", r.cfg.WriteTimeout)
+		return
+	}
+	bound = true
+	release()
+	s.serve(l, gen, c, br, f)
+}
+
+// reply answers a request on a connection that is not (or not yet) a leg's, with no paths of a session.
+func reply(c net.Conn, req *Frame, status int, comment string, d time.Duration) {
+	a := &Frame{TID: req.TID, Status: status, Comment: comment, Flag: '$'}
+	_ = c.SetWriteDeadline(time.Now().Add(d))
+	_, _ = a.WriteTo(c)
+}
+
+// dial connects a leg the relay connects out on and binds the connection with an empty SEND, as the active end of a session does.
+func (s *Session) dial(l *leg) {
+	addr := net.JoinHostPort(l.peer[0].Host, strconv.Itoa(l.peer[0].Port))
+	c, err := s.r.cfg.Dial(addr)
+	if err != nil {
+		s.r.dialFailed.Add(1)
+		s.Close()
+		return
+	}
+	gen, ok := s.bind(l, c)
+	if !ok {
+		_ = c.Close()
+		return
+	}
+	tid := newTID()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pending[tid] = &pend{via: l.idx, origin: -1, timer: time.AfterFunc(s.r.cfg.TransactionTimeout, func() { s.expire(tid) })}
+	s.mu.Unlock()
+	f := &Frame{TID: tid, Method: "SEND", Flag: '$'}
+	f.Set("To-Path", FormatPath(l.peer))
+	f.Set("From-Path", l.local.String())
+	f.Set("Message-ID", newTID())
+	if err := s.write(l, f); err != nil {
+		s.Close()
+		return
+	}
+	s.serve(l, gen, c, bufio.NewReader(c), nil)
+}
+
+// serve reads the leg's connection until it ends. first is a frame already read.
+func (s *Session) serve(l *leg, gen int, c net.Conn, br *bufio.Reader, first *Frame) {
+	defer s.unbind(l, gen)
+	f := first
+	for {
+		if f == nil {
+			// quiet between frames is the session's idle time; once a frame has begun, it has FrameTimeout to end
+			_ = c.SetReadDeadline(time.Time{})
+			if _, err := br.Peek(1); err != nil {
+				if !l.accept {
+					s.Close() // nobody can connect to a leg the relay dialled: its end is the session's
+				}
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(s.r.cfg.FrameTimeout))
+			var err error
+			f, err = ReadFrame(br, s.r.cfg.Limits)
+			if err != nil {
+				// a connection that drops leaves a leg the peer connects to free for it to connect again; a frame that is wrong, too big or too
+				// slow ends the session, and so does the end of a leg the relay dialled
+				if !l.accept || errors.Is(err, ErrMalformed) || errors.Is(err, ErrTooLarge) || errors.Is(err, os.ErrDeadlineExceeded) {
+					s.Close()
+				}
+				return
+			}
+		}
+		s.touch()
+		if !s.handle(l, f) {
+			s.Close()
+			return
+		}
+		f = nil
+	}
+}
+
+// write sends a frame on the leg. A write that fails leaves the stream cut, so the connection ends.
+func (s *Session) write(l *leg, f *Frame) error {
+	s.mu.Lock()
+	c := l.conn
+	s.mu.Unlock()
+	if c == nil {
+		return net.ErrClosed
+	}
+	l.wmu.Lock()
+	_ = c.SetWriteDeadline(time.Now().Add(s.r.cfg.WriteTimeout))
+	_, err := f.WriteTo(c)
+	l.wmu.Unlock()
+	if err != nil {
+		s.mu.Lock()
+		if l.conn == c {
+			l.conn = nil
+		}
+		s.mu.Unlock()
+		_ = c.Close()
+	}
+	return err
+}
+
+// phrase is the text the relay writes after a status: the same for every call, never a peer's.
+func phrase(status int) string {
+	switch status {
+	case 200:
+		return "OK"
+	case 400:
+		return "Bad request"
+	case 403:
+		return "Forbidden"
+	case 408:
+		return "Request timeout"
+	case 413:
+		return "Message too large"
+	case 415:
+		return "Unsupported media type"
+	case 423:
+		return "Out of bounds"
+	case 481:
+		return "No session"
+	case 501:
+		return "Not implemented"
+	case 506:
+		return "Wrong session"
+	}
+	return "Response"
+}
+
+// answer is the relay's own answer to a request that came in on leg l.
+func (s *Session) answer(l *leg, req *Frame, status int) bool {
+	a := &Frame{TID: req.TID, Status: status, Comment: phrase(status), Flag: '$'}
+	if from, err := ParsePath(req.Get("From-Path")); err == nil {
+		a.Set("To-Path", FormatPath(from))
+	}
+	a.Set("From-Path", l.local.String())
+	return s.write(l, a) == nil
+}
+
+func (s *Session) allowed(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	for _, a := range s.r.cfg.ContentTypes {
+		if a == mt {
+			return true
+		}
+	}
+	return false
+}
+
+// take uses one token of the leg's request budget.
+func (s *Session) take(l *leg) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	l.tokens = min(float64(s.r.cfg.Burst), l.tokens+now.Sub(l.refill).Seconds()*s.r.cfg.RequestsPerSecond)
+	l.refill = now
+	if l.tokens < 1 {
+		return false
+	}
+	l.tokens--
+	return true
+}
+
+func digits(s string) (int64, bool) {
+	if s == "" || len(s) > 15 {
+		return 0, false
+	}
+	var n int64
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(s[i]-'0')
+	}
+	return n, true
+}
+
+// byteRange reads "start-end/total" (end and total may be *). Its parts are plain digits.
+type rng struct {
+	start, end, total int64 // -1 for *
+}
+
+func parseRange(v string) (rng, bool) {
+	r := rng{end: -1, total: -1}
+	span, tot, ok := strings.Cut(v, "/")
+	if !ok {
+		return r, false
+	}
+	st, en, ok := strings.Cut(span, "-")
+	if !ok {
+		return r, false
+	}
+	var good bool
+	if r.start, good = digits(st); !good || r.start < 1 {
+		return r, false
+	}
+	if en != "*" {
+		if r.end, good = digits(en); !good {
+			return r, false
+		}
+	}
+	if tot != "*" {
+		if r.total, good = digits(tot); !good {
+			return r, false
+		}
+	}
+	return r, true
+}
+
+func (r rng) String() string {
+	f := func(n int64) string {
+		if n < 0 {
+			return "*"
+		}
+		return strconv.FormatInt(n, 10)
+	}
+	return strconv.FormatInt(r.start, 10) + "-" + f(r.end) + "/" + f(r.total)
+}
+
+// singles are the headers that may be there once only: a second value is one the other side could take instead of the one that was checked.
+var singles = []string{"To-Path", "From-Path", "Message-ID", "Byte-Range", "Content-Type", "Success-Report", "Failure-Report", "Status", "Content-Disposition"}
+
+// handle takes one frame that came in on leg l; it returns false when the session must end.
+func (s *Session) handle(l *leg, f *Frame) bool {
+	other := s.legs[1-l.idx]
+	if !f.IsRequest() {
+		return s.response(l, f)
+	}
+	report := f.Method == "REPORT" // a REPORT is never answered, not even to refuse it
+	drop := func() bool { s.r.refPolicy.Add(1); return true }
+	refuse := func(status int) bool {
+		if report {
+			return drop()
+		}
+		return s.answer(l, f, status)
+	}
+	to, err := ParsePath(f.Get("To-Path"))
+	if err != nil || len(to) != 1 || to[0].Session != l.local.Session {
+		s.r.refUnknown.Add(1)
+		return refuse(481)
+	}
+	if _, err := ParsePath(f.Get("From-Path")); err != nil {
+		return refuse(400)
+	}
+	for _, n := range singles {
+		if len(f.Values(n)) > 1 {
+			return refuse(400)
+		}
+	}
+	switch f.Method {
+	case "SEND", "REPORT":
+	default:
+		s.r.refPolicy.Add(1)
+		return s.answer(l, f, 501)
+	}
+	if f.Method == "SEND" && len(f.Body) == 0 && f.Get("Content-Type") == "" && f.Get("Byte-Range") == "" {
+		if !s.take(l) {
+			s.r.refRate.Add(1)
+			return true
+		}
+		return s.answer(l, f, 200) // the binding or keep-alive SEND: it is the relay's to answer
+	}
+	id := f.Get("Message-ID")
+	if id == "" || len(id) > 64 {
+		return refuse(400)
+	}
+	if !s.take(l) {
+		s.r.refRate.Add(1)
+		return refuse(403)
+	}
+	out := &Frame{TID: newTID(), Method: f.Method, Flag: f.Flag}
+	out.Set("To-Path", FormatPath(other.peer))
+	out.Set("From-Path", other.local.String())
+	out.Set("Message-ID", id)
+	silent := false
+	switch f.Method {
+	case "REPORT":
+		if len(f.Body) != 0 || f.Get("Content-Type") != "" {
+			return drop()
+		}
+		st, ok := reportStatus(f.Get("Status"))
+		if !ok {
+			return drop()
+		}
+		out.Set("Status", st)
+		if br := f.Get("Byte-Range"); br != "" {
+			r, ok := parseRange(br)
+			if !ok {
+				return drop()
+			}
+			out.Set("Byte-Range", r.String())
+		}
+	case "SEND":
+		if !s.allowed(f.Get("Content-Type")) {
+			s.r.refPolicy.Add(1)
+			return s.answer(l, f, 415)
+		}
+		out.Body = f.Body
+		out.Set("Content-Type", f.Get("Content-Type"))
+		n := int64(len(f.Body))
+		var high int64
+		if br := f.Get("Byte-Range"); br == "" {
+			high = n
+		} else {
+			r, ok := parseRange(br)
+			if !ok || (n > 0 && r.end >= 0 && r.end != r.start+n-1) || (r.end >= 0 && r.total >= 0 && r.end > r.total) {
+				return s.answer(l, f, 400)
+			}
+			if n > 0 {
+				r.end = r.start + n - 1
+			}
+			high = r.start + n - 1
+			if r.total > s.r.cfg.MaxMessage || high > s.r.cfg.MaxMessage {
+				s.r.refPolicy.Add(1)
+				return s.answer(l, f, 413)
+			}
+			out.Set("Byte-Range", r.String())
+		}
+		if !s.account(l, id, high, f.Flag) {
+			s.r.refPolicy.Add(1)
+			return s.answer(l, f, 413)
+		}
+		for _, h := range []string{"Success-Report", "Failure-Report"} {
+			v := strings.ToLower(f.Get(h))
+			if v == "" {
+				continue
+			}
+			if v != "yes" && v != "no" && (h != "Failure-Report" || v != "partial") {
+				return s.answer(l, f, 400)
+			}
+			out.Set(h, v)
+		}
+		fr := strings.ToLower(f.Get("Failure-Report"))
+		silent = fr == "partial"
+		if fr == "no" {
+			out.TID = "" // no answer comes back for it, so nothing waits for one
+		}
+		if cd := f.Get("Content-Disposition"); cd != "" {
+			out.Set("Content-Disposition", cd)
+		}
+	}
+	// the other side must be connected: a peer that connects late is waited for, for a moment
+	deadline := time.NewTimer(s.r.cfg.BindTimeout)
+	defer deadline.Stop()
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return false
+		}
+		oc := other.conn
+		ch := s.changed
+		s.mu.Unlock()
+		if oc != nil {
+			break
+		}
+		select {
+		case <-ch:
+		case <-deadline.C:
+			return refuse(481)
+		case <-s.done:
+			return false
+		}
+	}
+	if out.TID == "" {
+		out.TID = newTID()
+	} else if f.Method == "SEND" {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return false
+		}
+		if l.pendN >= s.r.cfg.MaxPending {
+			s.mu.Unlock()
+			s.r.refRate.Add(1)
+			return s.answer(l, f, 403)
+		}
+		tid := out.TID
+		l.pendN++
+		s.pending[tid] = &pend{via: other.idx, origin: l.idx, origTID: f.TID, origFrom: f.Get("From-Path"), silent: silent,
+			timer: time.AfterFunc(s.r.cfg.TransactionTimeout, func() { s.expire(tid) })}
+		s.mu.Unlock()
+	}
+	if err := s.write(other, out); err != nil {
+		return false
+	}
+	s.r.forwarded.Add(1)
+	return true
+}
+
+// reportStatus checks the Status of a REPORT ("000 200 text") and writes it with the relay's own text.
+func reportStatus(v string) (string, bool) {
+	parts := strings.SplitN(v, " ", 3)
+	if len(parts) < 2 || len(parts[0]) != 3 || len(parts[1]) != 3 {
+		return "", false
+	}
+	if _, ok := digits(parts[0]); !ok {
+		return "", false
+	}
+	code, ok := digits(parts[1])
+	if !ok || code < 100 {
+		return "", false
+	}
+	return parts[0] + " " + parts[1] + " " + phrase(int(code)), true
+}
+
+// account notes the highest byte the message has had and tells whether the relay may take another chunk of it. A message that is neither ended nor
+// added to for a while is forgotten, so that a peer cannot hold the room for messages by never ending them.
+func (s *Session) account(l *leg, id string, high int64, flag byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, m := range l.msgs {
+		if now.Sub(m.seen) > 2*s.r.cfg.TransactionTimeout {
+			delete(l.msgs, k)
+		}
+	}
+	m := l.msgs[id]
+	if m == nil {
+		if len(l.msgs) >= s.r.cfg.MaxOpenMessages {
+			return false
+		}
+		m = &message{}
+		l.msgs[id] = m
+	}
+	m.seen = now
+	m.high = max(m.high, high)
+	if m.high > s.r.cfg.MaxMessage {
+		delete(l.msgs, id)
+		return false
+	}
+	if flag != '+' {
+		delete(l.msgs, id)
+	}
+	return true
+}
+
+// response takes an answer from leg l to a request the relay sent there.
+func (s *Session) response(l *leg, f *Frame) bool {
+	s.mu.Lock()
+	p := s.pending[f.TID]
+	if p == nil || p.via != l.idx {
+		s.mu.Unlock()
+		s.r.refUnknown.Add(1)
+		return true
+	}
+	delete(s.pending, f.TID)
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	if p.origin >= 0 {
+		s.legs[p.origin].pendN--
+	}
+	s.mu.Unlock()
+	if p.origin < 0 {
+		return f.Status == 200 // the answer to the relay's own binding SEND
+	}
+	back := s.legs[p.origin]
+	a := &Frame{TID: p.origTID, Status: f.Status, Comment: phrase(f.Status), Flag: '$'}
+	a.Set("To-Path", p.origFrom)
+	a.Set("From-Path", back.local.String())
+	_ = s.write(back, a)
+	return true
+}
+
+// expire answers 408 to the sender of a request the other side never answered, unless the sender asked to hear of failures only.
+func (s *Session) expire(tid string) {
+	s.mu.Lock()
+	p := s.pending[tid]
+	if p == nil {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.pending, tid)
+	if p.origin >= 0 {
+		s.legs[p.origin].pendN--
+	}
+	s.mu.Unlock()
+	if p.silent {
+		return
+	}
+	s.r.timedOut.Add(1)
+	if p.origin < 0 {
+		s.Close()
+		return
+	}
+	back := s.legs[p.origin]
+	a := &Frame{TID: p.origTID, Status: 408, Comment: phrase(408), Flag: '$'}
+	a.Set("To-Path", p.origFrom)
+	a.Set("From-Path", back.local.String())
+	_ = s.write(back, a)
+}
