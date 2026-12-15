@@ -67,23 +67,30 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
   The apply sets the relay up before the signalling service is restarted and takes it down after it. The relay's port is let in by the interface firewall
   on the signalling addresses of a service link.
 
-## Third slice, designed: the signalling side (not built)
+## Third slice: the signalling side
 
 Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP`, one `a=path`), from a caller to a trunk that is marked `msrp`. A call
 with audio and MSRP in one SDP, an `msrps` stream, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
 
-- **Configuration.** A top-level `msrp` section (enabled; the control address, 127.0.0.1:8097 by default; the port the relay listens on per service address;
-  the limits of `msrp.Config`) and `msrp: true` on a trunk. Without the section, or without the licence (`nena`), the code that refuses MSRP stays exactly as it is.
-- **Offer (caller to trunk).** Before the media relay is touched, a stream of the one allowed shape is read: the caller's `a=path` (one URI), its
-  `a=setup` (`active`, `passive`, or `actpass`, which the relay answers as it must), and the caller's source address (the leg's allow list: the trunk's list for
-  the other leg). The signalling service asks the relay for a session: `POST /v1/sessions` with the caller leg (peer = the caller's path, accept or connect by its
-  setup) and the trunk leg (peer unknown until the answer, allow = the trunk's addresses). The offer that goes to the trunk has `c=` and the port of
-  the relay's address for the trunk's realm, `a=path` the relay's own path of the trunk leg, and `a=setup` for the trunk leg. The handle is kept in the dialog.
-- **Answer (trunk to caller).** The trunk's `a=path` is passed to `POST .../legs/1/peer`; the answer to the caller carries the relay's path of the caller leg.
-  A refusal at any step (no relay, 503, 422) is a 488 to the caller before anything reached the trunk, or a 500 answer replaced by a media-less one.
-- **End.** `DELETE /v1/sessions/{id}` where the call ends: BYE, CANCEL, a failed call, `event_route[dialog:end]`; the relay's idle time covers a lost end.
-- **Egress check.** The check that refuses MSRP lets through exactly the shape the relay wrote (the relay's `c=` address and a path of its own); nothing else
-  with MSRP. A stream that was not rewritten is still refused.
+**Where the work is done.** Not in the script: the relay reads, checks and rewrites the descriptions itself (`internal/msrp/sdp.go`, `calls.go`: a Go package
+that is tested and fuzzed), and the script only hands it the SDP as it is and sends on what comes back.
+
+- **Built: the call interface** on the control port. `POST /v1/calls` takes the caller's offer (`application/sdp`) with the headers `X-Caller-Source` (the
+  signalling source address of the caller), `X-Caller-Local` (the address of the SBC the caller reaches), `X-Trunk-Allow` (up to 16 addresses of the trunk) and
+  `X-Trunk-Local`; it opens the session and answers the offer to send to the trunk (and `X-Session`). `POST /v1/calls/{id}/answer` takes the trunk's answer and
+  answers the description for the caller. Anything but 200 is a refusal (the script answers 488); a refused answer ends the session. The description that goes on
+  is made of the relay's own address, port, path and role and the session numbers of the o= line only, and the types both sides accept; nothing of the other side's
+  address, port, path, user name or session name is in it.
+- **Roles.** The relay offers `setup:passive` to the trunk, whose answer must be `active`. A caller that is active or actpass connects to the relay (it is
+  answered `passive`); a passive caller is connected to by the relay (answered `active`), at the address it names, which must be its signalling source address.
+- **Limits.** Per source address at most 8 offers wait for their answer (503 beyond), and one that waits 3 minutes is ended; the relay's session limit applies.
+  The advertised addresses must be among the addresses the relay serves, and every listen address has the same port.
+- **Requirements on the script (next).** `X-Caller-Source` is `$si` and never a value copied from a SIP header (the relay connects to a passive caller there), the
+  call interface is reached only after the checks and the rate limits that every INVITE passes, and the trunk's addresses are the ones its configuration names.
+  The types in the descriptions are negotiated by the SBC but enforced by the relay per its own list (`content_types`), not per call.
+- **Next: the script.** The dialog keeps `X-Session`; the offer is replaced before the media relay is touched; the answer on the way back; `DELETE
+  /v1/sessions/{id}` where the call ends: BYE, CANCEL, a failed call, `event_route[dialog:end]` (the relay's idle time covers a lost end). The egress check
+  lets through exactly the shape the relay wrote and nothing else with MSRP.
 - **Tests.** A static test of every route (the order: before the media relay, only on a trunk with `msrp`, DELETE in every end path), a live test with a
   caller and a trunk speaking MSRP through Kamailio and the relay in the container (a text crosses, the caller's path and address are not in the trunk's
   SDP, the trunk's are not in the caller's), and mutation tests (a path that is not the relay's, a second stream, audio with MSRP).

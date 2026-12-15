@@ -127,20 +127,34 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return fail(2, errors.New("-max-sessions or -max-message is out of range"))
 	}
 	var addrs []string
-	var own []netip.Addr
+	var own, serves []netip.Addr
+	var relayPort uint16
+	named := true // every listen address is an address, not "every address"
 	for _, a := range strings.Split(*listen, ",") {
 		ap, err := netip.ParseAddrPort(a)
 		if err != nil || ap.Port() == 0 {
 			return fail(2, fmt.Errorf("-listen: %q is not an address and a port", a))
 		}
+		if len(addrs) > 0 && ap.Port() != relayPort {
+			return fail(2, errors.New("-listen: every address must have the same port (it is the one the descriptions of the sessions name)"))
+		}
+		relayPort = ap.Port()
 		addrs = append(addrs, a)
+		if ap.Addr().IsUnspecified() {
+			named = false
+		} else {
+			serves = append(serves, ap.Addr())
+		}
 		if ap.Addr().IsUnspecified() {
 			own = append(own, interfaceAddrs()...) // listening on every address makes every address of the host the SBC's own
 		} else {
 			own = append(own, ap.Addr())
 		}
 	}
-	relayPort := int(netip.MustParseAddrPort(addrs[0]).Port()) // every listen address carries the relay's port
+	opt := msrp.ControlOptions{Port: int(relayPort)}
+	if named {
+		opt.Own = serves // the descriptions may name only these
+	}
 	cfg := msrp.DefaultConfig
 	cfg.MaxSessions = *maxSessions
 	cfg.MaxMessage = *maxMessage
@@ -163,7 +177,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}()
 	}
 	cln := ls.control
-	srv := &http.Server{Handler: msrp.ControlWith(relay, msrp.ControlOptions{Port: relayPort}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
+	srv := &http.Server{Handler: msrp.ControlWith(relay, opt), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
 	go func() { errc <- srv.Serve(cln) }()
 	select {
 	case <-ctx.Done():

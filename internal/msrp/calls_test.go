@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func callServer(t *testing.T, cfg Config) (*rig, *httptest.Server) {
@@ -260,5 +262,103 @@ func TestWithoutAPortTheCallInterfaceIsOff(t *testing.T) {
 	t.Cleanup(srv.Close)
 	if r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp"); r.code != 503 {
 		t.Errorf("%d", r.code)
+	}
+}
+
+// What the offer and the answer set up carries messages in both directions: the caller's path is known to the relay from the offer, the trunk's from the answer.
+func TestAMessageCrossesBothWaysAfterTheOfferAndTheAnswer(t *testing.T) {
+	g, srv := callServer(t, testConfig())
+	h := with(offerHeaders(), "X-Trunk-Allow", "127.0.0.1")
+	r := post(t, srv.URL+"/v1/calls", h, callerOffer("active"), "application/sdp")
+	if r.code != 200 {
+		t.Fatalf("%d %q", r.code, r.body)
+	}
+	toTrunk, _ := ParseSDP(r.body)
+	a := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("active"), "application/sdp")
+	if a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	toCaller, _ := ParseSDP(a.body)
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callerSession1"}
+	trunkURI := URI{Host: "127.0.0.2", Port: 40002, Session: "trunkSession1"}
+	caller, trunk := g.dial(callerURI, toCaller.Path[0]), g.dial(trunkURI, toTrunk.Path[0])
+	caller.bind()
+	trunk.bind()
+	// the trunk to the caller: the relay has to know the caller's path for that
+	trunk.write(trunk.text("m2", "what is the address"))
+	if got := caller.read(); got.Method != "SEND" || string(got.Body) != "what is the address" {
+		t.Fatalf("at the caller: %+v", got)
+	}
+	// and the caller to the trunk
+	caller.write(caller.text("m1", "help"))
+	if got := trunk.read(); got.Method != "SEND" || string(got.Body) != "help" {
+		t.Fatalf("at the trunk: %+v", got)
+	}
+}
+
+// A refusal of the answer ends the session whatever it is that was wrong with it (the signalling service ends the call).
+func TestAnAnswerOfTheWrongTypeAlsoEndsTheSession(t *testing.T) {
+	g, srv := callServer(t, testConfig())
+	r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+	if a := post(t, srv.URL+"/v1/calls/"+r.session+"/answer", nil, trunkAnswer("active"), "text/plain"); a.code != 415 {
+		t.Fatalf("%d", a.code)
+	}
+	if st := g.relay.Stats(); st.Sessions != 0 {
+		t.Errorf("the session is left: %+v", st)
+	}
+}
+
+// One source cannot hold the relay with offers that are never answered: at most so many wait at once, and one that waits too long is ended.
+func TestOffersThatAreNeverAnsweredAreLimitedAndEnded(t *testing.T) {
+	g := newRig(t, testConfig())
+	srv := httptest.NewServer(ControlWith(g.relay, ControlOptions{Port: g.local().Port, MaxPendingPerSource: 2, AnswerTimeout: 300 * time.Millisecond}))
+	t.Cleanup(srv.Close)
+	var ids []string
+	for i := 0; i < 2; i++ {
+		r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+		if r.code != 200 {
+			t.Fatalf("offer %d: %d", i, r.code)
+		}
+		ids = append(ids, r.session)
+	}
+	if r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp"); r.code != 503 {
+		t.Errorf("a third waiting offer from the same source: %d", r.code)
+	}
+	// another source is not held back by it
+	if r := post(t, srv.URL+"/v1/calls", with(offerHeaders(), "X-Caller-Source", "127.0.0.5"), callerOffer("active"), "application/sdp"); r.code != 200 {
+		t.Errorf("another source: %d", r.code)
+	}
+	// an answer frees the place
+	if a := post(t, srv.URL+"/v1/calls/"+ids[0]+"/answer", nil, trunkAnswer("active"), "application/sdp"); a.code != 200 {
+		t.Fatalf("answer %d", a.code)
+	}
+	if r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp"); r.code != 200 {
+		t.Errorf("after an answer: %d", r.code)
+	}
+	// the ones never answered are ended, the answered one stays
+	deadline := time.Now().Add(3 * time.Second)
+	for g.relay.Stats().Sessions != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%+v", g.relay.Stats())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if g.relay.Lookup(ids[0]) == nil {
+		t.Error("the answered call was ended")
+	}
+}
+
+// The addresses the signalling service says the relay is reached on must be ones it serves.
+func TestTheAddressesAdvertisedAreChecked(t *testing.T) {
+	g := newRig(t, testConfig())
+	srv := httptest.NewServer(ControlWith(g.relay, ControlOptions{Port: g.local().Port, Own: []netip.Addr{netip.MustParseAddr("127.0.0.9"), netip.MustParseAddr("127.0.0.10")}}))
+	t.Cleanup(srv.Close)
+	if r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp"); r.code != 200 {
+		t.Fatalf("the right addresses: %d", r.code)
+	}
+	for _, h := range []map[string]string{with(offerHeaders(), "X-Caller-Local", "127.0.0.20"), with(offerHeaders(), "X-Trunk-Local", "127.0.0.21")} {
+		if r := post(t, srv.URL+"/v1/calls", h, callerOffer("active"), "application/sdp"); r.code != 400 {
+			t.Errorf("an address the relay does not serve: %d", r.code)
+		}
 	}
 }

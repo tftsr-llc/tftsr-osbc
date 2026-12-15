@@ -56,24 +56,22 @@ func status(ctx context.Context, addr string) int {
 // The ports are held by a systemd socket unit, so that nobody else can bind them while the relay is not running: the relay serves the descriptors it is
 // given (the control port and one for each service address) and does not bind anything itself.
 func TestTheRelayServesTheSocketsItIsHanded(t *testing.T) {
-	addrs, fds := held(t, 3)
-	activate(t, strconv.Itoa(os.Getpid()), "3", fds)
+	addrs, fds := held(t, 2) // the control port and one service address (a second would have to have the same port)
+	activate(t, strconv.Itoa(os.Getpid()), "2", fds)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan int, 1)
 	var out, errb bytes.Buffer
 	go func() {
-		done <- realMain(ctx, []string{"-control", addrs[0], "-listen", addrs[1] + "," + addrs[2]}, &out, &errb)
+		done <- realMain(ctx, []string{"-control", addrs[0], "-listen", addrs[1]}, &out, &errb)
 	}()
 	if code := status(ctx, addrs[0]); code != 200 {
 		t.Fatalf("stats %d (%s)", code, errb.String())
 	}
-	for _, a := range addrs[1:] {
-		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = c.Close()
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addrs[1])
+	if err != nil {
+		t.Fatal(err)
 	}
+	_ = c.Close()
 	stop()
 	if rc := <-done; rc != 0 {
 		t.Fatalf("rc %d: %s", rc, errb.String())
@@ -89,12 +87,12 @@ func TestWrongHandedOverSocketsAreRefused(t *testing.T) {
 		control string
 		listen  string
 	}{
-		"another control address": {"3", fds, "127.0.0.1:8097", addrs[1] + "," + addrs[2]},
-		"another listen address":  {"3", fds, addrs[0], addrs[1] + ",127.0.0.1:2855"},
-		"too few":                 {"2", fds[:2], addrs[0], addrs[1] + "," + addrs[2]},
+		"another control address": {"2", fds[:2], "127.0.0.1:8097", addrs[1]},
+		"another listen address":  {"2", fds[:2], addrs[0], "127.0.0.1:2855"},
+		"too few":                 {"1", fds[:1], addrs[0], addrs[1]},
 		"too many":                {"3", fds, addrs[0], addrs[1]},
-		"not a number":            {"x", fds, addrs[0], addrs[1] + "," + addrs[2]},
-		"the same one twice":      {"3", []uintptr{fds[0], fds[1], fds[1]}, addrs[0], addrs[1] + "," + addrs[2]},
+		"not a number":            {"x", fds[:2], addrs[0], addrs[1]},
+		"the same one twice":      {"2", []uintptr{fds[0], fds[0]}, addrs[0], addrs[1]},
 	} {
 		activate(t, strconv.Itoa(os.Getpid()), c.count, c.fds)
 		var out, errb bytes.Buffer

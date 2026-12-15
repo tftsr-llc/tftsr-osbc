@@ -10,13 +10,27 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ControlOptions are what the call interface of Control needs to know of the relay's own setup.
 type ControlOptions struct {
 	// Port is the port the relay listens on at each service address, which it advertises in the descriptions it writes. Zero turns the call interface off.
 	Port int
+	// Own are the addresses the relay serves; the addresses the signalling service says to advertise must be among them. None: not checked (it listens on
+	// every address).
+	Own []netip.Addr
+	// MaxPendingPerSource is how many offers of one caller address may wait for their answer at once (default 8): an offer that is never answered holds a
+	// session, and the interface has no other limit per caller.
+	MaxPendingPerSource int
+	// AnswerTimeout is how long an offer may wait for its answer before its session is ended (default 3 minutes, longer than a call rings).
+	AnswerTimeout time.Duration
 }
+
+const (
+	defaultPendingPerSource = 8
+	defaultAnswerTimeout    = 3 * time.Minute
+)
 
 // Control is ControlWith with no options: the call interface is off.
 func Control(r *Relay) http.Handler { return ControlWith(r, ControlOptions{}) }
@@ -28,7 +42,8 @@ const (
 
 // call is what the relay keeps of an offer until the answer: what the answer to the caller is made of.
 type call struct {
-	caller      SDP
+	src         netip.Addr
+	timer       *time.Timer
 	callerLocal string
 	callerSetup string   // the role the answer to the caller states
 	types       []string // the types the offer to the trunk listed
@@ -46,25 +61,60 @@ type calls struct {
 	r    *Relay
 	opt  ControlOptions
 	mu   sync.Mutex
-	open map[string]call
+	open map[string]call // by session, until the answer
 }
 
-func (c *calls) store(id string, v call) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k := range c.open { // a session that ended (idle, the relay's own end) leaves nothing behind
-		if c.r.Lookup(k) == nil {
-			delete(c.open, k)
+// pendingOf counts the offers of a source that wait for their answer.
+func (c *calls) pendingOf(src netip.Addr) int {
+	n := 0
+	for _, v := range c.open {
+		if v.src == src {
+			n++
 		}
 	}
+	return n
+}
+
+// store keeps an offer until its answer, and ends its session if none comes. It says false when the source has too many waiting.
+func (c *calls) store(id string, v call) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pendingOf(v.src) >= orDefaultInt(c.opt.MaxPendingPerSource, defaultPendingPerSource) {
+		return false
+	}
+	v.timer = time.AfterFunc(orDefaultDuration(c.opt.AnswerTimeout, defaultAnswerTimeout), func() {
+		if _, ok := c.take(id); ok {
+			if s := c.r.Lookup(id); s != nil {
+				s.Close()
+			}
+		}
+	})
 	c.open[id] = v
+	return true
+}
+
+func orDefaultInt(v, d int) int {
+	if v == 0 {
+		return d
+	}
+	return v
+}
+
+func orDefaultDuration(v, d time.Duration) time.Duration {
+	if v == 0 {
+		return d
+	}
+	return v
 }
 
 func (c *calls) take(id string) (call, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.open[id]
-	delete(c.open, id)
+	if ok {
+		v.timer.Stop()
+		delete(c.open, id)
+	}
 	return v, ok
 }
 
@@ -152,6 +202,9 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	}
+	if len(c.opt.Own) > 0 && (!slices.Contains(c.opt.Own, callerLocal) || !slices.Contains(c.opt.Own, trunkLocal)) {
+		ok2 = false // an address the relay does not serve would be advertised to the peer
+	}
 	if !ok1 || !ok2 || !ok3 || !ok4 {
 		fail(http.StatusBadRequest)
 		return
@@ -178,10 +231,8 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	if d.Setup == "passive" {
 		callerAccept, callerSetup = false, "active"
 	}
-	a := LegSpec{Local: URI{Host: callerLocal.String(), Port: c.opt.Port}, Accept: callerAccept, Allow: []netip.Prefix{hostPrefix(src.Unmap())}}
-	if !callerAccept {
-		a.Peer = d.Path
-	}
+	// the caller's path is the To-Path of what goes to it, whichever side connects (only a leg the relay connects out on is dialled to it)
+	a := LegSpec{Local: URI{Host: callerLocal.String(), Port: c.opt.Port}, Accept: callerAccept, Peer: d.Path, Allow: []netip.Prefix{hostPrefix(src.Unmap())}}
 	b := LegSpec{Local: URI{Host: trunkLocal.String(), Port: c.opt.Port}, Accept: true, Allow: allow}
 	s, err := c.r.Open(a, b)
 	switch {
@@ -192,7 +243,11 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	c.store(s.ID(), call{caller: d, callerLocal: callerLocal.String(), callerSetup: callerSetup, types: types})
+	if !c.store(s.ID(), call{src: src, callerLocal: callerLocal.String(), callerSetup: callerSetup, types: types}) {
+		s.Close()
+		fail(http.StatusServiceUnavailable)
+		return
+	}
 	sdpReply(w, s.ID(), d.Render(trunkLocal.String(), c.opt.Port, s.Local(1), "passive", types))
 }
 
@@ -204,13 +259,14 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusNotFound)
 		return
 	}
-	doc, ok := readSDP(w, req)
-	if !ok {
-		return
-	}
 	v, pending := c.take(id)
 	if !pending {
 		fail(http.StatusConflict)
+		return
+	}
+	doc, ok := readSDP(w, req)
+	if !ok {
+		s.Close() // whatever is wrong with the answer, the call does not go on
 		return
 	}
 	d, err := ParseSDP(doc)
