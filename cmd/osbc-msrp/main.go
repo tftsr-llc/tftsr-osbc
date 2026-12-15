@@ -4,6 +4,7 @@
 // address; the peers connect to the listen addresses, which are service addresses of the SBC.
 //
 //	osbc-msrp check -config FILE
+//	osbc-msrp dropin -config FILE   (the drop-in of the socket unit, on the standard output)
 //	osbc-msrp [run] -config FILE
 //	osbc-msrp [run] [-control ADDR:PORT] [-listen ADDR:PORT[,ADDR:PORT...]] [-max-sessions N] [-max-message BYTES]
 package main
@@ -39,6 +40,9 @@ func main() {
 	os.Exit(rc)
 }
 
+// parseConfig reads the configuration file; the tests change it (the real one accepts only the addresses of a real SBC).
+var parseConfig = msrp.ParseServiceConfig
+
 // interfaceAddrs are the addresses of the host's interfaces.
 func interfaceAddrs() []netip.Addr {
 	var out []netip.Addr
@@ -57,12 +61,12 @@ func loopback(addr string) bool {
 }
 
 // realMain returns 2 for a mistake in the arguments (the unit does not restart on it) and 1 for anything else.
-func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
-	check := false
-	if len(args) > 0 && (args[0] == "run" || args[0] == "check") {
-		check = args[0] == "check"
-		args = args[1:]
+func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	mode := "run"
+	if len(args) > 0 && (args[0] == "run" || args[0] == "check" || args[0] == "dropin") {
+		mode, args = args[0], args[1:]
 	}
+	check := mode != "run" // check and dropin only read the file
 	fs := flag.NewFlagSet("osbc-msrp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	control := fs.String("control", defaultControl, "the loopback address of the control interface")
@@ -79,7 +83,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	var types []string
 	if check && *confFile == "" {
-		_, _ = fmt.Fprintln(stderr, "osbc-msrp: check needs -config")
+		_, _ = fmt.Fprintln(stderr, "osbc-msrp: check and dropin need -config")
 		return 2
 	}
 	if *confFile != "" {
@@ -92,11 +96,14 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
 			return 2
 		}
-		sc, err := msrp.ParseServiceConfig(f)
+		sc, err := parseConfig(f)
 		_ = f.Close()
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-msrp: the configuration file:", err)
 			return 2
+		}
+		if mode == "dropin" {
+			_, _ = io.WriteString(stdout, sc.SocketDropIn())
 		}
 		if check {
 			return 0
@@ -142,23 +149,19 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	relay := msrp.NewRelay(cfg) //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
 	defer relay.Close()
-	var lc net.ListenConfig
-	errc := make(chan error, len(addrs)+1)
-	for _, a := range addrs {
-		ln, err := lc.Listen(ctx, "tcp", a)
-		if err != nil {
-			return fail(1, err)
-		}
+	ls, err := openListeners(ctx, *control, addrs)
+	if err != nil {
+		return fail(1, err)
+	}
+	errc := make(chan error, len(ls.data)+1)
+	for _, ln := range ls.data {
 		go func() {
 			if err := relay.Serve(ln); !errors.Is(err, net.ErrClosed) {
 				errc <- fmt.Errorf("the listener %s ended: %w", ln.Addr(), err) // the unit restarts the program: a relay that takes no connections is down
 			}
 		}()
 	}
-	cln, err := controlListener(ctx, *control)
-	if err != nil {
-		return fail(1, err)
-	}
+	cln := ls.control
 	srv := &http.Server{Handler: msrp.Control(relay), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
 	go func() { errc <- srv.Serve(cln) }()
 	select {

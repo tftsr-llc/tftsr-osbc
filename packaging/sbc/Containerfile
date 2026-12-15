@@ -134,7 +134,7 @@ RUN chown root:root /usr/sbin/osbc-i3log-setup /usr/share/osbc/osbc-i3log-guard.
 # the MSRP relay: its control port's guard and the script osbc-msrp-setup.service runs
 COPY packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
 COPY packaging/sbc/osbc-msrp-setup /usr/sbin/osbc-msrp-setup
-RUN chown root:root /usr/sbin/osbc-msrp-setup /usr/share/osbc/osbc-msrp-guard.nft && chmod 0755 /usr/sbin/osbc-msrp-setup && chmod 0644 /usr/share/osbc/osbc-msrp-guard.nft
+RUN chown root:root /usr/sbin/osbc-msrp-setup /usr/share/osbc/osbc-msrp-guard.nft && chmod 0755 /usr/sbin/osbc-msrp-setup && chmod 0644 /usr/share/osbc/osbc-msrp-guard.nft && install -d -m 0755 -o root -g root /etc/systemd/system/osbc-msrp.socket.d
 RUN chown root:root /usr/sbin/osbc-lost-setup && chmod 0755 /usr/sbin/osbc-lost-setup && install -d -m 0755 -o root -g root /etc/systemd/system/osbc-lost.service.d
 COPY packaging/sbc/sysctl-osbc.conf /usr/lib/sysctl.d/50-osbc.conf
 COPY packaging/sbc/modules-osbc.conf /usr/lib/modules-load.d/50-osbc.conf

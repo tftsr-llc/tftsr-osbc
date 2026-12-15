@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 )
 
 func freeAddr(t *testing.T) string {
@@ -91,7 +95,19 @@ func writeConfig(t *testing.T, doc string) string {
 	return p
 }
 
+// laxParse reads the file without the rules of a real SBC (its fixed control address, service addresses): a test listens on loopback ports of its own.
+func laxParse(t *testing.T) {
+	t.Helper()
+	was := parseConfig
+	parseConfig = func(r io.Reader) (msrp.ServiceConfig, error) {
+		var c msrp.ServiceConfig
+		return c, json.NewDecoder(r).Decode(&c)
+	}
+	t.Cleanup(func() { parseConfig = was })
+}
+
 func TestAConfigurationFileIsServed(t *testing.T) {
+	laxParse(t)
 	ctl, data := freeAddr(t), freeAddr(t)
 	p := writeConfig(t, `{"control":"`+ctl+`","listen":["`+data+`"],"max_sessions":5,"max_message_bytes":2048,"content_types":["text/plain"]}`)
 	ctx, stop := context.WithCancel(t.Context())
@@ -150,5 +166,20 @@ func TestCheckReadsTheFileAndStartsNothing(t *testing.T) {
 		if rc := realMain(t.Context(), args, &out, &errb); rc != 2 {
 			t.Errorf("%s: rc %d", name, rc)
 		}
+	}
+}
+
+func TestDropInPrintsTheSocketUnitsListeners(t *testing.T) {
+	var out, errb bytes.Buffer
+	p := writeConfig(t, `{"control":"127.0.0.1:8097","listen":["192.0.2.10:2855","[2001:db8::10]:2855"]}`)
+	if rc := realMain(t.Context(), []string{"dropin", "-config", p}, &out, &errb); rc != 0 {
+		t.Fatalf("rc %d %s", rc, errb.String())
+	}
+	if want := "[Socket]\nListenStream=192.0.2.10:2855\nListenStream=[2001:db8::10]:2855\nFreeBind=yes\n"; out.String() != want {
+		t.Errorf("%q", out.String())
+	}
+	out.Reset()
+	if rc := realMain(t.Context(), []string{"dropin", "-config", writeConfig(t, `{"control":"127.0.0.1:8097","listen":["0.0.0.0:2855"]}`)}, &out, &errb); rc != 2 || out.Len() != 0 {
+		t.Errorf("a bad file: rc %d %q", rc, out.String())
 	}
 }

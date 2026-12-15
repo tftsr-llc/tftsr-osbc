@@ -41,10 +41,27 @@ func TestServiceConfigRefusals(t *testing.T) {
 		"message too large":               `{"control":"127.0.0.1:8097","listen":["192.0.2.10:2855"],"max_message_bytes":1073741825}`,
 		"a content type with a parameter": `{"control":"127.0.0.1:8097","listen":["192.0.2.10:2855"],"content_types":["text/plain;x=1"]}`,
 		"too many addresses":              `{"control":"127.0.0.1:8097","listen":[` + strings.Repeat(`"192.0.2.10:2855",`, 64) + `"192.0.2.10:2855"]}`,
+		"control not the fixed one":       `{"control":"[::1]:8097","listen":["192.0.2.10:2855"]}`,
+		"control another port":            `{"control":"127.0.0.1:8098","listen":["192.0.2.10:2855"]}`,
+		"a duplicate listen":              `{"control":"127.0.0.1:8097","listen":["192.0.2.10:2855","192.0.2.10:2855"]}`,
+		"an unspecified listen":           `{"control":"127.0.0.1:8097","listen":["0.0.0.0:2855"]}`,
+		"a loopback listen":               `{"control":"127.0.0.1:8097","listen":["127.0.0.1:2855"]}`,
+		"a zone in a listen":              `{"control":"127.0.0.1:8097","listen":["[fe80::1%eth0]:2855"]}`,
+		"a listen on port 8097":           `{"control":"127.0.0.1:8097","listen":["192.0.2.10:8097"]}`,
 		"too large":                       `{"control":"127.0.0.1:8097","listen":["192.0.2.10:2855"],"content_types":["` + strings.Repeat("a", 1<<20) + `"]}`,
 	} {
 		if _, err := ParseServiceConfig(strings.NewReader(doc)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The drop-in of the socket unit: one listening socket for each service address, so that the unit holds them and no other local user can take one.
+func TestServiceConfigDropIn(t *testing.T) {
+	c := ServiceConfig{Control: "127.0.0.1:8097", Listen: []string{"192.0.2.10:2855", "[2001:db8::10]:2855"}}
+	got := c.SocketDropIn()
+	want := "[Socket]\nListenStream=192.0.2.10:2855\nListenStream=[2001:db8::10]:2855\nFreeBind=yes\n"
+	if got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

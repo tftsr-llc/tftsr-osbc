@@ -9,8 +9,9 @@
 # Who may open and end sessions: the signalling service alone. A table of its own (osbc-msrp-guard.nft, loaded as root before the socket and the service, which do not
 # start without it) rejects a connection to 8097 from any other user, and osbc-msrp.socket holds the port, so that no local user can answer in the relay's place.
 #
-# The network: the peers are anywhere, so there is no address limit; the relay's own checks (internal/msrp) decide whom it dials. It binds only the ports 1024 and
-# above (the port of the section, default 2855) and speaks IP only.
+# The network: the peers are anywhere, so there is no address allow list; the relay's own checks (internal/msrp) decide whom it dials. It binds nothing: every
+# socket it serves (the control port and the relay's port on each service address) is the socket unit's, handed over, so that no other local user can take
+# a port in the moments the relay is not running. A relay that was taken over reaches no local service of the SBC (loopback, link-local); it speaks IP only.
 
 [Unit]
 Description=OSBC MSRP relay
@@ -77,7 +78,7 @@ PrivateUsers=yes
 KeyringMode=private
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6
-SocketBindAllow=tcp:1024-65535
+IPAddressDeny=localhost link-local
 SocketBindDeny=any
 
 [Install]

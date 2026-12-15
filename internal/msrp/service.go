@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -48,21 +49,27 @@ func (c ServiceConfig) Marshal() (string, error) {
 
 // Validate checks every field.
 func (c ServiceConfig) Validate() error {
+	// the control address is the one the socket unit holds and the guard table names
 	ctl, err := netip.ParseAddrPort(c.Control)
-	if err != nil || !ctl.Addr().IsLoopback() || ctl.Port() == 0 {
-		return errors.New("control must be a loopback address and port")
+	if err != nil || c.Control != config.MSRPControl {
+		return fmt.Errorf("control must be %s", config.MSRPControl)
 	}
 	if n := len(c.Listen); n == 0 || n > maxListenAddresses {
 		return fmt.Errorf("listen needs 1 to %d addresses", maxListenAddresses)
 	}
+	seen := map[netip.AddrPort]bool{}
 	for _, a := range c.Listen {
 		ap, err := netip.ParseAddrPort(a)
-		if err != nil || ap.Port() == 0 {
-			return fmt.Errorf("listen: %q is not an IP address and a port", a)
+		if err != nil || ap.Port() == 0 || ap.String() != a {
+			return fmt.Errorf("listen: %q is not an IP address and a port in its plain form", a)
 		}
-		if ap == ctl {
-			return errors.New("listen must not be the control address")
+		if ap.Addr().IsUnspecified() || ap.Addr().IsLoopback() || ap.Addr().IsMulticast() || ap.Addr().Zone() != "" || ap.Port() == ctl.Port() {
+			return fmt.Errorf("listen: %q is not a service address and port", a)
 		}
+		if seen[ap] {
+			return fmt.Errorf("listen: %q is listed twice", a)
+		}
+		seen[ap] = true
 	}
 	if c.MaxSessions < 0 || c.MaxSessions > maxSessionsLimit {
 		return errors.New("max_sessions is out of range")
@@ -79,6 +86,18 @@ func (c ServiceConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+// SocketDropIn is the drop-in of the socket unit that holds the relay's listening sockets: one for each service address. The relay is handed them and binds
+// nothing itself, so no other local user can take a port in the moments the relay is not running. The document is valid (the addresses are plain IP literals).
+func (c ServiceConfig) SocketDropIn() string {
+	var b strings.Builder
+	b.WriteString("[Socket]\n")
+	for _, a := range c.Listen {
+		b.WriteString("ListenStream=" + a + "\n")
+	}
+	b.WriteString("FreeBind=yes\n")
+	return b.String()
 }
 
 // ParseServiceConfig reads one document as strictly as the SBC's own configuration is read (no unknown field, no key twice, no trailing data, a bounded

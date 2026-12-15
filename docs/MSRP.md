@@ -58,11 +58,12 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
   trailing data and bodies over 16 KB are refused; a full relay is 503, a leg the relay would not make is 422, a second peer is 409.
 - `cmd/osbc-msrp`: the program. `run -config FILE` reads the file the SBC writes (`msrp.ServiceConfig`: the control address, the service addresses with the
   relay's port, the limits and the content types; read as strictly as the SBC's own configuration), `check -config FILE` only validates it, and the
-  flags remain for running it by hand. The control address is always 127.0.0.1:8097, held by `osbc-msrp.socket` from boot on (the program serves the descriptor
-  it is handed and refuses one that is not that address), so no local user can answer the signalling service in its place.
-- Packaging: `osbc-msrp.service` (a user of its own, no other group, no unix sockets, binds ports 1024 and above only), `osbc-msrp.socket`,
-  `osbc-msrp-guard.nft` (only the user `kamailio` may connect to 8097), `osbc-msrp-setup` and its unit (the apply helper starts it: check, hold the port,
-  restart; or give the port up when the section goes), `/etc/osbc-msrp` (root's, read through the service's group), the image entries and the appliance check.
+  flags remain for running it by hand. The control address is always 127.0.0.1:8097, held by `osbc-msrp.socket` from boot on, and so is the relay's port on each service address (a drop-in `10-listen.conf` that `osbc-msrp dropin` writes for the set-up): the program
+  binds nothing, serves the descriptors it is handed and refuses a set that is not exactly the control address and the configured service addresses, so no
+  local user can answer the signalling service or take a session's messages in the relay's place.
+- Packaging: `osbc-msrp.service` (a user of its own, no other group, no unix sockets, binds nothing, reaches no loopback or link-local address), `osbc-msrp.socket`,
+  `osbc-msrp-guard.nft` (only the user `kamailio` may connect to 8097), `osbc-msrp-setup` and its unit (the apply helper starts it: check, write the drop-in, hold the ports,
+  restart, and fail if the service did not stay up; or give the ports up when the section goes), `/etc/osbc-msrp` (root's, read through the service's group), the image entries and the appliance check.
   The apply sets the relay up before the signalling service is restarted and takes it down after it. The relay's port is let in by the interface firewall
   on the signalling addresses of a service link.
 

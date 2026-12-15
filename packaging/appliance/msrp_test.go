@@ -19,8 +19,8 @@ func TestTheMSRPRelayUnitIsHardened(t *testing.T) {
 	for _, want := range []string{
 		"User=osbc-msrp", "Group=osbc-msrp", "ConditionPathExists=/etc/osbc-msrp/osbc.json", "ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json",
 		"Restart=on-failure", "RestartPreventExitStatus=2", "UMask=0077", "LimitCORE=0",
-		// the peers connect to the service addresses, on the relay's port (1024 and above), and the relay dials them: no address limit, no privileged port
-		"SocketBindAllow=tcp:1024-65535", "SocketBindDeny=any",
+		// the sockets are the socket unit's: the relay binds nothing, and a relay that was taken over reaches no local service of the SBC
+		"SocketBindDeny=any", "IPAddressDeny=localhost link-local",
 		"ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft", "ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft",
 		"After=network-online.target nftables.service firewalld.service osbc-firewall.service", "PartOf=nftables.service", "ReloadPropagatedFrom=nftables.service",
 		"Requires=osbc-msrp.socket", "Sockets=osbc-msrp.socket", "StartLimitIntervalSec=0",
@@ -37,7 +37,7 @@ func TestTheMSRPRelayUnitIsHardened(t *testing.T) {
 		}
 	}
 	for line := range u {
-		if strings.HasPrefix(line, "SupplementaryGroups=") || strings.HasPrefix(line, "ReadWritePaths=") || strings.HasPrefix(line, "IPAddressDeny=") {
+		if strings.HasPrefix(line, "SupplementaryGroups=") || strings.HasPrefix(line, "ReadWritePaths=") || strings.HasPrefix(line, "SocketBindAllow=") {
 			t.Errorf("more than it needs: %s", line)
 		}
 	}
@@ -72,7 +72,7 @@ func TestTheMSRPRelayIsInstalledInTheImage(t *testing.T) {
 // While the relay is down another local user could bind the control port and answer the signalling service in its place. A socket unit holds it.
 func TestASocketUnitHoldsTheMSRPControlPort(t *testing.T) {
 	sock := unitLines(readFile(t, "../sbc/osbc-msrp.socket"))
-	for _, want := range []string{"ListenStream=127.0.0.1:8097", "FlushPending=yes", "TriggerLimitIntervalSec=0", "ConditionPathExists=/etc/osbc-msrp/osbc.json", "WantedBy=sockets.target",
+	for _, want := range []string{"ListenStream=127.0.0.1:8097", "PartOf=nftables.service", "ReloadPropagatedFrom=nftables.service", "FlushPending=yes", "TriggerLimitIntervalSec=0", "ConditionPathExists=/etc/osbc-msrp/osbc.json", "WantedBy=sockets.target",
 		"ExecStartPre=/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft"} {
 		if !sock[want] {
 			t.Errorf("osbc-msrp.socket lacks %s", want)
@@ -80,6 +80,15 @@ func TestASocketUnitHoldsTheMSRPControlPort(t *testing.T) {
 	}
 	if sock["ReusePort=yes"] {
 		t.Error("a port that is reused can be bound a second time")
+	}
+}
+
+// The guard table is the nftables ruleset's: when it is flushed the ports close with it, they do not stay open without the guard.
+func TestTheSidecarSocketsCloseWithTheRuleset(t *testing.T) {
+	for _, f := range []string{"osbc-lost.socket", "osbc-i3log.socket", "osbc-msrp.socket"} {
+		if !unitLines(readFile(t, "../sbc/"+f))["PartOf=nftables.service"] {
+			t.Errorf("%s stays open when nftables is stopped and its guard table is gone", f)
+		}
 	}
 }
 
@@ -108,15 +117,13 @@ func TestTheMSRPRelayIsSetUpByAUnitOfItsOwn(t *testing.T) {
 		}
 	}
 	u := unitLines(readFile(t, "../sbc/osbc-msrp-setup.service"))
-	for _, want := range []string{"Type=oneshot", "ExecStart=/usr/sbin/osbc-msrp-setup", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes"} {
+	for _, want := range []string{"Type=oneshot", "ExecStart=/usr/sbin/osbc-msrp-setup", "ReadWritePaths=/etc/systemd/system/osbc-msrp.socket.d", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes"} {
 		if !u[want] {
 			t.Errorf("osbc-msrp-setup.service lacks %s", want)
 		}
 	}
-	for line := range u {
-		if strings.HasPrefix(line, "ReadWritePaths=") {
-			t.Errorf("the set-up writes nothing itself: %s", line)
-		}
+	if !strings.Contains(readFile(t, "../sbc/Containerfile"), "/etc/systemd/system/osbc-msrp.socket.d") {
+		t.Error("the folder of the socket unit's drop-in is not made in the image")
 	}
 }
 
@@ -129,13 +136,14 @@ func TestTheMSRPSetupScript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stub("systemctl", "")
-	stub("osbc-msrp", `[ -z "$FAIL" ]`+"\n")
-	conf := filepath.Join(dir, "osbc.json")
+	// is-active fails when the test says the relay did not stay up
+	stub("systemctl", `[ "$1" = is-active ] && [ -n "$DOWN" ] && exit 3`+"\nexit 0\n")
+	stub("osbc-msrp", `[ "$1" = dropin ] && [ -z "$FAIL" ] && printf '[Socket]\nListenStream=192.0.2.10:2855\n'; [ -z "$FAIL" ]`+"\n")
+	conf, drop := filepath.Join(dir, "osbc.json"), filepath.Join(dir, "dropin")
 	run := func(env ...string) (string, error) {
 		_ = os.Remove(calls)
 		cmd := exec.Command("sh", "../sbc/osbc-msrp-setup") //nolint:noctx // a test
-		cmd.Env = append([]string{"PATH=" + dir + ":/usr/bin:/bin", "OSBC_MSRP_BIN=" + filepath.Join(dir, "osbc-msrp"), "OSBC_MSRP_CONFIG=" + conf}, env...)
+		cmd.Env = append([]string{"PATH=" + dir + ":/usr/bin:/bin", "OSBC_MSRP_BIN=" + filepath.Join(dir, "osbc-msrp"), "OSBC_MSRP_CONFIG=" + conf, "OSBC_MSRP_DROPIN_DIR=" + drop, "OSBC_MSRP_SETTLE=0"}, env...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Logf("%s", out)
@@ -146,25 +154,41 @@ func TestTheMSRPSetupScript(t *testing.T) {
 	if err := os.WriteFile(conf, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// the port first: the signalling service must never call a port that nobody holds
+	// the ports first (restarted: the listeners may have changed), then the service, which must stay up
 	got, err := run()
-	if want := "osbc-msrp check -config " + conf + "\nsystemctl start osbc-msrp.socket\nsystemctl restart osbc-msrp.service\n"; err != nil || got != want {
+	want := "osbc-msrp check -config " + conf + "\nosbc-msrp dropin -config " + conf + "\nsystemctl daemon-reload\nsystemctl restart osbc-msrp.socket\n" +
+		"systemctl restart osbc-msrp.service\nsystemctl is-active --quiet osbc-msrp.service\n"
+	if err != nil || got != want {
 		t.Errorf("%v %q", err, got)
 	}
-	// a configuration the relay refuses fails the unit and touches nothing
+	listen := filepath.Join(drop, "10-listen.conf")
+	if b, err := os.ReadFile(listen); err != nil || !strings.Contains(string(b), "ListenStream=192.0.2.10:2855") { //nolint:gosec // a test file
+		t.Errorf("%q %v", b, err)
+	}
+	// a service that did not stay up fails the unit, so the apply does not take the configuration as set up
+	if _, err := run("DOWN=1"); err == nil {
+		t.Error("a relay that is not running succeeded")
+	}
+	// a configuration the relay refuses fails the unit and leaves the drop-in as it was
 	got, err = run("FAIL=1")
 	if err == nil || strings.Contains(got, "systemctl") {
 		t.Errorf("a bad configuration: %v %q", err, got)
 	}
-	// no configuration: the port is given up
+	if m, _ := filepath.Glob(filepath.Join(drop, "*")); len(m) != 1 {
+		t.Errorf("left: %v", m)
+	}
+	if m, _ := filepath.Glob(filepath.Join(drop, ".*")); len(m) != 0 {
+		t.Errorf("left: %v", m)
+	}
+	// no configuration: the ports are given up and the drop-in goes
 	if err := os.Remove(conf); err != nil {
 		t.Fatal(err)
 	}
 	got, err = run()
-	if want := "systemctl stop osbc-msrp.socket osbc-msrp.service\n"; err != nil || got != want {
+	if want := "systemctl stop osbc-msrp.socket osbc-msrp.service\nsystemctl daemon-reload\n"; err != nil || got != want {
 		t.Errorf("%v %q", err, got)
 	}
-	if _, err := os.Stat(conf); !errors.Is(err, os.ErrNotExist) {
-		t.Error("the file came back")
+	if _, err := os.Stat(listen); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the drop-in is left")
 	}
 }

@@ -17,6 +17,7 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
 ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system/osbc-msrp.socket.d
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
