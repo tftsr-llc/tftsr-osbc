@@ -70,7 +70,8 @@ func full() config.Config {
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
-		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}}}
+		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}},
+		{Name: "n11", Pattern: "[2-9]11", To: []string{"psap-1"}}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}

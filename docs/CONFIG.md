@@ -40,12 +40,15 @@ Rules read top down before `routes[]`: the first whose conditions all hold picks
 | `from_trunks` | The call comes from one of these trunks (by source address). |
 | `from_rules` | The call was admitted by one of these `classification[]` rules (an `allow` rule). |
 | `prefix` | The number starts with these digits (1 to 32). Empty takes any number. As in `routes[]`, one leading `+` is taken off and the number must be all digits. |
+| `pattern` | Instead of `prefix`: the whole number matches this (below). |
 | `to` | The trunk the call goes to: a list of 1 to 4 names. With more than one, a call moves along the list (below). |
 | `failover_on` | The replies that move the call to the next name: codes from 400 to 599 other than 401, 407, 486 and 487. Default 408 and 503. Only with more than one name in `to`. |
 
-A rule needs a `prefix`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
+A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]` one of the digits listed singly or as ranges (`[135]`, `[2-9]`, `[0-24-9]`), and `*`, at the end only, any digits or none. `[2-9]11` is the seven N11 numbers from 211 to 911; `1555*` is the prefix 1555; `xxxx` is any four-digit number. At most 64 characters.
 
-**Emergency calls.** A rule takes an emergency call only if its `prefix` starts with an emergency number: 911, or one of `emergency.numbers`. A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix.
+A rule needs a `prefix`, a `pattern`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
+
+**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix.
 
 The source of a call is known by its address (not its transport), so:
 

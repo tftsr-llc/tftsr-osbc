@@ -136,3 +136,17 @@ func TestWithRulesARetransmissionIsAbsorbedBeforeRouting(t *testing.T) {
 		t.Errorf("without rules the script is as it was: %q", got)
 	}
 }
+
+func TestARoutingPatternIsTestedAsItsExpression(t *testing.T) {
+	c := routedByRules()
+	c.Routing = []config.RoutingRule{{Name: "n11", Pattern: "[2-9]11", To: []string{"psap"}}, {Name: "own", Pattern: "911*", To: []string{"spare"}}}
+	body := routeBody(t, mustRender(t, c), "DISPATCH")
+	for _, want := range []string{
+		"if ($var(found) == 0 && $var(sos) == 0 && $var(num) =~ \"^[23456789]11$\") {",
+		"if ($var(found) == 0 && $var(num) =~ \"^911[0-9]*$\") {",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("want %q in\n%s", want, body)
+		}
+	}
+}
