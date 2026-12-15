@@ -81,6 +81,10 @@ type Timers struct {
 	// MaxCallSeconds caps the length of an answered call (default 12 h). After it Kamailio
 	// forgets the call, so long incidents need a larger value.
 	MaxCallSeconds int `json:"max_call_seconds"`
+	// NoProgressSeconds is how long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (a
+	// trunk's alternate address, the default trunk of a location overflow, the next name of a routing rule). 0 (the default) means no limit but the ring
+	// time. A destination that has sent 180 or 183 has taken the call and keeps it.
+	NoProgressSeconds int `json:"no_progress_seconds,omitempty"`
 }
 
 // Timer defaults and bounds.
@@ -90,6 +94,8 @@ const (
 	MinRingSeconds        = 30
 	MaxRingSeconds        = 3600
 	MinMaxCallSeconds     = 3600
+	MinNoProgressSeconds  = 2
+	MaxNoProgressSeconds  = 20
 	MaxMaxCallSeconds     = 172800
 )
 
@@ -109,9 +115,15 @@ func (t Timers) MaxCall() int {
 	return t.MaxCallSeconds
 }
 
+// NoProgress returns the time in seconds a destination may send 100 Trying alone, or 0 for no limit.
+func (t Timers) NoProgress() int { return t.NoProgressSeconds }
+
 func (t Timers) validate() error {
 	if r := t.Ring(); t.RingSeconds < 0 || r < MinRingSeconds || r > MaxRingSeconds {
 		return bad("ring_seconds must be %d-%d", MinRingSeconds, MaxRingSeconds)
+	}
+	if n := t.NoProgressSeconds; n != 0 && (n < MinNoProgressSeconds || n > MaxNoProgressSeconds || n >= t.Ring()) {
+		return bad("no_progress_seconds must be 0 (off) or %d-%d, and under ring_seconds", MinNoProgressSeconds, MaxNoProgressSeconds)
 	}
 	if m := t.MaxCall(); t.MaxCallSeconds < 0 || m < MinMaxCallSeconds || m > MaxMaxCallSeconds {
 		return bad("max_call_seconds must be %d-%d", MinMaxCallSeconds, MaxMaxCallSeconds)

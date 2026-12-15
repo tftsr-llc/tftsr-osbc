@@ -32,7 +32,7 @@ func sample() config.Config {
 		RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"127.0.0.1"}},
 		Trunks:    []config.Trunk{{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}},
 		Routes:    []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}},
-		Timers:    config.Timers{RingSeconds: 120, MaxCallSeconds: 7200},
+		Timers:    config.Timers{RingSeconds: 120, MaxCallSeconds: 7200, NoProgressSeconds: 8},
 	}
 }
 
