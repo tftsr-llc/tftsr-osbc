@@ -1139,3 +1139,122 @@ func TestClosingTheRelayEndsConnectionsThatSaidNothing(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// ---- the peer path of a leg that is known only when the answer arrives ----
+
+func TestALegWhosePeerIsSetLaterIsWaitedFor(t *testing.T) {
+	g := newRig(t, testConfig())
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callersess"}
+	trunkURI := URI{Host: "127.0.0.1", Port: 40002, Session: "trunksess"}
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{callerURI}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: true, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := g.dial(callerURI, s.Local(0))
+	trunk := g.dial(trunkURI, s.Local(1))
+	caller.bind()
+	trunk.bind()
+	caller.write(caller.text("m", "help"))
+	time.Sleep(80 * time.Millisecond)
+	if err := s.SetPeer(1, []URI{trunkURI}); err != nil {
+		t.Fatal(err)
+	}
+	got := trunk.read()
+	if string(got.Body) != "help" || got.Get("To-Path") != trunkURI.String() {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAMessageForALegWithNoPeerPathIsRefusedAfterAWhile(t *testing.T) {
+	g := newRig(t, testConfig())
+	callerURI := URI{Host: "127.0.0.1", Port: 40001, Session: "callersess"}
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{callerURI}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: true, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunk := g.dial(URI{Host: "127.0.0.1", Port: 40002, Session: "t"}, s.Local(1))
+	trunk.bind()
+	caller := g.dial(callerURI, s.Local(0))
+	caller.bind()
+	m := caller.text("m", "x")
+	caller.write(m)
+	if r := caller.read(); r.Status != 481 || r.TID != m.TID {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestADialledLegIsConnectedWhenItsPeerIsSet(t *testing.T) {
+	g := newRig(t, testConfig())
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			close(accepted)
+			_, _ = bufio.NewReader(c).Peek(1)
+		}
+	}()
+	ap := netip.MustParseAddrPort(ln.Addr().String())
+	s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{{Host: "127.0.0.1", Port: 40001, Session: "c"}}, Allow: lo()},
+		LegSpec{Local: g.local(), Accept: false, Allow: lo()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+		t.Fatal("connected before the peer was known")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := s.SetPeer(1, []URI{{Host: ap.Addr().String(), Port: int(ap.Port()), Session: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(wait):
+		t.Fatal("not connected")
+	}
+}
+
+func TestSetPeerRefusesWhatOpenWouldRefuse(t *testing.T) {
+	g := newRig(t, testConfig())
+	g.relay.cfg.Dial = func(string) (net.Conn, error) { return nil, fmt.Errorf("must not be called") }
+	g.relay.cfg.MinPeerPort = 1024
+	open := func(accept bool) *Session {
+		s, err := g.relay.Open(LegSpec{Local: g.local(), Accept: true, Peer: []URI{{Host: "127.0.0.1", Port: 40001, Session: "c"}}, Allow: lo()},
+			LegSpec{Local: g.local(), Accept: accept, Allow: lo()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open(false)
+	for _, p := range [][]URI{
+		nil,
+		{{Host: "203.0.113.9", Port: 5000, Session: "r"}}, // not on the list
+		{{Host: "127.0.0.1", Port: 80, Session: "r"}},     // a low port
+		{{Host: "example.com", Port: 5000, Session: "r"}},
+	} {
+		if err := s.SetPeer(1, p); err == nil {
+			t.Fatalf("accepted %+v", p)
+		}
+	}
+	if err := s.SetPeer(2, []URI{{Host: "127.0.0.1", Port: 5000, Session: "r"}}); err == nil {
+		t.Fatal("a leg that does not exist")
+	}
+	a := open(true)
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5000, Session: "r"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5001, Session: "r"}}); err == nil {
+		t.Fatal("a peer that is set twice")
+	}
+	a.Close()
+	if err := a.SetPeer(1, []URI{{Host: "127.0.0.1", Port: 5002, Session: "r"}}); err == nil {
+		t.Fatal("a closed session")
+	}
+}

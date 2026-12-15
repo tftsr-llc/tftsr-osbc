@@ -48,10 +48,20 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
   the relay ends connections that have not yet said what they are for.
 - Counters: `Stats()`.
 
+## Second slice: the control interface and the program
+
+- `Session.SetPeer`: a leg whose peer path is known only when the SDP answer arrives (the trunk's, for a call from a caller). A message for a leg with
+  no peer path yet waits for it (as for a connection) and is refused with 481 after `BindTimeout`. A leg the relay connects out on is connected when its
+  peer is set, after the checks of Open.
+- `msrp.Control`: JSON over HTTP, for the signalling service. `POST /v1/sessions` (two legs: local host and port, `secure`, `accept`, `peer`, `allow`) answers
+  the relay's own `a=path` for each leg; `POST /v1/sessions/{id}/legs/{0|1}/peer`; `DELETE /v1/sessions/{id}`; `GET /v1/stats`. Unknown fields,
+  trailing data and bodies over 16 KB are refused; a full relay is 503, a leg the relay would not make is 422, a second peer is 409.
+- `cmd/osbc-msrp`: the program. The control address must be a loopback address. The unit, the table that lets only the signalling service reach it, the
+  image entries and the configuration come with the configuration slice below.
+
 ## Not built yet (the next slices, in this order)
 
-1. The control interface and the program: `osbc-msrp` (a unit, a guard table, an address of its own on loopback for the signalling service), a
-   way to bind the second leg when its answer arrives (`SetPeer`).
+1. The unit, the guard table and the image entries of `osbc-msrp` (with the configuration slice).
 2. Kamailio: the SDP of an MSRP stream rewritten to the relay's address and path (offer and answer), `a=setup` handling, the egress check
    accepting the relay's address only, and the session ended with the call (BYE, CANCEL, a failed call, the dialog's end).
 3. Configuration (`msrp`, per trunk), the license gate (`nena`), alarms and metrics, the firewall's MSRP port.
