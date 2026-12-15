@@ -129,14 +129,14 @@ func TestCompletingRolesAndKeywords(t *testing.T) {
 	if _, got := completions(s, "config import "); len(got) != 0 {
 		t.Errorf("a file name is not completed: %q", got)
 	}
-	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "routes", "rtpengine", "running", "security", "timers", "tls_contexts", "trunks"}) {
+	if _, got := completions(s, "config export f.json "); !reflect.DeepEqual(got, []string{"candidate", "capture", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "routes", "routing", "rtpengine", "running", "security", "timers", "tls_contexts", "trunks"}) {
 		t.Errorf("%q", got)
 	}
-	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "routes", "rtpengine", "security", "timers", "tls_contexts", "trunks"}) {
+	if _, got := completions(s, "config export f.json candidate "); !reflect.DeepEqual(got, []string{"capture", "classification", "emergency", "ha", "i3_logging", "interfaces", "listen", "logging", "lost", "routes", "routing", "rtpengine", "security", "timers", "tls_contexts", "trunks"}) {
 		t.Errorf("%q", got)
 	}
 	start, got := completions(s, "config export f.json trunks,r")
-	if start != len("config export f.json ") || !reflect.DeepEqual(got, []string{"trunks,routes", "trunks,rtpengine"}) {
+	if start != len("config export f.json ") || !reflect.DeepEqual(got, []string{"trunks,routes", "trunks,routing", "trunks,rtpengine"}) {
 		t.Errorf("a comma list goes on from its last section: %d %q", start, got)
 	}
 }

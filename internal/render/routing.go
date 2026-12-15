@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// The routing rules are tests in route[DISPATCH], in the order written, before the route table: the first whose conditions hold names the trunk. A
+// rule that names a source needs to know it, which route[SRC_GROUP] works out: the classification rule that admitted the call (route[SRC_RULE],
+// read as route[SRC_TRUSTED] reads it) and, whatever that is, the trunk whose address the call comes from. An emergency call is left to the route
+// table unless a rule's prefix names an emergency number. Every value written into the script is validated (names, digits, canonical addresses).
+
+// selectsOnSource says whether any rule names where a call comes from.
+func selectsOnSource(plan config.Plan) bool {
+	return slices.ContainsFunc(plan.Rules, func(r config.RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) > 0 })
+}
+
+// ruleTests are the statements of the rules. $var(found) is 0 before them and $var(num) is the number asked for. marked says whether the script
+// knows calls marked as emergencies (flag 2).
+func ruleTests(plan config.Plan, marked bool) string {
+	if len(plan.Rules) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if selectsOnSource(plan) {
+		b.WriteString("\troute(SRC_GROUP);\n")
+	}
+	sos := fmt.Sprintf("$var(num) =~ \"^(%s)$\"", strings.Join(plan.EmergencyNumbers, "|"))
+	if marked {
+		sos = "isflagset(2) || " + sos
+	}
+	fmt.Fprintf(&b, "\t# an emergency call goes where a rule that names its number sends it, else by the route table\n\t$var(sos) = 0;\n\tif (%s) {\n\t\t$var(sos) = 1;\n\t}\n", sos)
+	for _, r := range plan.Rules {
+		conds := []string{"$var(found) == 0"}
+		if !r.NamesEmergency(plan.EmergencyNumbers) {
+			conds = append(conds, "$var(sos) == 0")
+		}
+		var sources []string
+		for _, l := range []struct {
+			name   string
+			values []string
+		}{{"grpt", r.FromTrunks}, {"grpr", r.FromRules}} {
+			if len(l.values) > 0 {
+				sources = append(sources, fmt.Sprintf("$var(%s) =~ \"^(%s)$\"", l.name, strings.Join(l.values, "|")))
+			}
+		}
+		if len(sources) == 2 {
+			conds = append(conds, "("+strings.Join(sources, " || ")+")")
+		} else {
+			conds = append(conds, sources...)
+		}
+		// a number is digits, as in the route table
+		number := "^[0-9]+$"
+		if r.Prefix != "" {
+			number = "^" + r.Prefix + "[0-9]*$"
+		}
+		conds = append(conds, fmt.Sprintf("$var(num) =~ \"%s\"", number))
+		fmt.Fprintf(&b, "\t# routing rule %s\n\tif (%s) {\n\t\t$var(rt) = \"%s\";\n\t\t$var(found) = 1;\n\t}\n", r.Name, strings.Join(conds, " && "), r.To[0])
+	}
+	return b.String()
+}
+
+// groupRoute is route[SRC_GROUP] and route[SRC_RULE], or nothing when no rule names a source.
+func groupRoute(c config.Config, plan config.Plan) string {
+	if !selectsOnSource(plan) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# $var(grpr) is the classification rule that admits the source, if one does.\nroute[SRC_RULE] {\n\t$var(grpr) = \"\";\n")
+	b.WriteString(classTests(plan, func(r config.ClassRule) string {
+		if r.Reject {
+			return "$var(grpr) = \"\";"
+		}
+		return "$var(grpr) = \"" + r.Rule + "\";"
+	}))
+	b.WriteString("}\n\n# Where a call comes from: $var(grpr) as above, and $var(grpt) the trunk whose address it is, if a routing rule names that trunk.\nroute[SRC_GROUP] {\n\troute(SRC_RULE);\n\t$var(grpt) = \"\";\n")
+	selected := map[string]bool{}
+	for _, r := range plan.Rules {
+		for _, t := range r.FromTrunks {
+			selected[t] = true
+		}
+	}
+	for _, r := range plan.Classification {
+		if r.Rule != "" || !selected[r.Group] {
+			continue
+		}
+		var sources []string
+		for _, a := range r.Addresses {
+			sources = append(sources, fmt.Sprintf("$si == \"%s\"", a))
+		}
+		cond := strings.Join(sources, " || ")
+		if r.Local != "" {
+			if len(sources) > 1 {
+				cond = "(" + cond + ")"
+			}
+			cond = fmt.Sprintf("$Ri == \"%s\" && %s", r.Local, cond)
+		}
+		fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(grpt) = \"%s\";\n\t\treturn;\n\t}\n", cond, r.Group)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}

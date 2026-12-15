@@ -30,6 +30,30 @@ Each route maps a number prefix (1 to 32 digits) to a trunk. The route of a call
 
 The routes are not in the Kamailio script: they are a table file (`/etc/kamailio/dbtext/osbc_routes`, read by Kamailio's `htable` module through its text database when it starts), looked up once for each distinct prefix length in use, longest first. A call therefore costs at most that many lookups, however many routes there are, and the script is the same size for 3 routes and for 7000. (A route for each statement in the script was tried first: the script parser ran out of private memory at about 1300.) The limit of 7000 is what fits in the 1 MiB a configuration document may take with the longest names and prefixes; a change to the routes takes effect when Kamailio is restarted, as before.
 
+## `routing[]` (ordered rules that pick a trunk, max 256)
+
+Rules read top down before `routes[]`: the first whose conditions all hold picks the trunk. A call that no rule takes is routed by `routes[]`, where the longest prefix wins. A number neither takes gets `404`.
+
+| Field | Effect |
+|---|---|
+| `name` | 1 to 32 of `a-z`, `0-9`, `_`, `-`, unique. |
+| `from_trunks` | The call comes from one of these trunks (by source address). |
+| `from_rules` | The call was admitted by one of these `classification[]` rules (an `allow` rule). |
+| `prefix` | The number starts with these digits (1 to 32). Empty takes any number. As in `routes[]`, one leading `+` is taken off and the number must be all digits. |
+| `to` | The trunk the call goes to: a list with one name. |
+
+A rule needs a `prefix`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
+
+**Emergency calls.** A rule takes an emergency call only if its `prefix` starts with an emergency number: 911, or one of `emergency.numbers`. A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix.
+
+The source of a call is known by its address (not its transport), so:
+
+- `from_trunks` takes the addresses written in the configuration (`sources`, or `host` when it is an address, and `alternates`); with several listeners, on the trunk's own listener only. An address a host name resolved to is not matched.
+- A trunk can be named only if its addresses tell it apart: a host name trunk needs `sources`, and no other trunk may send from the same address on the same listener.
+- A call a `classification[]` rule admits from a trunk's address comes from that rule and from that trunk: either list matches it.
+
+With `lost`, a call routed by location goes where LoST says; no rule applies to it.
+
 ## `timers`
 
 | Field | Default | Bounds | Effect |

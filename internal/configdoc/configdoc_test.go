@@ -68,6 +68,8 @@ func full() config.Config {
 	c.Logging = &config.Logging{RetentionDays: 90}
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
+	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
+		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1"}}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
@@ -711,6 +713,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base.Listen.Addresses = nil
 		// and older than the classification rules: those of `full` name its listen addresses
 		base.Classification = nil
+		base.Routing = nil // newer still, and they name those rules
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
 		base.Listen.Address = "192.0.2.10"
@@ -844,8 +847,35 @@ func TestTheClassificationSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 		t.Fatalf("%v %+v", err, res.Config.Classification)
 	}
 	src.Classification = nil
-	res, err = Import(mustExport(t, src, []string{"classification"}), full(), ImportOptions{})
+	current := full()
+	current.Routing = nil // its rules name classification rules, which must not go from under them
+	res, err = Import(mustExport(t, src, []string{"classification"}), current, ImportOptions{})
 	if err != nil || len(res.Config.Classification) != 0 || !reflect.DeepEqual(res.Cleared, []string{"classification"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Classification)
+	}
+}
+
+// The golden document of the format before the routing section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeRoutingStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_routing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.Routing != nil {
+		t.Fatalf("%v %+v", err, res.Config.Routing)
+	}
+}
+
+func TestTheRoutingSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"routing"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.Routing, src.Routing) {
+		t.Fatalf("%v %+v", err, res.Config.Routing)
+	}
+	src.Routing = nil
+	res, err = Import(mustExport(t, src, []string{"routing"}), full(), ImportOptions{})
+	if err != nil || len(res.Config.Routing) != 0 || !reflect.DeepEqual(res.Cleared, []string{"routing"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Routing)
 	}
 }

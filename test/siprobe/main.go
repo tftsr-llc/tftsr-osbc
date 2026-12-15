@@ -1778,9 +1778,26 @@ func (e *env) invite(id string) (*call, string) {
 // aclInvite: an initial INVITE from the attacker's address (127.0.0.1), which is not a trunk address.
 func (e *env) aclInvite() string {
 	_, msg := e.invite("ac1")
+	return e.attackWith(msg)
+}
+
+// aclInviteTo is aclInvite for another number.
+func (e *env) aclInviteTo(number string) string {
+	c := &call{id: "ac" + number, fromTag: "fac" + number, ip: e.ip}
+	return e.attackWith(c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, ""))
+}
+
+func (e *env) attackWith(msg string) string {
 	e.attack.send(sbcPort, msg)
 	resp := firstLine(e.attack.recvMatching(2*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 100") }))
 	return fmt.Sprintf("resp=%q trunk=%s", resp, trunkSaw(e))
+}
+
+// routeInvite: an initial INVITE from the caller's address, which the fixtures make a trunk's: does the probe's trunk get it?
+func (e *env) routeInvite() string {
+	_, msg := e.invite("rt1")
+	e.caller.send(sbcPort, msg)
+	return "trunk=" + trunkSawInvite(e)
 }
 
 // floodUnknown: the attacker sends a burst of initial INVITEs, then one more, then a trusted call is made.
@@ -3012,6 +3029,10 @@ func main() {
 		res = e.trickleIn(strings.ToUpper(meth), strings.TrimPrefix(variant, "-"))
 	case "acl-invite":
 		res = e.aclInvite()
+	case "acl-invite-911":
+		res = e.aclInviteTo("911")
+	case "route-invite":
+		res = e.routeInvite()
 	case "flood-unknown":
 		res = e.floodUnknown()
 	case "flood-trusted":

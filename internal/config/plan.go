@@ -21,6 +21,10 @@ type Plan struct {
 	Groups []Group `json:"groups"`
 	// Classification is read top down. A call that no rule takes is refused.
 	Classification []ClassRule `json:"classification"`
+	// Rules are read top down before Routing: the first whose conditions all hold picks the destination.
+	Rules []RoutingRule `json:"rules,omitempty"`
+	// EmergencyNumbers are the numbers a rule takes only when its prefix names one of them.
+	EmergencyNumbers []string `json:"emergency_numbers,omitempty"`
 	// Routing is ordered by prefix; of the rules whose prefix a number starts with, the longest wins.
 	Routing []RoutingRule `json:"routing"`
 }
@@ -50,13 +54,6 @@ type ClassRule struct {
 	Emergency bool `json:"emergency,omitempty"`
 }
 
-// RoutingRule sends the numbers that start with Prefix to a destination.
-type RoutingRule struct {
-	Name   string   `json:"name"`
-	Prefix string   `json:"prefix"`
-	To     []string `json:"to"` // trunk names; one for a compiled route
-}
-
 // Plan compiles the configuration. It reads it only, and it is meaningful for a configuration that passes Validate.
 func (c Config) Plan() Plan {
 	p := Plan{Groups: []Group{}, Classification: []ClassRule{}, Routing: []RoutingRule{}}
@@ -81,6 +78,12 @@ func (c Config) Plan() Plan {
 			Group: AllowedGroup, Networks: c.Security.Canonical(), Hosts: c.Security.Hosts(),
 			Emergency: c.Emergency != nil && c.Emergency.Mode() == EmergencyFromTrunksAndAllowed,
 		})
+	}
+	for _, r := range c.Routing {
+		p.Rules = append(p.Rules, r.clone())
+	}
+	if len(p.Rules) > 0 {
+		p.EmergencyNumbers = c.emergencyNumbers()
 	}
 	for _, r := range c.Routes {
 		p.Routing = append(p.Routing, RoutingRule{Name: r.Name, Prefix: r.Prefix, To: []string{r.Trunk}})

@@ -51,6 +51,8 @@ type Config struct {
 	Security  Security  `json:"security"`
 	// Classification are the rules that admit or refuse a source before the trunks and security.allowed_sources are read (classification.go).
 	Classification []ClassificationRule `json:"classification,omitempty"`
+	// Routing are the ordered rules that pick a trunk before routes is read (routing.go).
+	Routing []RoutingRule `json:"routing,omitempty"`
 	// TLSContexts are the named certificate sets the TLS listener and the TLS trunks refer to (see tls.go).
 	TLSContexts []TLSContext `json:"tls_contexts,omitempty"`
 	// Interfaces are the host's network links and the role of each (interfaces.go). Absent: the addresses are used as given.
@@ -639,7 +641,7 @@ func (c Config) Validate() error {
 		}
 		names[r.Name], prefixes[r.Prefix] = true, true
 	}
-	return nil
+	return c.validateRouting()
 }
 
 func (l Listen) validate() error {
