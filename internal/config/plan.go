@@ -23,6 +23,8 @@ type Plan struct {
 	Classification []ClassRule `json:"classification"`
 	// Rules are read top down before Routing: the first whose conditions all hold picks the destination.
 	Rules []RoutingRule `json:"rules,omitempty"`
+	// Numbers are the number rules, in the order written, both stages.
+	Numbers []NumberRule `json:"numbers,omitempty"`
 	// EmergencyNumbers are the numbers a rule takes only when its prefix names one of them.
 	EmergencyNumbers []string `json:"emergency_numbers,omitempty"`
 	// Routing is ordered by prefix; of the rules whose prefix a number starts with, the longest wins.
@@ -82,7 +84,10 @@ func (c Config) Plan() Plan {
 	for _, r := range c.Routing {
 		p.Rules = append(p.Rules, r.clone())
 	}
-	if len(p.Rules) > 0 {
+	for _, r := range c.NumberRules {
+		p.Numbers = append(p.Numbers, r.clone())
+	}
+	if len(p.Rules)+len(p.Numbers) > 0 {
 		p.EmergencyNumbers = c.emergencyNumbers()
 	}
 	for _, r := range c.Routes {

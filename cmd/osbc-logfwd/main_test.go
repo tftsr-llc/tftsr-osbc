@@ -120,6 +120,16 @@ func TestItShipsTheJournalToATLSCollector(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// the position is saved after the request has been answered, so it can come a moment after the body: stopping at once would lose it
+	for {
+		if b, _ := os.ReadFile(filepath.Join(state, "cursor")); strings.TrimSpace(string(b)) == "s=a;i=1" { //nolint:gosec // a test path
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the position was not saved; stderr:\n%s", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	cancel()
 	if rc := <-done; rc != 0 {
 		t.Errorf("exit %d: %s", rc, stderr.String())

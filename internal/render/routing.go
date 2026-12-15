@@ -15,19 +15,20 @@ import (
 // read as route[SRC_TRUSTED] reads it) and, whatever that is, the trunk whose address the call comes from. An emergency call is left to the route
 // table unless a rule's prefix names an emergency number. Every value written into the script is validated (names, digits, canonical addresses).
 
-// selectsOnSource says whether any rule names where a call comes from.
+// selectsOnSource says whether any routing rule or inbound number rule names where a call comes from.
 func selectsOnSource(plan config.Plan) bool {
-	return slices.ContainsFunc(plan.Rules, func(r config.RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) > 0 })
+	return slices.ContainsFunc(plan.Rules, func(r config.RoutingRule) bool { return len(r.FromTrunks)+len(r.FromRules) > 0 }) ||
+		slices.ContainsFunc(plan.Numbers, func(r config.NumberRule) bool { return len(r.FromTrunks)+len(r.FromRules) > 0 })
 }
 
 // ruleTests are the statements of the rules. $var(found) is 0 before them and $var(num) is the number asked for. marked says whether the script
-// knows calls marked as emergencies (flag 2).
-func ruleTests(plan config.Plan, marked bool) string {
+// knows calls marked as emergencies (flag 2), and grouped that the groups were worked out already (number rules).
+func ruleTests(plan config.Plan, marked, grouped bool) string {
 	if len(plan.Rules) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	if selectsOnSource(plan) {
+	if selectsOnSource(plan) && !grouped {
 		b.WriteString("\troute(SRC_GROUP);\n")
 	}
 	sos := fmt.Sprintf("$var(num) =~ \"^(%s)$\"", strings.Join(plan.EmergencyNumbers, "|"))
@@ -85,6 +86,11 @@ func groupRoute(c config.Config, plan config.Plan) string {
 	b.WriteString("}\n\n# Where a call comes from: $var(grpr) as above, and $var(grpt) the trunk whose address it is, if a routing rule names that trunk.\nroute[SRC_GROUP] {\n\troute(SRC_RULE);\n\t$var(grpt) = \"\";\n")
 	selected := map[string]bool{}
 	for _, r := range plan.Rules {
+		for _, t := range r.FromTrunks {
+			selected[t] = true
+		}
+	}
+	for _, r := range plan.Numbers {
 		for _, t := range r.FromTrunks {
 			selected[t] = true
 		}

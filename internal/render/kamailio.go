@@ -2830,8 +2830,15 @@ func routes(c config.Config) string {
 		if c.LoST != nil {
 			b.WriteString("\tif ($var(lostcall) == 0) {\n")
 		}
-		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
-		b.WriteString(ruleTests(plan, c.Emergency != nil))
+		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n")
+		inbound := numberEdits(c, config.NumberInbound)
+		b.WriteString(inbound)
+		if listFailover(c) && inbound != "" {
+			// the destinations that follow are sent the number as the inbound rules left it
+			b.WriteString("\t$var(oru) = $ru;\n")
+		}
+		b.WriteString("\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
+		b.WriteString(ruleTests(plan, c.Emergency != nil, numberSources(c)))
 		if len(rs) > 0 {
 			b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
 		}
@@ -2961,6 +2968,7 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
+	b.WriteString(numberOutRoute(c))
 	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {
 		b.WriteString("\n# $var(esrc) = 1 when the packet's source is an address written in the configuration as eligible to mark\n# emergency calls, and $var(eid) names the matching entry (the address, or the range as a whole). Table lookups and\n# subnet tests only: no resolver, and an address a name resolved to never matches.\nroute[EMERG_SRC] {\n\t$var(esrc) = 0;\n")
@@ -3152,6 +3160,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 		b.WriteString("\t\tif ($var(lostcall) == 1) {\n\t\t\t$var(lovf) = 1;\n\t\t}\n")
 	}
 	// The trunk must see its own address in the Request-URI, not the SBC's.
+	b.WriteString(numberCall(c, t.Name))
 	b.WriteString(requestURI(c, t))
 	fmt.Fprintf(&b, "\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n", t.Name, dyn)
 	if realms(c) {
