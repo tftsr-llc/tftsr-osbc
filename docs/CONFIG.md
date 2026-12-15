@@ -71,6 +71,43 @@ An emergency call at a trunk that is full and has `preemption` ends a regular ca
 
 The call keeps its media session when it moves, so the names of one rule must have the same `media_security`, media address and address family. A call makes at most 12 attempts, counting every address of every trunk.
 
+## `number_rules[]` (edit the number asked for, max 128)
+
+A number rule changes the user part of the Request-URI: it removes digits from the left and from the right, then adds digits in front and behind. An `inbound` rule runs before routing reads the number, so `routing[]` and `routes[]` see the edited number, and the destinations a call moves on to are sent it too. An `outbound` rule runs when the trunk is known, just before the call is sent, so each trunk can be dialled its own way.
+
+| Field | Meaning |
+|---|---|
+| `name` | Letters, digits, `.`, `_`, `-`; unique. |
+| `stage` | `inbound` or `outbound`. |
+| `pattern` | Required. The whole number must match (the syntax of `routing[].pattern`); `*` takes any number. |
+| `from_trunks`, `from_rules` | Inbound only: limit the rule to calls from those trunks or admitted by those classification rules (the source is known as for `routing[]`). |
+| `to_trunks` | Outbound only: limit the rule to calls sent to those trunks. Empty takes every trunk. |
+| `remove_left`, `remove_right` | Digits removed from the start and the end (0 to 32). At least one digit has to stay, so a rule may remove only fewer digits than the shortest number its pattern takes (`*` can remove none). |
+| `add_prefix`, `add_suffix` | Digits added in front and behind (up to 16 each). |
+
+Within a stage the first rule whose conditions hold is the only one applied. A rule that earlier rules of its stage make unreachable is refused. A `+` before the number is not part of it and stays where it is (`+15551234567` with `remove_left: 1` becomes `+5551234567`). A number that is not digits is left as it is, and so is one whose edited form would be longer than 32 digits.
+
+**Emergency calls are never edited.** A rule may not be written for an emergency number (a pattern that starts with 911 or with one of `emergency.numbers` is refused). In the script, the number of a call marked as an emergency, a call for an emergency number, a call routed by location, and a number that an edit would turn into an emergency number (`1911` with `remove_left: 1`) are left as they were.
+
+A rule that could turn some number it takes into an emergency number is refused (`9xx*` with `remove_left: 1`: dialling 9911 would give 911), because the script never makes one and the call would go on, unflagged, as the number dialled. Narrow the pattern (`9[0-8]x*`; an outside-line `9` in front of any number is `[2-9]xxxxxxxxx` with `add_prefix: "9"`, not `*`) or add the number with the outside-line digit to `emergency.numbers`. A result that only begins with an emergency number (`9115551234`) is not checked: routing treats it as it does a number dialled so.
+
+Inbound rules feed routing, so they do nothing in a configuration with no `routes[]` and no `routing[]`.
+
+A pattern that takes a number ends the stage for it, also when the edit is not made because the result would be over 32 digits.
+
+Example: calls from `carrier-a` that dial 11 digits starting with 1 lose the 1; the PSAP trunk is dialled with a 1 in front.
+
+```json
+"number_rules": [
+  {"name": "us-in", "stage": "inbound", "from_trunks": ["carrier-a"], "pattern": "1xxxxxxxxxx", "remove_left": 1},
+  {"name": "psap-out", "stage": "outbound", "to_trunks": ["psap-1"], "pattern": "xxxxxxxxxx", "add_prefix": "1"}
+]
+```
+
+In a pair, `number_rules` is shared configuration: an older standby refuses a shared configuration that has it, so upgrade the standby first.
+
+Limits: only the called number (the Request-URI) is edited, not the To, From or P-Asserted-Identity headers; no edit by regular expression or by a captured part of the number.
+
 ## `timers`
 
 | Field | Default | Bounds | Effect |

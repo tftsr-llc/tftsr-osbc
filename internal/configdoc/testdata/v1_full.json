@@ -11,6 +11,7 @@
     "security",
     "classification",
     "routing",
+    "number_rules",
     "tls_contexts",
     "interfaces",
     "emergency",
@@ -219,6 +220,32 @@
       "max_cache_seconds": 600,
       "workers": 8
     },
+    "number_rules": [
+      {
+        "name": "us-in",
+        "stage": "inbound",
+        "from_trunks": [
+          "carrier-a"
+        ],
+        "from_rules": [
+          "esinet"
+        ],
+        "pattern": "1xxxxxxxxxx",
+        "remove_left": 1,
+        "add_prefix": "0",
+        "add_suffix": "9"
+      },
+      {
+        "name": "psap-out",
+        "stage": "outbound",
+        "to_trunks": [
+          "psap-1"
+        ],
+        "pattern": "xxxxxxxxxx",
+        "remove_right": 1,
+        "add_prefix": "1"
+      }
+    ],
     "routes": [
       {
         "name": "us",

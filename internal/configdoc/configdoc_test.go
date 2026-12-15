@@ -72,6 +72,8 @@ func full() config.Config {
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
 		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}},
 		{Name: "n11", Pattern: "[2-9]11", To: []string{"psap-1"}}}
+	c.NumberRules = []config.NumberRule{{Name: "us-in", Stage: "inbound", FromTrunks: []string{"carrier-a"}, FromRules: []string{"esinet"}, Pattern: "1xxxxxxxxxx", RemoveLeft: 1, RemoveRight: 0, AddPrefix: "0", AddSuffix: "9"},
+		{Name: "psap-out", Stage: "outbound", ToTrunks: []string{"psap-1"}, Pattern: "xxxxxxxxxx", RemoveRight: 1, AddPrefix: "1"}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
@@ -716,6 +718,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		// and older than the classification rules: those of `full` name its listen addresses
 		base.Classification = nil
 		base.Routing = nil // newer still, and they name those rules
+		base.NumberRules = nil
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
 		base.Listen.Address = "192.0.2.10"
@@ -851,6 +854,7 @@ func TestTheClassificationSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	src.Classification = nil
 	current := full()
 	current.Routing = nil // its rules name classification rules, which must not go from under them
+	current.NumberRules = nil
 	res, err = Import(mustExport(t, src, []string{"classification"}), current, ImportOptions{})
 	if err != nil || len(res.Config.Classification) != 0 || !reflect.DeepEqual(res.Cleared, []string{"classification"}) {
 		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Classification)
