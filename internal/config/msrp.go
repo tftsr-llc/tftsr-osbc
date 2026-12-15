@@ -3,9 +3,11 @@
 package config
 
 import (
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 )
 
 // MSRP is the relay of text-to-911 and RCS sessions (RFC 4975; docs/MSRP.md). The section being present turns it on; a trunk takes MSRP sessions when it
@@ -62,7 +64,12 @@ func (m MSRP) Types() []string {
 	return slices.Clone(m.ContentTypes)
 }
 
-var mediaType = regexp.MustCompile(`^[a-z][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`)
+// mediaType is a type and a subtype of lower-case letters, digits and . + - only: the characters RFC 6838 allows beyond them ($ among them, which the signalling
+// script treats as a variable) are not accepted, so a type can be written into any file as it is.
+var mediaType = regexp.MustCompile(`^[a-z][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$`)
+
+// reservedLoopbackPorts are the loopback TCP ports other services of the SBC use: LoST (query and status), the media relay's control port, Valkey.
+var reservedLoopbackPorts = []int{8095, 8096, 22222, 2223, 6379}
 
 // validateMSRP checks the section and the trunk fields that belong to it. Call it after the trunks and the emergency class have been checked.
 func (c Config) validateMSRP() error {
@@ -81,14 +88,27 @@ func (c Config) validateMSRP() error {
 		return bad("msrp: the MSRP relay needs the emergency class (an emergency section)")
 	}
 	ap, err := netip.ParseAddrPort(m.ControlAddr())
-	if err != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 {
-		return bad("msrp: control must be a loopback address and port, for example %s", DefaultMSRPControl)
+	if err != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.String() != m.ControlAddr() {
+		return bad("msrp: control must be a loopback address and port in its plain form, for example %s", DefaultMSRPControl)
+	}
+	if slices.Contains(reservedLoopbackPorts, int(ap.Port())) {
+		return bad("msrp: control port %d is used by another service of the SBC", ap.Port())
+	}
+	if c.Capture != nil {
+		for _, f := range c.Capture.Feeds {
+			if h, p, err := net.SplitHostPort(f.Address); err == nil && p == strconv.Itoa(int(ap.Port())) && (h == ap.Addr().String() || h == "localhost") {
+				return bad("msrp: capture feed %q would send to the control port of the relay", f.Name)
+			}
+		}
 	}
 	if m.Port != 0 && (m.Port < 1024 || m.Port > 65535) {
 		return bad("msrp: port must be 1024 to 65535")
 	}
-	if m.Port < 0 || m.RelayPort() == int(ap.Port()) || m.RelayPort() == 5060 || m.RelayPort() == 5061 {
+	if p := m.RelayPort(); p == int(ap.Port()) || p == 5060 || p == 5061 || p == c.Listen.TCPPort || p == c.Listen.TLSPort || p == c.Listen.UDPPort {
 		return bad("msrp: port must not be the control port or a SIP port")
+	}
+	if p := m.RelayPort(); p >= EphemeralPortMin && p <= EphemeralPortMax {
+		return bad("msrp: port %d is in the kernel's ephemeral port range %d-%d: an outgoing connection could take it before the relay binds it", p, EphemeralPortMin, EphemeralPortMax)
 	}
 	if m.MaxSessions < 0 || m.MaxSessions > MaxMSRPSessions {
 		return bad("msrp: max_sessions must be 1 to %d", MaxMSRPSessions)

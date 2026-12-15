@@ -244,8 +244,8 @@ session to go to. Without the feature a configuration with this section is not a
 
 | Field | Meaning |
 |---|---|
-| `control` | The loopback address and port the signalling service reaches the relay on: default `127.0.0.1:8097`. Anything but a loopback address and a port is refused. |
-| `port` | The port the relay listens on at each service address: 1024 to 65535, default 2855. Not the control port, not 5060 or 5061. |
+| `control` | The loopback address and port the signalling service reaches the relay on: default `127.0.0.1:8097`. Anything but a loopback address and port written in its plain form (no zone, no v4-mapped form, no leading zero) is refused, and so are the ports of other services of the SBC (8095, 8096, 2223, 6379, 22222) and a `capture` feed that sends there. |
+| `port` | The port the relay listens on at each service address: 1024 to 65535, default 2855. Not the control port, not a SIP listener's port (5060, 5061 and the configured ones), not in the kernel's ephemeral range 10000-16383. |
 | `max_sessions` | How many sessions are open at once: 1 to 100000, default 2048. |
 | `max_message_bytes` | The most bytes of one message (it is sent as chunks): 1 to 67108864, default 65536. |
 | `content_types` | The media types that cross: up to 16 distinct, lower case, without parameters or wildcards; others are answered 415. Default `text/plain`, `application/im-iscomposing+xml`, `message/imdn+xml`. `message/cpim` is not in the default: its inner headers carry addresses. |

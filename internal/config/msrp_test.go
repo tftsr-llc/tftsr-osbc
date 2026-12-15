@@ -55,7 +55,22 @@ func TestMSRPRefused(t *testing.T) {
 		"the same type twice":                      func(c *Config) { c.MSRP.ContentTypes = []string{"text/plain", "text/plain"} },
 		"too many content types":                   func(c *Config) { c.MSRP.ContentTypes = many(MaxMSRPContentTypes+1, "text/t%d") },
 		"a trunk for MSRP and no section":          func(c *Config) { c.MSRP = nil },
-		"no emergency class":                       func(c *Config) { c.Emergency = nil },
+		"a zone in the control address":            func(c *Config) { c.MSRP.Control = "[::1%eth0]:8097" },
+		"a zone with odd characters":               func(c *Config) { c.MSRP.Control = "[::1%a\"b;\nc]:8097" },
+		"a v4-mapped control address":              func(c *Config) { c.MSRP.Control = "[::ffff:127.0.0.1]:8097" },
+		"a control port written with a zero":       func(c *Config) { c.MSRP.Control = "127.0.0.1:08097" },
+		"a relay port that is the TCP SIP port":    func(c *Config) { c.Listen.TCPPort = 5080; c.MSRP.Port = 5080 },
+		"a relay port that is the TLS SIP port":    func(c *Config) { c.Listen.TLSPort = 5081; c.Listen.TLSContext = "main"; c.MSRP.Port = 5081 },
+		"a relay port in the ephemeral range":      func(c *Config) { c.MSRP.Port = 12000 },
+		"a control port of the LoST sidecar":       func(c *Config) { c.MSRP.Control = "127.0.0.1:8095" },
+		"a control port of the LoST status":        func(c *Config) { c.MSRP.Control = "127.0.0.1:8096" },
+		"a control port of the media relay":        func(c *Config) { c.MSRP.Control = "127.0.0.1:22222" },
+		"a control port of Valkey":                 func(c *Config) { c.MSRP.Control = "127.0.0.1:6379" },
+		"a capture feed to the control port": func(c *Config) {
+			c.Capture = &Capture{Feeds: []CaptureFeed{{Name: "x", Type: CaptureTypeHEP, Address: "127.0.0.1:8097", Transport: "tcp", InsecurePlaintext: true, SIP: true}}}
+		},
+		"a content type with a dollar sign": func(c *Config) { c.MSRP.ContentTypes = []string{"text/$ru"} },
+		"no emergency class":                func(c *Config) { c.Emergency = nil },
 	} {
 		c := msrpConfig()
 		mut(&c)
