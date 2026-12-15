@@ -54,7 +54,7 @@ type call struct {
 //
 //	POST /v1/calls              the caller's offer (application/sdp) with the headers X-Caller-Source, X-Caller-Local, X-Trunk-Allow, X-Trunk-Local
 //	                            -> 200, the offer for the trunk (application/sdp) and X-Session
-//	POST /v1/calls/{id}/answer  the trunk's answer -> 200, the answer for the caller. A refusal ends the session.
+//	POST /v1/calls/{id}/answer  (the identifier of either leg) the trunk's answer -> 200, the answer for the caller. A refusal ends the session.
 //
 // Any other status is a refusal: 400 the headers, 415 the type, 422 an SDP the relay does not carry, 503 a full relay or no port, 404 and 409 the answer.
 type calls struct {
@@ -253,12 +253,12 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 
 func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 	fail := func(code int) { http.Error(w, http.StatusText(code), code) }
-	id := req.PathValue("id")
-	s := c.r.Lookup(id)
-	if s == nil || s.ID() != id {
+	s := c.r.Lookup(req.PathValue("id")) // the identifier of either leg
+	if s == nil {
 		fail(http.StatusNotFound)
 		return
 	}
+	id := s.ID()
 	v, pending := c.take(id)
 	if !pending {
 		fail(http.StatusConflict)

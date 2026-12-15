@@ -362,3 +362,27 @@ func TestTheAddressesAdvertisedAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// The answer may name the call by the identifier of either leg: the signalling service reads the one it has at hand from the description it was sent (the
+// path of the trunk's leg), which keeps it from having to read a header of the reply.
+func TestTheAnswerAndTheEndMayNameTheCallByTheTrunksLeg(t *testing.T) {
+	g, srv := callServer(t, testConfig())
+	r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+	d, err := ParseSDP(r.body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunkLeg := d.Path[0].Session
+	if trunkLeg == r.session {
+		t.Fatal("the legs have the same identifier")
+	}
+	if a := post(t, srv.URL+"/v1/calls/"+trunkLeg+"/answer", nil, trunkAnswer("active"), "application/sdp"); a.code != 200 {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	if code, _ := do(t, "DELETE", srv.URL+"/v1/sessions/"+trunkLeg, ""); code != 204 {
+		t.Fatalf("delete %d", code)
+	}
+	if st := g.relay.Stats(); st.Sessions != 0 {
+		t.Errorf("%+v", st)
+	}
+}
