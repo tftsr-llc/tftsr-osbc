@@ -69,6 +69,7 @@ func ControlWith(r *Relay, opt ControlOptions) http.Handler {
 	cl := &calls{r: r, opt: opt, open: map[string]call{}}
 	mux.HandleFunc("POST /v1/calls", cl.offer)
 	mux.HandleFunc("POST /v1/calls/{id}/answer", cl.answer)
+	mux.HandleFunc("POST /v1/calls/{id}/end", cl.end)
 	fail := func(w http.ResponseWriter, code int) { http.Error(w, http.StatusText(code), code) }
 	readJSON := func(w http.ResponseWriter, req *http.Request, v any) bool {
 		if mt, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";"); strings.TrimSpace(strings.ToLower(mt)) != "application/json" {

@@ -3,6 +3,7 @@
 package msrp
 
 import (
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -384,5 +385,79 @@ func TestTheAnswerAndTheEndMayNameTheCallByTheTrunksLeg(t *testing.T) {
 	}
 	if st := g.relay.Stats(); st.Sessions != 0 {
 		t.Errorf("%+v", st)
+	}
+}
+
+// The signalling service has no DELETE (its HTTP client only gets and posts): a call is also ended by a post.
+func TestACallIsEndedByAPostToo(t *testing.T) {
+	g, srv := callServer(t, testConfig())
+	r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+	if e := post(t, srv.URL+"/v1/calls/"+r.session+"/end", nil, "", "text/plain"); e.code != 204 {
+		t.Fatalf("%d %q", e.code, e.body)
+	}
+	if st := g.relay.Stats(); st.Sessions != 0 {
+		t.Errorf("%+v", st)
+	}
+	// again, and a call nobody knows, are fine: the end of a call is said on every path that ends it
+	if e := post(t, srv.URL+"/v1/calls/"+r.session+"/end", nil, "", "text/plain"); e.code != 204 {
+		t.Errorf("again: %d", e.code)
+	}
+	if e := post(t, srv.URL+"/v1/calls/nosuchcall/end", nil, "", "text/plain"); e.code != 204 {
+		t.Errorf("unknown: %d", e.code)
+	}
+}
+
+func TestAnEndedCallNoLongerCountsAsPending(t *testing.T) {
+	cfg := testConfig()
+	_, srv := callServer(t, cfg)
+	for i := 0; i < 20; i++ { // more than the pending limit, one after the other
+		r := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+		if r.code != 200 {
+			t.Fatalf("offer %d: %d %q", i, r.code, r.body)
+		}
+		if e := post(t, srv.URL+"/v1/calls/"+r.session+"/end", nil, "", "text/plain"); e.code != 204 {
+			t.Fatal(e.code)
+		}
+	}
+}
+
+// The signalling service's HTTP client keeps only the first line of a reply: it asks for the description in one line (its bytes in hexadecimal), the
+// identifier of the call before it for an offer.
+func TestTheReplyMayBeAskedForInOneLine(t *testing.T) {
+	_, srv := callServer(t, testConfig())
+	h := offerHeaders()
+	h["X-Reply-Format"] = "hex"
+	o := post(t, srv.URL+"/v1/calls", h, callerOffer("active"), "application/sdp")
+	if o.code != 200 || strings.ContainsAny(o.body, "\r\n ") {
+		t.Fatalf("%d %q", o.code, o.body)
+	}
+	id, hexed, ok := strings.Cut(o.body, ":")
+	if !ok || id != o.session {
+		t.Fatalf("%q, the session is %q", o.body, o.session)
+	}
+	raw, err := hex.DecodeString(hexed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := post(t, srv.URL+"/v1/calls", offerHeaders(), callerOffer("active"), "application/sdp")
+	if _, err := ParseSDP(string(raw)); err != nil || plain.code != 200 {
+		t.Fatalf("the decoded description does not parse: %v", err)
+	}
+	// the answer
+	ah := map[string]string{"X-Reply-Format": "hex"}
+	a := post(t, srv.URL+"/v1/calls/"+id+"/answer", ah, trunkAnswer("active"), "application/sdp")
+	if a.code != 200 || strings.ContainsAny(a.body, "\r\n :") {
+		t.Fatalf("%d %q", a.code, a.body)
+	}
+	if raw, err := hex.DecodeString(a.body); err != nil {
+		t.Fatal(err)
+	} else if _, err := ParseSDP(string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	// any other value is a refusal, not the plain format
+	h2 := offerHeaders()
+	h2["X-Reply-Format"] = "base64"
+	if r := post(t, srv.URL+"/v1/calls", h2, callerOffer("active"), "application/sdp"); r.code != 400 {
+		t.Errorf("%d", r.code)
 	}
 }

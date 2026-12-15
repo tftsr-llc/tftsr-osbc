@@ -3,6 +3,7 @@
 package msrp
 
 import (
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -54,6 +55,7 @@ type call struct {
 //
 //	POST /v1/calls              the caller's offer (application/sdp) with the headers X-Caller-Source, X-Caller-Local, X-Trunk-Allow, X-Trunk-Local
 //	                            -> 200, the offer for the trunk (application/sdp) and X-Session
+//	                               (X-Reply-Format: hex: one line, "<session>:<the description's bytes in hexadecimal>", for a client that keeps the first line only)
 //	POST /v1/calls/{id}/answer  (the identifier of either leg) the trunk's answer -> 200, the answer for the caller. A refusal ends the session.
 //
 // Any other status is a refusal: 400 the headers, 415 the type, 422 an SDP the relay does not carry, 503 a full relay or no port, 404 and 409 the answer.
@@ -161,19 +163,45 @@ func readSDP(w http.ResponseWriter, req *http.Request) (string, bool) {
 	return string(b), true
 }
 
-func sdpReply(w http.ResponseWriter, session, doc string) {
-	w.Header().Set("Content-Type", "application/sdp")
+func sdpReply(w http.ResponseWriter, oneLine bool, session, doc string) {
 	if session != "" {
 		w.Header().Set("X-Session", session)
 	}
+	if oneLine {
+		// the signalling service's HTTP client keeps the first line of a reply: the description is the bytes in hexadecimal, after the call's identifier
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		if session != "" {
+			_, _ = io.WriteString(w, session+":")
+		}
+		_, _ = io.WriteString(w, hex.EncodeToString([]byte(doc)))
+		return
+	}
+	w.Header().Set("Content-Type", "application/sdp")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, doc)
+}
+
+// replyFormat reads X-Reply-Format: absent is the description as it is, "hex" is one line. Anything else is not a format.
+func replyFormat(req *http.Request) (oneLine, ok bool) {
+	switch v := req.Header.Values("X-Reply-Format"); {
+	case len(v) == 0:
+		return false, true
+	case len(v) == 1 && v[0] == "hex":
+		return true, true
+	}
+	return false, false
 }
 
 func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	fail := func(code int) { http.Error(w, http.StatusText(code), code) }
 	if c.opt.Port == 0 {
 		fail(http.StatusServiceUnavailable)
+		return
+	}
+	oneLine, fmtOK := replyFormat(req)
+	if !fmtOK {
+		fail(http.StatusBadRequest)
 		return
 	}
 	var src, callerLocal, trunkLocal netip.Addr
@@ -248,11 +276,16 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusServiceUnavailable)
 		return
 	}
-	sdpReply(w, s.ID(), d.Render(trunkLocal.String(), c.opt.Port, s.Local(1), "passive", types))
+	sdpReply(w, oneLine, s.ID(), d.Render(trunkLocal.String(), c.opt.Port, s.Local(1), "passive", types))
 }
 
 func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 	fail := func(code int) { http.Error(w, http.StatusText(code), code) }
+	oneLine, fmtOK := replyFormat(req)
+	if !fmtOK {
+		fail(http.StatusBadRequest)
+		return
+	}
 	s := c.r.Lookup(req.PathValue("id")) // the identifier of either leg
 	if s == nil {
 		fail(http.StatusNotFound)
@@ -290,5 +323,15 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	sdpReply(w, "", d.Render(v.callerLocal, c.opt.Port, s.Local(0), v.callerSetup, types))
+	sdpReply(w, oneLine, "", d.Render(v.callerLocal, c.opt.Port, s.Local(0), v.callerSetup, types))
+}
+
+// end is POST /v1/calls/{id}/end: the end of a call, by the identifier of either leg. The signalling service's client only gets and posts, so this is its
+// DELETE. A call that is not known is ended already (204): the end is said on every path a call can end by, and more than once.
+func (c *calls) end(w http.ResponseWriter, req *http.Request) {
+	if s := c.r.Lookup(req.PathValue("id")); s != nil {
+		c.take(s.ID()) // an offer that waited for its answer does not count against its source any more
+		s.Close()
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
