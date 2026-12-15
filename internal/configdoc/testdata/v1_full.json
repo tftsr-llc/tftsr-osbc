@@ -249,7 +249,12 @@
         ],
         "prefix": "",
         "to": [
-          "psap-1"
+          "psap-1",
+          "psap-2"
+        ],
+        "failover_on": [
+          503,
+          408
         ]
       }
     ],
@@ -325,6 +330,15 @@
       {
         "name": "psap-1",
         "host": "198.51.100.20",
+        "port": 5061,
+        "transport": "tls",
+        "tls_context": "main",
+        "tls_server_name": "psap1.example.net",
+        "media_security": "required"
+      },
+      {
+        "name": "psap-2",
+        "host": "198.51.100.21",
         "port": 5061,
         "transport": "tls",
         "tls_context": "main",

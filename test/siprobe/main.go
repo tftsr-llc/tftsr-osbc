@@ -2884,6 +2884,10 @@ func main() {
 		fmt.Println("RESULT " + res)
 		return
 	}
+	if res, ok := e.listScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
 	if shape, ok := strings.CutPrefix(os.Args[2], "nena-shape:"); ok { // nena-shape:FLAGS, see nenaBody
 		fmt.Println("RESULT " + e.nenaShape(shape))
 		return

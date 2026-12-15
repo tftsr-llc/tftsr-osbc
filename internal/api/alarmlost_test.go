@@ -4,6 +4,7 @@ package api
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -398,4 +399,11 @@ func TestAnEmergencyCallThatCouldNotOverflowIsAnEmergencyRefusal(t *testing.T) {
 		}
 	}
 	t.Error("lost_overflow_unavailable_emergency is not an emergency counter")
+}
+
+// An emergency call whose routing rule had a destination left and none that could take it is an emergency refusal too.
+func TestAnEmergencyCallThatCouldNotMoveOnIsAnEmergencyRefusal(t *testing.T) {
+	if !slices.Contains(emergencyCounters, "route_failover_unavailable_emergency") {
+		t.Error("route_failover_unavailable_emergency is not an emergency counter")
+	}
 }

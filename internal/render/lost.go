@@ -91,9 +91,15 @@ func overflowOn(c config.Config) bool {
 	return false
 }
 
-// overflowSnippet is what a trunk's refusal does first (before its counters): a call routed by location, not yet asked twice, is set up again for the
-// default trunk. The Request-URI is the one the caller sent, not the one the chosen trunk's setup made. Empty for a trunk that does not overflow.
+// overflowSnippet is what a trunk's refusal does first (before its counters): the call goes elsewhere if it has somewhere else to go, by its routing
+// rule's list (nextSnippet) or by location.
 func overflowSnippet(c config.Config, t config.Trunk, in string) string {
+	return lostSnippet(c, t, in) + nextSnippet(c, t, in)
+}
+
+// lostSnippet: a call routed by location, not yet asked twice, is set up again for the default trunk. The Request-URI is the one the caller sent, not
+// the one the chosen trunk's setup made. Empty for a trunk that does not overflow.
+func lostSnippet(c config.Config, t config.Trunk, in string) string {
 	if !overflowTrunk(c, t) {
 		return ""
 	}

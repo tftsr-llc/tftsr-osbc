@@ -78,11 +78,25 @@ func preemptCheck(n int, weak string) string {
 	return fmt.Sprintf("\t\t\t\t\tif (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, weak)
 }
 
-// preemptOrOverflow is preemptCheck for a trunk that a call routed by location may overflow from: that call looks at the trunk's registry first (read only: nothing is
-// taken), and with no regular call there to end it takes the refusal, which for such a trunk starts with the overflow (and leaves the route); a call with a weak marker
-// is judged the same way, and any call not routed by location as in preemptCheck.
-func preemptOrOverflow(n int, refusal string) string {
-	return fmt.Sprintf("\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\tif ($var(lostcall) == 1 && $var(ovf) == 0) {\n\t\t\t\t\t\t$var(pvany) = 0;\n\t\t\t\t\t\tsht_iterator_start(\"pvpk\", \"pv_%d\");\n\t\t\t\t\t\tif (sht_iterator_next(\"pvpk\")) {\n\t\t\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tsht_iterator_end(\"pvpk\");\n\t\t\t\t\t}\n\t\t\t\t\tif (isflagset(3) && $var(pvany) == 1) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", n, n, refusal)
+// goesElsewhere is the condition on which a call refused by the trunk goes to another one, empty when no call does.
+func goesElsewhere(c config.Config, t config.Trunk) string {
+	const byLocation, byList = "$var(lostcall) == 1 && $var(ovf) == 0", "$var(rn1) =~ \".\""
+	switch {
+	case overflowTrunk(c, t) && leads(c, t.Name):
+		return "(" + byLocation + ") || " + byList
+	case overflowTrunk(c, t):
+		return byLocation
+	case leads(c, t.Name):
+		return byList
+	}
+	return ""
+}
+
+// preemptOrOverflow is preemptCheck for a trunk that a call may move on from (elsewhere says which calls): such a call looks at the trunk's registry
+// first (read only: nothing is taken), and with no regular call there to end it takes the refusal, which for such a trunk starts with the move (and
+// leaves the route); a call with a weak marker is judged the same way, and any other call as in preemptCheck.
+func preemptOrOverflow(n int, elsewhere, refusal string) string {
+	return fmt.Sprintf("\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\tif (%s) {\n\t\t\t\t\t\t$var(pvany) = 0;\n\t\t\t\t\t\tsht_iterator_start(\"pvpk\", \"pv_%d\");\n\t\t\t\t\t\tif (sht_iterator_next(\"pvpk\")) {\n\t\t\t\t\t\t\t$var(pvany) = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tsht_iterator_end(\"pvpk\");\n\t\t\t\t\t}\n\t\t\t\t\tif (isflagset(3) && $var(pvany) == 1) {\n\t\t\t\t\t\t$var(pvneed) = %d;\n\t\t\t\t\t} else {\n%s\t\t\t\t\t}\n", elsewhere, n, n, refusal)
 }
 
 // preemptRoutes is the routes of the preemption: for each trunk the registration and the choice of a victim, and the timer route.
@@ -378,21 +392,11 @@ func preemptGate(c config.Config, ns []int) string {
 	if overflowOn(c) {
 		// Nobody could be ended (the look at the registry is not exact: an entry may be stale, or taken by another call meanwhile): a call routed by location goes to the
 		// default trunk, with the media session it has, instead of being refused. The destination was set by the route; the send socket is the default trunk's.
-		b.WriteString("\t\tif ($dlg_var(lovf) == \"1\") {\n\t\t\t$var(ovgate) = 1;\n\t\t\troute(LOST_MOVE);\n\t\t\t$var(ovgate) = 0;\n\t\t\tif ($var(ovok) == 1) {\n")
-		if len(c.Listen.All()) > 1 {
-			b.WriteString("\t\t\t\tif ($dlg_var(tsock) != $null && $dlg_var(tsock) != \"\") {\n\t\t\t\t\tif (!set_send_socket(\"$dlg_var(tsock)\")) {\n\t\t\t\t\t\t$var(sockok) = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n")
-		}
-		// the default trunk may want a call ended too: once, and with no further overflow (the call's state says it was used), and only for a call that can be sent
-		// (a call ended for a call that is then refused would be ended for nothing). The move is counted here, and only for a call that is sent: when it was served,
-		// with or without a call ended; the failure when it was not (a send socket that cannot be set included).
-		// Nothing to end: the move is counted when the call can be sent; with a send socket that cannot be set it is counted unavailable and the gate returns, so that
-		// the main route refuses the call as it does for any call whose socket cannot be set (nothing was due to be preempted: this is not this gate's refusal).
-		b.WriteString("\t\t\t\tif ($var(pvneed) == 0) {\n\t\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t\t$var(sk) = \"lost_overflow_setup\";\n\t\t\t\t\t} else {\n\t\t\t\t\t\t$var(sk) = \"lost_overflow_unavailable\";\n\t\t\t\t\t}\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t$var(pvdone) = 0;\n")
-		for _, n := range ns {
-			fmt.Fprintf(&b, "\t\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\t}\n", n, n)
-		}
-		b.WriteString("\t\t\t\t\tif ($var(pvdone) == 1) {\n\t\t\t\t\t\t$var(sk) = \"lost_overflow_setup\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t}\n")
-		b.WriteString("\t\t\t\t$var(sk) = \"lost_overflow_unavailable\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n\t\t}\n")
+		b.WriteString(gateMove(c, ns, "if ($dlg_var(lovf) == \"1\") {", "LOST_MOVE", "lost_overflow", ""))
+	}
+	if listFailover(c) {
+		// the same for a call with destinations left in its rule's list: one after another, until one serves it
+		b.WriteString(gateMove(c, ns, "while ($dlg_var(rn1) != $null) {", "ROUTE_MOVE", "route_failover", "$var(sockok) = 1;\n\t\t\t\t"))
 	}
 	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n")
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
@@ -412,4 +416,33 @@ func preemptSeqInit(ns []int) string {
 	}
 	b.WriteString("\t$sht(pvseq=>seq) = $var(sm);\n}\n")
 	return b.String()
+}
+
+// gateMove is the gate's last resort: the call is moved (route[move], which says so in $var(ovok)) and served where it went, with the counters of that
+// move. open starts the block, and first is run for a moved call before its send socket is set.
+func gateMove(c config.Config, ns []int, open, move, counter, first string) string {
+	var b strings.Builder
+	b.WriteString("\t\t" + open + "\n\t\t\t$var(ovgate) = 1;\n\t\t\troute(" + move + ");\n\t\t\t$var(ovgate) = 0;\n\t\t\tif ($var(ovok) == 1) {\n")
+	if len(c.Listen.All()) > 1 {
+		b.WriteString("\t\t\t\t" + first + "if ($dlg_var(tsock) != $null && $dlg_var(tsock) != \"\") {\n\t\t\t\t\tif (!set_send_socket(\"$dlg_var(tsock)\")) {\n\t\t\t\t\t\t$var(sockok) = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n")
+	}
+	// the destination moved to may want a call ended too: once for each, and only for a call that can be sent (a call ended for a call that is then refused would be
+	// ended for nothing). The move is counted here, and only for a call that is sent: when it was served, with or without a call ended; the failure when it was not
+	// (a send socket that cannot be set included). Nothing to end: with a send socket that cannot be set it is counted unavailable and the gate returns, so that
+	// the main route refuses the call as it does for any call whose socket cannot be set (nothing was due to be preempted: this is not this gate's refusal).
+	b.WriteString("\t\t\t\tif ($var(pvneed) == 0) {\n\t\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t\t$var(sk) = \"" + setupCounter(counter) + "\";\n\t\t\t\t\t} else {\n\t\t\t\t\t\t$var(sk) = \"" + counter + "_unavailable\";\n\t\t\t\t\t}\n\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif ($var(sockok) == 1) {\n\t\t\t\t\t$var(pvdone) = 0;\n")
+	for _, n := range ns {
+		fmt.Fprintf(&b, "\t\t\t\t\tif ($var(pvneed) == %d) {\n\t\t\t\t\t\troute(PREEMPT_%d);\n\t\t\t\t\t}\n", n, n)
+	}
+	b.WriteString("\t\t\t\t\tif ($var(pvdone) == 1) {\n\t\t\t\t\t\t$var(sk) = \"" + setupCounter(counter) + "\";\n\t\t\t\t\t\troute(STAT_INC);\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t}\n")
+	b.WriteString("\t\t\t\t$var(sk) = \"" + counter + "_unavailable\";\n\t\t\t\troute(STAT_INC);\n\t\t\t}\n\t\t}\n")
+	return b.String()
+}
+
+// setupCounter is the counter of a call that the gate's move served.
+func setupCounter(counter string) string {
+	if counter == "lost_overflow" {
+		return "lost_overflow_setup"
+	}
+	return counter
 }
