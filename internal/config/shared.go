@@ -18,17 +18,19 @@ import (
 
 // Shared is what the active node owns and the standby keeps: the whole configuration but the node's own parts.
 type Shared struct {
-	Listen      Listen       `json:"listen"`
-	RTPEngine   RTPEngine    `json:"rtpengine"`
-	Trunks      []Trunk      `json:"trunks"`
-	Routes      []Route      `json:"routes"`
-	Timers      Timers       `json:"timers"`
-	Security    Security     `json:"security"`
-	TLSContexts []TLSContext `json:"tls_contexts,omitempty"`
-	Emergency   *Emergency   `json:"emergency,omitempty"`
-	LoST        *LoST        `json:"lost,omitempty"`
-	I3Logging   *I3Logging   `json:"i3_logging,omitempty"`
-	Capture     *Capture     `json:"capture,omitempty"`
+	Listen    Listen    `json:"listen"`
+	RTPEngine RTPEngine `json:"rtpengine"`
+	Trunks    []Trunk   `json:"trunks"`
+	Routes    []Route   `json:"routes"`
+	Timers    Timers    `json:"timers"`
+	Security  Security  `json:"security"`
+	// Classification is the pair's: both nodes admit and refuse alike.
+	Classification []ClassificationRule `json:"classification,omitempty"`
+	TLSContexts    []TLSContext         `json:"tls_contexts,omitempty"`
+	Emergency      *Emergency           `json:"emergency,omitempty"`
+	LoST           *LoST                `json:"lost,omitempty"`
+	I3Logging      *I3Logging           `json:"i3_logging,omitempty"`
+	Capture        *Capture             `json:"capture,omitempty"`
 	// HA is the policy of the pair: the part of the section that is the same on both nodes.
 	HA *SharedHA `json:"ha,omitempty"`
 	// Logging is the pair's: both nodes keep their journals as long.

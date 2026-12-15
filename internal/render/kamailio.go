@@ -2765,6 +2765,9 @@ func routes(c config.Config) string {
 	}
 	multi := len(c.Listen.All()) > 1
 	for _, r := range plan.Classification {
+		if r.Rule != "" {
+			continue // an explicit rule is tested in route[SRC_TRUSTED], not entered in the tables
+		}
 		for _, ip := range r.Addresses {
 			// with several listeners a trunk's source is trusted on the address of the trunk's own link only (r.Local): the source address of a packet
 			// that comes in on another listener (another link) is no proof of anything
@@ -2818,6 +2821,7 @@ func routes(c config.Config) string {
 		b.WriteString("}\n")
 	}
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
+	b.WriteString(classTests(plan))
 	b.WriteString("\tif ($sht(trusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
 	if multi {
 		b.WriteString("\t$var(sk) = $si + \"@\" + $Ri;\n\tif ($sht(trusted=>$var(sk)) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")
@@ -2830,6 +2834,7 @@ func routes(c config.Config) string {
 		fmt.Fprintf(&b, "\tif (is_in_subnet($si, \"%s\")) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n", n)
 	}
 	b.WriteString("}\n")
+	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {
 		b.WriteString("\n# $var(esrc) = 1 when the packet's source is an address written in the configuration as eligible to mark\n# emergency calls, and $var(eid) names the matching entry (the address, or the range as a whole). Table lookups and\n# subnet tests only: no resolver, and an address a name resolved to never matches.\nroute[EMERG_SRC] {\n\t$var(esrc) = 0;\n")
 		b.WriteString("\tif ($sht(emergsrc=>$si) != $null) {\n\t\t$var(esrc) = 1;\n\t\t$var(eid) = $si;\n\t\treturn;\n\t}\n")
@@ -2948,11 +2953,15 @@ func dnsScript(hosts []string) string {
 
 // singleAddress is a network of one address written as the address, as Kamailio's table holds it; any other stays a network.
 func singleAddress(cidr string) string {
-	if ip, ok := strings.CutSuffix(cidr, "/32"); ok {
+	// /32 is one address only in IPv4; in IPv6 it is a range of 2^96.
+	v6 := strings.Contains(cidr, ":")
+	if ip, ok := strings.CutSuffix(cidr, "/32"); ok && !v6 {
 		return ip
 	}
-	ip, _ := strings.CutSuffix(cidr, "/128")
-	return ip
+	if ip, ok := strings.CutSuffix(cidr, "/128"); ok && v6 {
+		return ip
+	}
+	return cidr
 }
 
 // sourcesOf returns the canonical addresses a trunk may send from: its configured sources, or its
