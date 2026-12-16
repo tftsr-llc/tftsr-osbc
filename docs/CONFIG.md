@@ -247,6 +247,7 @@ session to go to. Without the feature a configuration with this section is not a
 | `max_sessions` | How many sessions are open at once: 1 to 100000, default 2048. |
 | `max_message_bytes` | The most bytes of one message (it is sent as chunks): 1 to 67108864, default 65536. |
 | `content_types` | The media types that cross: up to 16 distinct, lower case, without parameters or wildcards; others are answered 415. Default `text/plain`, `application/im-iscomposing+xml`, `message/imdn+xml`. `message/cpim` is not in the default: its inner headers carry addresses. |
+| `files` | Lets files cross (RCS): `content_types` (media types of their own, none of the above, no `message/*`, `multipart/*` or `application/sdp`; together with those above at most 16) and `max_bytes` (1 to 64 MiB, the most of one file). Both are required. `bytes_per_second` (default 1 MiB) paces the files of one side of a session and `total_bytes_per_second` (default 8 MiB) those of all sessions, 64 KiB to 1 GiB, the first not above the second. Without it no file crosses. See [MSRP.md](MSRP.md#files-rcs). |
 
 One field of `trunks[]` belongs to it, and is refused without an `msrp` section:
 

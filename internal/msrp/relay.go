@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,14 @@ type Config struct {
 	MaxOpenMessages int
 	// ContentTypes are the media types that cross (without parameters, lower case); anything else is answered 415.
 	ContentTypes []string
+	// FileTypes are the media types of files (RCS), which cross as well, each message of them up to MaxFile bytes. Their chunks are not counted among the
+	// requests of the session: they have a room of their own, FileChunksPerSecond for each leg, and a sender that is faster is made to wait, not refused.
+	FileTypes           []string
+	MaxFile             int64
+	FileChunksPerSecond float64
+	// FileBytesPerSecond paces the bytes of files on each leg, FileBytesPerSecondAll those of all legs together; a second's worth may be sent at once.
+	FileBytesPerSecond    int64
+	FileBytesPerSecondAll int64
 	// RequestsPerSecond and Burst limit the requests of one session (both directions together).
 	RequestsPerSecond float64
 	Burst             int
@@ -76,18 +85,64 @@ var DefaultConfig = Config{
 	MaxMessage:      65536,
 	MaxOpenMessages: 16,
 	// message/cpim is not here: its inner headers hold addresses and a second content type that nothing here looks at yet.
-	ContentTypes:       []string{"text/plain", "application/im-iscomposing+xml", "message/imdn+xml"},
-	MaxUnboundPerIP:    8,
-	MinPeerPort:        1024,
-	RequestsPerSecond:  20,
-	Burst:              40,
-	BindTimeout:        5 * time.Second,
-	TransactionTimeout: 30 * time.Second,
-	IdleTimeout:        6 * time.Hour, // a quiet session is not an ended call (an emergency one is never released for silence): the signalling ends it with the call, this covers an end that was lost
-	FrameTimeout:       30 * time.Second,
-	WriteTimeout:       10 * time.Second,
-	DialTimeout:        5 * time.Second,
+	ContentTypes:          []string{"text/plain", "application/im-iscomposing+xml", "message/imdn+xml"},
+	MaxUnboundPerIP:       8,
+	MinPeerPort:           1024,
+	RequestsPerSecond:     20,
+	FileChunksPerSecond:   256,
+	FileBytesPerSecond:    DefaultFileBytesPerSecond,
+	FileBytesPerSecondAll: DefaultFileBytesPerSecondAll,
+	Burst:                 40,
+	BindTimeout:           5 * time.Second,
+	TransactionTimeout:    30 * time.Second,
+	IdleTimeout:           6 * time.Hour, // a quiet session is not an ended call (an emergency one is never released for silence): the signalling ends it with the call, this covers an end that was lost
+	FrameTimeout:          30 * time.Second,
+	WriteTimeout:          10 * time.Second,
+	DialTimeout:           5 * time.Second,
 }
+
+// The default paces of files, in bytes a second: of one leg, and of the whole relay.
+const (
+	DefaultFileBytesPerSecond    = 1 << 20
+	DefaultFileBytesPerSecondAll = 8 << 20
+)
+
+// byteBucket allows rate bytes a second and a second's worth at once. What is taken beyond that is owed: take says how long the taker waits.
+type byteBucket struct {
+	tokens float64
+	at     time.Time
+}
+
+func (b *byteBucket) take(now time.Time, rate int64, n int) time.Duration {
+	r := float64(rate)
+	if b.at.IsZero() {
+		b.tokens, b.at = r, now
+	}
+	if now.After(b.at) {
+		b.tokens, b.at = min(r, b.tokens+now.Sub(b.at).Seconds()*r), now
+	}
+	if b.tokens -= float64(n); b.tokens >= 0 {
+		return 0
+	}
+	return time.Duration(-b.tokens / r * float64(time.Second))
+}
+
+// takeWithin takes n bytes unless the wait for them would be longer than most, and then takes nothing.
+func (b *byteBucket) takeWithin(now time.Time, rate int64, n int, most time.Duration) (time.Duration, bool) {
+	wait := b.take(now, rate, n)
+	if wait > most {
+		b.tokens += float64(n)
+		return 0, false
+	}
+	return wait, true
+}
+
+// maxSharedWait is how long a file chunk may wait for the relay's budget, which other sessions use up: next to nothing, since the leg's reader would wait with
+// it, and so would the texts and answers behind it, chunk after chunk.
+const maxSharedWait = 10 * time.Millisecond
+
+// maxFailed is how many refused files a leg's later chunks are refused for.
+const maxFailed = 16
 
 // Stats are the counters of a relay.
 type Stats struct {
@@ -137,6 +192,9 @@ type Relay struct {
 	lns      []net.Listener
 	closed   bool
 
+	fileMu    sync.Mutex
+	fileBytes byteBucket // of all legs
+
 	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed, refTLS, refFull atomic.Uint64
 }
 
@@ -163,6 +221,15 @@ func NewRelay(cfg Config) *Relay {
 	}
 	if cfg.ContentTypes == nil {
 		cfg.ContentTypes = d.ContentTypes
+	}
+	if cfg.FileChunksPerSecond == 0 {
+		cfg.FileChunksPerSecond = d.FileChunksPerSecond
+	}
+	if cfg.FileBytesPerSecond == 0 {
+		cfg.FileBytesPerSecond = d.FileBytesPerSecond
+	}
+	if cfg.FileBytesPerSecondAll == 0 {
+		cfg.FileBytesPerSecondAll = d.FileBytesPerSecondAll
 	}
 	if cfg.RequestsPerSecond == 0 {
 		cfg.RequestsPerSecond = d.RequestsPerSecond
@@ -346,7 +413,20 @@ type leg struct {
 	refill  time.Time
 	pendN   int
 	silentN int
-	msgs    map[string]*message
+	fileN   int
+	// the chunks of files the leg may send, refilled with time
+	fileTokens float64
+	fileRefill time.Time
+	fileBytes  byteBucket
+	// the delivery reports the leg may send: theirs, so that they use nothing of what it may say
+	reportTokens float64
+	reportRefill time.Time
+	// sentFile: a chunk of a file has gone to this leg, so reports of one come from it
+	sentFile bool
+	// failed are the files of this leg that were refused a chunk: a ring, the oldest forgotten
+	failed     [maxFailed]string
+	nextFailed int
+	msgs       map[string]*message
 }
 
 type pend struct {
@@ -355,12 +435,14 @@ type pend struct {
 	origTID  string // the sender's transaction id
 	origFrom string // the sender's From-Path, the To-Path of the answer
 	silent   bool   // Failure-Report: partial, no answer is an answer (not counted in pendN)
-	ogen     int    // the connection of the origin leg the request came in on
+	file     bool
+	ogen     int // the connection of the origin leg the request came in on
 	timer    *time.Timer
 }
 
 type message struct {
-	high int64 // the highest byte the message has had
+	high int64  // the highest byte the message has had
+	kind string // its media type, the same for every chunk
 	seen time.Time
 }
 
@@ -453,7 +535,7 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 			}
 		}
 		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...), roots: sp.Roots, revoked: sp.Revoked,
-			tokens: float64(r.cfg.Burst), refill: time.Now(), msgs: map[string]*message{}}
+			tokens: float64(r.cfg.Burst), refill: time.Now(), fileTokens: 1, fileRefill: time.Now(), reportTokens: float64(r.cfg.Burst), reportRefill: time.Now(), msgs: map[string]*message{}}
 		l.local = sp.Local
 		l.local.Session = id
 		s.legs[i] = l
@@ -813,15 +895,102 @@ func (s *Session) answer(l *leg, req *Frame, status int) bool {
 	return s.write(l, a) == nil
 }
 
-func (s *Session) allowed(ct string) bool {
-	mt, _, _ := strings.Cut(ct, ";")
+// policy is what may cross of a Content-Type: its media type, the most bytes of one message of it, whether it is a file, and whether it crosses at all.
+func (s *Session) policy(ct string) (mt string, limit int64, file, ok bool) {
+	mt, _, _ = strings.Cut(ct, ";")
 	mt = strings.ToLower(strings.TrimSpace(mt))
-	for _, a := range s.r.cfg.ContentTypes {
-		if a == mt {
+	switch cfg := &s.r.cfg; {
+	case slices.Contains(cfg.ContentTypes, mt):
+		return mt, cfg.MaxMessage, false, true
+	case slices.Contains(cfg.FileTypes, mt):
+		return mt, cfg.MaxFile, true, true
+	}
+	return mt, 0, false, false
+}
+
+// pace waits until the leg may send a file chunk of n bytes at its own pace: the reader of the leg stops, and so does its peer. It refuses the chunk when the
+// files of all sessions leave no room for it. ended: the session ended while it waited.
+func (s *Session) pace(l *leg, n int) (refused, ended bool) {
+	if !s.paceChunk(l) {
+		return false, true
+	}
+	s.r.fileMu.Lock()
+	shared, ok := s.r.fileBytes.takeWithin(time.Now(), s.r.cfg.FileBytesPerSecondAll, n, maxSharedWait)
+	s.r.fileMu.Unlock()
+	if !ok {
+		return true, false
+	}
+	s.mu.Lock()
+	wait := max(shared, l.fileBytes.take(time.Now(), s.r.cfg.FileBytesPerSecond, n))
+	s.mu.Unlock()
+	if wait == 0 {
+		return false, false
+	}
+	select {
+	case <-time.After(wait):
+		return false, false
+	case <-s.done:
+		return false, true
+	}
+}
+
+// paceChunk takes one of the leg's file chunks, waiting for it when there is none.
+func (s *Session) paceChunk(l *leg) bool {
+	for {
+		s.mu.Lock()
+		now := time.Now()
+		rate := s.r.cfg.FileChunksPerSecond
+		l.fileTokens = min(rate, l.fileTokens+now.Sub(l.fileRefill).Seconds()*rate)
+		l.fileRefill = now
+		if l.fileTokens >= 1 {
+			l.fileTokens--
+			s.active = now
+			s.mu.Unlock()
 			return true
 		}
+		wait := time.Duration((1 - l.fileTokens) / rate * float64(time.Second))
+		s.mu.Unlock()
+		select {
+		case <-time.After(wait):
+		case <-s.done:
+			return false
+		}
 	}
-	return false
+}
+
+// reportAllowance is what a leg may report a second and at once: as much as it may say, and where it has been sent a file, as much as the chunks of one.
+func (r *Relay) reportAllowance(l *leg) (rate, burst float64) {
+	rate, burst = r.cfg.RequestsPerSecond, float64(r.cfg.Burst)
+	if l.sentFile {
+		rate, burst = max(rate, r.cfg.FileChunksPerSecond), max(burst, r.cfg.FileChunksPerSecond)
+	}
+	return rate, burst
+}
+
+// fileSentTo notes that a file goes to a leg, which may now report it at the pace of its chunks.
+func (s *Session) fileSentTo(l *leg) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !l.sentFile {
+		l.sentFile = true
+		l.reportTokens, l.reportRefill = max(l.reportTokens, s.r.cfg.FileChunksPerSecond), time.Now()
+	}
+}
+
+// takeReport uses one of the leg's reports.
+func (s *Session) takeReport(l *leg) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	rate, burst := s.r.reportAllowance(l)
+	l.reportTokens = min(burst, l.reportTokens+now.Sub(l.reportRefill).Seconds()*rate)
+	l.reportRefill = now
+	if l.reportTokens < 1 {
+		return false
+	}
+	l.reportTokens--
+	s.active = now
+	return true
 }
 
 // take uses one token of the leg's request budget.
@@ -906,16 +1075,23 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	fr := strings.ToLower(f.Get("Failure-Report"))
 	report := f.Method == "REPORT" // a REPORT is never answered, not even to refuse it; a SEND that asked for no failure report is not either
 	drop := func() bool { s.r.refPolicy.Add(1); return true }
-	refuse := func(status int) bool {
+	answer := func(status int) bool {
 		if report || fr == "no" {
-			return drop()
+			return true
 		}
 		return s.answer(l, f, status)
+	}
+	// refuse is for what no counter has noted yet: unanswered, it is counted here. What was counted already is only answered.
+	refuse := func(status int) bool {
+		if report || fr == "no" {
+			s.r.refPolicy.Add(1)
+		}
+		return answer(status)
 	}
 	to, err := ParsePath(f.Get("To-Path"))
 	if err != nil || len(to) != 1 || to[0].Session != l.local.Session {
 		s.r.refUnknown.Add(1)
-		return refuse(481)
+		return answer(481)
 	}
 	if _, err := ParsePath(f.Get("From-Path")); err != nil {
 		return refuse(400)
@@ -929,7 +1105,7 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	case "SEND", "REPORT":
 	default:
 		s.r.refPolicy.Add(1)
-		return refuse(501)
+		return answer(501)
 	}
 	if f.Method == "SEND" && len(f.Body) == 0 && f.Get("Content-Type") == "" {
 		if !s.take(l) {
@@ -945,9 +1121,35 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 	if id == "" || len(id) > 64 {
 		return refuse(400)
 	}
-	if !s.take(l) {
+	var kind string
+	var limit int64
+	var file bool
+	allowed := false
+	if f.Method == "SEND" {
+		kind, limit, file, allowed = s.policy(f.Get("Content-Type"))
+	}
+	switch {
+	case f.Method == "REPORT":
+		if !s.takeReport(l) {
+			s.r.refRate.Add(1)
+			return true
+		}
+	case file && s.hasFailed(l, f.Get("Message-ID")):
+		s.r.refPolicy.Add(1)
+		return answer(413)
+	case file:
+		refused, ended := s.pace(l, len(f.Body))
+		if ended {
+			return false
+		}
+		if refused {
+			s.r.refRate.Add(1)
+			s.fail(l, f.Get("Message-ID"), f.Flag)
+			return answer(403)
+		}
+	case !s.take(l):
 		s.r.refRate.Add(1)
-		return refuse(403)
+		return answer(403)
 	}
 	out := &Frame{TID: newTID(), Method: f.Method, Flag: f.Flag}
 	out.Set("From-Path", other.local.String())
@@ -973,9 +1175,9 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 			out.Set("Byte-Range", r.String())
 		}
 	case "SEND":
-		if !s.allowed(f.Get("Content-Type")) {
+		if !allowed {
 			s.r.refPolicy.Add(1)
-			return refuse(415)
+			return answer(415)
 		}
 		out.Body = f.Body
 		out.Set("Content-Type", f.Get("Content-Type"))
@@ -1017,16 +1219,16 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 				return refuse(400)
 			}
 			high = end
-			if r.total > s.r.cfg.MaxMessage || high > s.r.cfg.MaxMessage {
+			if r.total > limit || high > limit {
 				s.r.refPolicy.Add(1)
-				return refuse(413)
+				return answer(413)
 			}
 			out.Set("Byte-Range", r.String())
 		}
-		ok, u := s.account(l, id, high, f.Flag)
-		if !ok {
+		status, u := s.account(l, id, kind, high, limit, f.Flag)
+		if status != 0 {
 			s.r.refPolicy.Add(1)
-			return refuse(413)
+			return answer(status)
 		}
 		undo = u
 	}
@@ -1065,22 +1267,28 @@ func (s *Session) handle(l *leg, f *Frame) bool {
 			s.mu.Unlock()
 			return false
 		}
-		if (!silent && l.pendN >= s.r.cfg.MaxPending) || (silent && l.silentN >= 8*s.r.cfg.MaxPending) {
+		if (!silent && !file && l.pendN >= s.r.cfg.MaxPending) || (!silent && file && l.fileN >= 4*s.r.cfg.MaxPending) || (silent && l.silentN >= 8*s.r.cfg.MaxPending) {
 			s.mu.Unlock()
 			undo()
 			s.r.refRate.Add(1)
-			return refuse(403)
+			return answer(403)
 		}
 		tid := out.TID
-		if silent {
+		switch {
+		case silent:
 			l.silentN++
-		} else {
+		case file:
+			l.fileN++
+		default:
 			l.pendN++
 		}
-		s.pending[tid] = &pend{via: other.idx, origin: l.idx, origTID: f.TID, origFrom: f.Get("From-Path"), silent: silent, ogen: l.gen,
+		s.pending[tid] = &pend{via: other.idx, origin: l.idx, origTID: f.TID, origFrom: f.Get("From-Path"), silent: silent, file: file, ogen: l.gen,
 			timer: time.AfterFunc(s.r.cfg.TransactionTimeout, func() { s.expire(tid) })}
 		s.mu.Unlock()
 		entered = true
+	}
+	if file {
+		s.fileSentTo(other)
 	}
 	if err := s.write(other, out); err != nil {
 		if errors.Is(err, ErrMalformed) {
@@ -1123,11 +1331,31 @@ func (s *Session) release(p *pend) {
 	if p.origin < 0 {
 		return
 	}
-	if p.silent {
+	switch {
+	case p.silent:
 		s.legs[p.origin].silentN--
-	} else {
+	case p.file:
+		s.legs[p.origin].fileN--
+	default:
 		s.legs[p.origin].pendN--
 	}
+}
+
+// fail notes that a file of the leg was refused a chunk and is over, and gives back the room of its message.
+func (s *Session) fail(l *leg, id string, flag byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(l.msgs, id)
+	if flag == '+' {
+		l.failed[l.nextFailed], l.nextFailed = id, (l.nextFailed+1)%maxFailed
+	}
+}
+
+// hasFailed tells whether the file with this identifier is over.
+func (s *Session) hasFailed(l *leg, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return id != "" && slices.Contains(l.failed[:], id)
 }
 
 // inProgress tells whether the leg has a message under way with this identifier.
@@ -1154,10 +1382,10 @@ func reportStatus(v string) (string, bool) {
 	return parts[0] + " " + parts[1] + " " + phrase(int(code)), true
 }
 
-// account notes the highest byte the message has had and tells whether the relay may take another chunk of it; undo puts the message back as it was, for a
+// account notes the highest byte the message has had and says with which status the relay refuses another chunk of it (0: it takes it); undo puts the message back as it was, for a
 // chunk that is refused after all. A message that is neither ended nor added to for a while is forgotten, so that a peer cannot hold the room for messages
 // by never ending them.
-func (s *Session) account(l *leg, id string, high int64, flag byte) (bool, func()) {
+func (s *Session) account(l *leg, id, kind string, high, limit int64, flag byte) (int, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -1183,21 +1411,24 @@ func (s *Session) account(l *leg, id string, high int64, flag byte) (bool, func(
 	m := l.msgs[id]
 	if m == nil {
 		if len(l.msgs) >= s.r.cfg.MaxOpenMessages {
-			return false, nil
+			return 413, nil
 		}
-		m = &message{}
+		m = &message{kind: kind}
 		l.msgs[id] = m
+	}
+	if m.kind != kind {
+		return 415, nil // the limit is of the type the message began with
 	}
 	m.seen = now
 	m.high = max(m.high, high)
-	if m.high > s.r.cfg.MaxMessage {
+	if m.high > limit {
 		delete(l.msgs, id)
-		return false, nil
+		return 413, nil
 	}
 	if flag != '+' {
 		delete(l.msgs, id)
 	}
-	return true, undo
+	return 0, undo
 }
 
 // response takes an answer from leg l to a request the relay sent there.

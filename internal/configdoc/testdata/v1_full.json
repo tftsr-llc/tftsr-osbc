@@ -229,6 +229,14 @@
         "text/plain",
         "message/imdn+xml"
       ],
+      "files": {
+        "content_types": [
+          "image/jpeg"
+        ],
+        "max_bytes": 1048576,
+        "bytes_per_second": 1048576,
+        "total_bytes_per_second": 8388608
+      },
       "tls_context": "msrp-relay",
       "tls_port": 2901
     },

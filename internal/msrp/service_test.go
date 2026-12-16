@@ -65,3 +65,65 @@ func TestServiceConfigDropIn(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
+
+func TestTheFileTypesAndTheirLimitComeTogether(t *testing.T) {
+	base := ServiceConfig{Control: "127.0.0.1:8097", Listen: []string{"192.0.2.10:2855"}}
+	ok := base
+	ok.FileTypes, ok.MaxFileBytes = []string{"image/jpeg"}, 1<<20
+	doc, err := ok.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ParseServiceConfig(strings.NewReader(doc)); err != nil || out.MaxFileBytes != 1<<20 || len(out.FileTypes) != 1 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	for name, mut := range map[string]func(*ServiceConfig){
+		"types and no limit":   func(c *ServiceConfig) { c.MaxFileBytes = 0 },
+		"a limit and no types": func(c *ServiceConfig) { c.FileTypes = nil },
+		"a limit too large":    func(c *ServiceConfig) { c.MaxFileBytes = 1<<30 + 1 },
+		"not a type":           func(c *ServiceConfig) { c.FileTypes = []string{"image/*"} },
+		"a type of text too":   func(c *ServiceConfig) { c.ContentTypes = []string{"image/jpeg"} },
+		"too many": func(c *ServiceConfig) {
+			for i := range 17 {
+				c.FileTypes = append(c.FileTypes, "application/x-"+string(rune('a'+i)))
+			}
+		},
+	} {
+		c := ok
+		c.FileTypes = append([]string(nil), ok.FileTypes...)
+		mut(&c)
+		if err := c.Validate(); err == nil {
+			t.Error(name)
+		}
+	}
+}
+
+func TestTheSidecarRefusesContainersAsFilesAndTakesFileRates(t *testing.T) {
+	base := ServiceConfig{Control: "127.0.0.1:8097", Listen: []string{"192.0.2.10:2855"}, MaxFileBytes: 1000}
+	for _, types := range [][]string{{"message/cpim"}, {"multipart/mixed"}, {"application/sdp"}, {"text/plain"}} {
+		c := base
+		c.FileTypes = types
+		if err := c.Validate(); err == nil {
+			t.Error(types)
+		}
+	}
+	c := base
+	c.FileTypes, c.FileBytesPerSecond, c.FileBytesPerSecondAll = []string{"image/jpeg"}, 1<<20, 1<<23
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+	for _, v := range []int64{1, 1 << 31} {
+		c.FileBytesPerSecond = v
+		if c.Validate() == nil {
+			t.Error("a rate out of range", v)
+		}
+	}
+	c.FileBytesPerSecond = -1
+	if c.Validate() == nil {
+		t.Error("a negative rate")
+	}
+	c.FileTypes, c.MaxFileBytes, c.FileBytesPerSecond = nil, 0, 1
+	if c.Validate() == nil {
+		t.Error("a rate with no files")
+	}
+}

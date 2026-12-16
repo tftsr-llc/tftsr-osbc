@@ -63,7 +63,7 @@ func TestParseSDPRefusals(t *testing.T) {
 		"no setup":                       head + c + m + path,
 		"a bad setup":                    head + c + m + path + "a=setup:holdconn\r\n",
 		"two setups":                     head + c + m + path + setup + setup,
-		"a file selector":                good + "a=file-selector:name:\"x.jpg\" type:image/jpeg size:100\r\n",
+		"a file selector that is none":   good + "a=file-selector:x\r\n",
 		"an unknown attribute":           good + "a=whatever:1\r\n",
 		"a bad accept-types":             good + "a=accept-types:text/plain;q=1\r\n",
 		"a wildcard type":                good + "a=accept-types:*\r\n",
@@ -83,9 +83,9 @@ func TestParseSDPRefusals(t *testing.T) {
 		}
 	}
 	// the refusal of a shape the relay does not carry is told apart from a malformed document
-	_, err := ParseSDP(good + "a=file-selector:x\r\n")
+	_, err := ParseSDP(good + "a=whatever:1\r\n")
 	if !errors.Is(err, ErrUnsupportedSDP) {
-		t.Errorf("a file selector: %v, want ErrUnsupportedSDP", err)
+		t.Errorf("an unknown attribute: %v, want ErrUnsupportedSDP", err)
 	}
 }
 

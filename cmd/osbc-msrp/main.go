@@ -84,7 +84,8 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		_, _ = fmt.Fprintln(stderr, "osbc-msrp: no arguments are taken, only options")
 		return 2
 	}
-	var types []string
+	var types, fileTypes []string
+	var maxFile, fileRate, fileRateAll int64
 	var secure *msrp.ServiceTLS
 	var secureAddrs []string
 	var tlsCfg *msrp.TLSConfig
@@ -129,6 +130,8 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return 0
 		}
 		*control, *listen, types = sc.Control, strings.Join(sc.Listen, ","), sc.ContentTypes
+		fileTypes, maxFile = sc.FileTypes, sc.MaxFileBytes
+		fileRate, fileRateAll = sc.FileBytesPerSecond, sc.FileBytesPerSecondAll
 		secure, secureAddrs = sc.TLS, sc.SecureListen()
 		if sc.MaxSessions != 0 {
 			*maxSessions = sc.MaxSessions
@@ -189,7 +192,9 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if len(types) > 0 {
 		cfg.ContentTypes = types
 	}
-	relay := msrp.NewRelay(cfg) //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
+	cfg.FileTypes, cfg.MaxFile = fileTypes, maxFile
+	cfg.FileBytesPerSecond, cfg.FileBytesPerSecondAll = fileRate, fileRateAll // 0: the defaults
+	relay := msrp.NewRelay(cfg)                                               //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
 	defer relay.Close()
 	ls, err := openListeners(ctx, *control, append(addrs, secureAddrs...))
 	if err != nil {
