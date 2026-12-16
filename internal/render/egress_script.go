@@ -556,6 +556,38 @@ function mpSplit(body, ct) {
   return { pre: body.substring(0, found.start), sdp: sdp, post: body.substring(found.end) };
 }
 
+// msgCut takes the message sections out of an SDP that has other streams too: {rest, msgs: [{at: its place among the media lines, s: its bytes}]}. null when
+// there is nothing to take out, when nothing else would be left to carry, or when the lines read strictly and leniently do not name the same media lines (what
+// is then in the SDP is left to the checks that refuse it). msgSplice(rest, msgs) puts sections back at their places.
+function msgSections(sdp) {
+  var lines = sdp.match(/[^\n]*\n|[^\n]+$/g) || [], out = [""], i;
+  for (i = 0; i < lines.length; i++) {
+    if (lines[i].substring(0, 2) === "m=") { out.push(""); }
+    out[out.length - 1] += lines[i];
+  }
+  return out;
+}
+
+function msgCut(sdp) {
+  var parts = msgSections(sdp), lenient = sdp.split(SEP_FINE), seen = [], rest = parts[0], msgs = [], i, m;
+  for (i = 0; i < lenient.length; i++) {
+    m = LINE.exec(lenient[i]);
+    if (m !== null && (m[1] === "m" || m[1] === "M")) { seen.push(lenient[i]); }
+  }
+  if (seen.length !== parts.length - 1) { return null; }
+  for (i = 1; i < parts.length; i++) {
+    if (parts[i].split(SEP_FINE)[0] !== seen[i - 1]) { return null; }
+    if (parts[i].substring(0, 10) === "m=message ") { msgs.push({ at: i - 1, s: parts[i] }); } else { rest += parts[i]; }
+  }
+  return msgs.length === 0 || msgs.length === parts.length - 1 ? null : { rest: rest, msgs: msgs };
+}
+
+function msgSplice(rest, msgs) {
+  var parts = msgSections(rest), i;
+  for (i = 0; i < msgs.length; i++) { parts.splice(msgs[i].at + 1, 0, msgs[i].s); }
+  return parts.join("");
+}
+
 // {pre, post}: the bytes around the SDP part of a body that the relay reads itself (see mpDirect). The relay rewrites only the SDP part and strips only its
 // candidates, so these bytes cross as they were sent: they are screened like the bytes around a handed-over SDP. null when the relay is not the reader.
 function mpSiblings(body, ct) {
