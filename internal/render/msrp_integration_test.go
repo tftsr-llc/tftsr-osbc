@@ -51,6 +51,14 @@ func msrpSBCWith(t *testing.T, relay bool, change func(*config.Config), post ...
 	return s
 }
 
+// textDeclined checks the count of the calls carried without their text.
+func (s *sbc) textDeclined(want int) {
+	s.t.Helper()
+	if n := s.stat("text_declined"); n != want {
+		s.t.Errorf("text_declined is %d, want %d", n, want)
+	}
+}
+
 // relaySessions is how many sessions the relay holds.
 func (s *sbc) relaySessions() int {
 	s.t.Helper()
@@ -112,9 +120,11 @@ func TestAudioWithAnMSRPStreamGoesAheadWithTheStreamDeclined(t *testing.T) {
 	} {
 		for _, scenario := range []string{"msrp-mixed", "msrp-mixed-multipart"} {
 			t.Run(name+" "+scenario, func(t *testing.T) {
-				if got := make(t).probe(scenario); got != "OK" {
+				s := make(t)
+				if got := s.probe(scenario); got != "OK" {
 					t.Fatal(got)
 				}
+				s.textDeclined(1) // once for the call, holds and all
 			})
 		}
 	}
@@ -127,15 +137,21 @@ func TestTheTextOfAnAudioCallCrossesTheRelay(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.settles(0)
+	s.textDeclined(0)
 }
 
 // A call that moves to another destination takes a text session of its own there, or none, as the destination takes MSRP.
 func TestTheTextOfAMovedCallIsSetUpForItsNewTrunk(t *testing.T) {
-	for scenario, flagged := range map[string][]string{
-		"msrp-moved":           {"one", "two"},
-		"msrp-moved-from-text": {"one"},
-		"msrp-moved-to-text":   {"two"},
+	// only the destination that answers counts: text it carries is not lost, whatever the one before could do
+	for scenario, tc := range map[string]struct {
+		flagged  []string
+		declined int
+	}{
+		"msrp-moved":           {[]string{"one", "two"}, 0},
+		"msrp-moved-from-text": {[]string{"one"}, 1},
+		"msrp-moved-to-text":   {[]string{"two"}, 0},
 	} {
+		flagged, declined := tc.flagged, tc.declined
 		t.Run(scenario, func(t *testing.T) {
 			s := msrpSBCWith(t, true, destinationList(func(c *config.Config) {
 				for _, n := range flagged {
@@ -146,6 +162,7 @@ func TestTheTextOfAMovedCallIsSetUpForItsNewTrunk(t *testing.T) {
 				t.Fatal(got)
 			}
 			s.settles(0)
+			s.textDeclined(declined)
 		})
 	}
 }
@@ -164,11 +181,13 @@ func TestAHungRelayHoldsUpOneCallAndNotTheNext(t *testing.T) {
 	if first < 700 || first > 2000 || second > 400 {
 		t.Errorf("the first call took %d ms, the second %d ms", first, second)
 	}
+	s.textDeclined(0) // neither call was answered: none was carried without its text
 }
 
 // A relay that stops answering after it took the offer holds up the answer for one query, and nothing after it.
 func TestARelayThatHangsAfterTheOfferCostsOneWait(t *testing.T) {
-	got := msrpSBC(t, true, true).probe("msrp-hung-answer")
+	s := msrpSBC(t, true, true)
+	got := s.probe("msrp-hung-answer")
 	var answer, bye int
 	if _, err := fmt.Sscanf(got, "answer=%d bye=%d", &answer, &bye); err != nil {
 		t.Fatal(got)
@@ -176,6 +195,7 @@ func TestARelayThatHangsAfterTheOfferCostsOneWait(t *testing.T) {
 	if answer > 1200 || bye > 400 {
 		t.Errorf("the answer took %d ms, the BYE %d ms", answer, bye)
 	}
+	s.textDeclined(1)
 }
 
 // An early answer under one tag and a final one with another stream: the text ends, and the trunk's later offers are not refused for it.
@@ -183,6 +203,20 @@ func TestAForkedAnswerWithAnotherStreamEndsTheTextOnly(t *testing.T) {
 	s := msrpSBC(t, true, true)
 	if got := s.probe("msrp-forked"); got != "OK" {
 		t.Fatal(got)
+	}
+	s.textDeclined(1)
+}
+
+// A stream the caller never offered is not text lost; one the trunk offers to a call that offered nothing (a late offer) is.
+func TestOnlyTextThatWasOfferedCountsAsLost(t *testing.T) {
+	for scenario, want := range map[string]int{"msrp-unasked-text": 0, "msrp-late-text": 1} {
+		t.Run(scenario, func(t *testing.T) {
+			s := msrpSBC(t, false, false)
+			if got := s.probe(scenario); got != "OK" {
+				t.Fatal(got)
+			}
+			s.textDeclined(want)
+		})
 	}
 }
 

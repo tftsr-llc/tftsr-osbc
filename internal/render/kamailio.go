@@ -1569,6 +1569,21 @@ route[MSG_SPLICE] {
 	}
 }
 
+# route[TEXT_DECLINED]: the call has its audio and not the text it offered. It counts once (the alarm msrp.text.declined), and only for a call that is answered:
+# until then another trunk may yet set the text up, and a call that fails carried nothing.
+route[TEXT_DECLINED] {
+	$dlg_var(txt_lost) = "1";
+	route(TEXT_COUNT);
+}
+
+route[TEXT_COUNT] {
+	if ($dlg_var(txt_lost) == "1" && $dlg_var(answered) == "1" && $dlg_var(txt_counted) == $null) {
+		$dlg_var(txt_counted) = "1";
+		$var(sk) = "text_declined";
+		route(STAT_INC);
+	}
+}
+
 # route[MSG_KEEP]: a description of the side $var(msgfrom) ("c" the caller, "t" the trunk) was carried: the places its message streams had ($var(msgat),
 # none: empty) are that side's from now on. A description that is refused, or dropped, changes nothing.
 route[MSG_KEEP] {
@@ -1758,6 +1773,11 @@ route[MSRP_MOVE] {
 	$var(msgfp) = $dlg_var(mix_c);
 	$var(msgsec) = "";
 	route(MSRP_TRY);
+	if ($dlg_var(msrp_mix) == "1") {
+		$dlg_var(txt_lost) = $null;
+	} else if ($var(msgdoc) != "") {
+		route(TEXT_DECLINED);
+	}
 }
 
 branch_route[MSRP_MOVED] {
@@ -1831,6 +1851,7 @@ route[MSRP_MIX_REPLY] {
 		if ($dlg_var(msrp_mix) == "1" && $dlg_var(mix_to_c) == $null) {
 			if ($sht(msrpdown=>relay) != $null) {
 				$dlg_var(msrp_mix) = $null;
+				route(TEXT_DECLINED);
 			} else if ($var(msgdoc) != "" && $var(msid) =~ "^[a-z2-7]+$") {
 				$var(mh) = "Content-Type: application/sdp\r\nX-Reply-Format: hex";
 				$var(mrep) = "";
@@ -1851,6 +1872,7 @@ route[MSRP_MIX_REPLY] {
 			# an early answer without the stream is not yet an answer; a final one without it, or one the relay does not take, is the end of the text
 			if ($dlg_var(msrp_mix) == "1" && $dlg_var(mix_to_c) == $null && ($var(msgdoc) != "" || status =~ "^2")) {
 				$dlg_var(msrp_mix) = $null;
+				route(TEXT_DECLINED);
 				route(MSRP_END);
 			}
 		}
@@ -1870,6 +1892,10 @@ route[MSRP_MIX_REPLY] {
 	if ($var(mother) == 1) {
 		if (status =~ "^2") {
 			$dlg_var(msrp_mix) = $null;
+			# port 0 from the same far end is the text being closed, not lost
+			if (!($var(msgfp) =~ "^0 ")) {
+				route(TEXT_DECLINED);
+			}
 			route(MSRP_END);
 		}
 		return;
@@ -2194,6 +2220,12 @@ route[RELAY] {
 {{- if .MSRP}}
 			route(MSRP_MIX);
 {{- end}}
+			if (is_method("INVITE") && !has_totag()) {
+				$dlg_var(offered) = "1";
+			}
+			if (is_method("INVITE") && !has_totag() && $var(msgfp) != "" && !($var(msgfp) =~ "^0 "){{if .MSRP}} && $dlg_var(msrp_mix) != "1"{{end}}) {
+				route(TEXT_DECLINED);
+			}
 			route(MSG_SPLICE);
 		}
 		if ($var(mediaok) != 1) {
@@ -2594,6 +2626,10 @@ onreply_route[MEDIA_REPLY] {
 {{- if .MSRP}}
 				route(MSRP_MIX_REPLY);
 {{- end}}
+				# text the trunk offers to a call that did not (a late offer) is not carried either
+				if ($var(msgfrom) == "t" && is_method("INVITE") && status =~ "^2" && $cs == $dlg_var(init_cseq) && $dlg_var(offered) == $null && $var(msgfp) != "" && !($var(msgfp) =~ "^0 ")) {
+					route(TEXT_DECLINED);
+				}
 				route(MSG_SPLICE);
 			}
 			if ($var(mediaok) != 1) {
@@ -2952,6 +2988,8 @@ failure_route[MEDIA_FAIL] {
 # The call is established: keep its slot for the whole dialog lifetime.
 event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
+	$dlg_var(answered) = "1";
+	route(TEXT_COUNT);
 {{- if .Preempt}}
 {{.PreemptStart}}
 {{- end}}

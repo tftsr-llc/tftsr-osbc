@@ -62,6 +62,10 @@ func (e *env) msrpScenario(name string) (string, bool) {
 		return e.msrpHungAnswer(), true
 	case "msrp-forked":
 		return e.msrpForked(), true
+	case "msrp-unasked-text":
+		return e.msrpTrunkText(false), true
+	case "msrp-late-text":
+		return e.msrpTrunkText(true), true
 	case "msrp-early-text":
 		return e.msrpEarlyText(), true
 	case "msrp-bad-answer":

@@ -135,6 +135,9 @@ To a trunk with `msrp: true`, and an offer with one message stream, the text is 
   the same trunk keeps the session.
 - The session ends with the call.
 
+An answered call carried without the text it offered counts once in the signalling service's counter `text_declined` (`osbc_signalling_events_total{kind="text_declined"}`)
+and raises the alarm `msrp.text.declined` ([Alarms](ALARMS.md)).
+
 ## MSRPS
 
 TLS on both legs of a session. It is on when the `msrp` section names a `tls_context`; the listener is at `tls_port` (default 2856) on every service address.

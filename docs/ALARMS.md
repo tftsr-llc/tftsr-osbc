@@ -126,6 +126,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `msrp.connect.failed` | major | The MSRP relay could not connect to a peer that waits for it: that session carries no text |
 | `msrp.tls.refused` | minor | The MSRP relay refused a secure connection whose certificate did not verify |
 | `msrp.revocation.unchecked` | major | The MSRP relay cannot read the revocation list of a TLS context: it keeps the one it read before until that ends, or checks nothing |
+| `msrp.text.declined` | major | A call that offered audio and text was carried without the text: the text could not be set up, or ended while the call went on |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
@@ -213,6 +214,8 @@ alarms as they were, like the other alarms of the status. They end when LoST is 
   Held for 10 minutes after the last rise, which is how it clears.
 - `lost.unmapped_uri` (major): the outcome `unmapped-uri` rose: the server answered with a mapping whose URIs are not a configured trunk (a change at the PSAP's side, or a trunk that is missing here). Held for 30 minutes
   after the last rise. The alarm never names the URI: the sidecar does not export it, so look in the server's answer, the configuration and the sidecar's log.
+- `msrp.text.declined` (major): the signalling service's counter `text_declined` rose: a call offered audio and MSRP text and was carried with the audio alone (the trunk does not take MSRP, the relay refused or did
+  not answer, the far end declined the stream, or a text session ended under a call that went on). Counted once for a call. Held for 10 minutes after the last rise. See [MSRP](MSRP.md), "Audio with text beside it".
 
 **Why the alarms are aggregated:** a LoST server that is down sends every emergency call to the default trunk, and a minute of that is hundreds of calls. There is one alarm for each id, never one for a call, and its detail names the
 reasons that rose in the run and when the run began, not the counts, so it does not change while the failures go on (a detail that changes is written to disk each time). A new run after the hold has its own start.

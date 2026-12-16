@@ -110,6 +110,7 @@ The signalling service's own counters arrive in `osbc_signalling_events_total{ki
 | `replay_too_large_emergency` | the same, for an emergency call (alarm `emergency.refused`) |
 | `lost_default_noanswer` | there was no answer from the sidecar, so the call went to `default_trunk` |
 | `lost_default_noworker` | every `lost` worker was waiting, so the call went to `default_trunk` |
+| `text_declined` | a call offered audio and MSRP text and was carried with the audio alone (alarm `msrp.text.declined`) |
 
 `lost.default_routing` counts the last two with the sidecar's failure outcomes; the three `lost_overflow_*` counters are metrics only. They restart from zero with the signalling service, and a rate over a window
 (`increase`, `rate`) copes with that.

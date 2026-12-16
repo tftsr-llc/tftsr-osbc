@@ -104,3 +104,24 @@ func (e *env) msrpForked() string {
 	}
 	return "OK"
 }
+
+// msrpTrunkText: the trunk's 200 has a message stream the caller's offer did not (late: the INVITE had no offer at all, so the trunk's 200 is the offer).
+func (e *env) msrpTrunkText(late bool) string {
+	c := &call{id: "tt1", fromTag: "ftt1", ip: e.ip}
+	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	if late {
+		head, _, _ := strings.Cut(inv, "\r\n\r\n")
+		inv = fixLength(strings.Replace(head, "\r\nContent-Type: application/sdp", "", 1) + "\r\n\r\n")
+	}
+	e.caller.send(sbcPort, inv)
+	got := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if got == "" {
+		return "FAIL the trunk saw no INVITE"
+	}
+	e.trunkReplyBody(got, "200 OK", "tttt", "v=0\r\no=- 2 2 IN IP4 "+e.ip+"\r\ns=-\r\nc=IN IP4 "+e.ip+"\r\nt=0 0\r\nm=audio 45000 RTP/AVP 0\r\nm=message 9 TCP/MSRP *\r\n")
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if ok200 == "" || !strings.Contains(bodyOf(ok200), "m=audio ") {
+		return "FAIL the caller got no audio: " + firstLine(ok200)
+	}
+	return "OK"
+}
