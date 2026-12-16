@@ -221,7 +221,7 @@ func TestAPlainConnectionToASecureLegIsRefused(t *testing.T) {
 	ca, cb := newPKI(t, "caller-ca"), newPKI(t, "trunk-ca")
 	s, cu, _ := g.securePair(ca, cb)
 	// the plain listener, the secure leg's session identifier
-	e := g.rig.dial(cu, URI{Host: "127.0.0.9", Port: g.rig.local().Port, Session: s.Local(0).Session})
+	e := g.dial(cu, URI{Host: "127.0.0.9", Port: g.rig.local().Port, Session: s.Local(0).Session})
 	e.write(e.request("SEND", "Message-ID", "b"))
 	if f, err := e.readErr(wait); err == nil && f.Status == 200 {
 		t.Fatalf("a plain connection took a secure leg: %+v", f)

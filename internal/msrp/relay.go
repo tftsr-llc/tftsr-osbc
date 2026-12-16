@@ -121,6 +121,9 @@ type LegSpec struct {
 // Relay is the MSRP back-to-back relay: it holds the sessions and the listeners that accept the peers' connections.
 type Relay struct {
 	cfg Config
+	// ctx ends when the relay is closed: it bounds the handshakes of the connections the relay makes
+	ctx  context.Context
+	stop context.CancelFunc
 
 	mu       sync.Mutex
 	sessions map[string]*Session // by the session identifier of either leg
@@ -193,7 +196,8 @@ func NewRelay(cfg Config) *Relay {
 		d := net.Dialer{Timeout: timeout}
 		cfg.Dial = func(addr string) (net.Conn, error) { return d.DialContext(context.Background(), "tcp", addr) }
 	}
-	return &Relay{cfg: cfg, sessions: map[string]*Session{}, perIP: map[netip.Addr]int{}, waiting: map[net.Conn]struct{}{}}
+	ctx, stop := context.WithCancel(context.Background())
+	return &Relay{ctx: ctx, stop: stop, cfg: cfg, sessions: map[string]*Session{}, perIP: map[netip.Addr]int{}, waiting: map[net.Conn]struct{}{}}
 }
 
 // Stats returns the counters.
@@ -207,6 +211,7 @@ func (r *Relay) Stats() Stats {
 
 // Close ends every session and stops the listeners.
 func (r *Relay) Close() {
+	r.stop()
 	r.mu.Lock()
 	r.closed = true
 	lns := r.lns

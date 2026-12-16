@@ -231,7 +231,7 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 
 ## `msrp` (the MSRP relay, a paid feature)
 
-The relay of text-to-911 and RCS sessions: see [MSRP.md](MSRP.md), which also says what is not built yet (one MSRP stream per call, in plain MSRP; any other MSRP in an SDP is refused with 488). The relay (`osbc-msrp`) is installed and run by the apply when the section is present: its file is `/etc/osbc-msrp/osbc.json`, its port is let in on the signalling addresses of every service link. It needs the `nena` license feature and the `emergency` section, and at least one trunk with `msrp: true` for a
+The relay of text-to-911 and RCS sessions: see [MSRP.md](MSRP.md), which also says what is not built yet (one MSRP stream per call, plain or MSRPS; any other MSRP in an SDP is refused with 488). The relay (`osbc-msrp`) is installed and run by the apply when the section is present: its file is `/etc/osbc-msrp/osbc.json`, its port is let in on the signalling addresses of every service link. It needs the `nena` license feature and the `emergency` section, and at least one trunk with `msrp: true` for a
 session to go to. Without the feature a configuration with this section is not applied and the running configuration is kept. Every field is optional.
 
 ```json
@@ -253,6 +253,9 @@ One field of `trunks[]` belongs to it, and is refused without an `msrp` section:
 | Field | Meaning |
 |---|---|
 | `msrp` | `true` lets MSRP sessions go to this trunk through the relay. The relay lets only the trunk's addresses connect to a session, so the trunk needs 1 to 16 addresses (a host that is an address, or `sources`, with its `alternates`). A call that goes to it is not moved to another trunk when it fails. |
+| `msrp_tls_context` | Makes this trunk's sessions MSRPS: the context whose `ca_file` vouches for the trunk's certificate (the trunk's own, not one the SIP side uses). The trunk then takes `msrps` offers only. Needs `msrp: true` and `msrp.tls_context`. |
+
+`msrp.tls_context` turns MSRPS on (the relay's certificate and key, and the callers' authority) and `msrp.tls_port` is its port (default 2856): see [MSRP.md](MSRP.md#msrps).
 
 ## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
 

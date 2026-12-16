@@ -72,8 +72,9 @@ func (r *Relay) secureDial(c net.Conn, l *leg, host string) (net.Conn, error) {
 		Certificates: []tls.Certificate{r.cfg.TLS.Certificate},
 		MinVersion:   r.cfg.TLS.minVersion(),
 	})
-	_ = c.SetDeadline(time.Now().Add(r.cfg.DialTimeout))
-	if err := tc.HandshakeContext(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(r.ctx, r.cfg.DialTimeout)
+	defer cancel()
+	if err := tc.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
 	_ = c.SetDeadline(time.Time{})

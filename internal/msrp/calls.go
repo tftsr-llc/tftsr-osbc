@@ -303,7 +303,7 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	if d.Secure {
 		a.Roots, b.Roots = c.opt.CallerRoots, trunkRoots
 	}
-	s, err := c.r.Open(a, b)
+	s, err := c.r.Open(a, b) //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 	switch {
 	case errors.Is(err, ErrBusy):
 		fail(http.StatusServiceUnavailable)
@@ -368,7 +368,7 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	if err := s.SetPeer(1, d.Path); err != nil {
+	if err := s.SetPeer(1, d.Path); err != nil { //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 		s.Close()
 		fail(http.StatusUnprocessableEntity)
 		return

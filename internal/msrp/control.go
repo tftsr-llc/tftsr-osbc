@@ -105,7 +105,7 @@ func ControlWith(r *Relay, opt ControlOptions) http.Handler {
 			fail(w, http.StatusBadRequest)
 			return
 		}
-		s, err := r.Open(a, b)
+		s, err := r.Open(a, b) //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 		switch {
 		case errors.Is(err, ErrBusy):
 			fail(w, http.StatusServiceUnavailable)
@@ -143,7 +143,7 @@ func ControlWith(r *Relay, opt ControlOptions) http.Handler {
 			fail(w, http.StatusBadRequest)
 			return
 		}
-		switch err := s.SetPeer(leg, p); {
+		switch err := s.SetPeer(leg, p); { //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 		case errors.Is(err, ErrPeerSet):
 			fail(w, http.StatusConflict)
 		case errors.Is(err, ErrNoSession):
