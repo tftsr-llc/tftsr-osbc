@@ -73,6 +73,7 @@ type Entry struct {
 	State      State     `json:"state"`
 	Lists      int       `json:"lists"`
 	NextUpdate time.Time `json:"next_update,omitzero"`
+	Live       bool      `json:"live,omitempty"`
 }
 
 // InstallStatus is what the installer publishes. Kept is the contexts whose list the profile may name now; Rendered is the ones the profile named when it was
@@ -89,10 +90,16 @@ func Installed(final string, srcs []Source, rendered []string, now time.Time) In
 	out := InstallStatus{Time: now, Rendered: append([]string{}, rendered...), Kept: []string{}}
 	for _, s := range srcs {
 		c := Cached(final, s.Context, now)
-		out.Entries = append(out.Entries, Entry{Context: s.Context, State: c.State, Lists: c.Lists, NextUpdate: c.NextUpdate})
+		out.Entries = append(out.Entries, Entry{Context: s.Context, State: c.State, Lists: c.Lists, NextUpdate: c.NextUpdate, Live: s.Live})
 	}
 	sort.Slice(out.Entries, func(i, j int) bool { return out.Entries[i].Context < out.Entries[j].Context })
-	for c := range Kept(final, srcs, now) {
+	var profiled []Source
+	for _, s := range srcs {
+		if !s.Live {
+			profiled = append(profiled, s)
+		}
+	}
+	for c := range Kept(final, profiled, now) {
 		out.Kept = append(out.Kept, c)
 	}
 	sort.Strings(out.Kept)

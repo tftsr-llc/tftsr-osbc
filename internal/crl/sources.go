@@ -66,6 +66,14 @@ func WriteSources(dir string, srcs []Source, rendered []string) error {
 	return writeAtomic(dir, SourcesFile, b)
 }
 
+// WritePrivateSources is WriteSources for the installer's copy, which root alone reads: its directory can be entered by the MSRP relay's user.
+func WritePrivateSources(dir string, srcs []Source, rendered []string) error {
+	if err := WriteSources(dir, srcs, rendered); err != nil {
+		return err
+	}
+	return os.Chmod(filepath.Join(dir, SourcesFile), 0o600)
+}
+
 // PublishJSON writes a status file (world readable: it holds no path and nothing secret).
 func PublishJSON(path string, v any) error {
 	b, err := json.Marshal(v)

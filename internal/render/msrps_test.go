@@ -105,3 +105,25 @@ func msrpTemplate(t *testing.T, doc string) msrp.ServiceConfig {
 	}
 	return sc
 }
+
+// The relay reads the lists where osbc-crl keeps them; only a context with addresses for lists names one, and whether a list is there yet changes nothing.
+func TestTheSidecarIsToldWhereTheRevocationListsAreKept(t *testing.T) {
+	c := msrpsRenderConfig()
+	for i := range c.TLSContexts {
+		if c.TLSContexts[i].Name == "carrier-msrp" {
+			c.TLSContexts[i].CRLURLs = []string{"http://crl.example.com/a.crl"}
+		}
+	}
+	sc := msrpTemplate(t, msrpFiles(t, c)[MSRPConfigFile])
+	if sc.TLS.Callers.CRL != "" || sc.TLS.Trunks[0].CRL != "/var/lib/osbc-crl/carrier-msrp.pem" {
+		t.Errorf("%+v", sc.TLS)
+	}
+	for i := range c.TLSContexts {
+		if c.TLSContexts[i].Name == "msrp-relay" {
+			c.TLSContexts[i].CRLURLs = []string{"http://crl.example.com/b.crl"}
+		}
+	}
+	if sc := msrpTemplate(t, msrpFiles(t, c)[MSRPConfigFile]); sc.TLS.Callers.CRL != "/var/lib/osbc-crl/msrp-relay.pem" {
+		t.Errorf("%+v", sc.TLS)
+	}
+}

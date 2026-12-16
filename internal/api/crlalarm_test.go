@@ -315,3 +315,13 @@ func TestAReapplyThatPanicsDoesNotTakeTheServiceDownOrStopTheNextOne(t *testing.
 		t.Error("a panic left the attempt marked as running")
 	}
 }
+
+// A list the signalling service does not load has no profile to speak of.
+func TestAnEndedListOfTheMSRPRelaySaysNothingOfAProfile(t *testing.T) {
+	var tr crlTracker
+	in := inst([]string{}, crl.Entry{Context: "text", State: crl.Expired, Live: true, NextUpdate: tc0.Add(-time.Hour)})
+	conds, _, reapply := tr.conditions(tc0, []string{"text"}, fetched(), nil, in, nil)
+	if len(conds) != 1 || conds[0].ID != "tls.crl.expired" || strings.Contains(conds[0].Detail, "profile") || !strings.Contains(conds[0].Detail, "not checked") || reapply != "" {
+		t.Errorf("%+v %q", conds, reapply)
+	}
+}

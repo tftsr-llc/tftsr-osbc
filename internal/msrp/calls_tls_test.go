@@ -22,12 +22,19 @@ type secureCalls struct {
 
 func newSecureCalls(t *testing.T) *secureCalls {
 	t.Helper()
-	g := newTLSRig(t, testConfig())
-	caller, psap := newPKI(t, "caller-ca"), newPKI(t, "psap-ca")
-	srv := httptest.NewServer(ControlWith(g.relay, ControlOptions{
+	return secureCallsWith(t, newTLSRig(t, testConfig()), newPKI(t, "caller-ca"), newPKI(t, "psap-ca"), nil)
+}
+
+func secureCallsWith(t *testing.T, g *tlsRig, caller, psap *pki, mut func(*ControlOptions)) *secureCalls {
+	t.Helper()
+	opt := ControlOptions{
 		Port: g.rig.local().Port, SecurePort: g.local().Port,
 		CallerRoots: caller.pool, TrunkRoots: map[string]*x509.CertPool{"psap": psap.pool},
-	}))
+	}
+	if mut != nil {
+		mut(&opt)
+	}
+	srv := httptest.NewServer(ControlWith(g.relay, opt))
 	t.Cleanup(srv.Close)
 	return &secureCalls{tlsRig: g, srv: srv, caller: caller, psap: psap}
 }

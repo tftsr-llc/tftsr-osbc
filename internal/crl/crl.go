@@ -45,6 +45,8 @@ type Source struct {
 	Context string   `json:"context"`
 	URLs    []string `json:"urls"`
 	CAFile  string   `json:"ca_file"`
+	// Live marks a context whose lists are read as they are kept (the MSRP relay's): no profile names them, and nothing is to be loaded when they change.
+	Live bool `json:"live,omitempty"`
 }
 
 // Result says what a refresh did.

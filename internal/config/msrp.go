@@ -163,7 +163,7 @@ func (c Config) validateMSRPS() error {
 			sip[t.TLSContext] = true
 		}
 	}
-	// what a context of MSRPS must be: not the SIP side's, with an authority, and with nothing the relay would ignore (it checks no revocation list and asks no
+	// what a context of MSRPS must be: not the SIP side's, with an authority, and with nothing the relay would ignore (it asks no
 	// client policy of its own: it always asks for a certificate)
 	check := func(what, name string) (TLSContext, error) {
 		tc, ok := ctxs[name]
@@ -174,8 +174,6 @@ func (c Config) validateMSRPS() error {
 			return tc, bad("%s %q is a tls context of the SIP side: MSRPS has contexts of its own", what, name)
 		case tc.CAFile == "":
 			return tc, bad("%s %q has no ca_file: the peers' certificates need an authority to be checked against", what, name)
-		case len(tc.CRLURLs) > 0:
-			return tc, bad("%s %q has crl_urls: a revocation list is not checked for MSRPS, so it would be ignored", what, name)
 		case tc.ClientVerification() != "off":
 			return tc, bad("%s %q sets verify_client: the relay always asks for a certificate, so it would be ignored", what, name)
 		}

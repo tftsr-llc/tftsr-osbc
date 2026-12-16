@@ -48,17 +48,8 @@ func main() {
 		ap := cfgstore.NewSystemApplier(root)
 		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
-		sources := func(c config.Config) []crl.Source {
-			var srcs []crl.Source
-			for _, tc := range c.TLSContexts {
-				if len(tc.CRLURLs) > 0 {
-					srcs = append(srcs, crl.Source{Context: tc.Name, URLs: tc.CRLURLs, CAFile: tc.CAFile})
-				}
-			}
-			return srcs
-		}
 		ap.Runtime = func(c config.Config) render.Runtime {
-			srcs := sources(c)
+			srcs := crlSources(c)
 			for i := range srcs {
 				srcs[i].CAFile = filepath.Join(root, srcs[i].CAFile)
 			}
@@ -70,23 +61,18 @@ func main() {
 			return rt
 		}
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {
-			var rendered []string
-			for name, ok := range rt.CRLKept {
-				if ok {
-					rendered = append(rendered, name)
-				}
-			}
-			srcs := sources(c)
-			write := func(dir string, list []crl.Source) {
+			srcs := crlSources(c)
+			rendered := renderedLists(srcs, rt.CRLKept)
+			write := func(dir string, list []crl.Source, how func(string, []crl.Source, []string) error) {
 				d := filepath.Join(root, dir)
 				if _, err := os.Stat(d); len(list) == 0 && err != nil {
 					return // nothing uses revocation lists here and never did
 				}
-				if err := crl.WriteSources(d, list, rendered); err != nil {
+				if err := how(d, list, rendered); err != nil {
 					_, _ = fmt.Fprintln(log, "osbc-apply: the revocation list sources were not written:", err)
 				}
 			}
-			write(crl.FinalDir, srcs) // root's copy is the installer's, with the authorities where they are
+			write(crl.FinalDir, srcs, crl.WritePrivateSources) // root's copy is the installer's, with the authorities where they are
 			// The fetcher is not in the group that reads /etc/osbc/tls: it is given a copy of the authorities (public certificates) and of the sources, in a
 			// directory that root owns and it can only read (root never writes into the directory the fetcher owns).
 			staged := make([]crl.Source, 0, len(srcs))
@@ -100,9 +86,9 @@ func main() {
 						_, _ = fmt.Fprintln(log, "osbc-apply: the authorities were not copied for the fetcher:", err)
 					}
 				}
-				staged = append(staged, crl.Source{Context: s.Context, URLs: s.URLs, CAFile: name})
+				staged = append(staged, crl.Source{Context: s.Context, URLs: s.URLs, CAFile: name, Live: s.Live})
 			}
-			write(crl.SourcesDir, staged)
+			write(crl.SourcesDir, staged, crl.WriteSources)
 		}
 		return ap
 	}))
@@ -336,4 +322,33 @@ func sessionPassword(log io.Writer) string {
 		return ""
 	}
 	return pw
+}
+
+// crlSources are the contexts with addresses for revocation lists. Those of MSRPS are read by the relay as they are kept, not through a profile.
+func crlSources(c config.Config) []crl.Source {
+	live := map[string]bool{}
+	if c.MSRP != nil {
+		live[c.MSRP.TLSContext] = true
+	}
+	for _, t := range c.Trunks {
+		live[t.MSRPTLSContext] = true
+	}
+	var srcs []crl.Source
+	for _, tc := range c.TLSContexts {
+		if len(tc.CRLURLs) > 0 {
+			srcs = append(srcs, crl.Source{Context: tc.Name, URLs: tc.CRLURLs, CAFile: tc.CAFile, Live: live[tc.Name]})
+		}
+	}
+	return srcs
+}
+
+// renderedLists names the contexts whose list the rendered profile has.
+func renderedLists(srcs []crl.Source, kept map[string]bool) []string {
+	var out []string
+	for _, s := range srcs {
+		if !s.Live && kept[s.Context] {
+			out = append(out, s.Context)
+		}
+	}
+	return out
 }

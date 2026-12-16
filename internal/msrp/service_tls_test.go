@@ -4,12 +4,16 @@ package msrp
 
 import (
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func (p *pki) authority() string {
@@ -120,5 +124,77 @@ func TestLoadingTheSecureSideBuildsAPoolForEachAuthority(t *testing.T) {
 	}
 	if _, _, _, err := c.TLS.Load(t.TempDir()); err == nil {
 		t.Fatal("loaded with no certificate")
+	}
+}
+
+// A revocation list is named by its file: the sidecar reads it as it is at each connection, so the file is not copied into the configuration.
+func TestAnAuthorityMayNameItsRevocationListInBothForms(t *testing.T) {
+	in, _, _ := secureService(t)
+	in.TLS.Callers.CRL, in.TLS.Trunks[0].CRL = "/var/lib/osbc-crl/msrp-relay.pem", "/var/lib/osbc-crl/psap.pem"
+	if err := in.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := *in.TLS
+	tmpl.Callers = ServiceAuthority{CAFile: "/etc/osbc/tls/callers.pem", CRL: in.TLS.Callers.CRL}
+	tmpl.Trunks = []ServiceAuthority{{Name: "psap", CAFile: "/etc/osbc/tls/psap.pem", CRL: in.TLS.Trunks[0].CRL}}
+	rendered := in
+	rendered.TLS = &tmpl
+	doc, err := rendered.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := Install(doc, func(path string) ([]byte, error) { return []byte(in.TLS.Callers.PEM), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ParseServiceConfig(strings.NewReader(installed))
+	if err != nil || out.TLS.Callers.CRL != "/var/lib/osbc-crl/msrp-relay.pem" || out.TLS.Trunks[0].CRL != "/var/lib/osbc-crl/psap.pem" {
+		t.Fatalf("%+v %v", out.TLS, err)
+	}
+	for _, bad := range []string{"psap.pem", "/var/lib/osbc-crl/../x.pem", "/var/lib/osbc-crl/psap", "/var/lib/osbc-crl/.pem", "/var/lib/osbc-crl//psap.pem"} {
+		c := in
+		tls := *in.TLS
+		tls.Callers.CRL = bad
+		c.TLS = &tls
+		if err := c.Validate(); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}
+
+func TestLoadingGivesACheckForEachAuthorityWithAList(t *testing.T) {
+	in, _, _ := secureService(t)
+	callers, trunks := in.TLS.Revocations(t.Logf)
+	if callers != nil || len(trunks) != 0 {
+		t.Fatal("a check without a list")
+	}
+	in.TLS.Callers.CRL, in.TLS.Trunks[0].CRL = filepath.Join(t.TempDir(), "a.pem"), filepath.Join(t.TempDir(), "b.pem")
+	callers, trunks = in.TLS.Revocations(t.Logf)
+	if callers == nil || trunks["psap"] == nil {
+		t.Fatal("no check for a list")
+	}
+}
+
+func TestARefusalForRevocationIsLoggedWithTheAuthorityAndTheSerial(t *testing.T) {
+	in, _, psap := secureService(t)
+	cert := psap.good("127.0.0.1")
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: leaf.SerialNumber, RevocationTime: time.Now()}}}, psap.cert, psap.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "psap.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in.TLS.Trunks[0].CRL = path
+	var said []string
+	_, trunks := in.TLS.Revocations(func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+	if !trunks["psap"]([]*x509.Certificate{leaf, psap.cert}) || len(said) != 1 || !strings.Contains(said[0], leaf.SerialNumber.Text(16)) || !strings.Contains(said[0], "psap") {
+		t.Errorf("%q", said)
 	}
 }

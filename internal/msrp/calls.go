@@ -34,6 +34,9 @@ type ControlOptions struct {
 	// the name the signalling service gives (X-Trunk-TLS). A secure call needs both: the caller's side and the trunk's are never verified by one authority.
 	CallerRoots *x509.CertPool
 	TrunkRoots  map[string]*x509.CertPool
+	// CallerRevoked and TrunkRevoked check the certificates of those sides against their revocation lists; none for a side with no lists.
+	CallerRevoked func([]*x509.Certificate) bool
+	TrunkRevoked  map[string]func([]*x509.Certificate) bool
 }
 
 const (
@@ -302,6 +305,7 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	b := LegSpec{Local: URI{Secure: d.Secure, Host: trunkLocal.String(), Port: port}, Accept: true, Allow: allow}
 	if d.Secure {
 		a.Roots, b.Roots = c.opt.CallerRoots, trunkRoots
+		a.Revoked, b.Revoked = c.opt.CallerRevoked, c.opt.TrunkRevoked[trunkTLS]
 	}
 	s, err := c.r.Open(a, b) //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 	switch {

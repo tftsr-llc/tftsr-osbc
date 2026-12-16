@@ -57,7 +57,7 @@ func (r *Relay) ServeTLS(ln net.Listener) error {
 // verifyPeer checks the certificate of a peer that connected: a chain to the roots, a certificate for a TLS peer, and the peer's address among the names in it.
 // A certificate for servers only is taken from a peer that connects: public authorities issue no other, and it is the authority and the address that say who
 // the peer is.
-func verifyPeer(roots *x509.CertPool, st tls.ConnectionState, ip netip.Addr) error {
+func verifyPeer(roots *x509.CertPool, revoked func([]*x509.Certificate) bool, st tls.ConnectionState, ip netip.Addr) error {
 	if roots == nil || len(st.PeerCertificates) == 0 || !ip.IsValid() {
 		return errors.New("no certificate to check")
 	}
@@ -66,10 +66,28 @@ func verifyPeer(roots *x509.CertPool, st tls.ConnectionState, ip netip.Addr) err
 		inter.AddCert(c)
 	}
 	leaf := st.PeerCertificates[0]
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}); err != nil {
+	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}})
+	if err != nil {
+		return err
+	}
+	if err := notRevoked(revoked, chains); err != nil {
 		return err
 	}
 	return leaf.VerifyHostname(ip.String())
+}
+
+// notRevoked passes when none of the verified chains has a revoked certificate. One clean chain is not enough: with an intermediate in the ca_file a chain
+// ends at it, and only the longer one can show that the root has revoked it.
+func notRevoked(revoked func([]*x509.Certificate) bool, chains [][]*x509.Certificate) error {
+	if revoked == nil {
+		return nil
+	}
+	for _, c := range chains {
+		if revoked(c) {
+			return errors.New("the certificate has been revoked")
+		}
+	}
+	return nil
 }
 
 // secureDial makes the connection of a leg the relay connects out on a TLS client connection and checks the peer's certificate against the leg's
@@ -83,6 +101,8 @@ func (r *Relay) secureDial(c net.Conn, l *leg, host string) (net.Conn, error) {
 		ServerName:   host, // an address: the certificate must name it
 		Certificates: []tls.Certificate{r.cfg.TLS.Certificate},
 		MinVersion:   r.cfg.TLS.minVersion(),
+		// on every handshake, after the chain and the name have been verified
+		VerifyConnection: func(st tls.ConnectionState) error { return notRevoked(l.revoked, st.VerifiedChains) },
 	})
 	ctx, cancel := context.WithTimeout(r.ctx, r.cfg.DialTimeout)
 	defer cancel()
