@@ -116,6 +116,8 @@ type LegSpec struct {
 	// Roots are the certificate authorities a secure leg's peer must chain to (its certificate must also name the peer's address). Required when
 	// Local is secure; every URI of the peer's path is then secure as well, and on a plain leg none is.
 	Roots *x509.CertPool
+	// Revoked, when set, says whether a certificate of a secure leg's verified chain has been revoked by its authority.
+	Revoked func(chain []*x509.Certificate) bool
 }
 
 // Relay is the MSRP back-to-back relay: it holds the sessions and the listeners that accept the peers' connections.
@@ -327,15 +329,16 @@ func within(p []netip.Prefix, a netip.Addr) bool {
 }
 
 type leg struct {
-	idx    int
-	local  URI
-	accept bool
-	peer   []URI
-	allow  []netip.Prefix
-	roots  *x509.CertPool // the authorities of a secure leg's peer
-	conn   net.Conn
-	gen    int // grows with every connection the leg takes, so a late close does not unbind a newer one
-	wmu    sync.Mutex
+	idx     int
+	local   URI
+	accept  bool
+	peer    []URI
+	allow   []netip.Prefix
+	roots   *x509.CertPool // the authorities of a secure leg's peer
+	revoked func([]*x509.Certificate) bool
+	conn    net.Conn
+	gen     int // grows with every connection the leg takes, so a late close does not unbind a newer one
+	wmu     sync.Mutex
 
 	// what the peer on this leg is allowed to use: each side has its own budgets, so one cannot use up the other's
 	tokens  float64
@@ -445,7 +448,7 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 				break
 			}
 		}
-		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...), roots: sp.Roots,
+		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...), roots: sp.Roots, revoked: sp.Revoked,
 			tokens: float64(r.cfg.Burst), refill: time.Now(), msgs: map[string]*message{}}
 		l.local = sp.Local
 		l.local.Session = id
@@ -648,7 +651,7 @@ func (r *Relay) accepted(c net.Conn) {
 		r.refUnknown.Add(1)
 		return
 	}
-	if isTLS && verifyPeer(l.roots, tc.ConnectionState(), ip) != nil {
+	if isTLS && verifyPeer(l.roots, l.revoked, tc.ConnectionState(), ip) != nil {
 		r.refTLS.Add(1)
 		return
 	}

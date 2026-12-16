@@ -181,6 +181,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	cfg.TLS = tlsCfg
 	if secure != nil {
 		opt.SecurePort, opt.CallerRoots, opt.TrunkRoots = secure.Port, callerRoots, trunkRoots
+		opt.CallerRevoked, opt.TrunkRevoked = secure.Revocations(func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, "osbc-msrp: "+format+"\n", args...) })
 	}
 	if len(types) > 0 {
 		cfg.ContentTypes = types

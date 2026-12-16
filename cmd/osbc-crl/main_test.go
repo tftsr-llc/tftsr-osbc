@@ -166,7 +166,7 @@ func TestTheUnitsKeepTheNetworkAndTheTrustApart(t *testing.T) {
 	if !strings.Contains(read("packaging/sbc/osbc-crl-install.path"), "\nPathChanged=/var/lib/osbc-crl-staging\n") || !strings.Contains(read("packaging/sbc/osbc-crl-fetch.timer"), "\nOnUnitActiveSec=1h\n") {
 		t.Error("the path or the timer")
 	}
-	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl 0750 root kamailio -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-staging 0750 osbc-crl osbc-crl -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-sources 0750 root osbc-crl -") {
+	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl 0751 root kamailio -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-staging 0750 osbc-crl osbc-crl -") || !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "d /var/lib/osbc-crl-sources 0750 root osbc-crl -") {
 		t.Error("the directories")
 	}
 	if !strings.Contains(read("packaging/sbc/osbc-hardening.conf"), "\nExecReload=/usr/sbin/osbc-crl reload\n") {
@@ -206,5 +206,20 @@ func TestAReloadIsDoneOnlyWhenTheServiceSaysSo(t *testing.T) {
 	}
 	if code := run([]string{"reload"}, &out, &errb, func() error { return nil }, 1000); code != 0 {
 		t.Errorf("a good one exits %d", code)
+	}
+}
+
+// A list the signalling service does not load (the MSRP relay reads it itself) is installed without asking it to load.
+func TestAListReadAsItIsKeptAsksNobodyToLoad(t *testing.T) {
+	staging, final, sources, caFile, url := rigWith(t)
+	srcs := []crl.Source{{Context: "text", URLs: []string{url}, CAFile: caFile, Live: true}}
+	_ = crl.WriteSources(sources, srcs, nil)
+	_ = crl.WriteSources(final, srcs, []string{})
+	var out, errb bytes.Buffer
+	_ = run([]string{"fetch", "-staging", staging, "-sources", sources, "-status", filepath.Join(t.TempDir(), "f.json")}, &out, &errb, nil, 1000)
+	reloads := 0
+	code := run([]string{"install", "-staging", staging, "-final", final, "-status", filepath.Join(t.TempDir(), "i.json"), "-fetcher", ""}, &out, &errb, func() error { reloads++; return nil }, 0)
+	if _, err := os.Stat(filepath.Join(final, "text.pem")); code != 0 || err != nil || reloads != 0 {
+		t.Errorf("%d %v %d %s", code, err, reloads, errb.String())
 	}
 }

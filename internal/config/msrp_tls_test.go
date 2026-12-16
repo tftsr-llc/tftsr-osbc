@@ -22,6 +22,10 @@ func TestMSRPSAccepted(t *testing.T) {
 		"a port of its own":                func(c *Config) { c.MSRP.TLSPort = 2900 },
 		"a relay for callers and no trunk": func(c *Config) { c.Trunks[0].MSRPTLSContext = "" },
 		"TLS 1.3 only":                     func(c *Config) { c.TLSContexts[1].MinVersion = "1.3" },
+		"revocation lists on both": func(c *Config) {
+			c.TLSContexts[1].CRLURLs = []string{"http://crl.example.com/callers.crl"}
+			c.TLSContexts[2].CRLURLs = []string{"http://crl.example.com/carrier.crl"}
+		},
 		"two trunks, a context each": func(c *Config) {
 			c.Trunks[1].MSRP, c.Trunks[1].Sources = true, []string{"198.51.100.40"}
 			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "pbx-msrp", CAFile: "/etc/osbc/tls/pbx-msrp-ca.pem"})
@@ -43,7 +47,6 @@ func TestMSRPSRefused(t *testing.T) {
 		"a relay context with no certificate":        func(c *Config) { c.TLSContexts[1].CertificateFile, c.TLSContexts[1].PrivateKeyFile = "", "" },
 		"a relay context with no authority":          func(c *Config) { c.TLSContexts[1].CAFile = "" },
 		"a relay context that the SIP listener uses": func(c *Config) { c.MSRP.TLSContext = "carrier-ca" },
-		"a relay context with a revocation list":     func(c *Config) { c.TLSContexts[1].CRLURLs = []string{"http://crl.example.com/a.crl"} },
 		"a relay context that verifies clients":      func(c *Config) { c.TLSContexts[1].VerifyClient = "required" },
 		"the port of the plain relay":                func(c *Config) { c.MSRP.TLSPort = 2855 },
 		"a SIP port":                                 func(c *Config) { c.MSRP.TLSPort = 5061 },
@@ -57,7 +60,6 @@ func TestMSRPSRefused(t *testing.T) {
 		"a trunk context with no authority":          func(c *Config) { c.TLSContexts[2].CAFile = "" },
 		"a trunk context that is the relay's":        func(c *Config) { c.Trunks[0].MSRPTLSContext = "msrp-relay" },
 		"a trunk context that the SIP trunk uses":    func(c *Config) { c.Trunks[0].MSRPTLSContext = "carrier-ca" },
-		"a trunk context with a revocation list":     func(c *Config) { c.TLSContexts[2].CRLURLs = []string{"http://crl.example.com/a.crl"} },
 		"a trunk context that verifies clients":      func(c *Config) { c.TLSContexts[2].VerifyClient = "optional" },
 		"the callers' authority as a trunk's": func(c *Config) {
 			c.TLSContexts[2].CAFile = c.TLSContexts[1].CAFile

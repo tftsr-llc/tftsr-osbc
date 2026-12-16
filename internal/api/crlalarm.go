@@ -157,6 +157,9 @@ func (t *crlTracker) conditions(now time.Time, contexts []string, f *crl.FetchSt
 		switch {
 		case have && e.State == crl.Expired:
 			now := "its peers are not checked for revocation (the list is dropped from the profile)"
+			if e.Live {
+				now = "its peers are not checked for revocation"
+			}
 			if contains(in.Rendered, c) {
 				now = "the profile still names it, so its peers are refused until the profile is applied again or a new list is installed"
 			}

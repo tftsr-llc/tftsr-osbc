@@ -155,7 +155,7 @@ func run(args []string, stdout, stderr io.Writer, reload func() error, euid int)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "osbc-crl: %s: %v\n", s.Context, err)
 		}
-		changed = changed || c
+		changed = changed || c && !s.Live
 	}
 	if err := crl.PublishJSON(out, crl.Installed(*final, srcs, rendered, now)); err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-crl: the state could not be published")

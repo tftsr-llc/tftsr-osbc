@@ -14,8 +14,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 )
 
 // ServiceConfig is the configuration file of the sidecar (osbc-msrp -config): what the configuration of the SBC makes of its msrp section. The renderer
@@ -53,6 +55,8 @@ type ServiceAuthority struct {
 	Name   string `json:"name,omitempty"`
 	CAFile string `json:"ca_file,omitempty"`
 	PEM    string `json:"pem,omitempty"`
+	// CRL is the file of the authority's revocation lists, as osbc-crl keeps it; the sidecar reads it as it is at each connection. None: not checked.
+	CRL string `json:"crl,omitempty"`
 }
 
 // The names of the sidecar's copies of its certificate and key.
@@ -72,6 +76,8 @@ const (
 	maxSessionsLimit      = 100000
 	maxMessageLimit       = 1 << 30
 )
+
+var crlFile = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.pem$`)
 
 var serviceMediaType = regexp.MustCompile(`^[a-z][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$`)
 
@@ -146,6 +152,9 @@ func (c ServiceConfig) validateTLS(installed bool, control uint16, plain map[net
 		return errors.New("tls: min_version must be 1.2 or 1.3")
 	}
 	authority := func(a ServiceAuthority) error {
+		if p := a.CRL; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p || !crlFile.MatchString(filepath.Base(p))) {
+			return errors.New("tls: a revocation list file is not a file of the installer")
+		}
 		if installed {
 			if a.CAFile != "" || !x509.NewCertPool().AppendCertsFromPEM([]byte(a.PEM)) {
 				return errors.New("tls: an authority has no certificate, or names a file")
@@ -221,6 +230,31 @@ func (t *ServiceTLS) Load(dir string) (*TLSConfig, *x509.CertPool, map[string]*x
 		}
 	}
 	return cfg, callers, trunks, nil
+}
+
+// Revocations are the checks of the authorities that have a revocation list file: the callers' and each trunk context's.
+func (t *ServiceTLS) Revocations(logf func(format string, args ...any)) (callers func([]*x509.Certificate) bool, trunks map[string]func([]*x509.Certificate) bool) {
+	check := func(a ServiceAuthority) func([]*x509.Certificate) bool {
+		if a.CRL == "" {
+			return nil
+		}
+		f := crl.NewListFile(a.CRL)
+		f.Logf = logf
+		return func(chain []*x509.Certificate) bool {
+			if !f.Revoked(chain, time.Now()) {
+				return false
+			}
+			logf("a peer was refused: its certificate (serial %s, issuer %q) is revoked by the list %s", chain[0].SerialNumber.Text(16), chain[0].Issuer.String(), a.CRL)
+			return true
+		}
+	}
+	trunks = map[string]func([]*x509.Certificate) bool{}
+	for _, a := range t.Trunks {
+		if c := check(a); c != nil {
+			trunks[a.Name] = c
+		}
+	}
+	return check(t.Callers), trunks
 }
 
 // SocketDropIn is the drop-in of the socket unit that holds the relay's listening sockets: one for each service address. The relay is handed them and binds

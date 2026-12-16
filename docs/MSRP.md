@@ -121,8 +121,8 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
 
 - **Configuration.** `msrp.tls_context` is a context of the relay's own: the certificate and key it presents, and in `ca_file` the authority the **callers'**
   certificates must chain to. A trunk's `msrp_tls_context` names a context whose `ca_file` vouches for that **trunk's** certificate. Neither may be a context
-  the SIP side uses, no two trunks may have the same context or the same `ca_file`, and a trunk's authority is never the callers'. `verify_client` and
-  `crl_urls` are refused on these contexts (they would be ignored).
+  the SIP side uses, no two trunks may have the same context or the same `ca_file`, and a trunk's authority is never the callers'. `verify_client` is
+  refused on these contexts (it would be ignored).
 - **Wholly secure or wholly plain.** A trunk with `msrp_tls_context` takes only an `msrps` offer (`TCP/TLS/MSRP`), a trunk without it only a plain one. Nothing
   is turned from one into the other; the trunk's answer must match the offer, or the call ends.
 - **No file is shared with anything else.** The relay's private key and every authority of MSRPS must be a file no other TLS context (and, for the key, the
@@ -138,12 +138,17 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
   certificates (only certificate blocks) into the sidecar's configuration. The sidecar has no right to `/etc/osbc/tls`. A renewed file is taken up by the next
   apply, which restarts the relay alone. **That restart ends the text sessions under way**, also when the apply was for something else: renew the files and
   apply when that is acceptable.
-- **Not built:** revocation lists are **not** checked for MSRPS; withdraw a peer by changing its authority or removing its trunk.
+- **Revocation lists.** A context of MSRPS may have `crl_urls`, as a SIP context may (see [CONFIG.md](CONFIG.md)): the same service fetches, checks and
+  keeps the lists, and the same alarms say when one is missing or ending. The relay reads the kept file at each handshake, so a new list counts at once, with
+  no apply and no restart. A revoked certificate is refused, whichever side connects. While there is no current list for an authority its certificates are
+  **not** checked (the alarm says so). A connection already made is not looked at again: it lasts until its session ends. The relay logs each certificate it
+  refuses as revoked, and why it cannot read a list file. **It does not yet raise an alarm of its own** when it cannot read a list that the installer reports
+  as good (that comes with the alarms of the relay, item 5 below).
 
 ## Not built yet (the next slices, in this order)
 
 1. (done: the section, the licence gate, the unit, the guard table, the image entries, the apply and the firewall port)
 2. (done: the call interface and the signalling script, for one MSRP stream)
-3. (done: MSRPS, except revocation lists.) Still to come: revocation lists for MSRPS, and a `file` policy for RCS (content types and sizes on purpose).
+3. (done: MSRPS and its revocation lists.) Still to come: a `file` policy for RCS (content types and sizes on purpose).
 4. Audio and MSRP in one call.
 5. Alarms and metrics.
