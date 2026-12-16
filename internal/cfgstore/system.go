@@ -24,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -310,6 +311,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	if err := addLoSTTLSFiles(a.Root, c, files); err != nil {
 		return err
 	}
+	if err := addMSRPSFiles(a.Root, c, files); err != nil {
+		return err
+	}
 	if err := addI3Files(a.Root, c, files); err != nil {
 		return err
 	}
@@ -356,7 +360,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.
 	sides := []*sidecar{
 		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
-		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: []string{render.MSRPConfigFile}, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
+		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: msrpFiles, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
 		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
 	}
 	for _, s := range sides {
@@ -614,6 +618,32 @@ var lostFiles = []string{render.LoSTConfigFile, render.LoSTCAFile, render.LoSTCe
 
 // maxTLSFile bounds a file of a TLS context that is copied.
 const maxTLSFile = 1 << 20
+
+// msrpFiles are the generated names of the MSRP relay's files.
+var msrpFiles = []string{render.MSRPConfigFile, render.MSRPCertFile, render.MSRPKeyFile}
+
+// addMSRPSFiles adds, for MSRPS, the relay's copies of its certificate and key, and puts the authorities the rendered configuration names into it.
+func addMSRPSFiles(root string, c config.Config, files render.Files) error {
+	if c.MSRP == nil || !c.MSRP.Secure() {
+		return nil
+	}
+	t := tlsContext(c, c.MSRP.TLSContext)
+	if err := copyFiles(root, "the TLS context of the MSRP relay", map[string]string{render.MSRPCertFile: t.CertificateFile, render.MSRPKeyFile: t.PrivateKeyFile}, files); err != nil {
+		return err
+	}
+	doc, err := msrp.Install(files[render.MSRPConfigFile], func(path string) ([]byte, error) {
+		got := render.Files{}
+		if err := copyFiles(root, "an authority of MSRPS", map[string]string{path: path}, got); err != nil {
+			return nil, err
+		}
+		return []byte(got[path]), nil
+	})
+	if err != nil {
+		return err
+	}
+	files[render.MSRPConfigFile] = doc
+	return nil
+}
 
 // i3Files are the generated names of the logging service's files.
 var i3Files = []string{render.I3ConfigFile, render.I3CAFile, render.I3CertificateFile, render.I3PrivateKeyFile, render.I3SigningKeyFile, render.I3SigningCertFile}

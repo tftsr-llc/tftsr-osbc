@@ -14,6 +14,12 @@ import (
 // MSRPConfigFile is the generated name of the sidecar's configuration.
 const MSRPConfigFile = "osbc-msrp.json"
 
+// MSRPCertFile and MSRPKeyFile are the sidecar's copies of the certificate and key it presents on MSRPS.
+const (
+	MSRPCertFile = msrp.ServiceCertFile
+	MSRPKeyFile  = msrp.ServiceKeyFile
+)
+
 // msrpSidecarConfig is the file the sidecar reads: the section's values (with their defaults) and the relay's port on every service address of the SBC.
 func msrpSidecarConfig(c config.Config) (string, error) {
 	m := c.MSRP
