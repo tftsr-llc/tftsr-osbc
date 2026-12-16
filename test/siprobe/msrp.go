@@ -5,6 +5,8 @@ package main
 // MSRP calls through the SBC (docs/MSRP.md): a caller and a trunk that speak MSRP, the relay between them. The caller and the trunk are this tool, at one address (the
 // container's), so what is looked at is what the descriptions say and which paths and ports are in them, not who the address is.
 //
+//	msrps-call          msrp-call with TLS on both legs, the certificates from the files beside the probe (/work): caller, trunk and the relay's authority
+//	msrps-wrong-cert    the same, the trunk's leg reached with the caller's certificate: the relay must not take it
 //	msrp-call           a call with an MSRP stream: the descriptions each side gets name only the relay, a text crosses each way, the hang-up ends the session
 //	msrp-status         the INVITE with an MSRP stream: prints the first final status and whether the trunk saw the INVITE
 //	msrp-audio-too      the same with an audio stream beside the MSRP one
@@ -15,8 +17,11 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -31,7 +36,11 @@ const (
 func (e *env) msrpScenario(name string) (string, bool) {
 	switch name {
 	case "msrp-call":
-		return e.msrpCall(), true
+		return e.msrpCall(false, ""), true
+	case "msrps-call":
+		return e.msrpCall(true, "trunk"), true
+	case "msrps-wrong-cert":
+		return e.msrpCall(true, "caller"), true
 	case "msrp-status":
 		return e.msrpStatus(false), true
 	case "msrp-audio-too":
@@ -47,7 +56,34 @@ func (e *env) msrpScenario(name string) (string, bool) {
 }
 
 func msrpDoc(ip string, port int, session, setup string) string {
-	return msrp.SDP{SessID: "1", SessVer: "1"}.Render(ip, port, msrp.URI{Host: ip, Port: port, Session: session}, setup, []string{"text/plain"})
+	return msrpDocOf(false, ip, port, session, setup)
+}
+
+func msrpDocOf(secure bool, ip string, port int, session, setup string) string {
+	return msrp.SDP{SessID: "1", SessVer: "1"}.Render(ip, port, msrp.URI{Secure: secure, Host: ip, Port: port, Session: session}, setup, []string{"text/plain"})
+}
+
+// msrpCertDir holds the test's certificates, placed beside the probe.
+const msrpCertDir = "/work/"
+
+// msrpDialTLS connects with the certificate of the side as, trusting the relay's authority.
+func msrpDialTLS(as, host string, port int, me, to msrp.URI) (*msrpPeer, error) {
+	cert, err := tls.LoadX509KeyPair(msrpCertDir+as+".crt", msrpCertDir+as+".key")
+	if err != nil {
+		return nil, err
+	}
+	ca, err := os.ReadFile(msrpCertDir + "relay-ca.pem")
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(ca)
+	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: &tls.Config{RootCAs: pool, ServerName: host, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}
+	c, err := d.DialContext(context.Background(), "tcp", net.JoinHostPort(host, fmt.Sprint(port)))
+	if err != nil {
+		return nil, err
+	}
+	return &msrpPeer{conn: c, r: bufio.NewReader(c), me: me, to: to}, nil
 }
 
 // msrpPeer is one end of an MSRP connection to the relay.
@@ -117,8 +153,9 @@ func (e *env) msrpInvite(id string, offer string) (c *call, inv string) {
 	return c, ""
 }
 
-func (e *env) msrpCall() string {
-	c, _ := e.msrpInvite("ms1", msrpDoc(e.ip, msrpCallerPort, "callersess", "active"))
+// msrpCall is a whole call; secure makes it MSRPS, the trunk's leg reached with the certificate of trunkAs.
+func (e *env) msrpCall(secure bool, trunkAs string) string {
+	c, _ := e.msrpInvite("ms1", msrpDocOf(secure, e.ip, msrpCallerPort, "callersess", "active"))
 	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
 	if inv == "" {
 		return "FAIL the trunk saw no INVITE: " + firstLine(e.caller.recvMatching(time.Second, isStatus("4")))
@@ -134,7 +171,10 @@ func (e *env) msrpCall() string {
 	if toTrunk.Setup != "passive" || toTrunk.Port == msrpCallerPort || len(toTrunk.Path) != 1 {
 		return fmt.Sprintf("FAIL the trunk's offer: %+v", toTrunk)
 	}
-	e.trunkReplyBody(inv, "200 OK", "ttms1", msrpDoc(e.ip, msrpTrunkPort, "trunksess", "active"))
+	if toTrunk.Secure != secure {
+		return fmt.Sprintf("FAIL the trunk's offer is secure=%v", toTrunk.Secure)
+	}
+	e.trunkReplyBody(inv, "200 OK", "ttms1", msrpDocOf(secure, e.ip, msrpTrunkPort, "trunksess", "active"))
 	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
 	rrs := headers(ok200, "Record-Route")
 	if ok200 == "" || len(rrs) == 0 {
@@ -156,13 +196,21 @@ func (e *env) msrpCall() string {
 		return "FAIL the trunk got no ACK"
 	}
 
-	callerMe := msrp.URI{Host: e.ip, Port: msrpCallerPort, Session: "callersess"}
-	trunkMe := msrp.URI{Host: e.ip, Port: msrpTrunkPort, Session: "trunksess"}
-	cp, err := msrpDial(e.ip, toCaller.Port, callerMe, toCaller.Path[0])
+	if toCaller.Secure != secure {
+		return fmt.Sprintf("FAIL the caller's answer is secure=%v", toCaller.Secure)
+	}
+	callerMe := msrp.URI{Secure: secure, Host: e.ip, Port: msrpCallerPort, Session: "callersess"}
+	trunkMe := msrp.URI{Secure: secure, Host: e.ip, Port: msrpTrunkPort, Session: "trunksess"}
+	dialCaller, dialTrunk := msrpDial, msrpDial
+	if secure {
+		dialCaller = func(h string, p int, me, to msrp.URI) (*msrpPeer, error) { return msrpDialTLS("caller", h, p, me, to) }
+		dialTrunk = func(h string, p int, me, to msrp.URI) (*msrpPeer, error) { return msrpDialTLS(trunkAs, h, p, me, to) }
+	}
+	cp, err := dialCaller(e.ip, toCaller.Port, callerMe, toCaller.Path[0])
 	if err != nil {
 		return "FAIL the caller cannot connect: " + err.Error()
 	}
-	tp, err := msrpDial(e.ip, toTrunk.Port, trunkMe, toTrunk.Path[0])
+	tp, err := dialTrunk(e.ip, toTrunk.Port, trunkMe, toTrunk.Path[0])
 	if err != nil {
 		return "FAIL the trunk cannot connect: " + err.Error()
 	}
@@ -170,6 +218,9 @@ func (e *env) msrpCall() string {
 		return "FAIL caller bind: " + err.Error()
 	}
 	if err := tp.bind(); err != nil {
+		if secure && trunkAs != "trunk" {
+			return "REFUSED"
+		}
 		return "FAIL trunk bind: " + err.Error()
 	}
 	// caller to trunk
