@@ -158,3 +158,17 @@ func TestAFileThatCannotBeReadIsSaidOnceAndTheLastListsStay(t *testing.T) {
 		t.Errorf("read %d times, said %q", k.reads, said)
 	}
 }
+
+// A list that has ended checks nothing, so it is not said to be held.
+func TestAnEndedListIsNotSaidToBeHeld(t *testing.T) {
+	root := newCA(t, "peer CA")
+	path := filepath.Join(t.TempDir(), "psap.pem")
+	keep(t, path, root.list(t, 1, t0.Add(-time.Hour), t0.Add(time.Hour)))
+	k := NewListFile(path)
+	if loaded, _, next := k.State(t0); !loaded || next.IsZero() {
+		t.Fatal("not held", next)
+	}
+	if loaded, _, next := k.State(t0.Add(2 * time.Hour)); loaded || next.IsZero() {
+		t.Error("an ended list is said to be held", next)
+	}
+}

@@ -169,3 +169,28 @@ func TestACertificateThatDoesNotNameTheServiceAddressIsExit2(t *testing.T) {
 		t.Fatalf("rc %d %s", rc, errb.String())
 	}
 }
+
+func TestTheStatusFileIsWrittenWhileTheRelayRuns(t *testing.T) {
+	laxParse(t)
+	p, _, _, _, _, _ := secureConfig(t, true)
+	status := filepath.Join(t.TempDir(), "status.json")
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	var out, errb bytes.Buffer
+	go func() { done <- realMain(ctx, []string{"run", "-config", p, "-status", status}, &out, &errb) }()
+	var st msrp.Status
+	var err error
+	for range 100 {
+		if st, err = msrp.ReadStatus(status, time.Now()); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	if rc := <-done; rc != 0 {
+		t.Fatalf("rc %d: %s", rc, errb.String())
+	}
+	if err != nil || st.MaxSessions < 1 {
+		t.Fatalf("%+v %v", st, err)
+	}
+}

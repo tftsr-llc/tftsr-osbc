@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -169,7 +170,9 @@ type Deps struct {
 	// Replica, when set, gives the alarms of the replication of the configuration (the active node's pushes to the standby).
 	Replica func() []alarm.Condition
 	// I3, when set, gives the status of the i3 logging service and whether the running configuration has i3 logging at all: the i3log.* alarms.
-	I3        func() (st service.Status, configured bool, err error)
+	I3 func() (st service.Status, configured bool, err error)
+	// MSRP, when set, gives the status of the MSRP relay and whether the running configuration has one: the msrp.* alarms and metrics.
+	MSRP      func() (st msrp.Status, configured bool, err error)
 	TLSTrunks func() []string
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.
@@ -296,6 +299,7 @@ type Server struct {
 	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
 	sig      sigTracker
 	i3       i3Run
+	msrpAl   msrpRun
 	crlAl    crlTracker
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker

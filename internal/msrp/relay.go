@@ -100,7 +100,8 @@ type Stats struct {
 	RefusedRate    uint64 `json:"refused_rate"`
 	TimedOut       uint64 `json:"timed_out"`
 	DialFailed     uint64 `json:"dial_failed"`
-	RefusedTLS     uint64 `json:"refused_tls"` // a secure connection whose certificate did not verify for its leg
+	RefusedTLS     uint64 `json:"refused_tls"`  // a secure connection whose certificate did not verify for its leg
+	RefusedFull    uint64 `json:"refused_full"` // a session not opened because the relay holds as many as it may
 }
 
 // LegSpec describes one side of a session.
@@ -136,7 +137,7 @@ type Relay struct {
 	lns      []net.Listener
 	closed   bool
 
-	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed, refTLS atomic.Uint64
+	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed, refTLS, refFull atomic.Uint64
 }
 
 // NewRelay makes a relay.
@@ -208,7 +209,7 @@ func (r *Relay) Stats() Stats {
 	n := r.count
 	r.mu.Unlock()
 	return Stats{Sessions: n, Opened: r.opened.Load(), Forwarded: r.forwarded.Load(), RefusedSource: r.refSource.Load(), RefusedUnknown: r.refUnknown.Load(),
-		RefusedPolicy: r.refPolicy.Load(), RefusedRate: r.refRate.Load(), TimedOut: r.timedOut.Load(), DialFailed: r.dialFailed.Load(), RefusedTLS: r.refTLS.Load()}
+		RefusedPolicy: r.refPolicy.Load(), RefusedRate: r.refRate.Load(), TimedOut: r.timedOut.Load(), DialFailed: r.dialFailed.Load(), RefusedTLS: r.refTLS.Load(), RefusedFull: r.refFull.Load()}
 }
 
 // Close ends every session and stops the listeners.
@@ -436,6 +437,9 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 	}
 	r.mu.Lock()
 	if r.closed || r.count >= r.cfg.MaxSessions {
+		if !r.closed {
+			r.refFull.Add(1)
+		}
 		r.mu.Unlock()
 		return nil, ErrBusy
 	}

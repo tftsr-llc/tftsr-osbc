@@ -63,6 +63,15 @@ scrape_configs:
 | `osbc_capture_dropped_total` | counter | `feed`, `reason` | copies a capture feed did not get, by reason (`queue`, `rate`, `size`, `down`) |
 | `osbc_capture_errors_total` | counter | `feed` | failed sends to a capture feed |
 | `osbc_capture_feed_down_events_total` | counter | `feed` | times a capture feed over tcp or tls was found unreachable or too slow |
+| `osbc_msrp_up` | gauge |  | 1 while the status of the MSRP relay is current; the other `osbc_msrp_*` rows are absent when it is not (only with an `msrp` section) |
+| `osbc_msrp_sessions` | gauge |  | text sessions open |
+| `osbc_msrp_sessions_limit` | gauge |  | the most the relay holds |
+| `osbc_msrp_sessions_opened_total` | counter |  | sessions opened; the relay's counters restart from zero with it |
+| `osbc_msrp_messages_forwarded_total` | counter |  | requests passed from one side to the other |
+| `osbc_msrp_timed_out_total` | counter |  | requests nobody answered in time |
+| `osbc_msrp_dial_failed_total` | counter |  | connections the relay could not make to a peer |
+| `osbc_msrp_refused_total` | counter | `reason` | refused connections, requests and sessions (`source`, `unknown`, `policy`, `rate`, `tls`, `full`) |
+| `osbc_msrp_revocation_list_loaded` | gauge | `context` | 1 while the relay holds the revocation list of the context |
 | `osbc_i3log_up` | gauge |  | 1 while the status of the i3 logging service is current; the other rows are absent when it is not (only with `i3_logging`) |
 | `osbc_i3log_copies_received_total` | counter |  | copies of SIP messages the service received; its counters restart from zero with it |
 | `osbc_i3log_events_submitted_total` | counter |  | events given to the spool |

@@ -76,6 +76,7 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	maxSessions := fs.Int("max-sessions", msrp.DefaultConfig.MaxSessions, "the most sessions at once")
 	maxMessage := fs.Int64("max-message", msrp.DefaultConfig.MaxMessage, "the most bytes of one message")
 	confFile := fs.String("config", "", "a configuration file (written by the SBC), instead of the other options")
+	statusFile := fs.String("status", "", "where the counters are published for the management service; none when empty")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -89,13 +90,14 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var tlsCfg *msrp.TLSConfig
 	var callerRoots *x509.CertPool
 	var trunkRoots map[string]*x509.CertPool
+	var revocations msrp.Revocations
 	if check && *confFile == "" {
 		_, _ = fmt.Fprintln(stderr, "osbc-msrp: check and dropin need -config")
 		return 2
 	}
 	if *confFile != "" {
-		if fs.NFlag() != 1 {
-			_, _ = fmt.Fprintln(stderr, "osbc-msrp: -config takes no other option")
+		if fs.NFlag() != 1 && (fs.NFlag() != 2 || *statusFile == "") {
+			_, _ = fmt.Fprintln(stderr, "osbc-msrp: -config takes no other option than -status")
 			return 2
 		}
 		f, err := os.Open(*confFile)
@@ -181,7 +183,8 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	cfg.TLS = tlsCfg
 	if secure != nil {
 		opt.SecurePort, opt.CallerRoots, opt.TrunkRoots = secure.Port, callerRoots, trunkRoots
-		opt.CallerRevoked, opt.TrunkRevoked = secure.Revocations(func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, "osbc-msrp: "+format+"\n", args...) })
+		revocations = secure.Revocations(func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, "osbc-msrp: "+format+"\n", args...) })
+		opt.CallerRevoked, opt.TrunkRevoked = revocations.Callers, revocations.Trunks
 	}
 	if len(types) > 0 {
 		cfg.ContentTypes = types
@@ -212,6 +215,11 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			}
 		}()
 	}
+	if *statusFile != "" {
+		pctx, done := context.WithCancel(ctx)
+		defer done()
+		go publish(pctx, *statusFile, relay, cfg.MaxSessions, revocations, stderr)
+	}
 	cln := ls.control
 	srv := &http.Server{Handler: msrp.ControlWith(relay, opt), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10}
 	go func() { errc <- srv.Serve(cln) }()
@@ -224,6 +232,29 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	defer cancel()
 	_ = srv.Shutdown(sctx) //nolint:contextcheck // the stop has its own time: ctx is already done
 	return 0
+}
+
+// statusEvery is how often the status is written.
+const statusEvery = 5 * time.Second
+
+// publish writes the relay's status until ctx ends; a failure is said once until it works again.
+func publish(ctx context.Context, path string, relay *msrp.Relay, maxSessions int, revocations msrp.Revocations, stderr io.Writer) {
+	failing := false
+	tick := time.NewTicker(statusEvery)
+	defer tick.Stop()
+	for {
+		now := time.Now()
+		err := msrp.WriteStatus(path, msrp.Status{Updated: now, MaxSessions: maxSessions, Stats: relay.Stats(), Lists: revocations.Lists(now)})
+		if err != nil && !failing {
+			_, _ = fmt.Fprintln(stderr, "osbc-msrp: the status is not published:", err)
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // namesAddresses checks that the relay's certificate names every address it serves securely: a peer verifies it against the address in the relay's URI.

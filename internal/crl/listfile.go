@@ -50,6 +50,15 @@ func NewListFile(path string) *ListFile {
 	return &ListFile{dir: filepath.Dir(path), name: strings.TrimSuffix(filepath.Base(path), ".pem")}
 }
 
+// errno is what the system said, without the path (which the log line has already).
+func errno(err error) string {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return "an error"
+}
+
 // fail reports why the lists are not read, once for each new reason.
 func (f *ListFile) fail(why string) {
 	if f.Logf != nil && why != f.said {
@@ -68,7 +77,7 @@ func (f *ListFile) load(now time.Time) {
 		return // not fetched yet: the alarms of the lists say it
 	}
 	if err != nil {
-		f.fail(err.Error())
+		f.fail("it cannot be reached: " + errno(err))
 		return
 	}
 	s := stamp{size: fi.Size(), mod: fi.ModTime()}
@@ -99,6 +108,19 @@ func (f *ListFile) load(now time.Time) {
 		rl.RevokedCertificateEntries, rl.RevokedCertificates = nil, nil //nolint:staticcheck // the deprecated copy is dropped too
 		f.lists = append(f.lists, l)
 	}
+}
+
+// State says whether lists are held, why the file as it is now is not read, and when the first of the held lists ends.
+func (f *ListFile) State(now time.Time) (loaded bool, why string, next time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.load(now)
+	for _, l := range f.lists {
+		if next.IsZero() || l.rl.NextUpdate.Before(next) {
+			next = l.rl.NextUpdate
+		}
+	}
+	return len(f.lists) > 0 && next.After(now), f.said, next
 }
 
 // Revoked says whether a certificate of a verified chain (the peer's first, the authority last) is on a current list of the one that issued it. An issuer

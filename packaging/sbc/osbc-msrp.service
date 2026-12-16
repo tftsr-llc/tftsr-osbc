@@ -4,7 +4,8 @@
 # osbc-msrp-setup.service then starts the socket and restarts this unit.
 #
 # It runs as a user of its own with no other group: not kamailio (that is the signalling service's control socket and the private keys of every TLS context).
-# The configuration is root's, read through its group. It writes nothing.
+# The configuration is root's, read through its group. It writes one file, its status (/run/osbc-msrp/status.json: counters, and what it holds of
+# the revocation lists), which the management service reads.
 #
 # Who may open and end sessions: the signalling service alone. A table of its own (osbc-msrp-guard.nft, loaded as root before the socket and the service, which do not
 # start without it) rejects a connection to 8097 from any other user, and osbc-msrp.socket holds the port, so that no local user can answer in the relay's place.
@@ -34,7 +35,10 @@ User=osbc-msrp
 Group=osbc-msrp
 ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft
 Sockets=osbc-msrp.socket
-ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json
+ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json -status /run/osbc-msrp/status.json
+RuntimeDirectory=osbc-msrp
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft
 Restart=on-failure
 # exit status 2 is a mistake in the arguments or the configuration: restarting cannot cure it
