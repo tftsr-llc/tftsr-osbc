@@ -23,3 +23,7 @@ func msrpSidecarConfig(c config.Config) (string, error) {
 	}
 	return sc.Marshal()
 }
+
+// msrpQueryTimeoutMS is how long a SIP worker waits for the relay on the loopback when LoST is not in use (which has its own, longer wait): the relay answers in
+// milliseconds, and one that hangs must not hold the workers that 911 voice needs.
+const msrpQueryTimeoutMS = 750

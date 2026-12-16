@@ -68,6 +68,7 @@
 //	routable-invite  initial INVITE for a routable number; prints the first response line
 //
 // lost-*, fake-sidecar:*   LoST routing, see lost.go
+// msrp-*   MSRP calls through the relay, see msrp.go
 //
 // The attacker is this tool bound to 127.0.0.1, so the SBC sees a different source address.
 package main
@@ -187,6 +188,7 @@ type call struct {
 	pidfWord    string // ... whose civic text is this (it contains the word "candidate" without being a candidate)
 	offerPort   int    // the media port of a nested SDP offer (default 40000)
 	i3Case      string // the case of i3-call this call is
+	sdpBody     string // the INVITE's own SDP (an MSRP offer, msrp.go), instead of the audio one
 }
 
 func (c *call) port() int {
@@ -224,6 +226,9 @@ func (c *call) request(method, ruri, toTag string, cseq int, routes []string, ex
 			body = "<presence entity=\"pres:caller@" + c.ip + "\"><ca:NAM>" + c.pidfWord + "</ca:NAM></presence>\r\n"
 		}
 		extra += "Content-Type: application/pidf+xml\r\n"
+	} else if method == "INVITE" && c.sdpBody != "" {
+		body = c.sdpBody
+		extra += "Content-Type: application/sdp\r\n"
 	} else if method == "INVITE" && !c.noSDP {
 		body = sdp(c.ip, 40000)
 		extra += "Content-Type: application/sdp\r\n"
@@ -2881,6 +2886,10 @@ func main() {
 	}
 	var res string
 	if res, ok := e.lostScenario(os.Args[2]); ok {
+		fmt.Println("RESULT " + res)
+		return
+	}
+	if res, ok := e.msrpScenario(os.Args[2]); ok {
 		fmt.Println("RESULT " + res)
 		return
 	}

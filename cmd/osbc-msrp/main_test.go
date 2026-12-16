@@ -39,7 +39,7 @@ func TestTheControlAddressMustBeLoopback(t *testing.T) {
 
 func TestBadArgumentsAreExit2(t *testing.T) {
 	var out, errb bytes.Buffer
-	for _, args := range [][]string{{"-bogus"}, {"extra"}, {"-max-sessions", "0"}, {"-listen", ""}, {"-listen", "nonsense"}, {"-listen", "127.0.0.1:0"}, {"-control", "127.0.0.1:0", "-listen", "127.0.0.1:2855"}} {
+	for _, args := range [][]string{{"-bogus"}, {"extra"}, {"-max-sessions", "0"}, {"-listen", ""}, {"-listen", "nonsense"}, {"-listen", "127.0.0.1:0"}, {"-listen", "192.0.2.10:2855,192.0.2.11:2856"}, {"-control", "127.0.0.1:0", "-listen", "127.0.0.1:2855"}} {
 		if rc := realMain(t.Context(), args, &out, &errb); rc != 2 {
 			t.Fatalf("%v: rc %d", args, rc)
 		}
@@ -181,5 +181,31 @@ func TestDropInPrintsTheSocketUnitsListeners(t *testing.T) {
 	out.Reset()
 	if rc := realMain(t.Context(), []string{"dropin", "-config", writeConfig(t, `{"control":"127.0.0.1:8097","listen":["0.0.0.0:2855"]}`)}, &out, &errb); rc != 2 || out.Len() != 0 {
 		t.Errorf("a bad file: rc %d %q", rc, out.String())
+	}
+}
+
+// The call interface knows the relay's port (the one of its listen addresses): without it every call would be refused 503, with it a call without headers is a
+// bad request.
+func TestTheCallInterfaceIsOnWithThePortOfTheListenAddresses(t *testing.T) {
+	ctl, data := freeAddr(t), freeAddr(t)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	var out, errb bytes.Buffer
+	go func() { done <- realMain(ctx, []string{"-control", ctl, "-listen", data}, &out, &errb) }()
+	var code int
+	for range 100 {
+		req, _ := http.NewRequestWithContext(ctx, "POST", "http://"+ctl+"/v1/calls", strings.NewReader("v=0\r\n"))
+		req.Header.Set("Content-Type", "application/sdp")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			code = resp.StatusCode
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	<-done
+	if code != http.StatusBadRequest {
+		t.Fatalf("%d (%s)", code, errb.String())
 	}
 }
