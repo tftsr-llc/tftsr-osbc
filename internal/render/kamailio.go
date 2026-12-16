@@ -1542,7 +1542,7 @@ route[MSG_CUT] {
 	$var(msgdoc) = "";
 	$var(msgfp) = "";
 	$var(msgsec) = "";
-	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null) {
+	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null) {
 		return;
 	}
 	if ($hdr(Content-Length) != $null && $cl != $(rb{s.len})) {
