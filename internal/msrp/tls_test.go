@@ -416,3 +416,54 @@ func TestServeTLSWithNoCertificateIsAnError(t *testing.T) {
 		t.Fatal("ServeTLS ran with no certificate")
 	}
 }
+
+func (p *pki) usable(use ...x509.ExtKeyUsage) tls.Certificate {
+	p.t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "peer"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: use,
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}, p.cert, &k.PublicKey, p.key)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
+}
+
+// Public authorities issue certificates for servers only: a PSAP that connects to the relay with one is taken. A certificate for something else is not.
+func TestAPeerThatConnectsMayHaveACertificateForServersButNotForSomethingElse(t *testing.T) {
+	g := newTLSRig(t, testConfig())
+	ca, cb := newPKI(t, "caller-ca"), newPKI(t, "trunk-ca")
+	s, cu, tu := g.securePair(ca, cb)
+	server, mail := ca.usable(x509.ExtKeyUsageServerAuth), cb.usable(x509.ExtKeyUsageEmailProtection)
+	g.dialTLS(cu, s.Local(0), &server).bind()
+	e := g.dialTLS(tu, s.Local(1), &mail)
+	e.write(e.request("SEND", "Message-ID", "b"))
+	if f, err := e.readErr(wait); err == nil {
+		t.Fatalf("answered: %+v", f)
+	}
+}
+
+// Closing a TLS connection says goodbye to the peer, and a peer that does not read must not make whoever closes wait for it.
+func TestClosingASecureConnectionDoesNotWaitForThePeer(t *testing.T) {
+	ca := newPKI(t, "ca")
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	srv := tls.Server(a, &tls.Config{Certificates: []tls.Certificate{ca.good("127.0.0.1")}, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true})
+	cli := tls.Client(b, &tls.Config{RootCAs: ca.pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12})
+	done := make(chan error, 1)
+	go func() { done <- cli.HandshakeContext(context.Background()) }()
+	if err := srv.HandshakeContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now() // nothing reads the pipe from here on
+	closeConn(srv)
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("closing took %s", d)
+	}
+}

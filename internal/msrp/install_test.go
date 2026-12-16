@@ -50,3 +50,18 @@ func TestInstallingPutsTheAuthoritiesInTheFile(t *testing.T) {
 		t.Fatalf("a configuration with no secure side is left as it is: %q %v", got, err)
 	}
 }
+
+// The sidecar reads a bounded file: authorities too large for it are refused at the apply, saying so.
+func TestInstallingAuthoritiesTooLargeForTheFileIsRefused(t *testing.T) {
+	bundle := strings.Repeat(newPKI(t, "a").authority(), 3000)
+	tmpl, err := ServiceConfig{Control: "127.0.0.1:8097", Listen: []string{"192.0.2.10:2855"}, TLS: &ServiceTLS{Port: 2856, Callers: ServiceAuthority{CAFile: "/x.pem"}}}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle) <= maxServiceConfigBytes {
+		t.Fatal("the bundle is not large enough for this test")
+	}
+	if _, err := Install(tmpl, func(string) ([]byte, error) { return []byte(bundle), nil }); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("%v", err)
+	}
+}

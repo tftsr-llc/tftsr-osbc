@@ -118,6 +118,10 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 				_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
 				return 2
 			}
+			if err := namesAddresses(tlsCfg, sc.SecureListen()); err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
+				return 2
+			}
 		}
 		if check {
 			return 0
@@ -219,4 +223,22 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	defer cancel()
 	_ = srv.Shutdown(sctx) //nolint:contextcheck // the stop has its own time: ctx is already done
 	return 0
+}
+
+// namesAddresses checks that the relay's certificate names every address it serves securely: a peer verifies it against the address in the relay's URI.
+func namesAddresses(cfg *msrp.TLSConfig, listen []string) error {
+	leaf, err := x509.ParseCertificate(cfg.Certificate.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("tls: the relay's certificate: %w", err)
+	}
+	for _, a := range listen {
+		ap, err := netip.ParseAddrPort(a)
+		if err != nil {
+			return err
+		}
+		if err := leaf.VerifyHostname(ap.Addr().String()); err != nil {
+			return fmt.Errorf("tls: the relay's certificate does not name %s: no peer would take it", ap.Addr())
+		}
+	}
+	return nil
 }

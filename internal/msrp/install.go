@@ -49,7 +49,11 @@ func Install(doc string, read func(path string) ([]byte, error)) (string, error)
 	if err := c.Validate(); err != nil {
 		return "", fmt.Errorf("msrp: the installed configuration: %w", err)
 	}
-	return c.Marshal()
+	out, err := c.Marshal()
+	if err == nil && len(out) > maxServiceConfigBytes {
+		return "", fmt.Errorf("msrp: the authorities are too large: the sidecar's configuration would be %d bytes, it reads at most %d", len(out), maxServiceConfigBytes)
+	}
+	return out, err
 }
 
 // certificates are the certificate blocks of b that parse, encoded again.

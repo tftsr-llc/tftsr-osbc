@@ -28,6 +28,16 @@ func (c *TLSConfig) minVersion() uint16 {
 	return tls.VersionTLS12
 }
 
+// closeConn closes a peer's connection without waiting for the peer: a TLS connection says goodbye first, which can take seconds when the peer does not read,
+// and whoever closes may hold a lock or be a request of the signalling service.
+func closeConn(c net.Conn) {
+	if tc, ok := c.(*tls.Conn); ok {
+		go func() { _ = tc.Close() }()
+		return
+	}
+	_ = c.Close()
+}
+
 var errNoTLS = errors.New("msrp: no certificate to present: the relay has no TLS configuration")
 
 // ServeTLS is Serve for a listener whose connections are TLS: the peers are asked for a certificate, and what it must chain to is decided when the first
@@ -44,8 +54,10 @@ func (r *Relay) ServeTLS(ln net.Listener) error {
 	}))
 }
 
-// verifyPeer checks the certificate a peer presented: a chain to the roots, for the use the peer has, and the peer's address among the names in it.
-func verifyPeer(roots *x509.CertPool, st tls.ConnectionState, ip netip.Addr, use x509.ExtKeyUsage) error {
+// verifyPeer checks the certificate of a peer that connected: a chain to the roots, a certificate for a TLS peer, and the peer's address among the names in it.
+// A certificate for servers only is taken from a peer that connects: public authorities issue no other, and it is the authority and the address that say who
+// the peer is.
+func verifyPeer(roots *x509.CertPool, st tls.ConnectionState, ip netip.Addr) error {
 	if roots == nil || len(st.PeerCertificates) == 0 || !ip.IsValid() {
 		return errors.New("no certificate to check")
 	}
@@ -54,7 +66,7 @@ func verifyPeer(roots *x509.CertPool, st tls.ConnectionState, ip netip.Addr, use
 		inter.AddCert(c)
 	}
 	leaf := st.PeerCertificates[0]
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{use}}); err != nil {
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}); err != nil {
 		return err
 	}
 	return leaf.VerifyHostname(ip.String())

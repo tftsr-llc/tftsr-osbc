@@ -149,7 +149,7 @@ func ParseSDP(doc string) (SDP, error) {
 					}
 				}
 				haveTypes, d.Types = true, types
-			case "sendrecv", "accept-wrapped-types", "max-size", "connection":
+			case "sendrecv", "accept-wrapped-types", "max-size", "connection", "fingerprint":
 				// of no use to a relay that rewrites the stream
 			default:
 				return d, unsupported("the attribute " + name)

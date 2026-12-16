@@ -173,3 +173,14 @@ func TestSDPRenderWritesASecureStreamForASecurePath(t *testing.T) {
 		t.Errorf("%q", plain)
 	}
 }
+
+// MSRPS stacks send the fingerprint of their certificate: the relay verifies by authority and address, and passes nothing of it on.
+func TestParseSDPIgnoresAFingerprint(t *testing.T) {
+	d, err := ParseSDP(secureOfferSDP + "a=fingerprint:SHA-256 AB:CD:EF:01\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := d.Render("203.0.113.10", 2856, URI{Secure: true, Host: "203.0.113.10", Port: 2856, Session: "S"}, "passive", nil); strings.Contains(out, "fingerprint") {
+		t.Errorf("%q", out)
+	}
+}

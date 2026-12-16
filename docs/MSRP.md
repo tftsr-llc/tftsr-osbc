@@ -125,13 +125,19 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
   `crl_urls` are refused on these contexts (they would be ignored).
 - **Wholly secure or wholly plain.** A trunk with `msrp_tls_context` takes only an `msrps` offer (`TCP/TLS/MSRP`), a trunk without it only a plain one. Nothing
   is turned from one into the other; the trunk's answer must match the offer, or the call ends.
-- **Verification, per leg.** Both sides must present a certificate. It must chain to the leg's authority, be valid now, and name the peer's IP address among its
+- **No file is shared with anything else.** The relay's private key and every authority of MSRPS must be a file no other TLS context (and, for the key, the
+  event signing) uses, under whatever name. A trunk's MSRPS context holds a `ca_file` and nothing else.
+- **The relay's certificate** must name every service address (subject alternative name) and be usable both as a server's and a client's certificate; the
+  set-up refuses one that does not name an address.
+- **Verification, per leg.** Both sides must present a certificate. A peer that connects may have one for servers only (public authorities issue no other); a
+  peer the relay connects out to needs one for servers. It must chain to the leg's authority, be valid now, and name the peer's IP address among its
   subject alternative names (a host name in it is not looked at: the relay knows its peers by address). This is so whether the peer connects to the relay or the
   relay connects to the peer. A connection that is secure never takes a plain leg, and a plain one never a secure leg. TLS 1.2 at least; `min_version` of the
   relay's context raises it to 1.3.
 - **The sidecar's files.** The apply copies the relay's certificate and key to `/etc/osbc-msrp` (`msrp-relay.crt`, `msrp-relay.key`) and writes the authorities'
   certificates (only certificate blocks) into the sidecar's configuration. The sidecar has no right to `/etc/osbc/tls`. A renewed file is taken up by the next
-  apply, which restarts the relay alone.
+  apply, which restarts the relay alone. **That restart ends the text sessions under way**, also when the apply was for something else: renew the files and
+  apply when that is acceptable.
 - **Not built:** revocation lists are **not** checked for MSRPS; withdraw a peer by changing its authority or removing its trunk.
 
 ## Not built yet (the next slices, in this order)

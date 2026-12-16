@@ -151,3 +151,21 @@ func TestDropInNamesTheSecureListenerToo(t *testing.T) {
 		}
 	}
 }
+
+// The peers verify the relay against the address in its URI: a certificate that does not name an address the relay serves is refused before anything starts.
+func TestACertificateThatDoesNotNameTheServiceAddressIsExit2(t *testing.T) {
+	laxParse(t)
+	p, _, _, _, _, _ := secureConfig(t, true)
+	raw, err := os.ReadFile(p) //nolint:gosec // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := filepath.Join(filepath.Dir(p), "other.json")
+	if err := os.WriteFile(p2, []byte(strings.Replace(string(raw), `"listen":["127.0.0.1:`, `"listen":["127.0.0.2:`, 1)), 0o600); err != nil { //nolint:gosec // the test's own directory
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if rc := realMain(t.Context(), []string{"check", "-config", p2}, &out, &errb); rc != 2 || !strings.Contains(errb.String(), "127.0.0.2") {
+		t.Fatalf("rc %d %s", rc, errb.String())
+	}
+}

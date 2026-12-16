@@ -179,6 +179,21 @@ func (c Config) validateMSRPS() error {
 		case tc.ClientVerification() != "off":
 			return tc, bad("%s %q sets verify_client: the relay always asks for a certificate, so it would be ignored", what, name)
 		}
+		// by file, not by name: the same files under another context name are the same key and the same authority
+		for _, other := range c.TLSContexts {
+			if other.Name == name {
+				continue
+			}
+			if other.CAFile == tc.CAFile {
+				return tc, bad("%s %q has the ca_file of the tls context %q: MSRPS has authorities of its own", what, name, other.Name)
+			}
+			if tc.PrivateKeyFile != "" && other.PrivateKeyFile == tc.PrivateKeyFile {
+				return tc, bad("%s %q has the private_key_file of the tls context %q: the relay is given no key that anything else uses", what, name, other.Name)
+			}
+		}
+		if l := c.I3Logging; l != nil && tc.PrivateKeyFile != "" && l.Signing.Key == tc.PrivateKeyFile {
+			return tc, bad("%s %q has the key the logged events are signed with: the relay is given no key that anything else uses", what, name)
+		}
 		return tc, nil
 	}
 	if !m.Secure() {
@@ -224,6 +239,9 @@ func (c Config) validateMSRPS() error {
 		tc, err := check("trunk "+strconv.Quote(t.Name)+" msrp_tls_context", t.MSRPTLSContext)
 		if err != nil {
 			return err
+		}
+		if tc.CertificateFile != "" || tc.PrivateKeyFile != "" || tc.MinVersion != "" {
+			return bad("trunk %q: msrp_tls_context %q may have a ca_file only: the relay presents its own certificate and takes its min_version from its own context, so the rest would be ignored", t.Name, t.MSRPTLSContext)
 		}
 		if other, dup := byContext[t.MSRPTLSContext]; dup {
 			return bad("trunks %q and %q have the same msrp_tls_context: each trunk is its own peer and has its own", other, t.Name)

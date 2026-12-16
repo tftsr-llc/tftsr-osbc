@@ -217,7 +217,7 @@ func (r *Relay) Close() {
 	lns := r.lns
 	r.lns = nil
 	for c := range r.waiting {
-		_ = c.Close()
+		closeConn(c)
 	}
 	var all []*Session
 	seen := map[*Session]bool{}
@@ -271,7 +271,7 @@ func (r *Relay) Serve(ln net.Listener) error {
 		r.mu.Unlock()
 		if over {
 			r.refUnknown.Add(1)
-			_ = c.Close()
+			closeConn(c)
 			continue
 		}
 		go r.accepted(c)
@@ -528,7 +528,7 @@ func (s *Session) Close() {
 	r.count--
 	r.mu.Unlock()
 	for _, c := range conns {
-		_ = c.Close()
+		closeConn(c)
 	}
 }
 
@@ -582,7 +582,7 @@ func (s *Session) unbind(l *leg, gen int) {
 	}
 	s.mu.Unlock()
 	if c != nil {
-		_ = c.Close() // not under the lock: closing a TLS connection can wait for the peer
+		closeConn(c)
 	}
 }
 
@@ -605,7 +605,7 @@ func (r *Relay) accepted(c net.Conn) {
 	bound := false
 	defer func() {
 		if !bound {
-			_ = c.Close()
+			closeConn(c)
 		}
 		release()
 	}()
@@ -648,7 +648,7 @@ func (r *Relay) accepted(c net.Conn) {
 		r.refUnknown.Add(1)
 		return
 	}
-	if isTLS && verifyPeer(l.roots, tc.ConnectionState(), ip, x509.ExtKeyUsageClientAuth) != nil {
+	if isTLS && verifyPeer(l.roots, tc.ConnectionState(), ip) != nil {
 		r.refTLS.Add(1)
 		return
 	}
@@ -677,7 +677,7 @@ func (s *Session) dial(l *leg, peer []URI) {
 	if err == nil && l.local.Secure {
 		var sc net.Conn
 		if sc, err = s.r.secureDial(c, l, peer[0].Host); err != nil {
-			_ = c.Close()
+			closeConn(c)
 		} else {
 			c = sc
 		}
@@ -689,7 +689,7 @@ func (s *Session) dial(l *leg, peer []URI) {
 	}
 	gen, ok := s.bind(l, c)
 	if !ok {
-		_ = c.Close()
+		closeConn(c)
 		return
 	}
 	tid := newTID()
@@ -764,7 +764,7 @@ func (s *Session) write(l *leg, f *Frame) error {
 			l.conn = nil
 		}
 		s.mu.Unlock()
-		_ = c.Close()
+		closeConn(c)
 	}
 	return err
 }

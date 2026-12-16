@@ -98,3 +98,28 @@ func TestMSRPSDefaultsAndSwitch(t *testing.T) {
 		t.Fatal(m.SecurePort())
 	}
 }
+
+// The relay faces the internet: it is given no key that anything else of the SBC uses, and what vouches for a text session vouches for nothing else, however the
+// contexts are named.
+func TestMSRPSSharesNoFileWithAnotherUse(t *testing.T) {
+	for name, mut := range map[string]func(*Config){
+		"the relay's key is another context's":       func(c *Config) { c.TLSContexts[1].PrivateKeyFile = c.TLSContexts[0].PrivateKeyFile },
+		"the relay's authority is another context's": func(c *Config) { c.TLSContexts[1].CAFile = c.TLSContexts[0].CAFile },
+		"a trunk's authority is another context's":   func(c *Config) { c.TLSContexts[2].CAFile = c.TLSContexts[0].CAFile },
+		"the relay's key signs the logged events": func(c *Config) {
+			c.TLSContexts[1].PrivateKeyFile = "/etc/osbc/tls/i3.key"
+			c.I3Logging = &I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", InsecureHTTP: true, SingleServerOK: true,
+				Servers: []I3LogServer{{URL: "http://198.51.100.61/i3"}}, Signing: I3Signing{Mode: I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
+		},
+		"a trunk context with a certificate": func(c *Config) {
+			c.TLSContexts[2].CertificateFile, c.TLSContexts[2].PrivateKeyFile = "/etc/osbc/tls/x.crt", "/etc/osbc/tls/x.key"
+		},
+		"a trunk context with a version of its own": func(c *Config) { c.TLSContexts[2].MinVersion = "1.3" },
+	} {
+		c := secureMSRPConfig()
+		mut(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
