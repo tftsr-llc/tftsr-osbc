@@ -3151,7 +3151,7 @@ func TestNestedMultipartSDPInA183IsAnchoredAndTheRestOfTheBodyKept(t *testing.T)
 
 // What the SBC does not read with certainty is refused as before: more multiparts than it follows, and two SDP parts.
 func TestNestedMultipartThatIsTooDeepOrCarriesTwoSDPsIsRefused(t *testing.T) {
-	for _, shape := range []string{"deep", "two-sdp", "alt-leak", "alt-cand"} {
+	for _, shape := range []string{"deep", "two-sdp", "pre-leak", "pre-cand"} {
 		got := startSBC(t, nil).probe("nested-" + shape)
 		if !strings.Contains(got, "trunk=none") || (!strings.Contains(got, "SIP/2.0 488") && !strings.Contains(got, "SIP/2.0 503")) {
 			t.Errorf("%s: %q", shape, got)
@@ -3169,8 +3169,42 @@ func TestProbeDetectsNestedMultipartNotBeingHandedOverAlone(t *testing.T) {
 	}
 }
 
-// An address (or a candidate) in a part the relay is not given does not cross in an answer either: the caller is given a media-less SDP (or none), never the address.
-func TestAnAddressInAnotherPartOfAnAnswerDoesNotReachTheCaller(t *testing.T) {
+// A part beside the SDP crosses as it was sent, an address or a candidate in it included (owner decision 2026-12-16): at the start of a call and inside it.
+func TestAnAddressInAnotherPartCrossesWithOnlyTheSDPRewritten(t *testing.T) {
+	s := startSBC(t, nil)
+	for _, shape := range []string{"alt-cand"} {
+		for probe, wants := range map[string][]string{
+			"nested-reinvite:" + shape: {"trunk=INVITE", "anchored=true", "kept=true"},
+			"nested-lateack:" + shape:  {"trunk=ACK", "anchored=true", "kept=true"},
+		} {
+			got := s.probe(probe)
+			for _, want := range wants {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s: %q lacks %q", probe, got, want)
+				}
+			}
+		}
+	}
+	for _, shape := range []string{"alt-cand"} {
+		got := startSBC(t, nil).probe("nested-" + shape)
+		if !strings.Contains(got, "trunk=INVITE cl=true anchored=true kept=true ct=true") || !strings.Contains(got, "answer_anchored=true answer_kept=true") {
+			t.Errorf("%s: %q", shape, got)
+		}
+	}
+}
+
+// A part with a connection line is the exception: a far side could take it for the SDP, so it is still refused.
+func TestAConnectionLineInAnotherPartIsStillRefused(t *testing.T) {
+	for _, shape := range []string{"alt-leak", "alt-nbsp", "alt-vt"} {
+		got := startSBC(t, nil).probe("nested-reinvite:" + shape)
+		if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "SIP/2.0 488") {
+			t.Errorf("%s: %q", shape, got)
+		}
+	}
+}
+
+// An address (or a candidate) outside the SDP and the other parts does not cross in an answer either: the caller is given a media-less SDP (or none), never the address.
+func TestAnAddressInThePreambleOfAnAnswerDoesNotReachTheCaller(t *testing.T) {
 	got := startSBC(t, nil).probe("nested-reply-leak")
 	// the caller is given a 200 with a media-less SDP (the answer is not relayed as it came), and never the address
 	if !strings.Contains(got, "trunk=INVITE") || !strings.Contains(got, "answer_leak=false") || !strings.Contains(got, "answer_anchored=false") {
@@ -3202,7 +3236,7 @@ func TestNestedMultipartSDPInAReinviteAndAnUpdateIsAnchoredAndKept(t *testing.T)
 func TestNestedMultipartInADialogThatIsAmbiguousIsRefusedAndTheRelayIsUntouched(t *testing.T) {
 	s := startSBC(t, nil)
 	// shape: the answer the SBC gives (the ones that are too deep to follow are a 503 by the relay, the others a 488)
-	for shape, want := range map[string]string{"two-sdp": "SIP/2.0 488", "deep": "SIP/2.0 503", "alt-leak": "SIP/2.0 488", "alt-cand": "SIP/2.0 488", "alt-nbsp": "SIP/2.0 488", "alt-vt": "SIP/2.0 488"} {
+	for shape, want := range map[string]string{"two-sdp": "SIP/2.0 488", "deep": "SIP/2.0 503", "pre-leak": "SIP/2.0 488", "pre-cand": "SIP/2.0 488", "pre-nbsp": "SIP/2.0 488", "pre-vt": "SIP/2.0 488"} {
 		for _, method := range []string{"reinvite", "update"} {
 			got := s.probe("nested-" + method + ":" + shape)
 			if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "media=alive") || !strings.Contains(got, "moved=false") || !strings.Contains(got, want) {
@@ -3226,9 +3260,9 @@ func TestProbeDetectsNestedMultipartInAReinviteNotBeingHandedOverAlone(t *testin
 // only after it, so the probe sees the relay moved. Without the mutation it never does.
 func TestProbeDetectsTheRelayTakingAnOfferThatIsRefusedAfterIt(t *testing.T) {
 	s := startSBC(t, func(f Files) {
-		weakenJS(t, f, "if (edgeBad(r.pre) || edgeBad(r.post)) {", "if (false) {")
+		weakenJS(t, f, "if (edgeBad(mpScreened(body, 0, r.pre.length, extra)) || edgeBad(mpScreened(body, end, body.length, extra))) {", "if (false) {")
 	})
-	if got := s.probe("nested-reinvite:alt-leak"); !strings.Contains(got, "moved=true") {
+	if got := s.probe("nested-reinvite:pre-leak"); !strings.Contains(got, "moved=true") {
 		t.Fatalf("probe failed to detect the relay applying a refused offer, got %q", got)
 	}
 }
@@ -3252,7 +3286,7 @@ func TestNestedMultipartSDPInTheACKOfALateOfferCallIsAnchoredAndKept(t *testing.
 // not moved are the evidence; the same SBC run answers the good shapes above.
 func TestAnAmbiguousNestedBodyInTheACKOfALateOfferCallIsNotRelayedAndTheRelayIsUntouched(t *testing.T) {
 	s := startSBC(t, nil)
-	for _, shape := range []string{"two-sdp", "deep", "alt-leak", "alt-cand", "alt-nbsp", "alt-vt"} {
+	for _, shape := range []string{"two-sdp", "deep", "pre-leak", "pre-cand", "pre-nbsp", "pre-vt"} {
 		got := s.probe("nested-lateack:" + shape)
 		for _, want := range []string{"trunk=none", "media=alive", "moved40000=false", "moved40002=false"} {
 			if !strings.Contains(got, want) {
@@ -3273,7 +3307,7 @@ func TestNestedMultipartSDPInAPRACKIsAnchoredAndKeptAndAnAmbiguousOneIsNotRelaye
 			}
 		}
 	}
-	for _, shape := range []string{"two-sdp", "deep", "alt-leak", "alt-cand", "alt-nbsp", "alt-vt"} {
+	for _, shape := range []string{"two-sdp", "deep", "pre-leak", "pre-cand", "pre-nbsp", "pre-vt"} {
 		got := s.probe("nested-prack:" + shape)
 		for _, want := range []string{"trunk=none", "media=alive", "moved40000=false", "moved40002=false"} {
 			if !strings.Contains(got, want) {

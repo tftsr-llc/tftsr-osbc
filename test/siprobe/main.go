@@ -2582,7 +2582,8 @@ func (e *env) multipart() string {
 //	two-sdp    multipart/alternative with two SDP parts
 //	alt-leak   multipart/alternative whose text part names an address as a media address
 //	alt-cand   multipart/alternative whose text part holds an ICE candidate with a short-form address
-//	reply-leak a good multipart/alternative request, answered with the alt-leak shape
+//	pre-leak, pre-cand, pre-nbsp, pre-vt  the same lines as the alt- ones, in the preamble
+//	reply-leak a good multipart/alternative request, answered with the pre-leak shape
 //	mixed      the plain case that was always handled: multipart/mixed with the SDP as a part
 func nestedBody(shape, sdpText string) (ct, body string) {
 	part := func(b, typ, content string) string {
@@ -2613,6 +2614,10 @@ func nestedBody(shape, sdpText string) (ct, body string) {
 	case "alt-vt":
 		// the same, after a vertical tab, which some parsers take for a line end
 		return "multipart/alternative;boundary=alt1", part("alt1", "text/plain", "hello\vc=IN IP4 evil.example") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
+	// the same four lines in the preamble, which is not a part: nothing rewrites it, so these are refused
+	case "pre-leak", "pre-cand", "pre-nbsp", "pre-vt":
+		line := map[string]string{"pre-leak": "c=IN IP4 192.0.2.77", "pre-cand": "a=candidate:1 1 UDP 2130706431 10.0.5 40000 typ host", "pre-nbsp": "c=IN\u00a0IP4\u00a0evil.example", "pre-vt": "hello\vc=IN IP4 evil.example"}[shape]
+		return "multipart/alternative;boundary=alt1", line + "\r\n" + part("alt1", "text/plain", "hello") + part("alt1", "application/sdp", sdpText) + "--alt1--\r\n"
 	case "two-sdp":
 		return "multipart/alternative;boundary=alt1", part("alt1", "application/sdp", sdpText) + part("alt1", "application/sdp", strings.ReplaceAll(sdpText, "40000", "40002")) + "--alt1--\r\n"
 	}
@@ -2630,7 +2635,7 @@ func (e *env) nested(shape string) string {
 	}
 	ansShape := shape
 	if shape == "reply-leak" {
-		shape, ansShape = "alt", "alt-leak"
+		shape, ansShape = "alt", "pre-leak"
 	}
 	c := &call{id: "nm1", fromTag: "fnm1", ip: e.ip, nested: shape}
 	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
@@ -2676,7 +2681,7 @@ func (e *env) nested(shape string) string {
 // shape. It prints what the trunk saw and what the caller got, as nested does for the first INVITE; a refused request prints trunk=none, the caller's
 // answer and whether the call's media survived.
 func (e *env) nestedInDialog(method, shape string) string {
-	known := map[string]bool{"alt": true, "related": true, "mixed-alt": true, "mixed": true, "two-sdp": true, "deep": true, "alt-leak": true, "alt-cand": true, "alt-nbsp": true, "alt-vt": true}
+	known := map[string]bool{"alt": true, "related": true, "mixed-alt": true, "mixed": true, "two-sdp": true, "deep": true, "alt-leak": true, "alt-cand": true, "alt-nbsp": true, "alt-vt": true, "pre-leak": true, "pre-cand": true, "pre-nbsp": true, "pre-vt": true}
 	if !known[shape] {
 		return "FAIL unknown shape " + shape
 	}
@@ -3221,7 +3226,7 @@ func main() {
 		res = e.nenaFinal("480 Temporarily Unavailable")
 	case "nena-final-603":
 		res = e.nenaFinal("603 Decline")
-	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-reply-leak", "nested-mixed", "nested-p183-alt", "nested-p183-related", "nested-p183-mixed-alt":
+	case "nested-alt", "nested-related", "nested-mixed-alt", "nested-deep", "nested-two-sdp", "nested-alt-leak", "nested-alt-cand", "nested-pre-leak", "nested-pre-cand", "nested-reply-leak", "nested-mixed", "nested-p183-alt", "nested-p183-related", "nested-p183-mixed-alt":
 		res = e.nested(strings.TrimPrefix(os.Args[2], "nested-"))
 	case "reinvite-reject":
 		res = e.reinviteReject()

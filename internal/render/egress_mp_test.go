@@ -230,9 +230,8 @@ func TestTheMultipartReaderIsBoundedOnHostileInput(t *testing.T) {
 	}
 }
 
-// A top-level multipart/mixed with the SDP as one of its parts and no epilogue is read by the relay itself, so the SDP is not handed over alone. The parts
-// around the SDP are still bytes the relay does not rewrite: a candidate (a host name, an mDNS name) or an address in a sibling part must not cross, and
-// the sibling parts of a legitimate emergency call (PIDF-LO, EmergencyCallData) must.
+// The contents of the parts beside the one SDP part cross as they were sent, addresses and candidates and all. What the relay does not rewrite and is not such
+// a part (the preamble, the epilogue, the SDP's own lines) is still screened, and so is everything when the SDP part is not located for sure.
 const mpSplitDriver = `
 var fs = require("fs"), vm = require("vm");
 var cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -271,9 +270,9 @@ func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) 
 	}
 	const mixed = "multipart/mixed;boundary=b"
 	cases := []tc{
-		{Name: "no epilogue, host-name candidate in a text/plain sibling after the SDP", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
-		{Name: "no epilogue, host-name candidate in a text/plain sibling before the SDP", Fn: "split", CT: mixed, Body: mp("b", "text/plain", cand) + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
-		{Name: "no epilogue, mDNS candidate in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", mdns) + "--b--\r\n", Refuse: true},
+		{Name: "no epilogue, host-name candidate in a text/plain sibling after the SDP", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", cand) + "--b--\r\n"},
+		{Name: "no epilogue, host-name candidate in a text/plain sibling before the SDP", Fn: "split", CT: mixed, Body: mp("b", "text/plain", cand) + mp("b", "application/sdp", sdp) + "--b--\r\n"},
+		{Name: "no epilogue, mDNS candidate in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", mdns) + "--b--\r\n"},
 		{Name: "no epilogue, a connection line in a sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "c=IN IP4 192.0.2.77\r\n") + "--b--\r\n", Refuse: true},
 		{Name: "no epilogue, a preamble with a candidate", Fn: "split", CT: mixed, Body: cand + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
 		{Name: "no epilogue, PIDF-LO and EmergencyCallData siblings", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + pidf + ecd + "--b--\r\n"},
@@ -286,8 +285,8 @@ func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) 
 		// free text that is not an address, a candidate or a connection line crosses
 		{Name: "free text with a time and a decimal", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "T=12:30:05 caller on floor 2.5\r\nP=4.2 stories\r\n") + "--b--\r\n"},
 		{Name: "gml:pos and a vCard sibling", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "application/pidf+xml", "<gml:pos>42.5 -71.2</gml:pos>") + mp("b", "text/vcard", "BEGIN:VCARD\r\nVERSION:4.0\r\nTEL:+1-555-0100\r\nADR:;;10 Main St;Town;MA;01234;US\r\nEND:VCARD") + "--b--\r\n"},
-		{Name: "a real IPv4 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "o=- 1 1 10.0.0.9\r\n") + "--b--\r\n", Refuse: true},
-		{Name: "a real IPv6 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=fe80::1\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a real IPv4 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "o=- 1 1 10.0.0.9\r\n") + "--b--\r\n"},
+		{Name: "a real IPv6 address at the start of a line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=fe80::1\r\n") + "--b--\r\n"},
 		// an encoded part is refused wherever it is in the body, whether or not the structure reader gets as far as its header
 		{Name: "fold between the header name and the colon", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding\r\n\t: base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
 		{Name: "a comment before the encoding", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: (x) base64\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
@@ -299,12 +298,34 @@ func TestASiblingPartOfAMultipartTheRelayReadsItselfIsScreenedToo(t *testing.T) 
 		{Name: "a repeated Content-Transfer-Encoding, the last one benign", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\nContent-Transfer-Encoding: 7bit\r\n\r\nxx\r\n--b--\r\n", Refuse: true},
 		{Name: "a part saying 7bit, 8bit, binary and identity", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\nxx\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: (c) 8BIT\r\nContent-Encoding: identity\r\n\r\nyy\r\n--b--\r\n"},
 		{Name: "text that mentions the header in a sentence", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "the Content-Transfer-Encoding: base64 header was set by the phone") + "--b--\r\n"},
-		{Name: "a hexadecimal address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=0x0a000001\r\n") + "--b--\r\n", Refuse: true},
-		{Name: "a three-group address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=10.0.5\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "a hexadecimal address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=0x0a000001\r\n") + "--b--\r\n"},
+		{Name: "a three-group address in a sibling line", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x=10.0.5\r\n") + "--b--\r\n"},
 		{Name: "a time, a floor and a phone number are not addresses", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "T=12:30:05 floor 2.5\r\nP=5551234567\r\nN=0x1F\r\n") + "--b--\r\n"},
-		{Name: "post: host-name candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
-		{Name: "post: mDNS candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "text/plain", mdns) + mp("b", "application/sdp", sdpP) + "--b--\r\n", Refuse: true},
+		{Name: "post: host-name candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n"},
+		{Name: "post: mDNS candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "text/plain", mdns) + mp("b", "application/sdp", sdpP) + "--b--\r\n"},
 		{Name: "post: a candidate in the SDP itself", Fn: "post", CT: "application/sdp", Body: sdpP + cand, Refuse: true},
+		// only what is inside a part that is not the SDP crosses unread: the SDP, the preamble, the epilogue and the part headers are read as before
+		{Name: "handed over, a connection line in a sibling", Fn: "split", CT: "multipart/alternative;boundary=b", Body: mp("b", "text/plain", "c=IN IP4 192.0.2.77\r\n"+cand) + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "handed over, a connection line in the preamble", Fn: "split", CT: "multipart/alternative;boundary=b", Body: "c=IN IP4 192.0.2.77\r\n" + mp("b", "text/plain", "x") + mp("b", "application/sdp", sdp) + "--b--\r\n", Refuse: true},
+		{Name: "nested, a candidate in a sibling of the inner multipart", Fn: "split", CT: mixed, Body: mp("b", "multipart/alternative;boundary=d2", mp("d2", "text/plain", cand)+mp("d2", "application/sdp", sdp)+"--d2--") + "--b--\r\n"},
+		// a delimiter that another reader could see (after a lone carriage return) may start a part nobody located: that content is read
+		{Name: "a sibling that hides a delimiter behind a lone carriage return", Fn: "split", CT: mixed, Body: mp("b", "application/sdp", sdp) + mp("b", "text/plain", "x\r--b\rContent-Type: application/sdp\r\rc=IN IP4 192.0.2.77") + "--b--\r\n", Refuse: true},
+		{Name: "two SDP parts, a candidate in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "application/sdp", sdpP) + mp("b", "text/plain", cand) + "--b--\r\n", Refuse: true},
+		{Name: "post: a connection line and an msrp URI in a sibling", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "c=IN IP4 192.0.2.77\r\nmsrp://10.0.0.9:7/a;tcp\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "post: an address in the SDP that the relay did not write", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdp) + pidf + "--b--\r\n", Refuse: true},
+		{Name: "post: a connection line in the epilogue", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + pidf + "--b--\r\nc=IN IP4 192.0.2.77\r\n", Refuse: true},
+		{Name: "post: an a=ssrc cname in a sibling is not the relay's concern", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "a=ssrc:1 cname:u@10.0.0.9\r\n") + "--b--\r\n"},
+		// another reader may split the body differently and take such a part for the SDP (multipart/related start=, padded or bare-LF delimiters, trimmed
+		// delimiter lines): a part with a connection line is not left unread, so media cannot go round the relay
+		{Name: "post: related with start= naming a text part that is an SDP", Fn: "post", CT: `multipart/related;boundary=b;type="application/sdp";start="<h>"`, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "v=0 \r\n"+sdp) + "--b--\r\n", Refuse: true},
+		{Name: "post: a padded delimiter before a connection line", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + "--b\t\r\nContent-Type: text/plain\r\n\r\nc=IN IP4 10.0.0.9\r\n--b--\r\n", Refuse: true},
+		{Name: "post: a hidden SDP after an indented delimiter", Fn: "post", CT: mixed, Body: mp("b", "text/plain", "note\r\n --b\r\nContent-Type: application /sdp\r\n\r\n"+sdp) + mp("b", "application/sdp", sdpP) + "--b--\r\n", Refuse: true},
+		{Name: "post: a second boundary hidden in a parameter", Fn: "post", CT: `multipart/mixed;x="1;boundary=c";boundary=b`, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "--c\r\n\r\n"+sdp) + "--b--\r\n", Refuse: true},
+		{Name: "post: an rtcp address in a part", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "a=rtcp:4001 IN IP4 10.0.0.9\r\n") + "--b--\r\n", Refuse: true},
+		{Name: "post: free-text addresses and a candidate in a part", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "caller PBX 10.0.0.9\r\n"+cand) + "--b--\r\n"},
+		// a media section needs no connection line to name another place for the media: an MSRP path, ICE candidates
+		{Name: "post: an MSRP section in a part", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + "--b\t\r\nContent-Type: text/plain\r\n\r\nm=message 2855 TCP/MSRP *\r\na=path:msrp://10.0.0.9:2855/s;tcp\r\n--b--\r\n", Refuse: true},
+		{Name: "post: a media section with ICE candidates in a part", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + mp("b", "text/plain", "m=audio 4000 RTP/AVP 0\r\na=ice-ufrag:abcd\r\n"+cand) + "--b--\r\n", Refuse: true},
 		{Name: "post: PIDF-LO siblings with no address line", Fn: "post", CT: mixed, Body: mp("b", "application/sdp", sdpP) + pidf + ecd + "--b--\r\n"},
 	}
 	dir := t.TempDir()
@@ -457,7 +478,7 @@ func TestEncodedPartsAreRefusedWhereverAndHoweverTheyAreWritten(t *testing.T) {
 }
 
 // Addresses in the forms a C parser (inet_aton) reads, beside an SDP the relay reads itself.
-func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) {
+func TestPreambleLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -476,7 +497,7 @@ func TestSiblingLinesWithAnAddressInAnyFormAreRefusedAndTextIsNot(t *testing.T) 
 		"s=319.555.0101": false, "s=12.09.2026": false, "s=42.3601 -71.0589": false, "s=210 5th Ave. Apt 3.": false, "s=https://example.com/a/b.c": false, "s=Floor 2.5.": false, "s=call 555.0100.": false, "x=0x00a000001": true, "x=0x0a000001": true, "x=10.0.65535": true, "x=0xa.0.5": true, "x=0xa.0xb.0xc.0xd": true, "x=10.0.5": true, "x=10.0.0.9": true, "x=fe80::1": true,
 		"T=12:30:05 floor 2.5": false, "P=5551234567": false, "N=0x1F": false, "N=0xFFFF": false, "T=12:30:05": false, "V=1.2": false, "P=555-0100 ext 12": false,
 	} {
-		cases = append(cases, tc{Name: line, Fn: "split", CT: "multipart/mixed;boundary=b", Body: mp("b", "application/sdp", mpSDP) + mp("b", "text/plain", line+"\r\n") + "--b--\r\n", Refuse: refuse})
+		cases = append(cases, tc{Name: line, Fn: "split", CT: "multipart/mixed;boundary=b", Body: line + "\r\n" + mp("b", "application/sdp", mpSDP) + "--b--\r\n", Refuse: refuse})
 	}
 	dir := t.TempDir()
 	b, _ := json.Marshal(cases)
