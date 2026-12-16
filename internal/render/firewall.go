@@ -251,6 +251,9 @@ func signalingRules(c config.Config, own4, own6 []netip.Addr) []string {
 		}
 		if c.MSRP != nil {
 			out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %d accept", fam, a, c.MSRP.RelayPort()))
+			if c.MSRP.Secure() {
+				out = append(out, fmt.Sprintf("%s daddr { %s } tcp dport %d accept", fam, a, c.MSRP.SecurePort()))
+			}
 		}
 	}
 	return out
