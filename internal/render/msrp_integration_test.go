@@ -92,13 +92,31 @@ func TestAnMSRPOfferToATrunkWithoutTheFlagIsRefused(t *testing.T) {
 	s.settles(0)
 }
 
-func TestAnMSRPOfferWithAudioBesideItIsRefusedBeforeTheTrunkSeesIt(t *testing.T) {
-	s := msrpSBC(t, true, true)
-	got := s.probe("msrp-audio-too")
-	if !strings.Contains(got, `status="SIP/2.0 488`) || !strings.Contains(got, "trunk=none") {
+// Text that cannot be set up never costs the audio: the call is made and the text stream declined, with the relay up or down, the trunk flagged or not, and
+// without an msrp section at all.
+func TestAudioWithAnMSRPStreamGoesAheadWithTheStreamDeclined(t *testing.T) {
+	for name, make := range map[string]func(*testing.T) *sbc{
+		"a trunk that does not take MSRP": func(t *testing.T) *sbc { return msrpSBC(t, false, true) },
+		"the relay down":                  func(t *testing.T) *sbc { return msrpSBC(t, false, false) },
+		"no msrp section": func(t *testing.T) *sbc {
+			return startSBCConfig(t, func(c *config.Config) { c.Emergency = &config.Emergency{Numbers: []string{"911", "933"}} }, func(Files) {})
+		},
+	} {
+		for _, scenario := range []string{"msrp-mixed", "msrp-mixed-multipart"} {
+			t.Run(name+" "+scenario, func(t *testing.T) {
+				if got := make(t).probe(scenario); got != "OK" {
+					t.Fatal(got)
+				}
+			})
+		}
+	}
+}
+
+// What an early answer had and the final one had not is forgotten.
+func TestAStreamOfAnEarlyAnswerOnlyLeavesNoPlaceBehind(t *testing.T) {
+	if got := msrpSBC(t, false, false).probe("msrp-early-text"); got != "OK" {
 		t.Fatal(got)
 	}
-	s.settles(0)
 }
 
 func TestAnMSRPOfferIsRefusedWhenTheRelayIsDown(t *testing.T) {

@@ -70,7 +70,7 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
 ## Third slice: the signalling side
 
 Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP` or `TCP/TLS/MSRP`, one `a=path`), from a caller to a trunk that is marked
-`msrp`. A call with audio and MSRP in one SDP, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
+`msrp`. A re-INVITE that changes the stream of such a call is refused (488). Audio with MSRP beside it is below.
 
 **Where the work is done.** Not in the script: the relay reads, checks and rewrites the descriptions itself (`internal/msrp/sdp.go`, `calls.go`: a Go package
 that is tested and fuzzed), and the script only hands it the SDP as it is and sends on what comes back.
@@ -98,7 +98,7 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
 - **The end.** `POST /v1/calls/{id}/end` (the client has no DELETE; either leg's identifier names the call; unknown or ended already is 204) is said at the
   dialog's end (BYE, the cap on a call, a missing ACK), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
   relay's idle time ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
-- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, audio beside MSRP, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
+- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
   not set for it or a plain one to a trunk that is, more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
   with 488 (no re-INVITE changes the stream). Such a call is not moved to another trunk when its trunk fails (the session lets only the first trunk's addresses
   connect): a trunk's own alternate addresses are tried, a routing list or a LoST overflow is not.
@@ -114,6 +114,13 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   the relay from this tree in the container (`msrp_integration_test.go`, `test/siprobe/msrp.go`): a call with a text each way and neither side's path in the
   other's description, a trunk without the flag, audio beside MSRP, a relay that is down (503), an answer the relay refuses, a CANCEL, a re-INVITE; and mutation
   tests (the end not said, the flag not checked, a later description taken, the answer not given to the relay).
+
+## Audio with text beside it
+
+A call that offers audio and MSRP never depends on the text. The script takes every message section out of the description (of the body, or of the SDP part of
+a multipart) before the checks and the media relay see it, and puts a declined stream (`m=message 0`) back in its place in what goes to that side, so its
+description keeps its shape through holds and refreshes. The other side is offered no text. This applies whether or not there is an `msrp` section or a relay.
+The text is not relayed yet on such a call.
 
 ## MSRPS
 

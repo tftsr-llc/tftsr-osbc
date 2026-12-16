@@ -1520,6 +1520,64 @@ route[MP_FLATTEN] {
 	}
 }
 
+# route[MSG_CUT]: an SDP with an MSRP stream beside others (audio and text): the message stream is taken out before anything else looks at the description, so
+# that the call never depends on it. $var(msgcut) = 1 when it was, $var(msgat) its place; route[MSG_SPLICE] puts a declined stream (port 0) there, in the
+# same side's next description (docs/MSRP.md). Anything this is not sure of is left as it is, and refused by the checks as ever.
+route[MSG_CUT] {
+	$var(msgcut) = 0;
+	$var(msgat) = "";
+	if ($(rb{s.len}) == 0 || $(rb{s.len}) >= 32000 || $(hdr(c)[1]) != $null || $(hdr(Content-Type)[1]) != $null || $(hdr(Content-Length)[1]) != $null || $(hdr(l)[1]) != $null) {
+		return;
+	}
+	if ($hdr(Content-Length) != $null && $cl != $(rb{s.len})) {
+		return;
+	}
+	$var(msgct) = $cT;
+	jsdt_run("osbc_msg_cut");
+	if ($var(msgcut) == 1 && (!set_body("$(var(msgbody){s.decode.hexa})", "$var(msgct)") || !msg_apply_changes())) {
+		$var(msgcut) = 0;
+		$var(msgat) = "";
+	}
+}
+
+# route[MSG_SPLICE]: $var(msgat) says where the side this message goes to had message streams; declined ones are put there. A failure leaves the description
+# without them: the audio goes on.
+route[MSG_SPLICE] {
+	if ($var(msgat) == $null || $var(msgat) == "") {
+		return;
+	}
+	$var(msgct) = $cT;
+	jsdt_run("osbc_msg_splice");
+	if ($var(msgcut) == 1 && set_body("$(var(msgbody){s.decode.hexa})", "$var(msgct)")) {
+		msg_apply_changes();
+	}
+}
+
+# route[MSG_KEEP]: a description of the side $var(msgfrom) ("c" the caller, "t" the trunk) was carried: the places its message streams had ($var(msgat),
+# none: empty) are that side's from now on. A description that is refused, or dropped, changes nothing.
+route[MSG_KEEP] {
+	if ($var(msgfrom) == "c") {
+		if ($var(msgat) == "") {
+			$dlg_var(msg_c) = $null;
+		} else {
+			$dlg_var(msg_c) = $var(msgat);
+		}
+	} else {
+		# forked early dialogs share these: once one has answered ($var(msgrpl): this is a reply), another's late reply says nothing
+		if ($var(msgrpl) == 1 && $rm != $null && $dlg_var(msg_tt) != $null && $tt != $dlg_var(msg_tt)) {
+			return;
+		}
+		if ($var(msgrpl) == 1 && status =~ "^2" && $dlg_var(msg_tt) == $null) {
+			$dlg_var(msg_tt) = $tt;
+		}
+		if ($var(msgat) == "") {
+			$dlg_var(msg_t) = $null;
+		} else {
+			$dlg_var(msg_t) = $var(msgat);
+		}
+	}
+}
+
 route[MP_JOIN] {
 	$var(mpbad) = 0;
 	if ($var(mpflat) != 1) {
@@ -1856,6 +1914,12 @@ route[RELAY] {
 		}
 		exit;
 	}
+{{- end}}
+	# A message stream beside other streams is taken out, and the side it came from keeps its place for it.
+	if ($var(sdp) == 1 && is_method("INVITE|UPDATE|PRACK|ACK")) {
+		route(MSG_CUT);
+	}
+{{- if .MSRP}}
 	# The call's first INVITE with an MSRP stream, to a trunk that took the flag: the relay reads the description, checks it and writes the one that goes on.
 	# Any other message with MSRP in it is refused below, as ever.
 	if ($var(sdp) == 1 && is_method("INVITE") && !has_totag() && $var(msrpok) == 1 && $var(multisdp) == 0 && has_body("application/sdp") && $(hdr(Content-Length)[1]) == $null && $(hdr(l)[1]) == $null && $cl == $(rb{s.len}) && $rb =~ "(^|\n)m=message ") {
@@ -1893,6 +1957,22 @@ route[RELAY] {
 					}
 				}
 			}
+		}
+		if ($var(mediaok) == 1) {
+			# the description is carried: its sender's places are kept, and it goes to the other side, to that side's places
+			if (!has_totag() || $ft == $dlg(from_tag)) {
+				$var(msgfrom) = "c";
+			} else {
+				$var(msgfrom) = "t";
+			}
+			$var(msgrpl) = 0;
+			route(MSG_KEEP);
+			if ($var(msgfrom) == "c") {
+				$var(msgat) = $dlg_var(msg_t);
+			} else {
+				$var(msgat) = $dlg_var(msg_c);
+			}
+			route(MSG_SPLICE);
 		}
 		if ($var(mediaok) != 1) {
 			if (is_method("ACK")) {
@@ -2220,6 +2300,7 @@ onreply_route[MEDIA_REPLY] {
 			set_body("$dlg_var(a_sdp)", "$dlg_var(a_ct)");
 		} else if (is_method("INVITE|UPDATE|PRACK")) {
 			$var(mediaok) = 0;
+			route(MSG_CUT);
 			route(SDP_PRECHECK);
 			# media_security required: the trunk must have answered with SRTP (RTP/SAVP). A plain answer would leave the
 			# trunk's media in the clear, so it is treated like an answer the relay cannot take: no media is set up.
@@ -2273,6 +2354,22 @@ onreply_route[MEDIA_REPLY] {
 						}
 					}
 				}
+			}
+			if ($var(mediaok) == 1) {
+				# a reply comes from the other side than the request's sender, and goes to the sender
+				if ($ft == $dlg(from_tag)) {
+					$var(msgfrom) = "t";
+				} else {
+					$var(msgfrom) = "c";
+				}
+				$var(msgrpl) = 1;
+				route(MSG_KEEP);
+				if ($var(msgfrom) == "t") {
+					$var(msgat) = $dlg_var(msg_c);
+				} else {
+					$var(msgat) = $dlg_var(msg_t);
+				}
+				route(MSG_SPLICE);
 			}
 			if ($var(mediaok) != 1) {
 				$var(ok) = 0;

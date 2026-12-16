@@ -9,7 +9,8 @@ package main
 //	msrps-wrong-cert    the same, the trunk's leg reached with the caller's certificate: the relay must not take it
 //	msrp-call           a call with an MSRP stream: the descriptions each side gets name only the relay, a text crosses each way, the hang-up ends the session
 //	msrp-status         the INVITE with an MSRP stream: prints the first final status and whether the trunk saw the INVITE
-//	msrp-audio-too      the same with an audio stream beside the MSRP one
+//	msrp-mixed          audio and MSRP in one offer with no text set up: the audio call is made, the trunk sees no MSRP, the caller's stream is declined
+//	                    (port 0), and it stays declined through a hold from each side; -multipart: the SDP beside a PIDF-LO
 //	msrp-bad-answer     the trunk answers with a role the offer does not allow: the caller must get no MSRP, and the call must end
 //	msrp-cancel         the caller cancels before the trunk answers
 //	msrp-reinvite       an established call is re-offered, with audio and with MSRP: both refused
@@ -42,9 +43,13 @@ func (e *env) msrpScenario(name string) (string, bool) {
 	case "msrps-wrong-cert":
 		return e.msrpCall(true, "caller"), true
 	case "msrp-status":
-		return e.msrpStatus(false), true
-	case "msrp-audio-too":
-		return e.msrpStatus(true), true
+		return e.msrpStatus(), true
+	case "msrp-mixed":
+		return e.msrpMixed(false), true
+	case "msrp-mixed-multipart":
+		return e.msrpMixed(true), true
+	case "msrp-early-text":
+		return e.msrpEarlyText(), true
 	case "msrp-bad-answer":
 		return e.msrpBadAnswer(), true
 	case "msrp-cancel":
@@ -262,12 +267,9 @@ func (e *env) msrpCall(secure bool, trunkAs string) string {
 	return "OK"
 }
 
-// msrpStatus offers an MSRP stream (with an audio one beside it for audio=true) and prints the first final status and whether the trunk saw the INVITE.
-func (e *env) msrpStatus(audio bool) string {
+// msrpStatus offers an MSRP stream and prints the first final status and whether the trunk saw the INVITE.
+func (e *env) msrpStatus() string {
 	offer := msrpDoc(e.ip, msrpCallerPort, "callersess", "active")
-	if audio {
-		offer += "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
-	}
 	e.msrpInvite("ms2", offer)
 	st := ""
 	for _, m := range []string{e.caller.recvMatching(4*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") })} {
@@ -342,4 +344,127 @@ func (e *env) msrpReinvite() string {
 		out += fmt.Sprintf("%q reached=%v ", st, reached)
 	}
 	return strings.TrimSpace(out)
+}
+
+const (
+	msrpAudioAnswer = "v=0\r\no=- 2 2 IN IP4 TRUNKIP\r\ns=-\r\n" + msrpTrunkWords + "c=IN IP4 TRUNKIP\r\nt=0 0\r\nm=audio 45000 RTP/AVP 0\r\n"
+	msrpCallerWords = "i=München – €€ 🚑\r\n"
+	msrpTrunkWords  = "i=Notruf – Leitstelle Köln\r\n"
+	msrpDeclined    = "m=message 0 TCP/MSRP *\r\nc=IN IP4 0.0.0.0\r\n"
+)
+
+// declined says what is wrong with a description the caller was given: it must have the text stream declined in its place, before the audio.
+func declined(b string) string {
+	at := strings.Index(b, msrpDeclined)
+	if a := strings.Index(b, "m=audio "); at < 0 || a < 0 || at > a || strings.Contains(b, "msrp://") || strings.Count(b, "m=message ") != 1 {
+		return fmt.Sprintf("%q", b)
+	}
+	return ""
+}
+
+// trunkInvite is a re-INVITE of the trunk in the dialog of the INVITE it was given.
+func (e *env) trunkInvite(inv, tag, body string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bKtre%s\r\nMax-Forwards: 70\r\n", e.ip, callerPort, e.ip, trunkPort, tag)
+	for _, r := range headers(inv, "Record-Route") {
+		fmt.Fprintf(&b, "Route: %s\r\n", r)
+	}
+	fmt.Fprintf(&b, "From: %s;tag=%s\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nContact: <sip:trunk@%s:%d>\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		headers(inv, "To")[0], tag, headers(inv, "From")[0], headers(inv, "Call-ID")[0], e.ip, trunkPort, len(body), body)
+	return b.String()
+}
+
+// msrpMixed: audio and MSRP in one offer where no text can be set up. The audio call is made as any other, and the text stream is declined.
+func (e *env) msrpMixed(multipart bool) string {
+	offer := strings.Replace(msrpDoc(e.ip, msrpCallerPort, "callersess", "active"), "s=-\r\n", "s=-\r\n"+msrpCallerWords, 1) + "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+	c := &call{id: "mx1", fromTag: "fmx1", ip: e.ip, sdpBody: offer}
+	ruri := fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort)
+	inviteMsg := c.request("INVITE", ruri, "", 1, nil, "")
+	if multipart {
+		const bnd = "mxb"
+		body := "--" + bnd + "\r\nContent-Type: application/sdp\r\n\r\n" + offer + "\r\n--" + bnd + "\r\nContent-Type: application/pidf+xml\r\n\r\n<presence entity=\"pres:a@example.org\"/>\r\n--" + bnd + "--\r\n"
+		head, _, _ := strings.Cut(inviteMsg, "\r\n\r\n")
+		inviteMsg = fixLength(strings.Replace(head, "Content-Type: application/sdp", "Content-Type: multipart/mixed;boundary="+bnd, 1) + "\r\n\r\n" + body)
+	}
+	e.caller.send(sbcPort, inviteMsg)
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE: " + firstLine(e.caller.recvMatching(time.Second, func(m string) bool { return !strings.HasPrefix(m, "SIP/2.0 100") }))
+	}
+	if b := bodyOf(inv); strings.Contains(b, "message ") || strings.Contains(b, "msrp://") || !strings.Contains(b, "m=audio ") || !strings.Contains(b, msrpCallerWords) || (multipart && !strings.Contains(b, "<presence ")) {
+		return "FAIL the trunk's offer: " + fmt.Sprintf("%q", b)
+	}
+	answer := strings.ReplaceAll(msrpAudioAnswer, "TRUNKIP", e.ip)
+	e.trunkReplyBody(inv, "200 OK", "ttmx", answer)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL the caller got no 200"
+	}
+	if w := declined(bodyOf(ok200)); w != "" || !strings.Contains(bodyOf(ok200), msrpTrunkWords) {
+		return "FAIL the caller's answer: " + fmt.Sprintf("%q", bodyOf(ok200))
+	}
+	rr := rrs[0]
+	inDialog := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmx", 1, []string{rr}, ""))
+	if e.trunk.recvMatching(2*time.Second, isRequest("ACK")) == "" {
+		return "FAIL the trunk got no ACK"
+	}
+	// a hold from the caller
+	c.sdpBody = offer + "a=sendonly\r\n"
+	e.caller.send(sbcPort, c.request("INVITE", inDialog, "ttmx", 2, []string{rr}, ""))
+	re := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if re == "" || strings.Contains(bodyOf(re), "message ") || !strings.Contains(bodyOf(re), "a=sendonly") {
+		return fmt.Sprintf("FAIL the caller's hold at the trunk: %q", bodyOf(re))
+	}
+	e.trunkReplyBody(re, "200 OK", "ttmx", answer)
+	okHold := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if w := declined(bodyOf(okHold)); w != "" {
+		return "FAIL the answer to the hold: " + w
+	}
+	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmx", 2, []string{rr}, ""))
+	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
+	// a hold from the trunk, which was never offered the text stream: the caller's side keeps its place
+	e.trunk.send(sbcPort, e.trunkInvite(inv, "ttmx", answer+"a=sendonly\r\n"))
+	held := e.caller.recvMatching(3*time.Second, isRequest("INVITE"))
+	if w := declined(bodyOf(held)); w != "" {
+		return "FAIL the trunk's hold at the caller: " + w
+	}
+	e.trunkReply(held, "100 Trying", "", false) // only to stop the retransmissions while the answer is made
+	back := reply(held, "200 OK", "", false)
+	head, _, _ := strings.Cut(back, "\r\n\r\n")
+	e.caller.send(sbcPort, fixLength(head+"\r\n\r\n"+"v=0\r\no=- 1 2 IN IP4 "+e.ip+"\r\ns=-\r\nc=IN IP4 "+e.ip+"\r\nt=0 0\r\n"+msrpDeclined+"m=audio 40000 RTP/AVP 0\r\na=recvonly\r\n"))
+	okBack := e.trunk.recvMatching(3*time.Second, isStatus("200"))
+	if b := bodyOf(okBack); okBack == "" || strings.Contains(b, "message ") || !strings.Contains(b, "m=audio ") {
+		return fmt.Sprintf("FAIL the caller's answer at the trunk: %q", b)
+	}
+	return "OK"
+}
+
+// msrpEarlyText: the trunk's early answer has a message stream and its final one has none: what the trunk is sent afterwards has no place for one.
+func (e *env) msrpEarlyText() string {
+	c := &call{id: "et1", fromTag: "fet1", ip: e.ip}
+	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if inv == "" {
+		return "FAIL the trunk saw no INVITE"
+	}
+	answer := strings.ReplaceAll(msrpAudioAnswer, "TRUNKIP", e.ip)
+	e.trunkReplyBody(inv, "183 Session Progress", "ttet", answer+"m=message 9 TCP/MSRP *\r\n")
+	e.caller.recvMatching(2*time.Second, isStatus("183"))
+	e.trunkReplyBody(inv, "200 OK", "ttet", answer)
+	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	rrs := headers(ok200, "Record-Route")
+	if ok200 == "" || len(rrs) == 0 {
+		return "FAIL the caller got no 200"
+	}
+	inDialog := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
+	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttet", 1, []string{rrs[0]}, ""))
+	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
+	e.caller.send(sbcPort, c.request("INVITE", inDialog, "ttet", 2, []string{rrs[0]}, ""))
+	re := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if re == "" || strings.Contains(bodyOf(re), "m=message") {
+		return fmt.Sprintf("FAIL the re-INVITE at the trunk: %q", bodyOf(re))
+	}
+	return "OK"
 }

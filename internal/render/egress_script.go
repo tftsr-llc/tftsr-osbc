@@ -584,8 +584,71 @@ function msgCut(sdp) {
 
 function msgSplice(rest, msgs) {
   var parts = msgSections(rest), i;
-  for (i = 0; i < msgs.length; i++) { parts.splice(msgs[i].at + 1, 0, msgs[i].s); }
+  for (i = 0; i < msgs.length; i++) {
+    var at = Math.min(msgs[i].at + 1, parts.length);
+    if (at > 0 && parts[at - 1].length > 0 && parts[at - 1].charAt(parts[at - 1].length - 1) !== "\n") { parts[at - 1] += "\r\n"; }
+    parts.splice(at, 0, msgs[i].s);
+  }
   return parts.join("");
+}
+
+// {pre, sdp, post}: the SDP of a body, which is the body itself or one part of a multipart that the reader of the structure is sure of; null otherwise.
+function msgBody(body, ct) {
+  if (/^[ \t]*application\/sdp[ \t]*(;[\s\S]*)?$/i.test(ct)) { return { pre: "", sdp: body, post: "" }; }
+  var l = mpLocate(body, ct);
+  if (l === null) { return null; }
+  return { pre: body.substring(0, l.found.start), sdp: body.substring(l.found.start, l.found.end), post: body.substring(l.found.end) };
+}
+
+// msgCutBody takes the message streams out of a body that has other streams too: {body, at}, at being "place:s" (MSRPS) or "place:p" for each; null when there
+// is nothing to take out. msgSpliceBody puts a declined stream (port 0) at each of those places: only these fixed bytes are ever added to a body.
+function msgCutBody(body, ct) {
+  var b = msgBody(body, ct);
+  if (b === null) { return null; }
+  var r = msgCut(b.sdp);
+  if (r === null) { return null; }
+  var at = r.msgs.map(function (m) { return m.at + ":" + (/^m=message [^ \r\n]+ TCP\/TLS\/MSRP[ \r\n]/.test(m.s) ? "s" : "p"); });
+  return { body: b.pre + r.rest + b.post, at: at.join(",") };
+}
+
+function msgSpliceBody(body, ct, at) {
+  var b = msgBody(body, ct);
+  if (b === null || !/^\d{1,3}:[ps](,\d{1,3}:[ps])*$/.test(at)) { return null; }
+  var eol = b.sdp.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
+  var msgs = at.split(",").map(function (e) {
+    var p = e.split(":");
+    return { at: parseInt(p[0], 10), s: "m=message 0 " + (p[1] === "s" ? "TCP/TLS/MSRP" : "TCP/MSRP") + " *" + eol + "c=IN IP4 0.0.0.0" + eol };
+  });
+  return b.pre + msgSplice(b.sdp, msgs) + b.post;
+}
+
+function osbc_msg_cut() {
+  var done = 0;
+  try {
+    var body = bodyBytes(); // never $rb as a string: it is decoded, and its characters are not the bytes that are sent
+    var r = body === null ? null : msgCutBody(body, KSR.pv.get("$cT") || "");
+    if (r !== null) {
+      KSR.pv.sets("$var(msgbody)", toHex(r.body));
+      KSR.pv.sets("$var(msgat)", r.at);
+      done = 1;
+    }
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(msgcut)", done);
+  return 1;
+}
+
+function osbc_msg_splice() {
+  var done = 0;
+  try {
+    var body = bodyBytes();
+    var out = body === null ? null : msgSpliceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$var(msgat)") || "");
+    if (out !== null) {
+      KSR.pv.sets("$var(msgbody)", toHex(out));
+      done = 1;
+    }
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(msgcut)", done);
+  return 1;
 }
 
 // {pre, post}: the bytes around the SDP part of a body that the relay reads itself (see mpDirect). The relay rewrites only the SDP part and strips only its
@@ -598,7 +661,8 @@ function mpSiblings(body, ct) {
 
 function toHex(s) {
   var hx = [], q;
-  for (q = 0; q < s.length; q++) { hx.push((s.charCodeAt(q) + 256).toString(16).substring(1)); }
+  for (q = 0; q < s.length; q++) {
+    if (s.charCodeAt(q) > 255) { throw new Error("not a byte"); } hx.push((s.charCodeAt(q) + 256).toString(16).substring(1)); }
   return hx.join("");
 }
 
