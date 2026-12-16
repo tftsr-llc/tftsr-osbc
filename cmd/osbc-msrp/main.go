@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -82,6 +84,11 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 2
 	}
 	var types []string
+	var secure *msrp.ServiceTLS
+	var secureAddrs []string
+	var tlsCfg *msrp.TLSConfig
+	var callerRoots *x509.CertPool
+	var trunkRoots map[string]*x509.CertPool
 	if check && *confFile == "" {
 		_, _ = fmt.Fprintln(stderr, "osbc-msrp: check and dropin need -config")
 		return 2
@@ -104,11 +111,19 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		if mode == "dropin" {
 			_, _ = io.WriteString(stdout, sc.SocketDropIn())
+		} else if sc.TLS != nil {
+			// the certificate and key are next to the configuration: a relay that could not present them must not be started
+			tlsCfg, callerRoots, trunkRoots, err = sc.TLS.Load(filepath.Dir(*confFile))
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-msrp:", err)
+				return 2
+			}
 		}
 		if check {
 			return 0
 		}
 		*control, *listen, types = sc.Control, strings.Join(sc.Listen, ","), sc.ContentTypes
+		secure, secureAddrs = sc.TLS, sc.SecureListen()
 		if sc.MaxSessions != 0 {
 			*maxSessions = sc.MaxSessions
 		}
@@ -159,19 +174,35 @@ func realMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	cfg.MaxSessions = *maxSessions
 	cfg.MaxMessage = *maxMessage
 	cfg.OwnAddresses = own
+	cfg.TLS = tlsCfg
+	if secure != nil {
+		opt.SecurePort, opt.CallerRoots, opt.TrunkRoots = secure.Port, callerRoots, trunkRoots
+	}
 	if len(types) > 0 {
 		cfg.ContentTypes = types
 	}
 	relay := msrp.NewRelay(cfg) //nolint:contextcheck // the relay owns the dials it makes and ends them in Close
 	defer relay.Close()
-	ls, err := openListeners(ctx, *control, addrs)
+	ls, err := openListeners(ctx, *control, append(addrs, secureAddrs...))
 	if err != nil {
 		return fail(1, err)
 	}
+	isSecure := map[string]bool{}
+	for _, a := range secureAddrs {
+		p, err := plain(a)
+		if err != nil {
+			return fail(2, err)
+		}
+		isSecure[p] = true
+	}
 	errc := make(chan error, len(ls.data)+1)
 	for _, ln := range ls.data {
+		serve := relay.Serve
+		if p, err := plain(ln.Addr().String()); err == nil && isSecure[p] {
+			serve = relay.ServeTLS // the listeners are told apart by their addresses, not by the order the socket unit hands them over
+		}
 		go func() {
-			if err := relay.Serve(ln); !errors.Is(err, net.ErrClosed) {
+			if err := serve(ln); !errors.Is(err, net.ErrClosed) {
 				errc <- fmt.Errorf("the listener %s ended: %w", ln.Addr(), err) // the unit restarts the program: a relay that takes no connections is down
 			}
 		}()
