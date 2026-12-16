@@ -600,26 +600,83 @@ function msgBody(body, ct) {
   return { pre: body.substring(0, l.found.start), sdp: body.substring(l.found.start, l.found.end), post: body.substring(l.found.end) };
 }
 
-// msgCutBody takes the message streams out of a body that has other streams too: {body, at}, at being "place:s" (MSRPS) or "place:p" for each; null when there
-// is nothing to take out. msgSpliceBody puts a declined stream (port 0) at each of those places: only these fixed bytes are ever added to a body.
+function msgLines(s) { return s.split(/\r?\n/).filter(function (l) { return l !== ""; }); }
+
+function msgFirst(lines, prefix) {
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i].substring(0, prefix.length) === prefix) { return lines[i]; }
+  }
+  return "";
+}
+
+function msgPort(s) { var m = /^m=message (\d{1,5}) /.exec(s); return m === null ? "0" : m[1]; }
+
+// The port and the path of a message stream: a later description that has the same ones speaks of the same stream.
+function msgFingerprint(s) { return msgPort(s) + " " + msgFirst(msgLines(s), "a=path:").substring(7); }
+
+// The description the relay is given: the one message stream and nothing else of the document it came in; "" when there is not exactly one, or it is declined.
+function msgOfferDoc(rest, msgs) {
+  if (msgs.length !== 1 || msgPort(msgs[0].s) === "0") { return ""; }
+  var head = msgLines(msgSections(rest)[0]), own = msgLines(msgs[0].s);
+  var o = msgFirst(head, "o="), c = msgFirst(own, "c=") || msgFirst(head, "c=");
+  if (o === "" || c === "") { return ""; }
+  var attrs = own.filter(function (l) { return l.substring(0, 2) === "a="; });
+  var doc = ["v=0", o, "s=-", c, "t=0 0", own[0]].concat(attrs).join("\r\n") + "\r\n";
+  return doc.length > 8192 ? "" : doc; // the relay takes no more, and the script keeps none it would not take
+}
+
+// The stream of the relay's description, with its address on the stream itself (the session's own stays the media relay's); null when it is not one message stream.
+function msgRelayed(reply) {
+  var parts = msgSections(reply);
+  if (parts.length !== 2 || parts[1].substring(0, 10) !== "m=message ") { return null; }
+  var own = msgLines(parts[1]), c = msgFirst(own, "c=") || msgFirst(msgLines(parts[0]), "c=");
+  if (c === "") { return null; }
+  return [own[0], c].concat(own.filter(function (l) { return l.substring(0, 2) === "a="; })).join("\r\n") + "\r\n";
+}
+
+// msgCutBody takes the message streams out of a body that has other streams too: {body, at, doc, fp}, at being "place:s" (MSRPS) or "place:p" for each; null when
+// there is nothing to take out. msgSpliceBody puts at each of those places a declined stream (port 0), or at the first the section it is given: the relay's.
 function msgCutBody(body, ct) {
   var b = msgBody(body, ct);
   if (b === null) { return null; }
   var r = msgCut(b.sdp);
   if (r === null) { return null; }
   var at = r.msgs.map(function (m) { return m.at + ":" + (/^m=message [^ \r\n]+ TCP\/TLS\/MSRP[ \r\n]/.test(m.s) ? "s" : "p"); });
-  return { body: b.pre + r.rest + b.post, at: at.join(",") };
+  return { body: b.pre + r.rest + b.post, at: at.join(","), doc: msgOfferDoc(r.rest, r.msgs), fp: msgFingerprint(r.msgs[0].s) };
 }
 
-function msgSpliceBody(body, ct, at) {
+function msgSpliceBody(body, ct, at, section) {
   var b = msgBody(body, ct);
   if (b === null || !/^\d{1,3}:[ps](,\d{1,3}:[ps])*$/.test(at)) { return null; }
   var eol = b.sdp.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
-  var msgs = at.split(",").map(function (e) {
+  var msgs = at.split(",").map(function (e, i) {
     var p = e.split(":");
-    return { at: parseInt(p[0], 10), s: "m=message 0 " + (p[1] === "s" ? "TCP/TLS/MSRP" : "TCP/MSRP") + " *" + eol + "c=IN IP4 0.0.0.0" + eol };
+    return { at: parseInt(p[0], 10), s: i === 0 && section ? section.replace(/\r\n/g, eol) : "m=message 0 " + (p[1] === "s" ? "TCP/TLS/MSRP" : "TCP/MSRP") + " *" + eol + "c=IN IP4 0.0.0.0" + eol };
   });
   return b.pre + msgSplice(b.sdp, msgs) + b.post;
+}
+
+// A call that moved to another trunk: the body's message stream, if it has one, is replaced by that trunk's (the section, at the places), or taken out when the
+// trunk has none. null when there is nothing to change.
+function msgReplaceBody(body, ct, at, section) {
+  var r = msgCutBody(body, ct), base = r === null ? body : r.body;
+  if (!section) { return r === null ? null : base; }
+  var out = msgSpliceBody(base, ct, at, section);
+  return out !== null ? out : (r === null ? null : base); // never the body with the stream of the trunk left
+}
+
+function osbc_msg_replace() {
+  var done = 0;
+  try {
+    var body = bodyBytes();
+    var out = body === null ? null : msgReplaceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$dlg_var(msg_c)") || "", KSR.pv.get("$dlg_var(mix_to_t)") || "");
+    if (out !== null) {
+      KSR.pv.sets("$var(msgbody)", toHex(out));
+      done = 1;
+    }
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(msgcut)", done);
+  return 1;
 }
 
 function osbc_msg_cut() {
@@ -630,6 +687,8 @@ function osbc_msg_cut() {
     if (r !== null) {
       KSR.pv.sets("$var(msgbody)", toHex(r.body));
       KSR.pv.sets("$var(msgat)", r.at);
+      KSR.pv.sets("$var(msgdoc)", r.doc);
+      KSR.pv.sets("$var(msgfp)", r.fp);
       done = 1;
     }
   } catch (e) { warn("osbc-egress: " + e + "\n"); }
@@ -637,11 +696,19 @@ function osbc_msg_cut() {
   return 1;
 }
 
+// $var(msgsec): the stream of the relay's description ($var(msdp)), empty when it has none that can be used.
+function osbc_msg_relayed() {
+  var section = null;
+  try { section = msgRelayed(KSR.pv.get("$var(msdp)") || ""); } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.sets("$var(msgsec)", section === null ? "" : section);
+  return 1;
+}
+
 function osbc_msg_splice() {
   var done = 0;
   try {
     var body = bodyBytes();
-    var out = body === null ? null : msgSpliceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$var(msgat)") || "");
+    var out = body === null ? null : msgSpliceBody(body, KSR.pv.get("$cT") || "", KSR.pv.get("$var(msgat)") || "", KSR.pv.get("$var(msgsec)") || "");
     if (out !== null) {
       KSR.pv.sets("$var(msgbody)", toHex(out));
       done = 1;

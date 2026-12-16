@@ -48,6 +48,20 @@ func (e *env) msrpScenario(name string) (string, bool) {
 		return e.msrpMixed(false), true
 	case "msrp-mixed-multipart":
 		return e.msrpMixed(true), true
+	case "msrp-mixed-relayed":
+		return e.msrpMixedRelayed(), true
+	case "msrp-moved":
+		return e.msrpMoved(true, true), true
+	case "msrp-moved-from-text":
+		return e.msrpMoved(true, false), true
+	case "msrp-moved-to-text":
+		return e.msrpMoved(false, true), true
+	case "msrp-hung":
+		return e.msrpHung(), true
+	case "msrp-hung-answer":
+		return e.msrpHungAnswer(), true
+	case "msrp-forked":
+		return e.msrpForked(), true
 	case "msrp-early-text":
 		return e.msrpEarlyText(), true
 	case "msrp-bad-answer":
@@ -148,6 +162,9 @@ func (m *msrpPeer) bind() error {
 func (e *env) trunkReplyBody(req, status, tag, body string) {
 	r := strings.ReplaceAll(reply(req, status, tag, true), "TRUNKIP", e.ip)
 	head, _, _ := strings.Cut(r, "\r\n\r\n")
+	if body != "" && !strings.Contains(head, "Content-Type:") { // reply() gives only a 200 its type
+		head += "\r\nContent-Type: application/sdp"
+	}
 	e.lastTrunkMsg = fixLength(head + "\r\n\r\n" + body)
 	e.trunk.send(sbcPort, e.lastTrunkMsg)
 }
