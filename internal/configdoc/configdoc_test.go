@@ -44,7 +44,9 @@ func full() config.Config {
 	c.Listen.TLSContext = "main"
 	c.Listen.Address = "192.0.2.20" // a pair listens on its virtual addresses
 	c.Listen.Addresses = []string{"2001:db8::20"}
-	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}}}
+	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}},
+		{Name: "msrp-relay", CertificateFile: "/etc/osbc/tls/msrp.crt", PrivateKeyFile: "/etc/osbc/tls/msrp.key", CAFile: "/etc/osbc/tls/msrp-callers.pem"},
+		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"}}
 	c.Trunks = []config.Trunk{
 		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
@@ -77,8 +79,8 @@ func full() config.Config {
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
-	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}}
-	c.Trunks[0].MSRP = true
+	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901}
+	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
@@ -571,7 +573,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 	src := full()
 	src = renderable(src) // LoST routing needs the emergency class
 	src.Emergency = nil
-	src.MSRP, src.Trunks[0].MSRP = nil, false // so does the MSRP relay
+	src.MSRP, src.Trunks[0].MSRP, src.Trunks[0].MSRPTLSContext = nil, false, "" // so does the MSRP relay
 	src.TLSContexts = nil
 	src.Listen.TLSPort, src.Listen.TLSContext = 0, ""
 	src.Trunks = src.Trunks[:1]
@@ -581,7 +583,7 @@ func TestImportReportsTheSectionsItEmpties(t *testing.T) {
 		t.Fatalf("dropping the TLS contexts while the listener and a trunk use them must not validate: %+v", res.Config.TLSContexts)
 	}
 	base := renderable(full())
-	base.MSRP, base.Trunks[0].MSRP = nil, false
+	base.MSRP, base.Trunks[0].MSRP, base.Trunks[0].MSRPTLSContext = nil, false, ""
 	base.Trunks[0].EmergencyReserved, base.Trunks[0].Preemption = 0, false // a trunk that reserves capacity for emergency calls needs the class (so does one that preempts)
 	res, err = Import(mustExport(t, src, []string{"emergency"}), base, ImportOptions{})
 	if err != nil {
@@ -725,7 +727,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base.NumberRules = nil
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
-		base.MSRP, base.Trunks[0].MSRP = nil, false // the old document has no trunk with msrp, and keeps the section otherwise
+		base.MSRP, base.Trunks[0].MSRP, base.Trunks[0].MSRPTLSContext = nil, false, "" // the old document has no trunk with msrp, and keeps the section otherwise
 		base.Listen.Address = "192.0.2.10"
 		base.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
 		if withHost {
@@ -911,9 +913,21 @@ func TestTheMSRPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	}
 	src.MSRP = nil
 	without := full()
-	without.Trunks[0].MSRP = false // a trunk with msrp needs the section
+	without.Trunks[0].MSRP, without.Trunks[0].MSRPTLSContext = false, "" // a trunk with msrp needs the section
 	res, err = Import(mustExport(t, src, []string{"msrp"}), without, ImportOptions{})
 	if err != nil || res.Config.MSRP != nil {
+		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+}
+
+// The golden document of the format before MSRPS existed still imports: its msrp section has no TLS context and its trunk none either.
+func TestAnExportMadeBeforeMSRPSStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_msrps.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.MSRP == nil || res.Config.MSRP.TLSContext != "" || res.Config.MSRP.TLSPort != 0 || res.Config.Trunks[0].MSRPTLSContext != "" {
 		t.Fatalf("%v %+v", err, res.Config.MSRP)
 	}
 }
