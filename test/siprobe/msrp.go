@@ -243,7 +243,7 @@ func (e *env) msrpBadAnswer() string {
 		return "FAIL the caller got no 200"
 	}
 	b := bodyOf(ok200)
-	empty := strings.Contains(b, "c=IN IP4 0.0.0.0") && !strings.Contains(b, "m=message")
+	empty := strings.Contains(b, "IN IP4 0.0.0.0") && !strings.Contains(b, "m=")
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "ttms3", 1, []string{rrs[0]}, ""))
 	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
 	// the SBC ends a call whose answer it refused: a BYE to each side
