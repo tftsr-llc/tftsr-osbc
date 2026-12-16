@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
@@ -60,6 +62,8 @@ type Config struct {
 	AllowLoopback bool
 	// Dial opens the connection of a leg the relay connects out on; the address is a literal IP and port that were checked against the leg's list.
 	Dial func(addr string) (net.Conn, error)
+	// TLS is the certificate the relay presents on secure legs; without it no secure leg can be opened and ServeTLS refuses to run.
+	TLS *TLSConfig
 }
 
 // DefaultConfig is what a relay uses where the configuration says nothing. 911 text sessions are short messages; files (RCS) need a higher
@@ -96,6 +100,7 @@ type Stats struct {
 	RefusedRate    uint64 `json:"refused_rate"`
 	TimedOut       uint64 `json:"timed_out"`
 	DialFailed     uint64 `json:"dial_failed"`
+	RefusedTLS     uint64 `json:"refused_tls"` // a secure connection whose certificate did not verify for its leg
 }
 
 // LegSpec describes one side of a session.
@@ -108,6 +113,9 @@ type LegSpec struct {
 	Peer []URI
 	// Allow lists the addresses the peer may connect from, and for a leg the relay connects out on, the addresses it may connect to.
 	Allow []netip.Prefix
+	// Roots are the certificate authorities a secure leg's peer must chain to (its certificate must also name the peer's address). Required when
+	// Local is secure; every URI of the peer's path is then secure as well, and on a plain leg none is.
+	Roots *x509.CertPool
 }
 
 // Relay is the MSRP back-to-back relay: it holds the sessions and the listeners that accept the peers' connections.
@@ -123,7 +131,7 @@ type Relay struct {
 	lns      []net.Listener
 	closed   bool
 
-	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed atomic.Uint64
+	opened, forwarded, refSource, refUnknown, refPolicy, refRate, timedOut, dialFailed, refTLS atomic.Uint64
 }
 
 // NewRelay makes a relay.
@@ -194,7 +202,7 @@ func (r *Relay) Stats() Stats {
 	n := r.count
 	r.mu.Unlock()
 	return Stats{Sessions: n, Opened: r.opened.Load(), Forwarded: r.forwarded.Load(), RefusedSource: r.refSource.Load(), RefusedUnknown: r.refUnknown.Load(),
-		RefusedPolicy: r.refPolicy.Load(), RefusedRate: r.refRate.Load(), TimedOut: r.timedOut.Load(), DialFailed: r.dialFailed.Load()}
+		RefusedPolicy: r.refPolicy.Load(), RefusedRate: r.refRate.Load(), TimedOut: r.timedOut.Load(), DialFailed: r.dialFailed.Load(), RefusedTLS: r.refTLS.Load()}
 }
 
 // Close ends every session and stops the listeners.
@@ -319,6 +327,7 @@ type leg struct {
 	accept bool
 	peer   []URI
 	allow  []netip.Prefix
+	roots  *x509.CertPool // the authorities of a secure leg's peer
 	conn   net.Conn
 	gen    int // grows with every connection the leg takes, so a late close does not unbind a newer one
 	wmu    sync.Mutex
@@ -386,6 +395,20 @@ func (r *Relay) peerAddressOK(sp LegSpec) bool {
 	return within(sp.Allow, a) && sp.Peer[0].Port >= r.cfg.MinPeerPort
 }
 
+// secureOK checks what a leg's security needs: a secure leg has the relay's certificate to present and an authority for the peer, and the scheme of every URI
+// of the peer's path is the leg's (a path never turns a secure leg plain or the other way round).
+func (r *Relay) secureOK(sp LegSpec, peer []URI) error {
+	if sp.Local.Secure && (r.cfg.TLS == nil || sp.Roots == nil) {
+		return errors.New("a secure leg needs the relay's certificate and an authority for its peer")
+	}
+	for _, p := range peer {
+		if p.Secure != sp.Local.Secure {
+			return errors.New("the peer's path and the leg do not agree on being secure")
+		}
+	}
+	return nil
+}
+
 // Open makes a session. The legs the peers connect to are served by Serve; a leg the relay connects out on is connected at once.
 func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 	specs := [2]LegSpec{a, b}
@@ -395,6 +418,9 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 		}
 		if len(sp.Allow) == 0 || len(sp.Peer) > MaxPath {
 			return nil, fmt.Errorf("%w: leg %d needs an address list and a peer path of at most %d URIs", ErrPolicy, i, MaxPath)
+		}
+		if err := r.secureOK(sp, sp.Peer); err != nil {
+			return nil, fmt.Errorf("%w: leg %d: %w", ErrPolicy, i, err)
 		}
 		if !sp.Accept && len(sp.Peer) > 0 && !r.peerAddressOK(sp) {
 			return nil, fmt.Errorf("%w: leg %d would connect to an address or port that is not allowed", ErrPolicy, i)
@@ -414,7 +440,7 @@ func (r *Relay) Open(a, b LegSpec) (*Session, error) {
 				break
 			}
 		}
-		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...),
+		l := &leg{idx: i, accept: sp.Accept, peer: append([]URI(nil), sp.Peer...), allow: append([]netip.Prefix(nil), sp.Allow...), roots: sp.Roots,
 			tokens: float64(r.cfg.Burst), refill: time.Now(), msgs: map[string]*message{}}
 		l.local = sp.Local
 		l.local.Session = id
@@ -441,6 +467,9 @@ func (s *Session) SetPeer(i int, peer []URI) error {
 	}
 	l := s.legs[i]
 	peer = append([]URI(nil), peer...) // what is checked is what is used, whatever the caller does with its slice
+	if err := s.r.secureOK(LegSpec{Local: l.local, Roots: l.roots}, peer); err != nil {
+		return fmt.Errorf("%w: %w", ErrPolicy, err)
+	}
 	if !l.accept && !s.r.peerAddressOK(LegSpec{Local: l.local, Peer: peer, Allow: l.allow}) {
 		return fmt.Errorf("%w: the leg would connect to an address or port that is not allowed", ErrPolicy)
 	}
@@ -608,6 +637,16 @@ func (r *Relay) accepted(c net.Conn) {
 		r.refSource.Add(1)
 		return
 	}
+	// a leg is reached the way it was offered: a connection that is secure only where the leg is, and its certificate vouched for by the leg's authority
+	tc, isTLS := c.(*tls.Conn)
+	if isTLS != l.local.Secure {
+		r.refUnknown.Add(1)
+		return
+	}
+	if isTLS && verifyPeer(l.roots, tc.ConnectionState(), ip, x509.ExtKeyUsageClientAuth) != nil {
+		r.refTLS.Add(1)
+		return
+	}
 	gen, ok := s.bind(l, c)
 	if !ok {
 		r.refUnknown.Add(1)
@@ -630,6 +669,14 @@ func reply(c net.Conn, req *Frame, status int, comment string, d time.Duration) 
 func (s *Session) dial(l *leg, peer []URI) {
 	addr := net.JoinHostPort(peer[0].Host, strconv.Itoa(peer[0].Port))
 	c, err := s.r.cfg.Dial(addr)
+	if err == nil && l.local.Secure {
+		var sc net.Conn
+		if sc, err = s.r.secureDial(c, l, peer[0].Host); err != nil {
+			_ = c.Close()
+		} else {
+			c = sc
+		}
+	}
 	if err != nil {
 		s.r.dialFailed.Add(1)
 		s.Close()
