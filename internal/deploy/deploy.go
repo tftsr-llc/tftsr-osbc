@@ -65,6 +65,8 @@ var targets = map[string]target{
 	render.LoSTPrivateKeyFile:  {path: "etc/osbc-lost/" + render.LoSTPrivateKeyFile, optional: true, group: lostGroup},
 	// the MSRP relay's configuration (osbc-msrp may read it and nothing else of the SBC's)
 	render.MSRPConfigFile: {path: "etc/osbc-msrp/osbc.json", optional: true, group: msrpGroup},
+	render.MSRPCertFile:   {path: "etc/osbc-msrp/" + render.MSRPCertFile, optional: true, group: msrpGroup}, // MSRPS: the certificate it presents and its key,
+	render.MSRPKeyFile:    {path: "etc/osbc-msrp/" + render.MSRPKeyFile, optional: true, group: msrpGroup},  // and no other key of the SBC's
 	// the logging service's configuration and its copies of the files of its TLS context and signing key (osbc-i3log may read these and no other key)
 	render.I3ConfigFile:      {path: "etc/osbc-i3log/osbc.json", optional: true, group: i3Group},
 	render.I3CAFile:          {path: "etc/osbc-i3log/" + render.I3CAFile, optional: true, group: i3Group},

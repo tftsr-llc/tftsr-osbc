@@ -3,11 +3,13 @@
 package msrp
 
 import (
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +28,12 @@ type ControlOptions struct {
 	MaxPendingPerSource int
 	// AnswerTimeout is how long an offer may wait for its answer before its session is ended (default 3 minutes, longer than a call rings).
 	AnswerTimeout time.Duration
+	// SecurePort is the port of the relay's TLS listener, advertised in the descriptions of a secure call. Zero: the relay takes no secure call.
+	SecurePort int
+	// CallerRoots are the authorities the caller's certificate must chain to on a secure call; TrunkRoots are the authorities of each trunk TLS context, by
+	// the name the signalling service gives (X-Trunk-TLS). A secure call needs both: the caller's side and the trunk's are never verified by one authority.
+	CallerRoots *x509.CertPool
+	TrunkRoots  map[string]*x509.CertPool
 }
 
 const (
@@ -35,6 +43,9 @@ const (
 
 // Control is ControlWith with no options: the call interface is off.
 func Control(r *Relay) http.Handler { return ControlWith(r, ControlOptions{}) }
+
+// trunkTLSName is the shape of a TLS context's name (the configuration's own rule for names).
+var trunkTLSName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 const (
 	maxCallHeader = 700
@@ -47,6 +58,7 @@ type call struct {
 	timer       *time.Timer
 	callerLocal string
 	callerSetup string   // the role the answer to the caller states
+	port        int      // the port the answer to the caller names: the plain one or the secure one
 	types       []string // the types the offer to the trunk listed
 }
 
@@ -222,6 +234,14 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	if h, ok3 = singleHeader(req, "X-Trunk-Local"); ok3 {
 		trunkLocal, ok3 = plainAddr(h)
 	}
+	trunkTLS, ok5 := "", true
+	switch v := req.Header.Values("X-Trunk-TLS"); {
+	case len(v) == 1:
+		trunkTLS = v[0]
+		ok5 = trunkTLSName.MatchString(trunkTLS)
+	case len(v) > 1:
+		ok5 = false
+	}
 	var allow []netip.Prefix
 	if h, ok4 = singleHeader(req, "X-Trunk-Allow"); ok4 {
 		parts := strings.Split(h, ",")
@@ -239,7 +259,7 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	if len(c.opt.Own) > 0 && (!slices.Contains(c.opt.Own, callerLocal) || !slices.Contains(c.opt.Own, trunkLocal)) {
 		ok2 = false // an address the relay does not serve would be advertised to the peer
 	}
-	if !ok1 || !ok2 || !ok3 || !ok4 {
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
 		fail(http.StatusBadRequest)
 		return
 	}
@@ -249,6 +269,18 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 	}
 	d, err := ParseSDP(doc)
 	if err != nil {
+		fail(http.StatusUnprocessableEntity)
+		return
+	}
+	// the call is wholly secure or wholly plain, as the caller offered it and the trunk is set: nothing is turned from one into the other
+	port, trunkRoots := c.opt.Port, c.opt.TrunkRoots[trunkTLS]
+	if d.Secure {
+		port = c.opt.SecurePort
+		if port == 0 || c.opt.CallerRoots == nil || trunkRoots == nil {
+			fail(http.StatusUnprocessableEntity)
+			return
+		}
+	} else if trunkTLS != "" {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
@@ -266,9 +298,12 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 		callerAccept, callerSetup = false, "active"
 	}
 	// the caller's path is the To-Path of what goes to it, whichever side connects (only a leg the relay connects out on is dialled to it)
-	a := LegSpec{Local: URI{Host: callerLocal.String(), Port: c.opt.Port}, Accept: callerAccept, Peer: d.Path, Allow: []netip.Prefix{hostPrefix(src.Unmap())}}
-	b := LegSpec{Local: URI{Host: trunkLocal.String(), Port: c.opt.Port}, Accept: true, Allow: allow}
-	s, err := c.r.Open(a, b)
+	a := LegSpec{Local: URI{Secure: d.Secure, Host: callerLocal.String(), Port: port}, Accept: callerAccept, Peer: d.Path, Allow: []netip.Prefix{hostPrefix(src.Unmap())}}
+	b := LegSpec{Local: URI{Secure: d.Secure, Host: trunkLocal.String(), Port: port}, Accept: true, Allow: allow}
+	if d.Secure {
+		a.Roots, b.Roots = c.opt.CallerRoots, trunkRoots
+	}
+	s, err := c.r.Open(a, b) //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 	switch {
 	case errors.Is(err, ErrBusy):
 		fail(http.StatusServiceUnavailable)
@@ -277,12 +312,12 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	if !c.store(s.ID(), call{src: src, callerLocal: callerLocal.String(), callerSetup: callerSetup, types: types}) {
+	if !c.store(s.ID(), call{src: src, callerLocal: callerLocal.String(), callerSetup: callerSetup, types: types, port: port}) {
 		s.Close()
 		fail(http.StatusServiceUnavailable)
 		return
 	}
-	sdpReply(w, oneLine, s.ID(), d.Render(trunkLocal.String(), c.opt.Port, s.Local(1), "passive", types))
+	sdpReply(w, oneLine, s.ID(), d.Render(trunkLocal.String(), port, s.Local(1), "passive", types))
 }
 
 func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
@@ -333,12 +368,12 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	if err := s.SetPeer(1, d.Path); err != nil {
+	if err := s.SetPeer(1, d.Path); err != nil { //nolint:contextcheck // a dial outlives the request: the relay ends it in Close
 		s.Close()
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
-	out := d.Render(v.callerLocal, c.opt.Port, s.Local(0), v.callerSetup, types)
+	out := d.Render(v.callerLocal, v.port, s.Local(0), v.callerSetup, types)
 	c.mu.Lock()
 	c.answered[id] = out
 	c.mu.Unlock()

@@ -69,8 +69,8 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
 
 ## Third slice: the signalling side
 
-Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP`, one `a=path`), from a caller to a trunk that is marked `msrp`. A call
-with audio and MSRP in one SDP, an `msrps` stream, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
+Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP` or `TCP/TLS/MSRP`, one `a=path`), from a caller to a trunk that is marked
+`msrp`. A call with audio and MSRP in one SDP, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
 
 **Where the work is done.** Not in the script: the relay reads, checks and rewrites the descriptions itself (`internal/msrp/sdp.go`, `calls.go`: a Go package
 that is tested and fuzzed), and the script only hands it the SDP as it is and sends on what comes back.
@@ -98,8 +98,8 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
 - **The end.** `POST /v1/calls/{id}/end` (the client has no DELETE; either leg's identifier names the call; unknown or ended already is 204) is said at the
   dialog's end (BYE, the cap on a call, a missing ACK), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
   relay's idle time ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
-- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, audio beside MSRP, a late offer, a re-INVITE, an UPDATE, an MSRPS stream,
-  more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
+- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, audio beside MSRP, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
+  not set for it or a plain one to a trunk that is, more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
   with 488 (no re-INVITE changes the stream). Such a call is not moved to another trunk when its trunk fails (the session lets only the first trunk's addresses
   connect): a trunk's own alternate addresses are tried, a routing list or a LoST overflow is not.
 - **Two replies at once.** The trunk's replies to one INVITE (a 183 and the 200, a retransmission) can be handled by two workers at once: `/answer` is serialised and a
@@ -115,10 +115,35 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   other's description, a trunk without the flag, audio beside MSRP, a relay that is down (503), an answer the relay refuses, a CANCEL, a re-INVITE; and mutation
   tests (the end not said, the flag not checked, a later description taken, the answer not given to the relay).
 
+## MSRPS
+
+TLS on both legs of a session. It is on when the `msrp` section names a `tls_context`; the listener is at `tls_port` (default 2856) on every service address.
+
+- **Configuration.** `msrp.tls_context` is a context of the relay's own: the certificate and key it presents, and in `ca_file` the authority the **callers'**
+  certificates must chain to. A trunk's `msrp_tls_context` names a context whose `ca_file` vouches for that **trunk's** certificate. Neither may be a context
+  the SIP side uses, no two trunks may have the same context or the same `ca_file`, and a trunk's authority is never the callers'. `verify_client` and
+  `crl_urls` are refused on these contexts (they would be ignored).
+- **Wholly secure or wholly plain.** A trunk with `msrp_tls_context` takes only an `msrps` offer (`TCP/TLS/MSRP`), a trunk without it only a plain one. Nothing
+  is turned from one into the other; the trunk's answer must match the offer, or the call ends.
+- **No file is shared with anything else.** The relay's private key and every authority of MSRPS must be a file no other TLS context (and, for the key, the
+  event signing) uses, under whatever name. A trunk's MSRPS context holds a `ca_file` and nothing else.
+- **The relay's certificate** must name every service address (subject alternative name) and be usable both as a server's and a client's certificate; the
+  set-up refuses one that does not name an address.
+- **Verification, per leg.** Both sides must present a certificate. A peer that connects may have one for servers only (public authorities issue no other); a
+  peer the relay connects out to needs one for servers. It must chain to the leg's authority, be valid now, and name the peer's IP address among its
+  subject alternative names (a host name in it is not looked at: the relay knows its peers by address). This is so whether the peer connects to the relay or the
+  relay connects to the peer. A connection that is secure never takes a plain leg, and a plain one never a secure leg. TLS 1.2 at least; `min_version` of the
+  relay's context raises it to 1.3.
+- **The sidecar's files.** The apply copies the relay's certificate and key to `/etc/osbc-msrp` (`msrp-relay.crt`, `msrp-relay.key`) and writes the authorities'
+  certificates (only certificate blocks) into the sidecar's configuration. The sidecar has no right to `/etc/osbc/tls`. A renewed file is taken up by the next
+  apply, which restarts the relay alone. **That restart ends the text sessions under way**, also when the apply was for something else: renew the files and
+  apply when that is acceptable.
+- **Not built:** revocation lists are **not** checked for MSRPS; withdraw a peer by changing its authority or removing its trunk.
+
 ## Not built yet (the next slices, in this order)
 
 1. (done: the section, the licence gate, the unit, the guard table, the image entries, the apply and the firewall port)
 2. (done: the call interface and the signalling script, for one MSRP stream)
-3. MSRPS (TLS on both legs, certificate checks like the SIP trunks), and a `file` policy for RCS (content types and sizes on purpose).
+3. (done: MSRPS, except revocation lists.) Still to come: revocation lists for MSRPS, and a `file` policy for RCS (content types and sizes on purpose).
 4. Audio and MSRP in one call.
 5. Alarms and metrics.

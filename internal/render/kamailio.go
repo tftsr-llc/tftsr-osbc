@@ -1541,6 +1541,11 @@ route[MP_JOIN] {
 # ("<call>:<bytes>"): the client keeps one line only.
 route[MSRP_OFFER] {
 	$var(mh) = "Content-Type: application/sdp\r\nX-Reply-Format: hex\r\nX-Caller-Source: " + $si + "\r\nX-Caller-Local: " + $Ri + "\r\nX-Trunk-Allow: " + $var(msrpallow) + "\r\nX-Trunk-Local: " + $var(msrptloc);
+{{- if .MSRPS}}
+	if ($var(msrptls) != "") {
+		$var(mh) = $var(mh) + "\r\nX-Trunk-TLS: " + $var(msrptls); # this trunk's sessions are MSRPS, and this is its authority
+	}
+{{- end}}
 	$var(mrep) = "";
 	$var(msid) = "";
 	$var(mok) = 0;
@@ -2736,6 +2741,7 @@ type mainData struct {
 	LoSTURL                                                               string
 	MSRP                                                                  bool     // the MSRP relay is on (docs/MSRP.md)
 	MSRPURL                                                               string   // its call interface on the loopback
+	MSRPS                                                                 bool     // the relay takes MSRPS
 	HTTPTimeoutMS, HTTPMaxData                                            int      // what http_client waits for a sidecar, and the most bytes it keeps of an answer
 	I3ElementRe                                                           string   // the same, as a regular expression
 	I3ElementID                                                           string   // i3 logging: the FQDN of this element in the identifiers it makes
@@ -2847,6 +2853,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if c.MSRP != nil {
 		d.MSRP, d.MSRPURL, d.HTTPMaxData = true, "http://"+config.MSRPControl, 4096
+		d.MSRPS = c.MSRP.Secure()
 	}
 	if c.LoST != nil {
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
@@ -3343,6 +3350,9 @@ func dispatchInit(c config.Config) string {
 	}
 	if c.MSRP != nil {
 		b.WriteString("\t$var(msrpok) = 0;\n") // a trunk that takes MSRP says so below
+		if c.MSRP.Secure() {
+			b.WriteString("\t$var(msrptls) = \"\";\n")
+		}
 	}
 	if len(c.Listen.All()) > 1 {
 		b.WriteString("\t$var(tsock) = \"\";\n\t$var(tloc) = \"\";\n\t$var(tfam) = \"\";\n") // $var values outlive the message in a worker: a branch with no socket must not inherit the last call's
@@ -3391,6 +3401,9 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	if c.MSRP != nil && t.MSRP {
 		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows
 		fmt.Fprintf(&b, "\t\t$var(msrpok) = 1;\n\t\t$var(msrpallow) = \"%s\";\n\t\t$var(msrptloc) = \"%s\";\n", strings.Join(sourcesOf(t), ","), t.Local(c.Listen))
+		if c.MSRP.Secure() {
+			fmt.Fprintf(&b, "\t\t$var(msrptls) = \"%s\";\n", t.MSRPTLSContext)
+		}
 	}
 	if set := failoverSet(c, t.Name); set > 0 {
 		b.WriteString(failoverSelect(c, set, t))

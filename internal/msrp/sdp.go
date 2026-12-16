@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// ErrUnsupportedSDP is returned for a well-formed SDP that has a shape the relay does not carry yet: more than one stream, another kind of stream, a secure
-// stream, a file transfer or an attribute it does not know. The signalling service answers such an offer 488.
+// ErrUnsupportedSDP is returned for a well-formed SDP that has a shape the relay does not carry yet: more than one stream, another kind of stream, a file
+// transfer or an attribute it does not know. The signalling service answers such an offer 488.
 var ErrUnsupportedSDP = errors.New("msrp: an SDP the relay does not carry")
 
 const (
@@ -35,6 +35,7 @@ type SDP struct {
 	Path            []URI    // the a=path line
 	Setup           string   // active, passive or actpass
 	Types           []string // a=accept-types, none when the line is absent
+	Secure          bool     // TCP/TLS/MSRP with an msrps path (MSRPS); otherwise TCP/MSRP with an msrp path
 }
 
 func unsupported(why string) error  { return fmt.Errorf("%w: %s", ErrUnsupportedSDP, why) }
@@ -102,9 +103,10 @@ func ParseSDP(doc string) (SDP, error) {
 			if len(f) < 3 || f[0] != "message" {
 				return d, unsupported("a stream that is not a message stream")
 			}
-			if f[2] != "TCP/MSRP" {
+			if f[2] != "TCP/MSRP" && f[2] != "TCP/TLS/MSRP" {
 				return d, unsupported("a message stream over " + f[2])
 			}
+			d.Secure = f[2] == "TCP/TLS/MSRP"
 			if len(f) != 4 || f[3] != "*" {
 				return d, malformedSDP("the media line")
 			}
@@ -127,9 +129,6 @@ func ParseSDP(doc string) (SDP, error) {
 				if len(p) != 1 {
 					return d, unsupported("a path of more than one URI")
 				}
-				if p[0].Secure {
-					return d, unsupported("a secure stream")
-				}
 				havePath, d.Path = true, p
 			case "setup":
 				if haveSetup || (arg != "active" && arg != "passive" && arg != "actpass") {
@@ -150,7 +149,7 @@ func ParseSDP(doc string) (SDP, error) {
 					}
 				}
 				haveTypes, d.Types = true, types
-			case "sendrecv", "accept-wrapped-types", "max-size", "connection":
+			case "sendrecv", "accept-wrapped-types", "max-size", "connection", "fingerprint":
 				// of no use to a relay that rewrites the stream
 			default:
 				return d, unsupported("the attribute " + name)
@@ -168,6 +167,8 @@ func ParseSDP(doc string) (SDP, error) {
 		return d, unsupported("no message stream")
 	case !havePath:
 		return d, malformedSDP("no path")
+	case d.Path[0].Secure != d.Secure:
+		return d, malformedSDP("the protocol and the path disagree on being secure")
 	case !haveSetup:
 		return d, malformedSDP("no setup")
 	}
@@ -188,7 +189,11 @@ func (d SDP) Render(host string, port int, path URI, setup string, types []strin
 	b.WriteString("s=-\r\n")
 	fmt.Fprintf(&b, "c=IN %s %s\r\n", fam, host)
 	b.WriteString("t=0 0\r\n")
-	fmt.Fprintf(&b, "m=message %d TCP/MSRP *\r\n", port)
+	proto := "TCP/MSRP"
+	if path.Secure {
+		proto = "TCP/TLS/MSRP"
+	}
+	fmt.Fprintf(&b, "m=message %d %s *\r\n", port, proto)
 	if len(types) > 0 {
 		b.WriteString("a=accept-types:" + strings.Join(types, " ") + "\r\n")
 	}

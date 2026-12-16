@@ -14,6 +14,12 @@ import (
 // MSRPConfigFile is the generated name of the sidecar's configuration.
 const MSRPConfigFile = "osbc-msrp.json"
 
+// MSRPCertFile and MSRPKeyFile are the sidecar's copies of the certificate and key it presents on MSRPS.
+const (
+	MSRPCertFile = msrp.ServiceCertFile
+	MSRPKeyFile  = msrp.ServiceKeyFile
+)
+
 // msrpSidecarConfig is the file the sidecar reads: the section's values (with their defaults) and the relay's port on every service address of the SBC.
 func msrpSidecarConfig(c config.Config) (string, error) {
 	m := c.MSRP
@@ -21,9 +27,28 @@ func msrpSidecarConfig(c config.Config) (string, error) {
 	for _, a := range c.Listen.All() {
 		sc.Listen = append(sc.Listen, net.JoinHostPort(a, strconv.Itoa(m.RelayPort())))
 	}
+	if m.Secure() {
+		relay := tlsContext(c, m.TLSContext)
+		sc.TLS = &msrp.ServiceTLS{Port: m.SecurePort(), MinVersion: relay.MinVersion, Callers: msrp.ServiceAuthority{CAFile: relay.CAFile}}
+		for _, t := range c.Trunks {
+			if t.MSRPTLSContext != "" {
+				sc.TLS.Trunks = append(sc.TLS.Trunks, msrp.ServiceAuthority{Name: t.MSRPTLSContext, CAFile: tlsContext(c, t.MSRPTLSContext).CAFile})
+			}
+		}
+	}
 	return sc.Marshal()
 }
 
 // msrpQueryTimeoutMS is how long a SIP worker waits for the relay on the loopback when LoST is not in use (which has its own, longer wait): the relay answers in
 // milliseconds, and one that hangs must not hold the workers that 911 voice needs.
 const msrpQueryTimeoutMS = 750
+
+// tlsContext is the context of that name, or one with no files.
+func tlsContext(c config.Config, name string) config.TLSContext {
+	for _, t := range c.TLSContexts {
+		if t.Name == name {
+			return t
+		}
+	}
+	return config.TLSContext{}
+}

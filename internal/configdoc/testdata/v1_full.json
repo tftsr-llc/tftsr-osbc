@@ -228,7 +228,9 @@
       "content_types": [
         "text/plain",
         "message/imdn+xml"
-      ]
+      ],
+      "tls_context": "msrp-relay",
+      "tls_port": 2901
     },
     "number_rules": [
       {
@@ -339,6 +341,16 @@
         "crl_urls": [
           "http://crl.example.net/ca.crl"
         ]
+      },
+      {
+        "name": "msrp-relay",
+        "certificate_file": "/etc/osbc/tls/msrp.crt",
+        "private_key_file": "/etc/osbc/tls/msrp.key",
+        "ca_file": "/etc/osbc/tls/msrp-callers.pem"
+      },
+      {
+        "name": "carrier-msrp",
+        "ca_file": "/etc/osbc/tls/carrier-msrp-ca.pem"
       }
     ],
     "trunks": [
@@ -372,6 +384,7 @@
           "sip:psap@esrp.example.com"
         ],
         "msrp": true,
+        "msrp_tls_context": "carrier-msrp",
         "emergency_request_uri": "rewrite"
       },
       {

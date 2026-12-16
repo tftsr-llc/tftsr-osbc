@@ -21,11 +21,17 @@ type MSRP struct {
 	MaxMessageBytes int `json:"max_message_bytes,omitempty"`
 	// ContentTypes are the media types that cross, without parameters, in lower case. Default: text/plain, application/im-iscomposing+xml, message/imdn+xml.
 	ContentTypes []string `json:"content_types,omitempty"`
+	// TLSContext turns MSRPS on (TLS on both legs of a session): it names the context whose certificate the relay presents, and whose ca_file is the authority
+	// the callers' certificates must chain to. It is the relay's own, not one the SIP listener or a trunk uses. Without it the relay carries plain MSRP only.
+	TLSContext string `json:"tls_context,omitempty"`
+	// TLSPort is the port of the secure listener at each service address. Default 2856.
+	TLSPort int `json:"tls_port,omitempty"`
 }
 
 // MSRP defaults and bounds.
 const (
 	DefaultMSRPPort         = 2855
+	DefaultMSRPSPort        = 2856
 	DefaultMSRPSessions     = 2048
 	MaxMSRPSessions         = 100000
 	DefaultMSRPMessageBytes = 65536
@@ -48,6 +54,12 @@ func (MSRP) ControlAddr() string { return MSRPControl }
 
 // RelayPort is the relay's port, applying the default.
 func (m MSRP) RelayPort() int { return orDefault(m.Port, DefaultMSRPPort) }
+
+// Secure says whether the relay carries MSRPS.
+func (m MSRP) Secure() bool { return m.TLSContext != "" }
+
+// SecurePort is the port of the secure listener, applying the default.
+func (m MSRP) SecurePort() int { return orDefault(m.TLSPort, DefaultMSRPSPort) }
 
 // SessionLimit is the most sessions, applying the default.
 func (m MSRP) SessionLimit() int { return orDefault(m.MaxSessions, DefaultMSRPSessions) }
@@ -77,6 +89,11 @@ func (c Config) validateMSRP() error {
 	if m == nil {
 		if used {
 			return bad("a trunk has msrp set: that needs the relay (an msrp section)")
+		}
+		for _, t := range c.Trunks {
+			if t.MSRPTLSContext != "" {
+				return bad("trunk %q has msrp_tls_context: that needs the relay (an msrp section)", t.Name)
+			}
 		}
 		return nil
 	}
@@ -129,5 +146,113 @@ func (c Config) validateMSRP() error {
 		}
 		seen[t] = true
 	}
+	return c.validateMSRPS()
+}
+
+// validateMSRPS checks MSRPS (TLS on both legs): the relay's context, the port and the trunks' contexts. The contexts are the relay's own and the trunks': a
+// context the SIP side uses is not taken, because its authority is the SIP peers' and what it vouches for there must not be what vouches for a text session.
+func (c Config) validateMSRPS() error {
+	m := c.MSRP
+	ctxs := map[string]TLSContext{}
+	for _, tc := range c.TLSContexts {
+		ctxs[tc.Name] = tc
+	}
+	sip := map[string]bool{c.Listen.TLSContext: c.Listen.TLSContext != ""}
+	for _, t := range c.Trunks {
+		if t.TLSContext != "" {
+			sip[t.TLSContext] = true
+		}
+	}
+	// what a context of MSRPS must be: not the SIP side's, with an authority, and with nothing the relay would ignore (it checks no revocation list and asks no
+	// client policy of its own: it always asks for a certificate)
+	check := func(what, name string) (TLSContext, error) {
+		tc, ok := ctxs[name]
+		switch {
+		case !ok:
+			return tc, bad("%s %q does not name a defined tls context", what, name)
+		case sip[name]:
+			return tc, bad("%s %q is a tls context of the SIP side: MSRPS has contexts of its own", what, name)
+		case tc.CAFile == "":
+			return tc, bad("%s %q has no ca_file: the peers' certificates need an authority to be checked against", what, name)
+		case len(tc.CRLURLs) > 0:
+			return tc, bad("%s %q has crl_urls: a revocation list is not checked for MSRPS, so it would be ignored", what, name)
+		case tc.ClientVerification() != "off":
+			return tc, bad("%s %q sets verify_client: the relay always asks for a certificate, so it would be ignored", what, name)
+		}
+		// by file, not by name: the same files under another context name are the same key and the same authority
+		for _, other := range c.TLSContexts {
+			if other.Name == name {
+				continue
+			}
+			if other.CAFile == tc.CAFile {
+				return tc, bad("%s %q has the ca_file of the tls context %q: MSRPS has authorities of its own", what, name, other.Name)
+			}
+			if tc.PrivateKeyFile != "" && other.PrivateKeyFile == tc.PrivateKeyFile {
+				return tc, bad("%s %q has the private_key_file of the tls context %q: the relay is given no key that anything else uses", what, name, other.Name)
+			}
+		}
+		if l := c.I3Logging; l != nil && tc.PrivateKeyFile != "" && l.Signing.Key == tc.PrivateKeyFile {
+			return tc, bad("%s %q has the key the logged events are signed with: the relay is given no key that anything else uses", what, name)
+		}
+		return tc, nil
+	}
+	if !m.Secure() {
+		if m.TLSPort != 0 {
+			return bad("msrp: tls_port needs a tls_context")
+		}
+		for _, t := range c.Trunks {
+			if t.MSRPTLSContext != "" {
+				return bad("trunk %q has msrp_tls_context but the msrp section has no tls_context", t.Name)
+			}
+		}
+		return nil
+	}
+	relay, err := check("msrp tls_context", m.TLSContext)
+	if err != nil {
+		return err
+	}
+	if !relay.HasIdentity() {
+		return bad("msrp tls_context %q has no certificate and key: the relay must present one", m.TLSContext)
+	}
+	if m.TLSPort != 0 && (m.TLSPort < 1024 || m.TLSPort > 65535) {
+		return bad("msrp: tls_port must be 1024 to 65535")
+	}
+	sp := m.SecurePort()
+	switch {
+	case sp == m.RelayPort() || sp == 5060 || sp == 5061 || sp == c.Listen.TCPPort || sp == c.Listen.TLSPort || sp == c.Listen.UDPPort || sp == int(netip.MustParseAddrPort(MSRPControl).Port()):
+		return bad("msrp: tls_port must not be the relay's plain port, the control port or a SIP port")
+	case sp >= EphemeralPortMin && sp <= EphemeralPortMax:
+		return bad("msrp: tls_port %d is in the kernel's ephemeral port range %d-%d: an outgoing connection could take it before the relay binds it", sp, EphemeralPortMin, EphemeralPortMax)
+	}
+	byContext := map[string]string{} // a trunk context -> the trunk that has it
+	byCA := map[string]string{ca(relay): "the relay's own"}
+	for _, t := range c.Trunks {
+		if t.MSRPTLSContext == "" {
+			continue
+		}
+		if !t.MSRP {
+			return bad("trunk %q has msrp_tls_context but not msrp", t.Name)
+		}
+		if t.MSRPTLSContext == m.TLSContext {
+			return bad("trunk %q: msrp_tls_context is the relay's own context, which vouches for the callers", t.Name)
+		}
+		tc, err := check("trunk "+strconv.Quote(t.Name)+" msrp_tls_context", t.MSRPTLSContext)
+		if err != nil {
+			return err
+		}
+		if tc.CertificateFile != "" || tc.PrivateKeyFile != "" || tc.MinVersion != "" {
+			return bad("trunk %q: msrp_tls_context %q may have a ca_file only: the relay presents its own certificate and takes its min_version from its own context, so the rest would be ignored", t.Name, t.MSRPTLSContext)
+		}
+		if other, dup := byContext[t.MSRPTLSContext]; dup {
+			return bad("trunks %q and %q have the same msrp_tls_context: each trunk is its own peer and has its own", other, t.Name)
+		}
+		byContext[t.MSRPTLSContext] = t.Name
+		if other, dup := byCA[ca(tc)]; dup {
+			return bad("trunk %q: msrp_tls_context %q has the ca_file of %s: each peer has an authority of its own", t.Name, t.MSRPTLSContext, other)
+		}
+		byCA[ca(tc)] = "trunk " + strconv.Quote(t.Name)
+	}
 	return nil
 }
+
+func ca(tc TLSContext) string { return tc.CAFile }
