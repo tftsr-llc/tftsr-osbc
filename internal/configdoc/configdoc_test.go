@@ -79,7 +79,7 @@ func full() config.Config {
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
 		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
-	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901}
+	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901, Files: &config.MSRPFiles{ContentTypes: []string{"image/jpeg"}, MaxBytes: 1 << 20, BytesPerSecond: 1 << 20, TotalBytesPerSecond: 1 << 23}}
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
@@ -928,6 +928,18 @@ func TestAnExportMadeBeforeMSRPSStillImports(t *testing.T) {
 	}
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.MSRP == nil || res.Config.MSRP.TLSContext != "" || res.Config.MSRP.TLSPort != 0 || res.Config.Trunks[0].MSRPTLSContext != "" {
+		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+}
+
+// The golden document of the format before files crossed still imports: its msrp section has none, so none cross.
+func TestAnExportMadeBeforeMSRPFilesStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_msrp_files.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.MSRP == nil || res.Config.MSRP.Files != nil || res.Config.MSRP.TLSContext == "" {
 		t.Fatalf("%v %+v", err, res.Config.MSRP)
 	}
 }

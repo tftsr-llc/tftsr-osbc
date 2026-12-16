@@ -127,3 +127,15 @@ func TestTheSidecarIsToldWhereTheRevocationListsAreKept(t *testing.T) {
 		t.Errorf("%+v", sc.TLS)
 	}
 }
+
+func TestTheSidecarIsToldItsFileTypes(t *testing.T) {
+	c := msrpRenderConfig()
+	if sc := msrpTemplate(t, msrpFiles(t, c)[MSRPConfigFile]); len(sc.FileTypes) != 0 || sc.MaxFileBytes != 0 {
+		t.Errorf("files without asking: %+v", sc)
+	}
+	c.MSRP.Files = &config.MSRPFiles{ContentTypes: []string{"image/jpeg"}, MaxBytes: 5 << 20, BytesPerSecond: 1 << 17, TotalBytesPerSecond: 1 << 22}
+	sc := msrpTemplate(t, msrpFiles(t, c)[MSRPConfigFile])
+	if len(sc.FileTypes) != 1 || sc.FileTypes[0] != "image/jpeg" || sc.MaxFileBytes != 5<<20 || sc.FileBytesPerSecond != 1<<17 || sc.FileBytesPerSecondAll != 1<<22 {
+		t.Errorf("%+v", sc)
+	}
+}

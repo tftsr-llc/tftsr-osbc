@@ -171,6 +171,18 @@ func intersect(a, b []string) []string {
 	return out
 }
 
+// fileOK says whether what a description says of a file may cross: nothing where no files do, and a type and a size the relay would take.
+func (c *calls) fileOK(d SDP) bool {
+	if d.Direction == "" && len(d.File) == 0 {
+		return true
+	}
+	if len(c.r.cfg.FileTypes) == 0 {
+		return false
+	}
+	mt, size := d.fileOf()
+	return (mt == "" || slices.Contains(c.r.cfg.FileTypes, mt) || slices.Contains(c.r.cfg.ContentTypes, mt)) && size <= c.r.cfg.MaxFile
+}
+
 func readSDP(w http.ResponseWriter, req *http.Request) (string, bool) {
 	if mt, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";"); strings.TrimSpace(strings.ToLower(mt)) != "application/sdp" {
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
@@ -287,12 +299,17 @@ func (c *calls) offer(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusUnprocessableEntity)
 		return
 	}
+	carried := append(slices.Clone(c.r.cfg.ContentTypes), c.r.cfg.FileTypes...)
 	types := d.Types
 	if len(types) == 0 {
-		types = c.r.cfg.ContentTypes
+		types = carried
 	}
-	if types = intersect(types, c.r.cfg.ContentTypes); len(types) == 0 {
+	if types = intersect(types, carried); len(types) == 0 {
 		fail(http.StatusUnprocessableEntity) // nothing the caller sends is a type the relay carries
+		return
+	}
+	if !c.fileOK(d) {
+		fail(http.StatusUnprocessableEntity)
 		return
 	}
 	// the role: a caller that connects (active, or actpass, which the relay answers as it wishes) is accepted; a passive one is connected to
@@ -358,7 +375,7 @@ func (c *calls) answer(w http.ResponseWriter, req *http.Request) {
 	}
 	d, err := ParseSDP(doc)
 	// the relay offered passive: the trunk connects, so its role must be active, and a type it accepts must be one that was offered
-	if err != nil || d.Setup != "active" {
+	if err != nil || d.Setup != "active" || !c.fileOK(d) {
 		s.Close()
 		fail(http.StatusUnprocessableEntity)
 		return

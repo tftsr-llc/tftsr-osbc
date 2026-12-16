@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,39 @@ var (
 	sdpDigits    = regexp.MustCompile(`^[0-9]{1,20}$`)
 )
 
+// The attributes of a file transfer (RFC 5547) that cross, each in a strict form: they go into the other side's description as they are. file-icon is not among
+// them (it names a part of the message, which is not passed on).
+var sdpFileAttrs = map[string]*regexp.Regexp{
+	"file-selector":    regexp.MustCompile(`^(name:"[^"]{1,255}"|type:[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}|size:[0-9]{1,15}|hash:[a-z0-9-]{1,16}:[0-9A-F]{2}(:[0-9A-F]{2}){0,63})( (name:"[^"]{1,255}"|type:[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}|size:[0-9]{1,15}|hash:[a-z0-9-]{1,16}:[0-9A-F]{2}(:[0-9A-F]{2}){0,63})){0,3}$`),
+	"file-transfer-id": regexp.MustCompile(`^[A-Za-z0-9.+_-]{1,64}$`),
+	"file-disposition": regexp.MustCompile(`^(render|attachment|session)$`),
+	"file-date":        regexp.MustCompile(`^(creation|modification|read):"[A-Za-z0-9 ,:+-]{1,40}"( (creation|modification|read):"[A-Za-z0-9 ,:+-]{1,40}"){0,2}$`),
+	"file-range":       regexp.MustCompile(`^[0-9]{1,15}-([0-9]{1,15}|\*)$`),
+}
+
+var (
+	sdpFileType = regexp.MustCompile(`(^| )type:([^ ]+)`)
+	sdpFileSize = regexp.MustCompile(`(^| )size:([0-9]+)`)
+)
+
+// fileOf is the media type and the size the file selector says, "" and 0 where it says none. The name is taken out first: it may hold anything.
+func (d SDP) fileOf() (mt string, size int64) {
+	for _, a := range d.File {
+		if v, ok := strings.CutPrefix(a, "file-selector:"); ok {
+			v = sdpFileName.ReplaceAllString(v, "")
+			if m := sdpFileType.FindStringSubmatch(v); m != nil {
+				mt = m[2]
+			}
+			if m := sdpFileSize.FindStringSubmatch(v); m != nil {
+				size, _ = strconv.ParseInt(m[2], 10, 64)
+			}
+		}
+	}
+	return mt, size
+}
+
+var sdpFileName = regexp.MustCompile(`name:"[^"]*"`)
+
 // SDP is the one MSRP stream of a session description, as far as the relay reads it. Everything else of the document is dropped: what the relay sends on is
 // made of its own values (Render).
 type SDP struct {
@@ -36,6 +70,9 @@ type SDP struct {
 	Setup           string   // active, passive or actpass
 	Types           []string // a=accept-types, none when the line is absent
 	Secure          bool     // TCP/TLS/MSRP with an msrps path (MSRPS); otherwise TCP/MSRP with an msrp path
+	// Direction is sendonly or recvonly ("" for both ways), and File the attributes of a file transfer, "name:value" in their order.
+	Direction string
+	File      []string
 }
 
 func unsupported(why string) error  { return fmt.Errorf("%w: %s", ErrUnsupportedSDP, why) }
@@ -149,6 +186,17 @@ func ParseSDP(doc string) (SDP, error) {
 					}
 				}
 				haveTypes, d.Types = true, types
+			case "sendonly", "recvonly":
+				if arg != "" || d.Direction != "" {
+					return d, malformedSDP("the direction")
+				}
+				d.Direction = name
+			case "file-selector", "file-transfer-id", "file-disposition", "file-date", "file-range":
+				if !sdpFileAttrs[name].MatchString(arg) || slices.ContainsFunc(d.File, func(a string) bool { return strings.HasPrefix(a, name+":") }) {
+					return d, malformedSDP(name)
+				}
+				d.File = append(d.File, val)
+			case "file-icon":
 			case "sendrecv", "accept-wrapped-types", "max-size", "connection", "fingerprint":
 				// of no use to a relay that rewrites the stream
 			default:
@@ -199,5 +247,11 @@ func (d SDP) Render(host string, port int, path URI, setup string, types []strin
 	}
 	b.WriteString("a=path:" + path.String() + "\r\n")
 	b.WriteString("a=setup:" + setup + "\r\n")
+	if d.Direction != "" {
+		b.WriteString("a=" + d.Direction + "\r\n")
+	}
+	for _, a := range d.File {
+		b.WriteString("a=" + a + "\r\n")
+	}
 	return b.String()
 }

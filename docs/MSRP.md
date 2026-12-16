@@ -145,10 +145,32 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
   refuses as revoked, and why it cannot read a list file. A list it cannot read, or one the installer keeps and the relay
   does not hold, is the alarm `msrp.revocation.unchecked`.
 
+## Files (RCS)
+
+Files cross only where `msrp.files` says so: `content_types` of their own and `max_bytes`, the most of one file. Both are required. The types are offered in
+the descriptions beside the content types and are accepted by the same rules; a type cannot be in both lists, and `message/*`, `multipart/*` and
+`application/sdp` are refused, because nothing looks at what is inside them.
+
+- **One type to a message.** A message keeps the media type of its first chunk (415 otherwise), so a text cannot borrow the file's size.
+- **Pace, not refusal.** A file is many chunks sent without waiting. They are not counted among the requests of the session: each leg may send 256 chunks a
+  second, and a faster sender is made to wait (its connection is read no faster). The chunks have room of their own for answers that are waited for, so a
+  file does not use what a text may send. Frames stay at 64 KiB at most.
+- **Bytes are paced too:** `bytes_per_second` for each side of a session (default 1 MiB) and `total_bytes_per_second` for the relay (default 8 MiB), so that
+  files do not fill the link the emergency texts use. A side that is faster than its own pace waits. No side waits for the
+  relay's budget: when other sessions have used it, the chunk is refused (403) and so are the later chunks of that file (413), so that one caller's text is
+  never held up behind other callers' files.
+  Set `total_bytes_per_second` for the files that may go at once: beyond it they fail rather than slow down (with the defaults, above about eight).
+- **Delivery reports have their own room** on each side. A file's reports never use up the requests the other side may send its texts with. A side may report as often as the chunks of a
+  file come only after a file was sent to it.
+- **The description of the file** (RFC 5547) crosses: `a=sendonly` or `recvonly`, `file-selector`, `file-transfer-id`, `file-disposition`, `file-date` and
+  `file-range`, each in a strict form; `file-icon` is dropped. A selector's type must be one that crosses and its size within `max_bytes`. Without
+  `msrp.files` any of these makes the offer refused (488). The file's name is passed on as it is, like the text of a message.
+- **Not built:** files by HTTP, which are not this relay's.
+
 ## Not built yet (the next slices, in this order)
 
 1. (done: the section, the licence gate, the unit, the guard table, the image entries, the apply and the firewall port)
 2. (done: the call interface and the signalling script, for one MSRP stream)
-3. (done: MSRPS and its revocation lists.) Still to come: a `file` policy for RCS (content types and sizes on purpose).
+3. (done: MSRPS, its revocation lists and the file policy.)
 4. Audio and MSRP in one call.
 5. (done: alarms and metrics, see [ALARMS.md](ALARMS.md#msrp-relay) and [MONITORING.md](MONITORING.md).)

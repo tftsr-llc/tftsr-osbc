@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,12 @@ type ServiceConfig struct {
 	MaxMessageBytes int64 `json:"max_message_bytes,omitempty"`
 	// ContentTypes are the media types that cross; none is the relay's default.
 	ContentTypes []string `json:"content_types,omitempty"`
+	// FileTypes are the media types of files, which cross up to MaxFileBytes each; both or neither.
+	FileTypes    []string `json:"file_types,omitempty"`
+	MaxFileBytes int64    `json:"max_file_bytes,omitempty"`
+	// FileBytesPerSecond and FileBytesPerSecondAll pace files (0: the defaults).
+	FileBytesPerSecond    int64 `json:"file_bytes_per_second,omitempty"`
+	FileBytesPerSecondAll int64 `json:"file_bytes_per_second_all,omitempty"`
 	// TLS is the secure side (MSRPS); nil: the relay carries plain MSRP only.
 	TLS *ServiceTLS `json:"tls,omitempty"`
 }
@@ -128,6 +135,25 @@ func (c ServiceConfig) validate(installed bool) error {
 	for _, t := range c.ContentTypes {
 		if !serviceMediaType.MatchString(t) {
 			return fmt.Errorf("content_types: %q is not a plain media type", t)
+		}
+	}
+	if (len(c.FileTypes) == 0) != (c.MaxFileBytes == 0) || c.MaxFileBytes < 0 || c.MaxFileBytes > maxMessageLimit {
+		return errors.New("file_types and max_file_bytes come together, and max_file_bytes is in range")
+	}
+	if len(c.ContentTypes)+len(c.FileTypes) > maxContentTypes {
+		return errors.New("too many types")
+	}
+	if !paceOK(c.FileBytesPerSecond) || !paceOK(c.FileBytesPerSecondAll) || (len(c.FileTypes) == 0 && (c.FileBytesPerSecond != 0 || c.FileBytesPerSecondAll != 0)) {
+		return errors.New("the paces of files are 64 KiB to 1 GiB a second and come with file_types")
+	}
+	texts := c.ContentTypes
+	if len(texts) == 0 {
+		texts = DefaultConfig.ContentTypes
+	}
+	for _, t := range c.FileTypes {
+		major, _, _ := strings.Cut(t, "/")
+		if !serviceMediaType.MatchString(t) || slices.Contains(texts, t) || major == "message" || major == "multipart" || t == "application/sdp" {
+			return fmt.Errorf("file_types: %q is not a plain media type of its own", t)
 		}
 	}
 	return c.validateTLS(installed, ctl.Port(), seen)
@@ -318,3 +344,6 @@ func ParseServiceConfig(r io.Reader) (ServiceConfig, error) {
 	}
 	return c, c.Validate()
 }
+
+// paceOK says whether a pace of files is one the relay takes: none (the default), or 64 KiB to 1 GiB a second.
+func paceOK(v int64) bool { return v == 0 || (v >= 64<<10 && v <= 1<<30) }

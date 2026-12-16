@@ -194,3 +194,43 @@ func TestTheStatusFileIsWrittenWhileTheRelayRuns(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+func TestTheFileTypesOfTheConfigurationCross(t *testing.T) {
+	laxParse(t)
+	p, ctl, _, _, _, _ := secureConfig(t, true)
+	b, err := os.ReadFile(p) //nolint:gosec // a file of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(string(b), `"control"`, `"file_types":["image/jpeg"],"max_file_bytes":1000,"control"`, 1)
+	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil { //nolint:gosec // the file of the test, read and written back
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	var out, errb bytes.Buffer
+	go func() { done <- realMain(ctx, []string{"run", "-config", p}, &out, &errb) }()
+	offer := "v=0\r\no=a 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=message 40001 TCP/TLS/MSRP *\r\na=accept-types:image/jpeg\r\na=path:msrps://127.0.0.1:40001/s1;tcp\r\na=setup:active\r\n"
+	var body strings.Builder
+	for range 100 {
+		req, _ := http.NewRequestWithContext(ctx, "POST", "http://"+ctl+"/v1/calls", strings.NewReader(offer))
+		for k, v := range map[string]string{"Content-Type": "application/sdp", "X-Caller-Source": "127.0.0.1", "X-Caller-Local": "127.0.0.1", "X-Trunk-Allow": "127.0.0.1", "X-Trunk-Local": "127.0.0.1", "X-Trunk-TLS": "psap"} {
+			req.Header.Set(k, v)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			buf := make([]byte, 4096)
+			n, _ := resp.Body.Read(buf)
+			body.Write(buf[:n])
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	if rc := <-done; rc != 0 {
+		t.Fatalf("rc %d: %s", rc, errb.String())
+	}
+	if !strings.Contains(body.String(), "a=accept-types:image/jpeg") {
+		t.Errorf("%q", body.String())
+	}
+}

@@ -3,11 +3,13 @@
 package config
 
 import (
+	"cmp"
 	"net"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // MSRP is the relay of text-to-911 and RCS sessions (RFC 4975; docs/MSRP.md). The section being present turns it on; a trunk takes MSRP sessions when it
@@ -21,12 +23,33 @@ type MSRP struct {
 	MaxMessageBytes int `json:"max_message_bytes,omitempty"`
 	// ContentTypes are the media types that cross, without parameters, in lower case. Default: text/plain, application/im-iscomposing+xml, message/imdn+xml.
 	ContentTypes []string `json:"content_types,omitempty"`
+	// Files, when set, lets files cross (RCS): media types of their own with a size of their own. Without it only the content types cross.
+	Files *MSRPFiles `json:"files,omitempty"`
 	// TLSContext turns MSRPS on (TLS on both legs of a session): it names the context whose certificate the relay presents, and whose ca_file is the authority
 	// the callers' certificates must chain to. It is the relay's own, not one the SIP listener or a trunk uses. Without it the relay carries plain MSRP only.
 	TLSContext string `json:"tls_context,omitempty"`
 	// TLSPort is the port of the secure listener at each service address. Default 2856.
 	TLSPort int `json:"tls_port,omitempty"`
 }
+
+// MSRPFiles are the files the relay carries. Both fields are required.
+type MSRPFiles struct {
+	// ContentTypes are the media types of the files, without parameters, in lower case.
+	ContentTypes []string `json:"content_types"`
+	// MaxBytes is the most bytes of one file.
+	MaxBytes int `json:"max_bytes"`
+	// BytesPerSecond paces the files of one side of a session (default 1 MiB), TotalBytesPerSecond those of all sessions (default 8 MiB).
+	BytesPerSecond      int `json:"bytes_per_second,omitempty"`
+	TotalBytesPerSecond int `json:"total_bytes_per_second,omitempty"`
+}
+
+// The bounds and defaults of the paces of files (the defaults are the relay's).
+const (
+	minMSRPFileRate          = 64 << 10
+	maxMSRPFileRate          = 1 << 30
+	defaultMSRPFileRate      = 1 << 20
+	defaultMSRPFileRateTotal = 8 << 20
+)
 
 // MSRP defaults and bounds.
 const (
@@ -146,7 +169,52 @@ func (c Config) validateMSRP() error {
 		}
 		seen[t] = true
 	}
+	if err := c.validateMSRPFiles(); err != nil {
+		return err
+	}
 	return c.validateMSRPS()
+}
+
+// validateMSRPFiles checks the files: types of their own that are not containers (nothing looks inside one, and the headers in it can hold addresses), and a
+// size. With the content types they must fit a description.
+func (c Config) validateMSRPFiles() error {
+	f := c.MSRP.Files
+	if f == nil {
+		return nil
+	}
+	if len(f.ContentTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > MaxMSRPMessageBytes {
+		return bad("msrp: files needs content_types and a max_bytes of 1 to %d", MaxMSRPMessageBytes)
+	}
+	for _, v := range []int{f.BytesPerSecond, f.TotalBytesPerSecond} {
+		if v != 0 && (v < minMSRPFileRate || v > maxMSRPFileRate) {
+			return bad("msrp: files: a pace is %d to %d bytes a second", minMSRPFileRate, maxMSRPFileRate)
+		}
+	}
+	if cmp.Or(f.BytesPerSecond, defaultMSRPFileRate) > cmp.Or(f.TotalBytesPerSecond, defaultMSRPFileRateTotal) {
+		return bad("msrp: files: bytes_per_second is not above total_bytes_per_second")
+	}
+	all := append(c.MSRP.Types(), f.ContentTypes...)
+	total := 0
+	for _, t := range all {
+		total += len(t) + 1
+	}
+	if len(all) > MaxMSRPContentTypes || total > MaxMSRPTypesBytes {
+		return bad("msrp: the content types and the file types together are at most %d, of %d bytes", MaxMSRPContentTypes, MaxMSRPTypesBytes)
+	}
+	seen := map[string]bool{}
+	for _, t := range c.MSRP.Types() {
+		seen[t] = true
+	}
+	for _, t := range f.ContentTypes {
+		if !mediaType.MatchString(t) || seen[t] {
+			return bad("msrp: files: content_types must be media types in lower case, without parameters or wildcards, and not among the content_types of the messages")
+		}
+		if major, _, _ := strings.Cut(t, "/"); major == "message" || major == "multipart" || t == "application/sdp" {
+			return bad("msrp: files: %q holds headers or descriptions of its own that are not looked at", t)
+		}
+		seen[t] = true
+	}
+	return nil
 }
 
 // validateMSRPS checks MSRPS (TLS on both legs): the relay's context, the port and the trunks' contexts. The contexts are the relay's own and the trunks': a

@@ -24,6 +24,10 @@ const (
 func msrpSidecarConfig(c config.Config) (string, error) {
 	m := c.MSRP
 	sc := msrp.ServiceConfig{Control: m.ControlAddr(), MaxSessions: m.SessionLimit(), MaxMessageBytes: int64(m.MessageLimit()), ContentTypes: m.Types()}
+	if f := m.Files; f != nil {
+		sc.FileTypes, sc.MaxFileBytes = f.ContentTypes, int64(f.MaxBytes)
+		sc.FileBytesPerSecond, sc.FileBytesPerSecondAll = int64(f.BytesPerSecond), int64(f.TotalBytesPerSecond)
+	}
 	for _, a := range c.Listen.All() {
 		sc.Listen = append(sc.Listen, net.JoinHostPort(a, strconv.Itoa(m.RelayPort())))
 	}
