@@ -113,11 +113,18 @@ func TestRelayingTheTextOfAnAudioCallNeverCostsTheAudio(t *testing.T) {
 			t.Errorf("%s: relayed at %d", name, mix)
 		}
 	}
-	// a changed stream is refused before the media relay is given the new offer
-	relay := block(t, all, "route[RELAY] {")
-	same, media := strings.Index(relay, "route(MSRP_SAME);"), strings.Index(relay, "rtpengine_manage(")
-	if same < 0 || same > media {
-		t.Errorf("checked at %d, the media relay at %d", same, media)
+	// a changed stream ends the text once the offer's audio was carried, and refuses nothing
+	mix := scriptRoute(t, f, "MSRP_MIX")
+	for _, want := range []string{"$var(msgfp) != $dlg_var(mix_c)", "$var(msgfp) != $dlg_var(mix_t)", "$dlg_var(mix_pend) = $var(msgfrom) + \":\" + $cs;"} {
+		if !strings.Contains(mix, want) {
+			t.Errorf("no %q in route[MSRP_MIX]", want)
+		}
+	}
+	// the text ends when the other offer is accepted, and a session ended meanwhile is given to nobody
+	replies := scriptRoute(t, f, "MSRP_MIX_REPLY")
+	pend, end := strings.Index(replies, "$dlg_var(mix_pend)"), strings.Index(replies, "route(MSRP_END);")
+	if pend < 0 || end < pend || !strings.Contains(replies, `$var(msgsec) != "" && $dlg_var(msrp_mix) == "1"`) {
+		t.Errorf("pending at %d, ended at %d", pend, end)
 	}
 	// a relay that did not answer is not asked again for a while
 	try := scriptRoute(t, f, "MSRP_TRY")

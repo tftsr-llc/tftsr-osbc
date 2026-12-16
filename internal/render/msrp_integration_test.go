@@ -137,7 +137,7 @@ func TestTheTextOfAnAudioCallCrossesTheRelay(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.settles(0)
-	s.textDeclined(0)
+	s.textDeclined(1) // the changed stream at the end
 }
 
 // A call that moves to another destination takes a text session of its own there, or none, as the destination takes MSRP.

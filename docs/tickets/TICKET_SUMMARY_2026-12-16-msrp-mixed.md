@@ -6,7 +6,7 @@ A call offering audio and an MSRP stream was refused (488), so text that could n
 ## Acceptance Criteria
 - Audio goes ahead whatever the text: no `msrp` section, trunk without the flag, relay down.
 - To a trunk that takes MSRP the text is relayed; otherwise the stream is declined (port 0) in its place. Holds and refreshes from either side keep working.
-- A hung relay delays one call once; a changed stream is refused with 488; a call moved to another trunk takes a new text session.
+- A hung relay delays one call once; a changed stream ends the text and the offer's audio goes through; a call moved to another trunk takes a new text session.
 - Neither side is given the other's address.
 - A call carried without its text is counted once and raises `msrp.text.declined`.
 - Every other byte crosses as it was sent, and nothing unchecked leaves the SBC.

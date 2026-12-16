@@ -40,7 +40,7 @@ func relayed(b, otherSession string, otherPort int) (msrp.SDP, string) {
 }
 
 // msrpMixedRelayed: audio and MSRP to a trunk that takes it. Each side is given the relay's stream in the other's place, text crosses both ways, the stream
-// stays as it is through holds from either side, a changed one is refused with the call left as it was, and the session ends with the call.
+// stays as it is through holds from either side, and a changed one ends the text while the offer's audio goes through.
 func (e *env) msrpMixedRelayed() string {
 	const audio, audioHeld = "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n", "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendonly\r\n"
 	callerDoc := msrpDoc(e.ip, msrpCallerPort, "callersess", "active")
@@ -111,15 +111,6 @@ func (e *env) msrpMixedRelayed() string {
 	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmr", 2, []string{rr}, ""))
 	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
 
-	// another stream in a later offer is refused, and the call stays as it was
-	c.sdpBody = msrpDoc(e.ip, msrpCallerPort+1, "othersess", "active") + audio
-	e.caller.send(sbcPort, c.request("INVITE", inDialog, "ttmr", 3, []string{rr}, ""))
-	st := firstLine(e.caller.recvMatching(3*time.Second, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 ") && !strings.HasPrefix(m, "SIP/2.0 1") }))
-	if !strings.HasPrefix(st, "SIP/2.0 488") || e.trunk.recvMatching(300*time.Millisecond, isRequest("INVITE")) != "" {
-		return "FAIL a changed stream: " + st
-	}
-	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmr", 3, []string{rr}, ""))
-
 	// a hold from the trunk
 	e.trunk.send(sbcPort, e.trunkInvite(inv, "ttmr", answer+"a=sendonly\r\n"))
 	held := e.caller.recvMatching(3*time.Second, isRequest("INVITE"))
@@ -138,7 +129,48 @@ func (e *env) msrpMixedRelayed() string {
 		return "FAIL after the holds: " + w
 	}
 
-	e.caller.send(sbcPort, c.request("BYE", inDialog, "ttmr", 4, []string{rr}, ""))
+	// an offer with another stream that the trunk refuses changes nothing: the session stands
+	c.sdpBody = msrpDoc(e.ip, msrpCallerPort+1, "othersess", "active") + audioHeld
+	e.caller.send(sbcPort, c.request("INVITE", inDialog, "ttmr", 3, []string{rr}, ""))
+	refused := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if refused == "" {
+		return "FAIL the offer to be refused did not arrive"
+	}
+	e.trunkReply(refused, "488 Not Acceptable Here", "ttmr", false)
+	if e.caller.recvMatching(3*time.Second, isStatus("488")) == "" {
+		return "FAIL the caller got no 488"
+	}
+	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmr", 3, []string{rr}, ""))
+	if w := says(); w != "" {
+		return "FAIL after a refused offer: " + w
+	}
+
+	// another stream in a later offer ends the text, and the offer's audio goes through as any other
+	c.sdpBody = msrpDoc(e.ip, msrpCallerPort+1, "othersess", "active") + audioHeld
+	e.caller.send(sbcPort, c.request("INVITE", inDialog, "ttmr", 4, []string{rr}, ""))
+	moved := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
+	if b := bodyOf(moved); !strings.Contains(b, "m=message 0 ") || strings.Contains(b, "msrp://") || !strings.Contains(b, "a=sendonly") {
+		return fmt.Sprintf("FAIL the changed offer at the trunk: %q %s", b, firstLine(e.caller.recvMatching(time.Second, isStatus("4"))))
+	}
+	e.trunkReplyBody(moved, "200 OK", "ttmr", "v=0\r\no=- 2 3 IN IP4 "+e.ip+"\r\ns=-\r\nc=IN IP4 "+e.ip+"\r\nt=0 0\r\n"+msrpDeclined+"m=audio 45000 RTP/AVP 0\r\na=recvonly\r\n")
+	okMoved := e.caller.recvMatching(3*time.Second, isStatus("200"))
+	if w := declined(bodyOf(okMoved)); w != "" {
+		return "FAIL the answer to the changed offer: " + w
+	}
+	e.caller.send(sbcPort, c.request("ACK", inDialog, "ttmr", 4, []string{rr}, ""))
+	e.trunk.recvMatching(2*time.Second, isRequest("ACK"))
+	// the text ended with it: the connections close
+	_ = cp.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		if _, err := cp.r.ReadByte(); err != nil {
+			if strings.Contains(err.Error(), "timeout") {
+				return "FAIL the caller's text connection stays"
+			}
+			break
+		}
+	}
+
+	e.caller.send(sbcPort, c.request("BYE", inDialog, "ttmr", 5, []string{rr}, ""))
 	bye := e.trunk.recvMatching(3*time.Second, isRequest("BYE"))
 	if bye == "" {
 		return "FAIL the BYE did not arrive"

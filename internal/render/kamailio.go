@@ -1794,22 +1794,9 @@ branch_route[MSRP_MOVED] {
 	}
 }
 
-# route[MSRP_SAME]: a later request of a call whose text is relayed. A message stream that is not the one the relay has is not carried: $var(msgchanged) = 1.
-route[MSRP_SAME] {
-	$var(msgchanged) = 0;
-	if ($dlg_var(msrp_mix) != "1" || !has_totag() || $var(msgfp) == "" || $var(msgfp) =~ "^0 ") {
-		return;
-	}
-	if ($ft == $dlg(from_tag)) {
-		if ($dlg_var(mix_c) != $null && $var(msgfp) != $dlg_var(mix_c)) {
-			$var(msgchanged) = 1;
-		}
-	} else if ($dlg_var(mix_t) != $null && $var(msgfp) != $dlg_var(mix_t)) {
-		$var(msgchanged) = 1;
-	}
-}
-
-# route[MSRP_MIX]: a request's description was carried ($var(msgfrom) sent it). The other side is given the stream the relay wrote for it.
+# route[MSRP_MIX]: a request's description was carried ($var(msgfrom) sent it). The other side is given the stream the relay wrote for it. A later offer with
+# another stream ends the text and nothing else: the offer goes on with the stream declined (the relay cannot follow it, and the audio must change as asked).
+# The session ends when that offer is accepted (route[MSRP_MIX_REPLY]); a refused one leaves the earlier session standing (RFC 3264).
 route[MSRP_MIX] {
 	if (!has_totag()) {
 		if (is_method("INVITE")) {
@@ -1826,6 +1813,18 @@ route[MSRP_MIX] {
 		return;
 	}
 	if ($dlg_var(msrp_mix) != "1" || $var(msgfp) == "" || $var(msgfp) =~ "^0 ") {
+		return;
+	}
+	if (($var(msgfrom) == "c" && $dlg_var(mix_c) != $null && $var(msgfp) != $dlg_var(mix_c)) || ($var(msgfrom) == "t" && $dlg_var(mix_t) != $null && $var(msgfp) != $dlg_var(mix_t))) {
+		if (is_method("ACK")) {
+			# the offer was in the 2xx: there is nothing left to refuse
+			$dlg_var(msrp_mix) = $null;
+			route(TEXT_DECLINED);
+			$var(msid) = $dlg_var(msrp_sid);
+			route(MSRP_END);
+		} else {
+			$dlg_var(mix_pend) = $var(msgfrom) + ":" + $cs;
+		}
 		return;
 	}
 	if ($var(msgfrom) == "c") {
@@ -1845,6 +1844,20 @@ route[MSRP_MIX_REPLY] {
 		return;
 	}
 	$var(msid) = $dlg_var(msrp_sid);
+	# the reply to an offer that changed the stream (the other side's description, to that request): accepted, the text ends
+	if ($var(msgfrom) == "t") {
+		$var(mpendk) = "c:" + $cs;
+	} else {
+		$var(mpendk) = "t:" + $cs;
+	}
+	if ($dlg_var(mix_pend) == $var(mpendk)) {
+		if (status =~ "^2") {
+			$dlg_var(msrp_mix) = $null;
+			route(TEXT_DECLINED);
+			route(MSRP_END);
+		}
+		return;
+	}
 	if ($var(msgfrom) == "t" && $dlg_var(mix_to_c) == $null) {
 		# one reply at a time asks: another (the 200 close behind a 183, a retransmission) waits and is given what it got
 		sht_lock("msrpans=>$var(msid)");
@@ -1863,10 +1876,12 @@ route[MSRP_MIX_REPLY] {
 					$var(msdp) = $(var(mrep){s.decode.hexa});
 					route(MSRP_SECTION);
 				}
-				if ($var(msgsec) != "") {
+				if ($var(msgsec) != "" && $dlg_var(msrp_mix) == "1") {
 					$dlg_var(mix_t) = $var(msgfp);
 					$dlg_var(mix_tt) = $tt;
 					$dlg_var(mix_to_c) = $var(msgsec);
+				} else {
+					$var(msgsec) = ""; # ended meanwhile: nobody is given its stream
 				}
 			}
 			# an early answer without the stream is not yet an answer; a final one without it, or one the relay does not take, is the end of the text
@@ -2157,14 +2172,6 @@ route[RELAY] {
 		route(MSG_CUT);
 	}
 {{- if .MSRP}}
-	# Text relayed beside audio stays the stream it was: a later offer with another is refused, before the media relay is given the offer.
-	if ($var(sdp) == 1 && is_method("INVITE|UPDATE|PRACK")) {
-		route(MSRP_SAME);
-		if ($var(msgchanged) == 1) {
-			sl_send_reply("488", "Not Acceptable Here");
-			exit;
-		}
-	}
 	# The call's first INVITE with an MSRP stream, to a trunk that took the flag: the relay reads the description, checks it and writes the one that goes on.
 	# Any other message with MSRP in it is refused below, as ever.
 	if ($var(sdp) == 1 && is_method("INVITE") && !has_totag() && $var(msrpok) == 1 && $var(multisdp) == 0 && has_body("application/sdp") && $(hdr(Content-Length)[1]) == $null && $(hdr(l)[1]) == $null && $cl == $(rb{s.len}) && $rb =~ "(^|\n)m=message ") {

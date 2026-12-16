@@ -129,8 +129,8 @@ To a trunk with `msrp: true`, and an offer with one message stream, the text is 
 - A query the relay does not answer holds up one call for as long as a query may take (750 ms, 2 s with location routing). For the next 10 s calls with
   audio do not ask it anything: new ones go ahead with the text declined, and a session that would be ended is left for the relay to end (3 minutes without
   an answer, 6 hours without traffic).
-- Holds and refreshes from either side are given the same stream. A later offer with another stream (port or path) is refused with 488 and the call stays as
-  it was. A 2xx with another stream, port 0, or from another fork than the one the relay answered for, ends the session; the audio goes on.
+- Holds and refreshes from either side are given the same stream. A later offer with another stream (port or path) goes on with the stream declined, so
+  that whatever else it changes (a transfer's audio) takes effect, and the session ends when the offer is accepted; a refused offer leaves it standing. A 2xx with another stream, port 0, or from another fork than the one the relay answered for, ends the session; the audio goes on.
 - A call that moves to another trunk before any answer takes a new session there, or none when that trunk has no `msrp: true`. A move to another address of
   the same trunk keeps the session.
 - The session ends with the call.
