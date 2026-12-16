@@ -56,8 +56,16 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
 - `msrp.Control`: JSON over HTTP, for the signalling service. `POST /v1/sessions` (two legs: local host and port, `secure`, `accept`, `peer`, `allow`) answers
   the relay's own `a=path` for each leg; `POST /v1/sessions/{id}/legs/{0|1}/peer`; `DELETE /v1/sessions/{id}`; `GET /v1/stats`. Unknown fields,
   trailing data and bodies over 16 KB are refused; a full relay is 503, a leg the relay would not make is 422, a second peer is 409.
-- `cmd/osbc-msrp`: the program. The control address must be a loopback address. The unit, the table that lets only the signalling service reach it, the
-  image entries and the configuration come with the configuration slice below.
+- `cmd/osbc-msrp`: the program. `run -config FILE` reads the file the SBC writes (`msrp.ServiceConfig`: the control address, the service addresses with the
+  relay's port, the limits and the content types; read as strictly as the SBC's own configuration), `check -config FILE` only validates it, and the
+  flags remain for running it by hand. The control address is always 127.0.0.1:8097, held by `osbc-msrp.socket` from boot on, and so is the relay's port on each service address (a drop-in `10-listen.conf` that `osbc-msrp dropin` writes for the set-up): the program
+  binds nothing, serves the descriptors it is handed and refuses a set that is not exactly the control address and the configured service addresses, so no
+  local user can answer the signalling service or take a session's messages in the relay's place.
+- Packaging: `osbc-msrp.service` (a user of its own, no other group, no unix sockets, binds nothing, reaches no loopback or link-local address), `osbc-msrp.socket`,
+  `osbc-msrp-guard.nft` (only the user `kamailio` may connect to 8097), `osbc-msrp-setup` and its unit (the apply helper starts it: check, write the drop-in, hold the ports,
+  restart, and fail if the service did not stay up; or give the ports up when the section goes), `/etc/osbc-msrp` (root's, read through the service's group), the image entries and the appliance check.
+  The apply sets the relay up before the signalling service is restarted and takes it down after it. The relay's port is let in by the interface firewall
+  on the signalling addresses of a service link.
 
 ## Third slice, designed: the signalling side (not built)
 
@@ -82,9 +90,9 @@ with audio and MSRP in one SDP, an `msrps` stream, more than one message stream 
 
 ## Not built yet (the next slices, in this order)
 
-1. The unit, the guard table and the image entries of `osbc-msrp` (with the configuration slice).
+1. (done: the section, the licence gate, the unit, the guard table, the image entries, the apply and the firewall port)
 2. Kamailio: the SDP of an MSRP stream rewritten to the relay's address and path (offer and answer), `a=setup` handling, the egress check
    accepting the relay's address only, and the session ended with the call (BYE, CANCEL, a failed call, the dialog's end).
-3. Configuration (`msrp`, per trunk), the license gate (`nena`), alarms and metrics, the firewall's MSRP port.
+3. Alarms and metrics.
 4. MSRPS (TLS on both legs, certificate checks like the SIP trunks), and a `file` policy for RCS (content types and sizes on purpose).
 5. Audio and MSRP in one call, and live tests with the call generator on both sides.

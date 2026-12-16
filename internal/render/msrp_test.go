@@ -4,11 +4,13 @@ package render
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 )
 
 func msrpRenderConfig() config.Config {
@@ -43,5 +45,48 @@ func TestTheMSRPRelayNeedsTheNENAFeature(t *testing.T) {
 	}
 	if _, err := KamailioFor(c, license.Free()); err == nil || !strings.Contains(err.Error(), `"nena"`) {
 		t.Errorf("the refusal does not name the feature: %v", err)
+	}
+}
+
+func msrpFiles(t *testing.T, c config.Config) Files {
+	t.Helper()
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// The sidecar gets one document with the section's values and every service address of the SBC, which the sidecar parses as it is written.
+func TestTheMSRPSidecarGetsItsOwnConfiguration(t *testing.T) {
+	c := msrpRenderConfig()
+	c.Listen.Addresses = []string{"2001:db8::10"}
+	c.Trunks[1].Host = "198.51.100.30" // with both families a trunk is an address
+	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 7, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain"}}
+	doc := msrpFiles(t, c)[MSRPConfigFile]
+	sc, err := msrp.ParseServiceConfig(strings.NewReader(doc))
+	if err != nil {
+		t.Fatalf("%v in %q", err, doc)
+	}
+	want := []string{c.Listen.Address + ":2900", "[2001:db8::10]:2900"}
+	if !slices.Equal(sc.Listen, want) || sc.MaxSessions != 7 || sc.MaxMessageBytes != 4096 || !slices.Equal(sc.ContentTypes, []string{"text/plain"}) {
+		t.Errorf("%+v, want listen %v", sc, want)
+	}
+}
+
+func TestTheMSRPSidecarDefaultsAreWritten(t *testing.T) {
+	sc, err := msrp.ParseServiceConfig(strings.NewReader(msrpFiles(t, msrpRenderConfig())[MSRPConfigFile]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Control != config.MSRPControl || sc.MaxSessions != config.DefaultMSRPSessions || sc.MaxMessageBytes != config.DefaultMSRPMessageBytes ||
+		!slices.Equal(sc.ContentTypes, config.DefaultMSRPTypes) || !strings.HasSuffix(sc.Listen[0], ":2855") {
+		t.Errorf("%+v", sc)
+	}
+}
+
+func TestWithoutTheMSRPSectionThereIsNoSidecarConfiguration(t *testing.T) {
+	if _, ok := msrpFiles(t, emergencyConfig())[MSRPConfigFile]; ok {
+		t.Error("a configuration for the sidecar without the section")
 	}
 }

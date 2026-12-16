@@ -5,6 +5,9 @@
 [Unit]
 Description=OSBC LoST routing port
 Documentation=file:///usr/share/doc/osbc/LOST.md
+# the guard table is the ruleset's: when the ruleset is flushed the port closes with it instead of staying open without the guard
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 ConditionPathExists=/etc/osbc-lost/osbc.json
 
 [Socket]

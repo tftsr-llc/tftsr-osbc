@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// The MSRP relay in the configuration (docs/MSRP.md): the sidecar's configuration file. The signalling side comes with the next slice.
+package render
+
+import (
+	"net"
+	"strconv"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
+)
+
+// MSRPConfigFile is the generated name of the sidecar's configuration.
+const MSRPConfigFile = "osbc-msrp.json"
+
+// msrpSidecarConfig is the file the sidecar reads: the section's values (with their defaults) and the relay's port on every service address of the SBC.
+func msrpSidecarConfig(c config.Config) (string, error) {
+	m := c.MSRP
+	sc := msrp.ServiceConfig{Control: m.ControlAddr(), MaxSessions: m.SessionLimit(), MaxMessageBytes: int64(m.MessageLimit()), ContentTypes: m.Types()}
+	for _, a := range c.Listen.All() {
+		sc.Listen = append(sc.Listen, net.JoinHostPort(a, strconv.Itoa(m.RelayPort())))
+	}
+	return sc.Marshal()
+}

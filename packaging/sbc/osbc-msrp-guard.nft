@@ -1,0 +1,10 @@
+# Installed as /usr/share/osbc/osbc-msrp-guard.nft and loaded by osbc-msrp.socket and osbc-msrp.service before they start: only the signalling service (user kamailio)
+# may connect to the control port of the MSRP relay (docs/MSRP.md). The file creates the table, deletes it and makes it again, which nft applies as one transaction.
+table inet osbc_msrp
+delete table inet osbc_msrp
+table inet osbc_msrp {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 8097 meta skuid != "kamailio" reject with tcp reset
+	}
+}

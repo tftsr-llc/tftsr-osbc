@@ -1,0 +1,32 @@
+#!/bin/sh
+# Makes the MSRP relay what its installed configuration says (docs/MSRP.md), run by osbc-msrp-setup.service after the apply helper has written
+# /etc/osbc-msrp. With a configuration: it is checked by the relay itself, the drop-in of the socket unit with the sockets of the service addresses is made, the
+# sockets are held (the control port and the relay's port on each service address), and the service is restarted and must stay up. Without one: the sockets are
+# given up (nothing calls them any more) and the drop-in goes.
+set -eu
+bin=${OSBC_MSRP_BIN:-/usr/sbin/osbc-msrp}
+conf=${OSBC_MSRP_CONFIG:-/etc/osbc-msrp/osbc.json}
+dir=${OSBC_MSRP_DROPIN_DIR:-/etc/systemd/system/osbc-msrp.socket.d}
+settle=${OSBC_MSRP_SETTLE:-2}
+
+if [ ! -f "$conf" ]; then
+    systemctl stop osbc-msrp.socket osbc-msrp.service
+    rm -f "$dir/10-listen.conf"
+    systemctl daemon-reload
+    exit 0
+fi
+"$bin" check -config "$conf"
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.10-listen.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+"$bin" dropin -config "$conf" >"$tmp"
+chmod 0644 "$tmp"
+mv "$tmp" "$dir/10-listen.conf"
+systemctl daemon-reload
+# the ports first (restarted, the addresses may have changed): the signalling service must never call a port that nobody holds
+systemctl restart osbc-msrp.socket
+systemctl restart osbc-msrp.service
+# Type=simple: the restart returns when the process has started, not when it serves. A relay that cannot (a file it refuses, a descriptor that is not the one
+# it was told) exits at once, so the apply must not take the configuration as set up.
+sleep "$settle"
+systemctl is-active --quiet osbc-msrp.service

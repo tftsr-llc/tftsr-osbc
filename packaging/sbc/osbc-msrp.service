@@ -1,0 +1,85 @@
+# Installed as /usr/lib/systemd/system/osbc-msrp.service. The MSRP relay (docs/MSRP.md): the peers of a text-to-911 or RCS session connect to it on the service
+# addresses of the SBC, and it passes their messages between them. The signalling service opens and ends its sessions over loopback (127.0.0.1:8097). It is enabled in
+# the image and stays inert until a configuration with an msrp section is installed as /etc/osbc-msrp/osbc.json (the condition below). An apply writes that file and
+# osbc-msrp-setup.service then starts the socket and restarts this unit.
+#
+# It runs as a user of its own with no other group: not kamailio (that is the signalling service's control socket and the private keys of every TLS context).
+# The configuration is root's, read through its group. It writes nothing.
+#
+# Who may open and end sessions: the signalling service alone. A table of its own (osbc-msrp-guard.nft, loaded as root before the socket and the service, which do not
+# start without it) rejects a connection to 8097 from any other user, and osbc-msrp.socket holds the port, so that no local user can answer in the relay's place.
+#
+# The network: the peers are anywhere, so there is no address allow list; the relay's own checks (internal/msrp) decide whom it dials. It binds nothing: every
+# socket it serves (the control port and the relay's port on each service address) is the socket unit's, handed over, so that no other local user can take
+# a port in the moments the relay is not running. A relay that was taken over reaches no local service of the SBC (loopback, link-local); it speaks IP only.
+
+[Unit]
+Description=OSBC MSRP relay
+Documentation=file:///usr/share/doc/osbc/MSRP.md
+After=network-online.target nftables.service firewalld.service osbc-firewall.service
+Wants=network-online.target
+# the control port is held by the socket unit, which hands it over; no limit of starts, which would make systemd close the socket and free the port
+Requires=osbc-msrp.socket
+After=osbc-msrp.socket
+StartLimitIntervalSec=0
+# a restart or reload of the distribution's nftables service empties the ruleset: the table is loaded again. PartOf also means that
+# `systemctl stop nftables` stops osbc-msrp.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+ConditionPathExists=/etc/osbc-msrp/osbc.json
+
+[Service]
+Type=simple
+User=osbc-msrp
+Group=osbc-msrp
+ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft
+Sockets=osbc-msrp.socket
+ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json
+ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-msrp-guard.nft
+Restart=on-failure
+# exit status 2 is a mistake in the arguments or the configuration: restarting cannot cure it
+RestartPreventExitStatus=2
+RestartSec=2s
+TimeoutStopSec=10s
+UMask=0077
+# the messages of a session are in memory only
+LimitCORE=0
+# two connections a session, and the ones that have not bound yet
+LimitNOFILE=65536
+MemoryMax=2G
+Environment=GOMEMLIMIT=1600MiB
+TasksMax=512
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+PrivateUsers=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=localhost link-local
+SocketBindDeny=any
+
+[Install]
+WantedBy=multi-user.target

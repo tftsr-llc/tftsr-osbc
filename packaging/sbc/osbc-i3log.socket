@@ -5,6 +5,9 @@
 [Unit]
 Description=OSBC i3 logging port
 Documentation=file:///usr/share/doc/osbc/I3-LOGGING.md
+# the guard table is the ruleset's: when the ruleset is flushed the port closes with it instead of staying open without the guard
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 ConditionPathExists=/etc/osbc-i3log/osbc.json
 
 [Socket]

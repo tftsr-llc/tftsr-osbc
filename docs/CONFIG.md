@@ -232,7 +232,7 @@ Two fields of `trunks[]` belong to it, and are refused without a `lost` section:
 ## `msrp` (the MSRP relay, a paid feature)
 
 The relay of text-to-911 and RCS sessions: see [MSRP.md](MSRP.md), which also says what is not built yet (the signalling service does not use the relay yet,
-so MSRP in an SDP is still refused with 488). It needs the `nena` license feature and the `emergency` section, and at least one trunk with `msrp: true` for a
+so MSRP in an SDP is still refused with 488). The relay (`osbc-msrp`) is installed and run by the apply when the section is present: its file is `/etc/osbc-msrp/osbc.json`, its port is let in on the signalling addresses of every service link. It needs the `nena` license feature and the `emergency` section, and at least one trunk with `msrp: true` for a
 session to go to. Without the feature a configuration with this section is not applied and the running configuration is kept. Every field is optional.
 
 ```json
@@ -244,8 +244,7 @@ session to go to. Without the feature a configuration with this section is not a
 
 | Field | Meaning |
 |---|---|
-| `control` | The loopback address and port the signalling service reaches the relay on: default `127.0.0.1:8097`. Anything but a loopback address and port written in its plain form (no zone, no v4-mapped form, no leading zero) is refused, and so are the ports of other services of the SBC (8095, 8096, 2223, 6379, 22222) and a `capture` feed that sends there. |
-| `port` | The port the relay listens on at each service address: 1024 to 65535, default 2855. Not the control port, not a SIP listener's port (5060, 5061 and the configured ones), not in the kernel's ephemeral range 10000-16383. |
+| `port` | The port the relay listens on at each service address: 1024 to 65535, default 2855. Not the relay's control port (127.0.0.1:8097, fixed: its socket unit and its firewall rule name it), not a SIP listener's port (5060, 5061 and the configured ones), not in the kernel's ephemeral range 10000-16383. |
 | `max_sessions` | How many sessions are open at once: 1 to 100000, default 2048. |
 | `max_message_bytes` | The most bytes of one message (it is sent as chunks): 1 to 67108864, default 65536. |
 | `content_types` | The media types that cross: up to 16 distinct, lower case, without parameters or wildcards; others are answered 415. Default `text/plain`, `application/im-iscomposing+xml`, `message/imdn+xml`. `message/cpim` is not in the default: its inner headers carry addresses. |

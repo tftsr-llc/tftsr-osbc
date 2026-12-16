@@ -13,8 +13,6 @@ import (
 // MSRP is the relay of text-to-911 and RCS sessions (RFC 4975; docs/MSRP.md). The section being present turns it on; a trunk takes MSRP sessions when it
 // has msrp set. Every field is optional.
 type MSRP struct {
-	// Control is the loopback address the signalling service reaches the relay on. Default 127.0.0.1:8097.
-	Control string `json:"control,omitempty"`
 	// Port is the port the relay listens on at each service address of the SBC. Default 2855, the registered MSRP port.
 	Port int `json:"port,omitempty"`
 	// MaxSessions is how many sessions are open at once.
@@ -27,7 +25,6 @@ type MSRP struct {
 
 // MSRP defaults and bounds.
 const (
-	DefaultMSRPControl      = "127.0.0.1:8097"
 	DefaultMSRPPort         = 2855
 	DefaultMSRPSessions     = 2048
 	MaxMSRPSessions         = 100000
@@ -39,13 +36,11 @@ const (
 // DefaultMSRPTypes are the content types that cross unless the section lists others. message/cpim is not among them: its inner headers carry addresses.
 var DefaultMSRPTypes = []string{"text/plain", "application/im-iscomposing+xml", "message/imdn+xml"}
 
-// ControlAddr is the control address, applying the default.
-func (m MSRP) ControlAddr() string {
-	if m.Control == "" {
-		return DefaultMSRPControl
-	}
-	return m.Control
-}
+// MSRPControl is the loopback address the signalling service reaches the relay on. It is fixed: the sidecar's socket unit and its firewall rule name it.
+const MSRPControl = "127.0.0.1:8097"
+
+// ControlAddr is the control address.
+func (MSRP) ControlAddr() string { return MSRPControl }
 
 // RelayPort is the relay's port, applying the default.
 func (m MSRP) RelayPort() int { return orDefault(m.Port, DefaultMSRPPort) }
@@ -68,9 +63,6 @@ func (m MSRP) Types() []string {
 // script treats as a variable) are not accepted, so a type can be written into any file as it is.
 var mediaType = regexp.MustCompile(`^[a-z][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$`)
 
-// reservedLoopbackPorts are the loopback TCP ports other services of the SBC use: LoST (query and status), the media relay's control port, Valkey.
-var reservedLoopbackPorts = []int{8095, 8096, 22222, 2223, 6379}
-
 // validateMSRP checks the section and the trunk fields that belong to it. Call it after the trunks and the emergency class have been checked.
 func (c Config) validateMSRP() error {
 	m := c.MSRP
@@ -87,13 +79,7 @@ func (c Config) validateMSRP() error {
 	if c.Emergency == nil {
 		return bad("msrp: the MSRP relay needs the emergency class (an emergency section)")
 	}
-	ap, err := netip.ParseAddrPort(m.ControlAddr())
-	if err != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.String() != m.ControlAddr() {
-		return bad("msrp: control must be a loopback address and port in its plain form, for example %s", DefaultMSRPControl)
-	}
-	if slices.Contains(reservedLoopbackPorts, int(ap.Port())) {
-		return bad("msrp: control port %d is used by another service of the SBC", ap.Port())
-	}
+	ap := netip.MustParseAddrPort(MSRPControl)
 	if c.Capture != nil {
 		for _, f := range c.Capture.Feeds {
 			if h, p, err := net.SplitHostPort(f.Address); err == nil && p == strconv.Itoa(int(ap.Port())) && (h == ap.Addr().String() || h == "localhost") {

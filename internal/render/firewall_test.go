@@ -679,3 +679,26 @@ func TestTheHAServiceProbesThePortTheDatabaseListensOn(t *testing.T) {
 		t.Fatalf("the probe uses %d, the database listens on %d", ha.SessionDBPort, ValkeyPort)
 	}
 }
+
+// The MSRP relay's port is let in on the signalling addresses of a service link, and only with the section.
+func TestTheMSRPPortIsLetInOnTheSignalingAddressesOnlyWithTheSection(t *testing.T) {
+	c := chainOf(t, firewall(t, nicConfig()), "eno3.100")
+	if strings.Contains(c, "2855") {
+		t.Errorf("the port is open without the section:\n%s", c)
+	}
+	cfg := nicConfig()
+	cfg.Emergency = &config.Emergency{Numbers: []string{"911"}}
+	cfg.MSRP = &config.MSRP{Port: 2900}
+	cfg.Trunks[0].MSRP = true
+	files, err := KamailioFor(cfg, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = chainOf(t, files["osbc.nft"], "eno3.100")
+	if !strings.Contains(c, "ip daddr { 192.0.2.10 } tcp dport 2900 accept") {
+		t.Errorf("missing the relay's port:\n%s", c)
+	}
+	if strings.Contains(c, "192.0.2.11 } tcp dport 2900") {
+		t.Errorf("the port is open on the media address:\n%s", c)
+	}
+}
