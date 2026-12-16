@@ -197,7 +197,7 @@ func ParseSDP(doc string) (SDP, error) {
 				}
 				d.File = append(d.File, val)
 			case "file-icon":
-			case "sendrecv", "accept-wrapped-types", "max-size", "connection", "fingerprint":
+			case "sendrecv", "accept-wrapped-types", "max-size", "connection", "fingerprint", "mid", "label":
 				// of no use to a relay that rewrites the stream
 			default:
 				return d, unsupported("the attribute " + name)
