@@ -335,6 +335,9 @@ type Trunk struct {
 	LoSTURIs []string `json:"lost_uris,omitempty"`
 	// MSRP lets MSRP sessions go to this trunk through the relay (the msrp section must be present).
 	MSRP bool `json:"msrp,omitempty"`
+	// MSRPTLSContext makes the MSRP sessions of this trunk MSRPS (TLS): it names the context whose ca_file vouches for the trunk's certificate (the trunk's own,
+	// not one the SIP side uses). A trunk that has it takes secure sessions only, and one that has not takes plain sessions only.
+	MSRPTLSContext string `json:"msrp_tls_context,omitempty"`
 	// EmergencyRequestURI is what a call routed by LoST carries to this trunk: "keep" (the default) leaves the service URN and adds a Route to the
 	// trunk, "rewrite" sends sip:911@trunk.
 	EmergencyRequestURI string `json:"emergency_request_uri,omitempty"`
