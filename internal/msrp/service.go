@@ -232,14 +232,39 @@ func (t *ServiceTLS) Load(dir string) (*TLSConfig, *x509.CertPool, map[string]*x
 	return cfg, callers, trunks, nil
 }
 
-// Revocations are the checks of the authorities that have a revocation list file: the callers' and each trunk context's.
-func (t *ServiceTLS) Revocations(logf func(format string, args ...any)) (callers func([]*x509.Certificate) bool, trunks map[string]func([]*x509.Certificate) bool) {
+// Revocations are the checks of the authorities that have a revocation list file.
+type Revocations struct {
+	// Callers checks the callers' side; nil without a list file. Trunks has a check for each trunk context that has one.
+	Callers func([]*x509.Certificate) bool
+	Trunks  map[string]func([]*x509.Certificate) bool
+	files   []namedList
+}
+
+type namedList struct {
+	context string
+	file    *crl.ListFile
+}
+
+// Lists is what is held of each list, the trunks' in their order and then the callers'.
+func (r Revocations) Lists(now time.Time) []ListState {
+	var out []ListState
+	for _, f := range r.files {
+		loaded, why, next := f.file.State(now)
+		out = append(out, ListState{Context: f.context, Loaded: loaded, Error: why, NextUpdate: next})
+	}
+	return out
+}
+
+// Revocations makes the checks; logf is told of each certificate refused and why a list file cannot be read.
+func (t *ServiceTLS) Revocations(logf func(format string, args ...any)) Revocations {
+	out := Revocations{Trunks: map[string]func([]*x509.Certificate) bool{}}
 	check := func(a ServiceAuthority) func([]*x509.Certificate) bool {
 		if a.CRL == "" {
 			return nil
 		}
 		f := crl.NewListFile(a.CRL)
 		f.Logf = logf
+		out.files = append(out.files, namedList{strings.TrimSuffix(filepath.Base(a.CRL), ".pem"), f})
 		return func(chain []*x509.Certificate) bool {
 			if !f.Revoked(chain, time.Now()) {
 				return false
@@ -248,13 +273,13 @@ func (t *ServiceTLS) Revocations(logf func(format string, args ...any)) (callers
 			return true
 		}
 	}
-	trunks = map[string]func([]*x509.Certificate) bool{}
 	for _, a := range t.Trunks {
 		if c := check(a); c != nil {
-			trunks[a.Name] = c
+			out.Trunks[a.Name] = c
 		}
 	}
-	return check(t.Callers), trunks
+	out.Callers = check(t.Callers)
+	return out
 }
 
 // SocketDropIn is the drop-in of the socket unit that holds the relay's listening sockets: one for each service address. The relay is handed them and binds

@@ -142,8 +142,8 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
   keeps the lists, and the same alarms say when one is missing or ending. The relay reads the kept file at each handshake, so a new list counts at once, with
   no apply and no restart. A revoked certificate is refused, whichever side connects. While there is no current list for an authority its certificates are
   **not** checked (the alarm says so). A connection already made is not looked at again: it lasts until its session ends. The relay logs each certificate it
-  refuses as revoked, and why it cannot read a list file. **It does not yet raise an alarm of its own** when it cannot read a list that the installer reports
-  as good (that comes with the alarms of the relay, item 5 below).
+  refuses as revoked, and why it cannot read a list file. A list it cannot read, or one the installer keeps and the relay
+  does not hold, is the alarm `msrp.revocation.unchecked`.
 
 ## Not built yet (the next slices, in this order)
 
@@ -151,4 +151,4 @@ TLS on both legs of a session. It is on when the `msrp` section names a `tls_con
 2. (done: the call interface and the signalling script, for one MSRP stream)
 3. (done: MSRPS and its revocation lists.) Still to come: a `file` policy for RCS (content types and sizes on purpose).
 4. Audio and MSRP in one call.
-5. Alarms and metrics.
+5. (done: alarms and metrics, see [ALARMS.md](ALARMS.md#msrp-relay) and [MONITORING.md](MONITORING.md).)

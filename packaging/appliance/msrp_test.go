@@ -17,7 +17,7 @@ import (
 func TestTheMSRPRelayUnitIsHardened(t *testing.T) {
 	u := unitLines(readFile(t, "../sbc/osbc-msrp.service"))
 	for _, want := range []string{
-		"User=osbc-msrp", "Group=osbc-msrp", "ConditionPathExists=/etc/osbc-msrp/osbc.json", "ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json",
+		"User=osbc-msrp", "Group=osbc-msrp", "ConditionPathExists=/etc/osbc-msrp/osbc.json", "ExecStart=/usr/sbin/osbc-msrp run -config /etc/osbc-msrp/osbc.json -status /run/osbc-msrp/status.json", "RuntimeDirectory=osbc-msrp", "RuntimeDirectoryMode=0755",
 		"Restart=on-failure", "RestartPreventExitStatus=2", "UMask=0077", "LimitCORE=0",
 		// the sockets are the socket unit's: the relay binds nothing, and a relay that was taken over reaches no local service of the SBC
 		"SocketBindDeny=any", "IPAddressDeny=localhost link-local",

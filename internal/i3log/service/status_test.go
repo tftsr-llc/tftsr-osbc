@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -38,6 +39,39 @@ func TestReadStatusTakesOnlyACurrentStatus(t *testing.T) {
 		}
 		if _, err := ReadStatus(p, now); err == nil {
 			t.Error(name)
+		}
+	}
+}
+
+// The status is in a directory of the service that talks to the network: a pipe, a link or a file others can write there is not read, and holds nothing up.
+func TestAStatusThatIsNotAPlainFileOfItsWriterIsNotRead(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	good, fifo, link, loose := filepath.Join(dir, "good"), filepath.Join(dir, "fifo"), filepath.Join(dir, "link"), filepath.Join(dir, "loose")
+	for _, p := range []string{good, loose} {
+		if err := writeStatus(p, Status{Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(good, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o666); err != nil { //nolint:gosec // the case under test
+		t.Fatal(err)
+	}
+	for _, p := range []string{fifo, link, loose, dir} {
+		done := make(chan error, 1)
+		go func() { _, err := ReadStatus(p, now); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s was read", filepath.Base(p))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("reading %s hangs", filepath.Base(p))
 		}
 	}
 }

@@ -164,13 +164,13 @@ func TestAnAuthorityMayNameItsRevocationListInBothForms(t *testing.T) {
 
 func TestLoadingGivesACheckForEachAuthorityWithAList(t *testing.T) {
 	in, _, _ := secureService(t)
-	callers, trunks := in.TLS.Revocations(t.Logf)
-	if callers != nil || len(trunks) != 0 {
+	r := in.TLS.Revocations(t.Logf)
+	if r.Callers != nil || len(r.Trunks) != 0 || len(r.Lists(time.Now())) != 0 {
 		t.Fatal("a check without a list")
 	}
 	in.TLS.Callers.CRL, in.TLS.Trunks[0].CRL = filepath.Join(t.TempDir(), "a.pem"), filepath.Join(t.TempDir(), "b.pem")
-	callers, trunks = in.TLS.Revocations(t.Logf)
-	if callers == nil || trunks["psap"] == nil {
+	r = in.TLS.Revocations(t.Logf)
+	if r.Callers == nil || r.Trunks["psap"] == nil {
 		t.Fatal("no check for a list")
 	}
 }
@@ -193,7 +193,7 @@ func TestARefusalForRevocationIsLoggedWithTheAuthorityAndTheSerial(t *testing.T)
 	}
 	in.TLS.Trunks[0].CRL = path
 	var said []string
-	_, trunks := in.TLS.Revocations(func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) })
+	trunks := in.TLS.Revocations(func(f string, a ...any) { said = append(said, fmt.Sprintf(f, a...)) }).Trunks
 	if !trunks["psap"]([]*x509.Certificate{leaf, psap.cert}) || len(said) != 1 || !strings.Contains(said[0], leaf.SerialNumber.Text(16)) || !strings.Contains(said[0], "psap") {
 		t.Errorf("%q", said)
 	}

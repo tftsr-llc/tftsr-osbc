@@ -120,6 +120,12 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `i3log.server_unreachable` | major | A Logging Service cannot be reached: the events of calls wait in the spool, which has a limit of size and age |
 | `i3log.events_lost` | critical | Events of emergency calls were lost: the record at the Logging Service is incomplete |
 | `i3log.events_refused` | major | A Logging Service refused events (they are kept in the spool's quarantine for the operator) |
+| `msrp.status.unknown` | major | The status of the MSRP relay is missing or not current: it may not be running, and emergency text may not be carried |
+| `msrp.sessions.refused` | critical | A text session was refused because the MSRP relay holds as many as it may |
+| `msrp.sessions.high` | major | 90% or more of the MSRP relay's sessions are in use: at the limit new text sessions are refused |
+| `msrp.connect.failed` | major | The MSRP relay could not connect to a peer that waits for it: that session carries no text |
+| `msrp.tls.refused` | minor | The MSRP relay refused a secure connection whose certificate did not verify |
+| `msrp.revocation.unchecked` | major | The MSRP relay cannot read the revocation list of a TLS context: it keeps the one it read before until that ends, or checks nothing |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
@@ -229,6 +235,15 @@ Raised when the configuration has `i3_logging`, from the status `osbc-i3log` wri
   service starts raises nothing.
   Events that the LoST sidecar could not make are not counted.
 - `i3log.events_refused` (major, one for each server): events went to the quarantine (the server refused them, or they could not be read). Held for 30 minutes after the last.
+
+## MSRP relay
+
+Raised when the configuration has an `msrp` section, from the status `osbc-msrp` writes every 5 seconds (`/run/osbc-msrp/status.json`: counts and context names only; [MSRP.md](MSRP.md)). They end when the section
+is removed. While the status is missing or older than 30 seconds only `msrp.status.unknown` is decided. The counts are since the relay started: what they hold when the management service starts raises nothing.
+
+- `msrp.sessions.refused`, `msrp.connect.failed`, `msrp.tls.refused`: held for 30 minutes after the last. A peer can raise `msrp.tls.refused` with a bad certificate, but only one that the addresses of a session let connect.
+- `msrp.sessions.high`: from 90% of `msrp.max_sessions` open until fewer than 80% are.
+- `msrp.revocation.unchecked` (one for each context): the relay's own view of the lists, beside `tls.crl.*`, which is the installer's.
 
 ## Logins and users
 
