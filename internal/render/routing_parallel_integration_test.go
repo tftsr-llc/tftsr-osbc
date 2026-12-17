@@ -5,7 +5,9 @@
 package render
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -111,5 +113,64 @@ func TestABranchThatAnswersSecondIsAcknowledgedAndEnded(t *testing.T) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// Every fork is counted: the calls that were sent to several trunks, those one of them answered, those that none answered, and the answers that came second.
+func TestEveryForkIsCounted(t *testing.T) {
+	s := startSBCConfig(t, forking(), nil)
+	for _, answers := range []string{"ok,silent,silent", "503,503,503", "ok,ok2,silent"} {
+		if got := s.probe("fork:" + answers); got == "" {
+			t.Fatalf("%s: no result", answers)
+		}
+	}
+	want := map[string]int{"fork_started": 3, "fork_won": 2, "fork_all_failed": 1, "fork_loser_answered": 1}
+	for name, n := range want {
+		if got := s.stat(name); got != n {
+			t.Errorf("%s is %d, want %d", name, got, n)
+		}
+	}
+}
+
+// A call with an emergency marker to the number of a parallel rule is not forked: the rule is left to calls that carry none.
+func TestAMarkedCallIsNotForked(t *testing.T) {
+	s := startSBCConfig(t, forking(func(c *config.Config) {
+		c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 100, TrustedFrom: config.EmergencyFromTrunksAndAllowed}
+	}), nil)
+	if got := s.probe("fork-marked"); got != "seen=" {
+		t.Errorf("got %q, want the call at no trunk of the rule", got)
+	}
+	// the same number without a marker is forked
+	if got := s.probe("fork:ok,silent,silent"); !strings.HasPrefix(got, "seen=one,two,three ") {
+		t.Errorf("an unmarked call: %q", got)
+	}
+}
+
+// A fork holds the place of one call, and it is the place of the trunk that answered, whatever trunk the call was first counted at.
+func TestAForkedCallIsCountedAtTheTrunkThatAnsweredIt(t *testing.T) {
+	profile := map[string]string{}
+	s := startSBCConfig(t, forking(func(c *config.Config) {
+		for _, n := range []string{"one", "two", "three"} {
+			trunkNamed(c, n).MaxCalls = 1
+		}
+		for _, n := range []string{"one", "two", "three"} {
+			profile[n] = capProfile(*c, *trunkNamed(c, n))
+		}
+	}), nil)
+	held := func() (a, b, c int) {
+		return s.profileSize(profile["one"]), s.profileSize(profile["two"]), s.profileSize(profile["three"])
+	}
+	result := s.probeAsync("fork-hold:silent,ok,silent")
+	s.waitFor("established", 20*time.Second)
+	if a, b, c := held(); a != 0 || b != 1 || c != 0 {
+		t.Errorf("calls held at the trunks: %d, %d, %d; want 0, 1, 0", a, b, c)
+	}
+	s.signal("continue")
+	if got := result(); !strings.HasPrefix(got, "seen=one,two,three answered=true") {
+		t.Errorf("%q", got)
+	}
+	time.Sleep(time.Second)
+	if a, b, c := held(); a != 0 || b != 0 || c != 0 {
+		t.Errorf("calls left held: %d, %d, %d", a, b, c)
 	}
 }

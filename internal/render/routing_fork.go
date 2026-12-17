@@ -38,7 +38,7 @@ func forkRoutes(c config.Config) string {
 	}
 	b.WriteString("\t$ru = $var(fk_ru);\n\t$du = $var(fk_du);\n\t$var(trunkid) = $var(fk_id);\n\t$var(trunkdyn) = $var(fk_dyn);\n")
 	// the branches in the order they were made: a reply says which it is by its number
-	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t}\n}\n")
+	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t\t$var(sk) = \"fork_started\";\n\t\troute(STAT_INC);\n\t}\n}\n")
 	return b.String()
 }
 

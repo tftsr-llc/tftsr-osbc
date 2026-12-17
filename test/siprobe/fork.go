@@ -4,6 +4,7 @@ package main
 
 // Parallel forking (docs/CONFIG.md): the rule for 1555... rings the trunks "one", "two" and "three" at once.
 //
+//	fork-hold:A,B,C  the same, the answered call is left standing until the test says "continue"
 //	fork:A,B,C   what each trunk does with the INVITE it gets: "ok" (200, then ACK and BYE), "silent", "ring" (180 and nothing more), "late" (180 only after the call was answered), or a status code
 //
 // The output says which trunks got the INVITE, how the call ended, and which trunks were cancelled.
@@ -55,7 +56,7 @@ func (e *env) forkCancelled(t *lostTrunks, id string, got map[string]string, d t
 	return strings.Join(out, ",")
 }
 
-func (e *env) fork(answers string) string {
+func (e *env) fork(answers string, hold bool) string {
 	t, err := e.listTrunks()
 	if err != nil {
 		return "ERROR " + err.Error()
@@ -115,6 +116,12 @@ func (e *env) fork(answers string) string {
 	extra := ""
 	if len(second) > 0 {
 		extra = fmt.Sprintf(" extra200=%v", e.caller.recvMatching(time.Second, forCall(id, isStatus("200"))) != "")
+	}
+	if hold {
+		signal("established")
+		if !waitFor("continue", 30*time.Second) {
+			return "FAIL no-continue-signal"
+		}
 	}
 	ended := e.ovEnd(t, winner, id, ok200, c)
 	for _, n := range second {
@@ -199,9 +206,33 @@ func (e *env) forkScenario(name string) (string, bool) {
 	head, rest, _ := strings.Cut(name, ":")
 	switch head {
 	case "fork":
-		return e.fork(rest), true
+		return e.fork(rest, false), true
+	case "fork-hold":
+		return e.fork(rest, true), true
+	case "fork-marked":
+		return e.forkMarked(), true
 	case "fork-cancel":
 		return e.forkCancel(), true
 	}
 	return "", false
+}
+
+// forkMarked: a call that carries an emergency marker (Resource-Priority) to the number of the parallel rule goes to the route table's other rules, not to the
+// trunks of the rule: it says which trunks got the INVITE.
+func (e *env) forkMarked() string {
+	t, err := e.listTrunks()
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	id := fmt.Sprintf("fm%d", time.Now().UnixNano())
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
+	e.caller.send(sbcPort, addHeader(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""), "Resource-Priority: esnet.1"))
+	got := e.forkSeen(t, id, 2*time.Second)
+	var seen []string
+	for _, n := range listNames {
+		if got[n] != "" {
+			seen = append(seen, n)
+		}
+	}
+	return "seen=" + strings.Join(seen, ",")
 }

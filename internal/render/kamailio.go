@@ -2844,6 +2844,8 @@ route[FORK_LOSER] {
 {{end}}{{if .Fork}}# route[FORK_WIN]: the first 2xx of a call that went to several trunks says which one has the call ($T_branch_idx counts the branches from 0, in the order of
 # $dlg_var(fkl)). The call's trunk, its destination and its place in the call counts are the winner's from here on; the others are sent a CANCEL by tm.
 route[FORK_WIN] {
+	$var(sk) = "fork_won";
+	route(STAT_INC);
 	$var(fki) = $T_branch_idx;
 	$var(fkw) = "";
 	if ($var(fki) == 0) {
@@ -2994,6 +2996,13 @@ route[ROUTE_MOVE] {
 {{end}}# Release the media session and the call slot when the call fails (negative
 # reply, timeout or CANCEL).
 failure_route[MEDIA_FAIL] {
+{{- if .Fork}}
+	# a call that went to several trunks and was answered by none
+	if (is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && !t_is_canceled()) {
+		$var(sk) = "fork_all_failed";
+		route(STAT_INC);
+	}
+{{- end}}
 {{- if .Failover}}
 	# A trunk with alternate addresses: an address that answered 408 or 503, or not at all, hands the call to the next one that is
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
