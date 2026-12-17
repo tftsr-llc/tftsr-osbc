@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package siprec
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+)
+
+// The lookup helper is a read-only view of the signalling service: it answers one question, the dialog data of a call by its Call-ID, on a unix socket the
+// recording service may use. The recording service itself never reaches the signalling service's control socket, which could end calls.
+
+type lookupQuestion struct {
+	CallID string `json:"call_id"`
+}
+
+type lookupAnswer struct {
+	Request *Request `json:"request,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	NoCall  bool     `json:"no_call,omitempty"`
+}
+
+const (
+	maxQuestion  = 1024
+	lookupWindow = 5 * time.Second
+)
+
+// ServeLookups answers the questions that come on l until ctx ends. Each connection holds one question.
+func ServeLookups(ctx context.Context, l net.Listener, rpc binrpc.RPC) error {
+	go func() {
+		<-ctx.Done()
+		_ = l.Close()
+	}()
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go answer(c, rpc)
+	}
+}
+
+func answer(c net.Conn, rpc binrpc.RPC) {
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(lookupWindow))
+	line, err := bufio.NewReaderSize(io.LimitReader(c, maxQuestion+1), maxQuestion+1).ReadBytes('\n')
+	if err != nil || len(line) > maxQuestion {
+		return
+	}
+	var q lookupQuestion
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&q) != nil || dec.More() {
+		return
+	}
+	var out lookupAnswer
+	r, err := Lookup(rpc, q.CallID)
+	switch {
+	case errors.Is(err, ErrNoCall):
+		out = lookupAnswer{Error: err.Error(), NoCall: true}
+	case err != nil:
+		out = lookupAnswer{Error: err.Error()}
+	default:
+		out = lookupAnswer{Request: &r}
+	}
+	_ = json.NewEncoder(c).Encode(out)
+}
+
+// LookupClient asks the helper.
+type LookupClient struct {
+	Path string
+}
+
+// Find asks for a call.
+func (lc LookupClient) Find(callID string) (Request, error) {
+	if !callIDOK(callID) {
+		return Request{}, errors.New("siprec: the Call-ID is empty, too long or has characters it cannot")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupWindow)
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
+	if err != nil {
+		return Request{}, errors.New("siprec: the lookup helper cannot be reached")
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(lookupWindow))
+	if err := json.NewEncoder(c).Encode(lookupQuestion{CallID: callID}); err != nil {
+		return Request{}, err
+	}
+	var a lookupAnswer
+	if err := json.NewDecoder(io.LimitReader(c, 64<<10)).Decode(&a); err != nil {
+		return Request{}, errors.New("siprec: the lookup helper gave no answer")
+	}
+	switch {
+	case a.NoCall:
+		return Request{}, ErrNoCall
+	case a.Error != "":
+		return Request{}, errors.New(a.Error)
+	case a.Request == nil:
+		return Request{}, errors.New("siprec: the lookup helper gave an empty answer")
+	}
+	return *a.Request, nil
+}

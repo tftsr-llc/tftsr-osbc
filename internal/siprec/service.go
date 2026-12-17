@@ -14,15 +14,17 @@ import (
 
 // Request asks for the recording of one call. It comes from the administration API (nothing a peer sends can make one).
 type Request struct {
-	CallID  string
-	FromTag string
-	ToTag   string
+	CallID  string `json:"call_id"`
+	FromTag string `json:"from_tag"`
+	ToTag   string `json:"to_tag"`
 	// Caller and Callee are the URIs of the two parties.
-	Caller, Callee string
+	Caller string `json:"caller"`
+	Callee string `json:"callee"`
 	// NENACall and Incident are the NENA identifiers of the call, when it has them.
-	NENACall, Incident string
+	NENACall string `json:"nena_call,omitempty"`
+	Incident string `json:"incident,omitempty"`
 	// Emergency marks an emergency call: it is recorded past the limit, and a failure to record never refuses it.
-	Emergency bool
+	Emergency bool `json:"emergency,omitempty"`
 }
 
 // Status is the state of one call's recording.
