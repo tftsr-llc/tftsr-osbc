@@ -20,6 +20,7 @@ type recorder struct {
 	got    []string
 	status string // "200", or a failure line like "486 Busy Here", or "silent"
 	addr   string
+	pc     net.PacketConn
 }
 
 func newRecorder(t *testing.T, status string) *recorder {
@@ -29,7 +30,7 @@ func newRecorder(t *testing.T, status string) *recorder {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pc.Close() })
-	r := &recorder{status: status, addr: pc.LocalAddr().String()}
+	r := &recorder{status: status, addr: pc.LocalAddr().String(), pc: pc}
 	go func() {
 		buf := make([]byte, 65536)
 		for {

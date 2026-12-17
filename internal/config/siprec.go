@@ -27,8 +27,11 @@ const (
 	MaxSIPRECServers     = 8
 	DefaultSIPRECTimeout = 8
 	MaxSIPRECTimeout     = 30
-	SIPRECActiveStandby  = "active-standby"
-	SIPRECParallel       = "parallel"
+	// SIPRECStartBudgetSeconds is the longest a request to record a call waits: the servers are tried one after another, so the number of servers times the wait
+	// is held to it (the management API's own limit on a request is 60 s).
+	SIPRECStartBudgetSeconds = 45
+	SIPRECActiveStandby      = "active-standby"
+	SIPRECParallel           = "parallel"
 )
 
 // The addresses of the recording service and its helper. They are fixed: the units and the firewall rules name them.
@@ -97,6 +100,9 @@ func (s SIPREC) Check() error {
 	}
 	if s.TimeoutSeconds < 0 || s.TimeoutSeconds > MaxSIPRECTimeout {
 		return bad("siprec: the timeout is 1 to %d seconds", MaxSIPRECTimeout)
+	}
+	if total := len(s.Servers) * s.WaitSeconds(); total > SIPRECStartBudgetSeconds {
+		return bad("siprec: %d servers waiting %d seconds each come to %d seconds: the most a request to record a call may take is %d", len(s.Servers), s.WaitSeconds(), total, SIPRECStartBudgetSeconds)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // The ways a group of recording servers is used.
@@ -82,13 +83,22 @@ func (g Group) Start(ctx context.Context, s Session, emergency bool) ([]Recordin
 	return nil, fmt.Errorf("%w: %w", ErrNoServer, last)
 }
 
-// EndAll ends every recording and returns the first error.
+// EndAll ends every recording at once (each may wait for its server) and returns the first error, in the order of the recordings.
 func EndAll(rs []Recording) error {
-	var first error
-	for _, r := range rs {
-		if err := r.End(); err != nil && first == nil {
-			first = err
+	errs := make([]error, len(rs))
+	var wg sync.WaitGroup
+	for i, r := range rs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = r.End()
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
-	return first
+	return nil
 }

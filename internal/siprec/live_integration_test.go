@@ -201,15 +201,12 @@ func TestACopyOfEachDirectionOfACallReachesTheRecordingServerAndStopsWhenItEnds(
 	if !expect(t, callee, 0xA1, 2*time.Second) || !expect(t, caller, 0xB2, 2*time.Second) {
 		t.Fatal("recording disturbed the call's own media")
 	}
-	gotA, gotB := expect(t, rec1, 0xA1, 2*time.Second), expect(t, rec2, 0xB2, 2*time.Second)
-	if !gotA && !gotB {
-		t.Fatal("no media reached the recording server")
+	// the first stream of the recording is the caller's and the second the callee's, as the metadata says: the order is the one the metadata declares
+	if !expect(t, rec1, 0xA1, 2*time.Second) {
+		t.Fatal("the caller's media did not reach the first stream of the recording")
 	}
-	if !gotA || !gotB {
-		// the relay may pair its two streams to our two sockets in the other order
-		if !expect(t, rec2, 0xA1, 2*time.Second) && !expect(t, rec1, 0xB2, 2*time.Second) {
-			t.Fatalf("only one direction was copied: caller=%v callee=%v", gotA, gotB)
-		}
+	if !expect(t, rec2, 0xB2, 2*time.Second) {
+		t.Fatal("the callee's media did not reach the second stream of the recording")
 	}
 
 	// ending the recording stops the copy

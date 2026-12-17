@@ -5,6 +5,7 @@ package siprec
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
@@ -64,6 +65,23 @@ func Lookup(rpc binrpc.RPC, callID string) (Request, error) {
 			r.Incident = v
 		}
 	}
-	r.Emergency = r.NENACall != "" || r.Incident != ""
+	r.Emergency = r.NENACall != "" || r.Incident != "" || emergencyURI(r.Callee)
 	return r, nil
+}
+
+// emergencyURI says whether a URI is that of an emergency service: the number 911 or 112 (as the user part of a SIP or tel URI) or a service URN (RFC 5031).
+// A call is an emergency call here when the dialog carries the NENA identifiers (i3 logging) or is addressed so: the dialog says it, never the request.
+func emergencyURI(uri string) bool {
+	u := strings.ToLower(strings.TrimSpace(uri))
+	if u == "urn:service:sos" || strings.HasPrefix(u, "urn:service:sos.") {
+		return true
+	}
+	for _, p := range []string{"sips:", "sip:", "tel:"} {
+		if rest, ok := strings.CutPrefix(u, p); ok {
+			user, _, _ := strings.Cut(rest, "@")
+			user, _, _ = strings.Cut(user, ";")
+			return user == "911" || user == "112"
+		}
+	}
+	return false
 }

@@ -31,10 +31,13 @@ type lookupAnswer struct {
 const (
 	maxQuestion  = 1024
 	lookupWindow = 5 * time.Second
+	// maxLookups is how many questions are asked of the signalling service at once: its control workers are few and others need them.
+	maxLookups = 8
 )
 
 // ServeLookups answers the questions that come on l until ctx ends (it then returns the context's error). Each connection holds one question.
 func ServeLookups(ctx context.Context, l net.Listener, rpc binrpc.RPC) error {
+	slots := make(chan struct{}, maxLookups)
 	go func() {
 		<-ctx.Done()
 		_ = l.Close()
@@ -47,7 +50,15 @@ func ServeLookups(ctx context.Context, l net.Listener, rpc binrpc.RPC) error {
 			}
 			return err
 		}
-		go answer(c, rpc)
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { <-slots }()
+				answer(c, rpc)
+			}()
+		default:
+			_ = c.Close() // all the places are taken: the asker may ask again
+		}
 	}
 }
 
@@ -84,10 +95,15 @@ type LookupClient struct {
 
 // Find asks for a call.
 func (lc LookupClient) Find(callID string) (Request, error) {
+	return lc.FindContext(context.Background(), callID)
+}
+
+// FindContext asks for a call, giving up when ctx ends.
+func (lc LookupClient) FindContext(ctx context.Context, callID string) (Request, error) {
 	if !callIDOK(callID) {
 		return Request{}, errors.New("siprec: the Call-ID is empty, too long or has characters it cannot")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lookupWindow)
+	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
 	if err != nil {

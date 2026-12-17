@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // Control is the interface the administration API uses: JSON over HTTP, to be served on a loopback address. Whether a call is an emergency call is read from
@@ -21,7 +23,7 @@ type Control struct {
 }
 
 // StartLimit is the longest a request to record a call waits for the recording servers (one is tried after another).
-const StartLimit = 45 * time.Second
+const StartLimit = time.Duration(config.SIPRECStartBudgetSeconds) * time.Second
 
 const maxControlBody = 4 << 10
 

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,7 +26,11 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
 
-const statusEvery = 15 * time.Second
+const (
+	statusEvery = 15 * time.Second
+	// sweepEvery is how often the calls that are recorded are asked after: a recording of a call that ended is ended (its server must be sent the BYE).
+	sweepEvery = 10 * time.Second
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -75,13 +80,26 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		},
 		Max: cfg.MaxRecordings,
 	}
-	ctl := &siprec.Control{Svc: svc, Find: siprec.LookupClient{Path: cfg.Lookup}.Find}
+	lookup := siprec.LookupClient{Path: cfg.Lookup}
+	ctl := &siprec.Control{Svc: svc, Find: lookup.Find}
+	go func() {
+		t := time.NewTicker(sweepEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				svc.Sweep(ctx, func(c context.Context, id string) error { _, err := lookup.FindContext(c, id); return err })
+			}
+		}
+	}()
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Control)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
 		return 1
 	}
-	srv := &http.Server{Handler: ctl, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
+	srv := &http.Server{Handler: ctl, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: siprec.StartLimit + 5*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	publish := func() {
@@ -120,11 +138,17 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 
 // endAll ends the recordings that stand: the service goes, and a recording server must not be left with sessions that nobody will end.
 func endAll(ctx context.Context, svc *siprec.Service, logger *log.Logger) {
+	var wg sync.WaitGroup
 	for _, st := range svc.Active() {
-		if err := svc.Stop(ctx, st.CallID); err != nil {
-			logger.Print("a recording was not ended: ", err)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := svc.Stop(ctx, st.CallID); err != nil {
+				logger.Print("a recording was not ended: ", err)
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 func orDefault(v, d string) string {
