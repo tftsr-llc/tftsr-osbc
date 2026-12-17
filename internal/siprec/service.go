@@ -36,6 +36,12 @@ type Status struct {
 	Emergency bool      `json:"emergency,omitempty"`
 }
 
+// ErrLimit is returned when the most recordings of calls that are not emergency calls stand.
+var ErrLimit = errors.New("siprec: the limit of recordings is reached")
+
+// ErrNotRecorded is returned for a call that is not being recorded.
+var ErrNotRecorded = errors.New("siprec: the call is not being recorded")
+
 // Service keeps the recordings that are standing, one for each call.
 type Service struct {
 	Group Group
@@ -123,7 +129,7 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 		}
 		if n >= s.Max {
 			s.mu.Unlock()
-			return Status{}, fmt.Errorf("siprec: %d recordings are standing, the limit", s.Max)
+			return Status{}, fmt.Errorf("%w: %d recordings stand", ErrLimit, s.Max)
 		}
 	}
 	e := &entry{ready: make(chan struct{}), status: Status{CallID: r.CallID, Since: time.Now().UTC(), Emergency: r.Emergency}}
@@ -172,7 +178,7 @@ func (s *Service) Stop(_ context.Context, callID string) error {
 	}
 	s.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("siprec: call %q is not being recorded", callID)
+		return ErrNotRecorded
 	}
 	<-e.ready
 	return EndAll(e.recs)

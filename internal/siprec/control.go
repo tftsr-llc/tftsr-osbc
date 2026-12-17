@@ -30,8 +30,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
+// fail answers with the kind of the failure, which the client turns back into an error of its own.
+func fail(w http.ResponseWriter, code int, kind, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg, "kind": kind})
 }
 
 // ServeHTTP serves POST and GET /v1/recordings and DELETE /v1/recordings/{call_id}.
@@ -45,26 +46,30 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.start(w, r)
 		default:
 			w.Header().Set("Allow", "GET, POST")
-			fail(w, http.StatusMethodNotAllowed, "method not allowed")
+			fail(w, http.StatusMethodNotAllowed, "method", "method not allowed")
 		}
 	case strings.HasPrefix(r.URL.Path, "/v1/recordings/"):
 		if r.Method != http.MethodDelete {
 			w.Header().Set("Allow", "DELETE")
-			fail(w, http.StatusMethodNotAllowed, "method not allowed")
+			fail(w, http.StatusMethodNotAllowed, "method", "method not allowed")
 			return
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/v1/recordings/")
 		if !callIDOK(id) {
-			fail(w, http.StatusBadRequest, "the Call-ID is not usable")
+			fail(w, http.StatusBadRequest, "invalid", "the Call-ID is not usable")
 			return
 		}
 		if err := c.Svc.Stop(r.Context(), id); err != nil {
-			fail(w, http.StatusNotFound, err.Error())
+			if errors.Is(err, ErrNotRecorded) {
+				fail(w, http.StatusNotFound, "not_recorded", err.Error())
+				return
+			}
+			fail(w, http.StatusBadGateway, "end_failed", err.Error()) // the recording is gone from the table; a server may not have answered the BYE
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		fail(w, http.StatusNotFound, "not found")
+		fail(w, http.StatusNotFound, "path", "not found")
 	}
 }
 
@@ -75,28 +80,35 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&in); err != nil {
 		var mb *http.MaxBytesError
 		if errors.As(err, &mb) {
-			fail(w, http.StatusRequestEntityTooLarge, "the request is too large")
+			fail(w, http.StatusRequestEntityTooLarge, "invalid", "the request is too large")
 			return
 		}
-		fail(w, http.StatusBadRequest, "the request is not a JSON object with call_id")
+		fail(w, http.StatusBadRequest, "invalid", "the request is not a JSON object with call_id")
 		return
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		fail(w, http.StatusBadRequest, "data after the request")
+		fail(w, http.StatusBadRequest, "invalid", "data after the request")
 		return
 	}
 	req, err := c.Find(in.CallID)
 	switch {
 	case errors.Is(err, ErrNoCall):
-		fail(w, http.StatusNotFound, err.Error())
+		fail(w, http.StatusNotFound, "no_call", err.Error())
 		return
 	case err != nil:
-		fail(w, http.StatusBadRequest, err.Error())
+		fail(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
 	st, err := c.Svc.Start(r.Context(), req)
-	if err != nil {
-		fail(w, http.StatusBadGateway, err.Error())
+	switch {
+	case errors.Is(err, ErrLimit):
+		fail(w, http.StatusTooManyRequests, "limit", err.Error())
+		return
+	case errors.Is(err, ErrNoServer):
+		fail(w, http.StatusBadGateway, "no_server", err.Error())
+		return
+	case err != nil:
+		fail(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, st)

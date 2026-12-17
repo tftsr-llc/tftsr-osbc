@@ -16,6 +16,9 @@ const (
 	ModeParallel = "parallel"
 )
 
+// ErrNoServer is returned when no recording server answered and the call is not one that goes on without a recording.
+var ErrNoServer = errors.New("siprec: no recording server answered")
+
 // Recording is one recording session standing at one server.
 type Recording interface {
 	Server() string
@@ -76,7 +79,7 @@ func (g Group) Start(ctx context.Context, s Session, emergency bool) ([]Recordin
 		}
 		return nil, nil
 	}
-	return nil, fmt.Errorf("siprec: no recording server answered: %w", last)
+	return nil, fmt.Errorf("%w: %w", ErrNoServer, last)
 }
 
 // EndAll ends every recording and returns the first error.
