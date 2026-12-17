@@ -45,10 +45,14 @@ func orDefaultString(v, d string) string {
 }
 
 func (c Config) validateSIPREC() error {
-	s := c.SIPREC
-	if s == nil {
+	if c.SIPREC == nil {
 		return nil
 	}
+	return c.SIPREC.Check()
+}
+
+// Check validates the section.
+func (s SIPREC) Check() error {
 	if len(s.Servers) == 0 || len(s.Servers) > MaxSIPRECServers {
 		return bad("siprec: 1 to %d servers are needed, there are %d", MaxSIPRECServers, len(s.Servers))
 	}
