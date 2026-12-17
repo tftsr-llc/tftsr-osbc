@@ -38,7 +38,12 @@ func forkRoutes(c config.Config) string {
 	}
 	b.WriteString("\t$ru = $var(fk_ru);\n\t$du = $var(fk_du);\n\t$var(trunkid) = $var(fk_id);\n\t$var(trunkdyn) = $var(fk_dyn);\n")
 	// the branches in the order they were made: a reply says which it is by its number
-	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t\t$var(sk) = \"fork_started\";\n\t\troute(STAT_INC);\n\t}\n}\n")
+	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t\t$var(sk) = \"fork_started\";\n\t\troute(STAT_INC);\n")
+	if c.I3Logging != nil {
+		// the record of the call says "parallel" for the addresses it is sent to after the first
+		b.WriteString("\t\tif ($dlg_var(i3tok) != $null) {\n\t\t\t$sht(i3done=>\"f|\" + $dlg_var(i3tok)) = 1;\n\t\t}\n")
+	}
+	b.WriteString("\t}\n}\n")
 	return b.String()
 }
 

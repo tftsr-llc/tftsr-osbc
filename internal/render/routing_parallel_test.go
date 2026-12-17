@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // forked is routedByRules() with the rule for 311 ringing its two trunks at once.
@@ -85,5 +86,27 @@ func TestAParallelRuleLeavesAMarkedCallToTheRouteTable(t *testing.T) {
 	// without the emergency class there is no such flag
 	if strings.Contains(routeBody(t, mustRender(t, forked()), "DISPATCH"), "isflagset(4)") {
 		t.Error("isflagset(4) without the emergency class")
+	}
+}
+
+// The record of a call sent to several trunks at once says "parallel" for the addresses after the first, and a call that is not forked is as it was.
+func TestTheRecordOfAForkSaysParallel(t *testing.T) {
+	c := forked()
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
+	c.TLSContexts = []config.TLSContext{{Name: "logs", CAFile: "/etc/osbc/tls/logs-ca.pem", CertificateFile: "/etc/osbc/tls/logs.crt", PrivateKeyFile: "/etc/osbc/tls/logs.key"}}
+	c.I3Logging = &config.I3Logging{ElementID: "sbc.example.org", AgencyID: "county.example.org", TLSContext: "logs",
+		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3"}, {URL: "https://log2.example.com/i3"}}}
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureLoST))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fork := block(t, f["routes.cfg"], "route[FORK_BRANCHES] {"); !strings.Contains(fork, "$sht(i3done=>\"f|\" + $dlg_var(i3tok)) = 1;") {
+		t.Errorf("the fork does not mark its record in\n%s", fork)
+	}
+	if !strings.Contains(f["kamailio.cfg"], "$var(i3nx) = \"parallel\";") {
+		t.Error("the record has no word for a fork")
+	}
+	if strings.Contains(block(t, mustRender(t, forked())["routes.cfg"], "route[FORK_BRANCHES] {"), "i3done") {
+		t.Error("a fork marks a record that is not kept")
 	}
 }
