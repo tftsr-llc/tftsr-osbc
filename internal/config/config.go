@@ -65,6 +65,8 @@ type Config struct {
 	LoST *LoST `json:"lost,omitempty"`
 	// MSRP is the relay of text-to-911 and RCS sessions (a paid feature, docs/MSRP.md). Nil means off.
 	MSRP *MSRP `json:"msrp,omitempty"`
+	// SIPREC records calls at recording servers (a paid, licensed feature): see SIPREC. Nil means off.
+	SIPREC *SIPREC `json:"siprec,omitempty"`
 	// I3Logging sends NENA i3 LogEvents to the agency's Logging Services (a paid, licensed feature): see I3Logging. Nil means off. Not active yet.
 	I3Logging *I3Logging `json:"i3_logging,omitempty"`
 	// Capture sends a copy of the signalling and of the media statistics to monitoring tools: see Capture. Nil means off.
@@ -641,6 +643,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateMSRP(); err != nil {
+		return err
+	}
+	if err := c.validateSIPREC(); err != nil {
 		return err
 	}
 	if err := c.validateI3Logging(); err != nil {
