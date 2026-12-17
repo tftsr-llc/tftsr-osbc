@@ -36,7 +36,7 @@ func startRelay(t *testing.T) *relay.Client {
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec,noctx // cleanup after the test's context
 	c := &relay.Client{Addr: "127.0.0.1:22222"}
 	for i := 0; i < 100; i++ {
-		if _, err := c.Do(context.Background(), map[string]any{"command": "ping"}); err == nil {
+		if _, err := c.Do(context.Background(), map[string]any{"command": "list", "limit": int64(1)}); err == nil {
 			return c
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -77,8 +77,8 @@ func sdpFor(p int) string {
 func rtp(seq int, payload byte) []byte {
 	p := make([]byte, 12+160)
 	p[0], p[1] = 0x80, 0
-	p[2], p[3] = byte(seq>>8), byte(seq)
-	p[7] = byte(seq * 160)
+	p[2], p[3] = byte(seq>>8&0xff), byte(seq&0xff)
+	p[7] = byte(seq * 160 & 0xff)
 	p[11] = 0x42
 	for i := 12; i < len(p); i++ {
 		p[i] = payload
@@ -207,7 +207,7 @@ func TestACopyOfEachDirectionOfACallReachesTheRecordingServerAndStopsWhenItEnds(
 	}
 	if !gotA || !gotB {
 		// the relay may pair its two streams to our two sockets in the other order
-		if !(expect(t, rec2, 0xA1, 2*time.Second) || expect(t, rec1, 0xB2, 2*time.Second)) {
+		if !expect(t, rec2, 0xA1, 2*time.Second) && !expect(t, rec1, 0xB2, 2*time.Second) {
 			t.Fatalf("only one direction was copied: caller=%v callee=%v", gotA, gotB)
 		}
 	}
