@@ -1462,7 +1462,7 @@ func TestARepeatedFinalReplyWithANonSDPBodyNamingACandidateIsNotRelayed(t *testi
 		weaken(t, f, "} else if ($(rb{s.len}) > 0) {\n\t\t# A body the screens judged not to be SDP gets the same checks as everywhere else.\n\t\troute(NONSDP_CHECK);", "} else if ($(rb{s.len}) > 0) {\n\t\t# A body the screens judged not to be SDP gets the same checks as everywhere else.\n\t\troute(SDP_PRECHECK);\n\t\tif ($var(egress) == 0) {\n\t\t\troute(SDP_EGRESS);\n\t\t}")
 
 		// the check of the body that is sent now refuses a candidate on its own: the probe sees the missing non-SDP check only with that one out as well
-		weakenJS(t, f, `if (mode === "post" && hasCandidate(body))`, "if (false)")
+		weakenJS(t, f, `if (mode === "post" && hasCandidate(seen))`, "if (false)")
 	})
 	if got := w.probe("late-trickle"); !strings.Contains(got, "leaked=true") {
 		t.Fatalf("probe failed to detect the late-reply path skipping the non-SDP check, got %q", got)
