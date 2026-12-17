@@ -41,7 +41,7 @@ The metadata is RFC 7865 `complete` data: the session with its start time, both 
 
 ## Emergency calls: fail open
 
-**A recording failure never ends or refuses a 911 call.** A call whose dialog has NENA identifiers is an emergency call here (the dialog says so, never the request): when no recording server answers, the request still succeeds, the call is not recorded, the state says `recording: false`, and the alarm `siprec.unrecorded` (critical) is raised. A call that is not an emergency call gets `502 no_server` instead. Emergency calls are also not held to `max_recordings` (non-emergency recordings are counted; the limit is not configurable in the section yet).
+**A recording failure never ends or refuses a 911 call.** A call whose dialog has NENA identifiers is an emergency call here (the dialog says so, never the request): when no recording server answers, the request still succeeds, the call is not recorded, the state says `recording: false`, and the alarm `siprec.unrecorded` (critical) is raised. A call that is not an emergency call gets `502 no_server` instead. The call itself is never touched by either outcome: a recording is asked for after the call is answered, and the call's own media does not pass through the recording client. A call counts as an emergency call here only when its dialog carries the NENA identifiers, which it does when i3 logging is configured; without that, the same failure answers `502 no_server` (the call still goes on). Emergency calls are also not held to `max_recordings` (non-emergency recordings are counted; the limit is not configurable in the section yet).
 
 ## Alarms
 
