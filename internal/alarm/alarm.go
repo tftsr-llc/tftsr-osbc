@@ -97,6 +97,7 @@ var Catalogue = []Def{
 	{"i3log.server_unreachable", Major, "A Logging Service cannot be reached: the events of calls wait in the spool, which has a limit of size and age"},
 	{"i3log.events_lost", Critical, "Events of emergency calls were lost: the record at the Logging Service is incomplete"},
 	{"i3log.events_refused", Major, "A Logging Service refused events (they are kept in the spool's quarantine for the operator)"},
+	{"msrp.text.declined", Major, "A call that offered audio and text was carried without the text: the text could not be set up, or ended while the call went on"},
 	{"msrp.status.unknown", Major, "The status of the MSRP relay is missing or not current: it may not be running, and emergency text may not be carried"},
 	{"msrp.sessions.refused", Critical, "A text session was refused because the MSRP relay holds as many as it may"},
 	{"msrp.sessions.high", Major, "90% or more of the MSRP relay's sessions are in use: at the limit new text sessions are refused"},

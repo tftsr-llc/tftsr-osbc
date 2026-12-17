@@ -184,3 +184,14 @@ func TestParseSDPIgnoresAFingerprint(t *testing.T) {
 		t.Errorf("%q", out)
 	}
 }
+
+// An offer that had audio beside the text labels its streams (a=mid, a=label): of no use to a relay that rewrites the stream, and not passed on.
+func TestParseSDPDropsTheLabelsOfAStream(t *testing.T) {
+	d, err := ParseSDP(offerSDP + "a=mid:2\r\na=label:text-1\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := d.Render("198.51.100.1", 2855, d.Path[0], "passive", d.Types); strings.Contains(out, "mid") || strings.Contains(out, "label") {
+		t.Error(out)
+	}
+}

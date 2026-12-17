@@ -70,7 +70,7 @@ The Kamailio `msrp` module is in the RPMs and was the planned spike. It is not u
 ## Third slice: the signalling side
 
 Scope of the first working call: **one MSRP-only stream** (`m=message ... TCP/MSRP` or `TCP/TLS/MSRP`, one `a=path`), from a caller to a trunk that is marked
-`msrp`. A call with audio and MSRP in one SDP, more than one message stream and a re-INVITE that changes the stream stay refused (488) until later.
+`msrp`. A re-INVITE that changes the stream of such a call is refused (488). Audio with MSRP beside it is below.
 
 **Where the work is done.** Not in the script: the relay reads, checks and rewrites the descriptions itself (`internal/msrp/sdp.go`, `calls.go`: a Go package
 that is tested and fuzzed), and the script only hands it the SDP as it is and sends on what comes back.
@@ -98,7 +98,7 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
 - **The end.** `POST /v1/calls/{id}/end` (the client has no DELETE; either leg's identifier names the call; unknown or ended already is 204) is said at the
   dialog's end (BYE, the cap on a call, a missing ACK), when a call fails before it was answered (CANCEL, a refusal, no answer), and when an answer is refused. The
   relay's idle time ends a session whose end was never said (the end of a call the SBC itself makes can be skipped by Kamailio when the BYE is answered too fast).
-- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, audio beside MSRP, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
+- **Nothing else with MSRP.** Any other message with MSRP in it (a trunk without the flag, a late offer, a re-INVITE, an UPDATE, an MSRPS stream to a trunk that is
   not set for it or a plain one to a trunk that is, more than one stream) is refused by the checks that were always there (488). In a call the relay holds, any SDP in a later INVITE, UPDATE, PRACK or ACK is refused
   with 488 (no re-INVITE changes the stream). Such a call is not moved to another trunk when its trunk fails (the session lets only the first trunk's addresses
   connect): a trunk's own alternate addresses are tried, a routing list or a LoST overflow is not.
@@ -114,6 +114,29 @@ that is tested and fuzzed), and the script only hands it the SDP as it is and se
   the relay from this tree in the container (`msrp_integration_test.go`, `test/siprobe/msrp.go`): a call with a text each way and neither side's path in the
   other's description, a trunk without the flag, audio beside MSRP, a relay that is down (503), an answer the relay refuses, a CANCEL, a re-INVITE; and mutation
   tests (the end not said, the flag not checked, a later description taken, the answer not given to the relay).
+
+## Audio with text beside it
+
+A call that offers audio and MSRP never depends on the text. The script takes every message section out of the description (of the body, or of the SDP part of
+a multipart) before the checks and the media relay see it, and puts a declined stream (`m=message 0`) back in its place in what goes to that side, so its
+description keeps its shape through holds and refreshes. The other side is offered no text. This applies whether or not there is an `msrp` section or a relay.
+
+To a trunk with `msrp: true`, and an offer with one message stream, the text is relayed beside the audio:
+
+- The relay is given the message stream alone. Its stream is put where the caller's was in what the trunk is offered, and, from the trunk's first answer,
+  in what the caller is answered. The connection line is on the stream itself; the rest of the description stays the media relay's.
+- If the relay refuses or does not answer, or the trunk declines the stream, the stream stays declined and the audio goes on. Nothing here refuses the call.
+- A query the relay does not answer holds up one call for as long as a query may take (750 ms, 2 s with location routing). For the next 10 s calls with
+  audio do not ask it anything: new ones go ahead with the text declined, and a session that would be ended is left for the relay to end (3 minutes without
+  an answer, 6 hours without traffic).
+- Holds and refreshes from either side are given the same stream. A later offer with another stream (port or path) goes on with the stream declined, so
+  that whatever else it changes (a transfer's audio) takes effect, and the session ends when the offer is accepted; a refused offer leaves it standing. A 2xx with another stream, port 0, or from another fork than the one the relay answered for, ends the session; the audio goes on.
+- A call that moves to another trunk before any answer takes a new session there, or none when that trunk has no `msrp: true`. A move to another address of
+  the same trunk keeps the session.
+- The session ends with the call.
+
+An answered call carried without the text it offered counts once in the signalling service's counter `text_declined` (`osbc_signalling_events_total{kind="text_declined"}`)
+and raises the alarm `msrp.text.declined` ([Alarms](ALARMS.md)).
 
 ## MSRPS
 

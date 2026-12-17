@@ -28,12 +28,13 @@ const (
 
 	lostRoutingHold  = 10 * time.Minute // calls routed to the default trunk keep their alarm this long after the last
 	lostUnmappedHold = 30 * time.Minute // a mapping that names no configured trunk keeps its alarm this long after the last
+	textDeclinedHold = 10 * time.Minute // calls carried without their text keep the alarm this long after the last
 	lostPolls        = 3                // polls (looks at the status) that raise, or clear, the alarm of a sidecar that does not answer
 )
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -70,6 +71,9 @@ var (
 	lostUnmappedOutcomes = []string{"unmapped-uri"}
 	lostIDs              = []string{"lost.unreachable", "lost.default_routing", "lost.unmapped_uri"}
 )
+
+// textCounters are the calls carried with their audio and without the text they offered.
+var textCounters = []string{"text_declined"}
 
 // run follows a set of counters of refusals: the alarm is held for a while after the last rise, and its detail is steady while the refusals go on (a detail that
 // changes is written to disk each time, and a flood could cause that for as long as it lasts).
@@ -140,6 +144,7 @@ type sigTracker struct {
 	rate        run
 	capDown     run    // capture feeds that went down
 	capDrop     run    // capture feeds that drop copies
+	textDecl    run    // calls carried without their text
 	lostRoute   run    // calls that went to the default trunk because LoST could not answer
 	lostUnmap   run    // mappings that name no configured trunk
 	lostBad     int    // consecutive polls on which the sidecar was unreachable
@@ -175,6 +180,8 @@ func (t *sigTracker) seed(now time.Time, active []alarm.Alarm) {
 		case "lost.unreachable":
 			t.lostSeen, t.lostRaised, t.lostWhy = true, true, a.Detail
 			t.lostBad, t.lostGood = lostPolls, 0
+		case "msrp.text.declined":
+			t.textDecl.at, t.textDecl.since, t.textDecl.names = now, now, namesOf(a.Detail)
 		case "capture.feed_unreachable":
 			t.capDown.at, t.capDown.since, t.capDown.names = now, now, namesOf(a.Detail)
 		case "capture.feed_dropping":
@@ -216,7 +223,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping"}
+	managed = []string{"signalling.down", "signalling.restarting", "media.relay.down", "signalling.status.unknown", "signalling.counters.unknown", "emergency.refused", "invite.refused", "invite.ratelimited", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 	if !st.Kamailio.Present || !st.Kamailio.Active {
 		conds = append(conds, alarm.Condition{ID: "signalling.down", Detail: "state " + st.Kamailio.State})
 	}
@@ -374,6 +381,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.noteEmergency(now, st)
 		t.noteRefusals(now, st)
 		t.noteCapture(now, st.Counters)
+		t.textDecl.note(now, textCounters, st.Counters, textDeclinedHold)
 	}
 	if !t.emergAt.IsZero() && now.Sub(t.emergAt) < emergencyHold {
 		conds = append(conds, alarm.Condition{ID: "emergency.refused", Detail: t.emergDetail + " (" + t.emergAt.UTC().Format("15:04:05Z") + ")"})
@@ -381,6 +389,8 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 	conds = append(conds, t.refus.cond("invite.refused", now, refusalHold)...)
 	conds = append(conds, t.rate.cond("invite.ratelimited", now, refusalHold)...)
 	conds = append(conds, t.captureConds(now)...)
+	t.textDecl.label = "calls carried without their text"
+	conds = append(conds, t.textDecl.cond("msrp.text.declined", now, textDeclinedHold)...)
 	lc, lm := t.lost(now, st)
 	conds, managed = append(conds, lc...), append(managed, lm...)
 	if st.TLSKnown || len(tlsTrunks) == 0 {

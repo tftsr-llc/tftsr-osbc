@@ -1996,7 +1996,19 @@ func TestProbeDetectsTheRelaxedLineStartAndEncodedPartRules(t *testing.T) {
 
 // ---- thirteenth review: the post-rewrite egress check ----------------------------------------
 
-var egressVariants = []string{"msrp", "msrp-tls", "msrp-only", "v0-space-two", "v0-tab-two", "altc", "xalt"}
+var egressVariants = []string{"msrp-only", "v0-space-two", "v0-tab-two", "altc", "xalt"}
+
+// Audio with a text stream is not refused: the stream is taken out and declined, and the address it named goes nowhere, in an offer or an answer.
+func TestAudioWithATextStreamIsCarriedAndTheTextAddressGoesNowhere(t *testing.T) {
+	for _, v := range []string{"msrp", "msrp-tls"} {
+		if got := startSBC(t, nil).probe("xo-" + v); got != "trunk=INVITE leaked=false other=false" {
+			t.Errorf("request xo-%s: %q", v, got)
+		}
+		if got := startSBC(t, nil).probe("yo-" + v); !strings.Contains(got, "leaked=false anchored=true") {
+			t.Errorf("reply yo-%s: %q", v, got)
+		}
+	}
+}
 
 func TestWhatRTPEngineLetsThroughIsStoppedByTheEgressCheck(t *testing.T) {
 	for _, v := range egressVariants {
@@ -2027,15 +2039,15 @@ func TestProbeDetectsTheEgressCheckBeingRemoved(t *testing.T) {
 		weakenAll(t, f, `route(SDP_EGRESS);`, `$var(egress) = 0;`)
 		weakenAll(t, f, `route(SDP_PRECHECK);`, `$var(egress) = 0;`)
 	}
-	for _, v := range []string{"msrp", "v0-space-two", "altc", "xalt"} {
+	for _, v := range []string{"msrp-only", "v0-space-two", "altc", "xalt"} {
 		s := startSBC(t, mut)
 		if got := s.probe("xo-" + v); !strings.Contains(got, "leaked=true") {
 			t.Errorf("request xo-%s: probe failed to detect the removed egress check, got %q", v, got)
 		}
 	}
 	s := startSBC(t, mut)
-	if got := s.probe("yo-msrp"); !strings.Contains(got, "leaked=true") {
-		t.Errorf("reply yo-msrp: probe failed to detect the removed egress check, got %q", got)
+	if got := s.probe("yo-msrp-only"); !strings.Contains(got, "leaked=true") {
+		t.Errorf("reply yo-msrp-only: probe failed to detect the removed egress check, got %q", got)
 	}
 }
 
