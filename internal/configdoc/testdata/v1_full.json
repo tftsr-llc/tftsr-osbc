@@ -311,6 +311,15 @@
         "to": [
           "psap-1"
         ]
+      },
+      {
+        "name": "ring-both",
+        "prefix": "1555",
+        "to": [
+          "psap-1",
+          "psap-2"
+        ],
+        "mode": "parallel"
       }
     ],
     "rtpengine": {

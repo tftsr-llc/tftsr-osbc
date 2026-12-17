@@ -29,6 +29,11 @@ func TestAParallelRulePasses(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("limits on the trunks of a fork: %v", err)
 	}
+	// the wait for a first sign of life belongs to the destinations of a serial list: it does not stand in the way of a fork
+	c.Timers.NoProgressSeconds = 5
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a fork with timers.no_progress_seconds: %v", err)
+	}
 }
 
 func TestTheModeWrittenAsSerialOrNothingIsTheSerialRule(t *testing.T) {
@@ -64,7 +69,6 @@ func TestAParallelRuleIsRefusedWhenItCannotWork(t *testing.T) {
 		"another TLS name":       {func(c *Config) { trunkNamed(c, "second").TLSServerName = "other.example.net" }, "tls"},
 		"another replay limit":   {func(c *Config) { trunkNamed(c, "third").MaxReplayBody = 16384 }, "max_replay_body"},
 		"another redirect rule":  {func(c *Config) { trunkNamed(c, "third").Redirects = RedirectsPass }, "redirects"},
-		"the no-progress limit":  {func(c *Config) { c.Timers.NoProgressSeconds = 5 }, "no_progress"},
 		"an emergency number":    {func(c *Config) { c.Routing[1].Prefix = "911" }, "emergency"},
 		"an emergency pattern":   {func(c *Config) { c.Routing[1].Pattern = "911*" }, "emergency"},
 	}

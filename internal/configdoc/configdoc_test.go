@@ -73,7 +73,8 @@ func full() config.Config {
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
 		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}},
-		{Name: "n11", Pattern: "[2-9]11", To: []string{"psap-1"}}}
+		{Name: "n11", Pattern: "[2-9]11", To: []string{"psap-1"}},
+		{Name: "ring-both", Prefix: "1555", To: []string{"psap-1", "psap-2"}, Mode: config.RoutingParallel}}
 	c.NumberRules = []config.NumberRule{{Name: "us-in", Stage: "inbound", FromTrunks: []string{"carrier-a"}, FromRules: []string{"esinet"}, Pattern: "1xxxxxxxxxx", RemoveLeft: 1, RemoveRight: 0, AddPrefix: "0", AddSuffix: "9"},
 		{Name: "psap-out", Stage: "outbound", ToTrunks: []string{"psap-1"}, Pattern: "xxxxxxxxxx", RemoveRight: 1, AddPrefix: "1"}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,

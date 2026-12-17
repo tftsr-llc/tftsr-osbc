@@ -121,9 +121,6 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 	if len(r.FailoverOn) > 0 {
 		return bad("routing rule %q: failover_on does not apply to a parallel rule (every destination is tried at once)", r.Name)
 	}
-	if c.Timers.NoProgressSeconds > 0 {
-		return bad("routing rule %q: a parallel rule cannot be used with timers.no_progress_seconds", r.Name)
-	}
 	if r.NamesEmergency(c.emergencyNumbers()) {
 		return bad("routing rule %q: a parallel rule cannot name an emergency number: emergency calls are routed in order", r.Name)
 	}
