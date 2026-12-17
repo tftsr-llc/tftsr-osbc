@@ -40,10 +40,10 @@ func (s *Server) recordingRoutes() []Route {
 }
 
 func (s *Server) recorder() (Recorder, error) {
-	if s.deps.Recorder == nil {
+	if s.deps.Recorder == nil || s.deps.Recorder() == nil {
 		return nil, errf(http.StatusNotFound, "not_available", "this SBC has no recording client (the configuration has no siprec section)")
 	}
-	return s.deps.Recorder, nil
+	return s.deps.Recorder(), nil
 }
 
 // recordingError turns the recording client's refusals into answers.

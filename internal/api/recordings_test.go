@@ -39,7 +39,7 @@ func (f *fakeRecorder) List(context.Context) ([]siprec.Status, error) { return f
 func newRecRig(t *testing.T) (*harness, *fakeRecorder) {
 	t.Helper()
 	f := &fakeRecorder{st: siprec.Status{Recording: true, Servers: []string{"rec1.example.com:5060"}}}
-	return newHarnessWith(t, func(d *Deps) { d.Recorder = f }), f
+	return newHarnessWith(t, func(d *Deps) { d.Recorder = func() Recorder { return f } }), f
 }
 
 func TestOnlyAnAdministratorStartsARecordingAndAnOperatorSeesThem(t *testing.T) {
@@ -143,5 +143,19 @@ func TestWithoutARecordingServiceTheRoutesSayTheyAreNotAvailable(t *testing.T) {
 		if res := h.do(rq[0], rq[1], admin, body); res.status != 404 || res.errCode(t) != "not_available" {
 			t.Errorf("%v: %d %s", rq, res.status, res.body)
 		}
+	}
+}
+
+func TestTheRecordingClientIsAskedForEachRequest(t *testing.T) {
+	f := &fakeRecorder{}
+	var present Recorder = f
+	h := newHarnessWith(t, func(d *Deps) { d.Recorder = func() Recorder { return present } })
+	admin := h.login("alice")
+	if res := h.do("GET", "/v1/recordings", admin, nil); res.status != 200 {
+		t.Fatalf("%d %s", res.status, res.body)
+	}
+	present = nil // the section was taken out of the running configuration
+	if res := h.do("GET", "/v1/recordings", admin, nil); res.status != 404 || res.errCode(t) != "not_available" {
+		t.Fatalf("%d %s", res.status, res.body)
 	}
 }
