@@ -33,7 +33,7 @@ const (
 	lookupWindow = 5 * time.Second
 )
 
-// ServeLookups answers the questions that come on l until ctx ends. Each connection holds one question.
+// ServeLookups answers the questions that come on l until ctx ends (it then returns the context's error). Each connection holds one question.
 func ServeLookups(ctx context.Context, l net.Listener, rpc binrpc.RPC) error {
 	go func() {
 		<-ctx.Done()
@@ -42,8 +42,8 @@ func ServeLookups(ctx context.Context, l net.Listener, rpc binrpc.RPC) error {
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr // the end that was asked for
 			}
 			return err
 		}
