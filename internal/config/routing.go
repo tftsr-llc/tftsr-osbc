@@ -38,11 +38,23 @@ type RoutingRule struct {
 	To []string `json:"to"`
 	// FailoverOn is the replies that move the call on to the next destination; none means the default of FailoverReplies.
 	FailoverOn []int `json:"failover_on,omitempty"`
+	// Mode is "serial" (the default: the destinations are tried one after the other) or "parallel" (they all ring at once and the first to
+	// answer takes the call). A parallel rule never takes an emergency call.
+	Mode string `json:"mode,omitempty"`
 }
+
+// The modes of a rule.
+const (
+	RoutingSerial   = "serial"
+	RoutingParallel = "parallel"
+)
+
+// Parallel says whether the rule rings all its destinations at once.
+func (r RoutingRule) Parallel() bool { return r.Mode == RoutingParallel }
 
 // FailoverReplies is the replies that move a call of the rule on, in order; nil with one destination.
 func (r RoutingRule) FailoverReplies() []int {
-	if len(r.To) < 2 {
+	if len(r.To) < 2 || r.Parallel() {
 		return nil
 	}
 	if len(r.FailoverOn) == 0 {
@@ -79,12 +91,60 @@ func (c Config) validateDestinations(r RoutingRule, trunks map[string]Trunk) err
 	if len(r.FailoverOn) > 0 && len(r.To) < 2 {
 		return bad("routing rule %q: failover_on needs several destinations", r.Name)
 	}
+	if err := c.validateMode(r, trunks); err != nil {
+		return err
+	}
 	for i, code := range r.FailoverOn {
 		if code < 400 || code > 599 || slices.Contains(answersNotFailures, code) {
 			return bad("routing rule %q: failover_on %d is not a failure of a destination (400 to 599, without %v)", r.Name, code, answersNotFailures)
 		}
 		if slices.Contains(r.FailoverOn[:i], code) {
 			return bad("routing rule %q names failover_on %d twice", r.Name, code)
+		}
+	}
+	return nil
+}
+
+// validateMode checks a rule's mode. A fork keeps one media session, one send socket and one set of per-call settings read from the trunk, so the
+// trunks of a fork must be alike in everything those settings come from.
+func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
+	switch r.Mode {
+	case "", RoutingSerial:
+		return nil
+	case RoutingParallel:
+	default:
+		return bad("routing rule %q: mode %s is not %q or %q", r.Name, show(r.Mode), RoutingSerial, RoutingParallel)
+	}
+	if len(r.To) < 2 {
+		return bad("routing rule %q: a parallel rule needs 2 to %d destinations", r.Name, MaxRoutingDestinations)
+	}
+	if len(r.FailoverOn) > 0 {
+		return bad("routing rule %q: failover_on does not apply to a parallel rule (every destination is tried at once)", r.Name)
+	}
+	if c.Timers.NoProgressSeconds > 0 {
+		return bad("routing rule %q: a parallel rule cannot be used with timers.no_progress_seconds", r.Name)
+	}
+	if r.NamesEmergency(c.emergencyNumbers()) {
+		return bad("routing rule %q: a parallel rule cannot name an emergency number: emergency calls are routed in order", r.Name)
+	}
+	first := trunks[r.To[0]]
+	for _, n := range r.To {
+		t := trunks[n]
+		switch {
+		case len(t.Alternates) > 0:
+			return bad("routing rule %q: trunk %q has alternates, which a parallel rule cannot use", r.Name, n)
+		case t.MSRP:
+			return bad("routing rule %q: trunk %q carries msrp, which a parallel rule cannot use", r.Name, n)
+		case t.Transport != first.Transport:
+			return bad("routing rule %q: trunks %q and %q differ in transport", r.Name, first.Name, n)
+		case t.Local(c.Listen) != first.Local(c.Listen) || t.LocalAddress != first.LocalAddress:
+			return bad("routing rule %q: trunks %q and %q differ in local address", r.Name, first.Name, n)
+		case t.TLSContext != first.TLSContext || t.TLSServerName != first.TLSServerName:
+			return bad("routing rule %q: trunks %q and %q differ in their TLS settings", r.Name, first.Name, n)
+		case t.MaxReplayBody != first.MaxReplayBody:
+			return bad("routing rule %q: trunks %q and %q differ in max_replay_body", r.Name, first.Name, n)
+		case t.Redirects != first.Redirects:
+			return bad("routing rule %q: trunks %q and %q differ in redirects", r.Name, first.Name, n)
 		}
 	}
 	return nil
