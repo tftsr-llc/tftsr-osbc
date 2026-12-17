@@ -55,7 +55,7 @@ func TestTheForkIsSetUpBeforeTheCallIsRelayed(t *testing.T) {
 		t.Fatal("no route[FORK_BRANCHES]")
 	}
 	cfg := f["kamailio.cfg"]
-	inOrder(t, cfg, "route(DISPATCH);", "if ($var(fork) == 1) {\n\t\troute(FORK_BRANCHES);\n\t}", "route(RELAY);")
+	inOrder(t, cfg, "route(DISPATCH);", "if ($var(fork) == 1) {\n\t\tif (has_body(\"application/sdp\")) {\n\t\t\troute(FORK_BRANCHES);", "route(RELAY);")
 	// the destinations of a fork are not the serial move's: the call must not keep a list to move along
 	if strings.Contains(cfg, "if ($var(rn1) =~ \".\") {\n\t\t$dlg_var(rn1)") {
 		t.Error("a forked call keeps its destinations as a list to move along")

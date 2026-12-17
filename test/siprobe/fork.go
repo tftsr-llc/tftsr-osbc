@@ -209,6 +209,8 @@ func (e *env) forkScenario(name string) (string, bool) {
 		return e.fork(rest, false), true
 	case "fork-hold":
 		return e.fork(rest, true), true
+	case "fork-lateoffer":
+		return e.forkLateOffer(), true
 	case "fork-uri":
 		return e.forkURIs(), true
 	case "fork-marked":
@@ -259,4 +261,26 @@ func (e *env) forkURIs() string {
 	e.caller.send(sbcPort, cancelOf(inv))
 	e.forkCancelled(t, id, got, time.Second)
 	return strings.Join(out, ",")
+}
+
+// forkLateOffer: an INVITE that offers no media (the offer comes in the answer) is not forked: it says which trunks got it.
+func (e *env) forkLateOffer() string {
+	t, err := e.listTrunks()
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	id := fmt.Sprintf("fl%d", time.Now().UnixNano())
+	c := &call{id: id, fromTag: "f" + id, ip: e.ip, noSDP: true}
+	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	e.caller.send(sbcPort, inv)
+	got := e.forkSeen(t, id, 2*time.Second)
+	var seen []string
+	for _, n := range listNames {
+		if got[n] != "" {
+			seen = append(seen, n)
+		}
+	}
+	e.caller.send(sbcPort, cancelOf(inv))
+	e.forkCancelled(t, id, got, time.Second)
+	return "seen=" + strings.Join(seen, ",")
 }

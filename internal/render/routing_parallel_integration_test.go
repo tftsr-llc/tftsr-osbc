@@ -187,3 +187,39 @@ func TestEachBranchOfAForkGetsItsOwnTrunksNumber(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// An INVITE that makes no offer (the media is described in the answer) cannot be forked, as each answer would carry its own: it goes to the rule's first
+// destination, and is counted.
+func TestAnInviteWithNoOfferIsNotForked(t *testing.T) {
+	s := startSBCConfig(t, forking(), nil)
+	if got := s.probe("fork-lateoffer"); got != "seen=one" {
+		t.Errorf("got %q, want the call at the first trunk only", got)
+	}
+	if n := s.stat("fork_late_offer"); n != 1 {
+		t.Errorf("fork_late_offer is %d, want 1", n)
+	}
+}
+
+// Each part of the fork is held up by a test that fails when it is taken out: a probe that passes a script without it is not looking.
+func TestProbeDetectsAForkWithoutWhatHoldsItUp(t *testing.T) {
+	for _, c := range []struct {
+		name, answers, from, to, good string
+	}{
+		{"the end of a branch that answers second", "ok,ok2,silent",
+			"\t\t\troute(FORK_LOSER);\n\t\t\tdrop;", "\t\t\tdrop;",
+			"seen=one,two,three answered=true anchored=true ended=true cancelled=- extra200=false two=ack:true,bye:true,dialog:true"},
+		{"one branch's media only", "early,early,ok",
+			"$dlg_var(fkem) != $null && $dlg_var(fkem) != $tt) {", "$dlg_var(fkem) != $null && $dlg_var(fkem) == \"\") {",
+			"seen=one,two,three answered=true anchored=true ended=true cancelled=one,two provisional=1/2"},
+		{"the winner taking the call", "silent,ok,silent",
+			"$dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && $cs == $dlg_var(init_cseq)) {", "$dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && $cs == $dlg_var(init_cseq) && $T_branch_idx == 99) {",
+			"seen=one,two,three answered=true anchored=true ended=true cancelled=-"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := startSBCConfig(t, forking(), func(f Files) { weaken(t, f, c.from, c.to) })
+			if got := w.probe("fork:" + c.answers); got == c.good {
+				t.Errorf("the probe saw nothing wrong with a fork that lacks %s: %q", c.name, got)
+			}
+		})
+	}
+}

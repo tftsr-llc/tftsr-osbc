@@ -1456,7 +1456,13 @@ request_route {
 {{- if .Fork}}
 	# A rule that rings its destinations at once: the others of the rule get a branch each (route[FORK_BRANCHES]).
 	if ($var(fork) == 1) {
-		route(FORK_BRANCHES);
+		if (has_body("application/sdp")) {
+			route(FORK_BRANCHES);
+		} else {
+			# no offer to give each trunk: the call goes to the rule's first destination only
+			$var(sk) = "fork_late_offer";
+			route(STAT_INC);
+		}
 	}
 {{- end}}
 	route(RELAY);
