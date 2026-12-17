@@ -2561,6 +2561,13 @@ onreply_route[MEDIA_REPLY] {
 		# Any other description in a reply of an MSRP call (to a later request, an error reply) is not carried: the media relay knows nothing of it.
 		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
 {{- end}}
+{{- if .Fork}}
+	} else if ($var(sdp) == 1 && status =~ "^1" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkem) != $null && $dlg_var(fkem) != $tt) {
+		# A call that went to several trunks: the caller hears the first branch that sent media. The provisional reply of another branch reaches it
+		# without a body, and the media relay is not told of it.
+		remove_body();
+		remove_hf("Content-Type");
+{{- end}}
 	} else if ($var(sdp) == 1) {
 		if (status =~ "^[3-9]") {
 			# An error reply's SDP describes media that was never established. rtpengine_manage
@@ -2630,6 +2637,11 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 			}
+{{- if .Fork}}
+			if ($var(mediaok) == 1 && status =~ "^1" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkem) == $null) {
+				$dlg_var(fkem) = $tt;
+			}
+{{- end}}
 			if ($var(mediaok) == 1) {
 				# a reply comes from the other side than the request's sender, and goes to the sender
 				if ($ft == $dlg(from_tag)) {

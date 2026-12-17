@@ -76,3 +76,21 @@ func TestTheCallerGivingUpCancelsEveryBranch(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// The caller hears the first branch that sends media; the 183 of another branch reaches it without a body.
+func TestOnlyTheFirstBranchWithMediaIsHeardWhileTheyRing(t *testing.T) {
+	s := startSBCConfig(t, forking(), nil)
+	for answers, want := range map[string]string{
+		"early,early,ok": "seen=one,two,three answered=true anchored=true ended=true cancelled=one,two provisional=1/2",
+		"early,ring,ok":  "seen=one,two,three answered=true anchored=true ended=true cancelled=one,two provisional=1/2",
+		"ring,early,ok":  "seen=one,two,three answered=true anchored=true ended=true cancelled=one,two provisional=1/2",
+	} {
+		t.Run(answers, func(t *testing.T) {
+			sbc := *s
+			sbc.t = t
+			if got := sbc.probe("fork:" + answers); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}

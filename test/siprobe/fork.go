@@ -83,6 +83,8 @@ func (e *env) fork(answers string) string {
 		case "ring":
 			answer("180 Ringing", "t"+n)
 		case "late": // rings only after the call was answered elsewhere
+		case "early": // 183 with media
+			t.peers[n].send(sbcPort, e.forkEarly(t, n, got[n]))
 		default:
 			answer(a+" Refused", "t"+n)
 		}
@@ -92,6 +94,10 @@ func (e *env) fork(answers string) string {
 	}
 	// the call is answered and left standing while the others are looked at, then ended
 	time.Sleep(20 * time.Millisecond) // what rang is heard a moment before the answer
+	early := ""
+	if strings.Contains(answers, "early") {
+		early = " " + e.forkProvisional(id)
+	}
 	ok200 := e.ovStand(t, winner, got[winner], id)
 	for _, n := range seen {
 		if how[n] == "late" {
@@ -100,7 +106,33 @@ func (e *env) fork(answers string) string {
 	}
 	ended := e.ovEnd(t, winner, id, ok200, c)
 	cancelled := e.forkCancelled(t, id, without(got, winner), 3*time.Second)
-	return fmt.Sprintf("seen=%s answered=%v anchored=%v ended=%v cancelled=%s", strings.Join(seen, ","), ok200 != "", ok200 != "" && e.anchored(ok200), ended, cancelled)
+	return fmt.Sprintf("seen=%s answered=%v anchored=%v ended=%v cancelled=%s%s", strings.Join(seen, ","), ok200 != "", ok200 != "" && e.anchored(ok200), ended, cancelled, early)
+}
+
+// forkEarly is a trunk's 183 with a description of media in it.
+func (e *env) forkEarly(t *lostTrunks, name, inv string) string {
+	r := e.ovReply(t, name, inv, "183 Session Progress", "t"+name, false)
+	body := strings.ReplaceAll(sdp("TRUNKIP", 41000+len(name)), "TRUNKIP", e.ip)
+	r = strings.Replace(r, "Content-Length: 0\r\n\r\n", fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(body), body), 1)
+	return r
+}
+
+// forkProvisional says how many provisional replies the caller got and how many of them carry media: "provisional=WITH/ALL".
+func (e *env) forkProvisional(id string) string {
+	all, with := 0, 0
+	for {
+		m := e.caller.recvMatching(300*time.Millisecond, forCall(id, func(m string) bool {
+			return strings.HasPrefix(m, "SIP/2.0 18")
+		}))
+		if m == "" {
+			break
+		}
+		all++
+		if strings.Contains(m, "v=0") {
+			with++
+		}
+	}
+	return fmt.Sprintf("provisional=%d/%d", with, all)
 }
 
 // without is the INVITEs of the trunks other than one.
