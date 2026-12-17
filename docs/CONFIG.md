@@ -42,7 +42,8 @@ Rules read top down before `routes[]`: the first whose conditions all hold picks
 | `prefix` | The number starts with these digits (1 to 32). Empty takes any number. As in `routes[]`, one leading `+` is taken off and the number must be all digits. |
 | `pattern` | Instead of `prefix`: the whole number matches this (below). |
 | `to` | The trunk the call goes to: a list of 1 to 4 names. With more than one, a call moves along the list (below). |
-| `failover_on` | The replies that move the call to the next name: codes from 400 to 599 other than 401, 407, 486 and 487. Default 408 and 503. Only with more than one name in `to`. |
+| `failover_on` | The replies that move the call to the next name: codes from 400 to 599 other than 401, 407, 486 and 487. Default 408 and 503. Only with more than one name in `to`, and not with `mode` `parallel`. |
+| `mode` | `serial` (the default, also when left out): the names in `to` are tried one after the other. `parallel`: every name rings at once and the first to answer takes the call (below). |
 
 A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]` one of the digits listed singly or as ranges (`[135]`, `[2-9]`, `[0-24-9]`), and `*`, at the end only, any digits or none. `[2-9]11` is the seven N11 numbers from 211 to 911; `1555*` is the prefix 1555; `xxxx` is any four-digit number. At most 64 characters.
 
@@ -70,6 +71,19 @@ A call that rang is not moved (it would ring twice), and neither is a cancelled 
 An emergency call at a trunk that is full and has `preemption` ends a regular call there, if there is one, before it moves on. A trunk reached after the INVITE was sent and found full is passed over: no call is ended to make room there.
 
 The call keeps its media session when it moves, so the names of one rule must have the same `media_security`, media address and address family. A call makes at most 12 attempts, counting every address of every trunk.
+
+**Parallel forking (`mode`: `parallel`).** The INVITE goes to every name in `to` (2 to 4) at the same moment.
+
+- The first trunk to answer 200 has the call: the call's trunk, its destination, its place in the call counts (`max_calls`) and every later request of the call are that trunk's. The branches that had rung are sent a CANCEL. A refusal from one trunk (486, 503, a timeout) does not end the call while another still rings; when every trunk has refused or timed out, the caller gets one final reply (a 503 reaches the caller as 500, as in a serial list), counter `fork_all_failed`.
+- The caller hears the first trunk that sends media (a `183` with SDP). The provisional replies of the others cross without a body. All the trunks of a call are offered the same media session.
+- A trunk that answers 200 after another has the call is sent an ACK and then a BYE at once, and the caller is told of one answer only. Counter `fork_loser_answered`.
+- The caller's CANCEL cancels every branch. Counters: `fork_started` (calls sent to several trunks), `fork_won`, `fork_all_failed`, `fork_loser_answered`, `fork_late_offer`.
+- Each trunk is sent the number its own `outbound` number rules make of it. The i3 record of a call sent in parallel says `parallel` as the cause of the addresses after the first.
+- Capacity: a trunk with `max_calls` or `max_cps` may be named. A trunk that is full gets no branch. The call is counted only at the trunk that answered, so a limit can be passed for a moment while branches ring.
+
+A parallel rule is refused unless its trunks are alike where a fork cannot tell them apart: no `alternates`, no `msrp`, the same `transport`, local address, TLS settings, `max_replay_body` and `redirects`, and the same media security, media address and address family as for any list. It cannot name an emergency number, and a call marked as an emergency by an eligible source is not sent to a parallel rule: it goes by the rules that follow, and so stays in order. An INVITE without an offer (the media is described in the answer) cannot be given to several trunks, so it goes to the first name only (counter `fork_late_offer`).
+
+Limits. A branch whose first reply reaches the SBC within a few milliseconds of the winner's 200 may not be sent a CANCEL at once (a race inside the transaction module): the caller's ACK sends a second CANCEL, and a trunk that rings after that is also cancelled when its first reply arrives. A trunk's late answer is acknowledged and ended only when it comes from one of the trunk's configured addresses (`sources`, or `host` when it is an address); for a trunk known by a host name alone it is not, and the trunk ends that call itself when its ACK does not come. A branch that never sent a provisional reply is not sent a CANCEL (RFC 3261): it ends by its own timeout, and a caller who gives up waits for those. The state of a call in parallel is not copied to the standby node; a failover of the pair during the ringing ends the call.
 
 ## `number_rules[]` (edit the number asked for, max 128)
 

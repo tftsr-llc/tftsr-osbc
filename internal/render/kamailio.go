@@ -266,6 +266,10 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
 # after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
 # after the dialog it protects. It is also removed when the call ends or fails.
+{{- if .Fork}}
+modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
+modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
+{{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
@@ -322,6 +326,10 @@ modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
 {{- if .Preempt}}
 {{.PreemptTables}}
+{{- end}}
+{{- if .ForkRPC}}
+# The branch of a fork that answers second is acknowledged and ended by the script (route[FORK_LOSER]), through the transaction module's RPC.
+loadmodule "jsonrpcs.so"
 {{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
@@ -1396,7 +1404,7 @@ request_route {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one if this one does not answer, or answers one of the rule's replies,
 	# before it rings (failure_route[MEDIA_FAIL]). Without any reply in 3 s it is given up on.
-	if ($var(rn1) =~ ".") {
+	if ($var(rn1) =~ "."{{if .Fork}} && $var(fork) != 1{{end}}) {
 		$dlg_var(rn1) = $var(rn1);
 		if ($var(rn2) =~ ".") {
 			$dlg_var(rn2) = $var(rn2);
@@ -1444,6 +1452,18 @@ request_route {
 	} else if ($sht(i3call=>$(ci{s.md5})) != $null) {
 		# an ordinary call now has this Call-ID: what is left of an ended emergency call's entry must not take its messages
 		$sht(i3call=>$(ci{s.md5})) = $null;
+	}
+{{- end}}
+{{- if .Fork}}
+	# A rule that rings its destinations at once: the others of the rule get a branch each (route[FORK_BRANCHES]).
+	if ($var(fork) == 1) {
+		if (has_body("application/sdp")) {
+			route(FORK_BRANCHES);
+		} else {
+			# no offer to give each trunk: the call goes to the rule's first destination only
+			$var(sk) = "fork_late_offer";
+			route(STAT_INC);
+		}
 	}
 {{- end}}
 	route(RELAY);
@@ -2086,6 +2106,14 @@ route[RELAY] {
 		route(ENDCALL);
 		exit;
 	}
+{{- if .Fork}}
+	# The caller's ACK of the answer of a call that went to several trunks: the branches that did not win are cancelled once more. tm cancels those that had
+	# rung when the answer came; one whose first reply was still being handled by another worker at that moment is missed, and rings on at its trunk.
+	if (is_method("ACK") && has_totag() && $ft == $dlg(from_tag) && $dlg_var(fkwin) != $null && $dlg_var(fkcx) == $null) {
+		$dlg_var(fkcx) = "1";
+		t_cancel_callid("$ci", "$dlg_var(init_cseq)", "0");
+	}
+{{- end}}
 	route(HAS_SDP);
 	# The flags for the media relay. A request that goes to the trunk (the call's first INVITE, or a later request from
 	# the caller's side) also carries the trunk's media_security flags; a request that comes from the trunk does not.
@@ -2409,6 +2437,32 @@ reply_route {
 }
 
 route[LATE_REPLY] {
+{{- if .Fork}}
+	# tm keeps no transaction for a branch once the call is answered: the 2xx of a branch that answers after the winner arrives here.
+	# It is answered only if it comes from a trunk of a fork, names the call's INVITE, and has not been answered before.
+	if (status =~ "^2" && $rm == "INVITE") {
+		$var(fkk) = $(ci{s.md5});
+		$var(fkw) = $sht(forkwin=>$var(fkk));
+		route(FORK_SRC);
+		if ($var(fkw) != $null && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+			route(FORK_SRC);
+			if ($var(fksrc) == 1) {
+				$var(fkb2) = $var(fkk) + "|" + $tt;
+				$var(fkd) = 0;
+				sht_lock("forkbye=>$var(fkb2)");
+				if ($sht(forkbye=>$var(fkb2)) == $null) {
+					$sht(forkbye=>$var(fkb2)) = 1;
+					$var(fkd) = 1;
+				}
+				sht_unlock("forkbye=>$var(fkb2)");
+				if ($var(fkd) == 1) {
+					route(FORK_LOSER);
+				}
+			}
+			drop;
+		}
+	}
+{{- end}}
 	route(SET_NOCL);
 	$var(late) = 0;
 	if (status =~ "^2" && $rm == "INVITE" && dlg_get("$ci", "$ft", "$tt")) {
@@ -2458,6 +2512,20 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .Fork}}
+	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
+	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
+	# The answer belongs to this call's transaction, and is kept under the call's Call-ID and not the reply's own.
+	if (status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $cs == $dlg_var(init_cseq) && $ft != $tt) {
+		$var(fkci) = $T_req($ci);
+		route(FORK_ELECT);
+		if ($var(fkloser) == 1) {
+			route(FORK_LOSER);
+			set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+			return;
+		}
+	}
+{{- end}}
 {{- if .BlockRedirects}}
 	# A 3xx to a later request in the call (a re-INVITE, an UPDATE) never reaches the failure route: it loses what would send the
 	# caller elsewhere. (The 3xx to the call's first INVITE is replaced by a 502 in the failure route.)
@@ -2547,6 +2615,13 @@ onreply_route[MEDIA_REPLY] {
 		# Any other description in a reply of an MSRP call (to a later request, an error reply) is not carried: the media relay knows nothing of it.
 		set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
 {{- end}}
+{{- if .Fork}}
+	} else if ($var(sdp) == 1 && status =~ "^1" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkem) != $null && $dlg_var(fkem) != $tt) {
+		# A call that went to several trunks: the caller hears the first branch that sent media. The provisional reply of another branch reaches it
+		# without a body, and the media relay is not told of it.
+		remove_body();
+		remove_hf("Content-Type");
+{{- end}}
 	} else if ($var(sdp) == 1) {
 		if (status =~ "^[3-9]") {
 			# An error reply's SDP describes media that was never established. rtpengine_manage
@@ -2616,6 +2691,11 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 			}
+{{- if .Fork}}
+			if ($var(mediaok) == 1 && status =~ "^1" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkem) == $null) {
+				$dlg_var(fkem) = $tt;
+			}
+{{- end}}
 			if ($var(mediaok) == 1) {
 				# a reply comes from the other side than the request's sender, and goes to the sender
 				if ($ft == $dlg(from_tag)) {
@@ -2693,6 +2773,13 @@ onreply_route[MEDIA_REPLY] {
 	# A refused answer to the call's first INVITE is not left standing: the caller's ACK ends the call (route REQUEST).
 	if ($var(ok) == 0 && status =~ "^2" && is_method("INVITE") && $T_req($ft) == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
 		$dlg_var(endcall) = "1";
+{{- if .Fork}}
+		# the answer that was refused does not keep the call from one that is accepted
+		if ($dlg_var(fkl) != $null) {
+			$var(fkk) = $(T_req($ci){s.md5});
+			$sht(forkwin=>$var(fkk)) = $null;
+		}
+{{- end}}
 	}
 	# A late-offer first INVITE that is refused: delete its session now. RTPEngine knows that session
 	# by the callee's tag (it was created from the callee's offer), so the tags are given explicitly: the
@@ -2735,15 +2822,99 @@ onreply_route[MEDIA_REPLY] {
 		$dlg_var(a_cseq) = $cs;
 		$dlg_var(a_via) = $via1(host) + "|" + $via1(port) + "|" + $via1(branch) + "|" + $via1(received) + "|" + $via1(rport);
 	}
+{{- if .Fork}}
+	# The call went to several trunks at once: the one whose 2xx reaches the caller first is the call's trunk from now on.
+	if ($var(ok) == 1 && status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && $cs == $dlg_var(init_cseq)) {
+		route(FORK_WIN);
+	}
+{{- end}}
 	# A trunk that has no configured source addresses is pinned to the address of its first
 	# provisional-with-tag or final reply, never a 100 Trying. Trunks with sources never are.
-	if ($var(ok) == 1 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
+	if ($var(ok) == 1{{if .Fork}} && ($dlg_var(fkl) == $null || $dlg_var(fkwin) != $null){{end}} && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
 		$dlg_var(trunk_ip) = $si;
 	}
 	route(NORMALIZE_CL);
 }
 
-{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
+{{if .Fork}}# route[FORK_ELECT]: which branch has the call is decided once, in a table all workers see, by the first 2xx to reach it, and is known by its To-tag
+# ($var(fkloser) = 1 for a 2xx of any other branch; a retransmission of the winner's own is the winner again). Two answers at the same moment cannot both win.
+route[FORK_ELECT] {
+	$var(fkloser) = 0;
+	$var(fkk) = $(var(fkci){s.md5});
+	$var(fkv2) = $tt + "|" + $cs;
+	sht_lock("forkwin=>$var(fkk)");
+	if ($sht(forkwin=>$var(fkk)) == $null) {
+		$sht(forkwin=>$var(fkk)) = $var(fkv2);
+	} else if ($(sht(forkwin=>$var(fkk)){s.select,0,|}) != $tt) {
+		$var(fkloser) = 1;
+	}
+	sht_unlock("forkwin=>$var(fkk)");
+}
+
+# route[FORK_LOSER]: the 2xx of a branch that did not win. It is acknowledged (to its Contact, from the reply's source, as one that has no route set of its own)
+# and the call it made at that trunk is ended with a BYE. It is counted (fork_loser_answered).
+route[FORK_LOSER] {
+	$var(fkb) = $si;
+	if ($si =~ ":") {
+		$var(fkb) = "[" + $si + "]";
+	}
+	# the request is made by the transaction module's own RPC, which takes the whole dialog (both tags, the Call-ID, the number) from the headers it is given
+	$var(fkv) = $fu + $tu + $ft + $tt + $ci + $(ct{nameaddr.uri});
+	if ($var(fkv) =~ "[\"\\\r\n]") {
+		xlog("L_ERR", "fork: the answer of a branch that lost holds a character that cannot be sent back, so the call it made is not ended\n");
+		return;
+	}
+	$var(fkh) = "From: <" + $fu + ">;tag=" + $ft + "\\r\\nTo: <" + $tu + ">;tag=" + $tt + "\\r\\nCall-ID: " + $ci + "\\r\\nMax-Forwards: 70\\r\\nCSeq: ";
+	$var(fkq) = $(cs{s.int}) + 1;
+	$var(fkn) = "sip:" + $var(fkb) + ":" + $sp + ";transport=" + $proto;
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tm.t_uac_start\",\"params\":[\"ACK\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + $cs + " ACK\\r\\n\"]}";
+	jsonrpc_exec("$var(fkr)");
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tm.t_uac_start\",\"params\":[\"BYE\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + $var(fkq) + " BYE\\r\\n\"]}";
+	jsonrpc_exec("$var(fkr)");
+	$var(sk) = "fork_loser_answered";
+	route(STAT_INC);
+}
+
+{{end}}{{if .Fork}}# route[FORK_WIN]: the first 2xx of a call that went to several trunks says which one has the call ($T_branch_idx counts the branches from 0, in the order of
+# $dlg_var(fkl)). The call's trunk, its destination and its place in the call counts are the winner's from here on; the others are sent a CANCEL by tm.
+route[FORK_WIN] {
+	$var(sk) = "fork_won";
+	route(STAT_INC);
+	$var(fki) = $T_branch_idx;
+	$var(fkw) = "";
+	if ($var(fki) == 0) {
+		$var(fkw) = $(dlg_var(fkl){s.select,0,,});
+	} else if ($var(fki) == 1) {
+		$var(fkw) = $(dlg_var(fkl){s.select,1,,});
+	} else if ($var(fki) == 2) {
+		$var(fkw) = $(dlg_var(fkl){s.select,2,,});
+	} else if ($var(fki) == 3) {
+		$var(fkw) = $(dlg_var(fkl){s.select,3,,});
+	}
+	$var(trunkid) = "";
+{{.ForkWinner}}	if ($var(trunkid) == "") {
+		return;
+	}
+	$dlg_var(fkwin) = $var(fkw);
+	$dlg_var(fkwi) = $var(fki);
+{{- if .Preempt}}
+	$var(pvneed) = 0;
+{{.PreemptEnd}}
+	$dlg_var(pvn) = $null;
+{{- end}}
+{{- if .CAC}}
+{{.CapUnset}}
+{{- end}}
+	$dlg_var(trunk_id) = $var(trunkid);
+	$dlg_var(trunk_dyn) = $var(trunkdyn);
+	$dlg_var(trunk_ip) = $null;
+{{- if .CAC}}
+{{.CapSet}}
+{{- end}}
+	$dlg_var(to_trunk) = $var(wdu);
+}
+
+{{end}}{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
 # Called in failure_route[MEDIA_FAIL] (the chosen trunk failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved.
 # It keeps its call slot and its media session, so the default trunk must be offered the same media as the chosen one was (the flags, the realm, the address
 # family), and its own admission must pass; otherwise nothing is changed and the call fails as it would have. Its call count moves with it. What the chosen
@@ -2859,6 +3030,13 @@ route[ROUTE_MOVE] {
 {{end}}# Release the media session and the call slot when the call fails (negative
 # reply, timeout or CANCEL).
 failure_route[MEDIA_FAIL] {
+{{- if .Fork}}
+	# a call that went to several trunks and was answered by none
+	if (is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && !t_is_canceled()) {
+		$var(sk) = "fork_all_failed";
+		route(STAT_INC);
+	}
+{{- end}}
 {{- if .Failover}}
 	# A trunk with alternate addresses: an address that answered 408 or 503, or not at all, hands the call to the next one that is
 	# up. The call keeps its slot and its media session; only a call that has no address left is cleaned up below.
@@ -3107,6 +3285,9 @@ type mainData struct {
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
+	Fork                                                                  bool   // a routing rule rings its destinations at once
+	ForkRPC                                                               bool   // the fork loads the JSON-RPC module itself
+	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
@@ -3270,6 +3451,12 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
+	d.Fork = forkOn(c)
+	d.ForkRPC = d.Fork && !d.Failover // the module is loaded once, by the alternate addresses or by the fork
+	if d.Fork {
+		d.ForkWinner = forkWinner(c)
+		d.CapUnset = capUnset(c)
+	}
 	if d.RouteFailover {
 		d.CapUnset = capUnset(c)
 	}
@@ -3395,6 +3582,9 @@ func routes(c config.Config) string {
 	if listFailover(c) {
 		// no destination follows until a rule says so ($var values outlive the message in a worker); the call as the caller sent it, for those that follow
 		b.WriteString("\t$var(rn1) = \"\";\n\t$var(rn2) = \"\";\n\t$var(rn3) = \"\";\n\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n")
+		if forkOn(c) {
+			b.WriteString("\t$var(fork) = 0;\n")
+		}
 	}
 	if len(rs)+len(plan.Rules) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
@@ -3447,6 +3637,8 @@ func routes(c config.Config) string {
 		b.WriteString(overflowRoute(c))
 	}
 	b.WriteString(nextRoutes(c))
+	b.WriteString(forkRoutes(c))
+	b.WriteString(forkSources(c))
 
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks

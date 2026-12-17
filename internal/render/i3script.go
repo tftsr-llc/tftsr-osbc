@@ -273,7 +273,12 @@ route[I3_ROUTE] {
 		sht_unlock("i3done=>$var(i3rk)");
 		return;
 	}
-	$sht(i3done=>$var(i3rk)) = "failover " + $var(i3p) + $sndto(ip) + ":" + $sndto(port) + ",";
+	# a call sent to several trunks at once (route[FORK_BRANCHES] marks it) says "parallel" for the addresses after the first
+	$var(i3nx) = "failover";
+	if ($sht(i3done=>"f|" + $(var(i3v){s.select,5, })) != $null) {
+		$var(i3nx) = "parallel";
+	}
+	$sht(i3done=>$var(i3rk)) = $var(i3nx) + " " + $var(i3p) + $sndto(ip) + ":" + $sndto(port) + ",";
 	sht_unlock("i3done=>$var(i3rk)");
 	# the URI it is sent to is the one in the message as it goes out
 	$var(i3uri) = $(snd(buf){s.select,1, });
