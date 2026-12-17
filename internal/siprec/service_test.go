@@ -127,3 +127,22 @@ func TestACallThatEndsReleasesItsRecording(t *testing.T) {
 	}
 	s.CallEnded("call-1") // harmless
 }
+
+func TestTheCountersSayWhatHappened(t *testing.T) {
+	f := &fake{failed: map[string]bool{}}
+	var alarms []string
+	s := newService(f, &alarms)
+	_, _ = s.Start(context.Background(), req()) // recorded
+	f.failed["a"], f.failed["b"] = true, true
+	r := req()
+	r.CallID = "call-2"
+	_, _ = s.Start(context.Background(), r) // refused: not an emergency call
+	r.CallID, r.Emergency = "call-3", true
+	_, _ = s.Start(context.Background(), r) // an emergency call goes on, unrecorded
+	_ = s.Stop(context.Background(), "call-1")
+	got := s.Stats()
+	want := Stats{Started: 1, Refused: 1, Unrecorded: 1, Ended: 1, Active: 1}
+	if got != want {
+		t.Fatalf("%+v, want %+v", got, want)
+	}
+}

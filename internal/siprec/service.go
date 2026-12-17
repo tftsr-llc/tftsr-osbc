@@ -42,8 +42,29 @@ type Service struct {
 	// Max is the most recordings of calls that are not emergency calls (0: no limit).
 	Max int
 
-	mu   sync.Mutex
-	recs map[string]*entry
+	mu    sync.Mutex
+	recs  map[string]*entry
+	stats Stats
+}
+
+// Stats are the counters of the service since it started.
+type Stats struct {
+	// Started is the recordings that stand or stood; Refused is the calls that were not recorded and were refused (not emergency calls); Unrecorded is the
+	// emergency calls that went on with no recording (fail open); Ended is the recordings that were ended; Active is the calls held now.
+	Started    int64 `json:"started"`
+	Refused    int64 `json:"refused"`
+	Unrecorded int64 `json:"unrecorded"`
+	Ended      int64 `json:"ended"`
+	Active     int   `json:"active"`
+}
+
+// Stats gives the counters.
+func (s *Service) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.stats
+	st.Active = len(s.recs)
+	return st
 }
 
 type entry struct {
@@ -120,12 +141,18 @@ func (s *Service) Start(ctx context.Context, r Request) (Status, error) {
 	s.mu.Lock()
 	if err != nil {
 		delete(s.recs, r.CallID)
+		s.stats.Refused++
 		s.mu.Unlock()
 		close(e.ready)
 		return Status{}, err
 	}
 	e.recs = recs
 	e.status.Recording = len(recs) > 0
+	if e.status.Recording {
+		s.stats.Started++
+	} else {
+		s.stats.Unrecorded++
+	}
 	for _, rc := range recs {
 		e.status.Servers = append(e.status.Servers, rc.Server())
 	}
@@ -141,6 +168,7 @@ func (s *Service) Stop(_ context.Context, callID string) error {
 	e, ok := s.recs[callID]
 	if ok {
 		delete(s.recs, callID)
+		s.stats.Ended++
 	}
 	s.mu.Unlock()
 	if !ok {
