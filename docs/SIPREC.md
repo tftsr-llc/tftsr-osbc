@@ -41,11 +41,26 @@ The metadata is RFC 7865 `complete` data: the session with its start time, both 
 
 ## Emergency calls: fail open
 
-**A recording failure never ends or refuses a 911 call.** A call whose dialog has NENA identifiers is an emergency call here (the dialog says so, never the request): when no recording server answers, the request still succeeds, the call is not recorded, the state says `recording: false`, and the alarm `siprec.unrecorded` (critical) is raised. A call that is not an emergency call gets `502 no_server` instead. The call itself is never touched by either outcome: a recording is asked for after the call is answered, and the call's own media does not pass through the recording client. A call counts as an emergency call here only when its dialog carries the NENA identifiers, which it does when i3 logging is configured; without that, the same failure answers `502 no_server` (the call still goes on). Emergency calls are also not held to `max_recordings` (non-emergency recordings are counted; the limit is not configurable in the section yet).
+**A recording failure never ends or refuses a 911 call.** A call is an emergency call here when its dialog carries the NENA identifiers (i3 logging) or is addressed to 911, 112 or a `urn:service:sos` URN (the dialog says so, never the request): when no recording server answers, the request still succeeds, the call is not recorded, the state says `recording: false`, and the alarm `siprec.unrecorded` (critical) is raised. A call that is not an emergency call gets `502 no_server` instead. The call itself is never touched by either outcome: a recording is asked for after the call is answered, and the call's own media does not pass through the recording client. A call to another emergency number, with no NENA identifiers, is not known as an emergency call: the same failure answers `502 no_server` (the call still goes on). Emergency calls are also not held to `max_recordings` (non-emergency recordings are counted; the limit is not configurable in the section yet).
+
+## What is trusted of a recording server
+
+Nothing it sends is taken as an instruction. Its answers count only from the address and port the INVITE went to. The media goes to the address it signalled from: **the SDP of its 200 must have the same number of media sections as the offer, and every connection address in it must be the address the answer came from** (no other address, no host name, no ICE candidates), or the session is ended and the server is counted as failed. A recording server whose media address differs from its signalling address is therefore not usable yet.
+
+A recording ends when the call ends (the client asks the signalling service every 10 seconds and sends the server a BYE for a call that is gone), when an administrator ends it, when the client stops (a clean stop ends them all, in parallel), or when the server sends a BYE (it is answered, the copy of the media is stopped, the call is marked `recording: false` and, for an emergency call, `siprec.unrecorded` is raised). An emergency call that went on with no recording is dialled again by the next `POST`.
 
 ## Alarms
 
 `siprec.status.unknown`, `siprec.unrecorded`, `siprec.no_server`: see [ALARMS.md](ALARMS.md#recording-client).
+
+## Limits to know
+
+- The client reaches the media relay's control port as any local service can: a taken-over client could end or silence calls there. A narrow helper like `osbc-dialog` for the three relay commands is not built.
+- The calls and the metadata go in clear over UDP (plain RTP, no SRTP): use it on a network you trust until TLS and SRTP to the recording servers are built.
+- When the client restarts or is killed, recordings are ended cleanly if it can; after a crash the relay keeps copying until the call ends, and the table is empty. Changing the `siprec` section restarts the client and so ends its recordings.
+- The journal line of the fail-open alarm names the call's Call-ID.
+- The most a request may take is 45 seconds: the number of servers times `timeout_seconds` must not be more.
+- The media sections of a recording are those of the caller (first half) and the callee (second half), as the relay lists them.
 
 ## Not built yet (Open)
 
