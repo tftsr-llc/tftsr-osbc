@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,7 +91,10 @@ func rtp(seq int, payload byte) []byte {
 func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, invites func() []string) {
 	t.Helper()
 	pc := udp(t)
-	var got []string
+	var (
+		mu  sync.Mutex
+		got []string
+	)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -115,7 +119,9 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 			}
 			to, body := hdr("To"), ""
 			if method == "INVITE" {
+				mu.Lock()
 				got = append(got, msg)
+				mu.Unlock()
 				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
 					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP 0\r\na=recvonly\r\na=label:1\r\n" +
 					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP 0\r\na=recvonly\r\na=label:2\r\n"
@@ -131,7 +137,11 @@ func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, inv
 			_, _ = pc.WriteToUDP([]byte(resp), from)
 		}
 	}()
-	return pc.LocalAddr().String(), func() []string { return append([]string(nil), got...) }
+	return pc.LocalAddr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
 }
 
 func expect(t *testing.T, c *net.UDPConn, want byte, within time.Duration) bool {
