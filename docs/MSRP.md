@@ -195,5 +195,5 @@ the descriptions beside the content types and are accepted by the same rules; a 
 1. (done: the section, the licence gate, the unit, the guard table, the image entries, the apply and the firewall port)
 2. (done: the call interface and the signalling script, for one MSRP stream)
 3. (done: MSRPS, its revocation lists and the file policy.)
-4. Audio and MSRP in one call.
+4. (done: audio and MSRP in one call, see [Audio with text beside it](#audio-with-text-beside-it).)
 5. (done: alarms and metrics, see [ALARMS.md](ALARMS.md#msrp-relay) and [MONITORING.md](MONITORING.md).)

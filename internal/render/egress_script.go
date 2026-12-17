@@ -313,19 +313,35 @@ function scan(mode) {
   // number that the address readers below do not recognise. An ICE candidate has no business crossing the SBC
   // in such a body: refuse the structural forms (an a=candidate: line, a JSON "candidate": key, a <candidate>
   // element, a=remote-candidates:). The bare word is not enough: a civic address may say "Candidate".
+  // the parts beside the SDP are not read for addresses or candidates: seen is the body without their contents
+  var extra = mpExtras(body, KSR.pv.get("$cT")), seen = mpScreened(body, 0, body.length, extra);
   if (KSR.pv.get("$var(nonsdp)") === 1 && hasCandidate(body)) {
     return refuse("ICE candidate in a body that is not SDP", "");
   }
   // After the relay (ICE=remove) no candidate is left in what is sent, in the SDP or beside it: one that is there crossed unrewritten (a host name or
   // an mDNS name that the address readers below do not recognise, in a part the relay does not read). Refused on its own, not only by edgeBad before the relay.
-  if (mode === "post" && hasCandidate(body)) {
+  if (mode === "post" && hasCandidate(seen)) {
     return refuse("ICE candidate left in the body that is sent", "");
   }
   // RFC 3550 recommends cname user@host, and legacy phones put an address there. RTPEngine does not touch it:
   // the address is replaced here, before the relay, rather than refusing a 911 call over it.
-  var fixed = body.replace(/^([ \t]*a=ssrc:\d+[ \t]+cname:)([^\r\n]*)/gmi, function (all, head, val) {
-    return head + val.replace(/\d{1,3}(?:\.\d{1,3}){3}/g, "x").replace(/[0-9a-fA-F:.]+/g, function (run) { return run.split(":").length > 2 ? "x" : run; });
-  });
+  var ssrc = function (text) {
+    return text.replace(/^([ \t]*a=ssrc:\d+[ \t]+cname:)([^\r\n]*)/gmi, function (all, head, val) {
+      return head + val.replace(/\d{1,3}(?:\.\d{1,3}){3}/g, "x").replace(/[0-9a-fA-F:.]+/g, function (run) { return run.split(":").length > 2 ? "x" : run; });
+    });
+  };
+  // the extra parts stay as they are: fixed is the body with the rest corrected, seen the rest alone
+  var fixed = "", from = 0, k, piece;
+  seen = "";
+  for (k = 0; k < extra.length; k++) {
+    piece = ssrc(body.substring(from, extra[k].start));
+    fixed += piece + body.substring(extra[k].start, extra[k].end);
+    seen += piece;
+    from = extra[k].end;
+  }
+  piece = ssrc(body.substring(from));
+  fixed += piece;
+  seen += piece;
   if (fixed !== body) {
     if (mode !== "pre") { return refuse("address in a=ssrc cname", ""); }
     // handed back to the config as hex (a string would re-encode every byte above 127), which installs it
@@ -341,10 +357,10 @@ function scan(mode) {
   // or LS/PS (as UTF-8) inside a line is white space to RTPEngine and to most C parsers, so it cannot hide what
   // follows it: it becomes a space); the finer reading starts a new line at every one of those as well, and at
   // FS/GS/RS (Python splitlines() style), for a parser that does.
-  var coarse = body.split("\n");
+  var coarse = seen.split("\n");
   for (var i = 0; i < coarse.length; i++) { coarse[i] = coarse[i].replace(SEP_COARSE, " "); }
   if (checkLines(coarse, mode) !== 0) { return 1; }
-  return checkLines(body.split(SEP_FINE), mode);
+  return checkLines(seen.split(SEP_FINE), mode);
 }
 
 // media_security required: is every media stream of this SDP SRTP with SDES keys, and nothing weaker? Read line by line,
@@ -494,11 +510,13 @@ function mpHeaders(body, at, limit) {
   return null;
 }
 
-// walk the multipart body[from, to) of Content-Type ct; found = {n: SDP parts seen, parts: parts seen, start, end, depth}
+// walk the multipart body[from, to) of Content-Type ct; found = {n: SDP parts seen, parts: parts seen, start, end, depth, extra: the contents of the
+// other parts, bounds: the delimiters met}
 function mpWalk(body, from, to, ct, depth, found) {
   var bd = mpBoundary(ct);
   if (bd === null || depth > MP_MAXDEPTH) { return false; }
   var delim = "--" + bd.boundary, marks = [], i = from, nl, lineEnd, line, k, h, end, typ;
+  found.bounds.push(delim);
   while (i < to) {
     nl = body.indexOf("\n", i);
     lineEnd = (nl < 0 || nl >= to) ? to : nl;
@@ -528,6 +546,8 @@ function mpWalk(body, from, to, ct, depth, found) {
     } else if (typ === "application/sdp") {
       found.n++;
       found.start = h.start; found.end = end; found.depth = depth;
+    } else {
+      found.extra.push({ start: h.start, end: end });
     }
   }
   return true;
@@ -538,7 +558,7 @@ function mpLocate(body, ct) {
   mpEnc = false;
   var top = mpBoundary(ct);
   if (top === null) { return null; }
-  var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false };
+  var found = { n: 0, parts: 0, start: 0, end: 0, depth: 0, epi: false, extra: [], bounds: [] };
   if (!mpWalk(body, 0, body.length, ct, 1, found)) { return null; }
   if (found.n !== 1) { return null; }
   return { top: top, found: found };
@@ -546,6 +566,44 @@ function mpLocate(body, ct) {
 
 // the relay reads this one itself: a top-level multipart/mixed with the SDP as one of its parts (and no epilogue)
 function mpDirect(l) { return l.top.type === "mixed" && l.found.depth === 1 && !l.found.epi; }
+
+// The contents of the parts beside the one SDP part (location, emergency call data, text), which cross as they were sent, addresses and all (owner decision
+// 2026-12-16, docs/EMERGENCY.md). Empty when the message is not one multipart with exactly one SDP part that is read for sure: everything is then screened.
+// A part in which another reader could see a delimiter (after a lone CR, VT, FF...) is not one of them: it may hold a part that was not located.
+// Nor is a part with a media or a connection line: a reader that splits the body another way could take it for the SDP, and that media would go round the relay.
+function mpExtras(body, ct) {
+  if (typeof ct !== "string") { return []; }
+  var l = mpLocate(body, ct);
+  if (l === null) { return []; }
+  return l.found.extra.filter(function (r) {
+    return !body.substring(r.start, r.end).split(SEP_FINE).some(function (line) {
+      return mpMediaLine(line) || l.found.bounds.some(function (d) { return line.substring(0, d.length) === d; });
+    });
+  });
+}
+
+// an SDP line that makes or places a media stream: any m= line (its MSRP path or ICE candidates say where the media goes), c=IN IP4/IP6, or a=rtcp with one
+function mpMediaLine(line) {
+  var m = LINE.exec(line);
+  if (m === null) { return false; }
+  var name = m[1].toLowerCase();
+  if (name === "m") { return true; }
+  if (name !== "c" && !(name === "a" && /^rtcp:/i.test(m[2]))) { return false; }
+  IN_RE.lastIndex = 0;
+  return IN_RE.test(m[2]);
+}
+
+// body[from, to) without the given ranges: what is screened
+function mpScreened(body, from, to, ranges) {
+  var out = "", at = from, i, r;
+  for (i = 0; i < ranges.length; i++) {
+    r = ranges[i];
+    if (r.start < from || r.end > to) { continue; }
+    out += body.substring(at, r.start);
+    at = r.end;
+  }
+  return out + body.substring(at, to);
+}
 
 // {pre, sdp, post} when the message's one SDP is in a multipart that the relay cannot read by itself; null otherwise (nothing to do, or not sure)
 function mpSplit(body, ct) {
@@ -721,9 +779,9 @@ function osbc_msg_splice() {
 // {pre, post}: the bytes around the SDP part of a body that the relay reads itself (see mpDirect). The relay rewrites only the SDP part and strips only its
 // candidates, so these bytes cross as they were sent: they are screened like the bytes around a handed-over SDP. null when the relay is not the reader.
 function mpSiblings(body, ct) {
-  var l = mpLocate(body, ct);
+  var extra = mpExtras(body, ct), l = mpLocate(body, ct);
   if (l === null || !mpDirect(l)) { return null; }
-  return { pre: body.substring(0, l.found.start), post: body.substring(l.found.end) };
+  return { pre: mpScreened(body, 0, l.found.start, extra), post: mpScreened(body, l.found.end, body.length, extra) };
 }
 
 function toHex(s) {
@@ -749,9 +807,9 @@ function edgeBad(s) {
   return edgeLinesBad(coarse) || edgeLinesBad(fine);
 }
 
-// The parts beside an SDP the relay reads itself are free text as often as not (a PIDF-LO, a vCard, a note: "T=12:30:05 caller on floor 2.5"): only what the
-// post-relay scan would refuse is refused here, a candidate, a connection line (IN IP4/IP6) or a token that is an address. The bytes around an SDP that is
-// handed over alone keep the broader reading of edgeBad.
+// Beside an SDP the relay reads itself (preamble, epilogue, delimiters and part headers; the contents of the other parts are not given here, see mpExtras)
+// free text such as "T=12:30:05 caller on floor 2.5" is legal: only what the post-relay scan would refuse is refused here, a candidate, a connection line
+// (IN IP4/IP6) or a token that is an address. The same bytes around an SDP that is handed over alone keep the broader reading of edgeBad.
 function edgeSiblingBad(s) {
   if (hasCandidate(s)) { return true; }
   var coarse = s.split("\n"), fine = s.split(SEP_FINE), i;
@@ -790,7 +848,7 @@ function edgeLinesBad(lines) {
 }
 
 // before the relay: set $var(mpflat) to 1, and the three pieces of the body as hex, when the SDP is to be handed over alone; $var(mpedge) is 1 when the
-// bytes around the SDP carry an address or a candidate (the message is refused)
+// bytes around the SDP, outside the contents of the other parts, carry an address or a candidate (the message is refused)
 function osbc_mp_split() {
   KSR.pv.seti("$var(mpflat)", 0);
   KSR.pv.seti("$var(mpedge)", 0);
@@ -807,7 +865,8 @@ function osbc_mp_split() {
       if (d === null && mpEnc && mpBoundary(ct) !== null) { KSR.pv.seti("$var(mpedge)", 1); }
       return 1;
     }
-    if (edgeBad(r.pre) || edgeBad(r.post)) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
+    var extra = mpExtras(body, ct), end = body.length - r.post.length;
+    if (edgeBad(mpScreened(body, 0, r.pre.length, extra)) || edgeBad(mpScreened(body, end, body.length, extra))) { KSR.pv.seti("$var(mpedge)", 1); return 1; }
     // every piece must be stored: a piece that could not be would leave the one of the message before it (another caller's) to be put back
     if (KSR.pv.sets("$var(mpsdp)", toHex(r.sdp)) !== true || KSR.pv.sets("$var(mppre)", toHex(r.pre)) !== true || KSR.pv.sets("$var(mppost)", toHex(r.post)) !== true) {
       KSR.pv.seti("$var(mpedge)", 1);
