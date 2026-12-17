@@ -1,0 +1,10 @@
+# Installed as /usr/share/osbc/osbc-siprec-guard.nft and loaded by osbc-siprec.service before it starts: only the management service (user osbc) may connect to the
+# control port of the recording client (docs/SIPREC.md). The file creates the table, deletes it and makes it again, which nft applies as one transaction.
+table inet osbc_siprec
+delete table inet osbc_siprec
+table inet osbc_siprec {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 8098 meta skuid != "osbc" reject with tcp reset
+	}
+}
