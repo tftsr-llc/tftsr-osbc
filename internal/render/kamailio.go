@@ -266,6 +266,9 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 # {{.PreSlot}} s before the call is answered (longer than the INVITE transaction, which starts
 # after the media offer) and {{.SlotAfter}} s after (the call cap plus an hour), so it ends well
 # after the dialog it protects. It is also removed when the call ends or fails.
+{{- if .Fork}}
+modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
+{{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
@@ -322,6 +325,10 @@ modparam("htable", "htable", "stats=>size=8;")
 {{- end}}
 {{- if .Preempt}}
 {{.PreemptTables}}
+{{- end}}
+{{- if .ForkRPC}}
+# The branch of a fork that answers second is acknowledged and ended by the script (route[FORK_LOSER]), through the transaction module's RPC.
+loadmodule "jsonrpcs.so"
 {{- end}}
 {{- if .Failover}}
 # A trunk with alternate addresses: the list of addresses (dispatcher.list) and the order a call tries them in. Whether an address
@@ -2423,6 +2430,16 @@ reply_route {
 }
 
 route[LATE_REPLY] {
+{{- if .Fork}}
+	# tm keeps no transaction for a branch once the call is answered: the 2xx of a branch that answers after the winner arrives here.
+	if (status =~ "^2" && $rm == "INVITE") {
+		$var(fkk) = $(ci{s.md5});
+		if ($sht(forkwin=>$var(fkk)) != $null && $sht(forkwin=>$var(fkk)) != $tt) {
+			route(FORK_LOSER);
+			drop;
+		}
+	}
+{{- end}}
 	route(SET_NOCL);
 	$var(late) = 0;
 	if (status =~ "^2" && $rm == "INVITE" && dlg_get("$ci", "$ft", "$tt")) {
@@ -2472,6 +2489,18 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .Fork}}
+	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
+	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
+	if (status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $cs == $dlg_var(init_cseq)) {
+		route(FORK_ELECT);
+		if ($var(fkloser) == 1) {
+			route(FORK_LOSER);
+			set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+			return;
+		}
+	}
+{{- end}}
 {{- if .BlockRedirects}}
 	# A 3xx to a later request in the call (a re-INVITE, an UPDATE) never reaches the failure route: it loses what would send the
 	# caller elsewhere. (The 3xx to the call's first INVITE is replaced by a 502 in the failure route.)
@@ -2775,7 +2804,44 @@ onreply_route[MEDIA_REPLY] {
 	route(NORMALIZE_CL);
 }
 
-{{if .Fork}}# route[FORK_WIN]: the first 2xx of a call that went to several trunks says which one has the call ($T_branch_idx counts the branches from 0, in the order of
+{{if .Fork}}# route[FORK_ELECT]: which branch has the call is decided once, in a table all workers see, by the first 2xx to reach it, and is known by its To-tag
+# ($var(fkloser) = 1 for a 2xx of any other branch; a retransmission of the winner's own is the winner again). Two answers at the same moment cannot both win.
+route[FORK_ELECT] {
+	$var(fkloser) = 0;
+	$var(fkk) = $(ci{s.md5});
+	sht_lock("forkwin=>$var(fkk)");
+	if ($sht(forkwin=>$var(fkk)) == $null) {
+		$sht(forkwin=>$var(fkk)) = $tt;
+	} else if ($sht(forkwin=>$var(fkk)) != $tt) {
+		$var(fkloser) = 1;
+	}
+	sht_unlock("forkwin=>$var(fkk)");
+}
+
+# route[FORK_LOSER]: the 2xx of a branch that did not win. It is acknowledged (to its Contact, from the reply's source, as one that has no route set of its own)
+# and the call it made at that trunk is ended with a BYE. It is counted (fork_loser_answered).
+route[FORK_LOSER] {
+	$var(fkb) = $si;
+	if ($si =~ ":") {
+		$var(fkb) = "[" + $si + "]";
+	}
+	# the request is made by the transaction module's own RPC, which takes the whole dialog (both tags, the Call-ID, the number) from the headers it is given
+	$var(fkv) = $fu + $tu + $ft + $tt + $ci + $(ct{nameaddr.uri});
+	if ($var(fkv) =~ "[\"\\\r\n]") {
+		xlog("L_ERR", "fork: the answer of a branch that lost holds a character that cannot be sent back, so the call it made is not ended\n");
+		return;
+	}
+	$var(fkh) = "From: <" + $fu + ">;tag=" + $ft + "\\r\\nTo: <" + $tu + ">;tag=" + $tt + "\\r\\nCall-ID: " + $ci + "\\r\\nMax-Forwards: 70\\r\\nCSeq: ";
+	$var(fkn) = "sip:" + $var(fkb) + ":" + $sp + ";transport=" + $proto;
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tm.t_uac_start\",\"params\":[\"ACK\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + "1 ACK\\r\\n\"]}";
+	jsonrpc_exec("$var(fkr)");
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tm.t_uac_start\",\"params\":[\"BYE\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + "2 BYE\\r\\n\"]}";
+	jsonrpc_exec("$var(fkr)");
+	$var(sk) = "fork_loser_answered";
+	route(STAT_INC);
+}
+
+{{end}}{{if .Fork}}# route[FORK_WIN]: the first 2xx of a call that went to several trunks says which one has the call ($T_branch_idx counts the branches from 0, in the order of
 # $dlg_var(fkl)). The call's trunk, its destination and its place in the call counts are the winner's from here on; the others are sent a CANCEL by tm.
 route[FORK_WIN] {
 	$var(fki) = $T_branch_idx;
@@ -3177,6 +3243,7 @@ type mainData struct {
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
 	Fork                                                                  bool   // a routing rule rings its destinations at once
+	ForkRPC                                                               bool   // the fork loads the JSON-RPC module itself
 	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
@@ -3342,6 +3409,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
 	d.Fork = forkOn(c)
+	d.ForkRPC = d.Fork && !d.Failover // the module is loaded once, by the alternate addresses or by the fork
 	if d.Fork {
 		d.ForkWinner = forkWinner(c)
 		d.CapUnset = capUnset(c)

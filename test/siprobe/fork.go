@@ -83,6 +83,7 @@ func (e *env) fork(answers string) string {
 		case "ring":
 			answer("180 Ringing", "t"+n)
 		case "late": // rings only after the call was answered elsewhere
+		case "ok2": // answers 200 too, after the first answer
 		case "early": // 183 with media
 			t.peers[n].send(sbcPort, e.forkEarly(t, n, got[n]))
 		default:
@@ -104,9 +105,36 @@ func (e *env) fork(answers string) string {
 			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "180 Ringing", "t"+n, false))
 		}
 	}
+	var second []string
+	for _, n := range seen {
+		if how[n] == "ok2" {
+			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "200 OK", "tt"+n, true))
+			second = append(second, n)
+		}
+	}
+	extra := ""
+	if len(second) > 0 {
+		extra = fmt.Sprintf(" extra200=%v", e.caller.recvMatching(time.Second, forCall(id, isStatus("200"))) != "")
+	}
 	ended := e.ovEnd(t, winner, id, ok200, c)
+	for _, n := range second {
+		ack := t.peers[n].recvMatching(3*time.Second, forCall(id, isRequest("ACK")))
+		bye := t.peers[n].recvMatching(3*time.Second, forCall(id, isRequest("BYE")))
+		if bye != "" {
+			t.peers[n].send(sbcPort, e.ovReply(t, n, bye, "200 OK", "", false))
+		}
+		// they belong to the dialog the trunk made: its tag in the To, the caller's From, and the INVITE's number on the ACK
+		right := ack != "" && bye != "" &&
+			strings.Contains(headers(ack, "To")[0], "tag=tt"+n) && strings.Contains(headers(bye, "To")[0], "tag=tt"+n) &&
+			strings.Contains(headers(ack, "From")[0], "tag=f"+id) && strings.Contains(headers(bye, "From")[0], "tag=f"+id) &&
+			strings.HasPrefix(headers(ack, "CSeq")[0], "1 ACK") && strings.HasPrefix(headers(bye, "CSeq")[0], "2 BYE")
+		extra += fmt.Sprintf(" %s=ack:%v,bye:%v,dialog:%v", n, ack != "", bye != "", right)
+		if !right && ack != "" {
+			extra += fmt.Sprintf(" [%s | %s | %s | %s | %s]", strings.SplitN(ack, "\r\n", 2)[0], headers(ack, "From")[0], headers(ack, "To")[0], headers(ack, "CSeq")[0], headers(ack, "Call-ID")[0])
+		}
+	}
 	cancelled := e.forkCancelled(t, id, without(got, winner), 3*time.Second)
-	return fmt.Sprintf("seen=%s answered=%v anchored=%v ended=%v cancelled=%s%s", strings.Join(seen, ","), ok200 != "", ok200 != "" && e.anchored(ok200), ended, cancelled, early)
+	return fmt.Sprintf("seen=%s answered=%v anchored=%v ended=%v cancelled=%s%s", strings.Join(seen, ","), ok200 != "", ok200 != "" && e.anchored(ok200), ended, cancelled, early+extra)
 }
 
 // forkEarly is a trunk's 183 with a description of media in it.

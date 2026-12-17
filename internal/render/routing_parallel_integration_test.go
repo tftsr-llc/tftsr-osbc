@@ -94,3 +94,22 @@ func TestOnlyTheFirstBranchWithMediaIsHeardWhileTheyRing(t *testing.T) {
 		})
 	}
 }
+
+// A branch that answers after another has the call is acknowledged and ended at once, so no call is left standing at its trunk, and the caller is told
+// of one answer only.
+func TestABranchThatAnswersSecondIsAcknowledgedAndEnded(t *testing.T) {
+	const whole = "seen=one,two,three answered=true anchored=true ended=true cancelled=-"
+	s := startSBCConfig(t, forking(), nil)
+	for answers, want := range map[string]string{
+		"ok,ok2,silent": whole + " extra200=false two=ack:true,bye:true,dialog:true",
+		"ok2,ok,ok2":    whole + " extra200=false one=ack:true,bye:true,dialog:true three=ack:true,bye:true,dialog:true",
+	} {
+		t.Run(answers, func(t *testing.T) {
+			sbc := *s
+			sbc.t = t
+			if got := sbc.probe("fork:" + answers); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
