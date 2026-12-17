@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+)
+
+// forked is routedByRules() with the rule for 311 ringing its two trunks at once.
+func forked() config.Config {
+	c := routedByRules()
+	c.Routing[2].To = []string{"psap", "spare"}
+	c.Routing[2].Mode = config.RoutingParallel
+	return c
+}
+
+// A configuration with no parallel rule renders no fork code at all: what runs on a pair today does not change.
+func TestNoParallelRuleMeansNoForkCode(t *testing.T) {
+	for name, c := range map[string]config.Config{"rules": routedByRules(), "serial list": failingOver()} {
+		for file, body := range mustRender(t, c) {
+			if strings.Contains(body, "FORK_") || strings.Contains(body, "$var(fork)") || strings.Contains(body, "fkl") {
+				t.Errorf("%s: %s names the fork", name, file)
+			}
+		}
+	}
+}
+
+func TestAParallelRuleMarksTheCallAndNamesTheOthers(t *testing.T) {
+	body := routeBody(t, mustRender(t, forked()), "DISPATCH")
+	inOrder(t, body,
+		"$var(fork) = 0;",
+		"# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 && $var(num) =~ \"^311[0-9]*$\") {\n\t\t$var(rt) = \"psap\";\n\t\t$var(rn1) = \"spare\";\n\t\t$var(fork) = 1;\n\t\t$var(found) = 1;",
+	)
+	if strings.Contains(body, "# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 && $var(num) =~ \"^311[0-9]*$\") {\n\t\t$var(rt) = \"psap\";\n\t\t$var(rn1) = \"spare\";\n\t\t$var(rset)") {
+		t.Error("a parallel rule has a list of replies that move the call on")
+	}
+}
+
+// An emergency call never takes a parallel rule: the rule cannot name an emergency number, so it carries the test for it.
+func TestAParallelRuleNeverTakesAnEmergencyCall(t *testing.T) {
+	body := routeBody(t, mustRender(t, forked()), "DISPATCH")
+	if !strings.Contains(body, "# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 &&") {
+		t.Errorf("no emergency test in\n%s", body)
+	}
+}
+
+func TestTheForkIsSetUpBeforeTheCallIsRelayed(t *testing.T) {
+	f := mustRender(t, forked())
+	main := f["routes.cfg"]
+	if !strings.Contains(main, "route[FORK_BRANCHES] {") {
+		t.Fatal("no route[FORK_BRANCHES]")
+	}
+	cfg := f["kamailio.cfg"]
+	inOrder(t, cfg, "route(DISPATCH);", "if ($var(fork) == 1) {\n\t\troute(FORK_BRANCHES);\n\t}", "route(RELAY);")
+	// the destinations of a fork are not the serial move's: the call must not keep a list to move along
+	if strings.Contains(cfg, "if ($var(rn1) =~ \".\") {\n\t\t$dlg_var(rn1)") {
+		t.Error("a forked call keeps its destinations as a list to move along")
+	}
+	fork := block(t, main, "route[FORK_BRANCHES] {")
+	for _, want := range []string{"route(DISPATCH_ALT);", "append_branch(\"$ru\");", "$var(fk_du) = $du;", "$du = $var(fk_du);"} {
+		if !strings.Contains(fork, want) {
+			t.Errorf("want %q in\n%s", want, fork)
+		}
+	}
+	// the setup of the destination that follows is the one that moves a call on
+	if alt := block(t, main, "route[DISPATCH_ALT] {"); !strings.Contains(alt, "# trunk spare\n") {
+		t.Errorf("no setup of the second destination in\n%s", alt)
+	}
+}

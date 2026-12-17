@@ -1396,7 +1396,7 @@ request_route {
 {{- if .RouteFailover}}
 	# A call with destinations left in its routing rule's list goes to the next one if this one does not answer, or answers one of the rule's replies,
 	# before it rings (failure_route[MEDIA_FAIL]). Without any reply in 3 s it is given up on.
-	if ($var(rn1) =~ ".") {
+	if ($var(rn1) =~ "."{{if .Fork}} && $var(fork) != 1{{end}}) {
 		$dlg_var(rn1) = $var(rn1);
 		if ($var(rn2) =~ ".") {
 			$dlg_var(rn2) = $var(rn2);
@@ -1444,6 +1444,12 @@ request_route {
 	} else if ($sht(i3call=>$(ci{s.md5})) != $null) {
 		# an ordinary call now has this Call-ID: what is left of an ended emergency call's entry must not take its messages
 		$sht(i3call=>$(ci{s.md5})) = $null;
+	}
+{{- end}}
+{{- if .Fork}}
+	# A rule that rings its destinations at once: the others of the rule get a branch each (route[FORK_BRANCHES]).
+	if ($var(fork) == 1) {
+		route(FORK_BRANCHES);
 	}
 {{- end}}
 	route(RELAY);
@@ -3107,6 +3113,7 @@ type mainData struct {
 	CaptureHead, CaptureRoutes                                            string
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
+	Fork                                                                  bool   // a routing rule rings its destinations at once
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
@@ -3270,6 +3277,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.CAC = len(cappedTrunks(c)) > 0
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
+	d.Fork = forkOn(c)
 	if d.RouteFailover {
 		d.CapUnset = capUnset(c)
 	}
@@ -3395,6 +3403,9 @@ func routes(c config.Config) string {
 	if listFailover(c) {
 		// no destination follows until a rule says so ($var values outlive the message in a worker); the call as the caller sent it, for those that follow
 		b.WriteString("\t$var(rn1) = \"\";\n\t$var(rn2) = \"\";\n\t$var(rn3) = \"\";\n\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n")
+		if forkOn(c) {
+			b.WriteString("\t$var(fork) = 0;\n")
+		}
 	}
 	if len(rs)+len(plan.Rules) > 0 {
 		// One optional "+", then digits only; $var(found) says whether the table held a prefix (a missing entry read straight into a variable would be the number 0).
@@ -3447,6 +3458,7 @@ func routes(c config.Config) string {
 		b.WriteString(overflowRoute(c))
 	}
 	b.WriteString(nextRoutes(c))
+	b.WriteString(forkRoutes(c))
 
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks

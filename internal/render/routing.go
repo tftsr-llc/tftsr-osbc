@@ -63,7 +63,12 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 			for i, n := range r.To[1:] {
 				fmt.Fprintf(&b, "\t\t$var(rn%d) = \"%s\";\n", i+1, n)
 			}
-			fmt.Fprintf(&b, "\t\t$var(rset) = \"%d\";\n", slices.Index(lists, replyList(r))+1)
+			if r.Parallel() {
+				// the call rings them all at once: there is no list of replies that moves it on
+				b.WriteString("\t\t$var(fork) = 1;\n")
+			} else {
+				fmt.Fprintf(&b, "\t\t$var(rset) = \"%d\";\n", slices.Index(lists, replyList(r))+1)
+			}
 		}
 		b.WriteString("\t\t$var(found) = 1;\n\t}\n")
 	}
