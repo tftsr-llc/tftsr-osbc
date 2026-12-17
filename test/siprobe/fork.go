@@ -84,7 +84,7 @@ func (e *env) fork(answers string, hold bool) string {
 		case "ring":
 			answer("180 Ringing", "t"+n)
 		case "late": // rings only after the call was answered elsewhere
-		case "ok2": // answers 200 too, after the first answer
+		case "ok2", "ok3": // answers 200 too, after the first answer ("ok3": and sends it again)
 		case "early": // 183 with media
 			t.peers[n].send(sbcPort, e.forkEarly(t, n, got[n]))
 		default:
@@ -108,8 +108,12 @@ func (e *env) fork(answers string, hold bool) string {
 	}
 	var second []string
 	for _, n := range seen {
-		if how[n] == "ok2" {
+		if how[n] == "ok2" || how[n] == "ok3" {
 			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "200 OK", "tt"+n, true))
+			if how[n] == "ok3" {
+				time.Sleep(50 * time.Millisecond)
+				t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "200 OK", "tt"+n, true))
+			}
 			second = append(second, n)
 		}
 	}
@@ -134,10 +138,15 @@ func (e *env) fork(answers string, hold bool) string {
 		right := ack != "" && bye != "" &&
 			strings.Contains(headers(ack, "To")[0], "tag=tt"+n) && strings.Contains(headers(bye, "To")[0], "tag=tt"+n) &&
 			strings.Contains(headers(ack, "From")[0], "tag=f"+id) && strings.Contains(headers(bye, "From")[0], "tag=f"+id) &&
-			strings.HasPrefix(headers(ack, "CSeq")[0], "1 ACK") && strings.HasPrefix(headers(bye, "CSeq")[0], "2 BYE")
-		extra += fmt.Sprintf(" %s=ack:%v,bye:%v,dialog:%v", n, ack != "", bye != "", right)
-		if !right && ack != "" {
+			strings.HasPrefix(headers(ack, "CSeq")[0], fmt.Sprintf("%d ACK", 1+c.cseq0)) && strings.HasPrefix(headers(bye, "CSeq")[0], fmt.Sprintf("%d BYE", 2+c.cseq0))
+		again := ""
+		if how[n] == "ok3" {
+			again = fmt.Sprintf(",again:%v", t.peers[n].recvMatching(700*time.Millisecond, forCall(id, func(m string) bool { return (isRequest("ACK")(m) || isRequest("BYE")(m)) && m != ack && m != bye })) != "")
+		}
+		extra += fmt.Sprintf(" %s=ack:%v,bye:%v,dialog:%v%s", n, ack != "", bye != "", right, again)
+		if !right && ack != "" && bye != "" {
 			extra += fmt.Sprintf(" [%s | %s | %s | %s | %s]", strings.SplitN(ack, "\r\n", 2)[0], headers(ack, "From")[0], headers(ack, "To")[0], headers(ack, "CSeq")[0], headers(ack, "Call-ID")[0])
+			extra += fmt.Sprintf(" [bye %s | %s]", headers(bye, "CSeq")[0], headers(bye, "To")[0])
 		}
 	}
 	cancelled := e.forkCancelled(t, id, without(got, winner), 3*time.Second)
@@ -202,10 +211,16 @@ func (e *env) forkCancel() string {
 	return fmt.Sprintf("seen=%d cancelled=%s final=%s", len(got), cancelled, status(final))
 }
 
+// forkCSeq0 is added to the numbers of the caller's requests in fork-cseq.
+var forkCSeq0 int
+
 func (e *env) forkScenario(name string) (string, bool) {
 	head, rest, _ := strings.Cut(name, ":")
 	switch head {
 	case "fork":
+		return e.fork(rest, false), true
+	case "fork-cseq":
+		forkCSeq0 = 101
 		return e.fork(rest, false), true
 	case "fork-hold":
 		return e.fork(rest, true), true

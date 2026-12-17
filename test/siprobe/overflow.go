@@ -54,9 +54,9 @@ func (e *env) ovEnd(t *lostTrunks, name, id, ok200 string, c *call) bool {
 		return false
 	}
 	contact := fmt.Sprintf("sip:trunk@%s:%d", e.ip, t.ports[name])
-	e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, []string{rrs[0]}, ""))
+	e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1+c.cseq0, []string{rrs[0]}, ""))
 	t.peers[name].recvMatching(2*time.Second, forCall(id, isRequest("ACK")))
-	e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2, []string{rrs[0]}, ""))
+	e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2+c.cseq0, []string{rrs[0]}, ""))
 	bye := t.peers[name].recvMatching(3*time.Second, forCall(id, isRequest("BYE")))
 	if bye == "" {
 		return false

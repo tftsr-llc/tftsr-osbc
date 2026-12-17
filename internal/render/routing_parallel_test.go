@@ -110,3 +110,24 @@ func TestTheRecordOfAForkSaysParallel(t *testing.T) {
 		t.Error("a fork marks a record that is not kept")
 	}
 }
+
+// A branch that answers after the call was answered is looked at only if it comes from a trunk the fork names, for the call's own INVITE, once for each tag.
+func TestALateAnswerOfAForkIsCheckedBeforeItIsAnswered(t *testing.T) {
+	f := mustRender(t, forked())
+	cfg := f["kamailio.cfg"]
+	late := block(t, cfg, "route[LATE_REPLY] {")
+	inOrder(t, late, "route(FORK_SRC);", "forkbye=>", "route(FORK_LOSER);")
+	if !strings.Contains(late, "$(var(fkw){s.select,1,|}) == $cs") {
+		t.Error("the late answer is not held to the call's INVITE number")
+	}
+	src := block(t, f["routes.cfg"], "route[FORK_SRC] {")
+	if !strings.Contains(src, "$var(fksrc) = 1;") {
+		t.Errorf("no source test in\n%s", src)
+	}
+	if !strings.Contains(block(t, cfg, "route[FORK_ELECT] {"), "$(var(fkci){s.md5})") {
+		t.Error("the winner is kept under the reply's own Call-ID")
+	}
+	if loser := block(t, cfg, "route[FORK_LOSER] {"); strings.Contains(loser, `"1 ACK`) || strings.Contains(loser, `"2 BYE`) {
+		t.Error("the numbers of the ACK and the BYE are fixed")
+	}
+}

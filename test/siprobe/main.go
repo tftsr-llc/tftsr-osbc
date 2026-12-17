@@ -189,6 +189,7 @@ type call struct {
 	offerPort   int    // the media port of a nested SDP offer (default 40000)
 	i3Case      string // the case of i3-call this call is
 	sdpBody     string // the INVITE's own SDP (an MSRP offer, msrp.go), instead of the audio one
+	cseq0       int    // added to the numbers of the call's requests (a fork's caller that does not start at 1)
 }
 
 func (c *call) port() int {

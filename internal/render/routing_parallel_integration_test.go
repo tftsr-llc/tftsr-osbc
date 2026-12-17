@@ -206,7 +206,7 @@ func TestProbeDetectsAForkWithoutWhatHoldsItUp(t *testing.T) {
 		name, answers, from, to, good string
 	}{
 		{"the end of a branch that answers second", "ok,ok2,silent",
-			"\t\t\troute(FORK_LOSER);\n\t\t\tdrop;", "\t\t\tdrop;",
+			"\t\t\t\tif ($var(fkd) == 1) {\n\t\t\t\t\troute(FORK_LOSER);", "\t\t\t\tif ($var(fkd) == 1) {\n\t\t\t\t\t$var(fkd) = 0;",
 			"seen=one,two,three answered=true anchored=true ended=true cancelled=- extra200=false two=ack:true,bye:true,dialog:true"},
 		{"one branch's media only", "early,early,ok",
 			"$dlg_var(fkem) != $null && $dlg_var(fkem) != $tt) {", "$dlg_var(fkem) != $null && $dlg_var(fkem) == \"\") {",
@@ -219,6 +219,25 @@ func TestProbeDetectsAForkWithoutWhatHoldsItUp(t *testing.T) {
 			w := startSBCConfig(t, forking(), func(f Files) { weaken(t, f, c.from, c.to) })
 			if got := w.probe("fork:" + c.answers); got == c.good {
 				t.Errorf("the probe saw nothing wrong with a fork that lacks %s: %q", c.name, got)
+			}
+		})
+	}
+}
+
+// The ACK and the BYE of a branch that answers second carry the caller's own numbers (the INVITE's for the ACK, the next one for the BYE), and a repeat of its
+// 200 is not answered again.
+func TestTheEndOfASecondAnswerFollowsTheCallersNumbersAndIsDoneOnce(t *testing.T) {
+	const whole = "seen=one,two,three answered=true anchored=true ended=true cancelled=-"
+	s := startSBCConfig(t, forking(), nil)
+	for probe, want := range map[string]string{
+		"fork-cseq:ok,ok2,silent": whole + " extra200=false two=ack:true,bye:true,dialog:true",
+		"fork:ok,ok3,silent":      whole + " extra200=false two=ack:true,bye:true,dialog:true,again:false",
+	} {
+		t.Run(probe, func(t *testing.T) {
+			sbc := *s
+			sbc.t = t
+			if got := sbc.probe(probe); got != want {
+				t.Errorf("got %q, want %q", got, want)
 			}
 		})
 	}

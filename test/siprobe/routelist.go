@@ -34,7 +34,8 @@ func (e *env) listTrunks() (*lostTrunks, error) {
 
 func (e *env) listCall(id, number string) (*call, string) {
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip}
-	inv := c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1, nil, "")
+	c.cseq0 = forkCSeq0
+	inv := c.request("INVITE", fmt.Sprintf("sip:%s@%s:%d", number, e.ip, sbcPort), "", 1+c.cseq0, nil, "")
 	e.caller.send(sbcPort, inv)
 	return c, inv
 }

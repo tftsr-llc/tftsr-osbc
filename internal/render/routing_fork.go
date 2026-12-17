@@ -71,3 +71,24 @@ func forkWinner(c config.Config) string {
 	}
 	return b.String()
 }
+
+// forkSources is route[FORK_SRC]: $var(fksrc) = 1 when the packet comes from an address of a trunk that a parallel rule names. A branch that answers after
+// the call was answered is looked at only if it does, and what it is answered with goes to that address.
+func forkSources(c config.Config) string {
+	if !forkOn(c) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# route[FORK_SRC]: $var(fksrc) = 1 when the source is an address of a trunk that a parallel rule names.\nroute[FORK_SRC] {\n\t$var(fksrc) = 0;\n")
+	seen := map[string]bool{}
+	for _, t := range forkMembers(c) {
+		for _, ip := range sourcesOf(t) {
+			if !seen[ip] {
+				seen[ip] = true
+				fmt.Fprintf(&b, "\tif ($si == %q) {\n\t\t$var(fksrc) = 1;\n\t}\n", ip)
+			}
+		}
+	}
+	b.WriteString("}\n")
+	return b.String()
+}

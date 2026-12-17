@@ -268,6 +268,7 @@ modparam("htable", "htable", "msrpans=>size=8;autoexpire=60;")
 # after the dialog it protects. It is also removed when the call ends or fails.
 {{- if .Fork}}
 modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
+modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
@@ -2438,10 +2439,26 @@ reply_route {
 route[LATE_REPLY] {
 {{- if .Fork}}
 	# tm keeps no transaction for a branch once the call is answered: the 2xx of a branch that answers after the winner arrives here.
+	# It is answered only if it comes from a trunk of a fork, names the call's INVITE, and has not been answered before.
 	if (status =~ "^2" && $rm == "INVITE") {
 		$var(fkk) = $(ci{s.md5});
-		if ($sht(forkwin=>$var(fkk)) != $null && $sht(forkwin=>$var(fkk)) != $tt) {
-			route(FORK_LOSER);
+		$var(fkw) = $sht(forkwin=>$var(fkk));
+		route(FORK_SRC);
+		if ($var(fkw) != $null && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+			route(FORK_SRC);
+			if ($var(fksrc) == 1) {
+				$var(fkb2) = $var(fkk) + "|" + $tt;
+				$var(fkd) = 0;
+				sht_lock("forkbye=>$var(fkb2)");
+				if ($sht(forkbye=>$var(fkb2)) == $null) {
+					$sht(forkbye=>$var(fkb2)) = 1;
+					$var(fkd) = 1;
+				}
+				sht_unlock("forkbye=>$var(fkb2)");
+				if ($var(fkd) == 1) {
+					route(FORK_LOSER);
+				}
+			}
 			drop;
 		}
 	}
@@ -2498,7 +2515,9 @@ onreply_route[MEDIA_REPLY] {
 {{- if .Fork}}
 	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
 	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
-	if (status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $cs == $dlg_var(init_cseq)) {
+	# The answer belongs to this call's transaction, and is kept under the call's Call-ID and not the reply's own.
+	if (status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $cs == $dlg_var(init_cseq) && $ft != $tt) {
+		$var(fkci) = $T_req($ci);
 		route(FORK_ELECT);
 		if ($var(fkloser) == 1) {
 			route(FORK_LOSER);
@@ -2754,6 +2773,13 @@ onreply_route[MEDIA_REPLY] {
 	# A refused answer to the call's first INVITE is not left standing: the caller's ACK ends the call (route REQUEST).
 	if ($var(ok) == 0 && status =~ "^2" && is_method("INVITE") && $T_req($ft) == $dlg(from_tag) && $cs == $dlg_var(init_cseq)) {
 		$dlg_var(endcall) = "1";
+{{- if .Fork}}
+		# the answer that was refused does not keep the call from one that is accepted
+		if ($dlg_var(fkl) != $null) {
+			$var(fkk) = $(T_req($ci){s.md5});
+			$sht(forkwin=>$var(fkk)) = $null;
+		}
+{{- end}}
 	}
 	# A late-offer first INVITE that is refused: delete its session now. RTPEngine knows that session
 	# by the callee's tag (it was created from the callee's offer), so the tags are given explicitly: the
@@ -2814,11 +2840,12 @@ onreply_route[MEDIA_REPLY] {
 # ($var(fkloser) = 1 for a 2xx of any other branch; a retransmission of the winner's own is the winner again). Two answers at the same moment cannot both win.
 route[FORK_ELECT] {
 	$var(fkloser) = 0;
-	$var(fkk) = $(ci{s.md5});
+	$var(fkk) = $(var(fkci){s.md5});
+	$var(fkv2) = $tt + "|" + $cs;
 	sht_lock("forkwin=>$var(fkk)");
 	if ($sht(forkwin=>$var(fkk)) == $null) {
-		$sht(forkwin=>$var(fkk)) = $tt;
-	} else if ($sht(forkwin=>$var(fkk)) != $tt) {
+		$sht(forkwin=>$var(fkk)) = $var(fkv2);
+	} else if ($(sht(forkwin=>$var(fkk)){s.select,0,|}) != $tt) {
 		$var(fkloser) = 1;
 	}
 	sht_unlock("forkwin=>$var(fkk)");
@@ -2838,10 +2865,11 @@ route[FORK_LOSER] {
 		return;
 	}
 	$var(fkh) = "From: <" + $fu + ">;tag=" + $ft + "\\r\\nTo: <" + $tu + ">;tag=" + $tt + "\\r\\nCall-ID: " + $ci + "\\r\\nMax-Forwards: 70\\r\\nCSeq: ";
+	$var(fkq) = $(cs{s.int}) + 1;
 	$var(fkn) = "sip:" + $var(fkb) + ":" + $sp + ";transport=" + $proto;
-	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tm.t_uac_start\",\"params\":[\"ACK\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + "1 ACK\\r\\n\"]}";
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tm.t_uac_start\",\"params\":[\"ACK\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + $cs + " ACK\\r\\n\"]}";
 	jsonrpc_exec("$var(fkr)");
-	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tm.t_uac_start\",\"params\":[\"BYE\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + "2 BYE\\r\\n\"]}";
+	$var(fkr) = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tm.t_uac_start\",\"params\":[\"BYE\",\"" + $(ct{nameaddr.uri}) + "\",\"" + $var(fkn) + "\",\".\",\"" + $var(fkh) + $var(fkq) + " BYE\\r\\n\"]}";
 	jsonrpc_exec("$var(fkr)");
 	$var(sk) = "fork_loser_answered";
 	route(STAT_INC);
@@ -3610,6 +3638,7 @@ func routes(c config.Config) string {
 	}
 	b.WriteString(nextRoutes(c))
 	b.WriteString(forkRoutes(c))
+	b.WriteString(forkSources(c))
 
 	// Who may send an initial request at all: the trunks' own addresses and the allowed list. Single addresses
 	// go into a hash table when Kamailio starts (one cheap statement each: a long list of if-blocks
