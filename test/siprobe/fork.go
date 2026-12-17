@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+// Parallel forking (docs/CONFIG.md): the rule for 1555... rings the trunks "one", "two" and "three" at once.
+//
+//	fork:A,B,C   what each trunk does with the INVITE it gets: "ok" (200, then ACK and BYE), "silent", "ring" (180 and nothing more), "late" (180 only after the call was answered), or a status code
+//
+// The output says which trunks got the INVITE, how the call ended, and which trunks were cancelled.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// forkSeen waits up to d for the INVITE of the call at every trunk, and returns what each got.
+func (e *env) forkSeen(t *lostTrunks, id string, d time.Duration) map[string]string {
+	got := map[string]string{}
+	for end := time.Now().Add(d); time.Now().Before(end) && len(got) < len(listNames); {
+		for _, n := range listNames {
+			if got[n] != "" {
+				continue
+			}
+			if m := t.peers[n].recvMatching(20*time.Millisecond, forCall(id, isRequest("INVITE"))); m != "" {
+				got[n] = m
+			}
+		}
+	}
+	return got
+}
+
+// forkCancelled says which of the trunks are sent a CANCEL of the call.
+func (e *env) forkCancelled(t *lostTrunks, id string, got map[string]string, d time.Duration) string {
+	var out []string
+	for _, n := range listNames {
+		if got[n] == "" {
+			continue
+		}
+		cx := t.peers[n].recvMatching(d, forCall(id, isRequest("CANCEL")))
+		if cx == "" {
+			if any := t.peers[n].recvMatching(300*time.Millisecond, forCall(id, func(string) bool { return true })); any != "" {
+				out = append(out, n+"?"+strings.SplitN(any, "\r\n", 2)[0]) // what came instead
+			}
+		}
+		if cx != "" {
+			out = append(out, n)
+			t.peers[n].send(sbcPort, e.ovReply(t, n, cx, "200 OK", "", false))
+			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "487 Request Terminated", "t"+n, false))
+		}
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, ",")
+}
+
+func (e *env) fork(answers string) string {
+	t, err := e.listTrunks()
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	how := map[string]string{}
+	for i, a := range strings.Split(answers, ",") {
+		how[listNames[i]] = a
+	}
+	id := fmt.Sprintf("fk%d", time.Now().UnixNano())
+	c, _ := e.listCall(id, "15551234567")
+	got := e.forkSeen(t, id, 4*time.Second)
+	var seen []string
+	for _, n := range listNames {
+		if got[n] != "" {
+			seen = append(seen, n)
+		}
+	}
+	winner := ""
+	for _, n := range seen {
+		answer := func(status, tag string) { t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], status, tag, false)) }
+		switch a := how[n]; a {
+		case "ok":
+			winner = n
+		case "silent":
+		case "ring":
+			answer("180 Ringing", "t"+n)
+		case "late": // rings only after the call was answered elsewhere
+		default:
+			answer(a+" Refused", "t"+n)
+		}
+	}
+	if winner == "" {
+		return fmt.Sprintf("seen=%s final=%s cancelled=%s", strings.Join(seen, ","), e.ovFinal(id, 3*time.Second), e.forkCancelled(t, id, got, time.Second))
+	}
+	// the call is answered and left standing while the others are looked at, then ended
+	time.Sleep(20 * time.Millisecond) // what rang is heard a moment before the answer
+	ok200 := e.ovStand(t, winner, got[winner], id)
+	for _, n := range seen {
+		if how[n] == "late" {
+			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "180 Ringing", "t"+n, false))
+		}
+	}
+	ended := e.ovEnd(t, winner, id, ok200, c)
+	cancelled := e.forkCancelled(t, id, without(got, winner), 3*time.Second)
+	return fmt.Sprintf("seen=%s answered=%v anchored=%v ended=%v cancelled=%s", strings.Join(seen, ","), ok200 != "", ok200 != "" && e.anchored(ok200), ended, cancelled)
+}
+
+// without is the INVITEs of the trunks other than one.
+func without(got map[string]string, name string) map[string]string {
+	out := map[string]string{}
+	for n, m := range got {
+		if n != name {
+			out[n] = m
+		}
+	}
+	return out
+}
+
+func (e *env) forkScenario(name string) (string, bool) {
+	head, rest, _ := strings.Cut(name, ":")
+	if head == "fork" {
+		return e.fork(rest), true
+	}
+	return "", false
+}

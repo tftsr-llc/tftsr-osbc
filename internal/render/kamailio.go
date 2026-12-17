@@ -2092,6 +2092,14 @@ route[RELAY] {
 		route(ENDCALL);
 		exit;
 	}
+{{- if .Fork}}
+	# The caller's ACK of the answer of a call that went to several trunks: the branches that did not win are cancelled once more. tm cancels those that had
+	# rung when the answer came; one whose first reply was still being handled by another worker at that moment is missed, and rings on at its trunk.
+	if (is_method("ACK") && has_totag() && $ft == $dlg(from_tag) && $dlg_var(fkwin) != $null && $dlg_var(fkcx) == $null) {
+		$dlg_var(fkcx) = "1";
+		t_cancel_callid("$ci", "$dlg_var(init_cseq)", "0");
+	}
+{{- end}}
 	route(HAS_SDP);
 	# The flags for the media relay. A request that goes to the trunk (the call's first INVITE, or a later request from
 	# the caller's side) also carries the trunk's media_security flags; a request that comes from the trunk does not.
@@ -2741,15 +2749,58 @@ onreply_route[MEDIA_REPLY] {
 		$dlg_var(a_cseq) = $cs;
 		$dlg_var(a_via) = $via1(host) + "|" + $via1(port) + "|" + $via1(branch) + "|" + $via1(received) + "|" + $via1(rport);
 	}
+{{- if .Fork}}
+	# The call went to several trunks at once: the one whose 2xx reaches the caller first is the call's trunk from now on.
+	if ($var(ok) == 1 && status =~ "^2" && is_method("INVITE") && $dlg_var(fkl) != $null && $dlg_var(fkwin) == $null && $cs == $dlg_var(init_cseq)) {
+		route(FORK_WIN);
+	}
+{{- end}}
 	# A trunk that has no configured source addresses is pinned to the address of its first
 	# provisional-with-tag or final reply, never a 100 Trying. Trunks with sources never are.
-	if ($var(ok) == 1 && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
+	if ($var(ok) == 1{{if .Fork}} && ($dlg_var(fkl) == $null || $dlg_var(fkwin) != $null){{end}} && $dlg_var(trunk_dyn) == 1 && $dlg_var(trunk_ip) == $null && status != 100 && $tt != $null) {
 		$dlg_var(trunk_ip) = $si;
 	}
 	route(NORMALIZE_CL);
 }
 
-{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
+{{if .Fork}}# route[FORK_WIN]: the first 2xx of a call that went to several trunks says which one has the call ($T_branch_idx counts the branches from 0, in the order of
+# $dlg_var(fkl)). The call's trunk, its destination and its place in the call counts are the winner's from here on; the others are sent a CANCEL by tm.
+route[FORK_WIN] {
+	$var(fki) = $T_branch_idx;
+	$var(fkw) = "";
+	if ($var(fki) == 0) {
+		$var(fkw) = $(dlg_var(fkl){s.select,0,,});
+	} else if ($var(fki) == 1) {
+		$var(fkw) = $(dlg_var(fkl){s.select,1,,});
+	} else if ($var(fki) == 2) {
+		$var(fkw) = $(dlg_var(fkl){s.select,2,,});
+	} else if ($var(fki) == 3) {
+		$var(fkw) = $(dlg_var(fkl){s.select,3,,});
+	}
+	$var(trunkid) = "";
+{{.ForkWinner}}	if ($var(trunkid) == "") {
+		return;
+	}
+	$dlg_var(fkwin) = $var(fkw);
+	$dlg_var(fkwi) = $var(fki);
+{{- if .Preempt}}
+	$var(pvneed) = 0;
+{{.PreemptEnd}}
+	$dlg_var(pvn) = $null;
+{{- end}}
+{{- if .CAC}}
+{{.CapUnset}}
+{{- end}}
+	$dlg_var(trunk_id) = $var(trunkid);
+	$dlg_var(trunk_dyn) = $var(trunkdyn);
+	$dlg_var(trunk_ip) = $null;
+{{- if .CAC}}
+{{.CapSet}}
+{{- end}}
+	$dlg_var(to_trunk) = $var(wdu);
+}
+
+{{end}}{{if .LoSTOverflow}}# route[LOST_MOVE]: a call routed by location goes to the default trunk, once ($dlg_var(lovf) is moved on before it is tried, so a second failure finds it used).
 # Called in failure_route[MEDIA_FAIL] (the chosen trunk failed) and in route[PREEMPT_GATE] (nothing could be ended on it). $var(ovok) = 1 when the call was moved.
 # It keeps its call slot and its media session, so the default trunk must be offered the same media as the chosen one was (the flags, the realm, the address
 # family), and its own admission must pass; otherwise nothing is changed and the call fails as it would have. Its call count moves with it. What the chosen
@@ -3114,6 +3165,7 @@ type mainData struct {
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
 	Fork                                                                  bool   // a routing rule rings its destinations at once
+	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
@@ -3278,6 +3330,10 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
 	d.Fork = forkOn(c)
+	if d.Fork {
+		d.ForkWinner = forkWinner(c)
+		d.CapUnset = capUnset(c)
+	}
 	if d.RouteFailover {
 		d.CapUnset = capUnset(c)
 	}

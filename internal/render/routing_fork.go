@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -28,13 +29,40 @@ func forkRoutes(c config.Config) string {
 	b.WriteString("\n# route[FORK_BRANCHES]: the destinations after the first one of a parallel rule ($var(rn1) to $var(rn3)) each get a branch of the INVITE. A destination\n")
 	b.WriteString("# that would refuse the call (a call limit, a call rate, no verified certificate) gets none. The first destination's setup is put back after them.\n")
 	b.WriteString("route[FORK_BRANCHES] {\n")
-	b.WriteString("\t$var(fk_ru) = $ru;\n\t$var(fk_du) = $du;\n\t$var(fk_id) = $var(trunkid);\n\t$var(fk_dyn) = $var(trunkdyn);\n")
+	b.WriteString("\t$var(fk_ru) = $ru;\n\t$var(fk_du) = $du;\n\t$var(fk_id) = $var(trunkid);\n\t$var(fk_dyn) = $var(trunkdyn);\n\t$var(fkl) = $var(trunkid);\n")
 	for _, n := range []string{"rn1", "rn2", "rn3"} {
 		b.WriteString("\tif ($var(" + n + ") =~ \".\") {\n")
 		b.WriteString("\t\t$var(ovrt) = $var(" + n + ");\n\t\t$ru = $var(oru);\n\t\troute(DISPATCH_ALT);\n")
-		b.WriteString("\t\tif ($var(ovfno) == 0) {\n\t\t\tappend_branch(\"$ru\");\n\t\t}\n")
+		b.WriteString("\t\tif ($var(ovfno) == 0) {\n\t\t\tappend_branch(\"$ru\");\n\t\t\t$var(fkl) = $var(fkl) + \",\" + $var(trunkid);\n\t\t}\n")
 		b.WriteString("\t}\n")
 	}
-	b.WriteString("\t$ru = $var(fk_ru);\n\t$du = $var(fk_du);\n\t$var(trunkid) = $var(fk_id);\n\t$var(trunkdyn) = $var(fk_dyn);\n}\n")
+	b.WriteString("\t$ru = $var(fk_ru);\n\t$du = $var(fk_du);\n\t$var(trunkid) = $var(fk_id);\n\t$var(trunkdyn) = $var(fk_dyn);\n")
+	// the branches in the order they were made: a reply says which it is by its number
+	b.WriteString("\tif ($var(fkl) =~ \",\") {\n\t\t$dlg_var(fkl) = $var(fkl);\n\t}\n}\n")
+	return b.String()
+}
+
+// forkMembers are the trunks that any parallel rule names, sorted.
+func forkMembers(c config.Config) []config.Trunk {
+	var out []config.Trunk
+	for _, t := range sortedTrunks(c) {
+		if slices.ContainsFunc(c.Routing, func(r config.RoutingRule) bool { return r.Parallel() && slices.Contains(r.To, t.Name) }) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// forkWinner is the statements of route[FORK_WIN] that say what a trunk is to the call once it has answered: its name, whether its address is learned from
+// its first answer, and the destination the call's later requests go to (the same as route[DISPATCH] writes).
+func forkWinner(c config.Config) string {
+	var b strings.Builder
+	for _, t := range forkMembers(c) {
+		dyn := 0
+		if len(sourcesOf(t)) == 0 {
+			dyn = 1
+		}
+		fmt.Fprintf(&b, "\tif ($var(fkw) =~ \"^%s$\") {\n\t\t$var(trunkid) = \"%s\";\n\t\t$var(trunkdyn) = %d;\n\t\t$var(wdu) = \"sip:%s;transport=%s\";\n\t}\n", t.Name, t.Name, dyn, hostPort(t), t.Transport)
+	}
 	return b.String()
 }
