@@ -2181,7 +2181,8 @@ func odd(variant, addr string, port int) (ctLine, extra, body string, ok bool) {
 	case "sver":
 		return "Content-Type: application/sdp", "", strings.Replace(s, "s=-", "s=Vendor 1.2.3.4", 1), true
 	case "msrp-host":
-		return "Content-Type: application/sdp", "", s + "m=message 2855 TCP/MSRP *\r\na=path:msrp://media.example.net:2855/abc;tcp\r\n", true
+		// text only: beside audio the stream would be taken out and the call carried (docs/MSRP.md)
+		return "Content-Type: application/sdp", "", "v=0\r\no=- 1 1 IN IP4 " + addr + "\r\ns=-\r\nc=IN IP4 " + addr + "\r\nt=0 0\r\nm=message 2855 TCP/MSRP *\r\na=path:msrp://media.example.net:2855/abc;tcp\r\n", true
 	case "v0-neighbor", "hidden-v6", "hidden-host":
 		decoy := sdp("10.9.9.9", 50000)
 		hidden := strings.ReplaceAll(s, "IN IP4 "+addr, "IN IP4 127.0.0.10")
