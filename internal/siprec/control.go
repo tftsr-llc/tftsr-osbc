@@ -3,11 +3,13 @@
 package siprec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Control is the interface the administration API uses: JSON over HTTP, to be served on a loopback address. Whether a call is an emergency call is read from
@@ -17,6 +19,9 @@ type Control struct {
 	// Find makes the request for a call (Lookup, on the live service).
 	Find func(callID string) (Request, error)
 }
+
+// StartLimit is the longest a request to record a call waits for the recording servers (one is tried after another).
+const StartLimit = 45 * time.Second
 
 const maxControlBody = 4 << 10
 
@@ -99,7 +104,10 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
-	st, err := c.Svc.Start(r.Context(), req)
+	// the wait is bounded: the management service answers its caller within its own write limit
+	ctx, cancel := context.WithTimeout(r.Context(), StartLimit)
+	defer cancel()
+	st, err := c.Svc.Start(ctx, req)
 	switch {
 	case errors.Is(err, ErrLimit):
 		fail(w, http.StatusTooManyRequests, "limit", err.Error())

@@ -29,7 +29,7 @@ func (c *ControlClient) client() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 40 * time.Second}
+	return &http.Client{Timeout: StartLimit + 5*time.Second}
 }
 
 type controlFailure struct {

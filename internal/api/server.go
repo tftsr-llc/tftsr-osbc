@@ -191,6 +191,8 @@ type Deps struct {
 	AckClock func(by string) error
 	// Maintenance, when set, quiesces the SBC through its root helper.
 	Maintenance *Maintenance
+	// Recorder, when set, is the recording client (docs/SIPREC.md): the recordings routes ask it. Nil: the running configuration has no siprec section.
+	Recorder Recorder
 }
 
 // LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked.
@@ -388,7 +390,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
