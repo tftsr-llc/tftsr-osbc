@@ -127,6 +127,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `msrp.tls.refused` | minor | The MSRP relay refused a secure connection whose certificate did not verify |
 | `msrp.revocation.unchecked` | major | The MSRP relay cannot read the revocation list of a TLS context: it keeps the one it read before until that ends, or checks nothing |
 | `msrp.text.declined` | major | A call that offered audio and text was carried without the text: the text could not be set up, or ended while the call went on |
+| `siprec.status.unknown` | major | The status of the recording client is missing or not current: it may not be running, and calls may not be recorded |
+| `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered (fail open) |
+| `siprec.no_server` | major | A recording was asked for and no recording server answered, or the limit of recordings was reached: the call is not recorded |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
@@ -247,6 +250,14 @@ is removed. While the status is missing or older than 30 seconds only `msrp.stat
 - `msrp.sessions.refused`, `msrp.connect.failed`, `msrp.tls.refused`: held for 30 minutes after the last. A peer can raise `msrp.tls.refused` with a bad certificate, but only one that the addresses of a session let connect.
 - `msrp.sessions.high`: from 90% of `msrp.max_sessions` open until fewer than 80% are.
 - `msrp.revocation.unchecked` (one for each context): the relay's own view of the lists, beside `tls.crl.*`, which is the installer's.
+
+## Recording client
+
+Raised when the configuration has a `siprec` section, from the status `osbc-siprec` writes every 15 seconds (`/run/osbc-siprec/status.json`: counters only; [SIPREC.md](SIPREC.md)). They end when the section is
+removed. While the status is missing or older than two minutes only `siprec.status.unknown` is decided. The counts are since the service started: what they hold when the management service starts raises nothing.
+
+- `siprec.unrecorded` (critical): an emergency call went on with no recording because no recording server answered. The call itself was not touched. Held for 30 minutes after the last.
+- `siprec.no_server` (major): a recording that an administrator asked for was not made (no server answered, or the limit of recordings was reached). Held for 30 minutes after the last.
 
 ## Logins and users
 
