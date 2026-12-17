@@ -70,3 +70,20 @@ func TestTheForkIsSetUpBeforeTheCallIsRelayed(t *testing.T) {
 		t.Errorf("no setup of the second destination in\n%s", alt)
 	}
 }
+
+// A call that carries a strong emergency marker from a source that may not mark is still not ended to make room for another, and is not forked either:
+// with the emergency class on, the test of a parallel rule says so.
+func TestAParallelRuleLeavesAMarkedCallToTheRouteTable(t *testing.T) {
+	c := forked()
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
+	body := routeBody(t, mustRender(t, c), "DISPATCH")
+	inOrder(t, body, "# routing rule n11\n\tif ($var(found) == 0 && $var(sos) == 0 && !isflagset(4) &&")
+	// a serial rule is as it was
+	if strings.Contains(body, "# routing rule from-carrier\n\tif ($var(found) == 0 && $var(sos) == 0 && !isflagset(4)") {
+		t.Error("a serial rule is given the test of a parallel one")
+	}
+	// without the emergency class there is no such flag
+	if strings.Contains(routeBody(t, mustRender(t, forked()), "DISPATCH"), "isflagset(4)") {
+		t.Error("isflagset(4) without the emergency class")
+	}
+}

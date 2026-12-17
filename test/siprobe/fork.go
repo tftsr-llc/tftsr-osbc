@@ -88,7 +88,7 @@ func (e *env) fork(answers string) string {
 		}
 	}
 	if winner == "" {
-		return fmt.Sprintf("seen=%s final=%s cancelled=%s", strings.Join(seen, ","), e.ovFinal(id, 3*time.Second), e.forkCancelled(t, id, got, time.Second))
+		return fmt.Sprintf("seen=%s final=%s cancelled=%s", strings.Join(seen, ","), e.ovFinal(id, 3*time.Second), e.forkCancelled(t, id, got, 400*time.Millisecond))
 	}
 	// the call is answered and left standing while the others are looked at, then ended
 	time.Sleep(20 * time.Millisecond) // what rang is heard a moment before the answer
@@ -114,10 +114,34 @@ func without(got map[string]string, name string) map[string]string {
 	return out
 }
 
+// forkCancel: the three trunks ring and the caller gives up.
+func (e *env) forkCancel() string {
+	t, err := e.listTrunks()
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	id := fmt.Sprintf("fc%d", time.Now().UnixNano())
+	_, inv := e.listCall(id, "15551234567")
+	got := e.forkSeen(t, id, 4*time.Second)
+	for _, n := range listNames {
+		if got[n] != "" {
+			t.peers[n].send(sbcPort, e.ovReply(t, n, got[n], "180 Ringing", "t"+n, false))
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	e.caller.send(sbcPort, cancelOf(inv))
+	cancelled := e.forkCancelled(t, id, got, 3*time.Second)
+	final := e.caller.recvMatching(3*time.Second, forCall(id, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 4") }))
+	return fmt.Sprintf("seen=%d cancelled=%s final=%s", len(got), cancelled, status(final))
+}
+
 func (e *env) forkScenario(name string) (string, bool) {
 	head, rest, _ := strings.Cut(name, ":")
-	if head == "fork" {
+	switch head {
+	case "fork":
 		return e.fork(rest), true
+	case "fork-cancel":
+		return e.forkCancel(), true
 	}
 	return "", false
 }

@@ -36,3 +36,43 @@ func TestAParallelRuleRingsEveryDestinationAtOnceAndTheFirstToAnswerTakesTheCall
 		})
 	}
 }
+
+// With no destination answering, the caller gets one final reply, as with a serial list; one that refuses does not end a call that another still rings.
+func TestAParallelRuleThatNobodyAnswersFailsOnce(t *testing.T) {
+	s := startSBCConfig(t, forking(), nil)
+	for answers, want := range map[string]string{
+		"503,503,503": "seen=one,two,three final=500 cancelled=-",
+		"486,486,486": "seen=one,two,three final=486 cancelled=-",
+		"503,486,503": "seen=one,two,three final=486 cancelled=-",
+	} {
+		t.Run(answers, func(t *testing.T) {
+			sbc := *s
+			sbc.t = t
+			if got := sbc.probe("fork:" + answers); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestARefusalFromOneBranchDoesNotEndTheCallThatAnotherAnswers(t *testing.T) {
+	s := startSBCConfig(t, forking(), nil)
+	for answers, want := range map[string]string{
+		"486,ok,silent": "seen=one,two,three answered=true anchored=true ended=true cancelled=-",
+		"503,ring,ok":   "seen=one,two,three answered=true anchored=true ended=true cancelled=two",
+	} {
+		t.Run(answers, func(t *testing.T) {
+			sbc := *s
+			sbc.t = t
+			if got := sbc.probe("fork:" + answers); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestTheCallerGivingUpCancelsEveryBranch(t *testing.T) {
+	if got := startSBCConfig(t, forking(), nil).probe("fork-cancel"); got != "seen=3 cancelled=one,two,three final=487" {
+		t.Errorf("got %q", got)
+	}
+}

@@ -42,6 +42,10 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 		if !r.NamesEmergency(plan.EmergencyNumbers) {
 			conds = append(conds, "$var(sos) == 0")
 		}
+		if r.Parallel() && marked {
+			// a strong emergency marker from a source that may not mark leaves the call a regular one, which is never ended to make room: it is not forked either
+			conds = append(conds, "!isflagset(4)")
+		}
 		var sources []string
 		for _, l := range []struct {
 			name   string
