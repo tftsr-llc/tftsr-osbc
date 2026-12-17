@@ -23,6 +23,8 @@ type Session struct {
 	ID string
 	// CallID is the Call-ID of the call being recorded.
 	CallID string
+	// FromTag and ToTag are the tags of the two sides of the call: the media relay is asked for the media of both.
+	FromTag, ToTag string
 	// Start is when the call began; it is written in UTC.
 	Start time.Time
 	// NENACall and Incident are the NENA call and incident identifiers, when the call has them.

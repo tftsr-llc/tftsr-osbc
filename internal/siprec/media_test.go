@@ -21,6 +21,12 @@ type ng struct {
 	addr string
 }
 
+func (n *ng) requests() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.seen...)
+}
+
 func newNG(t *testing.T, rep map[string]string) *ng {
 	t.Helper()
 	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", "127.0.0.1:0")
@@ -67,7 +73,7 @@ func TestSubscribeAsksForBothDirectionsAndReturnsTheSDP(t *testing.T) {
 	if sub.SDP != "v=0 offered" || sub.Tag != "sub" {
 		t.Fatalf("%+v", sub)
 	}
-	req := n.seen[0]
+	req := n.requests()[0]
 	for _, want := range []string{"call-id6:call-1", "from-tagsl2:ft2:tte"} {
 		if !strings.Contains(req, want) {
 			t.Fatalf("request lacks %q: %s", want, req)
@@ -84,8 +90,8 @@ func TestAnswerAndUnsubscribeNameTheSubscription(t *testing.T) {
 	if err := s.Unsubscribe(context.Background(), "call-1", "sub"); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.seen) != 2 || !strings.Contains(n.seen[0], "to-tag3:sub") || !strings.Contains(n.seen[1], "to-tag3:sub") {
-		t.Fatalf("%v", n.seen)
+	if len(n.requests()) != 2 || !strings.Contains(n.requests()[0], "to-tag3:sub") || !strings.Contains(n.requests()[1], "to-tag3:sub") {
+		t.Fatalf("%v", n.requests())
 	}
 }
 
