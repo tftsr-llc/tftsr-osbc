@@ -174,3 +174,16 @@ func TestAForkedCallIsCountedAtTheTrunkThatAnsweredIt(t *testing.T) {
 		t.Errorf("calls left held: %d, %d, %d", a, b, c)
 	}
 }
+
+// Each destination of a fork is sent the number its own trunk's outbound rules make of it.
+func TestEachBranchOfAForkGetsItsOwnTrunksNumber(t *testing.T) {
+	s := startSBCConfig(t, forking(func(c *config.Config) {
+		c.NumberRules = []config.NumberRule{
+			{Name: "nine", Stage: config.NumberOutbound, ToTrunks: []string{"two"}, Pattern: "1555*", AddPrefix: "9"},
+			{Name: "cut", Stage: config.NumberOutbound, ToTrunks: []string{"three"}, Pattern: "1555*", RemoveLeft: 1},
+		}
+	}), nil)
+	if got := s.probe("fork-uri"); got != "one=15551234567,two=915551234567,three=5551234567" {
+		t.Errorf("got %q", got)
+	}
+}

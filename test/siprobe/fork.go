@@ -209,6 +209,8 @@ func (e *env) forkScenario(name string) (string, bool) {
 		return e.fork(rest, false), true
 	case "fork-hold":
 		return e.fork(rest, true), true
+	case "fork-uri":
+		return e.forkURIs(), true
 	case "fork-marked":
 		return e.forkMarked(), true
 	case "fork-cancel":
@@ -235,4 +237,26 @@ func (e *env) forkMarked() string {
 		}
 	}
 	return "seen=" + strings.Join(seen, ",")
+}
+
+// forkURIs: the number each trunk of the fork is asked for ("one=15551234567,two=915551234567,..."); the call is then cancelled.
+func (e *env) forkURIs() string {
+	t, err := e.listTrunks()
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	id := fmt.Sprintf("fu%d", time.Now().UnixNano())
+	_, inv := e.listCall(id, "15551234567")
+	got := e.forkSeen(t, id, 3*time.Second)
+	var out []string
+	for _, n := range listNames {
+		if m := got[n]; m != "" {
+			line := strings.SplitN(m, "\r\n", 2)[0]
+			user, _, _ := strings.Cut(strings.TrimPrefix(strings.Fields(line)[1], "sip:"), "@")
+			out = append(out, n+"="+user)
+		}
+	}
+	e.caller.send(sbcPort, cancelOf(inv))
+	e.forkCancelled(t, id, got, time.Second)
+	return strings.Join(out, ",")
 }
