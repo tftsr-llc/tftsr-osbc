@@ -85,14 +85,14 @@ func TestARecordingServiceThatCannotBeSetUpPutsTheOldConfigurationBack(t *testin
 	if err := a.Apply(siprecCfg()); err != nil {
 		t.Fatal(err)
 	}
-	first, _ := os.ReadFile(filepath.Join(root, "etc/osbc-siprec/osbc.json"))
+	first, _ := os.ReadFile(filepath.Join(root, "etc/osbc-siprec/osbc.json")) //nolint:gosec // a temporary directory of the test
 	a.SIPRECSetup = func(context.Context) error { return errors.New("will not start") }
 	c := siprecCfg()
 	c.SIPREC.Servers = []string{"192.0.2.99:5060"}
 	if err := a.Apply(c); err == nil {
 		t.Fatal("a service that did not start was taken as set up")
 	}
-	got, _ := os.ReadFile(filepath.Join(root, "etc/osbc-siprec/osbc.json"))
+	got, _ := os.ReadFile(filepath.Join(root, "etc/osbc-siprec/osbc.json")) //nolint:gosec // a temporary directory of the test
 	if string(got) != string(first) {
 		t.Fatalf("the previous configuration is not back:\n%s", got)
 	}

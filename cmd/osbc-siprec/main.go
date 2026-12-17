@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Command osbc-siprec is the recording client of the SBC (internal/siprec, docs/SIPREC.md). The management service asks it, over loopback, to record a call;
+// it finds the call through the lookup helper (osbc-dialog), asks the media relay for a copy of the media and opens a recording session at a recording server.
+//
+//	osbc-siprec check -config FILE
+//	osbc-siprec [run] -config FILE
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+)
+
+const statusEvery = 15 * time.Second
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	rc := realMain(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(rc)
+}
+
+// realMain returns 2 for a mistake in the arguments or the file (the unit does not restart on it) and 1 for anything else.
+func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
+	mode := "run"
+	if len(args) > 0 && (args[0] == "run" || args[0] == "check") {
+		mode, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("osbc-siprec", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	confFile := fs.String("config", "", "the configuration file (written by the SBC)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *confFile == "" {
+		_, _ = fmt.Fprintln(stderr, "osbc-siprec: -config is needed, and no other argument is taken")
+		return 2
+	}
+	f, err := os.Open(*confFile)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
+		return 2
+	}
+	cfg, err := siprec.ParseServiceConfig(f)
+	_ = f.Close()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-siprec: the configuration file:", err)
+		return 2
+	}
+	if mode == "check" {
+		return 0
+	}
+	logger := log.New(stderr, "osbc-siprec: ", 0)
+	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}}
+	svc := &siprec.Service{
+		Group: siprec.Group{
+			Servers: cfg.Servers, Mode: orDefault(cfg.Mode, siprec.ModeActiveStandby), Parallel: cfg.Parallel,
+			Dialer: &siprec.UDPDialer{Media: media, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: time.Duration(orDefaultInt(cfg.TimeoutSeconds, 8)) * time.Second,
+				URI: func(server string) string { return "sip:" + server }},
+			Alarm: func(m string) { logger.Print("ALARM: ", m) },
+		},
+		Max: cfg.MaxRecordings,
+	}
+	ctl := &siprec.Control{Svc: svc, Find: siprec.LookupClient{Path: cfg.Lookup}.Find}
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Control)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
+		return 1
+	}
+	srv := &http.Server{Handler: ctl, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	publish := func() {
+		if cfg.Status == "" {
+			return
+		}
+		if err := siprec.PublishStatus(cfg.Status, svc.Stats(), time.Now()); err != nil {
+			logger.Print("the status was not published: ", err)
+		}
+	}
+	publish()
+	tick := time.NewTicker(statusEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			publish()
+		case err := <-served:
+			if !errors.Is(err, http.ErrServerClosed) {
+				_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
+				return 1
+			}
+			return 0
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			_ = srv.Shutdown(sctx)
+			cancel()
+			ectx, ecancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			endAll(ectx, svc, logger)
+			ecancel()
+			publish()
+			return 0
+		}
+	}
+}
+
+// endAll ends the recordings that stand: the service goes, and a recording server must not be left with sessions that nobody will end.
+func endAll(ctx context.Context, svc *siprec.Service, logger *log.Logger) {
+	for _, st := range svc.Active() {
+		if err := svc.Stop(ctx, st.CallID); err != nil {
+			logger.Print("a recording was not ended: ", err)
+		}
+	}
+}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
+}
+
+func orDefaultInt(v, d int) int {
+	if v == 0 {
+		return d
+	}
+	return v
+}

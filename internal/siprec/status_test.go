@@ -35,7 +35,7 @@ func TestAStaleOrDamagedStatusIsRefused(t *testing.T) {
 	if _, err := ReadStatus(p, now.Add(10*time.Minute)); err == nil {
 		t.Fatal("a status ten minutes old was taken as current")
 	}
-	_ = os.WriteFile(p, []byte("{not json"), 0o644)
+	_ = os.WriteFile(p, []byte("{not json"), 0o600)
 	if _, err := ReadStatus(p, now); err == nil {
 		t.Fatal("a damaged status was accepted")
 	}
