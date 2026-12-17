@@ -272,6 +272,28 @@ One field of `trunks[]` belongs to it, and is refused without an `msrp` section:
 
 `msrp.tls_context` turns MSRPS on (the relay's certificate and key, and the callers' authority) and `msrp.tls_port` is its port (default 2856): see [MSRP.md](MSRP.md#msrps).
 
+## `siprec` (call recording, a paid feature)
+
+The recording client: see [SIPREC.md](SIPREC.md). A recording is started by an administrator through the API, never by a SIP peer. Without the `siprec` licensed feature a configuration with this section is not applied and the running configuration is kept.
+
+```json
+"siprec": {
+  "servers": ["rec1.example.com:5060", "192.0.2.50:5060"],
+  "mode": "parallel",
+  "parallel": 2
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `servers` | The recording servers, `host:port`, in the order they are tried: 1 to 8, no duplicates, a host name or an address that is not loopback. |
+| `mode` | `active-standby` (default: the first server that answers) or `parallel`. |
+| `parallel` | With mode `parallel`: how many servers record a call at once, 2 up to the number of servers. Not allowed otherwise. |
+| `transport` | `udp` (the default and the only one built). |
+| `timeout_seconds` | How long to wait for a server's answer: 1 to 30, default 8. |
+
+The client sends from the first service address of the SBC and is reached by the management service on 127.0.0.1:8098 (fixed).
+
 ## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
 
 Optional, not licensed, off unless present. `feeds[]` (up to 4), each with `name`, `type` (`hep`), `address`, `transport` (`udp`, `tcp`, `tls`; the first two need
