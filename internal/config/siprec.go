@@ -31,6 +31,13 @@ const (
 	SIPRECParallel       = "parallel"
 )
 
+// The addresses of the recording service and its helper. They are fixed: the units and the firewall rules name them.
+const (
+	SIPRECControl      = "127.0.0.1:8098"
+	SIPRECLookupSocket = "/run/osbc-dialog/lookup.sock"
+	SIPRECStatusFile   = "/run/osbc-siprec/status.json"
+)
+
 // ModeOrDefault is the mode, applying the default.
 func (s SIPREC) ModeOrDefault() string { return orDefaultString(s.Mode, SIPRECActiveStandby) }
 
