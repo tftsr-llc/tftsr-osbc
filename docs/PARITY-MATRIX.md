@@ -4,7 +4,7 @@
 |-----------|-----------|-----------|--------|
 | SIP trunking, IP-to-IP routing | Kamailio + config engine | M1 | [~] prefix routing to UDP/TCP/TLS trunks, source ACL (deny by default) and flood limits built; digest authentication open |
 | Number/SIP header manipulation | Kamailio + config engine | M1 | [ ] |
-| Topology hiding, media anchoring | Kamailio, RTPEngine | M1 | [x] media anchoring built; topology hiding built 2026-12-18 (internal addresses only; obfuscation, see [TOPOLOGY.md](TOPOLOGY.md)) |
+| Topology hiding, media anchoring | Kamailio, RTPEngine | M1 | [x] media anchoring built; topology hiding built 2026-12-18 (internal addresses only; the real headers stay on the SBC, see [TOPOLOGY.md](TOPOLOGY.md)) |
 | TLS/SRTP | Kamailio, RTPEngine | M1 | [~] TLS, mutual TLS and SRTP toward a trunk built; the caller leg's SRTP open |
 | Registrar / remote users | Kamailio usrloc | M1 | [ ] |
 | CAC, rate limits, flood protection | pike, secfilter, htable | M2 | [~] per-trunk CAC, rate limits and flood protection built; `secfilter` open |

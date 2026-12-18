@@ -15,6 +15,7 @@ import (
 // A trunk's 302 is not relayed with the Contact the trunk chose: the caller gets a 502 (the default policy), and with `redirects: pass`
 // the 302 reaches the caller as it is.
 func TestARedirectFromATrunkIsBlockedByDefaultAndPassedOnRequest(t *testing.T) {
+	skipWhenTopologyIsForced(t, "a trunk that passes redirects is refused with the topology hidden")
 	blocked := startSBC(t, nil).probe("redirect")
 	if !strings.Contains(blocked, "status=SIP/2.0_502") || !strings.Contains(blocked, "contact_leaked=false") {
 		t.Errorf("a 302 was relayed to the caller: %q", blocked)
@@ -27,6 +28,7 @@ func TestARedirectFromATrunkIsBlockedByDefaultAndPassedOnRequest(t *testing.T) {
 
 // The same for a 3xx answer to a later request of an established call.
 func TestARedirectAnswerToAReInviteLosesItsContact(t *testing.T) {
+	skipWhenTopologyIsForced(t, "a trunk that passes redirects is refused with the topology hidden")
 	blocked := startSBC(t, nil).probe("redirect-reinvite")
 	if !strings.Contains(blocked, "status=SIP/2.0_302") || !strings.Contains(blocked, "contact_leaked=false") {
 		t.Errorf("the trunk's Contact reached the caller: %q", blocked)

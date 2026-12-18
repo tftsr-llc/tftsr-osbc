@@ -96,7 +96,6 @@ func runtimeFor(root string, log io.Writer) func(config.Config) render.Runtime {
 			rt.SessionPassword = sessionPassword(log)
 		}
 		rt.CaptureKeys = captureKeys(root, c, log)
-		rt.TopologyKey = topologyKey(root, c, rt.SessionPassword, log)
 		return rt
 	}
 }

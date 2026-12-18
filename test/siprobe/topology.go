@@ -9,6 +9,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,13 @@ const (
 
 // via2 is the Via line of the caller's proxy, under the caller's own.
 const via2 = "Via: SIP/2.0/UDP " + topoCallerProxy + ":5060;branch=" + topoCallerVia
+
+// onlyTheSBC is true when msg has one Contact and that holds the SBC's own address and nothing else: no user, no parameter, nothing made from the address
+// of the other side (the masking is not an encoding, docs/TOPOLOGY.md).
+func (e *env) onlyTheSBC(msg string) bool {
+	h := headers(msg, "Contact")
+	return len(h) == 1 && uriOf(h[0]) == fmt.Sprintf("sip:%s:%d", e.ip, sbcPort)
+}
 
 // addrIn lists the headers among names (Via, Record-Route and Contact) of msg that hold needle, "none" if no header does.
 func addrIn(msg, needle string, names ...string) string {
@@ -83,6 +91,9 @@ func (e *env) trunkReplyWith(req, status, tag string, mutate ...func(string) str
 		r = m(r)
 	}
 	r = fixLength(strings.ReplaceAll(r, "TRUNKIP", e.ip))
+	if e.trunkNoCL { // a UDP answer with a body and no Content-Length (RFC 3261, 18.3)
+		r = regexp.MustCompile(`(?mi)^Content-Length:[^\r\n]*\r\n`).ReplaceAllString(r, "")
+	}
 	e.lastTrunkMsg = r
 	e.trunk.send(sbcPort, r)
 	return r
@@ -91,18 +102,23 @@ func (e *env) trunkReplyWith(req, status, tag string, mutate ...func(string) str
 // topologyUp makes the call of the scenario up to the ACK. It returns the caller's side (the call, the route set and the Contact it was given), the INVITE the
 // trunk received, what was seen so far, and whether the call is up (else the last of what was seen says where it stopped).
 func (e *env) topologyUp(id string) (c *call, routes []string, contact, got string, out []string, ok bool) {
+	return e.topologyUpWith(id, func(m string) string { return m })
+}
+
+// topologyUpWith is topologyUp with a change to the caller's INVITE.
+func (e *env) topologyUpWith(id string, tweak func(string) string) (c *call, routes []string, contact, got string, out []string, ok bool) {
 	c = &call{id: id, fromTag: "f" + id, ip: e.ip}
 	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
 	inv := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "Record-Route: <sip:"+topoCallerProxy+";lr>\r\n")
 	inv = strings.Replace(inv, "\r\nMax-Forwards", "\r\n"+via2+"\r\nMax-Forwards", 1)
 	inv = strings.Replace(inv, fmt.Sprintf("Contact: <sip:caller@%s:%d>", e.ip, callerPort), "Contact: <sip:caller@"+topoCallerURI+">", 1)
-	e.caller.send(sbcPort, inv)
+	e.caller.send(sbcPort, tweak(inv))
 	got = e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("INVITE")))
 	if got == "" {
 		return c, nil, "", "", []string{"invite=none"}, false
 	}
 	add("invite_internal", addrIn(got, topoCallerNet, "Via", "Record-Route", "Contact"))
-	add("invite_contact", uriOf(strings.Join(headers(got, "Contact"), "")) != "sip:caller@"+topoCallerURI && len(headers(got, "Contact")) == 1)
+	add("invite_contact", e.onlyTheSBC(got))
 
 	// the trunk's 180 and 200: its own proxy's Record-Route in front, its own Contact
 	e.trunkReplyWith(got, "180 Ringing", "tt"+id)
@@ -125,7 +141,7 @@ func (e *env) topologyUp(id string) (c *call, routes []string, contact, got stri
 	if len(routes) == 0 || contact == "" {
 		return c, nil, "", got, append(out, "no_route_set"), false
 	}
-	add("200_contact", contact != "sip:trunk@"+topoTrunkURI && len(headers(ok200, "Contact")) == 1)
+	add("200_contact", e.onlyTheSBC(ok200))
 
 	// the ACK to the Contact the caller was given, over the route set it made: the trunk gets it at its real address
 	e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, routes, ""))
@@ -155,7 +171,9 @@ func (e *env) topologyCall() string {
 		return strings.Join(out, " ") + " reinvite=none"
 	}
 	add("reinvite_uri", requestURI(gre) == "sip:trunk@"+topoTrunkURI)
-	add("reinvite_internal", addrIn(gre, topoCallerNet, "Via", "Record-Route", "Contact"))
+	add("reinvite_internal", addrIn(gre, topoCallerNet, "Via", "Record-Route", "Contact", "Route"))
+	// the proxy in front of the trunk is on the route of the request, as it asked to be
+	add("reinvite_route", strings.Contains(strings.Join(headers(gre, "Route"), ","), topoTrunkProxy))
 	e.trunkReplyWith(gre, "200 OK", "tt"+id)
 	reok := e.caller.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return isStatus("200")(m) && strings.Contains(m, "CSeq: 2 INVITE") }))
 	if reok == "" {
@@ -180,7 +198,8 @@ func (e *env) topologyCall() string {
 		return strings.Join(out, " ") + " bye=none"
 	}
 	add("bye_uri", requestURI(gb) == "sip:caller@"+topoCallerURI)
-	add("bye_internal", addrIn(gb, topoTrunkNet, "Via", "Record-Route", "Contact"))
+	add("bye_internal", addrIn(gb, topoTrunkNet, "Via", "Record-Route", "Contact", "Route"))
+	add("bye_route", strings.Contains(strings.Join(headers(gb, "Route"), ","), topoCallerProxy))
 	e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(gb, "200 OK", "", false), "TRUNKIP", e.ip)))
 	end := e.trunk.recvMatching(3*time.Second, isStatus("200"))
 	add("bye_200", end != "")
@@ -201,7 +220,10 @@ func (e *env) topologyForged() string {
 	seen := func(name string) {
 		trunk := "none"
 		if m := e.trunk.recvMatching(1500*time.Millisecond, notReply); m != "" {
-			trunk = strings.Fields(m)[0]
+			trunk = strings.Fields(m)[0] + ":other"
+			if requestURI(m) == "sip:trunk@"+topoTrunkURI {
+				trunk = strings.Fields(m)[0] + ":real"
+			}
 		}
 		victim := "none"
 		if m := e.victim.recv(500 * time.Millisecond); m != "" {
@@ -285,6 +307,91 @@ func (e *env) topologyContacts() string {
 	add("bye_ok", gb != "")
 	if gb != "" {
 		e.trunkReply(gb, "200 OK", "", false)
+	}
+	return strings.Join(out, " ")
+}
+
+// topologyEdges is what the review of the design asked for: an OPTIONS inside the dialog is the far side's and reaches it, an ACK that has no Route and names a
+// victim reaches nobody, and a copy of the trunk's 200 with a Via line of the trunk's own after the one of the SBC is not followed.
+func (e *env) topologyEdges() string {
+	c, routes, contact, _, out, ok := e.topologyUp("tp4")
+	if !ok {
+		return strings.Join(out, " ")
+	}
+	id := c.id
+	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
+	// an OPTIONS inside the dialog: not answered by the SBC, it goes to the trunk
+	e.caller.send(sbcPort, c.request("OPTIONS", contact, "tt"+id, 3, routes, ""))
+	opt := e.trunk.recvMatching(2*time.Second, forCall(c.id, isRequest("OPTIONS")))
+	add("options_reaches_trunk", opt != "")
+	if opt != "" {
+		e.trunkReply(opt, "200 OK", "", false)
+		add("options_200_to_caller", e.caller.recvMatching(2*time.Second, forCall(c.id, isStatus("200"))) != "")
+	}
+	// an ACK with a to-tag, no Route and a victim as its Request-URI: nobody gets it
+	victimURI := fmt.Sprintf("sip:target@%s:%d", e.ip, victimPort)
+	e.caller.send(sbcPort, c.request("ACK", victimURI, "tt"+id, 1, nil, ""))
+	add("noroute_ack_victim", e.victim.recv(700*time.Millisecond) != "")
+	add("noroute_ack_trunk", e.trunk.recvMatching(700*time.Millisecond, forCall(c.id, isRequest("ACK"))) != "")
+	// a copy of the 200 the trunk sent first, with a Via line of its own after the SBC's: it is not followed
+	inj := withHeaderLines(e.lastTrunkMsg, fmt.Sprintf("Via: SIP/2.0/UDP %s:%d;branch=z9hG4bKvictim%s", e.ip, victimPort, id))
+	e.trunk.send(sbcPort, inj)
+	add("late_injected_victim", e.victim.recv(700*time.Millisecond) != "")
+	add("late_injected_caller", e.caller.recvMatching(700*time.Millisecond, forCall(c.id, isStatus("200"))) != "")
+	// the call goes on: its BYE over its route set reaches the trunk at its real address
+	e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 10, routes, ""))
+	gb := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("BYE")))
+	add("bye_ok", gb != "" && requestURI(gb) == "sip:trunk@"+topoTrunkURI)
+	if gb != "" {
+		e.trunkReply(gb, "200 OK", "", false)
+	}
+	return strings.Join(out, " ")
+}
+
+// topologyViaSteer: the caller writes where an answer is to go (received and rport, a transport) in the Via of its INVITE. A copy of the trunk's 200 that
+// comes after the transaction has gone is given the Via lines kept for the call, and the core sends it to the address its second Via names: it must be the
+// address the INVITE came from, and not one the caller wrote.
+func (e *env) topologyViaSteer() string {
+	steer := func(m string) string {
+		return strings.Replace(m, ";rport;", fmt.Sprintf(";received=%s;rport=%d;", e.ip, victimPort), 1)
+	}
+	c, _, _, _, out, ok := e.topologyUpWith("tp5", steer)
+	if !ok {
+		return strings.Join(out, " ")
+	}
+	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
+	e.trunk.send(sbcPort, e.lastTrunkMsg)
+	add("late_victim", e.victim.recv(700*time.Millisecond) != "")
+	add("late_caller", e.caller.recvMatching(1500*time.Millisecond, forCall(c.id, isStatus("200"))) != "")
+	return strings.Join(out, " ")
+}
+
+// topologySBCEnds: the call is up, and the SBC itself ends it (an operator, the call cap, a missing ACK, a preemption). The BYE must reach each side by the route
+// that side's own proxy asked for, at the real Contact it gave: a trunk behind a proxy that record-routes answers a BYE that does not come through it with a 404.
+func (e *env) topologySBCEnds() string {
+	c, _, _, _, out, ok := e.topologyUp("tp6")
+	if !ok {
+		return strings.Join(out, " ")
+	}
+	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
+	signal("established")
+	if !waitFor("continue", 30*time.Second) {
+		return "FAIL no-continue-signal"
+	}
+	tb := e.trunk.recvMatching(3*time.Second, forCall(c.id, isRequest("BYE")))
+	add("trunk_bye", tb != "")
+	if tb != "" {
+		add("trunk_bye_uri", requestURI(tb) == "sip:trunk@"+topoTrunkURI)
+		add("trunk_bye_route", strings.Contains(strings.Join(headers(tb, "Route"), ","), topoTrunkProxy))
+		add("trunk_bye_internal", addrIn(tb, topoCallerNet, "Via", "Record-Route", "Contact", "Route"))
+		e.trunkReply(tb, "200 OK", "", false)
+	}
+	cb := e.caller.recvMatching(3*time.Second, forCall(c.id, isRequest("BYE")))
+	add("caller_bye", cb != "")
+	if cb != "" {
+		add("caller_bye_uri", strings.Contains(requestURI(cb), topoCallerURI))
+		add("caller_bye_route", strings.Contains(strings.Join(headers(cb, "Route"), ","), topoCallerProxy))
+		add("caller_bye_internal", addrIn(cb, topoTrunkNet, "Via", "Record-Route", "Contact", "Route"))
 	}
 	return strings.Join(out, " ")
 }

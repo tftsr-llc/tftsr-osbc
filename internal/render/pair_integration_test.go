@@ -20,6 +20,12 @@ import (
 // HA link and the virtual address are replaced by the containers' own after the rendering, since a container has one address.
 func startPair(t *testing.T) (a, b *sbc) {
 	t.Helper()
+	return startPairWith(t, nil)
+}
+
+// startPairWith is startPair with a change to the configuration of both nodes.
+func startPairWith(t *testing.T, mutate func(*config.Config)) (a, b *sbc) {
+	t.Helper()
 	a, b = newSBC(t), newSBC(t)
 	e := license.Free()
 	e.Features = append(e.Features, license.FeatureHA, license.FeatureNENA)
@@ -41,11 +47,16 @@ func startPair(t *testing.T) (a, b *sbc) {
 			trunks, routes := c.Trunks, c.Routes
 			*c = hc
 			c.Trunks, c.Routes = trunks, routes
+			if mutate != nil {
+				mutate(c)
+			}
 		}, func(f Files) {
 			for name, text := range f {
 				text = strings.ReplaceAll(text, local, self.ip)
 				text = strings.ReplaceAll(text, peer, other.ip)
-				f[name] = strings.ReplaceAll(text, "192.0.2.20", self.ip) // the virtual address of the fixture
+				text = strings.ReplaceAll(text, "192.0.2.20", self.ip) // the virtual address of the fixture
+				// ... and as the pattern that finds this SBC's own Record-Route lines has it (topologyOurs)
+				f[name] = strings.ReplaceAll(text, "192[.]0[.]2[.]20", strings.ReplaceAll(self.ip, ".", "[.]"))
 			}
 		}, nil)
 	}
@@ -182,4 +193,26 @@ func TestTheReplicationWorkersWaitOnATimer(t *testing.T) {
 // do_select (6.x) or poll_schedule_timeout (the 5.14 kernel of Rocky 9). A lock or a futex wait is neither.
 func sleepsInASelect(wchans string) bool {
 	return strings.Contains(wchans, "do_select") || strings.Contains(wchans, "poll_schedule_timeout")
+}
+
+// With the topology hidden, the contact each side gave is held by the other node of a pair too: the node that takes a call over can put the real Request-URI on
+// the requests of the dialog. The table is copied the way the calls are.
+func TestTheContactsOfACallThroughOneNodeAreHeldByTheOtherToo(t *testing.T) {
+	a, b := startPairWith(t, topologyOn)
+	wait(t, 30*time.Second, "the nodes see each other", func() bool {
+		return strings.Count(a.kamcmd("dmq.list_nodes"), "status: active") >= 2 && strings.Count(b.kamcmd("dmq.list_nodes"), "status: active") >= 2
+	})
+	result := a.probeAsync("hold-call")
+	a.waitFor("established", 20*time.Second)
+	wait(t, 10*time.Second, "the other node holds both contacts", func() bool {
+		dump := b.kamcmd("htable.dump", "topo")
+		return strings.Count(dump, "name:") == 2 && strings.Contains(dump, "sip:caller@") && strings.Contains(dump, "sip:trunk@")
+	})
+	if dump := a.kamcmd("htable.dump", "topo"); strings.Count(dump, "name:") != 2 {
+		t.Errorf("the admitting node holds %d contacts, want 2:\n%s", strings.Count(dump, "name:"), dump)
+	}
+	a.signal("continue")
+	if got := result(); got != "OK" {
+		t.Fatalf("the call did not end: %s", got)
+	}
 }

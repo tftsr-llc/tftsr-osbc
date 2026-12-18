@@ -190,7 +190,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatalf("the full sample is not valid: %v", err)
 	}
-	want, err := render.KamailioWith(renderable(c), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}, TopologyKey: strings.Repeat("cd", 32)})
+	want, err := render.KamailioWith(renderable(c), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestExportThenImportRendersByteIdenticalFiles(t *testing.T) {
 	if !reflect.DeepEqual(res.Config, c) {
 		t.Fatalf("the imported configuration differs:\n%+v\n%+v", res.Config, c)
 	}
-	got, err := render.KamailioWith(renderable(res.Config), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}, TopologyKey: strings.Repeat("cd", 32)})
+	got, err := render.KamailioWith(renderable(res.Config), allFeatures(), render.Runtime{SessionPassword: strings.Repeat("ab", 32), CaptureKeys: map[string]string{"/etc/osbc-capture/ops.secret": "test-key"}})
 	if err != nil {
 		t.Fatal(err)
 	}

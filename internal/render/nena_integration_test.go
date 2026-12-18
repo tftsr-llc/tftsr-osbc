@@ -39,6 +39,7 @@ func nenaMissing(got string, want []string) []string {
 }
 
 func TestNENAHeadersAndBodyPartsCrossTheSBCUnchanged(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the Contact of the NENA headers is the SBC's own with the topology hidden (the hidden form is TestNENAHeadersAndBodyPartsCrossWhileTheTopologyIsHidden)")
 	for _, scenario := range []string{"nena-plain", "nena-marked"} {
 		s := startSBCConfig(t, emergencyCfg(100, 100, ""), nil)
 		got := s.probe(scenario)
@@ -51,6 +52,7 @@ func TestNENAHeadersAndBodyPartsCrossTheSBCUnchanged(t *testing.T) {
 // Mutations: each check above does see what it is aimed at. A header dropped from a request, from a reply and from a refusal, a header rewritten,
 // a multipart body with a part changed: the probe reports each.
 func TestProbeDetectsNENAHeadersBeingLostOrAltered(t *testing.T) {
+	skipWhenTopologyIsForced(t, "it reads the Contact as the far side wrote it")
 	cases := []struct {
 		name, scenario, anchor, with, want string
 	}{

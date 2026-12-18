@@ -2,8 +2,9 @@
 
 The SBC can keep the addresses of the network behind it from the far side of a call: a caller that sits behind a proxy of its own never shows the
 address of that proxy or of its own phone to the trunk, and the trunk never shows the addresses of the proxies in front of it to the caller. It is
-off until the `topology_hiding` section is in the configuration (owner decision of 2026-12-10: it hides **internal addresses only**, by rewriting
-three headers; it is not a back-to-back user agent and does not encode the route set).
+off until the `topology_hiding` section is in the configuration. It hides **internal addresses** (owner decision of 2026-12-10): the `Via`,
+`Record-Route` and `Contact` headers. It is not a back-to-back user agent. Security comes first here (owner decision of 2026-12-18), so nothing the far side
+holds is made from an address by a function: the real values are kept by the SBC and never sent.
 
 ```json
 "topology_hiding": {}
@@ -13,31 +14,29 @@ three headers; it is not a back-to-back user agent and does not encode the route
 "topology_hiding": { "mask_address": "192.0.2.12" }
 ```
 
-## What it changes, and what it does not
+## What the far side gets
 
-| Header | On the way out | What the far side sees |
+| Header | What the far side sees | Where the real value is |
 |---|---|---|
-| `Via` (the lines the sender and its proxies wrote) | masked | the SBC's own `Via`, then lines with the SBC's address and an encoded `branch` |
-| `Record-Route` (the lines of the sender's side) | masked | the SBC's own line, then a line with the SBC's address and an encoded `line=` parameter |
-| `Contact` | masked | `sip:<SBC address>;line=<encoded>` |
+| `Contact` | `sip:<SBC address>:<port>` (and `;transport=tcp` or `tls` on those transports), the same for every call: nothing in it comes from the real one | in the table `topo` of the SBC, by Call-ID and tag |
+| `Via` (the lines the sender and its proxies wrote) | the SBC's own line only | in the transaction of the SBC; the answer gets the sender's own lines back |
+| `Record-Route` (the lines of the sender's side) | the SBC's own line only | in the transaction; the answer to the first INVITE gets the SBC's line, then the sender's own lines |
 
-The real values are in the encoded parameters. When the answer or the next request of the dialog comes back, the SBC reads them back, so each side
-gets **its own** `Via` and `Record-Route` lines back in the answers, and a request of the dialog (the ACK, a re-INVITE, an INFO, the BYE) reaches the
-other side with the real Request-URI. Nothing is kept in memory for this, so a call that moves to the other node of a pair goes on.
+There is no encoding to read, break or compare: two calls of one phone give the far side the same `Contact` (the SBC's address) and nothing that
+tells them apart, and a far side that collects what it is given learns nothing about the real addresses however many calls it collects.
 
-## How strong it is: obfuscation, not encryption
+A request of the dialog (the ACK, a re-INVITE, an INFO, the BYE) comes to the SBC with the SBC's address as its Request-URI. The SBC finds the
+other party by the Call-ID and the tag of the request, puts the `Contact` that party gave as the Request-URI, and sends it on to the peer of the dialog
+(the address the dialog was set up with: a Route set or a Request-URI the sender wrote never decides where a request goes). Only a request that sets
+the target of the dialog (INVITE, UPDATE) and its answer give a new `Contact`; an INFO, an ACK or a BYE cannot change where the dialog's requests go.
 
-Read this before you rely on it. The module (`topoh`) encodes the addresses with a fixed substitution of the characters of base 64, which the key only
-shuffles: the same address gives the same text in every message and every call, and nothing authenticates it. That keeps a person who reads a trace from
-seeing an address, and keeps the addresses out of the ordinary logs and captures of the far side. It does **not** hold against someone who collects the
-masked values of a few calls and works on them: the start of every value is known text (`SIP/2.0/UDP `, `sip:`, `z9hG4bK`), which gives much of the
-substitution away, and the rest follows from the fact that an address is digits and dots. Two more things the far side can see without decoding anything:
-the same phone has the same masked `Contact` on every call (the calls of one device can be linked), and the number of masked `Via` lines shows how many
-hops are behind the SBC.
+**A pair.** The table `topo` is copied to the other node with the calls (the same replication, over the HA link), so a call that moves to the
+other node goes on with its requests reaching each side at its real address. The copy has the delay of the replication (a fraction of a second): a
+request that arrives on the other node before the copy does is relayed with the SBC's own address as its Request-URI, which a trunk that follows the
+dialog by Call-ID and tags answers as always; the call is not lost.
 
-Stronger hiding needs the SBC to keep the real headers and send an opaque token (Kamailio's `topos`, which stores them, in the shared database of a pair).
-That is a different design (state per call, and the addressing model of the probes); it is not built, and it is an owner decision whether it ever is. What
-is built is the owner's decision of 2026-12-10, a rewrite of three headers.
+**A restart of the signalling service** forgets the table, as it forgets the dialogs: calls in progress are not kept across a restart of one SBC
+(a pair keeps them on the other node).
 
 What is **not** changed, on purpose:
 
@@ -49,48 +48,45 @@ What is **not** changed, on purpose:
 - the `From`, `To`, `P-Asserted-Identity` and the Request-URI of the first request: the numbers and the domains of the call are the call.
 - the media: the relay already writes its own address in the SDP.
 
-A `Record-Route` on a request **inside** a dialog is dropped by the SBC when it relays it: the module masks the lines of the request that makes the
-dialog, and such a line changes no route set (RFC 3261, 12.2), so it would only show a proxy's address.
-
 ## The mask address
 
-The masked headers carry one address: `mask_address`, which has to be one of the addresses the SBC listens on (`listen.address` or one of
-`listen.addresses`) and is the first of them when it is left out. A request of the dialog does not go to it. It goes to the SBC's own `Record-Route`
-line, which carries the address of the link the call came in on. With listeners on several links the `Contact` of every call still names the one
-mask address; a far side that sends a request of the dialog straight to the `Contact` and ignores its route set would use it, and one on another link
-may not reach it. Choose the address that every far side can reach, or do not hide the topology of a call that goes between networks that cannot.
-
-## The key
-
-The encoding is shuffled by a key, which is never in the main script and never in the configuration (it keeps the shuffle from being the same on every SBC;
-it does not make the encoding secret, see above):
-
-- **A single SBC** makes a random key of 256 bits the first time it is needed and keeps it in `/var/lib/osbc-apply/topology.key` (mode 0600, the
-  directory 0700, root's), so that a restart or a new configuration does not strand a call in progress. A file that is damaged, or is a link, is replaced
-  by a new key and the journal says so.
-- **A pair** derives the key from the password of the session database that both nodes have from the key of the pair (an HMAC with a label of its
-  own: the key is not that password and not a key in use elsewhere). Both nodes read each other's headers and nothing is kept on disk. Replacing the
-  key of the pair changes it, and the calls in progress at that moment cannot be read back.
-- The key is in `/etc/kamailio/topology-secret.cfg` (mode 0640, group `kamailio`), which the main script includes.
-
-A configuration that hides the topology is **never** rendered without a good key: a privacy feature that switched itself off would leave the
-addresses on the wire. The apply is refused and says so.
+The `Contact` carries one address: `mask_address`, which has to be one of the addresses the SBC listens on (`listen.address` or one of
+`listen.addresses`) and is the first of them when it is left out, with the port of the transport the message goes out on. A request of the dialog
+does not depend on it: it goes to the SBC's own `Record-Route` line, which carries the address of the link the call came in on. With listeners on
+several links the `Contact` of every call still names the one mask address; a far side that sends a request of the dialog straight to the
+`Contact` and ignores its route set would use it, and one on another link may not reach it. Choose the address that every far side can reach, or do
+not hide the topology of a call that goes between networks that cannot.
 
 ## Limits to know
 
-- One mask address, as above. An IPv6 address is written in brackets in the script (the module reads its own setting as a URI and refuses it without them,
-  and `kamailio -c` does not notice).
-- A trunk that passes redirects on (`redirects: "pass"`) is refused with the section: the `Contact` of a redirect is masked, and a new call to it is not a
-  request of a dialog, so nothing reads it back. Redirects stay blocked, as they are by default.
-- A `Contact` that is more than one (a second line, or a list in one line) in an answer or in a request of a dialog is cut to the first address before it is
-  masked, since the module masks only the first. (The first INVITE with more than one is refused with 400, as without the section.)
-- A masked value that does not decode (one made up, or in a request of a call that was set up under another key) is sent on to nobody: the live test
-  sends such a Request-URI and such a route line, and neither the trunk nor an address named beside them receives anything, while the call's own BYE
-  over its real route set still ends it. A call that is up when the key changes is therefore not able to go on with its later requests. The key
-  changes only when the session password of a pair changes or `topology.key` of a single node is removed. (A real change of key was not run live.)
-- The `Call-ID` is not masked (above).
-- What the module does not touch stays as it is: addresses in other headers (`Warning`, `Server` and `User-Agent`, `P-Charging-Vector`, `Diversion`,
-  `History-Info`, `Error-Info`) and in the bodies other than the SDP. `History-Info` and the rest of the NENA headers are not changed on purpose.
+- One mask address, as above: both sides are given the same one.
+- A trunk that passes redirects on (`redirects: "pass"`) is refused with the section: the `Contact` of a redirect is replaced by the SBC's address, and a
+  new call to it is not a request of a dialog, so nothing could put the real one back. Redirects stay blocked, as they are by default.
+- A `Contact` that is more than one (a second line, or a list in one line) is replaced by the one address of the SBC; the first of the real ones is the
+  one kept.
+- A request of a call that carries made-up values (a Request-URI and a route line that name other addresses, a victim named beside them) is not followed:
+  nothing reaches the address named, the request that is relayed goes to the peer of the dialog at the address that peer gave, and the call's own BYE
+  ends the call. (The live test sends such requests.)
+- A call is held in a table of the SBC (the contacts), in memory. It does not survive a restart of a single SBC; a pair copies the table to the other node over
+  DMQ, as it does the calls. A request of the dialog whose contact is no longer in the table is not given a real Request-URI: it stays the SBC's own address
+  and reaches nobody. The entries expire a little after the dialog ends; an answer that never comes or a call that is never confirmed is held for a short time
+  only, and a dialog keeps at most eight early ones.
+- Only the SBC's own `Record-Route` lines are told from the sender's by their address: a line of the sender that carries one of the SBC's own addresses, or a
+  quoted comma inside a line, is not split correctly. The SBC's lines are the ones that name the addresses it listens on.
+- A request that goes out of a second interface of a pair or an interface of its own is given the `Record-Route` of both interfaces by the double
+  Record-Route; the address of the second one is the SBC's own and still shows to the far side.
+- The proxies a side asked to be on the route of the dialog (its `Record-Route` lines) are left out of what the other side is given, and the SBC puts them on the
+  requests it relays as a `Route`, and keeps them for the requests it ends the call with. The trunk is given a line of the SBC's own address in the place of each
+  `Record-Route` line of the caller's request (marked `topod`), because the dialog module counts on getting them back; the caller is not given them.
+- In a call that goes to several trunks at once, a request of an early dialog (a PRACK or an UPDATE) is sent to the first trunk until one has answered, and an
+  UPDATE or PRACK that names the early dialog of another trunk is given that trunk's `Contact` in the Request-URI. Calls to the 911 trunks are serial, so
+  this is for the other kinds of calls only.
+- The transport named in the `Contact` is the one of the first trunk the call went to; a call that fails over to a trunk on another transport keeps it.
+- The late copy of an answer is sent to the address the request came from, with the transport it came in on: what the caller wrote as `received`, `rport` or
+  transport in its `Via` is not followed.
+- The `Call-ID` is not changed (above).
+- What the SBC does not touch stays as it is: addresses in other headers (`Warning`, `Server` and `User-Agent`, `P-Charging-Vector`, `Diversion`,
+  `History-Info`, `Error-Info`, `P-Asserted-Identity`, `Remote-Party-ID`, `Path`, `Reply-To`, `Alert-Info`, `Reason`) and in the bodies other than the SDP. `History-Info` and the rest of the NENA headers are not changed on purpose.
 - A `Via` of a **reply** that the SBC itself makes (a refusal of a request it does not relay) is the sender's own, as always.
 - Turning the section on or off restarts the signalling service like any change of the script: calls in progress are dropped.
 
@@ -98,7 +94,9 @@ addresses on the wire. The apply is refused and says so.
 
 The call in `test/siprobe/topology.go` has a caller behind a proxy of its own (a second `Via`, a `Record-Route`, a `Contact` with internal addresses)
 and a trunk behind a proxy of its own. It checks, against the real Kamailio and relay, that the trunk sees none of the caller's network and the caller
-none of the trunk's, that the caller gets its own `Via` lines and its own `Record-Route` back, and that the ACK, a re-INVITE and the trunk's BYE reach
-the other side with the real Request-URI. The same call without the section shows the addresses, so the checks are not blind. The NENA scenarios (every
-header and multipart shape, the retransmitted 200) run with the topology hidden and hold, and a verification run (`OSBC_IT_TOPOLOGY=1`) hides the
-topology in every test of the suite.
+none of the trunk's, that the `Contact` each side is given is the SBC's address and nothing else, that the caller gets its own `Via` lines and its own
+`Record-Route` back (also in a copy of the 200 that the trunk repeats), and that the ACK, a re-INVITE and the trunk's BYE reach the other side with the
+real Request-URI. The same call without the section shows the addresses, so the checks are not blind, and a script with the hiding taken out is noticed.
+The NENA scenarios (every header and multipart shape, the retransmitted 200) run with the topology hidden and hold; requests with made-up addresses
+reach nobody; a pair holds the contacts of a call on both nodes; and a verification run (`OSBC_IT_TOPOLOGY=1`) hides the topology in every test of the
+suite.

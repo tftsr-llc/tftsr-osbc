@@ -204,11 +204,6 @@ modparam("tls", "config", "{{.TLSConfigPath}}")
 modparam("tls", "xavp_cfg", "tls")
 {{- end}}
 
-{{- if .TopologyHead}}
-# Topology hiding (docs/TOPOLOGY.md): the Via, Record-Route and Contact headers of the far side's network are masked as a message leaves and read back as the
-# answer or the next request of the dialog arrives.
-{{.TopologyHead}}
-{{- end}}
 modparam("rr", "enable_full_lr", 1)
 modparam("rr", "append_fromtag", 0)
 modparam("ctl", "binrpc", "unix:/run/kamailio/kamailio_ctl")
@@ -276,6 +271,11 @@ modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+{{- if .Topology}}
+# Topology hiding (docs/TOPOLOGY.md): the Contact each side gave, by Call-ID and tag, so that a request of the dialog reaches it at its own address while the other
+# side only ever holds this SBC's. Copied to the other node of a pair with the calls, so that a call that fails over goes on.
+modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+{{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.
 modparam("htable", "htable", "rate=>size=16;autoexpire=3;")
@@ -1100,6 +1100,10 @@ branch_route[LOST_ROUTE] {
 {{- end}}
 
 request_route {
+{{- if .Topology}}
+	# a variable of a worker outlives the message: this one is set only on the path of a request of a dialog that has been authenticated
+	$var(topoin) = 0;
+{{- end}}
 {{- if .DMQ}}
 	# The replication of the calls: only the peer's own messages, on the HA listener, and nothing else is let in on that listener.
 	if ($Rp == {{.DMQPort}} || $rm == "KDMQ") {
@@ -1137,7 +1141,7 @@ request_route {
 		}
 		exit;
 	}
-	if (is_method("OPTIONS") && uri == myself && $rU == $null) {
+	if (is_method("OPTIONS") && uri == myself && $rU == $null{{if .Topology}} && !has_totag(){{end}}) {
 		route(MAINT);
 		sl_send_reply("200", "OK");
 		exit;
@@ -1180,9 +1184,7 @@ request_route {
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
 {{- if .Topology}}
-			# Topology hiding: a Record-Route on a request inside the dialog is not masked with the others and changes no route set (RFC 3261, 12.2): it is dropped.
-			remove_hf("Record-Route");
-			route(TOPO_ONE_CONTACT);
+			$var(topoin) = 1;
 {{- end}}
 {{- if .TLSTrunks}}
 			if ($ft == $dlg(from_tag)) {
@@ -2110,20 +2112,223 @@ route[NORMALIZE_CL] {
 }
 
 {{- if .Topology}}
-# route[TOPO_ONE_CONTACT]: the masking rewrites the first address of the first Contact line. A request of a dialog and an answer have one Contact (RFC 3261, 12.2.1.1
-# and 13.2.1: the target of the dialog); a second line or a list in one line would cross in the clear, and is cut to the first address.
-route[TOPO_ONE_CONTACT] {
-	if ($hdr(Contact) == $null || ($(hdr(Contact)[1]) == $null && !($hdr(Contact) =~ ","))) {
-		return;
+# Topology hiding (docs/TOPOLOGY.md). Nothing of the address of one side is written into what the other side gets, and nothing is made from it: each side is
+# given this SBC's own address as its Contact, its Via (under the one of this SBC) and Record-Route lines are left out, and the real values are kept here, in the
+# transaction or in the table topo that the other node of a pair has too, to put back where the message of the dialog or its answer goes.
+
+# route[TOPO_CONTACT]: this SBC's own address on the transport of the leg the message goes out on ($var(tproto)), as the URI of a Contact.
+route[TOPO_CONTACT] {
+	$var(tcuri) = "sip:{{.TopoHost}}:{{.TopoUDP}}";
+{{- if .TopoTCP}}
+	if ($var(tproto) == "tcp") {
+		$var(tcuri) = "sip:{{.TopoHost}}:{{.TopoTCP}};transport=tcp";
 	}
-	$var(tc) = $(hdr(Contact)[0]);
-	if ($var(tc) =~ ">") {
-		$var(tc) = $(var(tc){re.subst,/^([^>]*>).*$/\1/s});
-	} else {
-		$var(tc) = $(var(tc){re.subst,/^([^,]*),.*$/\1/s});
+{{- end}}
+{{- if .TopoTLS}}
+	if ($var(tproto) == "tls") {
+		$var(tcuri) = "sip:{{.TopoHost}}:{{.TopoTLS}};transport=tls";
+	}
+{{- end}}
+}
+
+# route[TOPO_OUT]: a request goes to the other side. The Via lines of the sender and its Record-Route lines are kept for the answer and left out; the Contact is kept
+# under the sender's tag and replaced; a request of the dialog is given the Contact the receiver gave (its Request-URI was this SBC's own address).
+route[TOPO_OUT] {
+	$var(tk) = $(ci{s.md5});
+	$avp(tvia) = $(hdr(Via)[*]);
+	# The lines for a late copy of the answer (route[TOPO_LATE]) are sent by the address the request came from: the topmost one is given that as received and
+	# rport in place of what the sender wrote, and the transport it came in on, or a made-up value would steer the copy.
+	$var(tv1) = $(avp(tvia){s.select,0,,});
+	$var(tvn) = $(var(tv1){s.len}) + 1;
+	$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
+	$var(tv1) = $(var(tv1){re.subst,/;[ ]*(received|rport)([ ]*=[^;]*)?//gi});
+	$var(tpu) = "UDP";
+	if ($pr == "tcp") {
+		$var(tpu) = "TCP";
+	} else if ($pr == "tls") {
+		$var(tpu) = "TLS";
+	} else if ($pr == "sctp") {
+		$var(tpu) = "SCTP";
+	} else if ($pr == "ws") {
+		$var(tpu) = "WS";
+	} else if ($pr == "wss") {
+		$var(tpu) = "WSS";
+	}
+	$var(tv1) = "SIP/2.0/" + $var(tpu) + $(var(tv1){re.subst,/^[ ]*SIP\/2\.0\/[A-Za-z]+//});
+	$avp(tviar) = $var(tv1) + ";received=" + $si + ";rport=" + $sp;
+	if ($var(tvrest) != $null && $var(tvrest) != "") {
+		$avp(tviar) = $avp(tviar) + "," + $var(tvrest);
+	}
+	$avp(trr) = $(hdr(Record-Route)[*]);
+	if ($hdr(Contact) != $null) {
+		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
+		# only a request that sets the target of the dialog (RFC 3261, 12.2.2) gives the contact it will be reached at
+		# only for a tag the SBC has an answer for (or the caller's own): a sender cannot make the table hold entries of tags it makes up
+		$var(tknown) = 0;
+		if (!has_totag() || $ft == $dlg(from_tag)) {
+			$var(tknown) = 1;
+		} else {
+			$var(tkv) = $sht(topo=>c:$var(tk):$ft);
+			if ($var(tkv) =~ "^sips?:[!-~]{1,1024}$") {
+				$var(tknown) = 1;
+			}
+		}
+		if ($var(tknown) == 1 && is_method("INVITE|UPDATE") && $var(tcu) =~ "^sips?:[!-~]{1,1024}$" && !($var(tcu) =~ "[<>\",?]") && $ft =~ "^[!-~]{1,128}$") {
+			$sht(topo=>c:$var(tk):$ft) = $var(tcu);
+			if (!has_totag()) {
+				# the first INVITE: kept for the time a call may take to be answered, and for as long as the call lasts once it is (route[TOPO_IN])
+				$shtex(topo=>c:$var(tk):$ft) = {{.PreSlot}};
+			}
+		}
+		$var(tproto) = $dP;
+		route(TOPO_CONTACT);
+		remove_hf("Contact");
+		append_hf("Contact: <$var(tcuri)>\r\n");
+	}
+	remove_hf("Via");
+	remove_hf("Record-Route");
+	if ($var(topoin) == 1) {
+		# the proxies the far side asked to be on the route of the dialog, which the SBC left out of what the near side was given
+		$var(tl) = "";
+		if ($ft == $dlg(from_tag)) {
+			if ($dlg_var(t_rrt) != $null) {
+				$var(tl) = $dlg_var(t_rrt);
+			}
+		} else if ($dlg_var(t_rrc) != $null) {
+			$var(tl) = $dlg_var(t_rrc);
+		}
+		if ($var(tl) != "") {
+			$var(tln) = "Route";
+			route(TOPO_APPEND);
+		}
+	} else if (is_method("INVITE") && !has_totag() && $avp(trr) != $null) {
+		# The dialog module takes as many Record-Route lines off the route set it makes of the answer as the INVITE had, and the far side is not given these: a line of
+		# this SBC's own address stands in the place of each (route[TOPO_IN] leaves it out of what the caller gets).
+		$var(tc) = 0;
+		$var(te) = $(avp(trr){s.select,0,,});
+		while ($var(te) != $null && $var(tc) < 32) {
+			append_hf("Record-Route: <sip:{{.TopoHost}}:{{.TopoUDP}};lr;topod>\r\n");
+			$var(tc) = $var(tc) + 1;
+			$var(te) = $(avp(trr){s.select,$var(tc),,});
+		}
+	}
+	if ($var(topoin) == 1 && $tt != $null && $du != $null) {
+		$var(tru) = $sht(topo=>c:$var(tk):$tt);
+		if ($var(tru) =~ "^sips?:[!-~]{1,1024}$" && !($var(tru) =~ "[<>\",?]")) {
+			# the next hop was set from the dialog: setting the Request-URI must not change it
+			$var(tdu) = $du;
+			$ru = $var(tru);
+			$du = $var(tdu);
+		}
+	}
+}
+
+# route[TOPO_IN]: an answer comes from the other side, at the end of the reply route. Its Contact is kept for the dialog ($var(tcu), stored when the answer is
+# accepted) and replaced; the Via lines of the request are put back under the one of this SBC (tm takes that one off), and the Record-Route lines are the ones
+# of this SBC and the ones the sender of the request had: those of the other side are left out.
+route[TOPO_IN] {
+	$var(tcu) = $null;
+	if ($hdr(Contact) != $null) {
+		$var(tcu) = $(hdr(Contact)[0]{nameaddr.uri});
+		$var(tproto) = $T_req($pr);
+		route(TOPO_CONTACT);
+		remove_hf("Contact");
+		append_hf("Contact: <$var(tcuri)>\r\n");
+	}
+	$var(tours) = "";
+	$var(trev) = "";
+	$var(tinit) = 0;
+	if (is_method("INVITE") && $T_req($tt) == $null) {
+		$var(tinit) = 1;
+	}
+	if ($var(tinit) == 1 && $hdr(Record-Route) != $null) {
+		$var(tall) = $(hdr(Record-Route)[*]);
+		$var(tj) = 0;
+		$var(tseen) = 0;
+		$var(te) = $(var(tall){s.select,0,,});
+		while ($var(te) != $null && $var(tj) < 32) {
+			if ($var(te) =~ "^[ ]*<sips?:({{.TopoOurs}})(:[0-9]+)?[;>]") {
+				$var(tseen) = 1;
+				# a line of this SBC's address that is a placeholder (route[TOPO_OUT]) or says another address is not the SBC's own line
+				if (!($var(te) =~ "topod") && !($var(te) =~ "maddr")) {
+					$var(tours) = $var(tours) + $var(te) + ",";
+				}
+			} else if ($var(tseen) == 0) {
+				# a proxy of the trunk's side, in front of the SBC: the route of a request of the caller has them the other way round
+				$var(trev) = $(var(te){s.trim}) + "," + $var(trev);
+			}
+			$var(tj) = $var(tj) + 1;
+			$var(te) = $(var(tall){s.select,$var(tj),,});
+		}
+	}
+	remove_hf("Record-Route");
+	# this SBC's line first, then the lines the sender of the request had, each as a line of its own
+	$var(tcr) = "";
+	if ($var(tours) != "") {
+		$var(tcr) = $var(tours) + $avp(trr);
+	}
+	$var(tln) = "Record-Route";
+	$var(tl) = $var(tcr);
+	route(TOPO_APPEND);
+	$var(tln) = "Via";
+	$var(tl) = $avp(tvia);
+	route(TOPO_APPEND);
+	# What a copy of the first answer that comes later (route[TOPO_LATE]) is given: the transaction is gone by then and tm cannot say.
+	if ($var(ok) == 1 && status =~ "^2" && is_method("INVITE")) {
+		$dlg_var(t_cseq) = $cs;
+		$dlg_var(t_via) = $avp(tviar);
+		$dlg_var(t_rr) = $var(tcr);
+		if ($var(tinit) == 1) {
+			$dlg_var(t_rrt) = $var(trev);
+			$dlg_var(t_rrc) = $avp(trr);
+		}
+		$dlg_var(t_ct) = $null;
+		if ($var(tcu) != $null) {
+			$dlg_var(t_ct) = $var(tcuri);
+		}
+	}
+	# The lines were changed after the length was made (route[NORMALIZE_CL]), and the core adds none to such an answer: it is given its length here. The changes
+	# are not applied: the dialog module reads the answer after the script, and would take the Contact the SBC gave for the one the trunk gave.
+	if ($var(nocl) == 1) {
+		append_hf("Content-Length: $(rb{s.len})\r\n");
+	}
+}
+
+# route[TOPO_APPEND]: the comma separated values of $var(tl) as lines of their own, named $var(tln).
+route[TOPO_APPEND] {
+	$var(tj) = 0;
+	$var(te) = $(var(tl){s.select,0,,});
+	while ($var(te) != $null && $var(tj) < 32) {
+		$var(te) = $(var(te){s.trim});
+		if ($var(te) != "") {
+			append_hf("$var(tln): $var(te)\r\n");
+		}
+		$var(tj) = $var(tj) + 1;
+		$var(te) = $(var(tl){s.select,$var(tj),,});
+	}
+}
+
+# route[TOPO_LATE]: the trunk repeats the 200 of the call's first INVITE (or of a re-INVITE) after tm has let the transaction go, and the SBC passes it on without
+# one (route[LATE_REPLY]). It has only the Via of this SBC: the lines kept for the first copy are put on it as they were.
+route[TOPO_LATE] {
+	if ($dlg_var(t_cseq) == $null || $cs != $dlg_var(t_cseq)) {
+		# a copy that cannot be given the lines of the first would go on with the real ones
+		drop;
 	}
 	remove_hf("Contact");
-	append_hf("Contact: $var(tc)\r\n");
+	if ($dlg_var(t_ct) != $null && $dlg_var(t_ct) != "") {
+		append_hf("Contact: <$dlg_var(t_ct)>\r\n");
+	}
+	remove_hf("Record-Route");
+	$var(tln) = "Record-Route";
+	$var(tl) = $dlg_var(t_rr);
+	route(TOPO_APPEND);
+	$var(tln) = "Via";
+	$var(tl) = $dlg_var(t_via);
+	route(TOPO_APPEND);
+	# Without a transaction the core finds the next hop of the answer in the second Via line of the message as it was received: the lines put on it are read
+	# again, or it has none and the answer is dropped.
+	msg_apply_changes();
 }
 {{- end}}
 
@@ -2404,6 +2609,11 @@ route[RELAY] {
 		route(PREEMPT_GATE);
 	}
 {{- end}}
+{{- if .Topology}}
+	if ((is_method("INVITE") && !has_totag()) || $var(topoin) == 1) {
+		route(TOPO_OUT);
+	}
+{{- end}}
 	# Last: msg_apply_changes() above fails once a Record-Route has been added.
 	if (is_method("INVITE") && !has_totag()) {
 		record_route();
@@ -2439,6 +2649,17 @@ route[RELAY] {
 # in the mode the call uses (a raw copy would show the trunk's real SDP, and answering a
 # late-offer call's 200 would move its media).
 reply_route {
+{{- if .Topology}}
+	# The far side was sent one Via, the one of this SBC, and an answer has that one and no other: a line it adds is not followed (it would be where a copy that tm
+	# does not hold is sent on to, or what the sender is answered at).
+	if ($(hdr(Via)[1]) != $null || $(hdr(Via)[0]) =~ ",") {
+		route(LOG_OK);
+		if ($var(logok) == 1) {
+			xlog("L_WARN", "reply from $si with a Via line besides the one of this SBC dropped\n");
+		}
+		drop;
+	}
+{{- end}}
 	# One header Kamailio cannot parse (a Content-Length of +112 or -1, a malformed Via or To) makes get_body()
 	# fail: $rb is then $null, $(rb{s.len}) is 0, every body check sees "no body" and tm relays the reply byte
 	# for byte, SDP and all, unanchored. Requests are protected by sanity_check; a reply is not. Drop it (the
@@ -2528,6 +2749,9 @@ route[LATE_REPLY] {
 		}
 	}
 	route(NORMALIZE_CL);
+{{- if .Topology}}
+	route(TOPO_LATE);
+{{- end}}
 {{- if .Multi}}
 	# forwarded without a transaction: toward the caller by the socket its INVITE came in on, not the one the worker that got the copy happens to use
 	if ($dlg_var(csock) != $null && $dlg_var(csock) != "") {
@@ -2540,9 +2764,6 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
-{{- if .Topology}}
-	route(TOPO_ONE_CONTACT);
-{{- end}}
 {{- if .Fork}}
 	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
 	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
@@ -2553,6 +2774,9 @@ onreply_route[MEDIA_REPLY] {
 		if ($var(fkloser) == 1) {
 			route(FORK_LOSER);
 			set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");
+{{- if .Topology}}
+			route(TOPO_IN);
+{{- end}}
 			return;
 		}
 	}
@@ -2865,6 +3089,23 @@ onreply_route[MEDIA_REPLY] {
 		$dlg_var(trunk_ip) = $si;
 	}
 	route(NORMALIZE_CL);
+{{- if .Topology}}
+	# Last: the lines that are changed here make msg_apply_changes() fail where the script asks for it (the answer kept for a retransmission, the length).
+	route(TOPO_IN);
+	if ($var(ok) == 1 && is_method("INVITE|UPDATE") && status =~ "^[12]" && $var(tcu) =~ "^sips?:[!-~]{1,1024}$" && !($var(tcu) =~ "[<>\",?]" ) && $tt =~ "^[!-~]{1,128}$") {
+		$var(tk) = $(ci{s.md5});
+		if (status =~ "^2") {
+			$sht(topo=>c:$var(tk):$tt) = $var(tcu);
+			# the call is answered: the contacts of both sides are kept for as long as it lasts
+			$shtex(topo=>c:$var(tk):$ft) = {{.SlotAfter}};
+		} else if ($sht(topo=>c:$var(tk):$tt) == $null && $(dlg_var(t_early){s.int}) < 8) {
+			# an early dialog of a call that may fork: never replaces what another answer stored, no more than a few to a call, kept for the time of the ring
+			$dlg_var(t_early) = $(dlg_var(t_early){s.int}) + 1;
+			$sht(topo=>c:$var(tk):$tt) = $var(tcu);
+			$shtex(topo=>c:$var(tk):$tt) = {{.PreSlot}};
+		}
+	}
+{{- end}}
 }
 
 {{if .Fork}}# route[FORK_ELECT]: which branch has the call is decided once, in a table all workers see, by the first 2xx to reach it, and is known by its To-tag
@@ -3257,14 +3498,26 @@ event_route[dialog:end] {
 	route(MSRP_END);
 {{- end}}
 	$sht(calls=>$dlg_var(ckey)) = $null;
+{{- if .Topology}}
+	$var(tk) = $(dlg(callid){s.md5});
+	# The end of a dialog by a BYE is seen inside loose_route() before the BYE is relayed, and the BYE still needs the contact it goes to: the entries are left to
+	# expire a little later.
+	$shtex(topo=>c:$var(tk):$dlg(from_tag)) = 32;
+	$shtex(topo=>c:$var(tk):$dlg(to_tag)) = 32;
+{{- end}}
 {{- if .Preempt}}
 {{.PreemptEnd}}
 {{- end}}
 }
-{{- if or .Preempt .I3ElementID}}
+{{- if or .Preempt .I3ElementID .Topology}}
 
 # A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
+{{- if .Topology}}
+	$var(tk) = $(dlg(callid){s.md5});
+	$shtex(topo=>c:$var(tk):$dlg(from_tag)) = 32;
+	$shtex(topo=>c:$var(tk):$dlg(to_tag)) = 32;
+{{- end}}
 {{- if .I3ElementID}}
 	route(I3_END);
 {{- end}}
@@ -3315,7 +3568,8 @@ type mainData struct {
 	I3Head, I3Routes                                                      string
 	CaptureHead, CaptureRoutes                                            string
 	Topology                                                              bool   // the topology is hidden (docs/TOPOLOGY.md)
-	TopologyHead                                                          string // the masking of the Via, Record-Route and Contact headers (docs/TOPOLOGY.md)
+	TopoHost, TopoOurs                                                    string // this SBC's address as the other side gets it, and a pattern of the addresses of its Record-Route lines
+	TopoUDP, TopoTCP, TopoTLS                                             int    // the ports of that address, by transport (0: none)
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
 	Fork                                                                  bool   // a routing rule rings its destinations at once
@@ -3372,9 +3626,6 @@ type Runtime struct {
 	// CaptureKeys are the passwords of the capture receivers, by the path of the file the configuration names (auth_key_file): what the host read from them.
 	// They are in a file that is not world readable (CaptureKeyFile), and nowhere else.
 	CaptureKeys map[string]string
-	// TopologyKey is the key of the topology masking (docs/TOPOLOGY.md): 64 lower case hex characters. A pair derives it from the key it shares, so that both nodes
-	// read each other's headers; a single SBC keeps one of its own. A configuration that hides the topology cannot be rendered without it (ErrTopologyKey).
-	TopologyKey string
 }
 
 // KamailioFor is KamailioWith with nothing known of the host.
@@ -3409,9 +3660,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
 	}
-	if c.TopologyHiding != nil && !GoodTopologyKey(rt.TopologyKey) {
-		return nil, ErrTopologyKey
-	}
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
 	d := mainData{
@@ -3422,8 +3670,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
 	d.EgressJS = EgressJSPath
-	d.TopologyHead = topologyHead(c)
 	d.Topology = c.TopologyHiding != nil
+	if d.Topology {
+		d.TopoHost, d.TopoOurs = uriHost(c.TopologyHiding.Address(c.Listen)), topologyOurs(c)
+		d.TopoUDP, d.TopoTCP, d.TopoTLS = c.Listen.UDPPort, c.Listen.TCPPort, c.Listen.TLSPort
+	}
 	if d.NoProgMS > 0 {
 		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
 		extra := config.MaxRoutingDestinations * (c.Timers.NoProgress() + config.MaxAlternates*3)
@@ -3584,9 +3835,6 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if k := captureSecretFile(c, rt); k != "" {
 		files[CaptureKeyFile] = k
-	}
-	if k := topologySecretFile(c, rt); k != "" {
-		files[TopologyKeyFile] = k
 	}
 	if d.UseTLS {
 		tc, err := tlsConfig(c, rt)

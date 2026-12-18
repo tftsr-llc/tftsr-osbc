@@ -211,11 +211,24 @@ func (s *sbc) signal(name string) {
 	}
 }
 
+// skipWhenTopologyIsForced leaves out a test that cannot hold while a verification run (OSBC_IT_TOPOLOGY=1) hides the topology in every test: one that reads the
+// Contact as the far side wrote it, or one that weakens a check the hiding has a second one of.
+func skipWhenTopologyIsForced(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("OSBC_IT_TOPOLOGY") == "1" {
+		t.Skip("topology hiding is forced: " + why)
+	}
+}
+
 func (s *sbc) waitFor(name string, d time.Duration) {
 	s.t.Helper()
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(s.dir, name)); err == nil {
 			return
+		}
+		// a probe that has ended without the signal says why, and there is no use in waiting on
+		if r, err := os.ReadFile(filepath.Join(s.dir, "probe-result")); err == nil {
+			s.t.Fatalf("the probe ended before it signalled %q: %s", name, r)
 		}
 	}
 	s.t.Fatalf("timed out waiting for the probe to signal %q", name)
@@ -231,18 +244,23 @@ func (s *sbc) probeAsync(scenario string) func() string {
 func (s *sbc) probeAsyncFor(limit time.Duration, scenario string) func() string {
 	out := make(chan string, 1)
 	go func() {
+		r := ""
+		defer func() {
+			_ = os.WriteFile(filepath.Join(s.dir, "probe-result"), []byte(r), 0o600)
+			out <- r
+		}()
 		o, err := run(limit, "", nil, "docker", "exec", s.name, "/work/siprobe", s.ip, scenario)
 		if err != nil {
-			out <- "ERROR " + err.Error() + " " + o
+			r = "ERROR " + err.Error() + " " + o
 			return
 		}
 		for _, l := range strings.Split(o, "\n") {
-			if r, ok := strings.CutPrefix(strings.TrimSpace(l), "RESULT "); ok {
-				out <- r
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "RESULT "); ok {
+				r = v
 				return
 			}
 		}
-		out <- "ERROR no RESULT: " + o
+		r = "ERROR no RESULT: " + o
 	}()
 	return func() string {
 		select {
@@ -357,9 +375,9 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	if !s.noLabCapture {
 		addLabCapture(t, &c, labCaptureReachable)
 	}
-	ent, rt := nenaLicense(), Runtime{CaptureKeys: s.captureKeys, TopologyKey: testTopologyKey}
+	ent, rt := nenaLicense(), Runtime{CaptureKeys: s.captureKeys}
 	if s.ent != nil {
-		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword, CaptureKeys: s.captureKeys, TopologyKey: testTopologyKey}
+		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword, CaptureKeys: s.captureKeys}
 	}
 	if !s.capped {
 		ent.Unlimited = true
@@ -1243,6 +1261,7 @@ func TestALateAnswerAfterTheCallFailedIsNotRelayed(t *testing.T) {
 }
 
 func TestProbeDetectsALateAnswerRelayedAfterTheCallFailed(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the hiding has a check of its own that keeps the late answer away, so the weakened checks cannot show the probe")
 	s := startSBC(t, func(f Files) {
 		weaken(t, f, `modparam("tm", "max_inv_lifetime", 300000)`, `modparam("tm", "max_inv_lifetime", 300)`)
 		// three independent checks keep a late 200 away from a failed call: dialog state, CSeq and the
@@ -1515,6 +1534,7 @@ func TestReplayedOrInventedAnswersDoNotMoveTheMedia(t *testing.T) {
 }
 
 func TestProbeDetectsMissingCSeqCheckOnLateAnswers(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the hiding has a check of its own for the CSeq of a late answer, so the weakened one cannot show the probe")
 	s := startSBC(t, func(f Files) { weaken(t, f, " && $cs == $dlg_var(a_cseq)", "") })
 	// the invented 200 shares the stored caller Via with the real one, so only the CSeq tells them apart
 	if got := s.probe("invented-200"); got == "replayed_relayed=none" {
@@ -2490,6 +2510,9 @@ func TestATCPCallerGetsExactlyOneContentLengthFromAUDPTrunkThatSentNone(t *testi
 		}
 	}
 	// without the normalisation the relay's Content-Length and the core's both reach the caller
+	if os.Getenv("OSBC_IT_TOPOLOGY") == "1" {
+		return // the hiding normalises it once more itself, so the weakened one shows nothing
+	}
 	s := startSBC(t, func(f Files) {
 		weaken(t, f, `	if ($var(nocl) == 1) {
 		msg_apply_changes();

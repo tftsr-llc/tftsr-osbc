@@ -286,6 +286,8 @@ type env struct {
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
+	estFail                        string // the step of establish that did not happen
+	trunkNoCL                      bool   // the trunk's answers of the topology scenarios carry no Content-Length
 	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
 	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
 }
@@ -325,6 +327,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
 	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
 	if inv == "" {
+		e.estFail = "the trunk got no INVITE"
 		return c, "", false
 	}
 	e.lastTrunkInvite = inv
@@ -332,6 +335,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
 	rrs := headers(ok200, "Record-Route")
 	if ok200 == "" || len(rrs) == 0 {
+		e.estFail = fmt.Sprintf("the caller got no 200 with a Record-Route (200: %q)", firstLine(ok200))
 		return c, "", false
 	}
 	rr = rrs[0]
@@ -339,6 +343,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	e.lastCaller200 = ok200
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 1, []string{rr}, ""))
 	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		e.estFail = "the trunk got no ACK"
 		return c, rr, false
 	}
 	return c, rr, true
@@ -1013,7 +1018,7 @@ func (e *env) holdMany(n int) string {
 func (e *env) holdCall() string {
 	c, rr, ok := e.establish("h1")
 	if !ok {
-		return "FAIL establish"
+		return "FAIL establish: " + e.estFail
 	}
 	signal("established")
 	if !waitFor("continue", 30*time.Second) {
@@ -2988,6 +2993,15 @@ func main() {
 		res = e.topologyCall()
 	case "topology-contacts":
 		res = e.topologyContacts()
+	case "topology-sbc-ends-nocl":
+		e.trunkNoCL = true
+		res = e.topologySBCEnds()
+	case "topology-sbc-ends":
+		res = e.topologySBCEnds()
+	case "topology-via-steer":
+		res = e.topologyViaSteer()
+	case "topology-edges":
+		res = e.topologyEdges()
 	case "topology-forged":
 		res = e.topologyForged()
 	case "normal-call":

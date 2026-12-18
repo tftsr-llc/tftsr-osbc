@@ -296,10 +296,10 @@ The client sends from the first service address of the SBC and is reached by the
 
 ## `topology_hiding` (the addresses behind the SBC kept from the far side)
 
-Optional, not licensed, off unless present. `mask_address` (optional) is the address the masked `Via`, `Record-Route` and `Contact` lines carry: one of the addresses
-the SBC listens on, `listen.address` when it is left out. The section is the pair's (the same on both nodes). The key is not in the configuration: a single SBC makes
-and keeps its own, a pair derives it from the key it shares, and a configuration without a good key is refused. What it changes and what it does not, the limits,
-and the test: [TOPOLOGY.md](TOPOLOGY.md).
+Optional, not licensed, off unless present. `mask_address` (optional) is the address the far side is given as the `Contact`: one of the addresses
+the SBC listens on, `listen.address` when it is left out. The section is the pair's (the same on both nodes). There is no key and no encoding: the far side is given the
+SBC's own address and nothing made from the real one, and the real values stay on the SBC (copied to the other node of a pair). A trunk with `redirects: "pass"` is
+refused with the section. What it changes and what it does not, the limits, and the test: [TOPOLOGY.md](TOPOLOGY.md).
 
 ## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
 
