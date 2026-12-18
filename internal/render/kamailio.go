@@ -2140,7 +2140,7 @@ route[TOPO_OUT] {
 	# rport in place of what the sender wrote, and the transport it came in on, or a made-up value would steer the copy.
 	$var(tv1) = $(avp(tvia){s.select,0,,});
 	$var(tvrest) = "";
-	if ($(avp(tvia){s.select,1,,}) != $null) {
+	if ($avp(tvia) =~ ",") {
 		$var(tvn) = $(var(tv1){s.len}) + 1;
 		$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
 	}

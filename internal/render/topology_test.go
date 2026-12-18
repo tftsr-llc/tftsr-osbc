@@ -358,7 +358,7 @@ func TestARequestCannotMakeTheTableHoldContactsOfTagsItMakesUp(t *testing.T) {
 // A request with one Via line has nothing after the first one: the rest is cut only when there is one, or the transformation says "substr out of range" in the log.
 func TestTheRestOfTheViaLinesIsCutOnlyWhenThereIsOne(t *testing.T) {
 	out := topoRoute(topoFiles(t, topoConfig())["kamailio.cfg"], "route[TOPO_OUT]")
-	i, j := strings.Index(out, "s.substr"), strings.Index(out, `$(avp(tvia){s.select,1,,}) != $null`)
+	i, j := strings.Index(out, "s.substr"), strings.Index(out, `$avp(tvia) =~ ","`)
 	if i < 0 || j < 0 || j > i {
 		t.Errorf("the rest of the Via lines is cut without a check that there is one:\n%s", out)
 	}
