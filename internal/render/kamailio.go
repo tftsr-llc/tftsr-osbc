@@ -3361,6 +3361,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.MSRP != nil && !ent.Has(license.FeatureNENA) {
 		return nil, fmt.Errorf("%w: the MSRP relay needs the %q feature", ErrNotLicensed, license.FeatureNENA)
 	}
+	if c.SIPREC != nil && !ent.Has(license.FeatureSIPREC) {
+		return nil, fmt.Errorf("%w: call recording needs the %q feature", ErrNotLicensed, license.FeatureSIPREC)
+	}
 	if c.I3Logging != nil && (!ent.Has(license.FeatureNENA) || !ent.Has(license.FeatureLoST)) {
 		return nil, fmt.Errorf("%w: i3 logging needs the %q and %q features", ErrNotLicensed, license.FeatureNENA, license.FeatureLoST)
 	}
@@ -3523,6 +3526,13 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 			return nil, err
 		}
 		files[MSRPConfigFile] = sc
+	}
+	if c.SIPREC != nil {
+		sc, err := siprecServiceConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files[SIPRECConfigFile] = sc
 	}
 	if c.I3Logging != nil {
 		sc, err := i3ServiceConfig(c)

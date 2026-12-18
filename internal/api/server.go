@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
 
 const (
@@ -191,6 +192,11 @@ type Deps struct {
 	AckClock func(by string) error
 	// Maintenance, when set, quiesces the SBC through its root helper.
 	Maintenance *Maintenance
+	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
+	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
+	// Recorder, when set, gives the recording client (docs/SIPREC.md) that the recordings routes ask, or nil when the running configuration has no siprec
+	// section (it is asked for each request: the configuration changes while the service runs).
+	Recorder func() Recorder
 }
 
 // LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked.
@@ -300,6 +306,7 @@ type Server struct {
 	sig      sigTracker
 	i3       i3Run
 	msrpAl   msrpRun
+	siprecAl siprecRun
 	crlAl    crlTracker
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
@@ -388,7 +395,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

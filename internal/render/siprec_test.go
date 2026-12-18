@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+)
+
+func siprecRenderConfig() config.Config {
+	c := emergencyConfig()
+	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.20:5060"}, Mode: "parallel", Parallel: 2, TimeoutSeconds: 5}
+	return c
+}
+
+func TestSIPRECNeedsTheSIPRECFeature(t *testing.T) {
+	c := siprecRenderConfig()
+	for name, e := range map[string]license.Entitlements{
+		"free":   license.Free(),
+		"others": licenseWith(license.FeatureHA, license.FeatureNENA, license.FeatureLoST),
+	} {
+		f, err := KamailioFor(c, e)
+		if !errors.Is(err, ErrNotLicensed) || f != nil {
+			t.Errorf("%s: files %d, err %v, want ErrNotLicensed and no files", name, len(f), err)
+		}
+	}
+	if _, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC)); err != nil {
+		t.Fatalf("licensed: %v", err)
+	}
+}
+
+func TestTheSIPRECServiceGetsItsOwnConfiguration(t *testing.T) {
+	c := siprecRenderConfig()
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, ok := f[SIPRECConfigFile]
+	if !ok {
+		t.Fatal("no configuration for the recording service")
+	}
+	sc, err := siprec.ParseServiceConfig(strings.NewReader(doc))
+	if err != nil {
+		t.Fatalf("%v in %q", err, doc)
+	}
+	if sc.Mode != "parallel" || sc.Parallel != 2 || sc.TimeoutSeconds != 5 || len(sc.Servers) != 2 {
+		t.Errorf("%+v", sc)
+	}
+	if sc.Local != c.Listen.Address+":0" || sc.FromURI != "sip:siprec@"+c.Listen.Address {
+		t.Errorf("sends from %q as %q, want the first service address", sc.Local, sc.FromURI)
+	}
+	if sc.Control != config.SIPRECControl || sc.NG == "" || sc.Lookup != config.SIPRECLookupSocket {
+		t.Errorf("%+v", sc)
+	}
+}
+
+func TestWithoutTheSIPRECSectionThereIsNoServiceConfiguration(t *testing.T) {
+	f, err := KamailioFor(emergencyConfig(), licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f[SIPRECConfigFile]; ok {
+		t.Error("a configuration for the service without the section")
+	}
+}

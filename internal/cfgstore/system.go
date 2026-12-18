@@ -63,6 +63,9 @@ var lostSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-lost-setu
 // msrpSetupCommand runs the unit that makes the MSRP relay what its installed configuration says (packaging/sbc/osbc-msrp-setup).
 var msrpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-msrp-setup.service"}
 
+// siprecSetupCommand does the same for the recording service (packaging/sbc/osbc-siprec-setup).
+var siprecSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-siprec-setup.service"}
+
 // i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
@@ -140,6 +143,9 @@ type SystemApplier struct {
 	MSRPSetup func(context.Context) error
 	// I3Setup does the same for the logging service (osbc-i3log-setup.service).
 	I3Setup func(context.Context) error
+	// SIPRECSetup does the same for the recording service (osbc-siprec-setup.service). Nothing in the signalling service's script calls it: it is set up on its
+	// own and a change of it drops no call.
+	SIPRECSetup func(context.Context) error
 
 	journalFailed atomic.Bool
 }
@@ -166,6 +172,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		LoSTSetup:         func(ctx context.Context) error { return run(ctx, lostSetupCommand) },
 		MSRPSetup:         func(ctx context.Context) error { return run(ctx, msrpSetupCommand) },
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
+		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
 	}
 }
 
@@ -362,6 +369,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
 		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: msrpFiles, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
 		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
+		{what: "the recording service", unit: "osbc-siprec-setup.service", setup: a.SIPRECSetup, doc: render.SIPRECConfigFile, files: []string{render.SIPRECConfigFile}, settings: func(d string) string { return d }, wanted: c.SIPREC != nil},
 	}
 	for _, s := range sides {
 		changed = s.take(changed, old, files)
@@ -369,12 +377,12 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// The LoST sidecar sends to the logging service's port: the service is set up first where it is wanted (the port is held before the sidecar can send)
 	// and last where it goes (the sidecar stops sending before the port is let go).
 	lostSide, i3Side := sides[0], sides[2]
-	msrpSide := sides[1]
+	msrpSide, siprecSide := sides[1], sides[3]
 	portFirst := func(held bool) {
 		if held {
-			sides = []*sidecar{i3Side, lostSide, msrpSide}
+			sides = []*sidecar{i3Side, lostSide, msrpSide, siprecSide}
 		} else {
-			sides = []*sidecar{lostSide, msrpSide, i3Side}
+			sides = []*sidecar{lostSide, msrpSide, siprecSide, i3Side}
 		}
 	}
 	portFirst(c.I3Logging != nil)

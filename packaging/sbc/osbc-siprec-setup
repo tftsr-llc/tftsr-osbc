@@ -1,0 +1,22 @@
+#!/bin/sh
+# Makes the recording client what its installed configuration says (docs/SIPREC.md), run by osbc-siprec-setup.service after the apply helper has written
+# /etc/osbc-siprec. With a configuration: it is checked by the client itself, the lookup helper is restarted and then the client, and both must stay up.
+# Without one: both are stopped (nothing calls them any more).
+set -eu
+bin=${OSBC_SIPREC_BIN:-/usr/sbin/osbc-siprec}
+conf=${OSBC_SIPREC_CONFIG:-/etc/osbc-siprec/osbc.json}
+settle=${OSBC_SIPREC_SETTLE:-2}
+
+if [ ! -f "$conf" ]; then
+    systemctl stop osbc-siprec.service osbc-dialog.service
+    exit 0
+fi
+"$bin" check -config "$conf"
+# the helper first: the client asks it for every call
+systemctl restart osbc-dialog.service
+systemctl restart osbc-siprec.service
+# Type=simple: the restart returns when the process has started, not when it serves. One that cannot (a file it refuses) exits at once, so the apply must not
+# take the configuration as set up.
+sleep "$settle"
+systemctl is-active --quiet osbc-dialog.service
+systemctl is-active --quiet osbc-siprec.service

@@ -67,6 +67,8 @@ var targets = map[string]target{
 	render.MSRPConfigFile: {path: "etc/osbc-msrp/osbc.json", optional: true, group: msrpGroup},
 	render.MSRPCertFile:   {path: "etc/osbc-msrp/" + render.MSRPCertFile, optional: true, group: msrpGroup}, // MSRPS: the certificate it presents and its key,
 	render.MSRPKeyFile:    {path: "etc/osbc-msrp/" + render.MSRPKeyFile, optional: true, group: msrpGroup},  // and no other key of the SBC's
+	// the recording service's configuration (osbc-siprec may read it and nothing else of the SBC's)
+	render.SIPRECConfigFile: {path: "etc/osbc-siprec/osbc.json", optional: true, group: siprecGroup},
 	// the logging service's configuration and its copies of the files of its TLS context and signing key (osbc-i3log may read these and no other key)
 	render.I3ConfigFile:      {path: "etc/osbc-i3log/osbc.json", optional: true, group: i3Group},
 	render.I3CAFile:          {path: "etc/osbc-i3log/" + render.I3CAFile, optional: true, group: i3Group},
@@ -81,6 +83,9 @@ const lostGroup = "osbc-lost"
 
 // msrpGroup is the group of the MSRP relay.
 const msrpGroup = "osbc-msrp"
+
+// siprecGroup is the group of the recording service.
+const siprecGroup = "osbc-siprec"
 
 // i3Group is the group of the logging service.
 const i3Group = "osbc-i3log"

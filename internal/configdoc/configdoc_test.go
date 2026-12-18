@@ -82,6 +82,7 @@ func full() config.Config {
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
 	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901, Files: &config.MSRPFiles{ContentTypes: []string{"image/jpeg"}, MaxBytes: 1 << 20, BytesPerSecond: 1 << 20, TotalBytesPerSecond: 1 << 23}}
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
+	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "udp", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
@@ -105,7 +106,7 @@ func renderable(c config.Config) config.Config {
 
 func allFeatures() license.Entitlements {
 	return license.Entitlements{Version: 1, Edition: "test", HostID: license.AnyHost, MaxSessions: 1000, Perpetual: true,
-		Features: []license.Feature{license.FeatureCore, license.FeatureTLS, license.FeatureNENA, license.FeatureHA}}
+		Features: []license.Feature{license.FeatureCore, license.FeatureTLS, license.FeatureNENA, license.FeatureHA, license.FeatureSIPREC}}
 }
 
 func mustExport(t *testing.T, c config.Config, sections []string) []byte {
@@ -918,6 +919,31 @@ func TestTheMSRPSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	res, err = Import(mustExport(t, src, []string{"msrp"}), without, ImportOptions{})
 	if err != nil || res.Config.MSRP != nil {
 		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+}
+
+// The golden document of the format before the siprec section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeSIPRECStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_siprec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.SIPREC != nil {
+		t.Fatalf("%v %+v", err, res.Config.SIPREC)
+	}
+}
+
+func TestTheSIPRECSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"siprec"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.SIPREC, src.SIPREC) {
+		t.Fatalf("%v %+v", err, res.Config.SIPREC)
+	}
+	src.SIPREC = nil
+	res, err = Import(mustExport(t, src, []string{"siprec"}), full(), ImportOptions{})
+	if err != nil || res.Config.SIPREC != nil {
+		t.Fatalf("%v %+v", err, res.Config.SIPREC)
 	}
 }
 

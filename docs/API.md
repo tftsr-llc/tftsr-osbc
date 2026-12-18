@@ -49,8 +49,8 @@ Fixed roles first (custom roles later), each a set of permissions; a route names
 | Role | Can |
 | --- | --- |
 | `viewer` | read the running configuration, the status, the counters |
-| `operator` | viewer, and edit the candidate configuration (not commit it) |
-| `admin` | operator, commit and roll back the configuration, manage users and tokens, read the audit log, quiesce the SBC (`maintenance.manage`) |
+| `operator` | viewer, and edit the candidate configuration (not commit it); see which calls are recorded (`recordings.read`) |
+| `admin` | operator, commit and roll back the configuration, manage users and tokens, read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`) |
 | `auditor` | read the audit log and verify it, and see whether the SBC is quiesced; nothing else |
 
 An administrator cannot remove the last administrator, cannot raise a user above their own role, and cannot read another user's tokens.
@@ -189,6 +189,9 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/maintenance/quiesce` | `maintenance.manage` (admin) | refuses new calls, **emergency calls included**, with `code` (480, 486, 488, 500, 502, 503, 504; default 503; 422 otherwise); calls that are up go on; 409 `refused` on a node of a pair, 409 `busy` while another maintenance request is handled, 500 when the signalling service does not confirm (the quiesce is then not made); audited |
 | `POST /v1/maintenance/force` | `maintenance.manage` (admin) | ends the calls that are left of a quiesce, **emergency calls included**; `confirm` must be `END ALL CALLS` (422 otherwise); 409 `refused` unless the SBC is quiesced; 500 `failed` when calls are still there at the end of the run (run it again) or cannot be listed; audited with the number of calls last counted |
 | `POST /v1/maintenance/cancel` | `maintenance.manage` (admin) | takes calls again; audited, and never held up by the write limit or by an audit log that cannot take records (so a full disk cannot keep the SBC refusing calls); 504 `timeout` when the helper does not answer, saying whether the request may still be carried out |
+| `GET /v1/recordings` | `recordings.read` (operator, admin) | the calls held by the recording client (`call_id`, `recording`, `servers`, `since`, `emergency`); 404 `not_available` without a `siprec` section; see [SIPREC.md](SIPREC.md) |
+| `POST /v1/recordings` | `recordings.manage` (admin) | records an answered call by its Call-ID (`call_id`); a call that is already recorded is not recorded again; an emergency call goes on, unrecorded, when no server answers (`recording: false`, alarm `siprec.unrecorded`); 404 `no_call`, 502 `no_server`, 429 `limit`, 503 `unavailable`, 422 for a Call-ID that is not usable; audited |
+| `DELETE /v1/recordings/{call_id}` | `recordings.manage` (admin) | ends the recording; the call goes on; 404 `not_recorded`; audited |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

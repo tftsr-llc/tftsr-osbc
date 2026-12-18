@@ -43,15 +43,19 @@ const (
 	PermMaintenance Permission = "maintenance.manage"
 	// PermMaintenanceRead is seeing whether the SBC is quiesced: every role has it.
 	PermMaintenanceRead Permission = "maintenance.read"
+	// PermRecordingsManage is starting and ending the recording of a call (docs/SIPREC.md): a recording copies what the parties say to a recording server.
+	PermRecordingsManage Permission = "recordings.manage"
+	// PermRecordingsRead is seeing which calls are being recorded, and where.
+	PermRecordingsRead Permission = "recordings.read"
 	// PermAlarmAck is what an operator may do about an alarm: say that they have seen it.
 	PermAlarmAck Permission = "alarms.ack"
 )
 
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true},
-	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true},
+	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true, PermRecordingsRead: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true},
 	RoleAuditor: {PermAuditRead: true, PermMaintenanceRead: true},
 }
 

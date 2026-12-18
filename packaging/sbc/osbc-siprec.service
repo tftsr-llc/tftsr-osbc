@@ -1,0 +1,77 @@
+# Installed as /usr/lib/systemd/system/osbc-siprec.service. The recording client (docs/SIPREC.md): the management service asks it, over loopback
+# (127.0.0.1:8098), to record a call; it finds the call through osbc-dialog, asks the media relay for a copy of the media (loopback, the relay's control
+# socket) and opens a recording session at each recording server of the configuration. It is enabled in the image and stays inert until a configuration with a
+# siprec section is installed as /etc/osbc-siprec/osbc.json (the condition below). An apply writes that file and osbc-siprec-setup.service then restarts this
+# unit and the helper.
+#
+# It runs as a user of its own with no other group: not kamailio. It never reaches the signalling service's control socket (which could end calls): what it
+# needs of a call it asks of osbc-dialog, which answers that one question and no other. It writes one file, its status (/run/osbc-siprec/status.json), which
+# the management service reads for the siprec.* alarms.
+#
+# Who may ask it to record: the management service alone. A table of its own (osbc-siprec-guard.nft) rejects a connection to 8098 from any other user.
+# A recording server is anywhere, so there is no address allow list; the loopback is not denied because the media relay's control socket is there.
+
+[Unit]
+Description=OSBC recording client (SIPREC)
+Documentation=file:///usr/share/doc/osbc/SIPREC.md
+After=network-online.target nftables.service firewalld.service osbc-firewall.service
+After=osbc-dialog.service
+Wants=network-online.target osbc-dialog.service
+StartLimitIntervalSec=0
+# a restart or reload of the distribution's nftables service empties the ruleset: the table is loaded again
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+ConditionPathExists=/etc/osbc-siprec/osbc.json
+
+[Service]
+Type=simple
+User=osbc-siprec
+Group=osbc-siprec
+ExecStartPre=+/usr/sbin/nft -f /usr/share/osbc/osbc-siprec-guard.nft
+ExecStart=/usr/sbin/osbc-siprec run -config /etc/osbc-siprec/osbc.json
+ExecReload=+/usr/sbin/nft -f /usr/share/osbc/osbc-siprec-guard.nft
+RuntimeDirectory=osbc-siprec
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+# exit status 2 is a mistake in the arguments or the configuration: restarting cannot cure it
+RestartPreventExitStatus=2
+RestartSec=2s
+# the service ends the recordings that stand (a BYE to each recording server) before it goes
+TimeoutStopSec=20s
+UMask=0077
+LimitCORE=0
+LimitNOFILE=4096
+MemoryMax=512M
+TasksMax=256
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

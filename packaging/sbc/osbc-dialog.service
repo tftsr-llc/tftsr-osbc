@@ -1,0 +1,61 @@
+# Installed as /usr/lib/systemd/system/osbc-dialog.service. The read-only lookup helper of the recording client (docs/SIPREC.md): it answers one question on a
+# unix socket, the dialog data of an answered call by its Call-ID, and asks the signalling service nothing else. It is the only part that holds a group of the
+# signalling service (kamailio, for its control socket); the recording client, which talks to recording servers anywhere, does not. Its socket belongs to the
+# group of the recording client (osbc-siprec) and to nobody else. Inert until /etc/osbc-siprec/osbc.json is installed.
+
+[Unit]
+Description=OSBC recording client lookup helper (read-only)
+Documentation=file:///usr/share/doc/osbc/SIPREC.md
+ConditionPathExists=/etc/osbc-siprec/osbc.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=osbc-dialog
+Group=osbc-siprec
+SupplementaryGroups=kamailio
+ExecStart=/usr/sbin/osbc-dialog run -socket /run/osbc-dialog/lookup.sock
+RuntimeDirectory=osbc-dialog
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=2s
+UMask=0007
+LimitCORE=0
+LimitNOFILE=1024
+MemoryMax=128M
+TasksMax=128
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+# a unix socket only: no network at all
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

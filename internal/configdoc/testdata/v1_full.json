@@ -17,6 +17,7 @@
     "emergency",
     "lost",
     "msrp",
+    "siprec",
     "i3_logging",
     "capture",
     "ha",
@@ -341,6 +342,16 @@
         "tcp_per_source": 20,
         "shared_memory_mb": 64
       }
+    },
+    "siprec": {
+      "servers": [
+        "rec1.example.com:5060",
+        "192.0.2.50:5060"
+      ],
+      "mode": "parallel",
+      "parallel": 2,
+      "transport": "udp",
+      "timeout_seconds": 5
     },
     "timers": {
       "ring_seconds": 120,

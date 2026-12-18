@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//go:build integration
+
+package siprec
+
+import (
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/relay"
+)
+
+// The recording client against the media relay of the image (subscribe request, subscribe answer, unsubscribe) and a recording server that is a UDP socket
+// of the test: a copy of each direction of a call's media must arrive at it, and none after the recording is ended.
+
+func startRelay(t *testing.T) *relay.Client {
+	t.Helper()
+	image := os.Getenv("OSBC_SBC_IMAGE")
+	if image == "" {
+		image = "osbc-sbc:dev"
+	}
+	name := "osbc-siprec-live-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	out, err := exec.CommandContext(context.Background(), "docker", "run", "-d", "--rm", "--network", "host", "--name", name, image, //nolint:gosec // a test
+		"rtpengine", "--foreground", "--log-stderr", "--table=-1", "--interface=127.0.0.1", "--listen-ng=127.0.0.1:22222", "--port-min=41000", "--port-max=41100").CombinedOutput()
+	if err != nil {
+		t.Fatalf("the relay did not start: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec,noctx // cleanup after the test's context
+	c := &relay.Client{Addr: "127.0.0.1:22222"}
+	for i := 0; i < 100; i++ {
+		if _, err := c.Do(context.Background(), map[string]any{"command": "list", "limit": int64(1)}); err == nil {
+			return c
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	logs, _ := exec.CommandContext(context.Background(), "docker", "logs", name).CombinedOutput() //nolint:gosec // a test
+	t.Fatalf("the relay does not answer:\n%s", logs)
+	return nil
+}
+
+func udp(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func port(c *net.UDPConn) int { return c.LocalAddr().(*net.UDPAddr).Port }
+
+var mline = regexp.MustCompile(`(?m)^m=audio (\d+) `)
+
+func relayPorts(t *testing.T, sdp string) []int {
+	t.Helper()
+	var out []int
+	for _, m := range mline.FindAllStringSubmatch(sdp, -1) {
+		p, _ := strconv.Atoi(m[1])
+		out = append(out, p)
+	}
+	return out
+}
+
+func sdpFor(p int) string {
+	return "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio " + strconv.Itoa(p) + " RTP/AVP 0\r\na=sendrecv\r\n"
+}
+
+func rtp(seq int, payload byte) []byte {
+	p := make([]byte, 12+160)
+	p[0], p[1] = 0x80, 0
+	p[2], p[3] = byte(seq>>8&0xff), byte(seq&0xff)
+	p[7] = byte(seq * 160 & 0xff)
+	p[11] = 0x42
+	for i := 12; i < len(p); i++ {
+		p[i] = payload
+	}
+	return p
+}
+
+// recorderServer answers a recording INVITE with the two media sockets of the test, and remembers the INVITE it was given.
+func recorderServer(t *testing.T, media1, media2 *net.UDPConn) (addr string, invites func() []string) {
+	t.Helper()
+	pc := udp(t)
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 65536)
+		for {
+			n, from, err := pc.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			msg := string(buf[:n])
+			method, _, _ := strings.Cut(msg, " ")
+			if method == "ACK" {
+				continue
+			}
+			hdr := func(name string) string {
+				for _, l := range strings.Split(msg, "\r\n") {
+					if strings.HasPrefix(strings.ToLower(l), strings.ToLower(name)+":") {
+						return l
+					}
+				}
+				return ""
+			}
+			to, body := hdr("To"), ""
+			if method == "INVITE" {
+				mu.Lock()
+				got = append(got, msg)
+				mu.Unlock()
+				body = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
+					"m=audio " + strconv.Itoa(port(media1)) + " RTP/AVP 0\r\na=recvonly\r\na=label:1\r\n" +
+					"m=audio " + strconv.Itoa(port(media2)) + " RTP/AVP 0\r\na=recvonly\r\na=label:2\r\n"
+			}
+			if !strings.Contains(to, "tag=") {
+				to += ";tag=rec1"
+			}
+			resp := "SIP/2.0 200 OK\r\n" + hdr("Via") + "\r\n" + hdr("From") + "\r\n" + to + "\r\n" + hdr("Call-ID") + "\r\n" + hdr("CSeq") + "\r\n"
+			if body != "" {
+				resp += "Contact: <sip:rec@" + pc.LocalAddr().String() + ">\r\nContent-Type: application/sdp\r\n"
+			}
+			resp += "Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+			_, _ = pc.WriteToUDP([]byte(resp), from)
+		}
+	}()
+	return pc.LocalAddr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+func expect(t *testing.T, c *net.UDPConn, want byte, within time.Duration) bool {
+	t.Helper()
+	buf := make([]byte, 2048)
+	_ = c.SetReadDeadline(time.Now().Add(within))
+	for {
+		n, _, err := c.ReadFromUDP(buf)
+		if err != nil {
+			return false
+		}
+		if n > 12 && buf[12] == want {
+			return true
+		}
+	}
+}
+
+func TestACopyOfEachDirectionOfACallReachesTheRecordingServerAndStopsWhenItEnds(t *testing.T) {
+	ng := startRelay(t)
+	ctx := context.Background()
+	caller, callee := udp(t), udp(t)
+	rec1, rec2 := udp(t), udp(t)
+
+	off, err := ng.Do(ctx, map[string]any{"command": "offer", "call-id": "live-1", "from-tag": "ft", "sdp": sdpFor(port(caller))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toCallee := relayPorts(t, str(off, "sdp"))
+	ans, err := ng.Do(ctx, map[string]any{"command": "answer", "call-id": "live-1", "from-tag": "ft", "to-tag": "tt", "sdp": sdpFor(port(callee))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toCaller := relayPorts(t, str(ans, "sdp"))
+	if len(toCallee) != 1 || len(toCaller) != 1 {
+		t.Fatalf("the relay's ports: %v %v", toCallee, toCaller)
+	}
+
+	recAddr, invites := recorderServer(t, rec1, rec2)
+	d := &UDPDialer{Media: &Subscriber{Client: ng}, Local: "127.0.0.1:0", FromURI: "sip:siprec@127.0.0.1", Timeout: 5 * time.Second, URI: func(s string) string { return "sip:" + s }}
+	svc := &Service{Group: Group{Servers: []string{recAddr}, Mode: ModeActiveStandby, Dialer: d}}
+	st, err := svc.Start(ctx, Request{CallID: "live-1", FromTag: "ft", ToTag: "tt", Caller: "sip:+15551230001@carrier.example", Callee: "sip:911@psap.example",
+		NENACall: "urn:emergency:uid:callid:abc:psap.example", Incident: "urn:emergency:uid:incidentid:xyz:psap.example", Emergency: true})
+	if err != nil || !st.Recording {
+		t.Fatalf("%+v %v", st, err)
+	}
+
+	// what the recording server was sent
+	inv := invites()
+	if len(inv) != 1 {
+		t.Fatalf("invites: %d", len(inv))
+	}
+	for _, want := range []string{"Require: siprec", "+sip.src", "application/rs-metadata+xml", "sip:+15551230001@carrier.example", "urn:emergency:uid:callid:abc:psap.example", "a=label:1", "a=label:2", "m=audio"} {
+		if !strings.Contains(inv[0], want) {
+			t.Errorf("the recording INVITE lacks %q:\n%s", want, inv[0])
+		}
+	}
+
+	// the caller's media is copied, and so is the callee's; the call itself carries on
+	sendBoth := func(payloadA, payloadB byte) {
+		for i := 0; i < 6; i++ {
+			_, _ = caller.WriteToUDP(rtp(i, payloadA), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: toCaller[0]})
+			_, _ = callee.WriteToUDP(rtp(i, payloadB), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: toCallee[0]})
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	sendBoth(0xA1, 0xB2)
+	if !expect(t, callee, 0xA1, 2*time.Second) || !expect(t, caller, 0xB2, 2*time.Second) {
+		t.Fatal("recording disturbed the call's own media")
+	}
+	// the first stream of the recording is the caller's and the second the callee's, as the metadata says: the order is the one the metadata declares
+	if !expect(t, rec1, 0xA1, 2*time.Second) {
+		t.Fatal("the caller's media did not reach the first stream of the recording")
+	}
+	if !expect(t, rec2, 0xB2, 2*time.Second) {
+		t.Fatal("the callee's media did not reach the second stream of the recording")
+	}
+
+	// ending the recording stops the copy
+	if err := svc.Stop(ctx, "live-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*net.UDPConn{rec1, rec2} {
+		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		buf := make([]byte, 2048)
+		for { // what was already on its way
+			if _, _, err := c.ReadFromUDP(buf); err != nil {
+				break
+			}
+		}
+	}
+	sendBoth(0xC3, 0xD4)
+	for _, c := range []*net.UDPConn{rec1, rec2} {
+		if expect(t, c, 0xC3, 600*time.Millisecond) || expect(t, c, 0xD4, 100*time.Millisecond) {
+			t.Fatal("media still reaches the recording server after the recording ended")
+		}
+	}
+	if !expect(t, callee, 0xC3, 2*time.Second) {
+		t.Fatal("the call's own media stopped when the recording ended")
+	}
+}
