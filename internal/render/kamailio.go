@@ -2299,6 +2299,8 @@ route[TOPO_IN] {
 
 # route[TOPO_APPEND]: the comma separated values of $var(tl) as lines of their own, named $var(tln).
 route[TOPO_APPEND] {
+	# a list that ends with a comma has an empty value after it, and the one after that is out of range (an ERROR in the log)
+	$var(tl) = $(var(tl){re.subst,/,[ ]*$//});
 	if ($var(tl) == "") {
 		return;
 	}

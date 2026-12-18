@@ -368,7 +368,7 @@ func TestTheRestOfTheViaLinesIsCutOnlyWhenThereIsOne(t *testing.T) {
 func TestAnEmptyListOfLinesIsNotCutIntoValues(t *testing.T) {
 	r := topoRoute(topoFiles(t, topoConfig())["kamailio.cfg"], "route[TOPO_APPEND]")
 	i, j := strings.Index(r, `$var(tl) == ""`), strings.Index(r, "s.select")
-	if i < 0 || j < 0 || i > j {
+	if i < 0 || j < 0 || i > j || !strings.Contains(r, "re.subst,/,[ ]*$//") {
 		t.Errorf("route[TOPO_APPEND] cuts a list that may be empty:\n%s", r)
 	}
 }
