@@ -2139,8 +2139,11 @@ route[TOPO_OUT] {
 	# The lines for a late copy of the answer (route[TOPO_LATE]) are sent by the address the request came from: the topmost one is given that as received and
 	# rport in place of what the sender wrote, and the transport it came in on, or a made-up value would steer the copy.
 	$var(tv1) = $(avp(tvia){s.select,0,,});
-	$var(tvn) = $(var(tv1){s.len}) + 1;
-	$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
+	$var(tvrest) = "";
+	if ($(avp(tvia){s.select,1,,}) != $null) {
+		$var(tvn) = $(var(tv1){s.len}) + 1;
+		$var(tvrest) = $(avp(tvia){s.substr,$var(tvn),0});
+	}
 	$var(tv1) = $(var(tv1){re.subst,/;[ ]*(received|rport)([ ]*=[^;]*)?//gi});
 	$var(tpu) = "UDP";
 	if ($pr == "tcp") {
