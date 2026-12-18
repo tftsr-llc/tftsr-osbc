@@ -2905,6 +2905,9 @@ func TestToTaggedRequestsFromUnknownSourcesAreCountedAndBanned(t *testing.T) {
 			t.Errorf("%s: 60 requests must end in a ban after a few answers (workers race, so not exactly 5), got %q", sc, got)
 		}
 	}
+	if os.Getenv("OSBC_IT_TOPOLOGY") == "1" {
+		return // a to-tagged OPTIONS is not answered by the SBC with the hiding on, so the weakened check shows nothing
+	}
 	w := startSBC(t, func(f Files) {
 		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\troute(STRANGER);", "if (!is_known_dlg()) {\n\t\t\t$var(unused) = 1;")
 	})
