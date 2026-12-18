@@ -294,6 +294,13 @@ The recording client: see [SIPREC.md](SIPREC.md). A recording is started by an a
 
 The client sends from the first service address of the SBC and is reached by the management service on 127.0.0.1:8098 (fixed).
 
+## `topology_hiding` (the addresses behind the SBC kept from the far side)
+
+Optional, not licensed, off unless present. `mask_address` (optional) is the address the masked `Via`, `Record-Route` and `Contact` lines carry: one of the addresses
+the SBC listens on, `listen.address` when it is left out. The section is the pair's (the same on both nodes). The key is not in the configuration: a single SBC makes
+and keeps its own, a pair derives it from the key it shares, and a configuration without a good key is refused. What it changes and what it does not, the limits,
+and the test: [TOPOLOGY.md](TOPOLOGY.md).
+
 ## `capture` (a copy of SIP and RTCP statistics to a HEP receiver)
 
 Optional, not licensed, off unless present. `feeds[]` (up to 4), each with `name`, `type` (`hep`), `address`, `transport` (`udp`, `tcp`, `tls`; the first two need
@@ -445,7 +452,7 @@ and `media.ports.critical` (90%, with the first still raised) end 5 points lower
 - A late 2xx from a forked branch is dropped; only the answer the SBC already relayed is replayed.
 - Malformed messages the Kamailio parser rejects are dropped silently and logged as raw bytes.
 - Hostname trunks without `sources` are weaker (see above).
-- The test harness runs Kamailio as root; the packaged service runs as the `kamailio` user (see `osbc-render` above). Topology hiding, TLS/mTLS, dialog persistence and HA state sync are separate work packages.
+- The test harness runs Kamailio as root; the packaged service runs as the `kamailio` user (see `osbc-render` above). TLS/mTLS, dialog persistence and HA state sync are separate work packages. Topology hiding is the optional `topology_hiding` section below.
 
 ## The egress checker (`osbc-egress.js`)
 

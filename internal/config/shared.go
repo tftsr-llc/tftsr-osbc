@@ -35,6 +35,8 @@ type Shared struct {
 	SIPREC         *SIPREC              `json:"siprec,omitempty"`
 	I3Logging      *I3Logging           `json:"i3_logging,omitempty"`
 	Capture        *Capture             `json:"capture,omitempty"`
+	// TopologyHiding is the pair's: both nodes mask with the same address (and the same key, derived from the pair's) and read each other's headers.
+	TopologyHiding *TopologyHiding `json:"topology_hiding,omitempty"`
 	// HA is the policy of the pair: the part of the section that is the same on both nodes.
 	HA *SharedHA `json:"ha,omitempty"`
 	// Logging is the pair's: both nodes keep their journals as long.

@@ -20,6 +20,7 @@
     "siprec",
     "i3_logging",
     "capture",
+    "topology_hiding",
     "ha",
     "logging"
   ],
@@ -381,6 +382,9 @@
         "ca_file": "/etc/osbc/tls/carrier-msrp-ca.pem"
       }
     ],
+    "topology_hiding": {
+      "mask_address": "192.0.2.20"
+    },
     "trunks": [
       {
         "name": "carrier-a",
@@ -407,7 +411,7 @@
         "preemption": true,
         "max_cps": 20,
         "cps_burst": 40,
-        "redirects": "pass",
+        "redirects": "block",
         "lost_uris": [
           "sip:psap@esrp.example.com"
         ],

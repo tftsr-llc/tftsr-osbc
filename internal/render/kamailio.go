@@ -204,6 +204,11 @@ modparam("tls", "config", "{{.TLSConfigPath}}")
 modparam("tls", "xavp_cfg", "tls")
 {{- end}}
 
+{{- if .TopologyHead}}
+# Topology hiding (docs/TOPOLOGY.md): the Via, Record-Route and Contact headers of the far side's network are masked as a message leaves and read back as the
+# answer or the next request of the dialog arrives.
+{{.TopologyHead}}
+{{- end}}
 modparam("rr", "enable_full_lr", 1)
 modparam("rr", "append_fromtag", 0)
 modparam("ctl", "binrpc", "unix:/run/kamailio/kamailio_ctl")
@@ -1174,6 +1179,11 @@ request_route {
 			dlg_manage();
 			# Whatever Route headers remain were written by the sender.
 			remove_hf("Route");
+{{- if .Topology}}
+			# Topology hiding: a Record-Route on a request inside the dialog is not masked with the others and changes no route set (RFC 3261, 12.2): it is dropped.
+			remove_hf("Record-Route");
+			route(TOPO_ONE_CONTACT);
+{{- end}}
 {{- if .TLSTrunks}}
 			if ($ft == $dlg(from_tag)) {
 				route(TLSCTX);
@@ -2099,6 +2109,24 @@ route[NORMALIZE_CL] {
 	}
 }
 
+{{- if .Topology}}
+# route[TOPO_ONE_CONTACT]: the masking rewrites the first address of the first Contact line. A request of a dialog and an answer have one Contact (RFC 3261, 12.2.1.1
+# and 13.2.1: the target of the dialog); a second line or a list in one line would cross in the clear, and is cut to the first address.
+route[TOPO_ONE_CONTACT] {
+	if ($hdr(Contact) == $null || ($(hdr(Contact)[1]) == $null && !($hdr(Contact) =~ ","))) {
+		return;
+	}
+	$var(tc) = $(hdr(Contact)[0]);
+	if ($var(tc) =~ ">") {
+		$var(tc) = $(var(tc){re.subst,/^([^>]*>).*$/\1/s});
+	} else {
+		$var(tc) = $(var(tc){re.subst,/^([^,]*),.*$/\1/s});
+	}
+	remove_hf("Contact");
+	append_hf("Contact: $var(tc)\r\n");
+}
+{{- end}}
+
 route[RELAY] {
 	# The answer to the call's first INVITE was refused and relayed without media (see the reply route): the caller's ACK ends
 	# the call, before its body is screened (a late-offer call's ACK carries the answer, and that screen can end the route).
@@ -2512,6 +2540,9 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .Topology}}
+	route(TOPO_ONE_CONTACT);
+{{- end}}
 {{- if .Fork}}
 	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
 	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
@@ -3283,6 +3314,8 @@ type mainData struct {
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
 	CaptureHead, CaptureRoutes                                            string
+	Topology                                                              bool   // the topology is hidden (docs/TOPOLOGY.md)
+	TopologyHead                                                          string // the masking of the Via, Record-Route and Contact headers (docs/TOPOLOGY.md)
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
 	Fork                                                                  bool   // a routing rule rings its destinations at once
@@ -3339,6 +3372,9 @@ type Runtime struct {
 	// CaptureKeys are the passwords of the capture receivers, by the path of the file the configuration names (auth_key_file): what the host read from them.
 	// They are in a file that is not world readable (CaptureKeyFile), and nowhere else.
 	CaptureKeys map[string]string
+	// TopologyKey is the key of the topology masking (docs/TOPOLOGY.md): 64 lower case hex characters. A pair derives it from the key it shares, so that both nodes
+	// read each other's headers; a single SBC keeps one of its own. A configuration that hides the topology cannot be rendered without it (ErrTopologyKey).
+	TopologyKey string
 }
 
 // KamailioFor is KamailioWith with nothing known of the host.
@@ -3373,6 +3409,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
 	}
+	if c.TopologyHiding != nil && !GoodTopologyKey(rt.TopologyKey) {
+		return nil, ErrTopologyKey
+	}
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
 	d := mainData{
@@ -3383,6 +3422,8 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		NulChecked: []string{"ci", "hdr(From)", "hdr(To)", "hdr(Contact)", "ru"},
 	}
 	d.EgressJS = EgressJSPath
+	d.TopologyHead = topologyHead(c)
+	d.Topology = c.TopologyHiding != nil
 	if d.NoProgMS > 0 {
 		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
 		extra := config.MaxRoutingDestinations * (c.Timers.NoProgress() + config.MaxAlternates*3)
@@ -3543,6 +3584,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if k := captureSecretFile(c, rt); k != "" {
 		files[CaptureKeyFile] = k
+	}
+	if k := topologySecretFile(c, rt); k != "" {
+		files[TopologyKeyFile] = k
 	}
 	if d.UseTLS {
 		tc, err := tlsConfig(c, rt)

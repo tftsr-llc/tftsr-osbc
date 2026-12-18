@@ -145,7 +145,7 @@ What the lab teaches about the configuration:
   the VIP **and** the addresses of the nodes it may run on. The VIP must be in the list too: with `sources` given, the host is
   not trusted on its own, and the callee's BYE (from the VIP) was refused until it was added.
 - The Request-URI of a call to the SBC is rewritten to the trunk's address, and the callee sees the caller's Contact unchanged
-  (topology hiding is still open, see the roadmap).
+  (unless `topology_hiding` is on, see [TOPOLOGY.md](TOPOLOGY.md)).
 
 Run: `OSBC_SMOKE_REQUIRED=1 OSBC_SMOKE_CALLER_URL=http://localhost:13100 OSBC_SMOKE_CALLEE_URL=http://localhost:13101
 OSBC_SMOKE_REQUEST_URI=sip:5550101@172.0.0.121:5060 OSBC_SMOKE_UNROUTABLE_URI=sip:9990101@172.0.0.121:5060 go test ./test/smoke -count=1 -v`

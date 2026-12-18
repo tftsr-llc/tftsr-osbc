@@ -349,12 +349,17 @@ func (s *sbc) boot(cfg func(*config.Config), post func(Files), prep func(dir, ip
 	if cfg != nil {
 		cfg(&c)
 	}
+	// A verification run (OSBC_IT_TOPOLOGY=1) hides the topology in every test that does not say otherwise: the whole suite then runs against the masking, and
+	// what fails is a test that reads a Via, a Record-Route or a Contact as the far side wrote it, or a call the masking breaks.
+	if os.Getenv("OSBC_IT_TOPOLOGY") == "1" && c.TopologyHiding == nil {
+		c.TopologyHiding = &config.TopologyHiding{}
+	}
 	if !s.noLabCapture {
 		addLabCapture(t, &c, labCaptureReachable)
 	}
-	ent, rt := nenaLicense(), Runtime{CaptureKeys: s.captureKeys}
+	ent, rt := nenaLicense(), Runtime{CaptureKeys: s.captureKeys, TopologyKey: testTopologyKey}
 	if s.ent != nil {
-		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword, CaptureKeys: s.captureKeys}
+		ent, rt = *s.ent, Runtime{SessionPassword: testSessionPassword, CaptureKeys: s.captureKeys, TopologyKey: testTopologyKey}
 	}
 	if !s.capped {
 		ent.Unlimited = true

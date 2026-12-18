@@ -71,6 +71,8 @@ type Config struct {
 	I3Logging *I3Logging `json:"i3_logging,omitempty"`
 	// Capture sends a copy of the signalling and of the media statistics to monitoring tools: see Capture. Nil means off.
 	Capture *Capture `json:"capture,omitempty"`
+	// TopologyHiding replaces the addresses of the network behind the SBC in the Via, Record-Route and Contact headers (docs/TOPOLOGY.md). Nil means off.
+	TopologyHiding *TopologyHiding `json:"topology_hiding,omitempty"`
 	// HA makes this node one of a pair (ha.go). Nil means a single SBC.
 	HA *HA `json:"ha,omitempty"`
 	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
@@ -652,6 +654,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateCapture(); err != nil {
+		return err
+	}
+	if err := c.validateTopologyHiding(); err != nil {
 		return err
 	}
 	names, prefixes := map[string]bool{}, map[string]bool{}

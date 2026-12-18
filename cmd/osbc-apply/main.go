@@ -48,18 +48,7 @@ func main() {
 		ap := cfgstore.NewSystemApplier(root)
 		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
-		ap.Runtime = func(c config.Config) render.Runtime {
-			srcs := crlSources(c)
-			for i := range srcs {
-				srcs[i].CAFile = filepath.Join(root, srcs[i].CAFile)
-			}
-			rt := render.Runtime{CRLKept: crl.Kept(filepath.Join(root, render.CRLDir), srcs, time.Now())}
-			if c.HA != nil {
-				rt.SessionPassword = sessionPassword(log)
-			}
-			rt.CaptureKeys = captureKeys(root, c, log)
-			return rt
-		}
+		ap.Runtime = runtimeFor(root, log)
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {
 			srcs := crlSources(c)
 			rendered := renderedLists(srcs, rt.CRLKept)
@@ -92,6 +81,24 @@ func main() {
 		}
 		return ap
 	}))
+}
+
+// runtimeFor is what the applier knows of the host when it renders: which revocation lists are on disk, the password of the session database of a pair, the
+// passwords of the capture receivers and the key of the topology masking.
+func runtimeFor(root string, log io.Writer) func(config.Config) render.Runtime {
+	return func(c config.Config) render.Runtime {
+		srcs := crlSources(c)
+		for i := range srcs {
+			srcs[i].CAFile = filepath.Join(root, srcs[i].CAFile)
+		}
+		rt := render.Runtime{CRLKept: crl.Kept(filepath.Join(root, render.CRLDir), srcs, time.Now())}
+		if c.HA != nil {
+			rt.SessionPassword = sessionPassword(log)
+		}
+		rt.CaptureKeys = captureKeys(root, c, log)
+		rt.TopologyKey = topologyKey(root, c, rt.SessionPassword, log)
+		return rt
+	}
 }
 
 // ConfirmNetwork passes the confirmation of the host's network on to the applier: it is not an apply and is not limited like one.

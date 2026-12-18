@@ -222,13 +222,31 @@ var nenaReplyHeaders = []string{
 	"Resource-Priority: esnet.0",
 }
 
+// withoutContact is names without the Contact.
+func withoutContact(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n != "Contact" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 var nenaReplyNames = []string{"Contact", "Call-Info", "Geolocation", "P-Asserted-Identity", "History-Info", "Resource-Priority"}
 
 // nenaCall runs one emergency call through the SBC and prints, for each message, whether the far side received what was sent: the INVITE (headers and
 // body, shape "first"), a 180 with headers, a 200 (headers and a body in the other shape), a re-INVITE both ways, an INFO each way with a location
 // body, and the trunk's BYE with its headers.
 func (e *env) nenaCall(marker string) string {
+	// "-hidden": the SBC hides the topology (docs/TOPOLOGY.md): the Contact is masked on purpose, and is the one header left out of the comparison
+	hidden := strings.HasSuffix(marker, "-hidden")
+	marker = strings.TrimSuffix(marker, "-hidden")
 	id := "nena-" + marker
+	rn := nenaReplyNames
+	if hidden {
+		rn = withoutContact(rn)
+	}
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip, noSDP: true}
 	out := []string{}
 	add := func(k string, v any) { out = append(out, fmt.Sprintf("%s=%v", k, v)) }
@@ -246,6 +264,9 @@ func (e *env) nenaCall(marker string) string {
 		}
 	}
 	names := nenaRequestNames
+	if hidden {
+		names = withoutContact(names)
+	}
 	if marker == "plain" {
 		names = []string{"Call-Info", "Geolocation", "Geolocation-Routing", "P-Asserted-Identity", "History-Info", "Subject", "Accept", "Supported"}
 	}
@@ -266,7 +287,7 @@ func (e *env) nenaCall(marker string) string {
 	// a 180 with headers
 	r := e.trunkMsg(got, "180 Ringing", "tt"+id, nenaReplyHeaders, "", "")
 	ringing := e.caller.recvMatching(3*time.Second, forCall(c.id, isStatus("180")))
-	add("180_headers", sameHeaders(r, ringing, nenaReplyNames))
+	add("180_headers", sameHeaders(r, ringing, rn))
 
 	// the 200 with the SDP last in a quoted boundary and a preamble
 	ct2, body2 := nenaBody("last", sdp("TRUNKIP", 41000))
@@ -277,7 +298,7 @@ func (e *env) nenaCall(marker string) string {
 	if ok200 == "" || len(rrs) == 0 {
 		return strings.Join(out, " ") + " ok200=none"
 	}
-	add("200_headers", sameHeaders(r, ok200, nenaReplyNames))
+	add("200_headers", sameHeaders(r, ok200, rn))
 	add("200_body", bodyKept(body2, bodyOf(ok200), sdp(e.ip, 41000)))
 	add("200_anchored", e.anchored(ok200))
 	add("200_ct", len(logicalHeaders(ok200, "Content-Type")) == 1 && logicalHeaders(ok200, "Content-Type")[0] == "Content-Type: "+ct2)
@@ -301,7 +322,7 @@ func (e *env) nenaCall(marker string) string {
 	body4 = strings.ReplaceAll(body4, "TRUNKIP", e.ip)
 	r = e.trunkMsg(gre, "200 OK", "tt"+id, nenaReplyHeaders, ct4, body4)
 	reok := e.caller.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return isStatus("200")(m) && strings.Contains(m, "CSeq: 2 INVITE") }))
-	add("reinvite_200_headers", sameHeaders(r, reok, nenaReplyNames))
+	add("reinvite_200_headers", sameHeaders(r, reok, rn))
 	add("reinvite_200_body", bodyKept(body4, bodyOf(reok), sdp(e.ip, 41002)))
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 2, []string{rr}, ""))
 	e.trunk.recvMatching(2*time.Second, forCall(c.id, isRequest("ACK")))
@@ -319,7 +340,7 @@ func (e *env) nenaCall(marker string) string {
 		add("info_ct", strings.Contains(ginfo, "Content-Type: "+infoCT+"\r\n"))
 		r = e.trunkMsg(ginfo, "200 OK", "", nenaReplyHeaders[:3], "", "")
 		rinfo := e.caller.recvMatching(3*time.Second, forCall(c.id, func(m string) bool { return isStatus("200")(m) && strings.Contains(m, "CSeq: 3 INFO") }))
-		add("info_200_headers", sameHeaders(r, rinfo, nenaReplyNames))
+		add("info_200_headers", sameHeaders(r, rinfo, rn))
 	}
 	// the trunk's INFO to the caller (a location update from the PSAP side)
 	tinfo := fmt.Sprintf("INFO sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKtrunkinfo%s\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
@@ -331,7 +352,7 @@ func (e *env) nenaCall(marker string) string {
 	if gt == "" {
 		add("trunk_info", "none")
 	} else {
-		add("trunk_info_headers", sameHeaders(tinfo, gt, append([]string{"Info-Package"}, nenaReplyNames...)))
+		add("trunk_info_headers", sameHeaders(tinfo, gt, append([]string{"Info-Package"}, rn...)))
 		add("trunk_info_body", bodyOf(gt) == infoBody)
 		e.caller.send(sbcPort, fixLength(strings.ReplaceAll(reply(gt, "200 OK", "", false), "TRUNKIP", e.ip)))
 		e.trunk.recvMatching(3*time.Second, isStatus("200"))
