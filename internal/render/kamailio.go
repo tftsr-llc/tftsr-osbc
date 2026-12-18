@@ -2299,6 +2299,9 @@ route[TOPO_IN] {
 
 # route[TOPO_APPEND]: the comma separated values of $var(tl) as lines of their own, named $var(tln).
 route[TOPO_APPEND] {
+	if ($var(tl) == "") {
+		return;
+	}
 	$var(tj) = 0;
 	$var(te) = $(var(tl){s.select,0,,});
 	while ($var(te) != $null && $var(tj) < 32) {

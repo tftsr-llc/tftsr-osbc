@@ -363,3 +363,12 @@ func TestTheRestOfTheViaLinesIsCutOnlyWhenThereIsOne(t *testing.T) {
 		t.Errorf("the rest of the Via lines is cut without a check that there is one:\n%s", out)
 	}
 }
+
+// Nothing is cut out of a list that is empty: the transformation says "substr out of range" in the log of every answer that has no line to put back.
+func TestAnEmptyListOfLinesIsNotCutIntoValues(t *testing.T) {
+	r := topoRoute(topoFiles(t, topoConfig())["kamailio.cfg"], "route[TOPO_APPEND]")
+	i, j := strings.Index(r, `$var(tl) == ""`), strings.Index(r, "s.select")
+	if i < 0 || j < 0 || i > j {
+		t.Errorf("route[TOPO_APPEND] cuts a list that may be empty:\n%s", r)
+	}
+}
