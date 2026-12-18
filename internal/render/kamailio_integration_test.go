@@ -940,6 +940,7 @@ func TestInvitesWithUnusableBranchOrTagsAreRefused(t *testing.T) {
 }
 
 func TestProbeDetectsRelayOfForgedReplies(t *testing.T) {
+	skipWhenTopologyIsForced(t, "the hiding refuses a reply with another Via than the SBC's itself, so the weakened check shows nothing")
 	s := startSBC(t, func(f Files) {
 		weaken(t, f, "if (!t_check_trans()) {\n\t\troute(LATE_REPLY);", "if (false) {\n\t\troute(LATE_REPLY);")
 	})
