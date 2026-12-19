@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
 
@@ -31,7 +32,11 @@ func TestAnAnsweredCallThatARuleRecordsIsListedUntilItEnds(t *testing.T) {
 		want         int
 	}{"a trunk": {true, false, 1}, "a rule": {true, true, 1}, "a trunk that does not": {false, false, 0}, "a rule that does not": {false, true, 0}} {
 		t.Run(name, func(t *testing.T) {
-			s := startSBCConfig(t, recordConfig(tc.record, tc.rule), nil)
+			s := newSBC(t)
+			ent := nenaLicense()
+			ent.Features = append(ent.Features, license.FeatureSIPREC)
+			s.ent = &ent
+			s.boot(recordConfig(tc.record, tc.rule), nil, nil)
 			result := s.probeAsync("hold-call")
 			s.waitFor("established", 20*time.Second)
 			ids, err := siprec.PendingCalls(s.rpc)
