@@ -40,12 +40,20 @@ func TestAnAnsweredCallThatARuleRecordsIsListedUntilItEnds(t *testing.T) {
 			result := s.probeAsync("hold-call")
 			s.waitFor("established", 20*time.Second)
 			ids, err := siprec.PendingCalls(s.rpc)
-			if err != nil || len(ids) != tc.want {
+			if tc.want == 0 {
+				// nothing records: the script has no table of marked calls at all
+				if err == nil {
+					t.Fatalf("listed %q from a table that should not exist", ids)
+				}
+			} else if err != nil || len(ids) != tc.want {
 				t.Fatalf("listed %q, %v, want %d", ids, err, tc.want)
 			}
 			s.signal("continue")
 			if got := result(); got != "OK" {
 				t.Fatalf("%s", got)
+			}
+			if tc.want == 0 {
+				return
 			}
 			for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 				if ids, _ := siprec.PendingCalls(s.rpc); len(ids) == 0 {
