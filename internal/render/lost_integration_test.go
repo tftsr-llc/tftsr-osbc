@@ -39,6 +39,12 @@ func lostLive(workers int) func(*config.Config) {
 // startLoST starts the SBC with LoST routing. sidecar is "" for the real one, a mode of siprobe's fake one, or "none".
 func startLoST(t *testing.T, workers int, sidecar string, post func(Files), change ...func(*config.Config)) *sbc {
 	t.Helper()
+	return startLoSTWith(t, workers, sidecar, "", nil, post, change...)
+}
+
+// startLoSTWith is startLoST with a folder for the sidecar's TLS files (tlsDir, in the container) and the preparation that writes them.
+func startLoSTWith(t *testing.T, workers int, sidecar, tlsDir string, prep func(dir, ip string), post func(Files), change ...func(*config.Config)) *sbc {
+	t.Helper()
 	s := newSBC(t)
 	ent := nenaLicense()
 	ent.Features = append(ent.Features, license.FeatureLoST)
@@ -48,13 +54,17 @@ func startLoST(t *testing.T, workers int, sidecar string, post func(Files), chan
 		for _, f := range change {
 			f(c)
 		}
-	}, post, nil)
+	}, post, prep)
 	s.detach("", "/work/siprobe "+s.ip+" lost-server")
 	switch sidecar {
 	case "none":
 		return s
 	case "":
-		s.detach("osbc-lost", "/usr/sbin/osbc-lost run -config /work/osbc-lost.json")
+		cmd := "/usr/sbin/osbc-lost run -config /work/osbc-lost.json"
+		if tlsDir != "" {
+			cmd += " -tls-dir " + tlsDir
+		}
+		s.detach("osbc-lost", cmd)
 	default:
 		s.detach("", "/work/siprobe "+s.ip+" fake-sidecar:"+sidecar)
 	}
@@ -535,4 +545,30 @@ func TestProbeDetectsAKeptWorkersPlace(t *testing.T) {
 	// and a place that was never given back frees itself
 	time.Sleep(time.Duration(lostPlaceSeconds+1) * time.Second)
 	wantCall(t, "after the places have run out", s.probe("lost-call:urn:geo=10"), "psap-b")
+}
+
+// A location by reference is fetched over TLS from the one location server the configuration lists, and the call is routed by what it says; the same URI at a
+// host or port that is not listed is never fetched. The probe's location server logs each request it gets.
+func TestLoSTFetchesALocationByReferenceFromAListedServerOnly(t *testing.T) {
+	s := startLoSTWith(t, 16, "", "/work/tls", prepPKI(t), nil, func(c *config.Config) {
+		c.TLSContexts = []config.TLSContext{{Name: "lost-ca", CAFile: "/etc/osbc/tls/ca.pem"}}
+		c.LoST.TLSContext = "lost-ca"
+		c.LoST.DereferenceHosts = []string{c.Listen.Address + ":3101"}
+	})
+	s.detach("", "/work/siprobe "+s.ip+" loc-server")
+	s.waitPort(s.ip, 3101)
+
+	got := s.probe("lost-call:urn:ref=10")
+	wantCall(t, "a location by reference", got, "psap-b")
+	if log := s.read("loc.log"); strings.Count(log, "GET /loc/10") != 1 || !strings.Contains(log, "accept=application/pidf+xml") || strings.Contains(log, "cert=yes") {
+		t.Errorf("the location server's log: %q", log)
+	}
+	before := s.read("loc.log")
+	wantCall(t, "a server at another port", s.probe("lost-call:urn:refother=10"), "carrier-a")
+	wantCall(t, "a server that redirects", s.probe("lost-call:urn:ref=redirect"), "carrier-a")
+	wantCall(t, "an answer that is not a location", s.probe("lost-call:urn:ref=junk"), "carrier-a")
+	wantCall(t, "a location by value and a reference", s.probe("lost-call:urn:refgeo=10"), "psap-b")
+	if after := s.read("loc.log"); strings.Contains(strings.TrimPrefix(after, before), "/loc/other") || strings.Count(after, "GET /loc/10") != 1 {
+		t.Errorf("a request that must not be made was made: %q", strings.TrimPrefix(after, before))
+	}
 }

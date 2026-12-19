@@ -2891,6 +2891,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, lostServer(os.Args[1]))
 		os.Exit(1)
 	}
+	if os.Args[2] == "loc-server" {
+		fmt.Fprintln(os.Stderr, locServer(os.Args[1]))
+		os.Exit(1)
+	}
 	if mode, ok := strings.CutPrefix(os.Args[2], "fake-sidecar:"); ok {
 		fmt.Fprintln(os.Stderr, fakeSidecar(mode))
 		os.Exit(1)

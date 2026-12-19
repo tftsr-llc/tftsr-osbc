@@ -6,8 +6,11 @@ package main
 //
 //	lost-server              a LoST server on the container's address, port 3100; the latitude asked about picks the answer; each query is appended
 //	                         to /work/lost.log
+//	loc-server               a location server (TLS, the certificate of /work/tls/trunk) on the container's address, port 3101: /loc/LAT answers a PIDF-LO of that
+//	                         latitude, /loc/redirect a redirect, /loc/junk HTML; each request is appended to /work/loc.log
 //	fake-sidecar:MODE        listens where the sidecar does: hang, garbage, evil (a trunk that is not configured), error (500), slow (1.5 s, then psap-b)
-//	lost-call:RURI:LOCATION  one call; RURI: urn, fire, test, number, callback; LOCATION: geo=LAT, pidf=LAT, big=LAT, none. Prints which trunk it
+//	lost-call:RURI:LOCATION  one call; RURI: urn, fire, test, number, callback; LOCATION: geo=LAT, pidf=LAT, big=LAT, ref=LAT (a reference to the location
+//	                         server), refother=LAT (the same at a port nobody lists), refgeo=LAT (a geo URI and a reference), none. Prints which trunk it
 //	                         reached and how the call went
 //	i3-ids:CASE              one emergency call with the Call-Info headers of CASE (i3ids.go); prints the Call-Info of the INVITE the trunk gets
 //	i3-call:CASE             one whole call, with the copies the SBC sent to the logging service's port (i3call.go)
@@ -24,6 +27,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +45,7 @@ const (
 	psapBPort      = 5081
 	psapRPort      = 5082
 	psapCPort      = 5084 // the fourth trunk, used by the lab test only
+	locServerPort  = 3101
 )
 
 var latitude = regexp.MustCompile(`<(?:\w+:)?pos[^>]*>\s*([0-9]+)`)
@@ -192,6 +197,12 @@ func (e *env) lostInvite(c *call, kind, loc string) string {
 	switch how {
 	case "geo":
 		extra += "Geolocation: <geo:" + lat + ",1>\r\nGeolocation-Routing: yes\r\n"
+	case "ref":
+		extra += fmt.Sprintf("Geolocation: <https://%s:%d/loc/%s>\r\nGeolocation-Routing: yes\r\n", e.ip, locServerPort, lat)
+	case "refother":
+		extra += fmt.Sprintf("Geolocation: <https://%s:%d/loc/%s>\r\nGeolocation-Routing: yes\r\n", e.ip, locServerPort+1, lat)
+	case "refgeo":
+		extra += fmt.Sprintf("Geolocation: <geo:%s,1>, <https://%s:%d/loc/other>\r\nGeolocation-Routing: yes\r\n", lat, e.ip, locServerPort)
 	case "pidf", "big":
 		filler := ""
 		if how == "big" {
@@ -556,4 +567,39 @@ func (e *env) lostScenario(name string) (string, bool) {
 		return e.lostOverflow(rest), true
 	}
 	return "", false
+}
+
+// locServer is a location server over TLS (RFC 6753): the path says what it answers.
+func locServer(ip string) error {
+	cert, err := tls.LoadX509KeyPair(workDir+"/tls/trunk.crt", workDir+"/tls/trunk.key")
+	if err != nil {
+		return err
+	}
+	var mu sync.Mutex
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if f, err := os.OpenFile(workDir+"/loc.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil { //nolint:gosec // the test reads it from outside the container
+			cert := "no"
+			if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+				cert = "yes"
+			}
+			_, _ = fmt.Fprintf(f, "%s %s accept=%s cert=%s\n", r.Method, r.URL.Path, r.Header.Get("Accept"), cert)
+			_ = f.Close()
+		}
+		mu.Unlock()
+		lat := strings.TrimPrefix(r.URL.Path, "/loc/")
+		switch lat {
+		case "redirect":
+			http.Redirect(w, r, "/loc/10", http.StatusTemporaryRedirect)
+		case "junk":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html>not a location</html>")
+		default:
+			w.Header().Set("Content-Type", "application/pidf+xml")
+			_, _ = io.WriteString(w, pidfLO(lat, ""))
+		}
+	})
+	srv := &http.Server{Addr: net.JoinHostPort(ip, strconv.Itoa(locServerPort)), Handler: h, ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}}
+	return srv.ListenAndServeTLS("", "")
 }
