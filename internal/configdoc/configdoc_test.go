@@ -50,8 +50,8 @@ func full() config.Config {
 	c.Trunks = []config.Trunk{
 		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
-		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
-		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
+		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
+		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 	}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "psap", Prefix: "911", Trunk: "psap-1"}}
 	c.Security = config.Security{AllowedSources: []string{"198.51.100.0/24"}, Limits: config.Limits{UnknownInvitePerSec: 5, TrustedInvitePerSec: 50, GlobalInvitePerSec: 200, BanSeconds: 60, TCPPerSource: 20, SharedMemoryMB: 64}}
@@ -852,6 +852,23 @@ func TestAnExportMadeBeforeLocationByReferenceStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.LoST == nil || len(res.Config.LoST.DereferenceHosts) != 0 {
 		t.Fatalf("%v %+v", err, res.Config.LoST)
+	}
+}
+
+// The golden document of the format before trunks had allowed_codecs still imports, and leaves them empty.
+func TestAnExportMadeBeforeAllowedCodecsStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_codecs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range res.Config.Trunks {
+		if len(tr.AllowedCodecs) != 0 {
+			t.Fatalf("trunk %s: %v", tr.Name, tr.AllowedCodecs)
+		}
 	}
 }
 

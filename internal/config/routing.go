@@ -84,6 +84,9 @@ func (c Config) validateDestinations(r RoutingRule, trunks map[string]Trunk) err
 		}
 		// a call that is moved on keeps its media session, so the next destination has to be offered the same media
 		first := trunks[r.To[0]]
+		if !sameCodecs(t.AllowedCodecs, first.AllowedCodecs) {
+			return bad("routing rule %q: trunks %q and %q differ in allowed_codecs, so a call cannot move between them", r.Name, first.Name, n)
+		}
 		if t.MediaSecurity != first.MediaSecurity || t.MediaOf(c) != first.MediaOf(c) || isV6(t.Local(c.Listen)) != isV6(first.Local(c.Listen)) {
 			return bad("routing rule %q: trunks %q and %q differ in media security, media address or address family, so a call cannot move between them", r.Name, first.Name, n)
 		}
