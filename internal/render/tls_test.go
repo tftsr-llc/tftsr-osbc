@@ -495,7 +495,7 @@ func TestACRLIsNamedOnlyForAContextWithAKeptList(t *testing.T) {
 
 // optional offers what required offers: the mode is not in the flags (which the relay reads and a codec name could imitate) but in a dialog variable.
 func TestOptionalMediaSecurityOffersWhatRequiredOffersAndTheModeIsADialogVariable(t *testing.T) {
-	if o, r := mediaFlags(config.Trunk{MediaSecurity: "optional"}), mediaFlags(config.Trunk{MediaSecurity: "required"}); o != r {
+	if o, r := mediaFlags(config.Trunk{MediaSecurity: "optional"}, false), mediaFlags(config.Trunk{MediaSecurity: "required"}, false); o != r {
 		t.Errorf("optional %q, required %q", o, r)
 	}
 	c := withTLS()
@@ -548,11 +548,11 @@ func TestTheScriptRefusesAKeyInTheCallersSDPOverAnUnencryptedTransport(t *testin
 // (what the relay would add on its own are keys of its own), and so is a caller that is not on TLS.
 func TestNoKeysAreWrittenTowardAClearTransport(t *testing.T) {
 	for _, tr := range []string{"udp", "tcp"} {
-		if f := mediaFlags(config.Trunk{Transport: tr}); f != "transport-protocol=RTP/AVP" {
+		if f := mediaFlags(config.Trunk{Transport: tr}, false); f != "transport-protocol=RTP/AVP" {
 			t.Errorf("%s trunk with no media_security: %q", tr, f)
 		}
 	}
-	if f := mediaFlags(config.Trunk{Transport: "tls"}); f != "" {
+	if f := mediaFlags(config.Trunk{Transport: "tls"}, false); f != "" {
 		t.Errorf("a TLS trunk with no media_security is left alone: %q", f)
 	}
 	r := mustRender(t, withTLS())
@@ -585,5 +585,22 @@ func TestTheKeyCheckFailsClosedAndReadsTheBytes(t *testing.T) {
 	}
 	if i := strings.Index(js, "function osbc_keys()"); i < 0 || !strings.Contains(js[i:i+700], "bodyBytes()") {
 		t.Error("the key check does not read the body as bytes")
+	}
+}
+
+// A lab or a load test may need SRTP over a signalling that is not encrypted (the load generator measures SRTP calls over UDP). security.allow_clear_srtp_keys
+// restores the old behaviour: nothing is refused for its keys and nothing is forced to plain RTP. It is off unless set.
+func TestAllowClearSRTPKeysSwitchesTheKeyRulesOff(t *testing.T) {
+	if f := mediaFlags(config.Trunk{Transport: "udp"}, true); f != "" {
+		t.Errorf("flags with the option set: %q", f)
+	}
+	c := withTLS()
+	c.Security.AllowClearSRTPKeys = true
+	r := mustRender(t, c)
+	a := r["routes.cfg"] + r["kamailio.cfg"]
+	for _, bad := range []string{`jsdt_run("osbc_keys");`, `$dlg_var(cplain) = "1";`} {
+		if strings.Contains(a, bad) {
+			t.Errorf("%q is rendered with the option set", bad)
+		}
 	}
 }

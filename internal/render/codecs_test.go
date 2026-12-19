@@ -55,7 +55,7 @@ func TestTheCodecFlagsReachTheRelayInBothDirectionsOfTheTrunkLeg(t *testing.T) {
 
 // With SRTP and a list the flags are one string, SRTP first.
 func TestTheCodecFlagsFollowTheMediaSecurityFlags(t *testing.T) {
-	f := mediaFlags(config.Trunk{MediaSecurity: "required", AllowedCodecs: []string{"PCMU"}})
+	f := mediaFlags(config.Trunk{MediaSecurity: "required", AllowedCodecs: []string{"PCMU"}}, false)
 	if !strings.HasPrefix(f, "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80 codec-strip-all ") {
 		t.Errorf("flags: %q", f)
 	}

@@ -59,9 +59,11 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 	$dlg_var(codecs) = $var(codecs);
 	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
 	$dlg_var(cplain) = "0";
+{{- if not .ClearKeys}}
 	if ($pr != "tls" && $pr != "wss") {
 		$dlg_var(cplain) = "1";
 	}
+{{- end}}
 {{- if .Multi}}
 	$dlg_var(tsock) = $var(tsock);
 	$dlg_var(tloc) = $var(tloc);
@@ -1444,9 +1446,11 @@ request_route {
 	$dlg_var(codecs) = $var(codecs);
 	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
 	$dlg_var(cplain) = "0";
+{{- if not .ClearKeys}}
 	if ($pr != "tls" && $pr != "wss") {
 		$dlg_var(cplain) = "1";
 	}
+{{- end}}
 {{- if .Multi}}
 	# More than one listen address: the trunk's messages leave by the socket of its local address, the caller's by the one its INVITE came in on, for the
 	# whole dialog (the kernel's route would pick the address of the link, not the one the other side knows).
@@ -2491,6 +2495,7 @@ route[RELAY] {
 				}
 			}
 		}
+{{- if not .ClearKeys}}
 		# The caller's SDES keys are in its SDP: over UDP or TCP they would cross the network in the clear, so an SDP with a key line from the caller's side
 		# is refused unless the signalling is TLS.
 		if ($var(egress) == 0 && $pr != "tls" && $pr != "wss" && ((is_method("INVITE") && !has_totag()) || ($ft == $dlg(from_tag) && has_totag()))) {
@@ -2504,6 +2509,7 @@ route[RELAY] {
 				}
 			}
 		}
+{{- end}}
 		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
 		$var(cdc) = $dlg_var(codecs);
 		$var(cmode) = 0;
@@ -2976,6 +2982,7 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 			}
+{{- if not .ClearKeys}}
 			# What the caller answers to the trunk's own request holds its keys: refused unless it came over TLS (see route[RELAY])
 			if ($var(egress) == 0 && $ft != $dlg(from_tag) && $pr != "tls" && $pr != "wss") {
 				$var(clearkeys) = 1;
@@ -2988,6 +2995,7 @@ onreply_route[MEDIA_REPLY] {
 					}
 				}
 			}
+{{- end}}
 			# allowed_codecs: what the trunk offers (a late-offer call) or answers, and what a caller answers to the trunk's own re-INVITE, holds no audio codec the
 			# trunk does not allow; the relay would put a stripped list back, so the SDP is refused here like one it cannot take
 			if ($var(egress) == 0) {
@@ -3675,6 +3683,7 @@ type mainData struct {
 	TopoUDP, TopoTCP, TopoTLS                                             int    // the ports of that address, by transport (0: none)
 	LoSTOverflow                                                          bool   // a trunk other than the default one can be chosen by location: it may hand a call to the default trunk
 	RouteFailover                                                         bool   // a routing rule has several destinations
+	ClearKeys                                                             bool   // security.allow_clear_srtp_keys: SDES keys may cross a signalling that is not encrypted (lab and load tests)
 	Fork                                                                  bool   // a routing rule rings its destinations at once
 	ForkRPC                                                               bool   // the fork loads the JSON-RPC module itself
 	ForkWinner                                                            string // route[FORK_WIN]: what each trunk of a fork is to the call it answers
@@ -3850,6 +3859,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Rules = len(c.Routing) > 0
 	d.RouteFailover, d.RouteReplies = listFailover(c), failoverReplyTests(c.Routing)
 	d.Fork = forkOn(c)
+	d.ClearKeys = c.Security.AllowClearSRTPKeys
 	d.ForkRPC = d.Fork && !d.Failover // the module is loaded once, by the alternate addresses or by the fork
 	if d.Fork {
 		d.ForkWinner = forkWinner(c)
@@ -4364,7 +4374,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(cpsCheck(c, t))
 	b.WriteString(tlsGate(c, t))
 	b.WriteString(tlsSelection(t))
-	if f := mediaFlags(t); f != "" {
+	if f := mediaFlags(t, c.Security.AllowClearSRTPKeys); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
 	}
 	if t.MediaSecurity == "optional" {
