@@ -2938,6 +2938,11 @@ func main() {
 		fmt.Println("RESULT " + e.tlsMedia(parts[1], parts[2], parts[3], after))
 		return
 	}
+	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
+		offer, answer, _ := strings.Cut(rest, ":")
+		fmt.Println("RESULT " + e.codecCall(offer, answer))
+		return
+	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {
 		n, err := strconv.Atoi(count)
 		if err != nil || n < 1 || n > 20000 {
