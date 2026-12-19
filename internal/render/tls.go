@@ -147,11 +147,39 @@ func tlsSelection(t config.Trunk) string {
 // two-value enumeration; nothing from the configuration is copied into them. SDES is the key exchange (the keys are in the SDP,
 // so "required" is only valid on TLS); DTLS-SRTP is switched off because RTPEngine otherwise offers it first.
 func mediaFlags(t config.Trunk) string {
+	f := ""
 	switch t.MediaSecurity {
 	case "off":
-		return "transport-protocol=RTP/AVP"
+		f = "transport-protocol=RTP/AVP"
 	case "required":
-		return "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
+		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
 	}
-	return ""
+	if c := codecFlags(t); c != "" {
+		if f != "" {
+			f += " "
+		}
+		f += c
+	}
+	return f
+}
+
+// codecsAlwaysKept are the encodings an allowed_codecs list does not govern: it limits the audio codecs, and what rides beside them (DTMF events, comfort noise,
+// redundancy, real-time text, video and its repair streams) crosses as it is.
+var codecsAlwaysKept = []string{"telephone-event", "CN", "red", "t140", "H264", "H265", "VP8", "VP9", "AV1", "H263", "H263-1998", "H263-2000", "ulpfec", "flexfec", "rtx"}
+
+// codecFlags returns the RTPEngine flags that take every codec out but the trunk's allowed ones and codecsAlwaysKept; empty for a trunk with no list. The names
+// were checked by the configuration (letters, digits, dot, dash, underscore), so nothing needs escaping.
+func codecFlags(t config.Trunk) string {
+	if len(t.AllowedCodecs) == 0 {
+		return ""
+	}
+	flags := []string{"codec-strip-all"}
+	seen := map[string]bool{}
+	for _, n := range append(append([]string(nil), t.AllowedCodecs...), codecsAlwaysKept...) {
+		if k := strings.ToLower(n); !seen[k] {
+			seen[k] = true
+			flags = append(flags, "codec-except-"+n)
+		}
+	}
+	return strings.Join(flags, " ")
 }

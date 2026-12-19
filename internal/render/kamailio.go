@@ -54,6 +54,7 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 {{- end}}
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(msflags) = $var(msflags);
+	$dlg_var(cflags) = $var(cflags);
 {{- if .Multi}}
 	$dlg_var(tsock) = $var(tsock);
 	$dlg_var(tloc) = $var(tloc);
@@ -1431,6 +1432,7 @@ request_route {
 {{- end}}
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
 	$dlg_var(msflags) = $var(msflags);
+	$dlg_var(cflags) = $var(cflags);
 {{- if .Multi}}
 	# More than one listen address: the trunk's messages leave by the socket of its local address, the caller's by the one its INVITE came in on, for the
 	# whole dialog (the kernel's route would pick the address of the link, not the one the other side knows).
@@ -2364,6 +2366,9 @@ route[RELAY] {
 		$var(ms) = $var(msflags);
 	} else if ($ft == $dlg(from_tag)) {
 		$var(ms) = $dlg_var(msflags);
+	} else if (has_totag()) {
+		# the trunk's own request: only the codec limit of the trunk applies (the media security is what the SBC offers it)
+		$var(ms) = $dlg_var(cflags);
 	}
 	if ($var(ms) != $null && $var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
@@ -2920,6 +2925,9 @@ onreply_route[MEDIA_REPLY] {
 				# the session of an emergency call is labelled here too: a late-offer call (no SDP in the INVITE) gets its session from this answer, and
 				# a restart before the ACK must not leave it unlabelled for osbc-reaper
 				$var(rf) = "replace-origin ICE=remove";
+				if ($dlg_var(cflags) != $null && $dlg_var(cflags) != "") {
+					$var(rf) = $var(rf) + " " + $dlg_var(cflags);
+				}
 				if ($dlg_var(emergency) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";
 				}
@@ -4218,7 +4226,7 @@ func dispatchInit(c config.Config) string {
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
 	var b strings.Builder
-	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(failover) = 0;\n")
+	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(cflags) = \"\";\n\t$var(failover) = 0;\n")
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
@@ -4271,6 +4279,9 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(tlsSelection(t))
 	if f := mediaFlags(t); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
+	}
+	if f := codecFlags(t); f != "" {
+		fmt.Fprintf(&b, "\t\t$var(cflags) = \"%s\";\n", f)
 	}
 	if c.MSRP != nil && t.MSRP {
 		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows
