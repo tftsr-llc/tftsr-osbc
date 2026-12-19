@@ -136,7 +136,7 @@ func TestTLSValidateRejects(t *testing.T) {
 		// SRTP keys travel in the SDP (SDES): only over a signalling channel that is encrypted
 		"srtp required on a udp trunk":     func(c *Config) { c.Trunks[0].MediaSecurity = "required" },
 		"srtp required on a tcp trunk":     func(c *Config) { c.Trunks[0].Transport = "tcp"; c.Trunks[0].MediaSecurity = "required" },
-		"unknown media security":           func(c *Config) { c.Trunks[1].MediaSecurity = "optional" },
+		"unknown media security":           func(c *Config) { c.Trunks[1].MediaSecurity = "sometimes" },
 		"media security with injection":    func(c *Config) { c.Trunks[1].MediaSecurity = `required"; exit; "` },
 		"media security in the wrong case": func(c *Config) { c.Trunks[1].MediaSecurity = "Required" },
 		// verify_client means nothing on a context the listener does not use
