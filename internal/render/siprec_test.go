@@ -90,12 +90,16 @@ func TestRecordMarksTheDialogAndListsTheAnsweredCall(t *testing.T) {
 		},
 	} {
 		a := recordScript(t, mut)
+		mark := "rec"
+		if name == "a rule" {
+			mark = "recrule"
+		}
 		for _, want := range []string{
 			`modparam("htable", "htable", "recq=>`,
-			`$var(rec) = 1;`,
+			`$var(` + mark + `) = 1;`,
 			`$dlg_var(rec) = "1";`,
-			`if ($dlg_var(rec) == "1") {`,
-			`$sht(recq=>$dlg_var(ckey)) = $ci;`,
+			`if ($dlg_var(rec) == "1" && $dlg_var(endcall) != "1") {`,
+			`$sht(recq=>$dlg_var(ckey)) = $dlg(from_tag) + " " + $dlg(callid);`,
 			`$sht(recq=>$dlg_var(ckey)) = $null;`,
 			`$sht(recq=>$var(ckey)) = $null;`,
 		} {
@@ -117,5 +121,30 @@ func TestTheRecordMarkOfADialogIsNeverCleared(t *testing.T) {
 	a := recordScript(t, func(c *config.Config) { c.Trunks[0].Record = true })
 	if strings.Contains(a, `$dlg_var(rec) = $var(rec);`) || strings.Contains(a, `$dlg_var(rec) = "0";`) {
 		t.Error("the dialog's mark is overwritten by a dispatch")
+	}
+}
+
+// What the list holds is the dialog's own Call-ID and From-tag, never the Call-ID of the message that confirmed it (a trunk's 200 may carry another), and a call
+// that is being ended for a mismatch is not listed.
+func TestTheListedCallIsTheDialogsOwnAndNotAnEndedOne(t *testing.T) {
+	a := recordScript(t, func(c *config.Config) { c.Trunks[0].Record = true })
+	if strings.Contains(a, "recq=>$dlg_var(ckey)) = $ci;") {
+		t.Error("the listed Call-ID is that of the message")
+	}
+	if !strings.Contains(a, `if ($dlg_var(rec) == "1" && $dlg_var(endcall) != "1") {`) {
+		t.Error("a call that is being ended is listed")
+	}
+}
+
+// The mark of a rule is kept apart from the one of a trunk: a destination that is passed over (route[NEXT_TRUNK] resets the trunk's mark) does not take the
+// rule's away, and a rule's mark is reset where the rules run, not in a later message.
+func TestARulesRecordMarkSurvivesADestinationThatIsPassedOver(t *testing.T) {
+	a := recordScript(t, func(c *config.Config) {
+		c.Routing = []config.RoutingRule{{Name: "rec", Prefix: "1555", To: []string{c.Trunks[0].Name}, Record: true}}
+	})
+	for _, want := range []string{`$var(recrule) = 1;`, `$var(recrule) = 0;`, `if ($var(rec) == 1 || $var(recrule) == 1) {`} {
+		if !strings.Contains(a, want) {
+			t.Errorf("%q is not rendered", want)
+		}
 	}
 }

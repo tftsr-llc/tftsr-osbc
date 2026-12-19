@@ -66,6 +66,8 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "invalid", "the Call-ID is not usable")
 			return
 		}
+		// an administrator's end is kept: a call a rule marks is not recorded again while it stands
+		c.Svc.Hold(id)
 		if err := c.Svc.Stop(r.Context(), id); err != nil {
 			if errors.Is(err, ErrNotRecorded) {
 				fail(w, http.StatusNotFound, "not_recorded", err.Error())

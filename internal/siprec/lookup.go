@@ -17,7 +17,7 @@ var ErrNoCall = errors.New("siprec: no answered call has that Call-ID")
 const dialogConfirmed = 4
 
 func callIDOK(id string) bool {
-	if id == "" || len(id) > 256 {
+	if id == "" || len(id) > 1024 { // the SBC takes a Call-ID of up to 1024 bytes
 		return false
 	}
 	for i := 0; i < len(id); i++ {
@@ -61,11 +61,15 @@ func Lookup(rpc binrpc.RPC, callID string) (Request, error) {
 		if v := one.String("i3c"); v != "" {
 			r.NENACall = v
 		}
+		if one.String("emergency") == "1" {
+			r.DialogEmergency = true // the script marked the call (a number it takes for an emergency, or the NENA marker of its source)
+		}
 		if v := one.String("i3i"); v != "" {
 			r.Incident = v
 		}
 	}
-	r.Emergency = r.NENACall != "" || r.Incident != "" || emergencyURI(r.Callee)
+	r.DialogEmergency = r.DialogEmergency || r.NENACall != "" || r.Incident != ""
+	r.Emergency = r.DialogEmergency || emergencyURI(r.Callee)
 	return r, nil
 }
 
@@ -86,21 +90,31 @@ func emergencyURI(uri string) bool {
 	return false
 }
 
-// PendingTable is the signalling service's table of the Call-IDs of answered calls a rule marked for recording (the script writes it when the call is
-// answered and clears it when the call ends).
+// PendingTable is the signalling service's table of the answered calls a rule marked for recording (the script writes it when the call is answered and clears
+// it when the call ends): the value is the dialog's From-tag and Call-ID, with a blank between.
 const PendingTable = "recq"
 
-// PendingCalls reads that table and nothing else: the values that are usable Call-IDs, once each, at most maxPending of them.
-func PendingCalls(rpc binrpc.RPC) ([]string, error) {
+// Pending is a marked call: its Call-ID and the From-tag of the conversation (a Call-ID used again by a new conversation has another).
+type Pending struct {
+	CallID  string `json:"call_id"`
+	FromTag string `json:"from_tag"`
+}
+
+// maxPendingBytes bounds what a list holds: the signalling service builds the whole reply in memory.
+const maxPendingBytes = 3 << 20
+
+// PendingCalls reads that table and nothing else: the values that are a tag and a usable Call-ID, once each, at most maxPending of them.
+func PendingCalls(rpc binrpc.RPC) ([]Pending, error) {
 	values, err := rpc("htable.dump", PendingTable)
 	if err != nil {
 		return nil, fmt.Errorf("siprec: the marked calls were not listed: %w", err)
 	}
 	seen := map[string]bool{}
-	var out []string
+	var out []Pending
+	size := 0
 	var walk func(v any, depth int)
 	walk = func(v any, depth int) {
-		if depth > 8 || len(out) >= maxPending {
+		if depth > 8 || len(out) >= maxPending || size > maxPendingBytes {
 			return
 		}
 		switch x := v.(type) {
@@ -109,10 +123,12 @@ func PendingCalls(rpc binrpc.RPC) ([]string, error) {
 				walk(e, depth+1)
 			}
 		case binrpc.Struct:
-			if id, ok := entryValue(x); ok {
-				if callIDOK(id) && !seen[id] {
-					seen[id] = true
-					out = append(out, id)
+			if val, ok := entryValue(x); ok {
+				tag, id, found := strings.Cut(val, " ")
+				if found && callIDOK(id) && callIDOK(tag) && !seen[tag+" "+id] {
+					seen[tag+" "+id] = true
+					out = append(out, Pending{CallID: id, FromTag: tag})
+					size += len(val) + 64
 				}
 				return
 			}

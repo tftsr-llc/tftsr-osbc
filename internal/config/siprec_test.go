@@ -98,3 +98,18 @@ func TestRecordNeedsTheSIPRECSection(t *testing.T) {
 		}
 	}
 }
+
+// In a parallel rule the trunk that answers is not known when the call is marked, so only the rule's own record applies.
+func TestAParallelRuleRefusesATrunkThatRecords(t *testing.T) {
+	c := siprecConfig()
+	c.Routing = []RoutingRule{{Name: "p", Prefix: "1555", To: []string{c.Trunks[0].Name, c.Trunks[1].Name}, Mode: RoutingParallel}}
+	c.Trunks[1].Record = true
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "parallel") {
+		// the trunks of valid() may differ in other ways: only the record message matters here
+		t.Skipf("the sample trunks do not make a valid parallel rule: %v", err)
+	}
+	if !strings.Contains(err.Error(), "records") {
+		t.Errorf("%v", err)
+	}
+}

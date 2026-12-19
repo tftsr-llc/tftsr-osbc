@@ -101,7 +101,7 @@ func TestTheHelperAsksNothingButOneDialogList(t *testing.T) {
 
 func TestTheClientRefusesALongOrUnsafeCallID(t *testing.T) {
 	path, asked := serve(t, rpcOf())
-	for _, id := range []string{"", "a b", "a\nb", strings.Repeat("a", 300)} {
+	for _, id := range []string{"", "a b", "a\nb", strings.Repeat("a", 1100)} {
 		if _, err := (LookupClient{Path: path}).Find(id); err == nil {
 			t.Errorf("%q accepted", id)
 		}
@@ -131,13 +131,17 @@ func TestTheHelperListsTheCallsMarkedForRecording(t *testing.T) {
 	var args [][]any
 	path, asked := serve(t, func(m string, a ...any) ([]any, error) {
 		args = append(args, append([]any{m}, a...))
-		return htableDump("c-1", "c-2", "bad id", ""), nil
+		return htableDump("ft1 c-1", "ft2 c-2", "ft3 bad id", "", "noblank"), nil
 	})
-	ids, err := LookupClient{Path: path}.Pending(context.Background())
+	got, err := LookupClient{Path: path}.Pending(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(ids, ",") != "c-1,c-2" {
+	var ids []string
+	for _, p := range got {
+		ids = append(ids, p.CallID+"/"+p.FromTag)
+	}
+	if strings.Join(ids, ",") != "c-1/ft1,c-2/ft2" {
 		t.Fatalf("ids %q (a value that is not a usable Call-ID is left out)", ids)
 	}
 	if len(asked()) != 1 || asked()[0] != "htable.dump" || len(args[0]) != 2 || args[0][1] != "recq" {

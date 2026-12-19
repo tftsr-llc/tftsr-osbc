@@ -102,7 +102,7 @@ func TestARequestIsCheckedBeforeAnythingIsDialled(t *testing.T) {
 		"no from tag":    func(r *Request) { r.FromTag = "" },
 		"no to tag":      func(r *Request) { r.ToTag = "" },
 		"no caller":      func(r *Request) { r.Caller = "" },
-		"a long id":      func(r *Request) { r.CallID = strings.Repeat("a", 300) },
+		"a long id":      func(r *Request) { r.CallID = strings.Repeat("a", 1100) },
 		"a control char": func(r *Request) { r.CallID = "a\x00b" },
 	} {
 		r := req()

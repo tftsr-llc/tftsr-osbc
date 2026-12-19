@@ -75,7 +75,7 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 			}
 		}
 		if r.Record {
-			b.WriteString("\t\t$var(rec) = 1;\n")
+			b.WriteString("\t\t$var(recrule) = 1;\n")
 		}
 		b.WriteString("\t\t$var(found) = 1;\n\t}\n")
 	}

@@ -25,10 +25,10 @@ type lookupQuestion struct {
 }
 
 type lookupAnswer struct {
-	Request *Request `json:"request,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	NoCall  bool     `json:"no_call,omitempty"`
-	CallIDs []string `json:"call_ids,omitempty"`
+	Request *Request  `json:"request,omitempty"`
+	Error   string    `json:"error,omitempty"`
+	NoCall  bool      `json:"no_call,omitempty"`
+	Pending []Pending `json:"pending,omitempty"`
 }
 
 const (
@@ -87,7 +87,7 @@ func answer(c net.Conn, rpc binrpc.RPC) {
 		if err != nil {
 			out = lookupAnswer{Error: err.Error()}
 		} else {
-			out = lookupAnswer{CallIDs: ids}
+			out = lookupAnswer{Pending: ids}
 		}
 		_ = json.NewEncoder(c).Encode(out)
 		return
@@ -146,7 +146,7 @@ func (lc LookupClient) FindContext(ctx context.Context, callID string) (Request,
 }
 
 // Pending asks for the Call-IDs of the answered calls the configuration marked for recording.
-func (lc LookupClient) Pending(ctx context.Context) ([]string, error) {
+func (lc LookupClient) Pending(ctx context.Context) ([]Pending, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
@@ -165,5 +165,5 @@ func (lc LookupClient) Pending(ctx context.Context) ([]string, error) {
 	if a.Error != "" {
 		return nil, errors.New(a.Error)
 	}
-	return a.CallIDs, nil
+	return a.Pending, nil
 }

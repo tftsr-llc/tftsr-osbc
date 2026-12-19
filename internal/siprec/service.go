@@ -25,6 +25,9 @@ type Request struct {
 	Incident string `json:"incident,omitempty"`
 	// Emergency marks an emergency call: it is recorded past the limit, and a failure to record never refuses it.
 	Emergency bool `json:"emergency,omitempty"`
+	// DialogEmergency is whether the dialog itself says it is an emergency call (the NENA identifiers, or the script's own mark), as opposed to the To header
+	// alone, which the caller writes. A recording that nobody asked for by hand is judged by this.
+	DialogEmergency bool `json:"dialog_emergency,omitempty"`
 }
 
 // Status is the state of one call's recording.
@@ -50,6 +53,7 @@ type Service struct {
 
 	mu    sync.Mutex
 	recs  map[string]*entry
+	held  map[string]bool // calls whose recording an administrator ended
 	stats Stats
 }
 
@@ -83,7 +87,7 @@ type entry struct {
 // lostSignaller is a recording that can say its server ended the session.
 type lostSignaller interface{ Lost() <-chan struct{} }
 
-const maxField = 512
+const maxField = 1024
 
 func fieldOK(v string) bool {
 	if v == "" || len(v) > maxField {
@@ -302,4 +306,41 @@ func (s *Service) Active() []Status {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CallID < out[j].CallID })
 	return out
+}
+
+// Hold remembers that an administrator ended the recording of a call: the watcher does not start it again while the call stands (until Release).
+func (s *Service) Hold(callID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held == nil {
+		s.held = map[string]bool{}
+	}
+	if len(s.held) < 100000 {
+		s.held[callID] = true
+	}
+}
+
+// Held says whether an administrator ended the recording of the call.
+func (s *Service) Held(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[callID]
+}
+
+// Release forgets the hold of a call that is gone.
+func (s *Service) Release(callID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.held, callID)
+}
+
+// ReleaseUnlisted forgets the holds of the calls that are not in the set: those calls are gone.
+func (s *Service) ReleaseUnlisted(listed map[string]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.held {
+		if !listed[id] {
+			delete(s.held, id)
+		}
+	}
 }
