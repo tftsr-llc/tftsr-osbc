@@ -903,6 +903,10 @@ type Security struct {
 	// against its source's flood limit.
 	AllowedSources []string `json:"allowed_sources,omitempty"`
 	Limits         Limits   `json:"limits"`
+	// AllowClearSRTPKeys lets SDES keys cross a signalling that is not encrypted: by default an SDP with a key line from a caller on UDP or TCP is refused, and
+	// the SBC offers plain RTP toward a caller or a trunk on such a transport. Only for a lab or a load test (the load generator measures SRTP over UDP); the keys
+	// can be read on the wire.
+	AllowClearSRTPKeys bool `json:"allow_clear_srtp_keys,omitempty"`
 }
 
 // Limits are per-second request limits and capacity settings. A zero value means the default.

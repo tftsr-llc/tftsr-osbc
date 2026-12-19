@@ -449,6 +449,18 @@ function codecsOK(body, allowed, every) {
   return 1;
 }
 
+// A key line (a=crypto for SDES, a=key-mgmt, a k= line) in an SDP that came over a transport that is not encrypted: the keys would be readable on the wire. The test is loose on purpose
+// (a line after a CR or an LF, spaces around the equals sign, any case) and a failure of it counts as a key.
+function osbc_keys() {
+  var k = 1, b;
+  try {
+    b = bodyBytes();
+    if (b !== null) { k = /(^|[\r\n])[ \t]*(a[ \t]*=[ \t]*(crypto|key-mgmt)|k[ \t]*=)/i.test(b) ? 1 : 0; }
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(clearkeys)", k);
+  return 1;
+}
+
 function osbc_codecs() {
   var ok = 0;
   try { ok = codecsOK(KSR.pv.get("$rb"), String(KSR.pv.get("$var(cdc)")).toLowerCase(), KSR.pv.get("$var(cmode)") === 1); } catch (e) { warn("osbc-egress: " + e + "\n"); }

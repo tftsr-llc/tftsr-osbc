@@ -39,7 +39,7 @@ func TestTheCodecFlagsReachTheRelayInBothDirectionsOfTheTrunkLeg(t *testing.T) {
 	all := r["routes.cfg"] + r["kamailio.cfg"]
 	for _, want := range []string{
 		`$var(cflags) = "codec-strip-all codec-except-av1`,
-		`$var(msflags) = "codec-strip-all codec-except-av1`, // the caller's requests to the trunk
+		`$var(msflags) = "transport-protocol=RTP/AVP codec-strip-all codec-except-av1`, // the caller's requests to the trunk
 		`$dlg_var(cflags) = $var(cflags);`,
 		`$var(ms) = $dlg_var(cflags);`,                  // the trunk's own requests
 		`$var(rf) = $var(rf) + " " + $dlg_var(cflags);`, // the replies
@@ -55,7 +55,7 @@ func TestTheCodecFlagsReachTheRelayInBothDirectionsOfTheTrunkLeg(t *testing.T) {
 
 // With SRTP and a list the flags are one string, SRTP first.
 func TestTheCodecFlagsFollowTheMediaSecurityFlags(t *testing.T) {
-	f := mediaFlags(config.Trunk{MediaSecurity: "required", AllowedCodecs: []string{"PCMU"}})
+	f := mediaFlags(config.Trunk{MediaSecurity: "required", AllowedCodecs: []string{"PCMU"}}, false)
 	if !strings.HasPrefix(f, "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80 codec-strip-all ") {
 		t.Errorf("flags: %q", f)
 	}

@@ -215,9 +215,29 @@ func TestRequiredMediaSecurityRefusesAnAnswerThatIsNotSRTP(t *testing.T) {
 	}
 }
 
-func TestOffMediaSecurityDecryptsAnSRTPCallerTowardTheTrunk(t *testing.T) {
-	got := media(t, "off", "srtp", "rtp", "-")
-	mustContain(t, got, "trunk_proto=RTP_AVP", "trunk_suites= ", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_SAVP", "caller_suites=AES_CM_128_HMAC_SHA1_80 ")
+// SDES keys offered by a caller over UDP are refused: they would cross the network in the clear. Nothing reaches the trunk.
+func TestAnSRTPOfferOverUDPIsRefused(t *testing.T) {
+	for _, ms := range []string{"off", "", "required"} {
+		got := media(t, ms, "srtp", "rtp", "-")
+		mustContain(t, got, "trunk=none", "caller_status=SIP/2.0_488")
+	}
+}
+
+// Over TLS the keys are protected: an SRTP caller is decrypted toward a plain trunk, and the call is answered with SRTP.
+func TestOffMediaSecurityDecryptsAnSRTPCallerOverTLSTowardTheTrunk(t *testing.T) {
+	cfg := func(c *config.Config) {
+		listenerConfig("optional")(c)
+		c.Classification = []config.ClassificationRule{{Name: "esrp", Action: config.ClassAllow, TLSPeerName: "esrp.test"}}
+	}
+	s := startSBCPrepared(t, cfg, nil, prepPKI(t))
+	got := s.probe("tls-invite-peer@srtp")
+	mustContain(t, got, "trunk=INVITE", "trunk_proto=RTP_AVP") // the trunk is on UDP: it is given plain RTP, never keys of the relay's own
+	if strings.Contains(got, "488") {
+		t.Errorf("an SRTP offer over TLS was refused: %q", got)
+	}
+	if plain := s.probe("tls-invite-peer"); !strings.Contains(plain, "trunk=INVITE") {
+		t.Errorf("a plain offer over TLS was not routed: %q", plain)
+	}
 }
 
 // Left out, media_security changes nothing: a plain offer reaches the trunk as plain.
@@ -464,4 +484,13 @@ func TestAnAnswerWithNoActiveStreamIsRefused(t *testing.T) {
 // A late-offer call (the trunk makes the offer) to an optional trunk that offers plain RTP: the caller's answer must not turn it into SRTP.
 func TestOptionalMediaSecurityOnALateOfferThatTheTrunkMakesPlain(t *testing.T) {
 	mustContain(t, media(t, "optional", "none", "rtp", "-"), "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+}
+
+// A late-offer call from a UDP caller to an SRTP trunk: the trunk's offer reaches the caller as plain RTP (no keys of the relay's on a clear transport), the
+// caller's plain answer is taken, and the call stands.
+func TestALateOfferFromAClearCallerToAnSRTPTrunkIsAnsweredPlain(t *testing.T) {
+	got := media(t, "required", "none", "srtp", "-")
+	mustContain(t, got, "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP", "caller_suites= ")
+	s := startSBCPrepared(t, mediaConfig("required"), nil, prepPKI(t))
+	mustContain(t, s.probe("tls-media:none:srtp:-:bye"), "bye_to_trunk=true") // the caller's ACK was taken: the call stands and its BYE reaches the trunk
 }

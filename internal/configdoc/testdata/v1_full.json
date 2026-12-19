@@ -345,7 +345,8 @@
         "ban_seconds": 60,
         "tcp_per_source": 20,
         "shared_memory_mb": 64
-      }
+      },
+      "allow_clear_srtp_keys": true
     },
     "siprec": {
       "servers": [

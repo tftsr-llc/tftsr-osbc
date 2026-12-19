@@ -147,11 +147,16 @@ func tlsSelection(t config.Trunk) string {
 // mediaFlags returns the RTPEngine flags for the offer sent to a trunk, from its media_security. These are fixed words of a
 // two-value enumeration; nothing from the configuration is copied into them. SDES is the key exchange (the keys are in the SDP,
 // so "required" is only valid on TLS); DTLS-SRTP is switched off because RTPEngine otherwise offers it first.
-func mediaFlags(t config.Trunk) string {
+func mediaFlags(t config.Trunk, clearKeys bool) string {
 	f := ""
 	switch t.MediaSecurity {
 	case "off":
 		f = "transport-protocol=RTP/AVP"
+	case "":
+		// left out: the media is as the caller sent it, but the relay would write keys of its own for an SRTP offer, and over UDP or TCP they would be read on the wire
+		if !clearKeys && (t.Transport == "udp" || t.Transport == "tcp") {
+			f = "transport-protocol=RTP/AVP"
+		}
 	case "required", "optional":
 		// optional is offered like required; what differs is what the script accepts back, and that is kept in the dialog ($dlg_var(smode)), not in these flags
 		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"

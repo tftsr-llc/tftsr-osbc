@@ -97,7 +97,7 @@ func (e *env) tlsListener() string {
 
 // tlsInvite: an initial INVITE over TLS from 127.0.0.1, which is no trunk address, with the named client certificate (or none). The result is the
 // first final answer the caller gets, if any, and what the trunk saw.
-func (e *env) tlsInvite(clientCert string) string {
+func (e *env) tlsInvite(clientCert, sdpKind string) string {
 	roots, err := loadPool("ca.pem")
 	if err != nil {
 		return "error:" + err.Error()
@@ -119,6 +119,9 @@ func (e *env) tlsInvite(clientCert string) string {
 	}
 	defer func() { _ = conn.Close() }()
 	_, msg := e.invite("tl" + clientCert)
+	if sdpKind != "" {
+		msg = withBody(msg, mediaSDP(e.ip, 40000, sdpKind))
+	}
 	if _, err := conn.Write([]byte(strings.Replace(msg, "SIP/2.0/UDP", "SIP/2.0/TLS", 1))); err != nil {
 		return "error:" + err.Error()
 	}
@@ -138,11 +141,13 @@ func (e *env) tlsInvite(clientCert string) string {
 		}
 	}
 	// this call only: an earlier probe's unanswered INVITE is still being retransmitted to the trunk's address
-	saw := "none"
-	if e.trunk.recvMatching(1500*time.Millisecond, forCall("tl"+clientCert, isRequest("INVITE"))) != "" {
+	saw, proto := "none", ""
+	if inv := e.trunk.recvMatching(1500*time.Millisecond, forCall("tl"+clientCert, isRequest("INVITE"))); inv != "" {
 		saw = "INVITE"
+		p, suites, _ := describeSDP(inv)
+		proto = fmt.Sprintf(" trunk_proto=%s trunk_suites=%s", strings.ReplaceAll(p, "/", "_"), strings.Join(suites, ","))
 	}
-	return fmt.Sprintf("resp=%s trunk=%s", resp, saw)
+	return fmt.Sprintf("resp=%s trunk=%s%s", resp, saw, proto)
 }
 
 // trunkSrv plays a TLS trunk on the trunk port. The SBC probes a TLS trunk with an OPTIONS before it routes a call there (it

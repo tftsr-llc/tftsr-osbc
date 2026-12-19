@@ -88,6 +88,7 @@ func loadSBC(t *testing.T, mediaSecurity string) *sbc {
 		c.Security.Limits = config.Limits{TrustedInvitePerSec: 5000, GlobalInvitePerSec: 5000}
 		c.RTPEngine.MediaAddresses = []string{s.ip}
 		c.Trunks[0].MediaSecurity = mediaSecurity
+		c.Security.AllowClearSRTPKeys = true // the generator sends its SRTP over UDP
 	}, nil, nil)
 	return s
 }
