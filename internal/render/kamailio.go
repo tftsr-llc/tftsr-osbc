@@ -2474,6 +2474,7 @@ route[RELAY] {
 		}
 		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
 		$var(cdc) = $dlg_var(codecs);
+		$var(cmode) = 0;
 		if (is_method("INVITE") && !has_totag()) {
 			$var(cdc) = $var(codecs);
 		}
@@ -2936,6 +2937,23 @@ onreply_route[MEDIA_REPLY] {
 					route(LOG_OK_R);
 					if ($var(logok) == 1) {
 						xlog("L_WARN", "answer from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+					}
+				}
+			}
+			# allowed_codecs: what the trunk offers (a late-offer call) or answers, and what a caller answers to the trunk's own re-INVITE, holds no audio codec the
+			# trunk does not allow; the relay would put a stripped list back, so the SDP is refused here like one it cannot take
+			if ($var(egress) == 0) {
+				$var(cdc) = $dlg_var(codecs);
+				$var(cmode) = 1;
+				if ($var(cdc) != $null && $var(cdc) != "") {
+					$var(codecok) = 0;
+					jsdt_run("osbc_codecs");
+					if ($var(codecok) != 1) {
+						$var(egress) = 1;
+						route(LOG_OK_R);
+						if ($var(logok) == 1) {
+							xlog("L_WARN", "answer from $si refused: an audio codec of it is not allowed on the trunk\n");
+						}
 					}
 				}
 			}

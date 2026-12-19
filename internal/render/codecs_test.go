@@ -75,7 +75,7 @@ func TestTheScriptRefusesACallWithNoAllowedAudioCodec(t *testing.T) {
 			t.Errorf("%q is not rendered", want)
 		}
 	}
-	if !strings.Contains(strings.Join(mapValues(r), "\n"), "function codecsOK(body, allowed)") {
+	if !strings.Contains(strings.Join(mapValues(r), "\n"), "function codecsOK(body, allowed, every)") {
 		t.Error("the script has no codec check")
 	}
 	if r := mustRender(t, codecConfig()); strings.Contains(r["routes.cfg"], "$var(codecs) = \",") {
@@ -109,5 +109,16 @@ func TestTheScriptChecksTheSDPOfAReplyToo(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("%q is not rendered", want)
 		}
+	}
+}
+
+// The script keeps its own copy of the always-kept names: it must be the config's list.
+func TestTheScriptKnowsTheSameAlwaysKeptCodecsAsTheConfig(t *testing.T) {
+	var want []string
+	for _, n := range config.CodecsAlwaysKept {
+		want = append(want, strings.ToLower(n))
+	}
+	if !strings.Contains(egressJS(base()), `var KEPT_CODECS = ",`+strings.Join(want, ",")+`,";`) {
+		t.Errorf("KEPT_CODECS of the script is not %v", want)
 	}
 }

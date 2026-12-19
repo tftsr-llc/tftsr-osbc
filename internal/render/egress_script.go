@@ -395,33 +395,54 @@ function srtpOK(body) {
   return media > 0 ? 1 : 0;
 }
 
-// allowed_codecs: does every active audio stream of this SDP offer at least one codec the trunk allows? A stream with none would be left empty by the relay (the
-// flags take the other codecs out), and the call is refused here instead, with 488. Read line by line like the checks above; the names are the rtpmap names, or
-// the static payload types' own. A line this reader cannot read refuses the SDP (fail closed). "allowed" is the lower-case list written ",pcmu,pcma,".
-var STATIC_PT = {"0": "pcmu", "3": "gsm", "4": "g723", "5": "dvi4", "6": "dvi4", "7": "lpc", "8": "pcma", "9": "g722", "10": "l16", "11": "l16",
-  "12": "qcelp", "14": "mpa", "15": "g728", "16": "dvi4", "17": "dvi4", "18": "g729"};
+// allowed_codecs: does every active audio stream of this SDP offer at least one codec the trunk allows? The relay does not leave a stream with none empty: it puts
+// the original list back, so the call is refused here instead, with 488. For an answer ("every") each codec of an active audio stream must be allowed (or ride
+// beside audio): a trunk's answer, or a caller's answer to the trunk's re-INVITE, with a codec outside the list is refused too. The reader is as strict as the relay
+// is loose and fails closed on whatever the two could read differently: lines end at LF only (as the relay's do), a payload type is a plain decimal number
+// (00 is not 0), a payload type mapped twice is refused, a control character in a name matches nothing, an active RTP stream of a kind other than audio, video or
+// text is refused (the strip applies to it too), and a boundary line of a multipart body ends the SDP (a line of another part is never credited to a stream).
+// "allowed" is the lower-case list written ",pcmu,pcma,".
+var STATIC_PT = {"0": "pcmu", "3": "gsm", "4": "g723", "5": "dvi4", "6": "dvi4", "7": "lpc", "8": "pcma", "9": "g722", "10": "l16", "11": "l16", "12": "qcelp",
+  "13": "cn", "14": "mpa", "15": "g728", "16": "dvi4", "17": "dvi4", "18": "g729"};
+var KEPT_CODECS = ",telephone-event,cn,red,t140,h264,h265,vp8,vp9,av1,h263,h263-1998,h263-2000,ulpfec,flexfec,rtx,";
 
-function codecsOK(body, allowed) {
-  var lines = body.split(SEP_FINE), media = [], cur = null, i, l, m, k, j, pts, ok;
+function codecsOK(body, allowed, every) {
+  var lines = body.split("\n"), media = [], cur = null, i, l, m, k, j, pts, n, ok, p;
   for (i = 0; i < lines.length; i++) {
-    l = lines[i].replace(/^[ \t]+/, "");
-    if (/^m=/i.test(l)) {
-      m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)(?:[ \t]+(.*))?$/.exec(l);
+    l = lines[i].replace(/\r$/, "");
+    if (l.substring(0, 2) === "--") { cur = null; continue; }
+    if (l.substring(0, 2) === "m=") {
+      m = /^m=([A-Za-z]+) (\d+)(?:\/\d+)? ([^ ]+)(?: (.*))?$/.exec(l);
       if (m === null) { return 0; }
-      cur = {audio: m[1].toLowerCase() === "audio", active: parseInt(m[2], 10) !== 0, pts: (m[4] || "").split(/[ \t]+/), names: {}};
+      cur = {kind: m[1].toLowerCase(), active: parseInt(m[2], 10) !== 0, rtp: m[3].substring(0, 4) === "RTP/", pts: (m[4] || "").split(" "), names: {}};
+      if (cur.rtp) {
+        for (j = 0; j < cur.pts.length; j++) {
+          if (!/^(0|[1-9][0-9]{0,2})$/.test(cur.pts[j])) { return 0; }
+        }
+      }
       media.push(cur);
-    } else if (cur !== null && /^a=rtpmap:/i.test(l)) {
-      m = /^a=rtpmap:(\d+)[ \t]+([^\/ \t]+)/i.exec(l);
-      if (m !== null) { cur.names[m[1]] = m[2].toLowerCase(); }
+    } else if (cur !== null && l.substring(0, 9) === "a=rtpmap:") {
+      m = /^a=rtpmap:([^ ]+) ([^\/ ]+)/.exec(l);
+      if (m === null || !/^(0|[1-9][0-9]{0,2})$/.test(m[1]) || cur.names[m[1]] !== undefined) { return 0; }
+      cur.names[m[1]] = m[2].toLowerCase();
     }
   }
   for (k = 0; k < media.length; k++) {
-    if (!media[k].audio || !media[k].active) { continue; }
-    ok = false;
-    pts = media[k].pts;
-    for (j = 0; j < pts.length && !ok; j++) {
-      var n = media[k].names[pts[j]] || STATIC_PT[pts[j]];
-      ok = n !== undefined && allowed.indexOf("," + n + ",") >= 0;
+    p = media[k];
+    if (!p.active) { continue; }
+    if (p.kind !== "audio") {
+      if (p.rtp && p.kind !== "video" && p.kind !== "text") { return 0; }
+      continue;
+    }
+    if (!p.rtp) { return 0; }
+    ok = every;
+    for (j = 0; j < p.pts.length; j++) {
+      n = p.names[p.pts[j]] || STATIC_PT[p.pts[j]];
+      if (every) {
+        ok = ok && n !== undefined && (allowed.indexOf("," + n + ",") >= 0 || KEPT_CODECS.indexOf("," + n + ",") >= 0);
+      } else if (n !== undefined && allowed.indexOf("," + n + ",") >= 0) {
+        ok = true;
+      }
     }
     if (!ok) { return 0; }
   }
@@ -430,7 +451,7 @@ function codecsOK(body, allowed) {
 
 function osbc_codecs() {
   var ok = 0;
-  try { ok = codecsOK(KSR.pv.get("$rb"), String(KSR.pv.get("$var(cdc)")).toLowerCase()); } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  try { ok = codecsOK(KSR.pv.get("$rb"), String(KSR.pv.get("$var(cdc)")).toLowerCase(), KSR.pv.get("$var(cmode)") === 1); } catch (e) { warn("osbc-egress: " + e + "\n"); }
   KSR.pv.seti("$var(codecok)", ok);
   return 1;
 }
