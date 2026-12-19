@@ -398,6 +398,7 @@
         "transport": "udp",
         "local_address": "192.0.2.20",
         "media_address": "192.0.2.20",
+        "record": true,
         "sources": [
           "203.0.113.7"
         ],
@@ -432,7 +433,6 @@
         "tls_context": "main",
         "tls_server_name": "psap1.example.net",
         "media_security": "required",
-        "record": true,
         "allowed_codecs": [
           "PCMU",
           "PCMA"
