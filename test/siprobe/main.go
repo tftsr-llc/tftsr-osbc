@@ -2939,8 +2939,9 @@ func main() {
 		return
 	}
 	if rest, ok := strings.CutPrefix(os.Args[2], "codec-call:"); ok { // codec-call:OFFER:ANSWER, see codec.go
-		offer, answer, _ := strings.Cut(rest, ":")
-		fmt.Println("RESULT " + e.codecCall(offer, answer))
+		offer, rest, _ := strings.Cut(rest, ":")
+		answer, reinvite, _ := strings.Cut(rest, ":")
+		fmt.Println("RESULT " + e.codecCall(offer, answer, reinvite))
 		return
 	}
 	if count, ok := strings.CutPrefix(os.Args[2], "hold-many:"); ok {

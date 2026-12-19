@@ -27,9 +27,12 @@ var codecTable = []struct {
 // codecSDP builds an SDP from a comma list of names.
 func codecSDP(ip string, port int, list string) string {
 	var audio, video, text []string
+	var dead bool
 	for _, n := range strings.Split(list, ",") {
 		switch n {
 		case "", "none":
+		case "audio0": // an audio line that is switched off
+			dead = true
 		case "video":
 			video = append(video, "H264")
 		case "text":
@@ -39,12 +42,19 @@ func codecSDP(ip string, port int, list string) string {
 		}
 	}
 	b := fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\n", ip, ip)
+	if dead {
+		b += "m=audio 0 RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n"
+	}
 	if len(audio) > 0 {
 		var pts, maps []string
 		for _, n := range audio {
+			bare := strings.HasSuffix(n, "*") // a static payload type named by its number alone, with no rtpmap line
 			for _, c := range codecTable {
-				if c.name == n {
-					pts, maps = append(pts, fmt.Sprint(c.pt)), append(maps, fmt.Sprintf("a=rtpmap:%d %s\r\n", c.pt, c.line))
+				if c.name == strings.TrimSuffix(n, "*") {
+					pts = append(pts, fmt.Sprint(c.pt))
+					if !bare {
+						maps = append(maps, fmt.Sprintf("a=rtpmap:%d %s\r\n", c.pt, c.line))
+					}
 				}
 			}
 		}
@@ -113,7 +123,7 @@ func codecsOf(msg string) string {
 }
 
 // codecCall is one call to the usual trunk.
-func (e *env) codecCall(offer, answer string) string {
+func (e *env) codecCall(offer, answer, reinvite string) string {
 	id := fmt.Sprintf("cc%d", time.Now().UnixNano()%1000000000000)
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip, sdpBody: codecSDP(e.ip, 40000, offer)}
 	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
@@ -128,13 +138,34 @@ func (e *env) codecCall(offer, answer string) string {
 		return out + " status=" + status(e.caller.recvMatching(time.Second, finalFor(id)))
 	}
 	out += " caller_answer=[" + codecsOf(ok200) + "] status=200"
-	if rrs := headers(ok200, "Record-Route"); len(rrs) > 0 {
+	rrs := headers(ok200, "Record-Route")
+	if len(rrs) > 0 {
 		contact := fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort)
 		e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, []string{rrs[0]}, ""))
+		if reinvite != "" {
+			out += e.codecReInvite(c, id, rrs[0], reinvite)
+		}
 		e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2, []string{rrs[0]}, ""))
 		if bye := e.trunk.recvMatching(3*time.Second, forCall(id, isRequest("BYE"))); bye != "" {
 			e.trunk.send(sbcPort, fixLength(reply(bye, "200 OK", "", false)))
 		}
 	}
 	return out
+}
+
+// codecReInvite is the trunk's own re-INVITE of an established call, offering the codecs of list: "reinvite=relayed caller_offer=[...]" when the caller sees it,
+// "reinvite=488 caller_saw=none" when the SBC refuses it.
+func (e *env) codecReInvite(c *call, id, route, list string) string {
+	body := codecSDP(e.ip, 41000, list)
+	inv := fmt.Sprintf("INVITE sip:caller@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;rport;branch=z9hG4bKcodecri\r\nMax-Forwards: 70\r\nRoute: %s\r\n"+
+		"From: <sip:callee@%s>;tag=tt%s\r\nTo: <sip:caller@%s>;tag=%s\r\nCall-ID: %s@probe\r\nCSeq: 50 INVITE\r\nContact: <sip:trunk@%s:%d>\r\n"+
+		"Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		e.ip, callerPort, e.ip, trunkPort, route, e.ip, id, e.ip, c.fromTag, id, e.ip, trunkPort, len(body), body)
+	e.trunk.send(sbcPort, inv)
+	if got := e.caller.recvMatching(2*time.Second, isRequest("INVITE")); got != "" {
+		ok := fixLength(withBody(reply(got, "200 OK", "", true), codecSDP(e.ip, 40000, "PCMU")))
+		e.caller.send(sbcPort, ok)
+		return " reinvite=relayed caller_offer=[" + codecsOf(got) + "]"
+	}
+	return " reinvite=" + status(e.trunk.recvMatching(2*time.Second, isStatus("488"))) + " caller_saw=none"
 }

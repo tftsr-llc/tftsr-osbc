@@ -56,3 +56,44 @@ func TestATrunkWithNoCodecListIsOfferedWhatTheCallerOffered(t *testing.T) {
 		}
 	}
 }
+
+// A static payload type needs no rtpmap line: PCMU (0) is still PCMU, and G729 (18) is still not allowed.
+func TestAStaticPayloadTypeWithNoRtpmapIsKnownByItsNumber(t *testing.T) {
+	s := codecRig(t, "PCMU")
+	got := s.probe("codec-call:PCMU*,G729*:PCMU*")
+	for _, want := range []string{"trunk_offer=[audio=PCMU]", "status=200"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in %q", want, got)
+		}
+	}
+	got = s.probe("codec-call:G729*:PCMU*")
+	if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "status=488") {
+		t.Errorf("a static G729 only offer: got %q", got)
+	}
+}
+
+// An audio line with port 0 is switched off, so its codecs do not count: the call is judged by the lines that are on.
+func TestAnAudioLineWithPortZeroDoesNotCountAgainstTheCall(t *testing.T) {
+	s := codecRig(t, "PCMU")
+	got := s.probe("codec-call:audio0,video:video")
+	if strings.Contains(got, "trunk=none") || !strings.Contains(got, "status=200") {
+		t.Errorf("got %q", got)
+	}
+	got = s.probe("codec-call:audio0,G729:PCMU")
+	if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "status=488") {
+		t.Errorf("a live G729 line beside a dead one: got %q", got)
+	}
+}
+
+// The trunk's own re-INVITE is held to the list too: an offer with no allowed audio codec is refused (488) and the caller never sees it.
+func TestATrunkReInviteWithNoAllowedAudioCodecIsRefused(t *testing.T) {
+	s := codecRig(t, "PCMU")
+	got := s.probe("codec-call:PCMU:PCMU:G729")
+	if !strings.Contains(got, "reinvite=488") || !strings.Contains(got, "caller_saw=none") {
+		t.Errorf("got %q", got)
+	}
+	got = s.probe("codec-call:PCMU:PCMU:PCMU,G729")
+	if !strings.Contains(got, "reinvite=relayed") || !strings.Contains(got, "caller_offer=[audio=PCMU]") {
+		t.Errorf("an allowed re-INVITE: got %q", got)
+	}
+}
