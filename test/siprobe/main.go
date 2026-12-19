@@ -27,6 +27,10 @@
 //	                 an INFO each way and the trunk's BYE; prints whether each far side received the headers and the body as sent (nena.go)
 //	nena-shape:FLAGS  an INVITE and its 200 with a multipart body of the shape the flags name (last, quoted, pre, epi joined by +); prints whether each crossed
 //	nena-final-<code>  the trunk refuses with a final answer that carries Geolocation-Error and other i3 headers (424, 486, 480, 603)
+//	topology         a call between a caller and a trunk that each have internal addresses (a second Via, a Record-Route, a Contact): prints what each side saw of the
+//	                 other's (topology.go)
+//	topology-contacts  the same call with a Contact that is more than one, in a request and in its answers (topology.go)
+//	topology-forged  the same call, then requests with masked values that were made up, and requests that name a victim (topology.go)
 //	reinvite-reject  a re-INVITE the trunk refuses must not delete the call's media session
 //	trunk-bye        the trunk (legitimately) ends an established call; the caller must receive the BYE
 //	ng-unknown       control: ask RTPEngine about a call that never existed (must print "gone")
@@ -282,6 +286,8 @@ type env struct {
 	ip                             string
 	caller, trunk, victim, attack  *peer
 	lastOK200Anchored              bool
+	estFail                        string // the step of establish that did not happen
+	trunkNoCL                      bool   // the trunk's answers of the topology scenarios carry no Content-Length
 	lastTrunkInvite, lastCaller200 string // the INVITE the trunk received, and the 200 the caller received, of the last call established
 	lastTrunkMsg                   string // the last message the trunk sent, verbatim (what an on-path attacker could replay)
 }
@@ -321,6 +327,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	e.caller.send(sbcPort, tweak(c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")))
 	inv := e.trunk.recvMatching(3*time.Second, isRequest("INVITE"))
 	if inv == "" {
+		e.estFail = "the trunk got no INVITE"
 		return c, "", false
 	}
 	e.lastTrunkInvite = inv
@@ -328,6 +335,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	ok200 := e.caller.recvMatching(3*time.Second, isStatus("200"))
 	rrs := headers(ok200, "Record-Route")
 	if ok200 == "" || len(rrs) == 0 {
+		e.estFail = fmt.Sprintf("the caller got no 200 with a Record-Route (200: %q)", firstLine(ok200))
 		return c, "", false
 	}
 	rr = rrs[0]
@@ -335,6 +343,7 @@ func (e *env) establishWith(id string, tweak func(string) string) (c *call, rr s
 	e.lastCaller200 = ok200
 	e.caller.send(sbcPort, c.request("ACK", fmt.Sprintf("sip:trunk@%s:%d", e.ip, trunkPort), "tt"+id, 1, []string{rr}, ""))
 	if e.trunk.recvMatching(3*time.Second, isRequest("ACK")) == "" {
+		e.estFail = "the trunk got no ACK"
 		return c, rr, false
 	}
 	return c, rr, true
@@ -1009,7 +1018,7 @@ func (e *env) holdMany(n int) string {
 func (e *env) holdCall() string {
 	c, rr, ok := e.establish("h1")
 	if !ok {
-		return "FAIL establish"
+		return "FAIL establish: " + e.estFail
 	}
 	signal("established")
 	if !waitFor("continue", 30*time.Second) {
@@ -2980,6 +2989,21 @@ func main() {
 		res = e.redirect()
 	case "redirect-reinvite":
 		res = e.redirectReinvite()
+	case "topology":
+		res = e.topologyCall()
+	case "topology-contacts":
+		res = e.topologyContacts()
+	case "topology-sbc-ends-nocl":
+		e.trunkNoCL = true
+		res = e.topologySBCEnds()
+	case "topology-sbc-ends":
+		res = e.topologySBCEnds()
+	case "topology-via-steer":
+		res = e.topologyViaSteer()
+	case "topology-edges":
+		res = e.topologyEdges()
+	case "topology-forged":
+		res = e.topologyForged()
 	case "normal-call":
 		res = e.normalCall()
 	case "confirmed-abuse":
@@ -3222,7 +3246,7 @@ func main() {
 		res = e.reuseCallID()
 	case "multipart":
 		res = e.multipart()
-	case "nena-marked", "nena-plain":
+	case "nena-marked", "nena-plain", "nena-marked-hidden", "nena-plain-hidden":
 		res = e.nenaCall(strings.TrimPrefix(os.Args[2], "nena-"))
 	case "nena-final-424":
 		res = e.nenaFinal("424 Bad Location Information")

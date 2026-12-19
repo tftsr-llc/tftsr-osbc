@@ -75,8 +75,8 @@ anchor the media on the relay. The script has no statement that edits any header
 | `Subject`, `Reason`, `Accept`, `Supported`, `Info-Package` | both | yes | Never edited. |
 | `Content-Type` of the message | both | the value, yes | The multipart Content-Type (boundary and all) is put back as it was sent after the SDP part is rewritten. Its position among the other headers is not part of the guarantee. |
 | `Content-Length` | both | **no, recomputed** | It must describe the body that leaves the SBC (the rewritten SDP has another length), and a missing one is added over UDP. |
-| `Via`, `Record-Route`, `Route`, `Max-Forwards` | both | **no, the SBC's own** | A proxy adds its Via and Record-Route, consumes its Route and decrements Max-Forwards. This is what topology hiding would change (see below). |
-| `Contact` | both | yes, **as sent** | Not rewritten: the far side sees the real Contact of the peer. (Part of the topology-hiding decision.) |
+| `Via`, `Record-Route`, `Route`, `Max-Forwards` | both | **no, the SBC's own** | A proxy adds its Via and Record-Route, consumes its Route and decrements Max-Forwards. With topology hiding on, the lines of the sender's side are left out and put back for the sender (see below). |
+| `Contact` | both | yes, **as sent** (masked when the topology is hidden) | Not rewritten by default: the far side sees the real Contact of the peer. With `topology_hiding` it is the SBC's own address and nothing else ([TOPOLOGY.md](TOPOLOGY.md)); it was never one of the headers of the guarantee. |
 
 | Body | Direction | Preserved | Why and how it is tested |
 |---|---|---|---|
@@ -117,10 +117,11 @@ anchor the media on the relay. The script has no statement that edits any header
 - Live scenarios run over UDP; TCP and TLS use the same script and the same body checks, with the framing of the transport. Failover of a call to a second trunk
   address resends the same request (not covered by a live header comparison yet).
 
-**Topology hiding is not part of this guarantee, and is an owner decision.** The SBC does not hide the addresses of one side from the other in `Via`,
-`Record-Route` and `Contact` (the roadmap item and [AUDIOCODES-GAP-ANALYSIS.md](AUDIOCODES-GAP-ANALYSIS.md) section 5 give the cost: `topos` changes
-the addressing model of the whole test probe; `topoh` needs a per-install key). Whichever is chosen must keep the first two tables as they are: header
-passthrough wins over rewriting. Owner decision (2026-12-10): when topology hiding is built it hides internal addresses only (a rewrite of `Via`, `Record-Route` and `Contact`), not a full route-set encoding. It is planned and not implemented; until it is, nothing here changes.
+**Topology hiding is not part of this guarantee, and it leaves it as it is.** With the `topology_hiding` section the SBC replaces the `Contact` by its own address and leaves out the `Via` and `Record-Route` lines of the sender's side, and
+nothing else ([TOPOLOGY.md](TOPOLOGY.md); owner decision of 2026-12-10: internal addresses only, not a full route-set
+encoding). Every header and part of the first two tables crosses as before, in both directions: the NENA scenarios (every header, every multipart shape, the
+answer sent a second time) run with the topology hidden and hold, with the `Contact` the one header they leave out of the comparison. The `Call-ID` is not
+masked.
 
 **How it is tested.** `internal/render/nena_test.go` (static: the script edits no guarded header, the History-Info exception cannot widen, the scanner
 sees each form of edit) and `internal/render/nena_integration_test.go` with the probe scenarios in `test/siprobe/nena.go` (live: `nena-plain`, `nena-marked` and `nena-final-*`

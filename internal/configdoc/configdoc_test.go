@@ -48,7 +48,7 @@ func full() config.Config {
 		{Name: "msrp-relay", CertificateFile: "/etc/osbc/tls/msrp.crt", PrivateKeyFile: "/etc/osbc/tls/msrp.key", CAFile: "/etc/osbc/tls/msrp-callers.pem"},
 		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"}}
 	c.Trunks = []config.Trunk{
-		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "pass", Sources: []string{"203.0.113.7"},
+		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
 		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
 		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required"},
@@ -91,6 +91,7 @@ func full() config.Config {
 		{Name: "ops", Type: config.CaptureTypeHEP, Address: "capture.example.com:9060", TLSContext: "main", SIP: true, IncludeBodies: true, CaptureID: 2001, HEPVersion: 3, Interface: "eno3.100", AuthKeyFile: "/etc/osbc-capture/ops.secret", MaxPPS: 500},
 		{Name: "stats", Type: config.CaptureTypeHEP, Address: "198.51.100.30", Transport: config.CaptureTCP, InsecurePlaintext: true, RTCP: true, CaptureID: 2002, Interface: "eno3.100", AllowLocal: true},
 	}}
+	c.TopologyHiding = &config.TopologyHiding{MaskAddress: c.Listen.Address}
 	return c
 }
 
@@ -727,6 +728,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		base.Classification = nil
 		base.Routing = nil // newer still, and they name those rules
 		base.NumberRules = nil
+		base.TopologyHiding = nil // and the topology section, which names a listen address
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
 		base.MSRP, base.Trunks[0].MSRP, base.Trunks[0].MSRPTLSContext = nil, false, "" // the old document has no trunk with msrp, and keeps the section otherwise
@@ -826,6 +828,31 @@ func TestAnExportMadeBeforeCaptureStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.Capture != nil {
 		t.Fatalf("%v %+v", err, res.Config.Capture)
+	}
+}
+
+// The golden document of the format before the topology_hiding section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeTopologyHidingStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_topology.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.TopologyHiding != nil {
+		t.Fatalf("%v %+v", err, res.Config.TopologyHiding)
+	}
+}
+
+func TestTheTopologyHidingSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"topology_hiding"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.TopologyHiding, src.TopologyHiding) {
+		t.Fatalf("%v %+v", err, res.Config.TopologyHiding)
+	}
+	src.TopologyHiding = nil
+	res, err = Import(mustExport(t, src, []string{"topology_hiding"}), full(), ImportOptions{})
+	if err != nil || res.Config.TopologyHiding != nil || !reflect.DeepEqual(res.Cleared, []string{"topology_hiding"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.TopologyHiding)
 	}
 }
 
