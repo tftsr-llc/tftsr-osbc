@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -182,4 +183,17 @@ func codecFlags(t config.Trunk) string {
 		}
 	}
 	return strings.Join(flags, " ")
+}
+
+// codecList is the trunk's allowed audio codecs for the script's own check, lower case between commas (",pcmu,pcma,"): the audio codecs of the list, and the ones
+// that ride beside audio do not count for it.
+func codecList(t config.Trunk) string {
+	var b strings.Builder
+	b.WriteString(",")
+	for _, n := range t.AllowedCodecs {
+		if k := strings.ToLower(n); !slices.Contains(codecsAlwaysKept, k) && !slices.ContainsFunc(codecsAlwaysKept, func(a string) bool { return strings.EqualFold(a, k) }) {
+			b.WriteString(k + ",")
+		}
+	}
+	return b.String()
 }

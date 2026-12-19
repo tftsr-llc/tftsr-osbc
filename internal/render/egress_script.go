@@ -395,6 +395,46 @@ function srtpOK(body) {
   return media > 0 ? 1 : 0;
 }
 
+// allowed_codecs: does every active audio stream of this SDP offer at least one codec the trunk allows? A stream with none would be left empty by the relay (the
+// flags take the other codecs out), and the call is refused here instead, with 488. Read line by line like the checks above; the names are the rtpmap names, or
+// the static payload types' own. A line this reader cannot read refuses the SDP (fail closed). "allowed" is the lower-case list written ",pcmu,pcma,".
+var STATIC_PT = {"0": "pcmu", "3": "gsm", "4": "g723", "5": "dvi4", "6": "dvi4", "7": "lpc", "8": "pcma", "9": "g722", "10": "l16", "11": "l16",
+  "12": "qcelp", "14": "mpa", "15": "g728", "16": "dvi4", "17": "dvi4", "18": "g729"};
+
+function codecsOK(body, allowed) {
+  var lines = body.split(SEP_FINE), media = [], cur = null, i, l, m, k, j, pts, ok;
+  for (i = 0; i < lines.length; i++) {
+    l = lines[i].replace(/^[ \t]+/, "");
+    if (/^m=/i.test(l)) {
+      m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)(?:[ \t]+(.*))?$/.exec(l);
+      if (m === null) { return 0; }
+      cur = {audio: m[1].toLowerCase() === "audio", active: parseInt(m[2], 10) !== 0, pts: (m[4] || "").split(/[ \t]+/), names: {}};
+      media.push(cur);
+    } else if (cur !== null && /^a=rtpmap:/i.test(l)) {
+      m = /^a=rtpmap:(\d+)[ \t]+([^\/ \t]+)/i.exec(l);
+      if (m !== null) { cur.names[m[1]] = m[2].toLowerCase(); }
+    }
+  }
+  for (k = 0; k < media.length; k++) {
+    if (!media[k].audio || !media[k].active) { continue; }
+    ok = false;
+    pts = media[k].pts;
+    for (j = 0; j < pts.length && !ok; j++) {
+      var n = media[k].names[pts[j]] || STATIC_PT[pts[j]];
+      ok = n !== undefined && allowed.indexOf("," + n + ",") >= 0;
+    }
+    if (!ok) { return 0; }
+  }
+  return 1;
+}
+
+function osbc_codecs() {
+  var ok = 0;
+  try { ok = codecsOK(KSR.pv.get("$rb"), String(KSR.pv.get("$var(cdc)")).toLowerCase()); } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  KSR.pv.seti("$var(codecok)", ok);
+  return 1;
+}
+
 function osbc_srtp() {
   var ok = 0;
   try { ok = srtpOK(KSR.pv.get("$rb")); } catch (e) { warn("osbc-egress: " + e + "\n"); }

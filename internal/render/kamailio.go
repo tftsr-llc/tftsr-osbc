@@ -55,6 +55,7 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(msflags) = $var(msflags);
 	$dlg_var(cflags) = $var(cflags);
+	$dlg_var(codecs) = $var(codecs);
 {{- if .Multi}}
 	$dlg_var(tsock) = $var(tsock);
 	$dlg_var(tloc) = $var(tloc);
@@ -1433,6 +1434,7 @@ request_route {
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
 	$dlg_var(msflags) = $var(msflags);
 	$dlg_var(cflags) = $var(cflags);
+	$dlg_var(codecs) = $var(codecs);
 {{- if .Multi}}
 	# More than one listen address: the trunk's messages leave by the socket of its local address, the caller's by the one its INVITE came in on, for the
 	# whole dialog (the kernel's route would pick the address of the link, not the one the other side knows).
@@ -2467,6 +2469,22 @@ route[RELAY] {
 				route(LOG_OK);
 				if ($var(logok) == 1) {
 					xlog("L_WARN", "SDP from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+				}
+			}
+		}
+		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
+		$var(cdc) = $dlg_var(codecs);
+		if (is_method("INVITE") && !has_totag()) {
+			$var(cdc) = $var(codecs);
+		}
+		if ($var(egress) == 0 && $var(cdc) != $null && $var(cdc) != "") {
+			$var(codecok) = 0;
+			jsdt_run("osbc_codecs");
+			if ($var(codecok) != 1) {
+				$var(egress) = 1;
+				route(LOG_OK);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "SDP from $si refused: no audio codec of it is allowed on the trunk\n");
 				}
 			}
 		}
@@ -4226,7 +4244,7 @@ func dispatchInit(c config.Config) string {
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
 	var b strings.Builder
-	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(cflags) = \"\";\n\t$var(failover) = 0;\n")
+	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(cflags) = \"\";\n\t$var(codecs) = \"\";\n\t$var(failover) = 0;\n")
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
@@ -4281,7 +4299,7 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
 	}
 	if f := codecFlags(t); f != "" {
-		fmt.Fprintf(&b, "\t\t$var(cflags) = \"%s\";\n", f)
+		fmt.Fprintf(&b, "\t\t$var(cflags) = \"%s\";\n\t\t$var(codecs) = \"%s\";\n", f, codecList(t))
 	}
 	if c.MSRP != nil && t.MSRP {
 		// the addresses the relay lets connect to the call's session on the trunk's side, and the address of the SBC the trunk knows

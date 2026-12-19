@@ -60,3 +60,33 @@ func TestTheCodecFlagsFollowTheMediaSecurityFlags(t *testing.T) {
 		t.Errorf("flags: %q", f)
 	}
 }
+
+// A call with no allowed audio codec is refused by the script before the relay is asked, and the list it checks is the audio codecs of the trunk's list alone.
+func TestTheScriptRefusesACallWithNoAllowedAudioCodec(t *testing.T) {
+	r := mustRender(t, codecConfig("PCMU", "PCMA", "telephone-event"))
+	all := r["routes.cfg"] + r["kamailio.cfg"]
+	for _, want := range []string{
+		`$var(codecs) = ",pcmu,pcma,";`, // the always kept encodings do not make an audio stream usable
+		`$dlg_var(codecs) = $var(codecs);`,
+		`jsdt_run("osbc_codecs");`,
+		`no audio codec of it is allowed on the trunk`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("%q is not rendered", want)
+		}
+	}
+	if !strings.Contains(strings.Join(mapValues(r), "\n"), "function codecsOK(body, allowed)") {
+		t.Error("the script has no codec check")
+	}
+	if r := mustRender(t, codecConfig()); strings.Contains(r["routes.cfg"], "$var(codecs) = \",") {
+		t.Error("a trunk with no list gets a check")
+	}
+}
+
+func mapValues(m Files) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
