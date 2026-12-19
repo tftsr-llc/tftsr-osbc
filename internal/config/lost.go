@@ -19,6 +19,9 @@ type LoST struct {
 	TLSContext string `json:"tls_context,omitempty"`
 	// InsecureHTTP allows http servers: the caller's location then travels in the clear.
 	InsecureHTTP bool `json:"insecure_http,omitempty"`
+	// DereferenceHosts are the location servers, as host:port, whose https location URIs (location by reference, RFC 6753) the sidecar fetches when a
+	// request carries no location by value. None: a location by reference is never fetched. They are verified against the ca_file of TLSContext.
+	DereferenceHosts []string `json:"dereference_hosts,omitempty"`
 	// Service is the service URN asked for when a call carries none (it was dialled as an emergency number).
 	Service string `json:"service,omitempty"`
 	// TimeoutMS is how long one server may take to answer.
@@ -35,6 +38,7 @@ type LoST struct {
 // LoST defaults and bounds.
 const (
 	MaxLoSTServers          = 4
+	MaxLoSTDereferenceHosts = 8
 	MaxLoSTServerURL        = 512
 	MaxLoSTURIs             = 16
 	MaxLoSTURILen           = 255
@@ -66,9 +70,10 @@ func (l LoST) MaxCache() time.Duration {
 // The allow-lists. A server address has a scheme, a host, an optional port and a plain path, so no credentials, query, fragment, escape, space or
 // quoting can be written; a LoST URI is a SIP or SIPS URI with an optional user, a host, an optional port and plain parameters.
 var (
-	lostServerRe  = regexp.MustCompile(`^(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?$`)
-	lostURIRe     = regexp.MustCompile(`^(sips?):(?:([A-Za-z0-9._~+-]+)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?((?:;[A-Za-z0-9._-]+(?:=[A-Za-z0-9._-]+)?)*)$`)
-	lostServiceRe = regexp.MustCompile(`^urn:service:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$`)
+	lostServerRe   = regexp.MustCompile(`^(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?$`)
+	lostLocationRe = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):([0-9]{1,5})$`)
+	lostURIRe      = regexp.MustCompile(`^(sips?):(?:([A-Za-z0-9._~+-]+)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?((?:;[A-Za-z0-9._-]+(?:=[A-Za-z0-9._-]+)?)*)$`)
+	lostServiceRe  = regexp.MustCompile(`^urn:service:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$`)
 )
 
 // lostHost returns the host of a matched address in the form it is compared in, and its IP address when it is a literal. Brackets are for IPv6 alone.
@@ -122,6 +127,20 @@ func lostServer(s string) (scheme, key string, ok bool) {
 		return "", "", false
 	}
 	return m[1], m[1] + "://" + host + ":" + port + path, ok
+}
+
+// lostLocationHost checks a location server written host:port and returns the form two spellings share. The same hosts are refused as for an ECRF.
+func lostLocationHost(s string) (string, bool) {
+	m := lostLocationRe.FindStringSubmatch(s)
+	if m == nil || len(s) > MaxLoSTServerURL {
+		return "", false
+	}
+	host, ip, ok := lostHost(m[1])
+	if !ok || (ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast())) || host == "localhost" || strings.HasSuffix(host, ".localhost") || slices.Contains(lostMetadata, host) {
+		return "", false
+	}
+	port, ok := lostPort(m[2], "")
+	return host + ":" + port, ok && port != ""
 }
 
 // lostURIKey checks a LoST URI and returns the form two spellings of one URI share (RFC 3261 19.1.4: the host and the parameters without regard to
@@ -187,7 +206,21 @@ func (c Config) validateLoST() error {
 		}
 		seen[key], https = true, https || scheme == "https"
 	}
-	if err := c.validateLoSTTLS(https); err != nil {
+	if len(l.DereferenceHosts) > MaxLoSTDereferenceHosts {
+		return bad("lost: dereference_hosts has at most %d location servers", MaxLoSTDereferenceHosts)
+	}
+	seenLoc := map[string]bool{}
+	for i, h := range l.DereferenceHosts {
+		key, ok := lostLocationHost(h)
+		if !ok {
+			return bad("lost: dereference_hosts entry %d must be host:port of a location server (not this host, not link-local), with a port and nothing else", i+1)
+		}
+		if seenLoc[key] {
+			return bad("lost: dereference_hosts entry %d is listed twice", i+1)
+		}
+		seenLoc[key] = true
+	}
+	if err := c.validateLoSTTLS(https || len(l.DereferenceHosts) > 0); err != nil {
 		return err
 	}
 	switch {
@@ -209,12 +242,12 @@ func (c Config) validateLoSTTLS(https bool) error {
 	name := c.LoST.TLSContext
 	if !https {
 		if name != "" {
-			return bad("lost: tls_context is set but no server is https")
+			return bad("lost: tls_context is set but no server is https and there is no dereference host")
 		}
 		return nil
 	}
 	if name == "" {
-		return bad("lost: an https server needs a tls_context, whose ca_file verifies it")
+		return bad("lost: an https server or a dereference host needs a tls_context, whose ca_file verifies it")
 	}
 	i := slices.IndexFunc(c.TLSContexts, func(t TLSContext) bool { return t.Name == name })
 	if i < 0 {

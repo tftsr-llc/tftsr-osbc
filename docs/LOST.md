@@ -1,7 +1,7 @@
 # LoST routing (paid features `nena` and `lost`)
 
 **Status: routing is active.** A configuration with a `lost` section routes eligible emergency calls by location. Overflow from a chosen trunk to
-`default_trunk`, the `lost.*` alarms and the metrics are built. Not built yet: location by reference, and lab and load runs (see [Order of work](#order-of-work)).
+`default_trunk`, the `lost.*` alarms and the metrics are built. Not built yet: location by reference over SIP SUBSCRIBE, and lab and load runs (see [Order of work](#order-of-work)).
 The fields are described in [CONFIG.md](CONFIG.md).
 
 LoST routing chooses the trunk of an emergency call by the caller's location: the SBC asks a LoST server (an ECRF, RFC 5222) which service URI covers the
@@ -105,8 +105,28 @@ without the emergency exemptions. A service URN from a source that is not eligib
 
 ## Location
 
-In this order: the PIDF-LO part named by `Geolocation: cid:`, else any PIDF-LO part, else a `geo:` URI. Location by reference (HTTPS HELD, SIP or PRES
-SUBSCRIBE) is dereferenced, only to allow-listed location servers. A DOCTYPE is refused, and size and depth are bounded. Location is never logged.
+In this order: the PIDF-LO part named by `Geolocation: cid:`, else any PIDF-LO part, else a `geo:` URI. A location by value always wins: it is used and nothing is fetched. Location by reference is described
+[below](#location-by-reference). A DOCTYPE is refused, and size and depth are bounded. Location is never logged.
+
+### Location by reference
+
+A request with no location by value and a Geolocation URI `https://host:port/path` is dereferenced (RFC 6753, an HTTPS GET with `Accept: application/pidf+xml`)
+when, and only when, `host:port` is one of `lost.dereference_hosts`. Without that list nothing is ever fetched: the call goes to the default trunk with the reason `by-reference`.
+
+- Only the first reference of an allowed host is fetched, once. `http`, `sip` and `sips` references are not dereferenced (SIP and PRES SUBSCRIBE are not built), and
+  neither is one with credentials or a fragment, or of another host or port. A host is compared without regard to case, with its port written.
+- The address is checked as for an ECRF (loopback, link-local, unspecified, multicast, metadata and tunnel addresses are never dialled), the certificate is verified against
+  the CA of `tls_context`, and the client certificate of the SBC is not sent. No proxy, no redirect (a redirect ends in `redirect`).
+- The answer must be `200` with `application/pidf+xml`, at most 128 KiB, and a PIDF-LO that the same parser reads as a location in a request (no DOCTYPE). Anything else ends
+  in `bad-location`; a status other than 200, a refused or untrusted connection in `unreachable`; no answer in time in `timeout`.
+- The fetch has at most half of the total time (and `timeout_ms`), so the query that follows keeps its share. Calls with the same reference share one fetch; fetches have 16 places of
+  their own, apart from the queries (a slow location server makes further references fail with `overload` and never takes a place from a call that carries its location). The fetched
+  location is not cached (a caller may move); the answer of the ECRF is, by location, as for a location by value.
+- A host is compared in one form (an address as written by Go's `netip`, a name in lower case), so two spellings of one address are one.
+- The caller chooses the path and query of the URI on a listed host: list only a location server whose GET endpoints are safe to call, and never an administration interface.
+- The unit's drop-in (`osbc-lost dropin`) allows the addresses of the location servers as it does those of the ECRFs.
+
+Not done: a SIP or PRES SUBSCRIBE dereference, a HELD request of the SBC's own to a location information server, and a location server that needs credentials.
 
 ## Query and mapping
 
@@ -187,7 +207,7 @@ alarms of the signalling service.
 4. Accept service URN calls (done).
 5. Packaging, the `lost` workers in Kamailio, installing the sidecar's configuration, TLS files and drop-in, integration tests (done).
 6. Overflow, alarms, metrics (done).
-7. Location by reference (HELD and SUBSCRIBE; design pending).
+7. Location by reference: HTTPS dereference of allow-listed hosts (done; SIP and PRES SUBSCRIBE not built).
 8. Lab and load runs (done 2026-12-10, the two sections below), operator documentation.
 
 The call generator's LoST server simulator is the test target; it does not simulate a location server yet. Dereferencing and the i3 logging service stay planned.

@@ -87,6 +87,11 @@ type Config struct {
 	ClientCertificate *tls.Certificate // mutual TLS
 	InsecureHTTP      bool             // allow http:// servers
 
+	// DereferenceHosts are the location servers (host:port, https only) whose location URIs are fetched when a request has no location by value.
+	// None: a location by reference is never fetched.
+	DereferenceHosts []string
+	MaxFetches       int // 16: location fetches under way at once, apart from the queries
+
 	ServerTimeout   time.Duration // 800 ms; with several servers at most two thirds of TotalTimeout
 	TotalTimeout    time.Duration // 1.5 s
 	MaxInFlight     int           // 6000 different queries at once
@@ -123,6 +128,9 @@ type Router struct {
 	trunks          map[string]string // normalized URI -> trunk name
 	servers         []*server
 	http            *http.Client
+	locHTTP         *http.Client    // fetches location by reference: no client certificate
+	derefHosts      map[string]bool // host:port in its one form
+	fetching        chan struct{}   // the places of the fetches
 	cache           *cache
 	inFlight        chan struct{}
 	serverTimeout   time.Duration
@@ -133,8 +141,9 @@ type Router struct {
 	breakerFailures int
 
 	mu         sync.Mutex
-	flights    map[cacheKey]*flight // the queries under way
-	life       context.Context      // ends at Close: probes and queries stop
+	flights    map[cacheKey]*flight  // the queries under way
+	fetches    map[string]*locFlight // the fetches under way, by reference
+	life       context.Context       // ends at Close: probes and queries stop
 	end        context.CancelFunc
 	background sync.WaitGroup
 
@@ -153,11 +162,13 @@ func or[T int | time.Duration](v, def T) T {
 
 // New checks the configuration and makes a Router. Close it to stop its probes.
 func New(c Config) (*Router, error) {
-	if min(c.ServerTimeout, c.TotalTimeout, c.ProbeInterval, c.MaxCache) < 0 || min(c.MaxInFlight, c.BreakerFailures, c.CacheEntries) < 0 {
+	if min(c.ServerTimeout, c.TotalTimeout, c.ProbeInterval, c.MaxCache) < 0 || min(c.MaxInFlight, c.BreakerFailures, c.CacheEntries, c.MaxFetches) < 0 {
 		return nil, errors.New("lost: only max_stale may be negative")
 	}
 	r := &Router{
 		flights:         map[cacheKey]*flight{},
+		fetches:         map[string]*locFlight{},
+		fetching:        make(chan struct{}, or(c.MaxFetches, 16)),
 		observer:        c.Observe,
 		serverTimeout:   or(c.ServerTimeout, 800*time.Millisecond),
 		totalTimeout:    or(c.TotalTimeout, 1500*time.Millisecond),
@@ -189,7 +200,19 @@ func New(c Config) (*Router, error) {
 	if c.ClientCertificate != nil {
 		tc.Certificates = []tls.Certificate{*c.ClientCertificate}
 	}
-	r.http = &http.Client{
+	r.http = r.client(tc)
+	if r.derefHosts, err = derefTable(c.DereferenceHosts); err != nil {
+		return nil, err
+	}
+	// a location server is not the ECRF: it does not get the client certificate that names this SBC
+	r.locHTTP = r.client(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: c.RootCAs})
+	r.life, r.end = context.WithCancel(context.Background())
+	return r, nil
+}
+
+// client makes an HTTP client that dials only what dial allows and follows no redirect.
+func (r *Router) client(tc *tls.Config) *http.Client {
+	return &http.Client{
 		Transport: &http.Transport{ // no Proxy: the query goes where the configuration says
 			DialContext:            r.dial,
 			TLSClientConfig:        tc,
@@ -202,8 +225,6 @@ func New(c Config) (*Router, error) {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	r.life, r.end = context.WithCancel(context.Background())
-	return r, nil
 }
 
 func servers(urls []string, insecure bool, allow func(netip.Addr) bool) ([]*server, error) {
@@ -260,6 +281,7 @@ func (r *Router) Close() {
 	r.mu.Unlock()
 	r.background.Wait()
 	r.http.CloseIdleConnections()
+	r.locHTTP.CloseIdleConnections()
 }
 
 // Unavailable is the number of servers that calls are passing by: their circuit breaker is open, or they are too slow.
@@ -285,7 +307,19 @@ func (r *Router) Route(ctx context.Context, q Query) Decision {
 	case err != nil:
 		return Decision{reason: ReasonBadLocation}
 	case ex.Location == nil && len(ex.References) > 0:
-		return Decision{reason: ReasonByReference}
+		ref, ok := r.derefTarget(ex.References)
+		if !ok {
+			return Decision{reason: ReasonByReference}
+		}
+		// the fetch and the query share one budget
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.totalTimeout)
+		defer cancel()
+		loc, err := r.fetchLocation(ctx, ref)
+		if err != nil {
+			return Decision{reason: reasonFor(err)}
+		}
+		ex.Location = &loc
 	case ex.Location == nil:
 		return Decision{reason: ReasonNoLocation}
 	}
@@ -401,7 +435,7 @@ func reasonFor(err error) Reason {
 		err    error
 		reason Reason
 	}{{errTimeout, ReasonTimeout}, {errServer, ReasonServerError}, {errRedirect, ReasonRedirect}, {errMalformed, ReasonBadResponse},
-		{errRejected, ReasonRejected}, {errOverload, ReasonOverload}} {
+		{errRejected, ReasonRejected}, {errOverload, ReasonOverload}, {errBadReference, ReasonBadLocation}} {
 		if errors.Is(err, m.err) {
 			return m.reason
 		}
