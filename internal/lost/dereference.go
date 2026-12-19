@@ -81,7 +81,7 @@ func (r *Router) fetchLocation(ctx context.Context, ref string) (Location, error
 		case r.fetching <- struct{}{}:
 			f = &locFlight{done: make(chan struct{})}
 			r.fetches[ref] = f
-			r.background.Go(func() { r.fetch(ref, f) })
+			r.background.Go(func() { r.fetch(ref, f) }) //nolint:contextcheck // shared by the calls that name the reference: it has its own time and ends at Close
 		default:
 			r.mu.Unlock()
 			return Location{}, errOverload
