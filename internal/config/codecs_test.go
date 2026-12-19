@@ -39,6 +39,9 @@ func TestAllowedCodecsOfATrunk(t *testing.T) {
 		"twice":                 {[]string{"PCMU", "pcmu"}, "twice"},
 		"a control character":   {[]string{"PCMU\n"}, "allowed_codecs"},
 		"a name with a unicode": {[]string{"PCMÜ"}, "allowed_codecs"},
+		"only digits":           {[]string{"18"}, "allowed_codecs"},
+		"only DTMF":             {[]string{"telephone-event"}, "audio codec"},
+		"only side codecs":      {[]string{"CN", "h264", "T140"}, "audio codec"},
 	} {
 		t.Run("refused "+name, func(t *testing.T) {
 			c := valid()

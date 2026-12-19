@@ -97,3 +97,41 @@ func TestATrunkReInviteWithNoAllowedAudioCodecIsRefused(t *testing.T) {
 		t.Errorf("an allowed re-INVITE: got %q", got)
 	}
 }
+
+// An SDP that the script and the relay could read differently is refused (488, the trunk is never asked) rather than trusted.
+func TestAnSDPThatCouldBeReadTwoWaysIsRefusedOnATrunkWithAList(t *testing.T) {
+	s := codecRig(t, "PCMU")
+	for name, offer := range map[string]string{
+		"a payload type written 00":        "bad-zero",
+		"a payload type mapped twice":      "bad-dup",
+		"G.729 on an application stream":   "bad-app",
+		"a vertical tab in an rtpmap name": "bad-vt",
+		"an rtpmap line in another part":   "bad-multi",
+	} {
+		got := s.probe("codec-call:" + offer + ":PCMU")
+		if !strings.Contains(got, "trunk=none") || !strings.Contains(got, "status=488") {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
+// What the trunk offers or answers is held to the list too: the late offer of a call (the trunk makes the offer) and an answer that adds a codec.
+func TestWhatATrunkOffersOrAnswersIsHeldToTheListToo(t *testing.T) {
+	s := codecRig(t, "PCMU")
+	got := s.probe("codec-call:nosdp:G729")
+	if strings.Contains(got, "G729") || strings.Contains(got, "caller_answer=[audio") {
+		t.Errorf("a late offer of G.729 reached the caller: %q", got)
+	}
+	got = s.probe("codec-call:nosdp:PCMU,telephone-event")
+	if !strings.Contains(got, "caller_answer=[audio=PCMU,telephone-event]") {
+		t.Errorf("an allowed late offer: %q", got)
+	}
+	got = s.probe("codec-call:PCMU,G729:PCMU,G729")
+	if strings.Contains(got, "G729") && strings.Contains(got, "caller_answer=[audio") {
+		t.Errorf("an answer with an extra codec reached the caller: %q", got)
+	}
+	got = s.probe("codec-call:PCMU:PCMU:nosdp")
+	if strings.Contains(got, "status=488") {
+		t.Errorf("got %q", got)
+	}
+}

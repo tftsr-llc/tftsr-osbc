@@ -26,6 +26,9 @@ var codecTable = []struct {
 
 // codecSDP builds an SDP from a comma list of names.
 func codecSDP(ip string, port int, list string) string {
+	if kind, ok := strings.CutPrefix(list, "bad-"); ok {
+		return badSDP(ip, port, kind)
+	}
 	var audio, video, text []string
 	var dead bool
 	for _, n := range strings.Split(list, ",") {
@@ -126,7 +129,14 @@ func codecsOf(msg string) string {
 func (e *env) codecCall(offer, answer, reinvite string) string {
 	id := fmt.Sprintf("cc%d", time.Now().UnixNano()%1000000000000)
 	c := &call{id: id, fromTag: "f" + id, ip: e.ip, sdpBody: codecSDP(e.ip, 40000, offer)}
-	e.caller.send(sbcPort, c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, ""))
+	if offer == "nosdp" { // a late offer: the trunk makes the offer
+		c.sdpBody, c.noSDP = "", true
+	}
+	req := c.request("INVITE", fmt.Sprintf("sip:15551234567@%s:%d", e.ip, sbcPort), "", 1, nil, "")
+	if offer == "bad-multi" {
+		req = strings.Replace(req, "Content-Type: application/sdp", "Content-Type: multipart/mixed;boundary=cb", 1)
+	}
+	e.caller.send(sbcPort, req)
 	inv := e.trunk.recvMatching(4*time.Second, forCall(id, isRequest("INVITE")))
 	if inv == "" {
 		return "trunk=none status=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
@@ -168,4 +178,27 @@ func (e *env) codecReInvite(c *call, id, route, list string) string {
 		return " reinvite=relayed caller_offer=[" + codecsOf(got) + "]"
 	}
 	return " reinvite=" + status(e.trunk.recvMatching(2*time.Second, isStatus("488"))) + " caller_saw=none"
+}
+
+// badSDP is an SDP that a reader of the codec lines could take the wrong way (the trunk allows PCMU, never G.729):
+//
+//	zero     payload type 0 on the line, but "a=rtpmap:00" names G.729 under the number 00, which the relay reads as 0
+//	dup      payload type 96 mapped twice, first to G.729, then to PCMU
+//	app      PCMU audio, and a second, application stream that carries G.729
+//	vt       an rtpmap line with a vertical tab inside the name
+//	multi    a multipart body: the SDP part offers static G.729, a later part holds a line that names payload type 18 PCMU
+func badSDP(ip string, port int, kind string) string {
+	head := fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\n", ip, ip)
+	switch kind {
+	case "zero":
+		return head + fmt.Sprintf("m=audio %d RTP/AVP 0\r\na=rtpmap:00 G729/8000\r\n", port)
+	case "dup":
+		return head + fmt.Sprintf("m=audio %d RTP/AVP 96\r\na=rtpmap:96 G729/8000\r\na=rtpmap:96 PCMU/8000\r\n", port)
+	case "app":
+		return head + fmt.Sprintf("m=audio %d RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\nm=application %d RTP/AVP 18\r\na=rtpmap:18 G729/8000\r\n", port, port+2)
+	case "vt":
+		return head + fmt.Sprintf("m=audio %d RTP/AVP 96\r\na=rtpmap:96 PCMU\v/8000\r\n", port)
+	}
+	return "--cb\r\nContent-Type: application/sdp\r\n\r\n" + head + fmt.Sprintf("m=audio %d RTP/AVP 18\r\n", port) +
+		"\r\n--cb\r\nContent-Type: text/plain\r\n\r\na=rtpmap:18 PCMU/8000\r\n--cb--\r\n"
 }

@@ -164,23 +164,23 @@ func mediaFlags(t config.Trunk) string {
 	return f
 }
 
-// codecsAlwaysKept are the encodings an allowed_codecs list does not govern: it limits the audio codecs, and what rides beside them (DTMF events, comfort noise,
-// redundancy, real-time text, video and its repair streams) crosses as it is.
-var codecsAlwaysKept = []string{"telephone-event", "CN", "red", "t140", "H264", "H265", "VP8", "VP9", "AV1", "H263", "H263-1998", "H263-2000", "ulpfec", "flexfec", "rtx"}
-
 // codecFlags returns the RTPEngine flags that take every codec out but the trunk's allowed ones and codecsAlwaysKept; empty for a trunk with no list. The names
 // were checked by the configuration (letters, digits, dot, dash, underscore), so nothing needs escaping.
 func codecFlags(t config.Trunk) string {
 	if len(t.AllowedCodecs) == 0 {
 		return ""
 	}
-	flags := []string{"codec-strip-all"}
-	seen := map[string]bool{}
-	for _, n := range append(append([]string(nil), t.AllowedCodecs...), codecsAlwaysKept...) {
-		if k := strings.ToLower(n); !seen[k] {
-			seen[k] = true
-			flags = append(flags, "codec-except-"+n)
+	// one form, whatever the case or the order of the config: two trunks of the same codecs have the same flags (the overflow of a call compares them)
+	var names []string
+	for _, n := range append(append([]string(nil), t.AllowedCodecs...), config.CodecsAlwaysKept...) {
+		if k := strings.ToLower(n); !slices.Contains(names, k) {
+			names = append(names, k)
 		}
+	}
+	slices.Sort(names)
+	flags := []string{"codec-strip-all"}
+	for _, n := range names {
+		flags = append(flags, "codec-except-"+n)
 	}
 	return strings.Join(flags, " ")
 }
@@ -191,8 +191,8 @@ func codecList(t config.Trunk) string {
 	var b strings.Builder
 	b.WriteString(",")
 	for _, n := range t.AllowedCodecs {
-		if k := strings.ToLower(n); !slices.Contains(codecsAlwaysKept, k) && !slices.ContainsFunc(codecsAlwaysKept, func(a string) bool { return strings.EqualFold(a, k) }) {
-			b.WriteString(k + ",")
+		if !config.IsAlwaysKept(n) {
+			b.WriteString(strings.ToLower(n) + ",")
 		}
 	}
 	return b.String()
