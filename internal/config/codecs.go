@@ -19,12 +19,9 @@ func validCodecName(s string) bool {
 	if s == "" || len(s) > MaxCodecNameLen || strings.EqualFold(s, "all") {
 		return false
 	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
-			return false
-		}
-	}
-	return true
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
+	})
 }
 
 // sameCodecs says whether two lists name the same codecs in the same order, without regard to case.
