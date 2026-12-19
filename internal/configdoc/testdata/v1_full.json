@@ -307,7 +307,8 @@
         "failover_on": [
           503,
           408
-        ]
+        ],
+        "record": true
       },
       {
         "name": "n11",
@@ -431,6 +432,7 @@
         "tls_context": "main",
         "tls_server_name": "psap1.example.net",
         "media_security": "required",
+        "record": true,
         "allowed_codecs": [
           "PCMU",
           "PCMA"

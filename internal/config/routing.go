@@ -41,6 +41,9 @@ type RoutingRule struct {
 	// Mode is "serial" (the default: the destinations are tried one after the other) or "parallel" (they all ring at once and the first to
 	// answer takes the call). A parallel rule never takes an emergency call.
 	Mode string `json:"mode,omitempty"`
+	// Record has the calls this rule routes recorded at the recording servers (the siprec section), from the moment they are answered. An administrator may
+	// still end a recording through the API.
+	Record bool `json:"record,omitempty"`
 }
 
 // The modes of a rule.

@@ -85,3 +85,59 @@ func emergencyURI(uri string) bool {
 	}
 	return false
 }
+
+// PendingTable is the signalling service's table of the Call-IDs of answered calls a rule marked for recording (the script writes it when the call is
+// answered and clears it when the call ends).
+const PendingTable = "recq"
+
+// PendingCalls reads that table and nothing else: the values that are usable Call-IDs, once each, at most maxPending of them.
+func PendingCalls(rpc binrpc.RPC) ([]string, error) {
+	values, err := rpc("htable.dump", PendingTable)
+	if err != nil {
+		return nil, fmt.Errorf("siprec: the marked calls were not listed: %w", err)
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 8 || len(out) >= maxPending {
+			return
+		}
+		switch x := v.(type) {
+		case []any:
+			for _, e := range x {
+				walk(e, depth+1)
+			}
+		case binrpc.Struct:
+			if id, ok := entryValue(x); ok {
+				if callIDOK(id) && !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+				return
+			}
+			for _, m := range x {
+				walk(m.Value, depth+1)
+			}
+		}
+	}
+	for _, v := range values {
+		walk(v, 0)
+	}
+	return out, nil
+}
+
+// entryValue returns the value of a table entry: a record with a name and a text value.
+func entryValue(s binrpc.Struct) (string, bool) {
+	hasName, hasVal := false, false
+	val := ""
+	for _, m := range s {
+		switch m.Name {
+		case "name":
+			_, hasName = m.Value.(string)
+		case "value":
+			val, hasVal = m.Value.(string)
+		}
+	}
+	return val, hasName && hasVal
+}

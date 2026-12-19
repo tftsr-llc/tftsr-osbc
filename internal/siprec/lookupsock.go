@@ -19,13 +19,16 @@ import (
 // recording service may use. The recording service itself never reaches the signalling service's control socket, which could end calls.
 
 type lookupQuestion struct {
-	CallID string `json:"call_id"`
+	CallID string `json:"call_id,omitempty"`
+	// Pending asks for the Call-IDs the configuration marked for recording (and no call_id).
+	Pending bool `json:"pending,omitempty"`
 }
 
 type lookupAnswer struct {
 	Request *Request `json:"request,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	NoCall  bool     `json:"no_call,omitempty"`
+	CallIDs []string `json:"call_ids,omitempty"`
 }
 
 const (
@@ -76,6 +79,19 @@ func answer(c net.Conn, rpc binrpc.RPC) {
 		return
 	}
 	var out lookupAnswer
+	if q.Pending {
+		if q.CallID != "" {
+			return // one question or the other, not both
+		}
+		ids, err := PendingCalls(rpc)
+		if err != nil {
+			out = lookupAnswer{Error: err.Error()}
+		} else {
+			out = lookupAnswer{CallIDs: ids}
+		}
+		_ = json.NewEncoder(c).Encode(out)
+		return
+	}
 	r, err := Lookup(rpc, q.CallID)
 	switch {
 	case errors.Is(err, ErrNoCall):
@@ -127,4 +143,27 @@ func (lc LookupClient) FindContext(ctx context.Context, callID string) (Request,
 		return Request{}, errors.New("siprec: the lookup helper gave an empty answer")
 	}
 	return *a.Request, nil
+}
+
+// Pending asks for the Call-IDs of the answered calls the configuration marked for recording.
+func (lc LookupClient) Pending(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", lc.Path)
+	if err != nil {
+		return nil, errors.New("siprec: the lookup helper cannot be reached")
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(lookupWindow))
+	if err := json.NewEncoder(c).Encode(lookupQuestion{Pending: true}); err != nil {
+		return nil, err
+	}
+	var a lookupAnswer
+	if err := json.NewDecoder(io.LimitReader(c, 4<<20)).Decode(&a); err != nil {
+		return nil, errors.New("siprec: the lookup helper gave no answer")
+	}
+	if a.Error != "" {
+		return nil, errors.New(a.Error)
+	}
+	return a.CallIDs, nil
 }

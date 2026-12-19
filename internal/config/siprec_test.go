@@ -78,3 +78,23 @@ func TestSIPRECDefaults(t *testing.T) {
 		t.Fatalf("defaults: %q %d", s.ModeOrDefault(), s.WaitSeconds())
 	}
 }
+
+// A rule or a trunk that records needs the siprec section: with none, nothing could record the call and the setting would only look as if it did.
+func TestRecordNeedsTheSIPRECSection(t *testing.T) {
+	for name, mut := range map[string]func(*Config){
+		"a trunk": func(c *Config) { c.Trunks[0].Record = true },
+		"a rule": func(c *Config) {
+			c.Routing = []RoutingRule{{Name: "r", Prefix: "911", To: []string{c.Trunks[1].Name}, Record: true}}
+		},
+	} {
+		c := siprecConfig()
+		mut(&c)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s with the section: %v", name, err)
+		}
+		c.SIPREC = nil
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "siprec") {
+			t.Errorf("%s with no section: %v", name, err)
+		}
+	}
+}

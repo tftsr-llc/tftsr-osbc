@@ -116,3 +116,38 @@ func TestAHelperThatIsNotThereIsAnError(t *testing.T) {
 		t.Fatal("no helper, no error")
 	}
 }
+
+// htableDump is a reply of htable.dump: a list of slots, each with its items.
+func htableDump(values ...string) []any {
+	var items binrpc.Struct
+	for i, v := range values {
+		items = append(items, binrpc.Member{Name: "", Value: binrpc.Struct{{Name: "name", Value: "k" + string(rune('a'+i))}, {Name: "value", Value: v}}})
+	}
+	return []any{binrpc.Struct{{Name: "slot", Value: binrpc.Struct{{Name: "entry", Value: items}}}}}
+}
+
+// The helper lists the Call-IDs the signalling service marked for recording, and asks it nothing but that one table.
+func TestTheHelperListsTheCallsMarkedForRecording(t *testing.T) {
+	var args [][]any
+	path, asked := serve(t, func(m string, a ...any) ([]any, error) {
+		args = append(args, append([]any{m}, a...))
+		return htableDump("c-1", "c-2", "bad id", ""), nil
+	})
+	ids, err := LookupClient{Path: path}.Pending(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ids, ",") != "c-1,c-2" {
+		t.Fatalf("ids %q (a value that is not a usable Call-ID is left out)", ids)
+	}
+	if len(asked()) != 1 || asked()[0] != "htable.dump" || len(args[0]) != 2 || args[0][1] != "recq" {
+		t.Fatalf("asked %v %v", asked(), args)
+	}
+}
+
+func TestAnUnreadablePendingListIsAnError(t *testing.T) {
+	path, _ := serve(t, func(string, ...any) ([]any, error) { return nil, errors.New("down") })
+	if _, err := (LookupClient{Path: path}).Pending(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+}

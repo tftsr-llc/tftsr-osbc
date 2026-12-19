@@ -291,6 +291,8 @@ type Trunk struct {
 	// (an SRTP offer is decrypted), "required" is SRTP with SDES keys (a plain offer is encrypted). SDES puts the keys in the
 	// SDP, so "required" is only allowed on a TLS trunk.
 	MediaSecurity string `json:"media_security,omitempty"`
+	// Record has every call this trunk takes recorded at the recording servers (the siprec section), from the moment it is answered.
+	Record bool `json:"record,omitempty"`
 	// AllowedCodecs are the audio codecs this trunk's calls may use, by their SDP names (PCMU, PCMA, opus): the media relay removes every other audio
 	// codec from what the trunk is offered and from what the trunk offers. Video, text, telephone-event, T.140 and comfort noise are not audio codecs
 	// of the list and cross as they are. A call that is left with no audio codec is refused (488). Empty: no limit.

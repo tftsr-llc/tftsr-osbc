@@ -74,6 +74,9 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 				fmt.Fprintf(&b, "\t\t$var(rset) = \"%d\";\n", slices.Index(lists, replyList(r))+1)
 			}
 		}
+		if r.Record {
+			b.WriteString("\t\t$var(rec) = 1;\n")
+		}
 		b.WriteString("\t\t$var(found) = 1;\n\t}\n")
 	}
 	return b.String()

@@ -68,3 +68,54 @@ func TestWithoutTheSIPRECSectionThereIsNoServiceConfiguration(t *testing.T) {
 		t.Error("a configuration for the service without the section")
 	}
 }
+
+func recordScript(t *testing.T, mut func(*config.Config)) string {
+	t.Helper()
+	c := siprecRenderConfig()
+	mut(&c)
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f["routes.cfg"] + f["kamailio.cfg"]
+}
+
+// A trunk or a routing rule that records marks the dialog; the script lists the answered calls it marked for the recording service, and clears the entry
+// when the call ends. With nothing set to record, none of it is in the script.
+func TestRecordMarksTheDialogAndListsTheAnsweredCall(t *testing.T) {
+	for name, mut := range map[string]func(*config.Config){
+		"a trunk": func(c *config.Config) { c.Trunks[0].Record = true },
+		"a rule": func(c *config.Config) {
+			c.Routing = []config.RoutingRule{{Name: "rec911", Prefix: "911", To: []string{c.Trunks[0].Name}, Record: true}}
+		},
+	} {
+		a := recordScript(t, mut)
+		for _, want := range []string{
+			`modparam("htable", "htable", "recq=>`,
+			`$var(rec) = 1;`,
+			`$dlg_var(rec) = "1";`,
+			`if ($dlg_var(rec) == "1") {`,
+			`$sht(recq=>$dlg_var(ckey)) = $ci;`,
+			`$sht(recq=>$dlg_var(ckey)) = $null;`,
+			`$sht(recq=>$var(ckey)) = $null;`,
+		} {
+			if !strings.Contains(a, want) {
+				t.Errorf("%s: %q is not rendered", name, want)
+			}
+		}
+		if !strings.Contains(a, "$var(rec) = 0;") {
+			t.Errorf("%s: the mark is not reset for each dispatch", name)
+		}
+	}
+	if a := recordScript(t, func(*config.Config) {}); strings.Contains(a, "recq") || strings.Contains(a, "$var(rec)") {
+		t.Error("the script lists calls for recording though nothing records")
+	}
+}
+
+// The mark never goes back: a call that moves to another trunk keeps it.
+func TestTheRecordMarkOfADialogIsNeverCleared(t *testing.T) {
+	a := recordScript(t, func(c *config.Config) { c.Trunks[0].Record = true })
+	if strings.Contains(a, `$dlg_var(rec) = $var(rec);`) || strings.Contains(a, `$dlg_var(rec) = "0";`) {
+		t.Error("the dialog's mark is overwritten by a dispatch")
+	}
+}
