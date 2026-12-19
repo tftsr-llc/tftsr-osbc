@@ -4,7 +4,7 @@ The SBC is a SIPREC session recording client (SRC, RFC 7866 with the metadata of
 
 ## What starts a recording
 
-Only an administrator, through the management API (`POST /v1/recordings`, permission `recordings.manage`, admin role; every request is in the audit log). **Nothing a SIP peer sends can start or end a recording** (the vendor behaviour of starting one by an INFO message is a spoofing vector and is not built). There is no rule that records by caller, trunk or number yet: see [Open](#open).
+Two things, and both are the administrator's: the management API (`POST /v1/recordings`, permission `recordings.manage`, admin role; every request is in the audit log), and **the configuration**. A trunk with `"record": true`, or a routing rule with `"record": true`, has every call it takes recorded from the moment the call is answered: the script marks the dialog, lists the answered call for the recording service, and the service starts the recording within about 2 seconds. The mark is never taken back, so a call that moves to another trunk goes on being recorded. A recording an administrator ends through the API stays ended (the service does not start it again while the call stands); a recording that no server took is tried again every 10 seconds (an emergency call for as long as it stands, any other call 6 times). **Nothing a SIP peer sends can start or end a recording** (the vendor behaviour of starting one by an INFO message is a spoofing vector and is not built): a call is recorded only when the trunk or the rule that took it says so. `record` needs the `siprec` section.
 
 ```
 POST /v1/recordings            {"call_id": "<Call-ID of an answered call>"}   -> the recording's state
@@ -64,9 +64,9 @@ A recording ends when the call ends (the client asks the signalling service ever
 
 ## Not built yet (Open)
 
-- Rules that start a recording by themselves (by trunk, caller or number), and starting one at connect or in early media. Today only the API starts one.
+- Starting a recording in early media (a recording starts when the call is answered), and rules by the caller's number (a routing rule selects by source trunk, classification rule and the number called).
 - Recording servers over TCP or TLS (UDP only; the configuration refuses the others).
 - Recording a call that has moved to another trunk (a failover or a parallel fork after the recording started): the recording follows the media of the dialog's two tags, which the relay keeps, but a re-INVITE that changes the media is not passed on to the recording server (no re-INVITE for the recording session).
-- Keeping the recordings across a restart of the client or a switch of an HA pair: the table is in memory; after a restart the recording servers are left with sessions that no one ends (they time out on their side). A client that stops cleanly ends them.
+- Keeping the recordings across a switch of an HA pair (the list of marked calls is on the node that answered them; after a restart of the client the calls still marked are recorded again, those an administrator had ended included): the table is in memory; after a restart the recording servers are left with sessions that no one ends (they time out on their side). A client that stops cleanly ends them.
 - Metadata updates during the call (a hold, a transfer): the session is `complete` at the start.
 - Per-call cost in the license (`siprec_streams` is in the license file but is not enforced yet).
