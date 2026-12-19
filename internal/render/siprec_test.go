@@ -148,3 +148,30 @@ func TestARulesRecordMarkSurvivesADestinationThatIsPassedOver(t *testing.T) {
 		}
 	}
 }
+
+// The list of the calls that are marked for recording is copied to the other node of a pair, so that the node that takes over has it; a single SBC copies nothing.
+func TestTheRecordingListIsCopiedToThePeerOnAPair(t *testing.T) {
+	c, e := haPairConfig()
+	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060"}}
+	c.Trunks[0].Record = true
+	e.Features = append(e.Features, license.FeatureNENA, license.FeatureSIPREC)
+	f, err := KamailioWith(c, e, Runtime{SessionPassword: testSessionPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := f["kamailio.cfg"]
+	i := strings.Index(k, `"recq=>`)
+	if i < 0 || !strings.Contains(k[i:i+120], "dmqreplicate=1;") {
+		t.Fatalf("the recq table is not replicated")
+	}
+	if !strings.Contains(k, `"calls=>size=14;autoexpire=`) || !strings.Contains(k[strings.Index(k, `"calls=>`):][:120], "dmqreplicate=1;") {
+		t.Error("the call slots are not replicated")
+	}
+	if !strings.Contains(k, `modparam("htable", "dmq_init_sync", 1)`) {
+		t.Error("a node that restarts does not ask its peer for the tables")
+	}
+	single := recordScript(t, func(c *config.Config) { c.Trunks[0].Record = true })
+	if strings.Contains(single, "dmqreplicate") {
+		t.Error("a single SBC replicates nothing")
+	}
+}

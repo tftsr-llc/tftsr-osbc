@@ -83,7 +83,8 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		Max: cfg.MaxRecordings,
 	}
 	lookup := siprec.LookupClient{Path: cfg.Lookup}
-	ctl := &siprec.Control{Svc: svc, Find: lookup.Find}
+	role := &siprec.Role{}
+	ctl := &siprec.Control{Svc: svc, Find: lookup.Find, Role: role}
 	go func() {
 		t := time.NewTicker(sweepEvery)
 		defer t.Stop()
@@ -97,7 +98,7 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		}
 	}()
 	// the calls the configuration marks for recording (record on a routing rule or a trunk) are started from the signalling service's list of them
-	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf}
+	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf, Standby: role.Standby}
 	go func() {
 		t := time.NewTicker(watchEvery)
 		defer t.Stop()

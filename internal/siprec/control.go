@@ -20,6 +20,8 @@ type Control struct {
 	Svc *Service
 	// Find makes the request for a call (Lookup, on the live service).
 	Find func(callID string) (Request, error)
+	// Role is told whether the node is the standby of a pair (PUT /v1/role); nil on a node that is not one of a pair.
+	Role *Role
 }
 
 // StartLimit is the longest a request to record a call waits for the recording servers (one is tried after another).
@@ -55,6 +57,8 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, POST")
 			fail(w, http.StatusMethodNotAllowed, "method", "method not allowed")
 		}
+	case r.URL.Path == "/v1/role" && c.Role != nil:
+		c.setRole(w, r)
 	case strings.HasPrefix(r.URL.Path, "/v1/recordings/"):
 		if r.Method != http.MethodDelete {
 			w.Header().Set("Allow", "DELETE")
@@ -124,4 +128,30 @@ func (c *Control) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+type roleJSON struct {
+	Role string `json:"role"`
+}
+
+// setRole takes the word "standby" or "active" about this node.
+func (c *Control) setRole(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		w.Header().Set("Allow", "PUT")
+		fail(w, http.StatusMethodNotAllowed, "method", "method not allowed")
+		return
+	}
+	var in roleJSON
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxControlBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil || (in.Role != "standby" && in.Role != "active") {
+		fail(w, http.StatusBadRequest, "invalid", "the request is not a JSON object with role standby or active")
+		return
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "invalid", "data after the request")
+		return
+	}
+	c.Role.Set(in.Role == "standby")
+	w.WriteHeader(http.StatusNoContent)
 }

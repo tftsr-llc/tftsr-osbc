@@ -15,12 +15,16 @@ type fake struct {
 	failed map[string]bool
 	calls  []string
 	ended  []string
+	onDial func() // called as a dial is made
 }
 
 func (f *fake) Start(_ context.Context, server string, _ Session) (Recording, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, server)
+	if f.onDial != nil {
+		f.onDial()
+	}
 	if f.failed[server] {
 		return nil, errors.New("refused")
 	}

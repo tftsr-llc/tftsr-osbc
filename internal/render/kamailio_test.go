@@ -1840,6 +1840,7 @@ func TestAPairReplicatesItsDialogsAndCallSlotsOverTheHALink(t *testing.T) {
 		`modparam("dmq", "notification_address", "sip:172.16.0.2:5090")`,
 		`modparam("dialog", "enable_dmq", 1)`,
 		`modparam("htable", "enable_dmq", 1)`,
+		`modparam("htable", "dmq_init_sync", 1)`,
 		`"calls=>size=14;autoexpire=`,
 		`dmqreplicate=1;")`,
 	} {

@@ -121,3 +121,12 @@ func (c *ControlClient) List(ctx context.Context) ([]Status, error) {
 	err := c.do(ctx, http.MethodGet, "/v1/recordings", nil, &out)
 	return out, err
 }
+
+// SetRole tells the recording service whether this node is the standby of a pair.
+func (c *ControlClient) SetRole(ctx context.Context, standby bool) error {
+	role := "active"
+	if standby {
+		role = "standby"
+	}
+	return c.do(ctx, http.MethodPut, "/v1/role", roleJSON{Role: role}, nil)
+}
