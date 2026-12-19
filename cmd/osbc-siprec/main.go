@@ -30,6 +30,8 @@ const (
 	statusEvery = 15 * time.Second
 	// sweepEvery is how often the calls that are recorded are asked after: a recording of a call that ended is ended (its server must be sent the BYE).
 	sweepEvery = 10 * time.Second
+	// watchEvery is how often the list of calls marked for recording is read: a marked call is recorded within this time of its answer.
+	watchEvery = 2 * time.Second
 )
 
 func main() {
@@ -91,6 +93,20 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 				return
 			case <-t.C:
 				svc.Sweep(ctx, func(c context.Context, id string) error { _, err := lookup.FindContext(c, id); return err })
+			}
+		}
+	}()
+	// the calls the configuration marks for recording (record on a routing rule or a trunk) are started from the signalling service's list of them
+	watcher := &siprec.Watcher{Svc: svc, Pending: lookup.Pending, Find: lookup.FindContext, Logf: logger.Printf}
+	go func() {
+		t := time.NewTicker(watchEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				watcher.Tick(ctx)
 			}
 		}
 	}()

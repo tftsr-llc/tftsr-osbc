@@ -41,6 +41,9 @@ type RoutingRule struct {
 	// Mode is "serial" (the default: the destinations are tried one after the other) or "parallel" (they all ring at once and the first to
 	// answer takes the call). A parallel rule never takes an emergency call.
 	Mode string `json:"mode,omitempty"`
+	// Record has the calls this rule routes recorded at the recording servers (the siprec section), from the moment they are answered. An administrator may
+	// still end a recording through the API.
+	Record bool `json:"record,omitempty"`
 }
 
 // The modes of a rule.
@@ -135,6 +138,8 @@ func (c Config) validateMode(r RoutingRule, trunks map[string]Trunk) error {
 			return bad("routing rule %q: trunk %q has alternates, which a parallel rule cannot use", r.Name, n)
 		case t.MSRP:
 			return bad("routing rule %q: trunk %q carries msrp, which a parallel rule cannot use", r.Name, n)
+		case t.Record:
+			return bad("routing rule %q: trunk %q records, which a parallel rule cannot use (set record on the rule: the trunk that answers is not known when the call is marked)", r.Name, n)
 		case t.Transport != first.Transport:
 			return bad("routing rule %q: trunks %q and %q differ in transport", r.Name, first.Name, n)
 		case t.Local(c.Listen) != first.Local(c.Listen) || t.LocalAddress != first.LocalAddress:

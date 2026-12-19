@@ -56,6 +56,16 @@ func orDefaultString(v, d string) string {
 
 func (c Config) validateSIPREC() error {
 	if c.SIPREC == nil {
+		for _, t := range c.Trunks {
+			if t.Record {
+				return bad("trunk %q: record needs the siprec section", t.Name)
+			}
+		}
+		for _, r := range c.Routing {
+			if r.Record {
+				return bad("routing rule %q: record needs the siprec section", r.Name)
+			}
+		}
 		return nil
 	}
 	return c.SIPREC.Check()

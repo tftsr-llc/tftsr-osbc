@@ -136,7 +136,7 @@ func TestAnEmergencyCallWithAnUnusableFieldGoesOnAndRaisesTheAlarm(t *testing.T)
 	s := newService(&fake{}, &alarms)
 	r := req()
 	r.Emergency = true
-	r.Caller = "sip:" + strings.Repeat("a", 700) + "@x"
+	r.Caller = "sip:" + strings.Repeat("a", 1100) + "@x"
 	st, err := s.Start(context.Background(), r)
 	if err != nil || st.Recording {
 		t.Fatalf("%+v %v", st, err)

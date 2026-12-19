@@ -101,7 +101,7 @@ func TestTheHelperAsksNothingButOneDialogList(t *testing.T) {
 
 func TestTheClientRefusesALongOrUnsafeCallID(t *testing.T) {
 	path, asked := serve(t, rpcOf())
-	for _, id := range []string{"", "a b", "a\nb", strings.Repeat("a", 300)} {
+	for _, id := range []string{"", "a b", "a\nb", strings.Repeat("a", 1100)} {
 		if _, err := (LookupClient{Path: path}).Find(id); err == nil {
 			t.Errorf("%q accepted", id)
 		}
@@ -114,5 +114,44 @@ func TestTheClientRefusesALongOrUnsafeCallID(t *testing.T) {
 func TestAHelperThatIsNotThereIsAnError(t *testing.T) {
 	if _, err := (LookupClient{Path: "/nonexistent/sock"}).Find("c-1"); err == nil {
 		t.Fatal("no helper, no error")
+	}
+}
+
+// htableDump is a reply of htable.dump: a list of slots, each with its items.
+func htableDump(values ...string) []any {
+	var items binrpc.Struct
+	for i, v := range values {
+		items = append(items, binrpc.Member{Name: "", Value: binrpc.Struct{{Name: "name", Value: "k" + string(rune('a'+i))}, {Name: "value", Value: v}}})
+	}
+	return []any{binrpc.Struct{{Name: "slot", Value: binrpc.Struct{{Name: "entry", Value: items}}}}}
+}
+
+// The helper lists the Call-IDs the signalling service marked for recording, and asks it nothing but that one table.
+func TestTheHelperListsTheCallsMarkedForRecording(t *testing.T) {
+	var args [][]any
+	path, asked := serve(t, func(m string, a ...any) ([]any, error) {
+		args = append(args, append([]any{m}, a...))
+		return htableDump("ft1 c-1", "ft2 c-2", "ft3 bad id", "", "noblank"), nil
+	})
+	got, err := LookupClient{Path: path}.Pending(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, p := range got {
+		ids = append(ids, p.CallID+"/"+p.FromTag)
+	}
+	if strings.Join(ids, ",") != "c-1/ft1,c-2/ft2" {
+		t.Fatalf("ids %q (a value that is not a usable Call-ID is left out)", ids)
+	}
+	if len(asked()) != 1 || asked()[0] != "htable.dump" || len(args[0]) != 2 || args[0][1] != "recq" {
+		t.Fatalf("asked %v %v", asked(), args)
+	}
+}
+
+func TestAnUnreadablePendingListIsAnError(t *testing.T) {
+	path, _ := serve(t, func(string, ...any) ([]any, error) { return nil, errors.New("down") })
+	if _, err := (LookupClient{Path: path}).Pending(context.Background()); err == nil {
+		t.Fatal("no error")
 	}
 }

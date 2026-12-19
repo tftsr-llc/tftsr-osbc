@@ -4,6 +4,7 @@ package siprec
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
@@ -75,5 +76,32 @@ func TestLookupChecksTheCallIDItIsGiven(t *testing.T) {
 		if _, err := Lookup(rpcOf(), id); err == nil || errors.Is(err, ErrNoCall) {
 			t.Errorf("%q: %v", id, err)
 		}
+	}
+}
+
+// A call is an emergency call for the recording service when the dialog says so (the NENA identifiers, or the script's own mark); the To header is the caller's
+// and counts only for a request an administrator makes.
+func TestLookupSeparatesWhatTheDialogMarkedFromTheToHeader(t *testing.T) {
+	plain, err := Lookup(rpcOf(dlg("c-1", 4, "ft", "tt")), "c-1") // To: sip:911@...
+	if err != nil || !plain.Emergency || plain.DialogEmergency {
+		t.Fatalf("%+v %v", plain, err)
+	}
+	marked, err := Lookup(rpcOf(dlg("c-1", 4, "ft", "tt", binrpc.Member{Name: "item", Value: binrpc.Struct{{Name: "emergency", Value: "1"}}})), "c-1")
+	if err != nil || !marked.DialogEmergency {
+		t.Fatalf("%+v %v", marked, err)
+	}
+	i3, err := Lookup(rpcOf(dlg("c-1", 4, "ft", "tt", binrpc.Member{Name: "item", Value: binrpc.Struct{{Name: "i3c", Value: "urn:x"}}})), "c-1")
+	if err != nil || !i3.DialogEmergency {
+		t.Fatalf("%+v %v", i3, err)
+	}
+}
+
+// The SBC accepts a Call-ID or a From URI of up to 1024 bytes: a longer-than-256 one is recorded like any other, never skipped without a word.
+func TestTheLongestCallIDAndFieldTheSBCAcceptsAreUsable(t *testing.T) {
+	if !callIDOK(strings.Repeat("a", 1024)) || callIDOK(strings.Repeat("a", 1025)) {
+		t.Error("the Call-ID limit is not 1024")
+	}
+	if !fieldOK(strings.Repeat("a", 1024)) || fieldOK(strings.Repeat("a", 1025)) {
+		t.Error("the field limit is not 1024")
 	}
 }

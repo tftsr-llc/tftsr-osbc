@@ -49,7 +49,7 @@ func full() config.Config {
 		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"}}
 	c.Trunks = []config.Trunk{
 		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Sources: []string{"203.0.113.7"},
-			Distribution: "weighted", Weight: 3, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
+			Distribution: "weighted", Weight: 3, Record: true, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
 		{Name: "psap-1", Host: "198.51.100.20", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 		{Name: "psap-2", Host: "198.51.100.21", Port: 5061, Transport: "tls", TLSContext: "main", TLSServerName: "psap1.example.net", MediaSecurity: "required", AllowedCodecs: []string{"PCMU", "PCMA"}},
 	}
@@ -72,7 +72,7 @@ func full() config.Config {
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
-		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}},
+		{Name: "from-carrier", FromTrunks: []string{"carrier-a"}, To: []string{"psap-1", "psap-2"}, FailoverOn: []int{503, 408}, Record: true},
 		{Name: "n11", Pattern: "[2-9]11", To: []string{"psap-1"}},
 		{Name: "ring-both", Prefix: "1555", To: []string{"psap-1", "psap-2"}, Mode: config.RoutingParallel}}
 	c.NumberRules = []config.NumberRule{{Name: "us-in", Stage: "inbound", FromTrunks: []string{"carrier-a"}, FromRules: []string{"esinet"}, Pattern: "1xxxxxxxxxx", RemoveLeft: 1, RemoveRight: 0, AddPrefix: "0", AddSuffix: "9"},
@@ -998,8 +998,16 @@ func TestTheSIPRECSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(res.Config.SIPREC, src.SIPREC) {
 		t.Fatalf("%v %+v", err, res.Config.SIPREC)
 	}
+	// without the section nothing may record (a rule or a trunk that records needs it)
 	src.SIPREC = nil
-	res, err = Import(mustExport(t, src, []string{"siprec"}), full(), ImportOptions{})
+	base := full()
+	for i := range base.Trunks {
+		base.Trunks[i].Record = false
+	}
+	for i := range base.Routing {
+		base.Routing[i].Record = false
+	}
+	res, err = Import(mustExport(t, src, []string{"siprec"}), base, ImportOptions{})
 	if err != nil || res.Config.SIPREC != nil {
 		t.Fatalf("%v %+v", err, res.Config.SIPREC)
 	}
