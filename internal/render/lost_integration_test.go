@@ -550,7 +550,17 @@ func TestProbeDetectsAKeptWorkersPlace(t *testing.T) {
 // A location by reference is fetched over TLS from the one location server the configuration lists, and the call is routed by what it says; the same URI at a
 // host or port that is not listed is never fetched. The probe's location server logs each request it gets.
 func TestLoSTFetchesALocationByReferenceFromAListedServerOnly(t *testing.T) {
-	s := startLoSTWith(t, 16, "", "/work/tls", prepPKI(t), nil, func(c *config.Config) {
+	pki := prepPKI(t)
+	prep := func(dir, ip string) {
+		pki(dir, ip)
+		ca, err := os.ReadFile(filepath.Join(dir, "tls", "ca.pem")) //nolint:gosec // the fixture this test just made
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the apply helper installs the CA of the context under this name in the sidecar's folder
+		writeFixture(t, filepath.Join(dir, "tls", LoSTCAFile), ca)
+	}
+	s := startLoSTWith(t, 16, "", "/work/tls", prep, nil, func(c *config.Config) {
 		c.TLSContexts = []config.TLSContext{{Name: "lost-ca", CAFile: "/etc/osbc/tls/ca.pem"}}
 		c.LoST.TLSContext = "lost-ca"
 		c.LoST.DereferenceHosts = []string{c.Listen.Address + ":3101"}
