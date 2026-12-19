@@ -498,15 +498,14 @@ func TestOptionalMediaSecurityOffersWhatRequiredOffersAndTheModeIsADialogVariabl
 	if o, r := mediaFlags(config.Trunk{MediaSecurity: "optional"}), mediaFlags(config.Trunk{MediaSecurity: "required"}); o != r {
 		t.Errorf("optional %q, required %q", o, r)
 	}
-	c := base()
-	c.Trunks[0].MediaSecurity = "optional"
-	c.Trunks[0].Transport = "tls"
+	c := withTLS()
+	c.Trunks[1].MediaSecurity = "optional"
 	all := func(r Files) string { return r["routes.cfg"] + r["kamailio.cfg"] }
 	if a := all(mustRender(t, c)); !strings.Contains(a, `$var(smode) = "optional";`) || !strings.Contains(a, `$dlg_var(smode) = $var(smode);`) {
 		t.Error("the mode of an optional trunk is not kept in the dialog")
 	}
-	c.Trunks[0].MediaSecurity = "required"
-	c.Trunks[0].AllowedCodecs = []string{"PCMU", "osbc-optional"} // a codec name is never a mode
+	c.Trunks[1].MediaSecurity = "required"
+	c.Trunks[1].AllowedCodecs = []string{"PCMU", "osbc-optional"} // a codec name is never a mode
 	if a := all(mustRender(t, c)); strings.Contains(a, `$var(smode) = "optional";`) {
 		t.Error("a required trunk renders as optional")
 	}
@@ -514,9 +513,8 @@ func TestOptionalMediaSecurityOffersWhatRequiredOffersAndTheModeIsADialogVariabl
 
 // Every run of the SRTP check gets its mode set just before it, from the dialog: a variable left by the message a worker handled before is never read.
 func TestEveryRunOfTheSRTPCheckSetsItsModeFirst(t *testing.T) {
-	c := base()
-	c.Trunks[0].MediaSecurity = "optional"
-	c.Trunks[0].Transport = "tls"
+	c := withTLS()
+	c.Trunks[1].MediaSecurity = "optional"
 	r := mustRender(t, c)
 	a := r["routes.cfg"] + r["kamailio.cfg"]
 	runs := strings.Count(a, `jsdt_run("osbc_srtp");`)

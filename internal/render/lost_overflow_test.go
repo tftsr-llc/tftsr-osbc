@@ -165,7 +165,7 @@ func TestAChosenTrunkThatFailsHandsTheCallOnToTheDefaultTrunk(t *testing.T) {
 // A media session was offered with the chosen trunk's settings: a default trunk that needs others cannot take the call on, and says so.
 func TestTheOverflowAfterTheOfferNeedsTheSameMediaSettings(t *testing.T) {
 	cfg, _ := overflowFiles(t)
-	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(msflags) == $var(ovm0)`, `$var(ovok) = 0;`)
+	wantIn(t, "LOST_MOVE", block(t, cfg, "route[LOST_MOVE] {"), `$var(msflags) + "|" + $var(smode) == $var(ovm0) + "|" + $dlg_var(smode)`, `$var(ovok) = 0;`)
 }
 
 // The order for an emergency call that finds the chosen trunk at its limit: it ends a regular call on that trunk when there is one; with none, it goes to the
