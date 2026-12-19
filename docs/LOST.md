@@ -119,8 +119,11 @@ when, and only when, `host:port` is one of `lost.dereference_hosts`. Without tha
   the CA of `tls_context`, and the client certificate of the SBC is not sent. No proxy, no redirect (a redirect ends in `redirect`).
 - The answer must be `200` with `application/pidf+xml`, at most 128 KiB, and a PIDF-LO that the same parser reads as a location in a request (no DOCTYPE). Anything else ends
   in `bad-location`; a status other than 200, a refused or untrusted connection in `unreachable`; no answer in time in `timeout`.
-- The fetch and the query share the one total budget (`timeout_ms` for the fetch, at most the router's total for both), and a fetch counts as a query in flight, so that
-  `overload` applies to it too. The fetched location is not cached (a caller may move); the answer of the ECRF is, by location, as for a location by value.
+- The fetch has at most half of the total time (and `timeout_ms`), so the query that follows keeps its share. Calls with the same reference share one fetch; fetches have 16 places of
+  their own, apart from the queries (a slow location server makes further references fail with `overload` and never takes a place from a call that carries its location). The fetched
+  location is not cached (a caller may move); the answer of the ECRF is, by location, as for a location by value.
+- A host is compared in one form (an address as written by Go's `netip`, a name in lower case), so two spellings of one address are one.
+- The caller chooses the path and query of the URI on a listed host: list only a location server whose GET endpoints are safe to call, and never an administration interface.
 - The unit's drop-in (`osbc-lost dropin`) allows the addresses of the location servers as it does those of the ECRFs.
 
 Not done: a SIP or PRES SUBSCRIBE dereference, a HELD request of the SBC's own to a location information server, and a location server that needs credentials.

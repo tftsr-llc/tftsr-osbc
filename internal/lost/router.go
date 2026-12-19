@@ -90,6 +90,7 @@ type Config struct {
 	// DereferenceHosts are the location servers (host:port, https only) whose location URIs are fetched when a request has no location by value.
 	// None: a location by reference is never fetched.
 	DereferenceHosts []string
+	MaxFetches       int // 16: location fetches under way at once, apart from the queries
 
 	ServerTimeout   time.Duration // 800 ms; with several servers at most two thirds of TotalTimeout
 	TotalTimeout    time.Duration // 1.5 s
@@ -128,7 +129,8 @@ type Router struct {
 	servers         []*server
 	http            *http.Client
 	locHTTP         *http.Client    // fetches location by reference: no client certificate
-	derefHosts      map[string]bool // host:port, lower case
+	derefHosts      map[string]bool // host:port in its one form
+	fetching        chan struct{}   // the places of the fetches
 	cache           *cache
 	inFlight        chan struct{}
 	serverTimeout   time.Duration
@@ -139,8 +141,9 @@ type Router struct {
 	breakerFailures int
 
 	mu         sync.Mutex
-	flights    map[cacheKey]*flight // the queries under way
-	life       context.Context      // ends at Close: probes and queries stop
+	flights    map[cacheKey]*flight  // the queries under way
+	fetches    map[string]*locFlight // the fetches under way, by reference
+	life       context.Context       // ends at Close: probes and queries stop
 	end        context.CancelFunc
 	background sync.WaitGroup
 
@@ -159,11 +162,13 @@ func or[T int | time.Duration](v, def T) T {
 
 // New checks the configuration and makes a Router. Close it to stop its probes.
 func New(c Config) (*Router, error) {
-	if min(c.ServerTimeout, c.TotalTimeout, c.ProbeInterval, c.MaxCache) < 0 || min(c.MaxInFlight, c.BreakerFailures, c.CacheEntries) < 0 {
+	if min(c.ServerTimeout, c.TotalTimeout, c.ProbeInterval, c.MaxCache) < 0 || min(c.MaxInFlight, c.BreakerFailures, c.CacheEntries, c.MaxFetches) < 0 {
 		return nil, errors.New("lost: only max_stale may be negative")
 	}
 	r := &Router{
 		flights:         map[cacheKey]*flight{},
+		fetches:         map[string]*locFlight{},
+		fetching:        make(chan struct{}, or(c.MaxFetches, 16)),
 		observer:        c.Observe,
 		serverTimeout:   or(c.ServerTimeout, 800*time.Millisecond),
 		totalTimeout:    or(c.TotalTimeout, 1500*time.Millisecond),

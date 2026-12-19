@@ -27,10 +27,11 @@ type locServer struct {
 	hasAuth bool
 	hasBody bool
 	release chan struct{}
+	gate    chan struct{} // "gate" answers once it is closed
 }
 
 func newLocServer(t *testing.T) *locServer {
-	l := &locServer{release: make(chan struct{})}
+	l := &locServer{release: make(chan struct{}), gate: make(chan struct{})}
 	l.mode.Store("ok")
 	l.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.hits.Add(1)
@@ -59,6 +60,9 @@ func newLocServer(t *testing.T) *locServer {
 			_, _ = io.WriteString(w, `<?xml version="1.0"?><!DOCTYPE presence [<!ENTITY x "y">]>`+string(pidf(`<gml:Point `+srs2+`><gml:pos>42.47 -91.89</gml:pos></gml:Point>`)))
 		case "nolocation":
 			_, _ = w.Write(pidf(``))
+		case "gate":
+			<-l.gate
+			_, _ = w.Write(pidf(`<gml:Point ` + srs2 + `><gml:pos>42.47 -91.89</gml:pos></gml:Point>`))
 		case "slow":
 			select {
 			case <-r.Context().Done():
@@ -209,20 +213,73 @@ func TestAnAllowedHostThatIsAnAddressNeverDialledIsRefused(t *testing.T) {
 	}
 }
 
-func TestTooManyFetchesAtOnceGoToTheDefaultTrunk(t *testing.T) {
+func TestTooManyFetchesAtOnceGoToTheDefaultTrunkAndLeaveTheQueriesTheirPlaces(t *testing.T) {
 	f, l := newFake(t, true), newLocServer(t)
 	c := derefConfig(f, l, l.host())
-	c.MaxInFlight = 1
+	c.MaxFetches = 2
 	r := newRouter(t, c)
 	l.mode.Store("slow")
-	done := make(chan Decision)
-	go func() { done <- r.Route(context.Background(), byRef(l.ref("/a"))) }()
+	done := make(chan Decision, 2)
+	for _, p := range []string{"/a", "/b"} {
+		go func() { done <- r.Route(context.Background(), byRef(l.ref(p))) }()
+	}
 	deadline := time.Now().Add(time.Second)
-	for l.hits.Load() == 0 && time.Now().Before(deadline) {
+	for l.hits.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	want(t, r.Route(context.Background(), byRef(l.ref("/b"))), "", ReasonOverload, SourceNone)
+	want(t, r.Route(context.Background(), byRef(l.ref("/c"))), "", ReasonOverload, SourceNone)
+	want(t, route(r, "1"), "psap-a", ReasonRouted, SourceServer) // a location by value still has its place
 	<-done
+	<-done
+}
+
+func TestCallsWithTheSameReferenceShareOneFetch(t *testing.T) {
+	f, l := newFake(t, true), newLocServer(t)
+	r := newRouter(t, derefConfig(f, l, l.host()))
+	l.mode.Store("gate")
+	const n = 20
+	out := make(chan Decision, n)
+	for range n {
+		go func() { out <- r.Route(context.Background(), byRef(l.ref("/same"))) }()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(l.gate)
+	for range n {
+		want(t, <-out, "psap-a", ReasonRouted, SourceServer)
+	}
+	if l.hits.Load() != 1 {
+		t.Fatalf("%d fetches for one reference", l.hits.Load())
+	}
+}
+
+func TestTheFetchLeavesTheQueryItsTime(t *testing.T) {
+	f, l := newFake(t, true), newLocServer(t)
+	c := derefConfig(f, l, l.host())
+	c.TotalTimeout, c.ServerTimeout = 400*time.Millisecond, 400*time.Millisecond
+	r := newRouter(t, c)
+	l.mode.Store("slow")
+	started := time.Now()
+	want(t, r.Route(context.Background(), byRef(l.ref("/loc"))), "", ReasonTimeout, SourceNone)
+	if took := time.Since(started); took > 300*time.Millisecond {
+		t.Fatalf("the fetch took %s: more than half of the total", took)
+	}
+}
+
+func TestAHostIsComparedInOneForm(t *testing.T) {
+	f := newFake(t, true)
+	c := testConfig(f)
+	c.DereferenceHosts = []string{"[2001:DB8:0:0::1]:443", "Lis.Example.COM:443"}
+	r := newRouter(t, c)
+	for _, ref := range []string{"https://[2001:db8::1]:443/x", "https://[2001:0db8:0::1]:443/x", "https://lis.example.com:443/x"} {
+		if _, ok := r.derefTarget(References{ref}); !ok {
+			t.Errorf("%s is not allowed", ref)
+		}
+	}
+	for _, ref := range []string{"https://[2001:db8::2]:443/x", "https://lis.example.com./x", "https://[::ffff:192.0.2.1]:443/x"} {
+		if _, ok := r.derefTarget(References{ref}); ok {
+			t.Errorf("%s is allowed", ref)
+		}
+	}
 }
 
 func TestOnlyTheFirstAllowedReferenceIsFetched(t *testing.T) {

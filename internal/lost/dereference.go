@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -19,6 +20,17 @@ import (
 var errBadReference = errors.New("the location server's answer is not a location")
 
 const pidfType = "application/pidf+xml"
+
+// derefKey is the one form a host:port is compared in: an address as netip writes it (so that two spellings of one address are one), a name in lower case.
+func derefKey(host, port string) string {
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() == "" {
+		host = a.Unmap().String()
+	} else {
+		host = strings.ToLower(host)
+	}
+	return net.JoinHostPort(host, port)
+}
 
 // derefTable turns the configured hosts into the set a reference is compared with: host:port in lower case, the port given.
 func derefTable(hosts []string) (map[string]bool, error) {
@@ -30,7 +42,7 @@ func derefTable(hosts []string) (map[string]bool, error) {
 			strings.ContainsFunc(host, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("*/@?#%\\", r) }) {
 			return nil, fmt.Errorf("lost: a dereference host is host:port with a plain host and a port, not %q", h)
 		}
-		out[net.JoinHostPort(strings.ToLower(host), port)] = true
+		out[derefKey(host, port)] = true
 	}
 	return out, nil
 }
@@ -45,24 +57,65 @@ func (r *Router) derefTarget(refs References) (string, bool) {
 		if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.Hostname() == "" || u.Port() == "" {
 			continue
 		}
-		if r.derefHosts[net.JoinHostPort(strings.ToLower(u.Hostname()), u.Port())] {
+		if r.derefHosts[derefKey(u.Hostname(), u.Port())] {
 			return u.String(), true
 		}
 	}
 	return "", false
 }
 
-// fetchLocation gets the PIDF-LO a reference names (RFC 6753: HTTPS GET). The address is checked as for an ECRF, no redirect is followed and the
-// answer is bounded; what it says goes through the same parser as a location in the request. One fetch counts as one query in flight.
+// locFlight is one fetch under way, shared by the calls that name the same reference.
+type locFlight struct {
+	done chan struct{} // closed when loc and err are set
+	loc  Location
+	err  error
+}
+
+// fetchLocation gets the PIDF-LO a reference names. Calls with the same reference share one fetch, and fetches have places of their own, so that a slow
+// location server cannot take the places of the queries of calls that carry their location. A caller waits no longer than its own context.
 func (r *Router) fetchLocation(ctx context.Context, ref string) (Location, error) {
-	select {
-	case r.inFlight <- struct{}{}:
-		defer func() { <-r.inFlight }()
-	default:
-		return Location{}, errOverload
+	r.mu.Lock()
+	f, joined := r.fetches[ref]
+	if !joined {
+		select {
+		case r.fetching <- struct{}{}:
+			f = &locFlight{done: make(chan struct{})}
+			r.fetches[ref] = f
+			r.background.Go(func() { r.fetch(ref, f) })
+		default:
+			r.mu.Unlock()
+			return Location{}, errOverload
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.serverTimeout)
+	r.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.loc, f.err
+	case <-ctx.Done():
+		return Location{}, errTimeout
+	}
+}
+
+// fetch runs one fetch. It has its own time, at most half of the total: the query that follows needs the rest.
+func (r *Router) fetch(ref string, f *locFlight) {
+	ctx, cancel := context.WithTimeout(r.life, min(r.serverTimeout, r.totalTimeout/2))
 	defer cancel()
+	defer func() {
+		if recover() != nil { // the value is dropped: it could quote the location
+			f.loc, f.err = Location{}, errBadReference
+		}
+		r.mu.Lock()
+		delete(r.fetches, ref)
+		r.mu.Unlock()
+		<-r.fetching
+		close(f.done)
+	}()
+	f.loc, f.err = r.get(ctx, ref)
+}
+
+// get is the HTTPS GET (RFC 6753). The address is checked as for an ECRF, no redirect is followed and the answer is bounded; what it says goes through
+// the same parser as a location in the request.
+func (r *Router) get(ctx context.Context, ref string) (Location, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, http.NoBody)
 	if err != nil {
 		return Location{}, errUnreachable
