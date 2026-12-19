@@ -211,7 +211,7 @@ func load(path string) (config.Config, error) {
 // names: the service has no right to /etc/osbc/tls, which holds every private key of the SBC.
 func routerConfig(c config.Config, tlsDir string) (lost.Config, error) {
 	l := c.LoST
-	out := lost.Config{Servers: l.Servers, Trunks: map[string][]string{}, InsecureHTTP: l.InsecureHTTP, ServerTimeout: l.Timeout(), MaxCache: l.MaxCache()}
+	out := lost.Config{Servers: l.Servers, Trunks: map[string][]string{}, InsecureHTTP: l.InsecureHTTP, DereferenceHosts: l.DereferenceHosts, ServerTimeout: l.Timeout(), MaxCache: l.MaxCache()}
 	for _, t := range c.Trunks {
 		if len(t.LoSTURIs) > 0 {
 			out.Trunks[t.Name] = t.LoSTURIs
@@ -293,18 +293,29 @@ func dropIn(ctx context.Context, c config.Config, resolvConf string, resolve fun
 	defer cancel()
 	allow := map[string]bool{}
 	names := false
+	var hosts []string // what is dialled: the servers, then the location servers
 	for i, s := range c.LoST.Servers {
 		u, err := url.Parse(s)
 		if err != nil {
 			return "", fmt.Errorf("server %d: not a URL", i+1)
 		}
+		hosts = append(hosts, u.Hostname())
+	}
+	for i, h := range c.LoST.DereferenceHosts {
+		host, _, err := net.SplitHostPort(h)
+		if err != nil {
+			return "", fmt.Errorf("dereference host %d: not host:port", i+1)
+		}
+		hosts = append(hosts, host)
+	}
+	for i, host := range hosts {
 		var addrs []netip.Addr
-		if a, err := netip.ParseAddr(u.Hostname()); err == nil {
+		if a, err := netip.ParseAddr(host); err == nil {
 			addrs = []netip.Addr{a}
 		} else {
 			names = true
-			if addrs, err = resolve(ctx, u.Hostname()); err != nil {
-				return "", fmt.Errorf("server %d: %w", i+1, err)
+			if addrs, err = resolve(ctx, host); err != nil {
+				return "", fmt.Errorf("address %d (%d servers first): %w", i+1, len(c.LoST.Servers), err)
 			}
 		}
 		n := 0
@@ -314,7 +325,7 @@ func dropIn(ctx context.Context, c config.Config, resolvConf string, resolve fun
 			}
 		}
 		if n == 0 {
-			return "", fmt.Errorf("server %d has no address that may be dialled", i+1)
+			return "", fmt.Errorf("address %d (%d servers first) has no address that may be dialled", i+1, len(c.LoST.Servers))
 		}
 	}
 	if names {

@@ -295,3 +295,48 @@ func TestAStatusPortThatIsTakenDoesNotStopRouting(t *testing.T) {
 		t.Errorf("stopped with %d: %q", rc, errs.String())
 	}
 }
+
+func TestTheLocationServersOfTheConfigurationReachTheRouter(t *testing.T) {
+	dir := t.TempDir()
+	writePKI(t, dir)
+	c := tlsConfigured("https://ecrf.example.com/lost")
+	c.LoST.DereferenceHosts = []string{"lis.example.com:443"}
+	lc, err := routerConfig(c, dir)
+	if err != nil || len(lc.DereferenceHosts) != 1 || lc.DereferenceHosts[0] != "lis.example.com:443" {
+		t.Fatalf("%v %v", err, lc.DereferenceHosts)
+	}
+}
+
+func TestTheDropInAllowsTheLocationServersToo(t *testing.T) {
+	resolv := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(resolv, []byte("nameserver 10.0.0.53\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "lis.example.com":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("169.254.169.254")}, nil
+		case "metadata.example.com":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	c := testConfig("http://198.51.100.50:3100/lost")
+	c.LoST.DereferenceHosts = []string{"lis.example.com:443", "192.0.2.77:8443"}
+	got, err := dropIn(t.Context(), c, resolv, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"IPAddressAllow=198.51.100.50\n", "IPAddressAllow=203.0.113.9\n", "IPAddressAllow=192.0.2.77\n", "IPAddressAllow=10.0.0.53\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "169.254") {
+		t.Errorf("a link-local address is allowed: %q", got)
+	}
+	c.LoST.DereferenceHosts = []string{"metadata.example.com:443"}
+	if _, err := dropIn(t.Context(), c, resolv, resolve); err == nil {
+		t.Error("a location server with no address that may be dialled was accepted")
+	}
+}

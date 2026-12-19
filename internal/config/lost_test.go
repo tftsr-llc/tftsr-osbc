@@ -257,3 +257,57 @@ func TestLoSTWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestLoSTDereferenceHosts(t *testing.T) {
+	for name, hosts := range map[string][]string{
+		"a host":          {"lis.example.com:443"},
+		"an address":      {"192.0.2.60:8443"},
+		"IPv6":            {"[2001:db8::60]:443"},
+		"the most hosts":  many(MaxLoSTDereferenceHosts, "lis%d.example.com:443"),
+		"case is ignored": {"LIS.example.com:443", "other.example.com:443"},
+	} {
+		t.Run("accepted "+name, func(t *testing.T) {
+			c := lostConfig()
+			c.LoST.DereferenceHosts = hosts
+			if err := c.Validate(); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		hosts []string
+		mut   func(*Config)
+		want  string
+	}{
+		"no port":         {hosts: []string{"lis.example.com"}, want: "dereference_hosts"},
+		"port zero":       {hosts: []string{"lis.example.com:0"}, want: "dereference_hosts"},
+		"port too large":  {hosts: []string{"lis.example.com:70000"}, want: "dereference_hosts"},
+		"port with zeros": {hosts: []string{"lis.example.com:0443"}, want: "dereference_hosts"},
+		"a URL":           {hosts: []string{"https://lis.example.com:443"}, want: "dereference_hosts"},
+		"a path":          {hosts: []string{"lis.example.com:443/loc"}, want: "dereference_hosts"},
+		"a wildcard":      {hosts: []string{"*.example.com:443"}, want: "dereference_hosts"},
+		"credentials":     {hosts: []string{"user@lis.example.com:443"}, want: "dereference_hosts"},
+		"this host":       {hosts: []string{"localhost:443"}, want: "dereference_hosts"},
+		"loopback":        {hosts: []string{"127.0.0.1:443"}, want: "dereference_hosts"},
+		"link-local":      {hosts: []string{"169.254.169.254:80"}, want: "dereference_hosts"},
+		"a metadata name": {hosts: []string{"metadata.google.internal:443"}, want: "dereference_hosts"},
+		"twice":           {hosts: []string{"lis.example.com:443", "LIS.example.com:443"}, want: "twice"},
+		"too many":        {hosts: many(MaxLoSTDereferenceHosts+1, "lis%d.example.com:443"), want: "dereference_hosts"},
+		"no CA to verify": {hosts: []string{"lis.example.com:443"}, mut: func(c *Config) { c.LoST.TLSContext = "" }, want: "tls_context"},
+		"http only server": {hosts: []string{"lis.example.com:443"}, mut: func(c *Config) {
+			c.LoST.Servers, c.LoST.InsecureHTTP, c.LoST.TLSContext = []string{"http://192.0.2.50/lost"}, true, ""
+		}, want: "tls_context"},
+	} {
+		t.Run("refused "+name, func(t *testing.T) {
+			c := lostConfig()
+			c.LoST.DereferenceHosts = tc.hosts
+			if tc.mut != nil {
+				tc.mut(&c)
+			}
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want a refusal that names %q", err, tc.want)
+			}
+		})
+	}
+}

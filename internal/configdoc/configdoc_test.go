@@ -78,7 +78,7 @@ func full() config.Config {
 	c.NumberRules = []config.NumberRule{{Name: "us-in", Stage: "inbound", FromTrunks: []string{"carrier-a"}, FromRules: []string{"esinet"}, Pattern: "1xxxxxxxxxx", RemoveLeft: 1, RemoveRight: 0, AddPrefix: "0", AddSuffix: "9"},
 		{Name: "psap-out", Stage: "outbound", ToTrunks: []string{"psap-1"}, Pattern: "xxxxxxxxxx", RemoveRight: 1, AddPrefix: "1"}}
 	c.LoST = &config.LoST{Servers: []string{"https://ecrf.example.com/lost", "http://198.51.100.50:3100/lost"}, TLSContext: "main", InsecureHTTP: true,
-		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8}
+		Service: "urn:service:sos", TimeoutMS: 500, DefaultTrunk: c.Trunks[0].Name, MaxCacheSeconds: 600, Workers: 8, DereferenceHosts: []string{"lis.example.com:443"}}
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
 	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901, Files: &config.MSRPFiles{ContentTypes: []string{"image/jpeg"}, MaxBytes: 1 << 20, BytesPerSecond: 1 << 20, TotalBytesPerSecond: 1 << 23}}
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
@@ -840,6 +840,18 @@ func TestAnExportMadeBeforeTopologyHidingStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.TopologyHiding != nil {
 		t.Fatalf("%v %+v", err, res.Config.TopologyHiding)
+	}
+}
+
+// The golden document of the format before the lost section had dereference_hosts still imports, and leaves them empty.
+func TestAnExportMadeBeforeLocationByReferenceStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_lostderef.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.LoST == nil || len(res.Config.LoST.DereferenceHosts) != 0 {
+		t.Fatalf("%v %+v", err, res.Config.LoST)
 	}
 }
 

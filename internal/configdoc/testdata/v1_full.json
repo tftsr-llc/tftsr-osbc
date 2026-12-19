@@ -217,6 +217,9 @@
       ],
       "tls_context": "main",
       "insecure_http": true,
+      "dereference_hosts": [
+        "lis.example.com:443"
+      ],
       "service": "urn:service:sos",
       "timeout_ms": 500,
       "default_trunk": "carrier-a",
