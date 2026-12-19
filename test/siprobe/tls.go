@@ -141,11 +141,13 @@ func (e *env) tlsInvite(clientCert, sdpKind string) string {
 		}
 	}
 	// this call only: an earlier probe's unanswered INVITE is still being retransmitted to the trunk's address
-	saw := "none"
-	if e.trunk.recvMatching(1500*time.Millisecond, forCall("tl"+clientCert, isRequest("INVITE"))) != "" {
+	saw, proto := "none", ""
+	if inv := e.trunk.recvMatching(1500*time.Millisecond, forCall("tl"+clientCert, isRequest("INVITE"))); inv != "" {
 		saw = "INVITE"
+		p, suites, _ := describeSDP(inv)
+		proto = fmt.Sprintf(" trunk_proto=%s trunk_suites=%s", strings.ReplaceAll(p, "/", "_"), strings.Join(suites, ","))
 	}
-	return fmt.Sprintf("resp=%s trunk=%s", resp, saw)
+	return fmt.Sprintf("resp=%s trunk=%s%s", resp, saw, proto)
 }
 
 // trunkSrv plays a TLS trunk on the trunk port. The SBC probes a TLS trunk with an OPTIONS before it routes a call there (it

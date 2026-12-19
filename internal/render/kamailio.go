@@ -57,6 +57,11 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
+	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
+	$dlg_var(cplain) = "0";
+	if ($pr != "tls" && $pr != "wss") {
+		$dlg_var(cplain) = "1";
+	}
 {{- if .Multi}}
 	$dlg_var(tsock) = $var(tsock);
 	$dlg_var(tloc) = $var(tloc);
@@ -1437,6 +1442,11 @@ request_route {
 	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
+	# the caller's signalling is not encrypted: no media keys of the SBC's own go to it (see the flags toward the caller)
+	$dlg_var(cplain) = "0";
+	if ($pr != "tls" && $pr != "wss") {
+		$dlg_var(cplain) = "1";
+	}
 {{- if .Multi}}
 	# More than one listen address: the trunk's messages leave by the socket of its local address, the caller's by the one its INVITE came in on, for the
 	# whole dialog (the kernel's route would pick the address of the link, not the one the other side knows).
@@ -2373,6 +2383,9 @@ route[RELAY] {
 	} else if (has_totag()) {
 		# the trunk's own request: only the codec limit of the trunk applies (the media security is what the SBC offers it)
 		$var(ms) = $dlg_var(cflags);
+		if ($dlg_var(cplain) == "1") {
+			$var(ms) = $var(ms) + " transport-protocol=RTP/AVP";
+		}
 	}
 	if ($var(ms) != $null && $var(ms) != "") {
 		$var(rtpflags) = $var(rtpflags) + " " + $var(ms);
@@ -2481,7 +2494,7 @@ route[RELAY] {
 		# The caller's SDES keys are in its SDP: over UDP or TCP they would cross the network in the clear, so an SDP with a key line from the caller's side
 		# is refused unless the signalling is TLS.
 		if ($var(egress) == 0 && $pr != "tls" && $pr != "wss" && ((is_method("INVITE") && !has_totag()) || ($ft == $dlg(from_tag) && has_totag()))) {
-			$var(clearkeys) = 0;
+			$var(clearkeys) = 1;
 			jsdt_run("osbc_keys");
 			if ($var(clearkeys) == 1) {
 				$var(egress) = 1;
@@ -2965,7 +2978,7 @@ onreply_route[MEDIA_REPLY] {
 			}
 			# What the caller answers to the trunk's own request holds its keys: refused unless it came over TLS (see route[RELAY])
 			if ($var(egress) == 0 && $ft != $dlg(from_tag) && $pr != "tls" && $pr != "wss") {
-				$var(clearkeys) = 0;
+				$var(clearkeys) = 1;
 				jsdt_run("osbc_keys");
 				if ($var(clearkeys) == 1) {
 					$var(egress) = 1;
@@ -2998,6 +3011,9 @@ onreply_route[MEDIA_REPLY] {
 				$var(rf) = "replace-origin ICE=remove";
 				if ($dlg_var(cflags) != $null && $dlg_var(cflags) != "") {
 					$var(rf) = $var(rf) + " " + $dlg_var(cflags);
+				}
+				if ($dlg_var(cplain) == "1") {
+					$var(rf) = $var(rf) + " transport-protocol=RTP/AVP";
 				}
 				if ($dlg_var(emergency) == "1") {
 					$var(rf) = $var(rf) + " label=osbc-emergency";

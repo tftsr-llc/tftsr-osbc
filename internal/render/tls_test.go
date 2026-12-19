@@ -531,7 +531,7 @@ func TestTheScriptRefusesAKeyInTheCallersSDPOverAnUnencryptedTransport(t *testin
 	a := r["routes.cfg"] + r["kamailio.cfg"]
 	for _, want := range []string{
 		`jsdt_run("osbc_keys");`,
-		`$var(clearkeys) = 0;`,
+		`$var(clearkeys) = 1;`,
 		`$pr != "tls" && $pr != "wss"`,
 		`SDP from $si refused: it carries media keys over a transport that is not encrypted`,
 	} {
@@ -542,7 +542,48 @@ func TestTheScriptRefusesAKeyInTheCallersSDPOverAnUnencryptedTransport(t *testin
 	if !strings.Contains(strings.Join(mapValues(r), "\n"), "function osbc_keys()") {
 		t.Error("the script has no key check")
 	}
-	if strings.Count(a, `$var(clearkeys) = 0;`) < strings.Count(a, `jsdt_run("osbc_keys");`) {
-		t.Error("the result of the key check is not reset before each run")
+}
+
+// The SBC never writes SDES keys toward a leg whose signalling is not encrypted: a trunk on UDP or TCP with media_security left out is offered plain RTP
+// (what the relay would add on its own are keys of its own), and so is a caller that is not on TLS.
+func TestNoKeysAreWrittenTowardAClearTransport(t *testing.T) {
+	for _, tr := range []string{"udp", "tcp"} {
+		if f := mediaFlags(config.Trunk{Transport: tr}); f != "transport-protocol=RTP/AVP" {
+			t.Errorf("%s trunk with no media_security: %q", tr, f)
+		}
+	}
+	if f := mediaFlags(config.Trunk{Transport: "tls"}); f != "" {
+		t.Errorf("a TLS trunk with no media_security is left alone: %q", f)
+	}
+	r := mustRender(t, withTLS())
+	a := r["routes.cfg"] + r["kamailio.cfg"]
+	for _, want := range []string{
+		`$dlg_var(cplain) = "1";`,
+		`if ($dlg_var(cplain) == "1") {`,
+		`$var(rf) = $var(rf) + " transport-protocol=RTP/AVP";`,
+		`$var(ms) = $var(ms) + " transport-protocol=RTP/AVP";`,
+	} {
+		if !strings.Contains(a, want) {
+			t.Errorf("%q is not rendered", want)
+		}
+	}
+}
+
+// The key check fails closed: the result starts as "keys found" and only the script's own finding of none clears it, so a run that does not happen refuses.
+func TestTheKeyCheckFailsClosedAndReadsTheBytes(t *testing.T) {
+	r := mustRender(t, withTLS())
+	a := r["routes.cfg"] + r["kamailio.cfg"]
+	if strings.Contains(a, `$var(clearkeys) = 0;`) || strings.Count(a, `$var(clearkeys) = 1;
+`) < 2 {
+		t.Error("the result of the key check is not preset to refuse")
+	}
+	js := strings.Join(mapValues(r), "\n")
+	for _, want := range []string{`bodyBytes()`, `key-mgmt`, `k[ \t]*=`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("%q is not in the key check", want)
+		}
+	}
+	if i := strings.Index(js, "function osbc_keys()"); i < 0 || !strings.Contains(js[i:i+700], "bodyBytes()") {
+		t.Error("the key check does not read the body as bytes")
 	}
 }
