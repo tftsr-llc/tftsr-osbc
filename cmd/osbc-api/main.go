@@ -285,6 +285,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		},
 			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})
 		defer stopRepl()
+		// the recording service of a pair records only on the active node (its list of marked calls is on both)
+		go runRecordingRole(ctx, func() bool { c, ok := cs.Running(); return ok && c.HA != nil && c.SIPREC != nil },
+			newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf}), (&siprec.ControlClient{Base: *siprecURL}).SetRole)
 	}
 	var fwd *auditfwd.Forwarder
 	if *sysAddr != "" {

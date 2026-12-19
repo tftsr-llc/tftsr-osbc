@@ -268,6 +268,8 @@ modparam("dmq", "worker_usleep", 1000)
 modparam("dmq", "ping_interval", 5)
 modparam("dialog", "enable_dmq", 1)
 modparam("htable", "enable_dmq", 1)
+# A node that starts (or restarts) asks its peer for the tables it holds, so that a standby that was restarted while calls were up still knows them.
+modparam("htable", "dmq_init_sync", 1)
 {{- end}}
 # The calls held, from the INVITE to the end of the dialog: all of them (the license's number), and those to each capped trunk (max_calls).
 modparam("dialog", "profiles_no_value", "{{.CapProfiles}}")
@@ -294,7 +296,8 @@ modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}
 {{- end}}
 {{- if .Record}}
 # The answered calls a rule or a trunk marked for recording, by the hash of the Call-ID; the recording service lists them (osbc-dialog) and records them.
-modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};")
+# On a pair the list is copied to the other node, whose recording service waits as the standby and records them when its node takes over.
+modparam("htable", "htable", "recq=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 # Flood counters: one entry per source and second, gone after 3 s. Bans: one entry per unknown source that
 # exceeded its limit, gone after {{.Ban}} s. Neither table can hold a trusted source's ban.

@@ -29,6 +29,9 @@ type Watcher struct {
 	// Logf says what could not be done, at most once a minute for the same kind of failure.
 	Logf func(format string, args ...any)
 	Now  func() time.Time
+	// Standby says whether this node is the standby of a pair: the list of marked calls is copied to it, but the media is on the other node, so it starts nothing and
+	// ends what it holds, and records the marked calls when it takes over. Nil is a node that is not one of a pair.
+	Standby func() bool
 
 	mu      sync.Mutex
 	state   map[string]*watched
@@ -77,6 +80,15 @@ type candidate struct {
 
 // Tick makes one round.
 func (w *Watcher) Tick(ctx context.Context) {
+	if w.Standby != nil && w.Standby() {
+		for _, st := range w.Svc.Active() {
+			_ = w.Svc.Stop(ctx, st.CallID)
+		}
+		w.mu.Lock()
+		w.state = nil // what the node takes over is recorded afresh
+		w.mu.Unlock()
+		return
+	}
 	ids, err := w.Pending(ctx)
 	if err != nil {
 		if !strings.Contains(err.Error(), "no such table") && !strings.Contains(err.Error(), "does not exist") {
@@ -147,6 +159,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 			}
 			continue // not answered yet: the next round looks again
 		}
+		if req.FromTag != p.FromTag {
+			continue // the list names a tag the dialog does not have: a copy that is wrong, or one that was written by something else
+		}
 		// a call the dialog does not mark as an emergency call is an ordinary one here, whatever its To header says
 		req.Emergency = req.DialogEmergency
 		todo = append(todo, candidate{p, req, st})
@@ -168,6 +183,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for c := range jobs {
+				if w.Standby != nil && w.Standby() {
+					continue // the node gave the role up while the round was under way
+				}
 				w.dial(ctx, c, every, maxTries)
 			}
 		}()
