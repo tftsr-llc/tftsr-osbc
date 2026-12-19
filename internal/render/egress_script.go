@@ -380,7 +380,7 @@ function srtpOK(body) {
       if (!close()) { return 0; }
       m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)/.exec(l);
       if (m === null) { return 0; }
-      media++;
+      if (parseInt(m[2], 10) !== 0) { media++; }
       active = parseInt(m[2], 10) !== 0;
       crypto = 0;
       if (active && !/^RTP\/SAVPF?$/i.test(m[3])) { return 0; }
@@ -466,8 +466,10 @@ function plainOK(body) {
     if (/^m=/i.test(l)) {
       m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)/.exec(l);
       if (m === null) { return 0; }
-      media++;
-      if (parseInt(m[2], 10) !== 0 && !/^RTP\/AVPF?$/.test(m[3])) { return 0; }
+      if (parseInt(m[2], 10) !== 0) {
+        media++;
+        if (!/^RTP\/AVPF?$/.test(m[3])) { return 0; }
+      }
     }
   }
   return media > 0 ? 1 : 0;
