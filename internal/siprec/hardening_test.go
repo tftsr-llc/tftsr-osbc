@@ -198,6 +198,9 @@ func TestTheAnswerOfTheServerIsCheckedBeforeTheRelayIsGivenIt(t *testing.T) {
 	if err := checkAnswer(offer, ok, signal); err != nil {
 		t.Fatal(err)
 	}
+	if err := checkAnswer(offer, ok+"a=rtcp:30001\r\na=rtcp:30001 IN IP4 192.0.2.50\r\n", signal); err != nil {
+		t.Fatalf("an rtcp port, or an rtcp address that is the server's: %v", err)
+	}
 	for name, ans := range map[string]string{
 		"another address": strings.Replace(ok, "192.0.2.50", "198.51.100.9", 1),
 		"loopback":        strings.Replace(ok, "192.0.2.50", "127.0.0.1", 1),
@@ -208,6 +211,8 @@ func TestTheAnswerOfTheServerIsCheckedBeforeTheRelayIsGivenIt(t *testing.T) {
 		"a candidate":     ok + "a=candidate:1 1 UDP 1 198.51.100.9 9 typ host\r\n",
 		"no address":      strings.Replace(ok, "c=IN IP4 192.0.2.50\r\n", "", 1),
 		"an unspecified":  strings.Replace(ok, "192.0.2.50", "0.0.0.0", 1),
+		"an rtcp address": ok + "a=rtcp:30001 IN IP4 203.0.113.9\r\n",
+		"an rtcp name":    ok + "a=rtcp:30001 IN IP4 victim.example\r\n",
 	} {
 		if err := checkAnswer(offer, ans, signal); err == nil {
 			t.Errorf("%s was taken", name)

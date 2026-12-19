@@ -56,7 +56,7 @@ A recording ends when the call ends (the client asks the signalling service ever
 ## Limits to know
 
 - The client reaches the media relay's control port as any local service can: a taken-over client could end or silence calls there. A narrow helper like `osbc-dialog` for the three relay commands is not built.
-- The calls and the metadata go in clear over UDP (plain RTP, no SRTP): use it on a network you trust until TLS and SRTP to the recording servers are built.
+- The signalling and the metadata of a recording go in clear over UDP or TCP; over `tls` (`transport` and `tls_context`) the recording server is verified and the signalling is encrypted. The media to the recording server is plain RTP in all three (SRTP to the recording servers is not built): use it on a network you trust.
 - When the client restarts or is killed, recordings are ended cleanly if it can; after a crash the relay keeps copying until the call ends, and the table is empty. Changing the `siprec` section restarts the client and so ends its recordings.
 - The journal line of the fail-open alarm names the call's Call-ID.
 - The most a request may take is 45 seconds: the number of servers times `timeout_seconds` must not be more.
@@ -65,7 +65,8 @@ A recording ends when the call ends (the client asks the signalling service ever
 ## Not built yet (Open)
 
 - Starting a recording in early media (a recording starts when the call is answered), and rules by the caller's number (a routing rule selects by source trunk, classification rule and the number called).
-- Recording servers over TCP or TLS (UDP only; the configuration refuses the others).
+- SRTP to the recording servers, and a connection kept for many recordings (one connection is opened for each).
+- Over TCP and TLS the media address the recording server answers with must be the address the SBC connected to (and an `a=rtcp` line may name no other): a server behind NAT, a TCP or TLS proxy or a virtual address that answers with another address is refused, and the call is not recorded there (the alarm and the journal say so). A connection that drops, or a TLS renegotiation request (not supported), ends the recording as a server's BYE does.
 - Recording a call that has moved to another trunk (a failover or a parallel fork after the recording started): the recording follows the media of the dialog's two tags, which the relay keeps, but a re-INVITE that changes the media is not passed on to the recording server (no re-INVITE for the recording session).
 - Keeping the recording servers' sessions across a restart of the client or a switch of a pair (the table is in memory; after a restart of the client the calls still marked are recorded again, those an administrator had ended included; the recording servers are left with sessions that no one ends, they time out on their side). A client that stops cleanly ends them.
 - Metadata updates during the call (a hold, a transfer): the session is `complete` at the start.

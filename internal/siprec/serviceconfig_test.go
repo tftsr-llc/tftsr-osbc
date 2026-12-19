@@ -69,3 +69,50 @@ func mustMarshal(t *testing.T, c ServiceConfig) string {
 	}
 	return d
 }
+
+func TestTheServiceConfigCarriesTheTransportAndTheFilesOfTLS(t *testing.T) {
+	c := goodDoc()
+	c.Transport, c.CAFile, c.CertFile, c.KeyFile = "tls", "/etc/osbc-siprec/siprec-ca.pem", "/etc/osbc-siprec/siprec-client.crt", "/etc/osbc-siprec/siprec-client.key"
+	doc, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseServiceConfig(strings.NewReader(doc))
+	if err != nil || got.Transport != "tls" || got.CAFile != c.CAFile || got.KeyFile != c.KeyFile {
+		t.Fatalf("%+v %v", got, err)
+	}
+	c.CertFile, c.KeyFile = "", ""
+	if _, err := c.Marshal(); err != nil {
+		t.Errorf("a context with no identity: %v", err)
+	}
+	c.Transport = "tcp"
+	c.CAFile = ""
+	if _, err := c.Marshal(); err != nil {
+		t.Errorf("tcp: %v", err)
+	}
+}
+
+func TestTheServiceConfigRefusesWhatTLSShouldNotHave(t *testing.T) {
+	tlsDoc := func() ServiceConfig {
+		c := goodDoc()
+		c.Transport, c.CAFile = "tls", "/etc/osbc-siprec/siprec-ca.pem"
+		return c
+	}
+	for name, mut := range map[string]func(*ServiceConfig){
+		"tls with no authority":     func(c *ServiceConfig) { c.CAFile = "" },
+		"a certificate with no key": func(c *ServiceConfig) { c.CertFile = "/etc/osbc-siprec/siprec-client.crt" },
+		"a key with no certificate": func(c *ServiceConfig) { c.KeyFile = "/etc/osbc-siprec/siprec-client.key" },
+		"a relative authority":      func(c *ServiceConfig) { c.CAFile = "ca.pem" },
+		"an authority elsewhere":    func(c *ServiceConfig) { c.CAFile = "/etc/osbc/tls/ca.pem" },
+		"a traversal":               func(c *ServiceConfig) { c.CAFile = "/etc/osbc-siprec/../osbc/tls/ca.pem" },
+		"an unknown transport":      func(c *ServiceConfig) { c.Transport = "sctp" },
+		"files with udp":            func(c *ServiceConfig) { c.Transport = "udp" },
+		"files with tcp":            func(c *ServiceConfig) { c.Transport = "tcp" },
+	} {
+		c := tlsDoc()
+		mut(&c)
+		if _, err := c.Marshal(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

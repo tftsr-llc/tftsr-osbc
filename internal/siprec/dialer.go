@@ -125,6 +125,16 @@ func checkAnswer(offer, answer string, signal net.IP) error {
 		switch {
 		case strings.HasPrefix(l, "a=candidate"):
 			return errors.New("siprec: the answer offers ICE candidates")
+		case strings.HasPrefix(l, "a=rtcp:"):
+			// RFC 3605: "a=rtcp:port [IN IP4 address]" names another address for the RTCP, which the relay would send to
+			if f := strings.Fields(strings.TrimPrefix(l, "a=rtcp:")); len(f) > 1 {
+				if len(f) < 4 || f[1] != "IN" {
+					return errors.New("siprec: the answer has an rtcp line that is not understood")
+				}
+				if ip := net.ParseIP(f[3]); ip == nil || !ip.Equal(signal) {
+					return fmt.Errorf("siprec: the answer sends the rtcp to %q, not to the server it came from", f[3])
+				}
+			}
 		case strings.HasPrefix(l, "c="):
 			f := strings.Fields(strings.TrimPrefix(l, "c="))
 			if len(f) < 3 || f[0] != "IN" {

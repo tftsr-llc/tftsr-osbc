@@ -321,6 +321,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	if err := addMSRPSFiles(a.Root, c, files); err != nil {
 		return err
 	}
+	if err := addSIPRECFiles(a.Root, c, files); err != nil {
+		return err
+	}
 	if err := addI3Files(a.Root, c, files); err != nil {
 		return err
 	}
@@ -369,7 +372,7 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		{what: "the LoST sidecar", unit: "osbc-lost-setup.service", setup: a.LoSTSetup, doc: render.LoSTConfigFile, files: lostFiles, settings: lostSettings, wanted: c.LoST != nil},
 		{what: "the MSRP relay", unit: "osbc-msrp-setup.service", setup: a.MSRPSetup, doc: render.MSRPConfigFile, files: msrpFiles, settings: func(d string) string { return d }, wanted: c.MSRP != nil},
 		{what: "the logging service", unit: "osbc-i3log-setup.service", setup: a.I3Setup, doc: render.I3ConfigFile, files: i3Files, settings: i3Settings, wanted: c.I3Logging != nil},
-		{what: "the recording service", unit: "osbc-siprec-setup.service", setup: a.SIPRECSetup, doc: render.SIPRECConfigFile, files: []string{render.SIPRECConfigFile}, settings: func(d string) string { return d }, wanted: c.SIPREC != nil},
+		{what: "the recording service", unit: "osbc-siprec-setup.service", setup: a.SIPRECSetup, doc: render.SIPRECConfigFile, files: siprecFiles, settings: func(d string) string { return d }, wanted: c.SIPREC != nil},
 	}
 	for _, s := range sides {
 		changed = s.take(changed, old, files)
@@ -651,6 +654,19 @@ func addMSRPSFiles(root string, c config.Config, files render.Files) error {
 	}
 	files[render.MSRPConfigFile] = doc
 	return nil
+}
+
+// siprecFiles are the generated names of the recording service's files.
+var siprecFiles = []string{render.SIPRECConfigFile, render.SIPRECCAFile, render.SIPRECCertFile, render.SIPRECKeyFile}
+
+// addSIPRECFiles adds the recording service's copies of the files of its TLS context (a tls transport only).
+func addSIPRECFiles(root string, c config.Config, files render.Files) error {
+	if c.SIPREC == nil || c.SIPREC.Transport != "tls" {
+		return nil
+	}
+	t := tlsContext(c, c.SIPREC.TLSContext)
+	return copyFiles(root, "the TLS context of the recording servers",
+		map[string]string{render.SIPRECCAFile: t.CAFile, render.SIPRECCertFile: t.CertificateFile, render.SIPRECKeyFile: t.PrivateKeyFile}, files)
 }
 
 // i3Files are the generated names of the logging service's files.

@@ -46,7 +46,8 @@ func full() config.Config {
 	c.Listen.Addresses = []string{"2001:db8::20"}
 	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}},
 		{Name: "msrp-relay", CertificateFile: "/etc/osbc/tls/msrp.crt", PrivateKeyFile: "/etc/osbc/tls/msrp.key", CAFile: "/etc/osbc/tls/msrp-callers.pem"},
-		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"}}
+		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"},
+		{Name: "recorders", CAFile: "/etc/osbc/tls/recorders-ca.pem", CertificateFile: "/etc/osbc/tls/recorder-client.crt", PrivateKeyFile: "/etc/osbc/tls/recorder-client.key"}}
 	c.Trunks = []config.Trunk{
 		{Name: "carrier-a", Host: "203.0.113.5", Port: 5060, Transport: "udp", LocalAddress: "192.0.2.20", MediaAddress: "192.0.2.20", MaxCalls: 50, EmergencyReserved: 5, Preemption: true, MaxReplayBody: 16000, MaxCPS: 20, CPSBurst: 40, Redirects: "block", Sources: []string{"203.0.113.7"},
 			Distribution: "weighted", Weight: 3, Record: true, Alternates: []config.Alternate{{Host: "203.0.113.6", Port: 5060, Weight: 1}}},
@@ -82,7 +83,7 @@ func full() config.Config {
 	c.Trunks[0].LoSTURIs = []string{"sip:psap@esrp.example.com"}
 	c.MSRP = &config.MSRP{Port: 2900, MaxSessions: 500, MaxMessageBytes: 4096, ContentTypes: []string{"text/plain", "message/imdn+xml"}, TLSContext: "msrp-relay", TLSPort: 2901, Files: &config.MSRPFiles{ContentTypes: []string{"image/jpeg"}, MaxBytes: 1 << 20, BytesPerSecond: 1 << 20, TotalBytesPerSecond: 1 << 23}}
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
-	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "udp", TimeoutSeconds: 5}
+	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "tls", TLSContext: "recorders", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
@@ -734,6 +735,7 @@ func TestADocumentMadeBeforeInterfacesStillImportsAndLeavesThemAlone(t *testing.
 		// and older than the pair: its trunks name the node's own addresses, which a pair does not have in its shared configuration
 		base.HA = nil
 		base.MSRP, base.Trunks[0].MSRP, base.Trunks[0].MSRPTLSContext = nil, false, "" // the old document has no trunk with msrp, and keeps the section otherwise
+		base.SIPREC.Transport, base.SIPREC.TLSContext = "", ""                         // and older than the tls transport of the recording client, whose context the old document lacks
 		base.Listen.Address = "192.0.2.10"
 		base.RTPEngine.MediaAddresses = []string{"192.0.2.11"}
 		if withHost {

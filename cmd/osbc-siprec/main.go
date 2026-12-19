@@ -69,16 +69,25 @@ func realMain(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return 2
 	}
 	if mode == "check" {
+		// the files of a tls transport are read here too, so that an apply that cannot work is refused before the service is restarted
+		if _, err := siprec.NewDialer(cfg, nil); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
+			return 2
+		}
 		return 0
 	}
 	logger := log.New(stderr, "osbc-siprec: ", 0)
 	media := &siprec.Subscriber{Client: &relay.Client{Addr: cfg.NG}}
+	dialer, err := siprec.NewDialer(cfg, media)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-siprec:", err)
+		return 2
+	}
 	svc := &siprec.Service{
 		Group: siprec.Group{
 			Servers: cfg.Servers, Mode: orDefault(cfg.Mode, siprec.ModeActiveStandby), Parallel: cfg.Parallel,
-			Dialer: &siprec.UDPDialer{Media: media, Local: cfg.Local, FromURI: cfg.FromURI, Timeout: time.Duration(orDefaultInt(cfg.TimeoutSeconds, 8)) * time.Second,
-				URI: func(server string) string { return "sip:" + server }},
-			Alarm: func(m string) { logger.Print("ALARM: ", m) },
+			Dialer: dialer,
+			Alarm:  func(m string) { logger.Print("ALARM: ", m) },
 		},
 		Max: cfg.MaxRecordings,
 	}
@@ -170,13 +179,6 @@ func endAll(ctx context.Context, svc *siprec.Service, logger *log.Logger) {
 
 func orDefault(v, d string) string {
 	if v == "" {
-		return d
-	}
-	return v
-}
-
-func orDefaultInt(v, d int) int {
-	if v == 0 {
 		return d
 	}
 	return v
