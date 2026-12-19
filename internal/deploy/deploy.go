@@ -69,6 +69,9 @@ var targets = map[string]target{
 	render.MSRPKeyFile:    {path: "etc/osbc-msrp/" + render.MSRPKeyFile, optional: true, group: msrpGroup},  // and no other key of the SBC's
 	// the recording service's configuration (osbc-siprec may read it and nothing else of the SBC's)
 	render.SIPRECConfigFile: {path: "etc/osbc-siprec/osbc.json", optional: true, group: siprecGroup},
+	render.SIPRECCAFile:     {path: "etc/osbc-siprec/" + render.SIPRECCAFile, optional: true, group: siprecGroup},   // a tls transport: the authorities of the recording servers,
+	render.SIPRECCertFile:   {path: "etc/osbc-siprec/" + render.SIPRECCertFile, optional: true, group: siprecGroup}, // the certificate it presents
+	render.SIPRECKeyFile:    {path: "etc/osbc-siprec/" + render.SIPRECKeyFile, optional: true, group: siprecGroup},  // and its key, and no other key of the SBC's
 	// the logging service's configuration and its copies of the files of its TLS context and signing key (osbc-i3log may read these and no other key)
 	render.I3ConfigFile:      {path: "etc/osbc-i3log/osbc.json", optional: true, group: i3Group},
 	render.I3CAFile:          {path: "etc/osbc-i3log/" + render.I3CAFile, optional: true, group: i3Group},

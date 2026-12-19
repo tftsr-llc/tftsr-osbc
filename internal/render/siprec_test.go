@@ -175,3 +175,43 @@ func TestTheRecordingListIsCopiedToThePeerOnAPair(t *testing.T) {
 		t.Error("a single SBC replicates nothing")
 	}
 }
+
+// A tls transport gives the service its own copies of the files of the TLS context, by the names deploy installs them under; nothing else of the SBC's keys.
+func TestTheRecordingServiceGetsTheFilesOfItsTLSContext(t *testing.T) {
+	c := siprecRenderConfig()
+	c.TLSContexts = []config.TLSContext{{Name: "rec", CAFile: "/etc/osbc/tls/rec-ca.pem", CertificateFile: "/etc/osbc/tls/me.crt", PrivateKeyFile: "/etc/osbc/tls/me.key"},
+		{Name: "carrier", CAFile: "/etc/osbc/tls/carrier.pem", CertificateFile: "/etc/osbc/tls/carrier.crt", PrivateKeyFile: "/etc/osbc/tls/carrier.key"}}
+	c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "rec"
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := siprec.ParseServiceConfig(strings.NewReader(f[SIPRECConfigFile]))
+	if err != nil {
+		t.Fatalf("%v in %q", err, f[SIPRECConfigFile])
+	}
+	if sc.Transport != "tls" || sc.CAFile != "/etc/osbc-siprec/"+SIPRECCAFile || sc.CertFile != "/etc/osbc-siprec/"+SIPRECCertFile || sc.KeyFile != "/etc/osbc-siprec/"+SIPRECKeyFile {
+		t.Errorf("%+v", sc)
+	}
+	if strings.Contains(f[SIPRECConfigFile], "carrier") || strings.Contains(f[SIPRECConfigFile], "/etc/osbc/tls") {
+		t.Errorf("the document names files of the SBC: %s", f[SIPRECConfigFile])
+	}
+	// a context with no identity: no certificate is named
+	c.TLSContexts[0].CertificateFile, c.TLSContexts[0].PrivateKeyFile = "", ""
+	f, err = KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc, _ = siprec.ParseServiceConfig(strings.NewReader(f[SIPRECConfigFile])); sc.CertFile != "" || sc.KeyFile != "" || sc.CAFile == "" {
+		t.Errorf("%+v", sc)
+	}
+	// tcp: no files
+	c.SIPREC.Transport, c.SIPREC.TLSContext = "tcp", ""
+	f, err = KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureSIPREC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc, _ = siprec.ParseServiceConfig(strings.NewReader(f[SIPRECConfigFile])); sc.Transport != "tcp" || sc.CAFile != "" {
+		t.Errorf("%+v", sc)
+	}
+}

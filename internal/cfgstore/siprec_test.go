@@ -12,6 +12,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 func siprecCfg() config.Config {
@@ -96,4 +97,37 @@ func TestARecordingServiceThatCannotBeSetUpPutsTheOldConfigurationBack(t *testin
 	if string(got) != string(first) {
 		t.Fatalf("the previous configuration is not back:\n%s", got)
 	}
+}
+
+func TestTheRecordingServiceGetsCopiesOfItsTLSFiles(t *testing.T) {
+	a, _, root := siprecApplier(t)
+	c := siprecCfg()
+	c.TLSContexts = []config.TLSContext{{Name: "rec", CAFile: "/etc/osbc/tls/rec-ca.pem", CertificateFile: "/etc/osbc/tls/me.crt", PrivateKeyFile: "/etc/osbc/tls/me.key"}}
+	c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "rec"
+	if err := a.Apply(c); err == nil {
+		t.Error("applied without the files")
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc/osbc/tls"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{render.SIPRECCAFile: "rec-ca.pem", render.SIPRECCertFile: "me.crt", render.SIPRECKeyFile: "me.key"}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(root, "etc/osbc/tls", n), []byte("the "+n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range names {
+		p := filepath.Join(root, "etc/osbc-siprec", name)
+		b, err := os.ReadFile(p) //nolint:gosec // a test
+		if err != nil || string(b) != "the "+src {
+			t.Errorf("%s: %q %v", name, b, err)
+		}
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v", name, fi, err)
+		}
+	}
+	// the key is the service's own copy: a change of the authority alone sets the service up again
 }

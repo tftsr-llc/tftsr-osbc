@@ -48,3 +48,30 @@ func TestTheLoggingServicesFilesAreReadableByItsGroupOnly(t *testing.T) {
 		}
 	}
 }
+
+// The recording service's copies of its TLS files are read by its group alone.
+func TestTheRecordingServicesTLSFilesAreReadableByItsGroupOnly(t *testing.T) {
+	var asked []string
+	old, oldRoot, oldHas := setGroup, groupRoot, hasGroup
+	t.Cleanup(func() { setGroup, groupRoot, hasGroup = old, oldRoot, oldHas })
+	setGroup = func(_ *os.File, group string) error { asked = append(asked, group); return nil }
+	hasGroup = func(os.FileInfo, string) bool { return true }
+	root := t.TempDir()
+	groupRoot = root
+	f := files()
+	names := []string{render.SIPRECConfigFile, render.SIPRECCAFile, render.SIPRECCertFile, render.SIPRECKeyFile}
+	for _, n := range names {
+		f[n] = n + "\n"
+	}
+	if _, err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != len(names) || slices.ContainsFunc(asked, func(g string) bool { return g != "osbc-siprec" }) {
+		t.Errorf("groups set: %v", asked)
+	}
+	for _, p := range []string{"osbc.json", render.SIPRECCAFile, render.SIPRECCertFile, render.SIPRECKeyFile} {
+		if fi, err := os.Stat(filepath.Join(root, "etc/osbc-siprec", p)); err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v", p, fi, err)
+		}
+	}
+}

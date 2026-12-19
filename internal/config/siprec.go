@@ -4,6 +4,7 @@ package config
 
 import (
 	"net"
+	"slices"
 	"strconv"
 )
 
@@ -16,8 +17,11 @@ type SIPREC struct {
 	Mode string `json:"mode,omitempty"`
 	// Parallel is how many servers record a call at once; with mode "parallel" only (2 up to the number of servers).
 	Parallel int `json:"parallel,omitempty"`
-	// Transport is "udp" (the default and the only one built so far).
+	// Transport is "udp" (the default), "tcp" or "tls". Over tls the servers are verified against the ca_file of TLSContext and the name they are listed by, and
+	// the context's certificate (if it has one) is presented to a server that asks for it.
 	Transport string `json:"transport,omitempty"`
+	// TLSContext names the TLS context of a "tls" transport (its ca_file is needed); it is not set for another transport.
+	TLSContext string `json:"tls_context,omitempty"`
 	// TimeoutSeconds is how long to wait for a server's answer (default 8, at most 30).
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
@@ -39,6 +43,8 @@ const (
 	SIPRECControl      = "127.0.0.1:8098"
 	SIPRECLookupSocket = "/run/osbc-dialog/lookup.sock"
 	SIPRECStatusFile   = "/run/osbc-siprec/status.json"
+	// SIPRECDir is the folder of the recording service's configuration and of its copies of the files of its TLS context.
+	SIPRECDir = "/etc/osbc-siprec"
 )
 
 // ModeOrDefault is the mode, applying the default.
@@ -68,7 +74,55 @@ func (c Config) validateSIPREC() error {
 		}
 		return nil
 	}
-	return c.SIPREC.Check()
+	if err := c.SIPREC.Check(); err != nil {
+		return err
+	}
+	return c.validateSIPRECTLS()
+}
+
+// validateSIPRECTLS holds a tls transport to a context that can verify the recording servers: the calls' metadata is not sent to a server nobody checked.
+func (c Config) validateSIPRECTLS() error {
+	s := c.SIPREC
+	if s.Transport != "tls" {
+		if s.TLSContext != "" {
+			return bad("siprec: tls_context is for the tls transport only")
+		}
+		return nil
+	}
+	if s.TLSContext == "" {
+		return bad("siprec: the tls transport needs a tls_context, whose ca_file verifies the recording servers")
+	}
+	i := slices.IndexFunc(c.TLSContexts, func(t TLSContext) bool { return t.Name == s.TLSContext })
+	if i < 0 {
+		return bad("siprec: tls_context does not name a defined tls context")
+	}
+	t := c.TLSContexts[i]
+	if t.CAFile == "" {
+		return bad("siprec: tls context %q has no ca_file; the recording servers must be verified against one", s.TLSContext)
+	}
+	// what the client would not use is refused, not ignored (a revocation list that is not checked is worse than none)
+	switch {
+	case len(t.CRLURLs) > 0:
+		return bad("siprec: tls context %q has crl_urls, which the recording client does not check; give it a context of its own without them", s.TLSContext)
+	case t.MinVersion != "":
+		return bad("siprec: tls context %q has min_version, which the recording client does not use (it takes TLS 1.2 and later)", s.TLSContext)
+	case t.VerifyClient != "":
+		return bad("siprec: tls context %q has verify_client, which is for a listener", s.TLSContext)
+	}
+	// each peer has an authority of its own: a certificate the CA of a carrier signed must not pass as a recording server
+	uses := func(other string) bool {
+		j := slices.IndexFunc(c.TLSContexts, func(x TLSContext) bool { return x.Name == other })
+		return other == s.TLSContext || j >= 0 && c.TLSContexts[j].CAFile == t.CAFile
+	}
+	if uses(c.Listen.TLSContext) && c.Listen.TLSContext != "" {
+		return bad("siprec: tls context %q is the listener's or has its authority: each peer has an authority of its own", s.TLSContext)
+	}
+	for _, tr := range c.Trunks {
+		if tr.TLSContext != "" && uses(tr.TLSContext) || tr.MSRPTLSContext != "" && uses(tr.MSRPTLSContext) {
+			return bad("siprec: tls context %q is trunk %q's or has its authority: each peer has an authority of its own", s.TLSContext, tr.Name)
+		}
+	}
+	return nil
 }
 
 // Check validates the section.
@@ -105,8 +159,10 @@ func (s SIPREC) Check() error {
 	default:
 		return bad("siprec: mode %q is not %q or %q", s.Mode, SIPRECActiveStandby, SIPRECParallel)
 	}
-	if s.Transport != "" && s.Transport != "udp" {
-		return bad("siprec: transport %q is not built yet (udp only)", s.Transport)
+	switch s.Transport {
+	case "", "udp", "tcp", "tls":
+	default:
+		return bad("siprec: transport %q is not udp, tcp or tls", s.Transport)
 	}
 	if s.TimeoutSeconds < 0 || s.TimeoutSeconds > MaxSIPRECTimeout {
 		return bad("siprec: the timeout is 1 to %d seconds", MaxSIPRECTimeout)

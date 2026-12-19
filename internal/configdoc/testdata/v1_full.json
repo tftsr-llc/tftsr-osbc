@@ -356,7 +356,8 @@
       ],
       "mode": "parallel",
       "parallel": 2,
-      "transport": "udp",
+      "transport": "tls",
+      "tls_context": "recorders",
       "timeout_seconds": 5
     },
     "timers": {
@@ -385,6 +386,12 @@
       {
         "name": "carrier-msrp",
         "ca_file": "/etc/osbc/tls/carrier-msrp-ca.pem"
+      },
+      {
+        "name": "recorders",
+        "certificate_file": "/etc/osbc/tls/recorder-client.crt",
+        "private_key_file": "/etc/osbc/tls/recorder-client.key",
+        "ca_file": "/etc/osbc/tls/recorders-ca.pem"
       }
     ],
     "topology_hiding": {

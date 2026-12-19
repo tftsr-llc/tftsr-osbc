@@ -25,6 +25,15 @@ func TestSIPRECAccepted(t *testing.T) {
 		"a wait":            func(c *Config) { c.SIPREC.TimeoutSeconds = 4 },
 		"udp spelled out":   func(c *Config) { c.SIPREC.Transport = "udp" },
 		"no section at all": func(c *Config) { c.SIPREC = nil },
+		"tcp":               func(c *Config) { c.SIPREC.Transport = "tcp" },
+		"tls": func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "rec", CAFile: "/etc/osbc/tls/rec-ca.pem", CertificateFile: "/etc/osbc/tls/rec.crt", PrivateKeyFile: "/etc/osbc/tls/rec.key"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "rec"
+		},
+		"tls with a context that only verifies": func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "ca-only", CAFile: "/etc/osbc/tls/rec-ca.pem"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "ca-only"
+		},
 	} {
 		c := siprecConfig()
 		mut(&c)
@@ -39,21 +48,45 @@ func TestSIPRECRefused(t *testing.T) {
 		mut  func(*Config)
 		want string
 	}{
-		"no servers":                         {func(c *Config) { c.SIPREC.Servers = nil }, "server"},
-		"too many servers":                   {func(c *Config) { c.SIPREC.Servers = many(MaxSIPRECServers+1, "192.0.2.%d:5060") }, "server"},
-		"a repeated server":                  {func(c *Config) { c.SIPREC.Servers = []string{"192.0.2.20:5060", "192.0.2.20:5060"} }, "twice"},
-		"no port":                            {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com"} }, "host:port"},
-		"port zero":                          {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com:0"} }, "port"},
-		"a space":                            {func(c *Config) { c.SIPREC.Servers = []string{"rec1 example.com:5060"} }, "host"},
-		"a header injection":                 {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com:5060\r\nX: y"} }, "host"},
-		"a URI instead":                      {func(c *Config) { c.SIPREC.Servers = []string{"sip:rec1.example.com:5060"} }, "host"},
-		"an unknown mode":                    {func(c *Config) { c.SIPREC.Mode = "round-robin" }, "mode"},
-		"parallel with no count":             {func(c *Config) { c.SIPREC.Mode = "parallel" }, "parallel"},
-		"parallel above servers":             {func(c *Config) { c.SIPREC.Mode, c.SIPREC.Parallel = "parallel", 3 }, "parallel"},
-		"parallel of one":                    {func(c *Config) { c.SIPREC.Mode, c.SIPREC.Parallel = "parallel", 1 }, "parallel"},
-		"a count in standby":                 {func(c *Config) { c.SIPREC.Parallel = 2 }, "parallel"},
-		"tcp (not built)":                    {func(c *Config) { c.SIPREC.Transport = "tcp" }, "transport"},
-		"tls (not built)":                    {func(c *Config) { c.SIPREC.Transport = "tls" }, "transport"},
+		"no servers":                    {func(c *Config) { c.SIPREC.Servers = nil }, "server"},
+		"too many servers":              {func(c *Config) { c.SIPREC.Servers = many(MaxSIPRECServers+1, "192.0.2.%d:5060") }, "server"},
+		"a repeated server":             {func(c *Config) { c.SIPREC.Servers = []string{"192.0.2.20:5060", "192.0.2.20:5060"} }, "twice"},
+		"no port":                       {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com"} }, "host:port"},
+		"port zero":                     {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com:0"} }, "port"},
+		"a space":                       {func(c *Config) { c.SIPREC.Servers = []string{"rec1 example.com:5060"} }, "host"},
+		"a header injection":            {func(c *Config) { c.SIPREC.Servers = []string{"rec1.example.com:5060\r\nX: y"} }, "host"},
+		"a URI instead":                 {func(c *Config) { c.SIPREC.Servers = []string{"sip:rec1.example.com:5060"} }, "host"},
+		"an unknown mode":               {func(c *Config) { c.SIPREC.Mode = "round-robin" }, "mode"},
+		"parallel with no count":        {func(c *Config) { c.SIPREC.Mode = "parallel" }, "parallel"},
+		"parallel above servers":        {func(c *Config) { c.SIPREC.Mode, c.SIPREC.Parallel = "parallel", 3 }, "parallel"},
+		"parallel of one":               {func(c *Config) { c.SIPREC.Mode, c.SIPREC.Parallel = "parallel", 1 }, "parallel"},
+		"a count in standby":            {func(c *Config) { c.SIPREC.Parallel = 2 }, "parallel"},
+		"an unknown transport":          {func(c *Config) { c.SIPREC.Transport = "sctp" }, "transport"},
+		"tls with no context":           {func(c *Config) { c.SIPREC.Transport = "tls" }, "tls_context"},
+		"tls with an undefined context": {func(c *Config) { c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "nope" }, "tls context"},
+		"tls with a context with no ca": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "bare", CertificateFile: "/etc/osbc/tls/b.crt", PrivateKeyFile: "/etc/osbc/tls/b.key"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "bare"
+		}, "ca_file"},
+		"a context a trunk uses": {func(c *Config) { c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "carrier-ca" }, "authority of its own"},
+		"a context with the ca of a trunk": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "same-ca", CAFile: "/etc/osbc/tls/carrier-ca.pem"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "same-ca"
+		}, "authority of its own"},
+		"a context with crl urls": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", CRLURLs: []string{"http://crl.example.net/r.crl"}})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"
+		}, "crl_urls"},
+		"a context with a min version": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", MinVersion: "1.3"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"
+		}, "min_version"},
+		"a context that verifies clients": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", VerifyClient: "required"})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"
+		}, "verify_client"},
+		"a context without tls":              {func(c *Config) { c.SIPREC.TLSContext = "carrier-ca" }, "tls_context"},
+		"a context with tcp":                 {func(c *Config) { c.SIPREC.Transport, c.SIPREC.TLSContext = "tcp", "carrier-ca" }, "tls_context"},
 		"a wait too long":                    {func(c *Config) { c.SIPREC.TimeoutSeconds = 31 }, "timeout"},
 		"servers times wait over the budget": {func(c *Config) { c.SIPREC.Servers = many(MaxSIPRECServers, "192.0.2.%d:5060") }, "seconds"},
 		"a long wait on three servers":       {func(c *Config) { c.SIPREC.Servers, c.SIPREC.TimeoutSeconds = many(3, "192.0.2.%d:5060"), 16 }, "seconds"},
