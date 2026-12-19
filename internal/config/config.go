@@ -291,6 +291,10 @@ type Trunk struct {
 	// (an SRTP offer is decrypted), "required" is SRTP with SDES keys (a plain offer is encrypted). SDES puts the keys in the
 	// SDP, so "required" is only allowed on a TLS trunk.
 	MediaSecurity string `json:"media_security,omitempty"`
+	// AllowedCodecs are the audio codecs this trunk's calls may use, by their SDP names (PCMU, PCMA, opus): the media relay removes every other audio
+	// codec from what the trunk is offered and from what the trunk offers. Video, text, telephone-event, T.140 and comfort noise are not audio codecs
+	// of the list and cross as they are. A call that is left with no audio codec is refused (488). Empty: no limit.
+	AllowedCodecs []string `json:"allowed_codecs,omitempty"`
 	// Sources lists the addresses the trunk sends from, when they differ from Host (a carrier that
 	// answers from several addresses, or a hostname trunk). An IP-literal trunk with no Sources
 	// is trusted from its own address only. A hostname trunk with none is pinned to the address
@@ -630,6 +634,9 @@ func (c Config) Validate() error {
 		trunks[t.Name] = true
 	}
 	if err := c.validateMediaLinks(); err != nil {
+		return err
+	}
+	if err := c.validateCodecs(); err != nil {
 		return err
 	}
 	if err := c.validateTLS(); err != nil {

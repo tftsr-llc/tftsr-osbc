@@ -429,7 +429,11 @@
         "transport": "tls",
         "tls_context": "main",
         "tls_server_name": "psap1.example.net",
-        "media_security": "required"
+        "media_security": "required",
+        "allowed_codecs": [
+          "PCMU",
+          "PCMA"
+        ]
       },
       {
         "name": "psap-2",
@@ -438,7 +442,11 @@
         "transport": "tls",
         "tls_context": "main",
         "tls_server_name": "psap1.example.net",
-        "media_security": "required"
+        "media_security": "required",
+        "allowed_codecs": [
+          "PCMU",
+          "PCMA"
+        ]
       }
     ]
   }

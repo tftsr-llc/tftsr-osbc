@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,11 +148,52 @@ func tlsSelection(t config.Trunk) string {
 // two-value enumeration; nothing from the configuration is copied into them. SDES is the key exchange (the keys are in the SDP,
 // so "required" is only valid on TLS); DTLS-SRTP is switched off because RTPEngine otherwise offers it first.
 func mediaFlags(t config.Trunk) string {
+	f := ""
 	switch t.MediaSecurity {
 	case "off":
-		return "transport-protocol=RTP/AVP"
+		f = "transport-protocol=RTP/AVP"
 	case "required":
-		return "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
+		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
 	}
-	return ""
+	if c := codecFlags(t); c != "" {
+		if f != "" {
+			f += " "
+		}
+		f += c
+	}
+	return f
+}
+
+// codecFlags returns the RTPEngine flags that take every codec out but the trunk's allowed ones and codecsAlwaysKept; empty for a trunk with no list. The names
+// were checked by the configuration (letters, digits, dot, dash, underscore), so nothing needs escaping.
+func codecFlags(t config.Trunk) string {
+	if len(t.AllowedCodecs) == 0 {
+		return ""
+	}
+	// one form, whatever the case or the order of the config: two trunks of the same codecs have the same flags (the overflow of a call compares them)
+	var names []string
+	for _, n := range append(append([]string(nil), t.AllowedCodecs...), config.CodecsAlwaysKept...) {
+		if k := strings.ToLower(n); !slices.Contains(names, k) {
+			names = append(names, k)
+		}
+	}
+	slices.Sort(names)
+	flags := []string{"codec-strip-all"}
+	for _, n := range names {
+		flags = append(flags, "codec-except-"+n)
+	}
+	return strings.Join(flags, " ")
+}
+
+// codecList is the trunk's allowed audio codecs for the script's own check, lower case between commas (",pcmu,pcma,"): the audio codecs of the list, and the ones
+// that ride beside audio do not count for it.
+func codecList(t config.Trunk) string {
+	var b strings.Builder
+	b.WriteString(",")
+	for _, n := range t.AllowedCodecs {
+		if !config.IsAlwaysKept(n) {
+			b.WriteString(strings.ToLower(n) + ",")
+		}
+	}
+	return b.String()
 }
