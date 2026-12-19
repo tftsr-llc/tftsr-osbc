@@ -426,3 +426,42 @@ func TestTheGateOnTheAddressChosenStopsACallTheDispatcherWouldSend(t *testing.T)
 		t.Errorf("the probe did not see the call go to the address with the wrong certificate once the gate was gone: %q", got)
 	}
 }
+
+// optional: SRTP is offered, and the trunk may answer with SRTP or with plain RTP; anything in between (SRTP switched off, no key, another suite) is refused.
+func TestOptionalMediaSecurityAcceptsSRTPOrPlainAnswers(t *testing.T) {
+	mustContain(t, media(t, "optional", "rtp", "srtp", "-"), "trunk_proto=RTP_SAVP", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+	mustContain(t, media(t, "optional", "rtp", "rtp", "-"), "trunk_proto=RTP_SAVP", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+	for _, answer := range []string{"unencrypted", "nocrypto", "suite32"} {
+		if got := media(t, "optional", "rtp", answer, "-"); !strings.Contains(got, "caller_proto= ") {
+			t.Errorf("answer %q: got %q", answer, got)
+		}
+	}
+}
+
+// optional lets the trunk's own re-INVITE be plain or SRTP.
+func TestOptionalMediaSecurityLetsATrunkReInviteBePlain(t *testing.T) {
+	mustContain(t, media(t, "optional", "rtp", "srtp", "rtp"), "reinvite_relayed_to_caller=true")
+}
+
+// optional is not a hole: a trunk's own re-INVITE that is SRTP only half-way is refused as it is under required.
+func TestOptionalMediaSecurityRefusesAHalfWayTrunkReInvite(t *testing.T) {
+	for _, kind := range []string{"nocrypto", "unencrypted", "suite32"} {
+		if got := media(t, "optional", "rtp", "srtp", kind); !strings.Contains(got, "reinvite_relayed_to_caller=false") {
+			t.Errorf("re-INVITE %q: got %q", kind, got)
+		}
+	}
+}
+
+// An answer whose only stream is rejected leaves a call with no audio: refused under both modes.
+func TestAnAnswerWithNoActiveStreamIsRefused(t *testing.T) {
+	for _, ms := range []string{"required", "optional"} {
+		if got := media(t, ms, "rtp", "dead", "-"); !strings.Contains(got, "caller_proto= ") {
+			t.Errorf("%s: the caller was given media: %q", ms, got)
+		}
+	}
+}
+
+// A late-offer call (the trunk makes the offer) to an optional trunk that offers plain RTP: the caller's answer must not turn it into SRTP.
+func TestOptionalMediaSecurityOnALateOfferThatTheTrunkMakesPlain(t *testing.T) {
+	mustContain(t, media(t, "optional", "none", "rtp", "-"), "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+}

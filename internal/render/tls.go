@@ -152,7 +152,8 @@ func mediaFlags(t config.Trunk) string {
 	switch t.MediaSecurity {
 	case "off":
 		f = "transport-protocol=RTP/AVP"
-	case "required":
+	case "required", "optional":
+		// optional is offered like required; what differs is what the script accepts back, and that is kept in the dialog ($dlg_var(smode)), not in these flags
 		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
 	}
 	if c := codecFlags(t); c != "" {

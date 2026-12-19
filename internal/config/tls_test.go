@@ -136,7 +136,7 @@ func TestTLSValidateRejects(t *testing.T) {
 		// SRTP keys travel in the SDP (SDES): only over a signalling channel that is encrypted
 		"srtp required on a udp trunk":     func(c *Config) { c.Trunks[0].MediaSecurity = "required" },
 		"srtp required on a tcp trunk":     func(c *Config) { c.Trunks[0].Transport = "tcp"; c.Trunks[0].MediaSecurity = "required" },
-		"unknown media security":           func(c *Config) { c.Trunks[1].MediaSecurity = "optional" },
+		"unknown media security":           func(c *Config) { c.Trunks[1].MediaSecurity = "sometimes" },
 		"media security with injection":    func(c *Config) { c.Trunks[1].MediaSecurity = `required"; exit; "` },
 		"media security in the wrong case": func(c *Config) { c.Trunks[1].MediaSecurity = "Required" },
 		// verify_client means nothing on a context the listener does not use
@@ -262,7 +262,7 @@ func TestTwoTLSTrunksMayShareANameWhenTheyShareAContext(t *testing.T) {
 }
 
 func TestMediaSecurityValues(t *testing.T) {
-	for _, v := range []string{"", "off", "required"} {
+	for _, v := range []string{"", "off", "optional", "required"} {
 		c := withTLS()
 		c.Trunks[1].MediaSecurity = v
 		if err := c.Validate(); err != nil {
@@ -307,5 +307,14 @@ func TestCRLAddressesAreOnlyHTTPAddressesOfAContextWithACAFile(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestOptionalMediaSecurityNeedsATLSTrunkLikeRequired(t *testing.T) {
+	c := withTLS()
+	c.Trunks[0].MediaSecurity = "optional" // a udp trunk: the keys would travel in the clear
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "optional") {
+		t.Fatalf("got %v", err)
 	}
 }

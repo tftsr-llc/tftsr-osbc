@@ -362,6 +362,8 @@ func mediaSDP(ip string, port int, kind string) string {
 		return head + audio("RTP/SAVP", crypto("AES_CM_128_HMAC_SHA1_32", ""))
 	case "decoy": // a rejected SRTP audio stream in front of a plain image stream
 		return head + fmt.Sprintf("m=audio 0 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:%s\r\nm=image %d udptl t38\r\n", srtpKey, port+2)
+	case "dead": // the only stream is rejected (port 0): an answer with no media at all
+		return head + "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
 	case "spaced": // fields separated by more than one space and a tab: still a plain stream
 		return head + fmt.Sprintf("m=audio  %d\tRTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=x:m=audio 1 RTP/SAVP 0\r\n", port)
 	}

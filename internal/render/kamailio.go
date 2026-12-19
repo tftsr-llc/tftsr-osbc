@@ -54,6 +54,7 @@ const moveApplyTmpl = `{{define "progressCond"}}{{if or .LoSTOverflow .RouteFail
 {{- end}}
 	$dlg_var(to_trunk) = $du;
 	$dlg_var(msflags) = $var(msflags);
+	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
 {{- if .Multi}}
@@ -1433,6 +1434,7 @@ request_route {
 {{- end}}
 	# What this trunk is offered for media (media_security); later requests toward the trunk carry the same flags.
 	$dlg_var(msflags) = $var(msflags);
+	$dlg_var(smode) = $var(smode);
 	$dlg_var(cflags) = $var(cflags);
 	$dlg_var(codecs) = $var(codecs);
 {{- if .Multi}}
@@ -2463,12 +2465,16 @@ route[RELAY] {
 		# be SRTP too, or the trunk leg would drop to plain RTP behind the SBC's back.
 		if ($var(egress) == 0 && has_totag() && $ft != $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {
 			$var(srtpok) = 0;
+			$var(secopt) = 0;
+			if ($dlg_var(smode) == "optional") {
+				$var(secopt) = 1;
+			}
 			jsdt_run("osbc_srtp");
 			if ($var(srtpok) != 1) {
 				$var(egress) = 1;
 				route(LOG_OK);
 				if ($var(logok) == 1) {
-					xlog("L_WARN", "SDP from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+					xlog("L_WARN", "SDP from $si refused: the media is not what media_security allows\n");
 				}
 			}
 		}
@@ -2931,12 +2937,16 @@ onreply_route[MEDIA_REPLY] {
 			# to a trunk's own re-INVITE says nothing about the trunk leg, whose protocol that re-INVITE set (see route[RELAY]).
 			if ($var(egress) == 0 && $ft == $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {
 				$var(srtpok) = 0;
+				$var(secopt) = 0;
+				if ($dlg_var(smode) == "optional") {
+					$var(secopt) = 1;
+				}
 				jsdt_run("osbc_srtp");
 				if ($var(srtpok) != 1) {
 					$var(egress) = 1;
 					route(LOG_OK_R);
 					if ($var(logok) == 1) {
-						xlog("L_WARN", "answer from $si refused: media_security is required and the media is not SRTP with the offered suite\n");
+						xlog("L_WARN", "answer from $si refused: the media is not what media_security allows\n");
 					}
 				}
 			}
@@ -3252,7 +3262,7 @@ route[LOST_MOVE] {
 	if ($dlg_var(msflags) != $null) {
 		$var(ovm0) = $dlg_var(msflags);
 	}
-	if ($var(ovfno) == 0 && $var(msflags) == $var(ovm0)) {
+	if ($var(ovfno) == 0 && $var(msflags) + "|" + $var(smode) == $var(ovm0) + "|" + $dlg_var(smode)) {
 		$var(ovok) = 1;
 	}
 	# the default trunk's cap check wants a call ended: only the gate can do it
@@ -4262,7 +4272,7 @@ func dispatchInit(c config.Config) string {
 	// Which trunk the call goes to, and whether its sender address is learned from its first reply
 	// (a hostname trunk with no configured sources) rather than known from the configuration.
 	var b strings.Builder
-	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(cflags) = \"\";\n\t$var(codecs) = \"\";\n\t$var(failover) = 0;\n")
+	b.WriteString("\t$var(trunkid) = \"\";\n\t$var(trunkdyn) = 0;\n\t$var(msflags) = \"\";\n\t$var(smode) = \"\";\n\t$var(cflags) = \"\";\n\t$var(codecs) = \"\";\n\t$var(failover) = 0;\n")
 	if realms(c) {
 		b.WriteString("\t$var(trealm) = \"\";\n") // $var values outlive the message in a worker
 	}
@@ -4315,6 +4325,9 @@ func trunkBlock(c config.Config, t config.Trunk) string {
 	b.WriteString(tlsSelection(t))
 	if f := mediaFlags(t); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(msflags) = \"%s\";\n", f)
+	}
+	if t.MediaSecurity == "optional" {
+		b.WriteString("\t\t$var(smode) = \"optional\";\n")
 	}
 	if f := codecFlags(t); f != "" {
 		fmt.Fprintf(&b, "\t\t$var(cflags) = \"%s\";\n\t\t$var(codecs) = \"%s\";\n", f, codecList(t))
