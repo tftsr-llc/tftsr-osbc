@@ -492,3 +492,12 @@ func TestACRLIsNamedOnlyForAContextWithAKeptList(t *testing.T) {
 		t.Errorf("a list was named for a context without addresses:\n%s", files["tls.cfg"])
 	}
 }
+
+// optional asks for SRTP like required does, and says so in the flags, so that the script lets a plain answer through.
+func TestOptionalMediaSecurityOffersSRTPAndIsMarked(t *testing.T) {
+	opt := mediaFlags(config.Trunk{MediaSecurity: "optional"})
+	req := mediaFlags(config.Trunk{MediaSecurity: "required"})
+	if !strings.HasPrefix(opt, req) || opt == req || !strings.Contains(opt, "osbc-optional") {
+		t.Errorf("optional %q, required %q", opt, req)
+	}
+}

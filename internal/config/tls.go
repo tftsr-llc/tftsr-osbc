@@ -168,12 +168,12 @@ func (c Config) validateTLS() error {
 	for _, t := range c.Trunks {
 		switch t.MediaSecurity {
 		case "", "off":
-		case "required":
+		case "optional", "required":
 			if t.Transport != "tls" {
-				return bad("trunk %q: media_security required needs transport tls (SDES keys travel in the SDP, which must be encrypted)", t.Name)
+				return bad("trunk %q: media_security %s needs transport tls (SDES keys travel in the SDP, which must be encrypted)", t.Name, t.MediaSecurity)
 			}
 		default:
-			return bad("trunk %q: media_security must be off or required (or left out)", t.Name)
+			return bad("trunk %q: media_security must be off, optional or required (or left out)", t.Name)
 		}
 	}
 	nameContext := map[string]string{} // the server name a TLS trunk sends -> its context

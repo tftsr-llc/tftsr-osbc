@@ -262,7 +262,7 @@ func TestTwoTLSTrunksMayShareANameWhenTheyShareAContext(t *testing.T) {
 }
 
 func TestMediaSecurityValues(t *testing.T) {
-	for _, v := range []string{"", "off", "required"} {
+	for _, v := range []string{"", "off", "optional", "required"} {
 		c := withTLS()
 		c.Trunks[1].MediaSecurity = v
 		if err := c.Validate(); err != nil {
@@ -307,5 +307,14 @@ func TestCRLAddressesAreOnlyHTTPAddressesOfAContextWithACAFile(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestOptionalMediaSecurityNeedsATLSTrunkLikeRequired(t *testing.T) {
+	c := withTLS()
+	c.Trunks[0].MediaSecurity = "optional" // a udp trunk: the keys would travel in the clear
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "optional") {
+		t.Fatalf("got %v", err)
 	}
 }

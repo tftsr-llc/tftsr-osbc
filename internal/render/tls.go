@@ -154,6 +154,9 @@ func mediaFlags(t config.Trunk) string {
 		f = "transport-protocol=RTP/AVP"
 	case "required":
 		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80"
+	case "optional":
+		// the same offer as required; the marker is for the script (a plain answer is let through) and is a word the relay does not know
+		f = "transport-protocol=RTP/SAVP DTLS=off SDES-only-AES_CM_128_HMAC_SHA1_80 osbc-optional"
 	}
 	if c := codecFlags(t); c != "" {
 		if f != "" {

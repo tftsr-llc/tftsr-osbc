@@ -456,9 +456,29 @@ function osbc_codecs() {
   return 1;
 }
 
+// media_security optional: the trunk's answer is SRTP as required asks, or plain RTP all through: every active stream RTP/AVP (or AVPF) and no key or fingerprint
+// line anywhere. Anything between the two (SRTP with protection switched off, a stream with no key, one plain and one SRTP stream) is neither.
+function plainOK(body) {
+  var lines = body.split(SEP_FINE), media = 0, i, m, l;
+  for (i = 0; i < lines.length; i++) {
+    l = lines[i].replace(/^[ \t]+/, "");
+    if (/^a=(crypto|fingerprint)/i.test(l)) { return 0; }
+    if (/^m=/i.test(l)) {
+      m = /^m=([A-Za-z]+)[ \t]+(\d+)(?:\/\d+)?[ \t]+([^ \t]+)/.exec(l);
+      if (m === null) { return 0; }
+      media++;
+      if (parseInt(m[2], 10) !== 0 && !/^RTP\/AVPF?$/.test(m[3])) { return 0; }
+    }
+  }
+  return media > 0 ? 1 : 0;
+}
+
 function osbc_srtp() {
   var ok = 0;
-  try { ok = srtpOK(KSR.pv.get("$rb")); } catch (e) { warn("osbc-egress: " + e + "\n"); }
+  try {
+    ok = srtpOK(KSR.pv.get("$rb"));
+    if (ok !== 1 && KSR.pv.get("$var(secopt)") === 1) { ok = plainOK(KSR.pv.get("$rb")); }
+  } catch (e) { warn("osbc-egress: " + e + "\n"); }
   KSR.pv.seti("$var(srtpok)", ok);
   return 1;
 }

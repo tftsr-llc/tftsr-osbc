@@ -426,3 +426,22 @@ func TestTheGateOnTheAddressChosenStopsACallTheDispatcherWouldSend(t *testing.T)
 		t.Errorf("the probe did not see the call go to the address with the wrong certificate once the gate was gone: %q", got)
 	}
 }
+
+// optional: SRTP is offered, and the trunk may answer with SRTP or with plain RTP; anything in between (SRTP switched off, no key, another suite) is refused.
+func TestOptionalMediaSecurityAcceptsSRTPOrPlainAnswers(t *testing.T) {
+	s := startSBCPrepared(t, mediaConfig("optional"), nil, prepPKI(t))
+	mustContain(t, s.probe("tls-media:rtp:srtp:-"), "trunk_proto=RTP_SAVP", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+	got := s.probe("tls-media:rtp:rtp:-")
+	mustContain(t, got, "trunk_proto=RTP_SAVP", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_AVP")
+	for _, answer := range []string{"unencrypted", "nocrypto", "suite32", "decoy", "spaced"} {
+		if got := s.probe("tls-media:rtp:" + answer + ":-"); !strings.Contains(got, "caller_proto= ") {
+			t.Errorf("answer %q: the caller was given media: %q", answer, got)
+		}
+	}
+}
+
+// optional lets the trunk's own re-INVITE be plain or SRTP.
+func TestOptionalMediaSecurityLetsATrunkReInviteBePlain(t *testing.T) {
+	s := startSBCPrepared(t, mediaConfig("optional"), nil, prepPKI(t))
+	mustContain(t, s.probe("tls-media:rtp:srtp:rtp"), "reinvite_relayed_to_caller=true")
+}

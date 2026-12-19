@@ -2461,7 +2461,7 @@ route[RELAY] {
 		route(SDP_PRECHECK);
 		# media_security required: what the trunk itself offers (its own re-INVITE or UPDATE, in a dialog the SBC set up) must
 		# be SRTP too, or the trunk leg would drop to plain RTP behind the SBC's back.
-		if ($var(egress) == 0 && has_totag() && $ft != $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {
+		if ($var(egress) == 0 && has_totag() && $ft != $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP" && !($dlg_var(msflags) =~ "osbc-optional")) {
 			$var(srtpok) = 0;
 			jsdt_run("osbc_srtp");
 			if ($var(srtpok) != 1) {
@@ -2931,6 +2931,10 @@ onreply_route[MEDIA_REPLY] {
 			# to a trunk's own re-INVITE says nothing about the trunk leg, whose protocol that re-INVITE set (see route[RELAY]).
 			if ($var(egress) == 0 && $ft == $dlg(from_tag) && $dlg_var(msflags) =~ "transport-protocol=RTP/SAVP") {
 				$var(srtpok) = 0;
+				$var(secopt) = 0;
+				if ($dlg_var(msflags) =~ "osbc-optional") {
+					$var(secopt) = 1;
+				}
 				jsdt_run("osbc_srtp");
 				if ($var(srtpok) != 1) {
 					$var(egress) = 1;
