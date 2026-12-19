@@ -122,8 +122,7 @@ func (e *env) codecCall(offer, answer string) string {
 		return "trunk=none status=" + status(e.caller.recvMatching(2*time.Second, finalFor(id)))
 	}
 	out := "trunk_offer=[" + codecsOf(inv) + "]"
-	ok := fixLength(withBody(reply(inv, "200 OK", "tt"+id, true), codecSDP("TRUNKIP", 41000, answer)))
-	e.trunk.send(sbcPort, strings.ReplaceAll(ok, "TRUNKIP", e.ip))
+	e.trunk.send(sbcPort, fixLength(withBody(reply(inv, "200 OK", "tt"+id, true), codecSDP(e.ip, 41000, answer))))
 	ok200 := e.caller.recvMatching(4*time.Second, forCall(id, isStatus("200")))
 	if ok200 == "" {
 		return out + " status=" + status(e.caller.recvMatching(time.Second, finalFor(id)))
@@ -134,7 +133,7 @@ func (e *env) codecCall(offer, answer string) string {
 		e.caller.send(sbcPort, c.request("ACK", contact, "tt"+id, 1, []string{rrs[0]}, ""))
 		e.caller.send(sbcPort, c.request("BYE", contact, "tt"+id, 2, []string{rrs[0]}, ""))
 		if bye := e.trunk.recvMatching(3*time.Second, forCall(id, isRequest("BYE"))); bye != "" {
-			e.trunk.send(sbcPort, fixLength(strings.ReplaceAll(reply(bye, "200 OK", "", false), "TRUNKIP", e.ip)))
+			e.trunk.send(sbcPort, fixLength(reply(bye, "200 OK", "", false)))
 		}
 	}
 	return out
