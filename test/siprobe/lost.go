@@ -595,11 +595,17 @@ func locServer(ip string) error {
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = io.WriteString(w, "<html>not a location</html>")
 		default:
+			if n, err := strconv.Atoi(lat); err != nil || n < 0 || n > 90 {
+				http.NotFound(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "application/pidf+xml")
-			_, _ = io.WriteString(w, pidfLO(lat, ""))
+			_, _ = io.WriteString(w, pidfLO(strconv.Itoa(mustAtoi(lat)), ""))
 		}
 	})
 	srv := &http.Server{Addr: net.JoinHostPort(ip, strconv.Itoa(locServerPort)), Handler: h, ReadHeaderTimeout: 5 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}}
 	return srv.ListenAndServeTLS("", "")
 }
+
+func mustAtoi(s string) int { n, _ := strconv.Atoi(s); return n }
