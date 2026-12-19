@@ -215,9 +215,29 @@ func TestRequiredMediaSecurityRefusesAnAnswerThatIsNotSRTP(t *testing.T) {
 	}
 }
 
-func TestOffMediaSecurityDecryptsAnSRTPCallerTowardTheTrunk(t *testing.T) {
-	got := media(t, "off", "srtp", "rtp", "-")
-	mustContain(t, got, "trunk_proto=RTP_AVP", "trunk_suites= ", "caller_status=SIP/2.0_200_OK", "caller_proto=RTP_SAVP", "caller_suites=AES_CM_128_HMAC_SHA1_80 ")
+// SDES keys offered by a caller over UDP are refused: they would cross the network in the clear. Nothing reaches the trunk.
+func TestAnSRTPOfferOverUDPIsRefused(t *testing.T) {
+	for _, ms := range []string{"off", "", "required"} {
+		got := media(t, ms, "srtp", "rtp", "-")
+		mustContain(t, got, "trunk=none", "caller_status=SIP/2.0_488")
+	}
+}
+
+// Over TLS the keys are protected: an SRTP caller is decrypted toward a plain trunk, and the call is answered with SRTP.
+func TestOffMediaSecurityDecryptsAnSRTPCallerOverTLSTowardTheTrunk(t *testing.T) {
+	cfg := func(c *config.Config) {
+		listenerConfig("optional")(c)
+		c.Classification = []config.ClassificationRule{{Name: "esrp", Action: config.ClassAllow, TLSPeerName: "esrp.test"}}
+	}
+	s := startSBCPrepared(t, cfg, nil, prepPKI(t))
+	got := s.probe("tls-invite-peer@srtp")
+	mustContain(t, got, "trunk=INVITE")
+	if strings.Contains(got, "488") {
+		t.Errorf("an SRTP offer over TLS was refused: %q", got)
+	}
+	if plain := s.probe("tls-invite-peer"); !strings.Contains(plain, "trunk=INVITE") {
+		t.Errorf("a plain offer over TLS was not routed: %q", plain)
+	}
 }
 
 // Left out, media_security changes nothing: a plain offer reaches the trunk as plain.

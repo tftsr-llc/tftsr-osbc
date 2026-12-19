@@ -2478,6 +2478,19 @@ route[RELAY] {
 				}
 			}
 		}
+		# The caller's SDES keys are in its SDP: over UDP or TCP they would cross the network in the clear, so an SDP with a key line from the caller's side
+		# is refused unless the signalling is TLS.
+		if ($var(egress) == 0 && $pr != "tls" && $pr != "wss" && ((is_method("INVITE") && !has_totag()) || ($ft == $dlg(from_tag) && has_totag()))) {
+			$var(clearkeys) = 0;
+			jsdt_run("osbc_keys");
+			if ($var(clearkeys) == 1) {
+				$var(egress) = 1;
+				route(LOG_OK);
+				if ($var(logok) == 1) {
+					xlog("L_WARN", "SDP from $si refused: it carries media keys over a transport that is not encrypted\n");
+				}
+			}
+		}
 		# allowed_codecs: an audio stream with no codec the trunk allows is refused (488) before the relay is asked: it would be left empty
 		$var(cdc) = $dlg_var(codecs);
 		$var(cmode) = 0;
@@ -2947,6 +2960,18 @@ onreply_route[MEDIA_REPLY] {
 					route(LOG_OK_R);
 					if ($var(logok) == 1) {
 						xlog("L_WARN", "answer from $si refused: the media is not what media_security allows\n");
+					}
+				}
+			}
+			# What the caller answers to the trunk's own request holds its keys: refused unless it came over TLS (see route[RELAY])
+			if ($var(egress) == 0 && $ft != $dlg(from_tag) && $pr != "tls" && $pr != "wss") {
+				$var(clearkeys) = 0;
+				jsdt_run("osbc_keys");
+				if ($var(clearkeys) == 1) {
+					$var(egress) = 1;
+					route(LOG_OK_R);
+					if ($var(logok) == 1) {
+						xlog("L_WARN", "answer from $si refused: it carries media keys over a transport that is not encrypted\n");
 					}
 				}
 			}

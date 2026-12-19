@@ -3113,8 +3113,9 @@ func main() {
 		res = e.toTagged("maxfwd")
 	case "banned-bye":
 		res = e.bannedBye()
-	case "tls-invite-peer", "tls-invite-peer-cn", "tls-invite-peer-other", "tls-invite-client", "tls-invite-":
-		res = e.tlsInvite(strings.TrimPrefix(os.Args[2], "tls-invite-"))
+	case "tls-invite-peer@srtp", "tls-invite-peer", "tls-invite-peer-cn", "tls-invite-peer-other", "tls-invite-client", "tls-invite-":
+		cert, kind, _ := strings.Cut(strings.TrimPrefix(os.Args[2], "tls-invite-"), "@") // "peer@srtp": the caller's SDP is of that kind
+		res = e.tlsInvite(cert, kind)
 	case "tls-listener":
 		res = e.tlsListener()
 	case "tls-conn-limit":

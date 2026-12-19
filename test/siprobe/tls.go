@@ -97,7 +97,7 @@ func (e *env) tlsListener() string {
 
 // tlsInvite: an initial INVITE over TLS from 127.0.0.1, which is no trunk address, with the named client certificate (or none). The result is the
 // first final answer the caller gets, if any, and what the trunk saw.
-func (e *env) tlsInvite(clientCert string) string {
+func (e *env) tlsInvite(clientCert, sdpKind string) string {
 	roots, err := loadPool("ca.pem")
 	if err != nil {
 		return "error:" + err.Error()
@@ -119,6 +119,9 @@ func (e *env) tlsInvite(clientCert string) string {
 	}
 	defer func() { _ = conn.Close() }()
 	_, msg := e.invite("tl" + clientCert)
+	if sdpKind != "" {
+		msg = withBody(msg, mediaSDP(e.ip, 40000, sdpKind))
+	}
 	if _, err := conn.Write([]byte(strings.Replace(msg, "SIP/2.0/UDP", "SIP/2.0/TLS", 1))); err != nil {
 		return "error:" + err.Error()
 	}

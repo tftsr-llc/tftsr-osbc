@@ -523,3 +523,26 @@ func TestEveryRunOfTheSRTPCheckSetsItsModeFirst(t *testing.T) {
 		t.Errorf("%d runs of the check, mode set %d times", runs, strings.Count(a, "$var(secopt) = 0;"))
 	}
 }
+
+// A caller's SDES keys sit in its SDP: over UDP or TCP they would cross the network in the clear. The script refuses an SDP with a key line that
+// comes from the caller's side on any transport but TLS, before the media relay is asked.
+func TestTheScriptRefusesAKeyInTheCallersSDPOverAnUnencryptedTransport(t *testing.T) {
+	r := mustRender(t, withTLS())
+	a := r["routes.cfg"] + r["kamailio.cfg"]
+	for _, want := range []string{
+		`jsdt_run("osbc_keys");`,
+		`$var(clearkeys) = 0;`,
+		`$pr != "tls" && $pr != "wss"`,
+		`SDP from $si refused: it carries media keys over a transport that is not encrypted`,
+	} {
+		if !strings.Contains(a, want) {
+			t.Errorf("%q is not rendered", want)
+		}
+	}
+	if !strings.Contains(strings.Join(mapValues(r), "\n"), "function osbc_keys()") {
+		t.Error("the script has no key check")
+	}
+	if strings.Count(a, `$var(clearkeys) = 0;`) < strings.Count(a, `jsdt_run("osbc_keys");`) {
+		t.Error("the result of the key check is not reset before each run")
+	}
+}
