@@ -145,3 +145,69 @@ func TestAReloadOfTheTLSProfileTakesAListIntoUseAndOutOfUse(t *testing.T) {
 		t.Errorf("a profile that cannot be read was not reported in the reply: %q", out)
 	}
 }
+
+// listenerCRLRig starts the SBC with a TLS listener that requires a client certificate and has revocation lists, kept or not, and a list of the root that revokes
+// the certificate of the probe's valid client (or not).
+func listenerCRLRig(t *testing.T, kept, revoked bool) *sbc {
+	t.Helper()
+	var c config.Config
+	cfg := func(cc *config.Config) {
+		listenerConfig("required")(cc)
+		cc.TLSContexts[0].CRLURLs = []string{"http://crl.example.net/root.crl"}
+		c = *cc
+	}
+	post := func(f Files) {
+		files, err := KamailioWith(c, license.Free(), Runtime{CRLKept: map[string]bool{"server": kept}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f["tls.cfg"] = strings.ReplaceAll(strings.ReplaceAll(files["tls.cfg"], "/etc/osbc/tls/", "/work/tls/"), CRLDir, "/work/crl")
+	}
+	prep := func(dir, ip string) {
+		root := writeTestPKI(t, dir, ip)
+		b, err := os.ReadFile(filepath.Join(dir, "tls", "client.crt")) //nolint:gosec // a fixture of this test
+		if err != nil {
+			t.Fatal(err)
+		}
+		blk, _ := pem.Decode(b)
+		leaf, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: time.Now().Add(-time.Hour), NextUpdate: time.Now().Add(24 * time.Hour)}
+		if revoked {
+			tpl.RevokedCertificateEntries = []x509.RevocationListEntry{{SerialNumber: leaf.SerialNumber, RevocationTime: time.Now().Add(-30 * time.Minute)}}
+		}
+		der, err := x509.CreateRevocationList(rand.Reader, tpl, root.cert, root.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "crl"), 0o755); err != nil { //nolint:gosec // a fixture directory read by a container
+			t.Fatal(err)
+		}
+		writeFixture(t, filepath.Join(dir, "crl", "server.pem"), pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der}))
+	}
+	return startSBCPrepared(t, cfg, post, prep)
+}
+
+// The TLS listener looks a client's certificate up in the kept list: a revoked one is refused, another is let in, and with no list kept the context is not checked.
+func TestARevokedClientCertificateIsRefusedByTheTLSListenerWhileAGoodListIsKept(t *testing.T) {
+	got := listenerCRLRig(t, true, true).probe("tls-listener")
+	for _, want := range []string{"valid=refused", "nocert=refused", "rogue=refused"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in %q", want, got)
+		}
+	}
+}
+
+func TestAClientCertificateThatIsNotRevokedIsLetInByTheTLSListenerWhileAGoodListIsKept(t *testing.T) {
+	if got := listenerCRLRig(t, true, false).probe("tls-listener"); !strings.Contains(got, "valid=accepted") {
+		t.Errorf("a good list that does not name the client refused it: %q", got)
+	}
+}
+
+func TestWithNoListKeptTheTLSListenerDoesNotCheckAClientCertificate(t *testing.T) {
+	if got := listenerCRLRig(t, false, true).probe("tls-listener"); !strings.Contains(got, "valid=accepted") {
+		t.Errorf("a listener with no list kept checked the client: %q", got)
+	}
+}
