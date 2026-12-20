@@ -6,21 +6,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
-func TestTheRunningDocumentIsFoundFromTheStateFile(t *testing.T) {
+func TestTheRunningDocumentIsReadFromTheStateFile(t *testing.T) {
 	d := t.TempDir()
 	digest := strings.Repeat("ab", 32)
 	if err := os.WriteFile(filepath.Join(d, stateFile), []byte(`{"format":1,"running":"`+digest+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(d, cfgPrefix+digest+".json"), []byte("{}"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d, cfgPrefix+digest+".json"), []byte(`{"a":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p, err := RunningDocument(d)
-	if err != nil || p != filepath.Join(d, cfgPrefix+digest+".json") {
-		t.Fatalf("%q %v", p, err)
+	b, err := ReadRunningDocument(d)
+	if err != nil || string(b) != `{"a":1}` {
+		t.Fatalf("%q %v", b, err)
 	}
 	for name, state := range map[string]string{
 		"no running":       `{"format":1}`,
@@ -31,11 +33,72 @@ func TestTheRunningDocumentIsFoundFromTheStateFile(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(d, stateFile), []byte(state), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := RunningDocument(d); err == nil {
-			t.Errorf("%s: %q was taken", name, p)
+		if _, err := ReadRunningDocument(d); err == nil {
+			t.Errorf("%s was taken", name)
 		}
 	}
-	if _, err := RunningDocument(filepath.Join(d, "none")); err == nil {
+	if _, err := ReadRunningDocument(filepath.Join(d, "none")); err == nil {
 		t.Error("a folder that is not there")
+	}
+}
+
+// The store folder belongs to the service user: a pipe, a link or an enormous file there must not hang or fool the root tool that reads it.
+func TestTheRunningDocumentIsNotReadThroughAPipeALinkOrAHugeFile(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	good := `{"format":1,"running":"` + digest + `"}`
+	within := func(f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { f(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("it hangs")
+		}
+	}
+	d := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(d, stateFile), 0o600); err != nil {
+		t.Skip("no fifo here")
+	}
+	within(func() {
+		if _, err := ReadRunningDocument(d); err == nil {
+			t.Error("a pipe was read")
+		}
+	})
+	d = t.TempDir() // the document is a pipe
+	if err := os.WriteFile(filepath.Join(d, stateFile), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(d, cfgPrefix+digest+".json"), 0o600); err != nil {
+		t.Skip("no fifo here")
+	}
+	within(func() {
+		if _, err := ReadRunningDocument(d); err == nil {
+			t.Error("a pipe was read as the document")
+		}
+	})
+	d = t.TempDir() // the document is a link to a file elsewhere
+	other := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(other, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, stateFile), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(d, cfgPrefix+digest+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := ReadRunningDocument(d); err == nil {
+		t.Errorf("a link was followed: %q", b)
+	}
+	d = t.TempDir() // a document over the limit
+	if err := os.WriteFile(filepath.Join(d, stateFile), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, cfgPrefix+digest+".json"), make([]byte, maxDoc+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRunningDocument(d); err == nil {
+		t.Error("a huge document was read")
 	}
 }

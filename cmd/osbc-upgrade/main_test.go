@@ -165,10 +165,15 @@ func TestTheImageShipsTheToolAndTheRecoveryUnit(t *testing.T) {
 	unit := shipped(t, "osbc-upgrade-recover.service")
 	for _, want := range []string{
 		"ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal\n", "ExecStart=/usr/sbin/osbc-upgrade recover\n", "Type=oneshot\n", "IPAddressDeny=any\n",
-		"RestrictAddressFamilies=AF_UNIX\n", "NoNewPrivileges=yes\n", "UMask=0077\n", "WantedBy=multi-user.target\n",
+		"UMask=0077\n", "WantedBy=multi-user.target\n", "After=local-fs.target kamailio.service rtpengine.service osbc-ha.service\n",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("the unit lacks %q", want)
+		}
+	}
+	for _, not := range []string{"\nNoNewPrivileges=yes", "\nRestrictAddressFamilies=", "Before=kamailio"} {
+		if strings.Contains(unit, not) {
+			t.Errorf("the unit has %q: it would stop the package manager, or deadlock the restart", not)
 		}
 	}
 	tmp := shipped(t, "osbc-tmpfiles.conf")

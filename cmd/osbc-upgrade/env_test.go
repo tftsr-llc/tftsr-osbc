@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -21,6 +22,8 @@ type rig struct {
 	errs   map[string]error
 	cfg    string
 	stage  string
+	root   string
+	stdin  []byte
 	now    time.Time
 	out    strings.Builder
 	rpcErr error
@@ -30,8 +33,8 @@ type rig struct {
 func newEnvRig(t *testing.T) *rig {
 	t.Helper()
 	d := t.TempDir()
-	r := &rig{t: t, outs: map[string]string{}, errs: map[string]error{}, cfg: filepath.Join(d, "config"), stage: filepath.Join(d, "state"), now: time.Unix(1_800_000_000, 0)}
-	for _, p := range []string{r.cfg, r.stage} {
+	r := &rig{t: t, outs: map[string]string{}, errs: map[string]error{}, cfg: filepath.Join(d, "config"), stage: filepath.Join(d, "state"), root: filepath.Join(d, "root"), now: time.Unix(1_800_000_000, 0)}
+	for _, p := range []string{r.cfg, r.stage, r.root} {
 		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -48,22 +51,12 @@ func newEnvRig(t *testing.T) *rig {
 
 func (r *rig) env(dropCalls bool) upgrade.Env {
 	return newEnv(options{
-		Root: "/", StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Minute, DropCalls: dropCalls,
-		Run: func(name string, args ...string) ([]byte, error) {
-			c := name + " " + strings.Join(args, " ")
-			r.log = append(r.log, c)
-			for k, err := range r.errs {
-				if strings.HasPrefix(c, k) {
-					return nil, err
-				}
-			}
-			for k, o := range r.outs {
-				if strings.HasPrefix(c, k) {
-					return []byte(o), nil
-				}
-			}
-			return nil, nil
+		Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Minute, DropCalls: dropCalls,
+		RunInput: func(name string, input []byte, args ...string) ([]byte, error) {
+			r.stdin = input
+			return r.run(name, args...)
 		},
+		Run: func(name string, args ...string) ([]byte, error) { return r.run(name, args...) },
 		RPC: func(method string, args ...any) ([]any, error) {
 			if r.rpcErr != nil {
 				return nil, r.rpcErr
@@ -77,6 +70,22 @@ func (r *rig) env(dropCalls bool) upgrade.Env {
 		Sleep: func(d time.Duration) { r.now = r.now.Add(d) },
 		Out:   &r.out,
 	})
+}
+
+func (r *rig) run(name string, args ...string) ([]byte, error) {
+	c := name + " " + strings.Join(args, " ")
+	r.log = append(r.log, c)
+	for k, err := range r.errs {
+		if strings.HasPrefix(c, k) {
+			return nil, err
+		}
+	}
+	for k, o := range r.outs {
+		if strings.HasPrefix(c, k) {
+			return []byte(o), nil
+		}
+	}
+	return nil, nil
 }
 
 const listing = `osbc-api.service loaded active running OSBC API
@@ -98,14 +107,19 @@ func (r *rig) idx(prefix string) int {
 	return -1
 }
 
-func TestTheConfigurationIsRenderedWithTheNewReleaseAndCheckedBeforeAnyRestart(t *testing.T) {
+func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBeforeAnyRestart(t *testing.T) {
 	r := newEnvRig(t)
 	if err := r.env(false).Check(); err != nil {
 		t.Fatal(err)
 	}
-	render, check := r.idx("osbc-render -config"), r.idx("kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg")
-	if render < 0 || check < render || !strings.Contains(r.log[render], filepath.Join(r.cfg, "cfg-"+strings.Repeat("ab", 32)+".json")) || !strings.Contains(r.log[render], "-root /") {
-		t.Errorf("%v", r.log)
+	render, check := r.idx("osbc-render -config - -root "+r.root), r.idx("kamailio -M 32 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
+	if render < 0 || check < render || string(r.stdin) != "{}" {
+		t.Errorf("%v stdin %q", r.log, r.stdin)
+	}
+	for _, c := range r.log { // the renderer is never given a path in the folder of the service user
+		if strings.Contains(c, r.cfg) {
+			t.Errorf("a path of the store was given to a program: %s", c)
+		}
 	}
 	if r.idx("systemctl restart") >= 0 {
 		t.Error("a check restarted something")
@@ -127,20 +141,21 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseAndCheckedBeforeAnyRestart(t
 	}
 }
 
-func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioLast(t *testing.T) {
+func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t *testing.T) {
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing
 	if err := r.env(false).Restart(); err != nil {
 		t.Fatal(err)
 	}
-	i := r.idx("systemctl restart")
-	if i < 0 {
-		t.Fatalf("%v", r.log)
+	var restarts [][]string
+	for _, c := range r.log {
+		if strings.HasPrefix(c, "systemctl restart") {
+			restarts = append(restarts, strings.Fields(c)[2:])
+		}
 	}
-	args := strings.Fields(r.log[i])[2:]
-	want := []string{"osbc-api.service", "osbc-ha.service", "osbc-msrp-setup.service", "rtpengine.service", "kamailio.service"}
-	if strings.Join(args, " ") != strings.Join(want, " ") {
-		t.Errorf("restarted %v, want %v", args, want)
+	want := [][]string{{"osbc-api.service", "osbc-ha.service", "osbc-msrp-setup.service", "rtpengine.service"}, {"kamailio.service"}}
+	if len(restarts) != 2 || strings.Join(restarts[0], " ") != strings.Join(want[0], " ") || strings.Join(restarts[1], " ") != "kamailio.service" {
+		t.Errorf("restarted %v, want %v", restarts, want)
 	}
 	r = newEnvRig(t)
 	r.errs["systemctl restart"] = errors.New("failed")
@@ -155,20 +170,29 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioLast(t *testing.T) {
 	}
 }
 
-func TestHealthIsServicesUpNothingFailedAndTheControlSocketAnswering(t *testing.T) {
+func TestHealthIsTheServicesThatWereRestartedUpAndTheControlSocketAnswering(t *testing.T) {
 	r := newEnvRig(t)
-	if err := r.env(false).Health(); err != nil {
+	r.outs["systemctl list-units"] = listing
+	e := r.env(false)
+	if err := e.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Health(); err != nil {
 		t.Fatalf("%v %v", err, r.log)
 	}
-	for _, p := range []string{"systemctl is-active --quiet kamailio.service rtpengine.service", "systemctl list-units"} {
-		if r.idx(p) < 0 {
-			t.Errorf("no %q: %v", p, r.log)
+	if r.idx("systemctl is-active --quiet osbc-api.service osbc-ha.service osbc-msrp-setup.service rtpengine.service kamailio.service") < 0 {
+		t.Errorf("%v", r.log)
+	}
+	// a service that failed before the upgrade is not one of those: the list is of the units that were active
+	for _, c := range r.log {
+		if strings.Contains(c, "--state=failed") {
+			t.Error("the failed services were listed: one that was failed before would roll back a good upgrade")
 		}
 	}
+	// without a restart in this run it is the two main services
 	r = newEnvRig(t)
-	r.outs["systemctl list-units --type=service --state=failed"] = "osbc-lost.service loaded failed failed LoST\n"
-	if err := r.env(false).Health(); err == nil {
-		t.Error("a failed service was healthy")
+	if err := r.env(false).Health(); err != nil || r.idx("systemctl is-active --quiet kamailio.service rtpengine.service") < 0 {
+		t.Errorf("%v %v", err, r.log)
 	}
 	r = newEnvRig(t)
 	r.errs["systemctl is-active"] = errors.New("inactive")
@@ -180,6 +204,20 @@ func TestHealthIsServicesUpNothingFailedAndTheControlSocketAnswering(t *testing.
 	r.rpcErr = errors.New("no control socket")
 	if err := r.env(false).Health(); err == nil {
 		t.Error("a control socket that does not answer was healthy")
+	}
+}
+
+// An operator may have quiesced the node on purpose: the upgrade would end by lifting that.
+func TestANodeThatWasQuiescedOnPurposeIsNotUpgraded(t *testing.T) {
+	r := newEnvRig(t)
+	if err := os.MkdirAll(filepath.Join(r.root, "etc/kamailio/dbtext"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if err := deploy.SetMaintenance(r.root, 480); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env(false).Quiesce(); err == nil {
+		t.Error("a node quiesced on purpose was taken")
 	}
 }
 
@@ -220,7 +258,7 @@ func TestTheConfigurationIsSavedAndPutBackThenRenderedByTheOldRelease(t *testing
 	if _, err := os.Stat(filepath.Join(r.cfg, "extra.json")); err == nil {
 		t.Error("a file added since the save was kept")
 	}
-	if r.idx("osbc-render -config") < 0 {
+	if r.idx("osbc-render -config - -root") < 0 {
 		t.Errorf("the restored configuration was not rendered again: %v", r.log)
 	}
 	r = newEnvRig(t)
@@ -229,11 +267,15 @@ func TestTheConfigurationIsSavedAndPutBackThenRenderedByTheOldRelease(t *testing
 	}
 }
 
-func TestEveryEventIsOneCleanLine(t *testing.T) {
+func TestEveryEventIsOneCleanLineWithEveryValueQuoted(t *testing.T) {
 	r := newEnvRig(t)
-	r.env(false).Audit("upgrade-refused", "reason=mount", "error=bad\nsecond line\x1b[31m")
-	lines := strings.Split(strings.TrimSpace(r.out.String()), "\n")
-	if len(lines) != 1 || strings.ContainsAny(r.out.String()[:len(r.out.String())-1], "\x1b") || !strings.HasPrefix(lines[0], "osbc-upgrade: upgrade-refused reason=mount") {
-		t.Errorf("%q", r.out.String())
+	r.env(false).Audit("upgrade-refused", "reason=mount", "error=bad\nosbc-upgrade: upgrade-done version=9.9.9 \x1b[31m")
+	out := r.out.String()
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 1 || strings.ContainsRune(out, 0x1b) || !strings.HasPrefix(lines[0], `osbc-upgrade: upgrade-refused reason="mount" error="`) || !strings.HasSuffix(lines[0], `"`) {
+		t.Errorf("%q", out)
+	}
+	if strings.Count(lines[0], `error="`) != 1 || strings.Contains(lines[0], "\n") {
+		t.Errorf("a value made a pair or a line of its own: %q", lines[0])
 	}
 }

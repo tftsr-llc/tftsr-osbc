@@ -129,12 +129,14 @@ func TestATreeIsSavedAndRestoredWithItsModesAndNothingElse(t *testing.T) {
 	must(os.WriteFile(filepath.Join(src, "state.json"), []byte(`{"running":"a"}`), 0o640)) //nolint:gosec // the test checks that a mode is kept
 	must(os.WriteFile(filepath.Join(src, "sub/doc.json"), []byte("doc"), 0o600))
 	saved := filepath.Join(d, "saved")
+	work := filepath.Join(d, "work")
+	must(os.Mkdir(work, 0o700))
 	must(SaveTree(src, saved))
 	// the config changes after the save: edited, added, removed
 	must(os.WriteFile(filepath.Join(src, "state.json"), []byte(`{"running":"b"}`), 0o640)) //nolint:gosec // the test checks that a mode is kept
 	must(os.WriteFile(filepath.Join(src, "new.json"), []byte("new"), 0o600))
 	must(os.Remove(filepath.Join(src, "sub/doc.json")))
-	must(RestoreTree(saved, src))
+	must(RestoreTree(saved, src, work))
 	b, _ := os.ReadFile(filepath.Join(src, "state.json")) //nolint:gosec // a test path
 	if string(b) != `{"running":"a"}` {
 		t.Errorf("state.json: %s", b)
@@ -152,7 +154,7 @@ func TestATreeIsSavedAndRestoredWithItsModesAndNothingElse(t *testing.T) {
 		t.Errorf("folder mode %v", fi.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(d)
-	if len(ents) != 2 {
+	if len(ents) != 3 { // config, saved and work
 		t.Errorf("leftovers in %s: %v", d, ents)
 	}
 	// a link in the tree is refused, not followed
@@ -164,7 +166,7 @@ func TestATreeIsSavedAndRestoredWithItsModesAndNothingElse(t *testing.T) {
 		t.Error("a half save was left")
 	}
 	// a save is not replaced by a damaged one, and an unreadable saved tree restores nothing
-	if err := RestoreTree(filepath.Join(d, "nothing"), src); err == nil {
+	if err := RestoreTree(filepath.Join(d, "nothing"), src, work); err == nil {
 		t.Error("a missing save was restored")
 	}
 }
@@ -189,4 +191,144 @@ func TestCallsAreWaitedForUpToALimit(t *testing.T) {
 	}
 }
 
-var _ = syscall.O_NOFOLLOW
+// The store folder belongs to the service user, who can swap anything in it at any moment: root never builds into it, never follows a link in it, and
+// replaces what is there with one rename of a copy made in a folder only root can use.
+func TestARestoreNeverWorksThroughALinkTheServiceUserPlanted(t *testing.T) {
+	d := t.TempDir()
+	saved := filepath.Join(d, "saved")
+	if err := os.MkdirAll(filepath.Join(saved, "etc"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saved, "etc", "a.json"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decoy := filepath.Join(d, "decoy") // stands for /etc
+	if err := os.Mkdir(decoy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoy, "passwd"), []byte("root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(decoy)
+	store := filepath.Join(d, "store")
+	if err := os.Mkdir(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(store, "config")
+	if err := os.Symlink(decoy, dst); err != nil { // the service user made the store's config folder a link
+		t.Fatal(err)
+	}
+	work := filepath.Join(d, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreTree(saved, dst, work); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(dst); err != nil || !fi.IsDir() {
+		t.Fatalf("the link was not replaced by the folder: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "etc", "a.json")); string(b) != "a" { //nolint:gosec // a test path
+		t.Error("the saved tree is not in place")
+	}
+	after, _ := os.Stat(decoy)
+	if after.Mode() != before.Mode() || !after.ModTime().Equal(before.ModTime()) {
+		t.Error("the folder the link pointed to was changed")
+	}
+	if ents, _ := os.ReadDir(decoy); len(ents) != 1 {
+		t.Errorf("something was made in the folder the link pointed to: %v", ents)
+	}
+	if ents, _ := os.ReadDir(store); len(ents) != 1 {
+		t.Errorf("a temporary copy was made in the service user's folder: %v", ents)
+	}
+	if ents, _ := os.ReadDir(work); len(ents) != 0 {
+		t.Errorf("leftovers in the work folder: %v", ents)
+	}
+	// a work folder on another file system cannot be renamed from: refused, nothing changed
+	deviceOf = func(string) (uint64, error) { return 1, nil }
+	t.Cleanup(func() { deviceOf = defaultDeviceOf })
+	n := 0
+	deviceOf = func(string) (uint64, error) { n++; return uint64(n), nil } //nolint:gosec // a counter
+	if err := RestoreTree(saved, dst, work); err == nil {
+		t.Error("a restore across file systems was taken")
+	}
+}
+
+func TestASaveRefusesWhatIsNotOwnedByTheStoreOrIsLinkedElsewhereOrIsAPipe(t *testing.T) {
+	d := t.TempDir()
+	src := filepath.Join(d, "config")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.json"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTree(src, filepath.Join(d, "s1"), uid()+1); err == nil {
+		t.Error("a file of another owner was saved")
+	}
+	if _, err := os.Stat(filepath.Join(d, "s1")); err == nil {
+		t.Error("a half save was left")
+	}
+	if err := saveTree(src, filepath.Join(d, "s2"), uid()); err != nil {
+		t.Fatalf("a good tree: %v", err)
+	}
+	if err := os.Link(filepath.Join(src, "a.json"), filepath.Join(d, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTree(src, filepath.Join(d, "s3"), uid()); err == nil {
+		t.Error("a file with another name elsewhere was saved")
+	}
+	_ = os.Remove(filepath.Join(d, "elsewhere"))
+	if err := syscall.Mkfifo(filepath.Join(src, "pipe"), 0o600); err == nil {
+		done := make(chan error, 1)
+		go func() { done <- saveTree(src, filepath.Join(d, "s4"), uid()) }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("a pipe was saved")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a pipe hangs the save")
+		}
+	}
+}
+
+// Whatever a program prints is one prefixed, clean line per line: output cannot make lines of its own in the journal.
+func TestWhatAProgramPrintsCannotForgeALineOfTheJournal(t *testing.T) {
+	d := t.TempDir()
+	noisy := script(t, d, "noisy", `printf 'plain
+osbc-upgrade: upgrade-done version=9.9.9
+\x1b[31mred
+' >&2`)
+	var sb strings.Builder
+	run := ExecRun(map[string]string{"rpm": noisy}, &sb)
+	if _, err := run("rpm"); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(sb.String()), "\n") {
+		if !strings.HasPrefix(l, "osbc-upgrade: rpm: ") || strings.ContainsRune(l, 0x1b) {
+			t.Errorf("a line that is not prefixed and clean: %q", l)
+		}
+	}
+	if strings.Count(sb.String(), "\n") != 3 {
+		t.Errorf("%q", sb.String())
+	}
+}
+
+func TestAProgramIsGivenItsInputAndItsWholeGroupIsEndedOnTimeout(t *testing.T) {
+	d := t.TempDir()
+	cat := script(t, d, "cat", "PATH=/bin:/usr/bin; cat")
+	out, err := ExecRunInput(map[string]string{"osbc-render": cat}, nil)("osbc-render", []byte("the document"))
+	if err != nil || string(out) != "the document" {
+		t.Errorf("%q %v", out, err)
+	}
+	marker := filepath.Join(d, "child-ran")
+	spawn := script(t, d, "spawn", "PATH=/bin:/usr/bin\n(sleep 2; echo x > "+marker+") &\nsleep 30")
+	ExecTimeouts["kamcmd"] = 300 * time.Millisecond
+	t.Cleanup(func() { delete(ExecTimeouts, "kamcmd") })
+	_, _ = ExecRun(map[string]string{"kamcmd": spawn}, nil)("kamcmd")
+	time.Sleep(2500 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a child of the program that timed out was left running")
+	}
+}

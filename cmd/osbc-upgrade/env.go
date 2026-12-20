@@ -15,18 +15,18 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 const (
-	healthWait   = 90 * time.Second
-	healthPause  = 3 * time.Second
-	quiesceCode  = 503 // new calls are refused with a 503 while the node is upgraded
-	savedConfig  = "config-saved"
-	unitPattern  = `^osbc-[a-z0-9-]+\.service$`
-	maxAuditLine = 400
+	healthWait  = 90 * time.Second
+	healthPause = 3 * time.Second
+	quiesceCode = 503 // new calls are refused with a 503 while the node is upgraded
+	savedConfig = "config-saved"
+	unitPattern = `^osbc-[a-z0-9-]+\.service$`
 )
 
 var unitRE = regexp.MustCompile(unitPattern)
@@ -42,6 +42,7 @@ type options struct {
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
 	Run       upgrade.Run
+	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-render)
 	RPC       binrpc.RPC
 	HAOwner   func() (int, error)
 	Now       func() time.Time
@@ -53,17 +54,23 @@ type options struct {
 func newEnv(o options) upgrade.Env {
 	helper := &maint.Helper{Root: o.Root, StateDir: maint.DefaultStateDir, Run: sigstatus.Run(o.Run), RPC: o.RPC, Now: o.Now, Sleep: o.Sleep,
 		Logf: func(format string, a ...any) {
-			_, _ = fmt.Fprintln(o.Out, line("osbc-upgrade: maint: "+fmt.Sprintf(format, a...)))
+			_, _ = fmt.Fprintln(o.Out, "osbc-upgrade: maint: "+upgrade.CleanLine(fmt.Sprintf(format, a...), 300))
 		}, HAOwner: o.HAOwner}
 	env := upgrade.Env{StageRoot: o.StageRoot, Run: upgrade.Run(o.Run)}
 	env.Mountinfo = func() ([]byte, error) { return upgrade.ReadMountinfo("/proc/self/mountinfo") }
 	env.Resolve = filepath.EvalSymlinks
 	env.Free = upgrade.FreeBytes
 	env.Lock = func() (func(), error) { return upgrade.FlockFile(filepath.Join(o.StageRoot, "lock")) }
-	env.Quiesce = func() error { return helper.Quiesce(quiesceCode) }
+	env.Quiesce = func() error {
+		// a node that an operator quiesced on purpose would come back taking calls: it is not upgraded until they resume it
+		if code, err := deploy.ReadMaintenance(o.Root); err != nil || code != 0 {
+			return errors.New("the node is already quiesced, or cannot be told to be not: resume it first")
+		}
+		return helper.Quiesce(quiesceCode)
+	}
 	env.Resume = helper.Resume
 	env.Audit = func(event string, kv ...string) {
-		_, _ = fmt.Fprintln(o.Out, line("osbc-upgrade: "+event+" "+strings.Join(kv, " ")))
+		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
 	}
 	env.Drain = func() error {
 		count := func() (int, error) {
@@ -75,7 +82,7 @@ func newEnv(o options) upgrade.Env {
 			return sigstatus.DialogCount(o.RPC)
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
-		if err != nil && o.DropCalls && !strings.Contains(err.Error(), "cannot be counted") {
+		if err != nil && o.DropCalls && !errors.Is(err, upgrade.ErrCalls) {
 			env.Audit("upgrade-dropping-calls", "reason="+shortReason(err))
 			return nil
 		}
@@ -83,7 +90,7 @@ func newEnv(o options) upgrade.Env {
 	}
 	env.SaveConfig = func() error { return upgrade.SaveTree(o.ConfigDir, filepath.Join(o.StageRoot, savedConfig)) }
 	env.RestoreConfig = func() error {
-		if err := upgrade.RestoreTree(filepath.Join(o.StageRoot, savedConfig), o.ConfigDir); err != nil {
+		if err := upgrade.RestoreTree(filepath.Join(o.StageRoot, savedConfig), o.ConfigDir, o.StageRoot); err != nil {
 			return err
 		}
 		return render(o) // by the release that is installed now: after a rollback, the old one
@@ -97,22 +104,28 @@ func newEnv(o options) upgrade.Env {
 		}
 		return nil
 	}
+	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
 	env.Restart = func() error {
 		units, err := activeUnits(o)
 		if err != nil {
 			return err
 		}
-		args := append([]string{"restart"}, units...)
-		args = append(args, "rtpengine.service", "kamailio.service") // the signalling service last: the others it depends on are up first
-		if _, err := o.Run("systemctl", args...); err != nil {
+		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
+		// last to come up
+		first := append(append([]string{"restart"}, units...), "rtpengine.service")
+		if _, err := o.Run("systemctl", first...); err != nil {
 			return errors.New("the services did not restart")
 		}
+		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
+			return errors.New("the signalling service did not restart")
+		}
+		restarted = append(append([]string{}, units...), "rtpengine.service", "kamailio.service")
 		return nil
 	}
 	env.Health = func() error {
 		var last error
 		for end := o.Now().Add(healthWait); ; {
-			if last = healthy(o); last == nil {
+			if last = healthy(o, restarted); last == nil {
 				return nil
 			}
 			if !o.Now().Before(end) {
@@ -124,13 +137,14 @@ func newEnv(o options) upgrade.Env {
 	return env
 }
 
-// render installs the running configuration with the release that is installed now.
+// render installs the running configuration with the release that is installed now. The document is read from the store through its opened folder and handed
+// to the renderer on its standard input: the renderer never opens a path in the folder of the service user.
 func render(o options) error {
-	doc, err := cfgstore.RunningDocument(o.ConfigDir)
+	doc, err := cfgstore.ReadRunningDocument(o.ConfigDir)
 	if err != nil {
 		return err
 	}
-	if _, err := o.Run("osbc-render", "-config", doc, "-root", o.Root); err != nil {
+	if _, err := o.RunInput("osbc-render", doc, "-config", "-", "-root", o.Root); err != nil {
 		return errors.New("the installed release does not accept the running configuration")
 	}
 	return nil
@@ -157,17 +171,15 @@ func listUnits(o options, state string) ([]string, error) {
 	return units, nil
 }
 
-// healthy: the signalling and the media service are up, no service of the SBC is failed, and the control socket answers about the dialogs.
-func healthy(o options) error {
-	if _, err := o.Run("systemctl", "is-active", "--quiet", "kamailio.service", "rtpengine.service"); err != nil {
-		return errors.New("the signalling or the media service is not running")
+// healthy: the services this run restarted are up (a unit that was failed before is not in the list, and does not count), and the control socket answers about
+// the dialogs. Without a restart in this run it is the signalling and the media service.
+func healthy(o options, restarted []string) error {
+	units := restarted
+	if len(units) == 0 {
+		units = []string{"kamailio.service", "rtpengine.service"}
 	}
-	failed, err := listUnits(o, "failed")
-	if err != nil {
-		return err
-	}
-	if len(failed) > 0 {
-		return fmt.Errorf("%d services of the SBC have failed", len(failed))
+	if _, err := o.Run("systemctl", append([]string{"is-active", "--quiet"}, units...)...); err != nil {
+		return errors.New("a service that was restarted is not running")
 	}
 	if _, err := o.RPC("core.uptime"); err != nil {
 		return errors.New("the signalling service does not answer on its control socket")
@@ -178,17 +190,18 @@ func healthy(o options) error {
 	return nil
 }
 
-// line makes one clean line of text for the journal: printable ASCII only, cut.
-func line(s string) string {
-	b := make([]byte, 0, len(s))
-	for i := 0; i < len(s) && len(b) < maxAuditLine; i++ {
-		c := s[i]
-		if c < 0x20 || c > 0x7e {
-			c = '?'
+// auditLine is one line of the journal: the event and key="value" pairs with every value quoted, so that a value with spaces or a new line cannot make
+// a pair or a line of its own.
+func auditLine(event string, kv []string) string {
+	parts := []string{"osbc-upgrade:", upgrade.CleanLine(event, 60)}
+	for _, p := range kv {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok {
+			k, v = "note", p
 		}
-		b = append(b, c)
+		parts = append(parts, upgrade.CleanLine(k, 30)+"="+strconv.QuoteToASCII(upgrade.CleanLine(v, 300)))
 	}
-	return string(b)
+	return strings.Join(parts, " ")
 }
 
-func shortReason(err error) string { return strings.ReplaceAll(line(err.Error()), " ", "_") }
+func shortReason(err error) string { return upgrade.CleanLine(err.Error(), 200) }

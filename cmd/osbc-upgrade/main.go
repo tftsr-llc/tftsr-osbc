@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"os/user"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
@@ -56,7 +58,7 @@ func thisHost() host {
 func realEnv(stateDir string, drainWait time.Duration, dropCalls bool) upgrade.Env {
 	return newEnv(options{
 		Root: "/", StageRoot: stateDir, ConfigDir: defaultConfig, DrainWait: drainWait, DropCalls: dropCalls,
-		Run: upgrade.ExecRun(programs, os.Stderr), RPC: binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second),
+		Run: upgrade.ExecRun(programs, os.Stderr), RunInput: upgrade.ExecRunInput(programs, os.Stderr), RPC: binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second),
 		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout,
 	})
 }
@@ -118,6 +120,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	switch verb {
 	case "apply":
+		signal.Ignore(syscall.SIGHUP) // a dropped terminal must not end an upgrade half way
 		if err := upgrade.Apply(iso, trusted, h.version, h.arch, h.newEnv(stateDir, wait, drop)); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 			return 1
@@ -125,6 +128,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stdout, "the upgrade is done and the node takes calls again")
 		return 0
 	case "recover":
+		signal.Ignore(syscall.SIGHUP)
 		if err := upgrade.Recover(trusted, h.newEnv(stateDir, 0, false)); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 			return 1
