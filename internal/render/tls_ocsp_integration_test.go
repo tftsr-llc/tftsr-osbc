@@ -7,6 +7,7 @@ package render
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 )
 
 // ocspRig starts the SBC with a TLS trunk whose context pins the trunk's certificate for OCSP, and returns the table key of that certificate as the installer
-// writes it (the context and the serial in lower case hex): the test then proves that what Go writes is what the signalling service's own variable reads.
+// writes it (the context and the serial in decimal): the test then proves that what Go writes is what the signalling service's own variable reads.
 func ocspRig(t *testing.T) (*sbc, string) {
 	t.Helper()
 	var serial string
@@ -38,7 +39,7 @@ func ocspRig(t *testing.T) (*sbc, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		serial = strings.ToLower(leaf.SerialNumber.Text(16))
+		serial = leaf.SerialNumber.String()
 	}
 	s := startSBCPrepared(t, cfg, nil, prep)
 	return s, "carrier|" + serial
@@ -85,5 +86,21 @@ func TestAnEntryForAnotherCertificateRefusesNothing(t *testing.T) {
 	}
 	if got := s.probe("tls-trunk"); !strings.Contains(got, "invite=true") {
 		t.Errorf("an entry for another certificate refused the trunk: %q", got)
+	}
+}
+
+// A key in hex (what the table once held) refuses nothing: the signalling service reads the serial as a decimal number.
+func TestAHexKeyRefusesNothing(t *testing.T) {
+	s, key := ocspRig(t)
+	n, _ := new(big.Int).SetString(strings.TrimPrefix(key, "carrier|"), 10)
+	hex := "carrier|" + n.Text(16)
+	if hex == key {
+		t.Skip("the serial reads the same in both")
+	}
+	if err := ocsp.Reconcile(s.rpc, map[string]string{hex: "revoked"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.probe("tls-trunk"); !strings.Contains(got, "invite=true") {
+		t.Errorf("a hex key refused the trunk: %q", got)
 	}
 }

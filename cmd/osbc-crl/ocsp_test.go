@@ -134,7 +134,7 @@ func TestARevokedPeerCertificateIsLoadedIntoTheTableAndSaidInTheStatus(t *testin
 	if code := r.install(t, tb); code != 0 {
 		t.Fatalf("install %d", code)
 	}
-	if len(tb.rows) != 1 || tb.rows["carrier|ab12"] != "revoked" {
+	if len(tb.rows) != 1 || tb.rows["carrier|43794"] != "revoked" {
 		t.Fatalf("table %v", tb.rows)
 	}
 	var st ocsp.InstallStatusDoc
@@ -177,5 +177,33 @@ func TestWithNoOCSPSourcesNothingIsDoneAndTheTableIsLeftAlone(t *testing.T) {
 	}
 	if len(tb.rows) != 0 {
 		t.Fatalf("a context that no longer pins certificates keeps refused entries: %v", tb.rows)
+	}
+}
+
+// OCSP does not wait for the lists: a list source that cannot be read, or a load of the profile that fails, must not freeze the table of refused certificates.
+func TestOCSPIsDoneWhenTheRevocationListSideFails(t *testing.T) {
+	r := newOCSPRig(t)
+	r.revoked = true
+	crlSources := t.TempDir()
+	_ = os.WriteFile(filepath.Join(crlSources, "sources.json"), []byte("not json"), 0o600)
+	var out, errb bytes.Buffer
+	code := run([]string{"fetch", "-staging", t.TempDir(), "-sources", crlSources, "-status", filepath.Join(t.TempDir(), "f.json"), "-ocsp-sources", r.sources, "-ocsp-staging", r.staging}, &out, &errb, nil, 1000)
+	if code == 0 {
+		t.Fatal("a source that cannot be read was not reported")
+	}
+	if st := ocsp.ReadStaged(r.staging, []string{"carrier"}); len(st["carrier"].Entries) != 1 || len(st["carrier"].Entries[0].Response) == 0 {
+		t.Fatalf("OCSP was not fetched: %v", st)
+	}
+	tb := &table{rows: map[string]string{}}
+	ocspRPC = func() binrpc.RPC { return tb.rpc }
+	t.Cleanup(func() { ocspRPC = defaultOCSPRPC })
+	final := t.TempDir()
+	_ = os.WriteFile(filepath.Join(final, "sources.json"), []byte("not json"), 0o600)
+	code = run([]string{"install", "-staging", t.TempDir(), "-final", final, "-status", filepath.Join(t.TempDir(), "i.json"), "-fetcher", "", "-ocsp-sources", r.sources, "-ocsp-staging", r.staging, "-ocsp-status", r.status}, &out, &errb, func() error { return nil }, 0)
+	if code == 0 {
+		t.Fatal("a source that cannot be read was not reported")
+	}
+	if tb.rows["carrier|43794"] != "revoked" {
+		t.Fatalf("the table was not loaded: %v", tb.rows)
 	}
 }

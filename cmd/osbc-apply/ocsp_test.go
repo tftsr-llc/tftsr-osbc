@@ -66,12 +66,13 @@ func TestTheOCSPSourcesHoldTheCAsAndTheFirstCertificateOfEachPinnedFile(t *testi
 	}
 }
 
-func TestAFileThatIsNotACertificateIsLeftOutAndSaid(t *testing.T) {
+func TestAFileThatIsNotACertificateIsKeptEmptyAndSaid(t *testing.T) {
 	root, c := ocspRoot(t)
 	_ = os.WriteFile(filepath.Join(root, "etc/osbc/tls/peer.pem"), []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o600)
 	var log bytes.Buffer
 	srcs := ocspSources(root, c, &log)
-	if len(srcs) != 0 || !strings.Contains(log.String(), "peer.pem") {
+	// the context stays, with the certificate empty: it is then said at once that the peer is not checked, and the entries of the context are not cleared
+	if len(srcs) != 1 || len(srcs[0].Certs) != 1 || srcs[0].Certs[0].PEM != "" || srcs[0].Certs[0].Name != "peer.pem" || !strings.Contains(log.String(), "peer.pem") {
 		t.Fatalf("%+v %q", srcs, log.String())
 	}
 }
@@ -88,5 +89,15 @@ func TestWriteOCSPSourcesWritesThemWhereTheFetcherReadsAndClearsThemWhenThereAre
 	writeOCSPSources(root, c, &log)
 	if got, err := ocsp.ReadSources(filepath.Join(root, ocsp.SourcesDir, ocsp.SourcesFile)); err != nil || len(got) != 0 {
 		t.Fatalf("the sources were not cleared: %v %v", got, err)
+	}
+}
+
+func TestAnUnreadableAuthorityFileKeepsTheContextWithNoAuthorities(t *testing.T) {
+	root, c := ocspRoot(t)
+	_ = os.Remove(filepath.Join(root, "etc/osbc/tls/ca.pem"))
+	var log bytes.Buffer
+	srcs := ocspSources(root, c, &log)
+	if len(srcs) != 1 || srcs[0].CAs != "" || len(srcs[0].Certs) != 1 || !strings.Contains(log.String(), "carrier") {
+		t.Fatalf("%+v %q", srcs, log.String())
 	}
 }

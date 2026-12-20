@@ -112,82 +112,92 @@ func run(args []string, stdout, stderr io.Writer, reload func() error, euid int)
 		if out == "" {
 			out = fetchStatus
 		}
-		srcs, _, err := crl.ReadSources(filepath.Join(*sources, crl.SourcesFile))
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "osbc-crl:", err)
-			return 1
-		}
-		var prev crl.FetchStatus
-		if b, err := os.ReadFile(out); err == nil { //nolint:gosec // our own status file
-			_ = json.Unmarshal(b, &prev)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), fetchLimit) // under the unit's own limit: a status is published even when the time ran out
-		defer cancel()
-		st := crl.Fetch(ctx, *staging, srcs, prev, now)
-		if err := crl.PublishJSON(out, st); err != nil {
-			_, _ = fmt.Fprintln(stderr, "osbc-crl: the state could not be published")
-			return 1
-		}
-		_, _ = fmt.Fprintf(stdout, "fetched %d contexts\n", len(srcs))
-		if err := ocspFetch(ctx, *ocspSources, *ocspStaging, now); err != nil {
+		// the lists and the OCSP answers do not wait for each other: one failing leaves the other done
+		code := func() int {
+			srcs, _, err := crl.ReadSources(filepath.Join(*sources, crl.SourcesFile))
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-crl:", err)
+				return 1
+			}
+			var prev crl.FetchStatus
+			if b, err := os.ReadFile(out); err == nil { //nolint:gosec // our own status file
+				_ = json.Unmarshal(b, &prev)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), fetchLimit) // under the unit's own limit: a status is published even when the time ran out
+			defer cancel()
+			st := crl.Fetch(ctx, *staging, srcs, prev, now)
+			if err := crl.PublishJSON(out, st); err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-crl: the state could not be published")
+				return 1
+			}
+			_, _ = fmt.Fprintf(stdout, "fetched %d contexts\n", len(srcs))
+			return 0
+		}()
+		octx, ocancel := context.WithTimeout(context.Background(), fetchLimit)
+		defer ocancel()
+		if err := ocspFetch(octx, *ocspSources, *ocspStaging, now); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-crl: OCSP:", err)
-			return 1
+			code = 1
 		}
-		return 0
+		return code
 	}
 	if euid != 0 {
 		_, _ = fmt.Fprintln(stderr, "osbc-crl: install runs as root")
 		return 1
 	}
-	fetcherUID := -1 // the staging directory is the fetcher's: only that user's directory is read besides root's own
-	if *fetcher != "" {
-		uid, ok := uidOf(*fetcher)
-		if !ok {
-			_, _ = fmt.Fprintln(stderr, "osbc-crl: the fetcher's user does not exist: nothing can be installed")
-			return 1
+	// the lists and the OCSP answers do not wait for each other: one failing leaves the other done
+	code := func() int {
+		fetcherUID := -1 // the staging directory is the fetcher's: only that user's directory is read besides root's own
+		if *fetcher != "" {
+			uid, ok := uidOf(*fetcher)
+			if !ok {
+				_, _ = fmt.Fprintln(stderr, "osbc-crl: the fetcher's user does not exist: nothing can be installed")
+				return 1
+			}
+			fetcherUID = uid
 		}
-		fetcherUID = uid
-	}
-	out := *status
-	if out == "" {
-		out = installStatus
-	}
-	srcs, rendered, err := crl.ReadSources(filepath.Join(*final, crl.SourcesFile))
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "osbc-crl:", err)
-		return 1
-	}
-	changed := false
-	for _, s := range srcs {
-		c, err := crl.Install(*staging, *final, s, now, fetcherUID)
+		out := *status
+		if out == "" {
+			out = installStatus
+		}
+		srcs, rendered, err := crl.ReadSources(filepath.Join(*final, crl.SourcesFile))
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "osbc-crl: %s: %v\n", s.Context, err)
-		}
-		changed = changed || c && !s.Live
-	}
-	if err := crl.PublishJSON(out, crl.Installed(*final, srcs, rendered, now)); err != nil {
-		_, _ = fmt.Fprintln(stderr, "osbc-crl: the state could not be published")
-		return 1
-	}
-	// A load that failed is asked for again at the next run (the file is installed, so nothing changes then): the marker stays until one works.
-	pending := filepath.Join(filepath.Dir(out), "reload-pending")
-	if _, err := os.Lstat(pending); err == nil { //nolint:gosec // beside the status file the unit names
-		changed = true
-	}
-	if changed {
-		if err := os.WriteFile(pending, nil, 0o600); err != nil { //nolint:gosec // beside the status file the unit names
-			_, _ = fmt.Fprintln(stderr, "osbc-crl: the marker of a load could not be written")
-		}
-		if err := reload(); err != nil {
-			_, _ = fmt.Fprintln(stderr, "osbc-crl: the signalling service did not load the lists:", err)
+			_, _ = fmt.Fprintln(stderr, "osbc-crl:", err)
 			return 1
 		}
-		_ = os.Remove(pending) //nolint:gosec // beside the status file the unit names
-	}
+		changed := false
+		for _, s := range srcs {
+			c, err := crl.Install(*staging, *final, s, now, fetcherUID)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "osbc-crl: %s: %v\n", s.Context, err)
+			}
+			changed = changed || c && !s.Live
+		}
+		if err := crl.PublishJSON(out, crl.Installed(*final, srcs, rendered, now)); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-crl: the state could not be published")
+			return 1
+		}
+		// A load that failed is asked for again at the next run (the file is installed, so nothing changes then): the marker stays until one works.
+		pending := filepath.Join(filepath.Dir(out), "reload-pending")
+		if _, err := os.Lstat(pending); err == nil { //nolint:gosec // beside the status file the unit names
+			changed = true
+		}
+		if changed {
+			if err := os.WriteFile(pending, nil, 0o600); err != nil { //nolint:gosec // beside the status file the unit names
+				_, _ = fmt.Fprintln(stderr, "osbc-crl: the marker of a load could not be written")
+			}
+			if err := reload(); err != nil {
+				_, _ = fmt.Fprintln(stderr, "osbc-crl: the signalling service did not load the lists:", err)
+				return 1
+			}
+			_ = os.Remove(pending) //nolint:gosec // beside the status file the unit names
+		}
+		_, _ = fmt.Fprintf(stdout, "installed %d contexts, changed=%t\n", len(srcs), changed)
+		return 0
+	}()
 	if err := ocspInstall(*ocspSources, *ocspStaging, *ocspStatus, now); err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-crl: OCSP:", err)
-		return 1
+		code = 1
 	}
-	_, _ = fmt.Fprintf(stdout, "installed %d contexts, changed=%t\n", len(srcs), changed)
-	return 0
+	return code
 }

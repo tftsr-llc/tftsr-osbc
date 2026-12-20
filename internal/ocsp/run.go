@@ -5,10 +5,12 @@ package ocsp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -114,7 +116,7 @@ type resolved struct {
 
 func resolve(s Source) resolved {
 	r := resolved{src: s}
-	r.cas, _ = parseCerts(s.CAs, 64)
+	r.cas, _ = parseCerts(s.CAs, 256)
 	for _, c := range s.Certs {
 		var cert *x509.Certificate
 		if cs, err := parseCerts(c.PEM, 1); err == nil {
@@ -137,9 +139,12 @@ func entryFor(st Staged, name string) StagedEntry {
 // Refresh asks the responder about each pinned certificate that is due (no answer kept, the last one older than RefreshEvery, or the last try failed). An answer
 // replaces the kept one only when it verifies; when the responder cannot be reached or answers badly the kept answer stays (it ends by itself) and the error
 // says why in a fixed set of words.
-func Refresh(ctx context.Context, srcs []Source, prev map[string]Staged, now time.Time) map[string]Staged {
+func Refresh(ctx context.Context, all []Source, prev map[string]Staged, now time.Time) map[string]Staged {
 	out := map[string]Staged{}
-	for _, s := range srcs {
+	for _, s := range sourceOrder(all, prev) {
+		// a share of the time for each context: a responder that never answers cannot use up the time of the others
+		cctx, cancel := context.WithTimeout(ctx, perSource)
+		defer cancel()
 		r := resolve(s)
 		st := Staged{Context: s.Context}
 		for i, c := range s.Certs {
@@ -148,7 +153,7 @@ func Refresh(ctx context.Context, srcs []Source, prev map[string]Staged, now tim
 			due := len(e.Response) == 0 || e.Error != "" || now.Sub(e.LastOK) >= RefreshEvery
 			switch {
 			case !due:
-			case ctx.Err() != nil:
+			case cctx.Err() != nil:
 				e.Error = "not tried: out of time"
 			case r.certs[i] == nil || issuerOf(r.certs[i], r.cas) == nil:
 				e.LastTry, e.Error = now, "the certificate is not one an authority of the context signed"
@@ -157,7 +162,7 @@ func Refresh(ctx context.Context, srcs []Source, prev map[string]Staged, now tim
 				req, err := BuildRequest(r.certs[i], issuerOf(r.certs[i], r.cas))
 				var raw []byte
 				if err == nil {
-					raw, err = Fetch(ctx, s.URL, req)
+					raw, err = Fetch(cctx, s.URL, req)
 				}
 				if err == nil {
 					_, err = Verify(raw, r.certs[i], issuerOf(r.certs[i], r.cas), now)
@@ -175,6 +180,26 @@ func Refresh(ctx context.Context, srcs []Source, prev map[string]Staged, now tim
 	return out
 }
 
+// perSource is the time one context's responder has in a run (a variable for the tests).
+var perSource = 60 * time.Second
+
+// sourceOrder puts the context that waited longest for a try first, so that a context at the top of the configuration cannot keep the others from ever being
+// asked in the time a run has.
+func sourceOrder(srcs []Source, prev map[string]Staged) []Source {
+	last := func(s Source) time.Time {
+		var t time.Time
+		for _, e := range prev[s.Context].Entries {
+			if t.IsZero() || e.LastTry.Before(t) {
+				t = e.LastTry
+			}
+		}
+		return t
+	}
+	order := append([]Source(nil), srcs...)
+	sort.SliceStable(order, func(i, j int) bool { return last(order[i]).Before(last(order[j])) })
+	return order
+}
+
 // CertState is what is known of one pinned certificate.
 type CertState struct {
 	Context    string    `json:"context"`
@@ -186,42 +211,79 @@ type CertState struct {
 	Error      string    `json:"error,omitempty"`
 }
 
-// Decision is what the answers kept say: the certificates to refuse (by "<context>|<serial in lower case hex>": "revoked", or "expired" for an answer that
+// Decision is what the answers kept say: the certificates to refuse (by "<context>|<serial in decimal>": "revoked", or "expired" for an answer that
 // has ended), and the state of each pinned certificate.
 type Decision struct {
 	Refuse map[string]string
 	Certs  []CertState
 }
 
+// Memory is what the installer (root) has seen of each pinned certificate, kept where the fetcher cannot write: the fetcher is not trusted to say what is old.
+type Memory map[string]Seen
+
+// Seen is what was seen of one pinned certificate: which certificate (by the hash of its encoding: another one starts again), whether an answer was ever taken,
+// the newest time an answer was made, and whether any answer said revoked.
+type Seen struct {
+	Fingerprint string    `json:"fingerprint"`
+	Seen        bool      `json:"seen,omitempty"`
+	MaxThis     time.Time `json:"max_this,omitzero"`
+	Revoked     bool      `json:"revoked,omitempty"`
+}
+
+// MemoryFile is the memory's file name, in the sources directory (root's).
+const MemoryFile = "memory.json"
+
 // Plan checks again every staged answer, against the certificates and authorities of the sources (what the fetcher left is never taken as it is), and says what
-// is refused. A revoked certificate is refused for good, even when its answer has ended. An answer that has ended refuses the peer (the owner's rule: fail
-// closed while a cached answer exists); with no answer kept nothing is refused (fail open: the alarm says so).
-func Plan(srcs []Source, staged map[string]Staged, now time.Time) Decision {
+// is refused. The memory makes it one way: an answer older than one already taken is ignored (a good answer put back after a revocation, or a replay), a
+// revoked certificate stays refused (a later good answer does not lift it), and a certificate that had an answer and has none now is refused as one whose answer
+// has ended is (the owner's rule: fail closed while an answer is kept). A certificate that never had an answer is not refused (fail open: the alarm says so).
+func Plan(srcs []Source, staged map[string]Staged, mem Memory, now time.Time) (Decision, Memory) {
 	d := Decision{Refuse: map[string]string{}}
+	next := Memory{}
 	for _, s := range srcs {
 		r := resolve(s)
 		for i, c := range s.Certs {
 			e := entryFor(staged[s.Context], c.Name)
+			mk := s.Context + "|" + c.Name
 			cs := CertState{Context: s.Context, Name: c.Name, State: Missing, LastOK: e.LastOK, Error: e.Error}
-			if cert := r.certs[i]; cert != nil && len(e.Response) > 0 {
-				if iss := issuerOf(cert, r.cas); iss != nil {
-					if res, err := Identify(e.Response, cert, iss); err == nil {
-						cs.State, cs.Status, cs.NextUpdate = res.State(now), res.Status, res.NextUpdate
-						why := ""
-						switch {
-						case res.Status == Revoked:
-							why = "revoked"
-						case cs.State == Expired:
-							why = "expired"
-						}
-						for _, k := range tableKeys(s.Context, cert.SerialNumber) {
-							if why != "" {
-								d.Refuse[k] = why
-							}
-						}
-					}
+			cert := r.certs[i]
+			if cert == nil {
+				if cs.Error == "" {
+					cs.Error = "the certificate file cannot be read"
+				}
+				d.Certs = append(d.Certs, cs)
+				continue
+			}
+			fp := fmt.Sprintf("%x", sha256.Sum256(cert.Raw))
+			m := mem[mk]
+			if m.Fingerprint != fp {
+				m = Seen{Fingerprint: fp}
+			}
+			var res Result
+			taken := false
+			if iss := issuerOf(cert, r.cas); iss != nil && len(e.Response) > 0 {
+				if got, err := Identify(e.Response, cert, iss); err == nil && !got.ThisUpdate.Before(m.MaxThis) {
+					res, taken = got, true
 				}
 			}
+			if taken {
+				m.Seen, m.MaxThis = true, res.ThisUpdate
+				m.Revoked = m.Revoked || res.Status == Revoked
+				cs.State, cs.Status, cs.NextUpdate = res.State(now), res.Status, res.NextUpdate
+			} else if m.Seen && cs.Error == "" {
+				cs.Error = "no answer that can be taken is kept"
+			}
+			key := tableKey(s.Context, cert.SerialNumber)
+			switch {
+			case m.Revoked:
+				d.Refuse[key], cs.Status, cs.State = "revoked", Revoked, Valid
+			case taken && cs.State == Expired, !taken && m.Seen:
+				d.Refuse[key] = "expired"
+				if !taken {
+					cs.State = Expired
+				}
+			}
+			next[mk] = m
 			d.Certs = append(d.Certs, cs)
 		}
 	}
@@ -231,19 +293,36 @@ func Plan(srcs []Source, staged map[string]Staged, now time.Time) Decision {
 		}
 		return d.Certs[i].Name < d.Certs[j].Name
 	})
-	return d
+	return d, next
 }
 
-// tableKeys are the keys under which a certificate is looked up: the context and the serial in lower case hex. The signalling service may write a serial as
-// whole bytes (a leading 0 for an odd number of digits), so both writings are keys.
-func tableKeys(context string, serial *big.Int) []string {
-	h := strings.ToLower(serial.Text(16))
-	keys := []string{context + "|" + h}
-	if len(h)%2 == 1 {
-		keys = append(keys, context+"|0"+h)
+// ReadMemory reads the memory; a file that is not there or cannot be read is an empty memory.
+func ReadMemory(dir string) Memory {
+	b, err := readRegular(filepath.Join(dir, MemoryFile), maxFile)
+	if err != nil {
+		return Memory{}
 	}
-	return keys
+	var m Memory
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil || len(m) > maxSources*maxCerts {
+		return Memory{}
+	}
+	return m
 }
+
+// WriteMemory writes the memory (root reads it; the fetcher may too, and cannot write it: the directory is root's).
+func WriteMemory(dir string, m Memory) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(dir, MemoryFile, b, 0o644)
+}
+
+// tableKey is the key under which a certificate is looked up: the context and the serial as the signalling service reads it ($tls_peer_serial is a decimal
+// number, BN_bn2dec).
+func tableKey(context string, serial *big.Int) string { return context + "|" + serial.String() }
 
 // current lists the table's entries as the signalling service holds them.
 func current(rpc binrpc.RPC) (map[string]string, error) {

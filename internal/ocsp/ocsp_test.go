@@ -285,3 +285,67 @@ func TestCheckRunsTheWholeExchange(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
+
+// A certificate the authority signed is not for that reason a responder: it needs the OCSP signing usage, and the certificate being asked about cannot answer for
+// itself.
+func TestVerifyRefusesAnAnswerSignedByTheCertificateItIsAbout(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	b, err := xocsp.CreateResponse(p.ca, p.leaf, xocsp.Response{Certificate: p.leaf, Status: xocsp.Good, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.leafK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(b, p.leaf, p.ca, now); err == nil {
+		t.Fatal("a certificate answered for itself")
+	}
+}
+
+func (p pki) responder(t *testing.T, usage []x509.ExtKeyUsage, notBefore, notAfter time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	c := mk(t, &x509.Certificate{SerialNumber: big.NewInt(77), Subject: pkix.Name{CommonName: "responder"}, NotBefore: notBefore, NotAfter: notAfter, ExtKeyUsage: usage, KeyUsage: x509.KeyUsageDigitalSignature}, p.ca, k, p.caKey)
+	return c, k
+}
+
+func TestVerifyTakesADelegatedResponderOnlyWithTheOCSPSigningUsageAndValidity(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	for name, c := range map[string]struct {
+		usage       []x509.ExtKeyUsage
+		before, aft time.Time
+		ok          bool
+	}{
+		"a responder":     {[]x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}, now.Add(-time.Hour), now.Add(time.Hour), true},
+		"a server only":   {[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, now.Add(-time.Hour), now.Add(time.Hour), false},
+		"no usage at all": {nil, now.Add(-time.Hour), now.Add(time.Hour), false},
+		"not valid yet":   {[]x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}, now.Add(time.Hour), now.Add(2 * time.Hour), false},
+		"no longer valid": {[]x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}, now.Add(-2 * time.Hour), now.Add(-time.Hour), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rc, rk := p.responder(t, c.usage, c.before, c.aft)
+			b, err := xocsp.CreateResponse(p.ca, rc, xocsp.Response{Certificate: rc, Status: xocsp.Good, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, rk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Verify(b, p.leaf, p.ca, now)
+			if (err == nil) != c.ok {
+				t.Fatalf("ok=%v err=%v", c.ok, err)
+			}
+		})
+	}
+}
+
+// A revoked answer holds whatever life it says (it may have no end at all): what it says is not to be thrown away. A good answer needs an end.
+func TestARevokedAnswerWithNoEndOrALongLifeIsStillTaken(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	for name, next := range map[string]time.Time{"no end": {}, "long": now.Add(100 * 24 * time.Hour)} {
+		r, err := Identify(p.respond(t, xocsp.Revoked, now.Add(-time.Hour), next, p.ca, p.caKey), p.leaf, p.ca)
+		if err != nil || r.Status != Revoked || r.State(now) != Valid {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+	}
+	if _, err := Identify(p.respond(t, xocsp.Good, now.Add(-time.Hour), time.Time{}, p.ca, p.caKey), p.leaf, p.ca); err == nil {
+		t.Error("a good answer with no end was taken")
+	}
+}

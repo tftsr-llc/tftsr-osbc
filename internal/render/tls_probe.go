@@ -222,7 +222,7 @@ func tlsProbeRoutes(c config.Config) string {
 		fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n", t.Name)
 		if ocspChecked(c, t) {
 			// a certificate the revocation answers refuse (revoked, or an answer that has ended) names nobody
-			fmt.Fprintf(&b, "\t\t$var(ok) = \"%s|\" + $(tls_peer_serial{s.tolower});\n\t\tif ($sht(ocspbad=>$var(ok)) != $null) {\n\t\t\treturn;\n\t\t}\n", t.TLSContext)
+			fmt.Fprintf(&b, "\t\t$var(ocspk) = \"%s|\" + $tls_peer_serial;\n\t\tif ($sht(ocspbad=>$var(ocspk)) != $null) {\n\t\t\treturn;\n\t\t}\n", t.TLSContext)
 		}
 		b.WriteString("\t\t$var(i) = 0;\n\t\t$var(any) = 0;\n\t\twhile ($var(i) < 64) {\n")
 		if isIP {

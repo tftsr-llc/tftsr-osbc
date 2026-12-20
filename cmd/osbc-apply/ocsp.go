@@ -41,25 +41,24 @@ func ocspSources(root string, c config.Config, log io.Writer) []ocsp.Source {
 		}
 		ca, err := os.ReadFile(filepath.Join(root, tc.CAFile)) //nolint:gosec // a CA file the configuration names, under /etc/osbc/tls
 		cas, cerr := crl.CertificatesOnly(ca)
+		// a file that cannot be read keeps the context in the sources, empty: the entries it holds are not cleared, and the alarm says at once that the
+		// peer is not checked (a context left out would end the refusals of a revoked peer without a word)
+		s := ocsp.Source{Context: tc.Name, URL: tc.OCSPURL}
 		if err != nil || len(ca) > maxCertFile || cerr != nil {
 			_, _ = fmt.Fprintln(log, "osbc-apply: the authorities of", tc.Name, "cannot be read for OCSP")
-			continue
+		} else {
+			s.CAs = string(cas)
 		}
-		s := ocsp.Source{Context: tc.Name, URL: tc.OCSPURL, CAs: string(cas)}
-		ok := true
 		for _, f := range tc.OCSPCertFiles {
 			b, err := os.ReadFile(filepath.Join(root, f)) //nolint:gosec // a certificate file the configuration names, under /etc/osbc/tls
 			pemText, found := firstCertificate(b)
 			if err != nil || len(b) > maxCertFile || !found {
-				_, _ = fmt.Fprintln(log, "osbc-apply: the pinned certificate", path.Base(f), "of", tc.Name, "is not a certificate file: OCSP is not checked for the context")
-				ok = false
-				break
+				_, _ = fmt.Fprintln(log, "osbc-apply: the pinned certificate", path.Base(f), "of", tc.Name, "is not a certificate file: it is not checked by OCSP")
+				pemText = ""
 			}
 			s.Certs = append(s.Certs, ocsp.Cert{Name: path.Base(f), PEM: pemText})
 		}
-		if ok {
-			out = append(out, s)
-		}
+		out = append(out, s)
 	}
 	return out
 }

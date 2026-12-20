@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	xocsp "golang.org/x/crypto/ocsp"
@@ -60,6 +61,9 @@ type Result struct {
 
 // State says whether the answer still holds at the given time.
 func (r Result) State(now time.Time) State {
+	if r.Status == Revoked {
+		return Valid // it never ends: a revoked certificate stays refused
+	}
 	if r.Status == "" || r.NextUpdate.IsZero() {
 		return Missing
 	}
@@ -99,18 +103,26 @@ func Identify(resp []byte, cert, issuer *x509.Certificate) (Result, error) {
 	if err != nil {
 		return Result{}, errors.New("ocsp: the answer is not a valid answer about the certificate from its issuer")
 	}
+	// A certificate the authority signed is not for that reason a responder (RFC 6960 4.2.2.2): one that comes with the answer must have the OCSP signing usage, be
+	// valid when the answer was made, and not be the certificate the answer is about (whose key its holder has, revoked or not).
+	if rc := r.Certificate; rc != nil && !rc.Equal(issuer) {
+		if rc.Equal(cert) || !slices.Contains(rc.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning) || r.ThisUpdate.Before(rc.NotBefore) || r.ThisUpdate.After(rc.NotAfter) {
+			return Result{}, errors.New("ocsp: the answer is signed by a certificate that may not answer")
+		}
+	}
 	out := Result{ThisUpdate: r.ThisUpdate.UTC(), NextUpdate: r.NextUpdate.UTC()}
 	switch r.Status {
 	case xocsp.Good:
 		out.Status = Good
+		// a good answer must have an end the SBC can keep; a revoked one holds whatever it says (it may have none): it is not thrown away
+		if r.NextUpdate.IsZero() || !r.NextUpdate.After(r.ThisUpdate) || r.NextUpdate.Sub(r.ThisUpdate) > MaxLifetime {
+			return Result{}, errors.New("ocsp: the answer's life is not usable")
+		}
 	case xocsp.Revoked:
 		out.Status = Revoked
 		out.RevokedAt = r.RevokedAt.UTC()
 	default:
 		return Result{}, errors.New("ocsp: the responder does not know the certificate")
-	}
-	if r.NextUpdate.IsZero() || !r.NextUpdate.After(r.ThisUpdate) || r.NextUpdate.Sub(r.ThisUpdate) > MaxLifetime {
-		return Result{}, errors.New("ocsp: the answer's life is not usable")
 	}
 	return out, nil
 }
@@ -124,6 +136,8 @@ func Verify(resp []byte, cert, issuer *x509.Certificate, now time.Time) (Result,
 	switch {
 	case out.ThisUpdate.After(now.Add(skew)):
 		return Result{}, errors.New("ocsp: the answer is dated in the future")
+	case out.Status == Revoked:
+		// a revoked answer is kept as it is: it is never an answer to be let go of
 	case !out.NextUpdate.After(now):
 		return Result{}, errors.New("ocsp: the answer has ended")
 	}
@@ -131,7 +145,7 @@ func Verify(resp []byte, cert, issuer *x509.Certificate, now time.Time) (Result,
 }
 
 var client = &http.Client{
-	Timeout:       30 * time.Second,
+	Timeout:       15 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // the address is the one the configuration names, nothing else
 }
 

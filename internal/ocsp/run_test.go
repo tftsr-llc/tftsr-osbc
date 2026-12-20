@@ -118,7 +118,7 @@ func TestPlanTheStateOfEachCertificate(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
 	src := []Source{srcFor(p, "http://x/")}
-	key := "carrier|" + p.leaf.SerialNumber.Text(16)
+	key := "carrier|" + p.leaf.SerialNumber.String()
 	for name, c := range map[string]struct {
 		resp   []byte
 		state  State
@@ -128,11 +128,11 @@ func TestPlanTheStateOfEachCertificate(t *testing.T) {
 		"stale":             {p.respond(t, xocsp.Good, now.Add(-7*time.Hour), now.Add(time.Hour), p.ca, p.caKey), Stale, ""},
 		"revoked":           {p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), Valid, "revoked"},
 		"ended":             {p.respond(t, xocsp.Good, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Expired, "expired"},
-		"ended and revoked": {p.respond(t, xocsp.Revoked, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Expired, "revoked"},
+		"ended and revoked": {p.respond(t, xocsp.Revoked, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Valid, "revoked"},
 		"none":              {nil, Missing, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := Plan(src, staged(p, c.resp, now), now)
+			d, _ := Plan(src, staged(p, c.resp, now), nil, now)
 			if len(d.Certs) != 1 || d.Certs[0].State != c.state {
 				t.Fatalf("got %+v", d.Certs)
 			}
@@ -150,7 +150,7 @@ func TestPlanIgnoresAStagedAnswerThatDoesNotVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Plan([]Source{srcFor(p, "http://x/")}, staged(p, forged, now), now)
+	d, _ := Plan([]Source{srcFor(p, "http://x/")}, staged(p, forged, now), nil, now)
 	if len(d.Refuse) != 0 || d.Certs[0].State != Missing {
 		t.Fatalf("a forged staged answer was believed: %+v", d)
 	}
@@ -244,17 +244,124 @@ func TestSourcesAndStagedFilesAreReadStrictly(t *testing.T) {
 	}
 }
 
-// The signalling service writes a serial as whole bytes (an odd number of digits has a leading 0) and Go writes none: both are refused, so that neither way of
-// writing a serial lets a revoked certificate pass.
-func TestASerialWithAnOddNumberOfDigitsIsRefusedWrittenBothWays(t *testing.T) {
-	p := newPKI(t)
-	now := time.Now()
+// The signalling service reads a serial as a decimal number (BN_bn2dec): that is the key, whatever the number of digits in hex.
+func TestTheKeyOfACertificateIsItsSerialInDecimal(t *testing.T) {
 	odd := newPKIWithSerial(t, 0xABC)
-	src := []Source{srcFor(odd, "http://x/")}
+	now := time.Now()
 	resp := odd.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), odd.ca, odd.caKey)
-	d := Plan(src, staged(odd, resp, now), now)
-	if d.Refuse["carrier|abc"] != "revoked" || d.Refuse["carrier|0abc"] != "revoked" || len(d.Refuse) != 2 {
+	d, _ := Plan([]Source{srcFor(odd, "http://x/")}, staged(odd, resp, now), nil, now)
+	if len(d.Refuse) != 1 || d.Refuse["carrier|2748"] != "revoked" {
 		t.Fatalf("got %v", d.Refuse)
 	}
-	_ = p
+}
+
+// What the installer has seen is kept by root, where the fetcher cannot reach it: an older answer put back, an answer taken away and a revoked answer replaced by
+// a good one cannot make a certificate acceptable again.
+func TestAnOlderAnswerPutBackIsIgnoredAndARevokedCertificateStaysRefused(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	src := []Source{srcFor(p, "http://x/")}
+	oldGood := p.respond(t, xocsp.Good, now.Add(-30*time.Hour), now.Add(100*time.Hour), p.ca, p.caKey)
+	revoked := p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
+	key := "carrier|" + p.leaf.SerialNumber.String()
+	d, mem := Plan(src, staged(p, revoked, now), nil, now)
+	if d.Refuse[key] != "revoked" {
+		t.Fatalf("%v", d.Refuse)
+	}
+	// the fetcher's file is replaced by an older good answer
+	d, mem = Plan(src, staged(p, oldGood, now), mem, now.Add(time.Minute))
+	if d.Refuse[key] != "revoked" {
+		t.Fatalf("an older good answer was taken: %v", d.Refuse)
+	}
+	// ... or by nothing at all
+	d, _ = Plan(src, staged(p, nil, now), mem, now.Add(2*time.Minute))
+	if d.Refuse[key] != "revoked" {
+		t.Fatalf("an answer taken away was taken as good: %v", d.Refuse)
+	}
+}
+
+func TestAGoodAnswerThatComesAfterARevokedOneDoesNotLiftIt(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	src := []Source{srcFor(p, "http://x/")}
+	key := "carrier|" + p.leaf.SerialNumber.String()
+	_, mem := Plan(src, staged(p, p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
+	newer := p.respond(t, xocsp.Good, now, now.Add(7*time.Hour), p.ca, p.caKey)
+	if d, _ := Plan(src, staged(p, newer, now), mem, now.Add(time.Minute)); d.Refuse[key] != "revoked" {
+		t.Fatalf("%v", d.Refuse)
+	}
+}
+
+func TestAnAnswerThatWasSeenAndIsGoneRefusesThePeerAsAnEndedOneDoes(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	src := []Source{srcFor(p, "http://x/")}
+	key := "carrier|" + p.leaf.SerialNumber.String()
+	good := p.respond(t, xocsp.Good, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
+	d, mem := Plan(src, staged(p, good, now), nil, now)
+	if len(d.Refuse) != 0 {
+		t.Fatalf("%v", d.Refuse)
+	}
+	d, _ = Plan(src, staged(p, nil, now), mem, now.Add(time.Minute))
+	if d.Refuse[key] != "expired" || d.Certs[0].State != Expired {
+		t.Fatalf("%v %+v", d.Refuse, d.Certs)
+	}
+}
+
+func TestACertificateThatIsReplacedStartsAgainAndNeverSeenMeansFailOpen(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	src := []Source{srcFor(p, "http://x/")}
+	_, mem := Plan(src, staged(p, p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
+	// the file now holds another certificate: what was seen of the old one does not carry over
+	q := newPKIWithSerial(t, 99)
+	src2 := []Source{srcFor(q, "http://x/")}
+	if d, _ := Plan(src2, staged(q, nil, now), mem, now); len(d.Refuse) != 0 || d.Certs[0].State != Missing {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestTheMemoryIsKeptInAFileOfRoot(t *testing.T) {
+	dir := t.TempDir()
+	m := Memory{"carrier|pbx.pem": {Fingerprint: "ab", Seen: true, MaxThis: time.Now().UTC(), Revoked: true}}
+	if err := WriteMemory(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadMemory(dir)
+	if got["carrier|pbx.pem"].Fingerprint != "ab" || !got["carrier|pbx.pem"].Revoked {
+		t.Fatalf("%v", got)
+	}
+	if got := ReadMemory(t.TempDir()); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// One responder that never answers must not use the time of the others: each context has a share of its own.
+func TestAResponderThatNeverAnswersDoesNotStarveTheNextContext(t *testing.T) {
+	old := perSource
+	perSource = 150 * time.Millisecond
+	t.Cleanup(func() { perSource = old })
+	p := newPKI(t)
+	now := time.Now()
+	hang := make(chan struct{})
+	slow := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(hang) }) // after the server's own cleanup was registered: it runs before it, and lets the handler go
+	good := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+	fast := responder(t, func() []byte { return good })
+	a, b := srcFor(p, slow), srcFor(p, fast)
+	a.Context, b.Context = "aaa", "bbb"
+	got := Refresh(context.Background(), []Source{a, b}, nil, now)
+	if got["aaa"].Entries[0].Error == "" || len(got["bbb"].Entries[0].Response) == 0 {
+		t.Fatalf("%+v", got)
+	}
+	// the one that waited longest goes first the next time
+	prev := map[string]Staged{"aaa": {Context: "aaa", Entries: []StagedEntry{{Name: "pbx-peer.pem", LastTry: now}}}, "bbb": {Context: "bbb", Entries: []StagedEntry{{Name: "pbx-peer.pem", LastTry: now.Add(-time.Hour)}}}}
+	if order := sourceOrder([]Source{a, b}, prev); order[0].Context != "bbb" {
+		t.Fatalf("%v", order)
+	}
 }

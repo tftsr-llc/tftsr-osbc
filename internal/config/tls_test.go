@@ -370,3 +370,18 @@ func TestOCSPNeedsAResponderAddressAndPinnedCertificatesOfAContextWithACAFile(t 
 		t.Fatalf("a context with no OCSP is refused: %v", err)
 	}
 }
+
+// OCSP is checked in the certificate gate of a TLS trunk only: a context that no TLS trunk uses would be told its peers are checked when nothing checks them.
+func TestOCSPOnAContextNoTLSTrunkUsesIsRefused(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts[0].OCSPURL = "http://ocsp.example.net/" // the listener's own context
+	c.TLSContexts[0].OCSPCertFiles = []string{"/etc/osbc/tls/client-a.pem"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ocsp") {
+		t.Fatalf("got %v", err)
+	}
+	c = withTLS()
+	c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "unused", CAFile: "/etc/osbc/tls/u-ca.pem", OCSPURL: "http://ocsp.example.net/", OCSPCertFiles: []string{"/etc/osbc/tls/u.pem"}})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ocsp") {
+		t.Fatalf("got %v", err)
+	}
+}

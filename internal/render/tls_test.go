@@ -628,7 +628,7 @@ func TestAnOCSPTrunkRefusesARevokedCertificateInItsCertificateGate(t *testing.T)
 	if j := strings.Index(gate, "route[TLSREPLY]"); j > 0 {
 		gate = gate[:j]
 	}
-	for _, want := range []string{`"carrier|"`, "tls_peer_serial", "ocspbad"} {
+	for _, want := range []string{`"carrier|"`, "tls_peer_serial", "ocspbad", "$var(ocspk)"} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("the certificate gate does not hold %q", want)
 		}
@@ -656,5 +656,18 @@ func TestOnlyTheTrunksOfAnOCSPContextAreChecked(t *testing.T) {
 	}
 	if !strings.Contains(r, `"carrier|"`) {
 		t.Error("the trunk of the OCSP context is not checked")
+	}
+}
+
+// The key is a variable of its own: the reply route keeps a flag in $var(ok) and a string there would end its tests.
+func TestTheOCSPKeyDoesNotUseAVariableTheRoutesKeepAFlagIn(t *testing.T) {
+	r := mustRender(t, withOCSP())
+	for name, text := range r {
+		if strings.Contains(text, "tls_peer_serial") && strings.Contains(text, "$var(ok) = \"carrier|") {
+			t.Errorf("%s keeps the key in $var(ok)", name)
+		}
+	}
+	if strings.Contains(r["routes.cfg"], "tls_peer_serial{s.tolower}") {
+		t.Error("the serial is a decimal number: there is no case to fold")
 	}
 }

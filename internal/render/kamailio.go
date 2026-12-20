@@ -295,7 +295,7 @@ modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ
 modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
 {{- if .OCSP}}
-# The certificates the OCSP answers refuse, by "<context>|<serial in lower case>": a revoked one, or one whose answer has ended. The OCSP service (osbc-ocsp install) fills it
+# The certificates the OCSP answers refuse, by "<context>|<serial in decimal>": a revoked one, or one whose answer has ended. The OCSP service (osbc-ocsp install) fills it
 # and keeps it in step; the certificate gate of a trunk looks a connection's certificate up in it.
 modparam("htable", "htable", "ocspbad=>size=8;")
 {{- end}}

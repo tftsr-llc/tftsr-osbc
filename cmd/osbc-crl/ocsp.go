@@ -55,13 +55,14 @@ func ocspInstall(sources, staging, status string, now time.Time) error {
 	for i, s := range srcs {
 		names[i] = s.Context
 	}
-	d := ocsp.Plan(srcs, ocsp.ReadStaged(staging, names), now)
+	d, mem := ocsp.Plan(srcs, ocsp.ReadStaged(staging, names), ocsp.ReadMemory(sources), now)
+	memErr := ocsp.WriteMemory(sources, mem)
 	pubErr := ocsp.Publish(status, ocsp.InstallStatusDoc{Time: now.UTC(), Certs: append([]ocsp.CertState{}, d.Certs...)})
 	recErr := ocsp.Reconcile(ocspRPC(), d.Refuse)
 	if len(srcs) == 0 {
 		return nil // no context pins a certificate: the table may not exist, and nobody reads the state
 	}
-	if pubErr != nil {
+	if pubErr != nil || memErr != nil {
 		return errors.New("the state could not be published")
 	}
 	return recErr

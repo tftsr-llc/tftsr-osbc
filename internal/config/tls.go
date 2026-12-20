@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -207,6 +208,15 @@ func (c Config) validateTLS() error {
 	for _, tc := range c.TLSContexts {
 		if tc.ClientVerification() != "off" && tc.Name != l.TLSContext {
 			return bad("tls context %q sets verify_client but the listener does not use it; it would be ignored", tc.Name)
+		}
+	}
+	for _, tc := range c.TLSContexts {
+		if tc.OCSPURL == "" {
+			continue
+		}
+		used := slices.ContainsFunc(c.Trunks, func(t Trunk) bool { return t.Transport == "tls" && t.TLSContext == tc.Name })
+		if !used {
+			return bad("tls context %q has ocsp_url, which only the certificate check of a TLS trunk applies: no TLS trunk uses the context (the client certificates of the listener are not checked by OCSP)", tc.Name)
 		}
 	}
 	for _, t := range c.Trunks {
