@@ -277,6 +277,9 @@ func (c Config) validateMSRPS() error {
 	if err != nil {
 		return err
 	}
+	if relay.OCSPURL != "" {
+		return bad("msrp tls_context %q has ocsp_url, which the MSRP relay does not check (it reads the revocation lists only)", m.TLSContext)
+	}
 	if !relay.HasIdentity() {
 		return bad("msrp tls_context %q has no certificate and key: the relay must present one", m.TLSContext)
 	}
@@ -305,6 +308,9 @@ func (c Config) validateMSRPS() error {
 		tc, err := check("trunk "+strconv.Quote(t.Name)+" msrp_tls_context", t.MSRPTLSContext)
 		if err != nil {
 			return err
+		}
+		if tc.OCSPURL != "" {
+			return bad("trunk %q: msrp_tls_context %q has ocsp_url, which the MSRP relay does not check (it reads the revocation lists only)", t.Name, t.MSRPTLSContext)
 		}
 		if tc.CertificateFile != "" || tc.PrivateKeyFile != "" || tc.MinVersion != "" {
 			return bad("trunk %q: msrp_tls_context %q may have a ca_file only: the relay presents its own certificate and takes its min_version from its own context, so the rest would be ignored", t.Name, t.MSRPTLSContext)

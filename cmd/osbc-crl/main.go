@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 )
 
 const (
@@ -90,6 +91,9 @@ func run(args []string, stdout, stderr io.Writer, reload func() error, euid int)
 	final := fs.String("final", crl.FinalDir, "the directory the signalling service reads")
 	status := fs.String("status", "", "where the state is published")
 	fetcher := fs.String("fetcher", "osbc-crl", "the user the fetcher runs as (install)")
+	ocspSources := fs.String("ocsp-sources", ocsp.SourcesDir, "where the OCSP sources are")
+	ocspStaging := fs.String("ocsp-staging", ocsp.StagingDir, "the fetcher's directory for OCSP answers")
+	ocspStatus := fs.String("ocsp-status", ocsp.InstallStatus, "where the OCSP state is published (install)")
 	switch args[0] {
 	case "fetch", "install":
 	default:
@@ -125,6 +129,10 @@ func run(args []string, stdout, stderr io.Writer, reload func() error, euid int)
 			return 1
 		}
 		_, _ = fmt.Fprintf(stdout, "fetched %d contexts\n", len(srcs))
+		if err := ocspFetch(ctx, *ocspSources, *ocspStaging, now); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-crl: OCSP:", err)
+			return 1
+		}
 		return 0
 	}
 	if euid != 0 {
@@ -175,6 +183,10 @@ func run(args []string, stdout, stderr io.Writer, reload func() error, euid int)
 			return 1
 		}
 		_ = os.Remove(pending) //nolint:gosec // beside the status file the unit names
+	}
+	if err := ocspInstall(*ocspSources, *ocspStaging, *ocspStatus, now); err != nil {
+		_, _ = fmt.Fprintln(stderr, "osbc-crl: OCSP:", err)
+		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "installed %d contexts, changed=%t\n", len(srcs), changed)
 	return 0

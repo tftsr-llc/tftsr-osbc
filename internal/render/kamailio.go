@@ -294,6 +294,11 @@ modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ
 # side only ever holds this SBC's. Copied to the other node of a pair with the calls, so that a call that fails over goes on.
 modparam("htable", "htable", "topo=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
 {{- end}}
+{{- if .OCSP}}
+# The certificates the OCSP answers refuse, by "<context>|<serial in lower case>": a revoked one, or one whose answer has ended. The OCSP service (osbc-ocsp install) fills it
+# and keeps it in step; the certificate gate of a trunk looks a connection's certificate up in it.
+modparam("htable", "htable", "ocspbad=>size=8;")
+{{- end}}
 {{- if .Record}}
 # The answered calls a rule or a trunk marked for recording, by the hash of the Call-ID; the recording service lists them (osbc-dialog) and records them.
 # On a pair the list is copied to the other node, whose recording service waits as the standby and records them when its node takes over.
@@ -3698,6 +3703,7 @@ type mainData struct {
 	Realms                                                                bool     // the media addresses are realms of the relay with names: each side of a call has its own
 	Multi                                                                 bool     // more than one listen address: each trunk sends from its own, and the dialog remembers the sockets of both legs
 	UseTLS                                                                bool     // a TLS listener or a TLS trunk exists: load the module, write tls.cfg
+	OCSP                                                                  bool     // a TLS trunk's context pins certificates for OCSP: the refused ones are kept in a table
 	TLSTrunks                                                             bool     // a trunk uses TLS: probe it and check its certificate's name
 	Failover                                                              bool     // a trunk has alternate addresses: the dispatcher module
 	TLSAlt                                                                bool     // a TLS trunk has alternate addresses: each address has its own certificate check
@@ -3886,6 +3892,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Realms = realms(c)
 	d.UseTLS, d.TLSConfigPath = c.Listen.TLSPort != 0, TLSConfigPath
 	d.TLSTrunks = len(tlsTrunks(c)) > 0
+	d.OCSP = ocspOn(c)
 	d.TLSAlt = len(tlsAltTrunks(c)) > 0
 	d.Failover = len(failoverTrunks(c)) > 0
 	d.CAC = len(cappedTrunks(c)) > 0

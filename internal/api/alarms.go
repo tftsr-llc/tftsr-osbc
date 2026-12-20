@@ -223,6 +223,11 @@ func (s *Server) SyncAlarms() error {
 			defer s.reapplyForLists(why)
 		}
 	}
+	if s.deps.OCSPCerts != nil && s.deps.OCSPInstall != nil {
+		oc, ids := s.ocspConditionsOf()
+		conds = append(conds, oc...)
+		managed = append(managed, ids...)
+	}
 	err := s.deps.Alarms.Sync(managed, conds)
 	if mark != 0 {
 		if err != nil {

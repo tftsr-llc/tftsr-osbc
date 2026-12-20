@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -42,6 +43,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
@@ -211,6 +213,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
 	alarmFile := fs.String("alarm-channels", defaultAlarmChannels, "the file that says where alarms are delivered (syslog and webhook channels; none when the file is absent)")
 	crlFetchFile := fs.String("crl-fetch-file", "/run/osbc-crl/fetch.json", "what the fetcher of the revocation lists published (alarms are raised from it)")
+	ocspInstallFile := fs.String("ocsp-install-file", ocsp.InstallStatus, "what the installer of the OCSP answers published (alarms are raised from it)")
 	crlInstallFile := fs.String("crl-install-file", "/run/osbc-crl-installed/status.json", "what the installer of the revocation lists published (alarms are raised from it)")
 	i3File := fs.String("i3-status-file", "/run/osbc-i3log/status.json", "the status of the i3 logging service (osbc-i3log), from which the i3log.* alarms are raised when the configuration has i3 logging")
 	siprecURL := fs.String("siprec-control", "http://"+config.SIPRECControl, "the control address of the recording client (osbc-siprec), which the recordings routes ask when the configuration has a siprec section")
@@ -380,7 +383,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -661,6 +664,26 @@ func maintenanceOf(spool, record string, log io.Writer) *api.Maintenance {
 	}
 	m.Helper = client
 	return m
+}
+
+// ocspCertNames names the pinned certificates of the running configuration, "<context>/<file>".
+func ocspCertNames(cs *cfgstore.Store) func() []string {
+	return func() []string {
+		c, ok := cs.Running()
+		if !ok {
+			return nil
+		}
+		var out []string
+		for _, t := range c.TLSContexts {
+			if t.OCSPURL == "" {
+				continue
+			}
+			for _, f := range t.OCSPCertFiles {
+				out = append(out, t.Name+"/"+path.Base(f))
+			}
+		}
+		return out
+	}
 }
 
 // crlContextNames names the TLS contexts of the running configuration that have addresses for revocation lists.

@@ -44,7 +44,7 @@ func full() config.Config {
 	c.Listen.TLSContext = "main"
 	c.Listen.Address = "192.0.2.20" // a pair listens on its virtual addresses
 	c.Listen.Addresses = []string{"2001:db8::20"}
-	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}},
+	c.TLSContexts = []config.TLSContext{{Name: "main", CertificateFile: "/etc/osbc/tls/sbc.crt", PrivateKeyFile: "/etc/osbc/tls/sbc.key", CAFile: "/etc/osbc/tls/ca.pem", MinVersion: "1.2", VerifyClient: "optional", CRLURLs: []string{"http://crl.example.net/ca.crl"}, OCSPURL: "http://ocsp.example.net/", OCSPCertFiles: []string{"/etc/osbc/tls/peer.pem"}},
 		{Name: "msrp-relay", CertificateFile: "/etc/osbc/tls/msrp.crt", PrivateKeyFile: "/etc/osbc/tls/msrp.key", CAFile: "/etc/osbc/tls/msrp-callers.pem"},
 		{Name: "carrier-msrp", CAFile: "/etc/osbc/tls/carrier-msrp-ca.pem"},
 		{Name: "recorders", CAFile: "/etc/osbc/tls/recorders-ca.pem", CertificateFile: "/etc/osbc/tls/recorder-client.crt", PrivateKeyFile: "/etc/osbc/tls/recorder-client.key"}}
@@ -474,6 +474,9 @@ var reviewedFileFields = map[string]bool{
 	"Config.Security.AllowClearSRTPKeys": true,
 	// public addresses of revocation lists: the validator refuses credentials, a query and a fragment, so nothing secret fits
 	"Config.TLSContexts.CRLURLs": true,
+	// the OCSP responder's public address (the validator refuses credentials, a query and a fragment) and the file names of the peers' public certificates (the validator refuses a .key)
+	"Config.TLSContexts.OCSPURL":       true,
+	"Config.TLSContexts.OCSPCertFiles": true,
 	// the place of the file that unlocks the peer's BMC: a path directly in /etc/osbc-ha, never the secret (there is no field for one)
 	"Config.HA.Fence.CredentialsFile": true,
 	// the Logging Services' addresses: the validator refuses credentials, a query and a fragment, so nothing secret fits

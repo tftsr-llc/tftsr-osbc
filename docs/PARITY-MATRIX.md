@@ -24,7 +24,7 @@
 | NIC roles, per-NIC routing, nftables per role | config engine, nftables | M1/M4 | [~] built; the encrypted HA link open |
 | HA state replication (calls survive failover) | Kamailio DMQ, RTPEngine sessions in Valkey, alarm state | M4 | [~] dialogs, call slots, media sessions and alarm state built; first live pair runs done, no registrations (no registrar) |
 | Roles/RBAC, audit log, alarms, CDR, syslog | Go API | M3 | [~] roles, audit log, alarms, syslog and journal shipping built; CDR open |
-| TLS contexts, mutual TLS, CRL/OCSP | Kamailio tls | M2 | [~] TLS contexts, mutual TLS and CRL built; OCSP open |
+| TLS contexts, mutual TLS, CRL/OCSP | Kamailio tls | M2 | [x] TLS contexts, mutual TLS, CRL and OCSP of pinned trunk certificates built |
 | MSRP relay, RTT pass-through | Kamailio msrp or Go relay, RTPEngine | M2 | [ ] |
 | NENA i3 items AudioCodes lacks (Geolocation, Call-Info, event packages, LogEvents, i3 PKI) | Kamailio + Go | M2 | [~] Geolocation and Call-Info preserved; the rest open |
 | In-place upgrade from a mounted ISO; configuration export/import | osbc-upgrade, config engine | M5 | [~] configuration export/import built; the in-place upgrade open |

@@ -39,6 +39,47 @@ type TLSContext struct {
 	// Only these are ever fetched, never an address a certificate names. The lists are refreshed every 6 hours; while there is a good list, a revoked
 	// certificate is refused, and without one the context is not checked and a major alarm says so.
 	CRLURLs []string `json:"crl_urls,omitempty"`
+	// OCSPURL is the responder the SBC asks whether the peer certificates in OCSPCertFiles are revoked (http or https). Only this address is ever used, never
+	// one a certificate names. OCSPCertFiles are the peers' certificates (PEM, issued by an authority of CAFile) the SBC checks: a certificate that is not
+	// listed is not checked by OCSP. An answer is asked for every 6 hours; a revoked certificate is refused, an answer that has ended refuses the peer, and
+	// with no answer kept the peer is let through and a major alarm says so.
+	OCSPURL       string   `json:"ocsp_url,omitempty"`
+	OCSPCertFiles []string `json:"ocsp_cert_files,omitempty"`
+}
+
+// MaxOCSPCerts bounds TLSContext.OCSPCertFiles.
+const MaxOCSPCerts = 16
+
+func (c TLSContext) validateOCSP() error {
+	if c.OCSPURL == "" && len(c.OCSPCertFiles) == 0 {
+		return nil
+	}
+	if c.OCSPURL == "" || len(c.OCSPCertFiles) == 0 {
+		return bad("tls context %q: ocsp_url and ocsp_cert_files go together", c.Name)
+	}
+	if c.CAFile == "" {
+		return bad("tls context %q: ocsp needs a ca_file (the answers must be signed by one of its authorities)", c.Name)
+	}
+	if u, err := url.Parse(c.OCSPURL); err != nil || len(c.OCSPURL) > MaxCRLURL || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || strings.ContainsAny(c.OCSPURL, " \t\r\n\\<>\"") {
+		return bad("tls context %q: ocsp_url must be an http or https address of at most %d characters, with a host and no credentials, query or fragment (an address is public: nothing secret goes in it)", c.Name, MaxCRLURL)
+	}
+	if len(c.OCSPCertFiles) > MaxOCSPCerts {
+		return bad("tls context %q: more than %d ocsp_cert_files", c.Name, MaxOCSPCerts)
+	}
+	seen := map[string]bool{}
+	for _, f := range c.OCSPCertFiles {
+		if !tlsFileRe.MatchString(f) || strings.Contains(f, "..") || strings.HasSuffix(f, ".key") {
+			return bad("tls context %q: an ocsp_cert_file must be a certificate file directly in /etc/osbc/tls with the extension .pem or .crt", c.Name)
+		}
+		if f == c.CAFile || f == c.CertificateFile {
+			return bad("tls context %q: an ocsp_cert_file is a peer's certificate, not the context's CA file or its own certificate", c.Name)
+		}
+		if seen[f] {
+			return bad("tls context %q: ocsp_cert_file %q is listed twice", c.Name, f)
+		}
+		seen[f] = true
+	}
+	return nil
 }
 
 // MaxCRLURLs bounds TLSContext.CRLURLs; MaxCRLURL is the longest address.
@@ -127,7 +168,10 @@ func (c TLSContext) validate() error {
 	default:
 		return bad("tls context %q: verify_client must be off, optional or required", c.Name)
 	}
-	return c.validateCRL()
+	if err := c.validateCRL(); err != nil {
+		return err
+	}
+	return c.validateOCSP()
 }
 
 // validateTLS checks the contexts and everything that refers to one: the listener and the TLS trunks.

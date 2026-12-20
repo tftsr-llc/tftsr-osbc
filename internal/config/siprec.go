@@ -104,6 +104,8 @@ func (c Config) validateSIPRECTLS() error {
 	switch {
 	case len(t.CRLURLs) > 0:
 		return bad("siprec: tls context %q has crl_urls, which the recording client does not check; give it a context of its own without them", s.TLSContext)
+	case t.OCSPURL != "":
+		return bad("siprec: tls context %q has ocsp_url, which the recording client does not check; give it a context of its own without it", s.TLSContext)
 	case t.MinVersion != "":
 		return bad("siprec: tls context %q has min_version, which the recording client does not use (it takes TLS 1.2 and later)", s.TLSContext)
 	case t.VerifyClient != "":

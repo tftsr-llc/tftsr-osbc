@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,16 @@ func tlsTrunks(c config.Config) []config.Trunk {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ocspChecked says whether a TLS trunk's certificate is looked up in the table of the refused certificates: its context names a responder and pins certificates.
+func ocspChecked(c config.Config, t config.Trunk) bool {
+	return t.Transport == "tls" && tlsContext(c, t.TLSContext).OCSPURL != ""
+}
+
+// ocspOn says whether any TLS trunk is checked by OCSP.
+func ocspOn(c config.Config) bool {
+	return slices.ContainsFunc(tlsTrunks(c), func(t config.Trunk) bool { return ocspChecked(c, t) })
 }
 
 // tlsGate is the statement in a TLS trunk's route that refuses the call unless the trunk's certificate has been seen to
@@ -208,7 +219,12 @@ func tlsProbeRoutes(c config.Config) string {
 	b.WriteString("\n# $var(tn) names a TLS trunk; $var(nameok) = 1 when the connection's certificate is verified and names it.\nroute[TLSNAME] {\n\t$var(nameok) = 0;\n\tif ($tls_peer_verified != 1) {\n\t\treturn;\n\t}\n")
 	for _, t := range ts {
 		names, isIP := certNames(t)
-		fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n\t\t$var(i) = 0;\n\t\t$var(any) = 0;\n\t\twhile ($var(i) < 64) {\n", t.Name)
+		fmt.Fprintf(&b, "\tif ($var(tn) == \"%s\") {\n", t.Name)
+		if ocspChecked(c, t) {
+			// a certificate the revocation answers refuse (revoked, or an answer that has ended) names nobody
+			fmt.Fprintf(&b, "\t\t$var(ok) = \"%s|\" + $(tls_peer_serial{s.tolower});\n\t\tif ($sht(ocspbad=>$var(ok)) != $null) {\n\t\t\treturn;\n\t\t}\n", t.TLSContext)
+		}
+		b.WriteString("\t\t$var(i) = 0;\n\t\t$var(any) = 0;\n\t\twhile ($var(i) < 64) {\n")
 		if isIP {
 			fmt.Fprintf(&b, "\t\t\tif ($(tls_peer_san_ip[$var(i)]) == $null) {\n\t\t\t\tbreak;\n\t\t\t}\n\t\t\t$var(h) = $(tls_peer_san_ip[$var(i)]);\n")
 			fmt.Fprintf(&b, "\t\t\tif (%s) {\n\t\t\t\t$var(nameok) = 1;\n\t\t\t\treturn;\n\t\t\t}\n\t\t\t$var(i) = $var(i) + 1;\n\t\t}\n\t\treturn;\n\t}\n", anyOf(names))

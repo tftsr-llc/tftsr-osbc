@@ -36,15 +36,16 @@ var crlIDs = []string{"tls.crl.missing", "tls.crl.stale", "tls.crl.expired", "tl
 
 // crlTracker holds what the alarms need beyond one reading: since when a context has had no list, and when the configuration was last applied again.
 type crlTracker struct {
-	mu      sync.Mutex
-	since   map[string]time.Time // context (or "" for the report of the installer) -> the first reading of a condition that waits for the hold
-	raised  map[string]bool      // alarms raised before this run of the service: not held again
-	lastTry time.Time            // when the configuration was last applied again for the lists
-	sig     string               // what the last attempt was for (the lists that are good and the lists the profile names)
-	tries   int                  // attempts in a row that left things as they were
-	wanted  string               // what the present readings want applied (the same form as sig)
-	seeded  bool                 // seed has run
-	flying  bool                 // an attempt is running
+	mu         sync.Mutex
+	since      map[string]time.Time // context (or "" for the report of the installer) -> the first reading of a condition that waits for the hold
+	raised     map[string]bool      // alarms raised before this run of the service: not held again
+	lastTry    time.Time            // when the configuration was last applied again for the lists
+	sig        string               // what the last attempt was for (the lists that are good and the lists the profile names)
+	tries      int                  // attempts in a row that left things as they were
+	wanted     string               // what the present readings want applied (the same form as sig)
+	seeded     bool                 // seed has run
+	seededOCSP bool                 // seedOCSP has run
+	flying     bool                 // an attempt is running
 }
 
 // prune forgets what was counted for a context that is not configured any more (it starts again, with its hold, if it comes back).

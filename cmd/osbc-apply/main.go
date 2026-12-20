@@ -78,6 +78,7 @@ func main() {
 				staged = append(staged, crl.Source{Context: s.Context, URLs: s.URLs, CAFile: name, Live: s.Live})
 			}
 			write(crl.SourcesDir, staged, crl.WriteSources)
+			writeOCSPSources(root, c, log)
 		}
 		return ap
 	}))

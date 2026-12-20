@@ -48,19 +48,25 @@ func TestMSRPSRefused(t *testing.T) {
 		"a relay context with no authority":          func(c *Config) { c.TLSContexts[1].CAFile = "" },
 		"a relay context that the SIP listener uses": func(c *Config) { c.MSRP.TLSContext = "carrier-ca" },
 		"a relay context that verifies clients":      func(c *Config) { c.TLSContexts[1].VerifyClient = "required" },
-		"the port of the plain relay":                func(c *Config) { c.MSRP.TLSPort = 2855 },
-		"a SIP port":                                 func(c *Config) { c.MSRP.TLSPort = 5061 },
-		"the control port":                           func(c *Config) { c.MSRP.TLSPort = 8097 },
-		"a port in the ephemeral range":              func(c *Config) { c.MSRP.TLSPort = 12000 },
-		"a port below 1024":                          func(c *Config) { c.MSRP.TLSPort = 443 },
-		"a negative port":                            func(c *Config) { c.MSRP.TLSPort = -1 },
-		"a trunk context on a trunk without msrp":    func(c *Config) { c.Trunks[0].MSRP = false },
-		"a trunk context with no secure side":        func(c *Config) { c.MSRP.TLSContext = "" },
-		"a trunk context that is not defined":        func(c *Config) { c.Trunks[0].MSRPTLSContext = "nope" },
-		"a trunk context with no authority":          func(c *Config) { c.TLSContexts[2].CAFile = "" },
-		"a trunk context that is the relay's":        func(c *Config) { c.Trunks[0].MSRPTLSContext = "msrp-relay" },
-		"a trunk context that the SIP trunk uses":    func(c *Config) { c.Trunks[0].MSRPTLSContext = "carrier-ca" },
-		"a trunk context that verifies clients":      func(c *Config) { c.TLSContexts[2].VerifyClient = "optional" },
+		"a relay context with ocsp": func(c *Config) {
+			c.TLSContexts[1].OCSPURL, c.TLSContexts[1].OCSPCertFiles = "http://ocsp.example.com/", []string{"/etc/osbc/tls/callers-peer.pem"}
+		},
+		"a trunk context with ocsp": func(c *Config) {
+			c.TLSContexts[2].OCSPURL, c.TLSContexts[2].OCSPCertFiles = "http://ocsp.example.com/", []string{"/etc/osbc/tls/carrier-peer.pem"}
+		},
+		"the port of the plain relay":             func(c *Config) { c.MSRP.TLSPort = 2855 },
+		"a SIP port":                              func(c *Config) { c.MSRP.TLSPort = 5061 },
+		"the control port":                        func(c *Config) { c.MSRP.TLSPort = 8097 },
+		"a port in the ephemeral range":           func(c *Config) { c.MSRP.TLSPort = 12000 },
+		"a port below 1024":                       func(c *Config) { c.MSRP.TLSPort = 443 },
+		"a negative port":                         func(c *Config) { c.MSRP.TLSPort = -1 },
+		"a trunk context on a trunk without msrp": func(c *Config) { c.Trunks[0].MSRP = false },
+		"a trunk context with no secure side":     func(c *Config) { c.MSRP.TLSContext = "" },
+		"a trunk context that is not defined":     func(c *Config) { c.Trunks[0].MSRPTLSContext = "nope" },
+		"a trunk context with no authority":       func(c *Config) { c.TLSContexts[2].CAFile = "" },
+		"a trunk context that is the relay's":     func(c *Config) { c.Trunks[0].MSRPTLSContext = "msrp-relay" },
+		"a trunk context that the SIP trunk uses": func(c *Config) { c.Trunks[0].MSRPTLSContext = "carrier-ca" },
+		"a trunk context that verifies clients":   func(c *Config) { c.TLSContexts[2].VerifyClient = "optional" },
 		"the callers' authority as a trunk's": func(c *Config) {
 			c.TLSContexts[2].CAFile = c.TLSContexts[1].CAFile
 		},

@@ -77,6 +77,10 @@ func TestSIPRECRefused(t *testing.T) {
 			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", CRLURLs: []string{"http://crl.example.net/r.crl"}})
 			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"
 		}, "crl_urls"},
+		"a context with ocsp": {func(c *Config) {
+			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", OCSPURL: "http://ocsp.example.net/", OCSPCertFiles: []string{"/etc/osbc/tls/rs.pem"}})
+			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"
+		}, "ocsp"},
 		"a context with a min version": {func(c *Config) {
 			c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "r", CAFile: "/etc/osbc/tls/r.pem", MinVersion: "1.3"})
 			c.SIPREC.Transport, c.SIPREC.TLSContext = "tls", "r"

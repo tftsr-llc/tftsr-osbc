@@ -150,7 +150,7 @@ func TestTheUnitsKeepTheNetworkAndTheTrustApart(t *testing.T) {
 		return string(b)
 	}
 	fetch, install := read("packaging/sbc/osbc-crl-fetch.service"), read("packaging/sbc/osbc-crl-install.service")
-	for _, want := range []string{"\nUser=osbc-crl\n", "\nExecStart=/usr/sbin/osbc-crl fetch\n", "\nReadWritePaths=/var/lib/osbc-crl-staging /run/osbc-crl\n", "\nMemoryMax=", "\nIPAddressDeny=localhost link-local multicast\n", "\nNoNewPrivileges=yes\n", "\nCapabilityBoundingSet=\n", "\nProtectSystem=strict\n"} {
+	for _, want := range []string{"\nUser=osbc-crl\n", "\nExecStart=/usr/sbin/osbc-crl fetch\n", "\nReadWritePaths=/var/lib/osbc-crl-staging /var/lib/osbc-ocsp-staging /run/osbc-crl\n", "\nMemoryMax=", "\nIPAddressDeny=localhost link-local multicast\n", "\nNoNewPrivileges=yes\n", "\nCapabilityBoundingSet=\n", "\nProtectSystem=strict\n"} {
 		if !strings.Contains(fetch, want) {
 			t.Errorf("the fetch unit lacks %q", strings.TrimSpace(want))
 		}

@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ocsp
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	xocsp "golang.org/x/crypto/ocsp"
+)
+
+type pki struct {
+	ca     *x509.Certificate
+	caKey  *ecdsa.PrivateKey
+	leaf   *x509.Certificate
+	leafK  *ecdsa.PrivateKey
+	other  *x509.Certificate // a certificate of another authority
+	otherK *ecdsa.PrivateKey
+}
+
+func mk(t *testing.T, tpl, parent *x509.Certificate, pk *ecdsa.PrivateKey, signer *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	der, err := x509.CreateCertificate(rand.Reader, tpl, parent, &pk.PublicKey, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func newPKI(t *testing.T) pki {
+	t.Helper()
+	key := func() *ecdsa.PrivateKey {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	var p pki
+	p.caKey = key()
+	catpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test ca"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature}
+	p.ca = mk(t, catpl, catpl, p.caKey, p.caKey)
+	p.leafK = key()
+	p.leaf = mk(t, &x509.Certificate{SerialNumber: big.NewInt(42), Subject: pkix.Name{CommonName: "peer"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}, p.ca, p.leafK, p.caKey)
+	p.otherK = key()
+	otpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "other ca"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	p.other = mk(t, otpl, otpl, p.otherK, p.otherK)
+	return p
+}
+
+// respond makes a signed answer about the leaf.
+func (p pki) respond(t *testing.T, status int, this, next time.Time, signer *x509.Certificate, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	tpl := xocsp.Response{Status: status, SerialNumber: p.leaf.SerialNumber, ThisUpdate: this, NextUpdate: next}
+	if status == xocsp.Revoked {
+		tpl.RevokedAt = this.Add(-time.Minute)
+		tpl.RevocationReason = xocsp.KeyCompromise
+	}
+	b, err := xocsp.CreateResponse(p.ca, signer, tpl, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestBuildRequestNamesTheCertificate(t *testing.T) {
+	p := newPKI(t)
+	req, err := BuildRequest(p.leaf, p.ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := xocsp.ParseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.SerialNumber.Cmp(p.leaf.SerialNumber) != 0 {
+		t.Fatalf("the request names serial %v", parsed.SerialNumber)
+	}
+}
+
+func TestBuildRequestRefusesACertificateTheAuthorityDidNotSign(t *testing.T) {
+	p := newPKI(t)
+	if _, err := BuildRequest(p.leaf, p.other); err == nil {
+		t.Fatal("a certificate was asked about under an authority that did not sign it")
+	}
+	if _, err := BuildRequest(nil, p.ca); err == nil {
+		t.Fatal("no certificate was accepted")
+	}
+}
+
+func TestVerifyGood(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	r, err := Verify(p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != Good || r.NextUpdate.IsZero() {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestVerifyRevoked(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	r, err := Verify(p.respond(t, xocsp.Revoked, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != Revoked {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestVerifyRefusesAnUnknownAnswer(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	if _, err := Verify(p.respond(t, xocsp.Unknown, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
+		t.Fatal("an unknown answer was taken as one about the certificate")
+	}
+}
+
+func TestVerifyRefusesAnAnswerSignedByAStranger(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	// signed by the other authority's key, naming the real one as issuer
+	b, err := xocsp.CreateResponse(p.other, p.other, xocsp.Response{Status: xocsp.Revoked, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), RevokedAt: now}, p.otherK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(b, p.leaf, p.ca, now); err == nil {
+		t.Fatal("an answer signed by an authority that is not the issuer was taken")
+	}
+}
+
+func TestVerifyRefusesAnAnswerAboutAnotherCertificate(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	b, err := xocsp.CreateResponse(p.ca, p.ca, xocsp.Response{Status: xocsp.Good, SerialNumber: big.NewInt(99), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(b, p.leaf, p.ca, now); err == nil {
+		t.Fatal("an answer about another certificate was taken")
+	}
+}
+
+func TestVerifyRefusesTimesThatCannotBeKept(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	for name, c := range map[string]struct{ this, next time.Time }{
+		"ended":          {now.Add(-2 * time.Hour), now.Add(-time.Hour)},
+		"future":         {now.Add(time.Hour), now.Add(2 * time.Hour)},
+		"no next update": {now.Add(-time.Minute), time.Time{}},
+		"too long":       {now.Add(-time.Minute), now.Add(MaxLifetime + 48*time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Verify(p.respond(t, xocsp.Good, c.this, c.next, p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
+				t.Fatal("answer taken")
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesGarbage(t *testing.T) {
+	p := newPKI(t)
+	for _, b := range [][]byte{nil, []byte("x"), []byte(strings.Repeat("a", 100))} {
+		if _, err := Verify(b, p.leaf, p.ca, time.Now()); err == nil {
+			t.Fatal("garbage taken")
+		}
+	}
+}
+
+func TestStateOfAKeptAnswer(t *testing.T) {
+	now := time.Now()
+	r := Result{Status: Good, ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(7 * time.Hour)}
+	if got := r.State(now); got != Valid {
+		t.Fatalf("got %s", got)
+	}
+	r = Result{Status: Good, ThisUpdate: now.Add(-7 * time.Hour), NextUpdate: now.Add(time.Hour)} // under a quarter left
+	if got := r.State(now); got != Stale {
+		t.Fatalf("got %s", got)
+	}
+	r = Result{Status: Good, ThisUpdate: now.Add(-8 * time.Hour), NextUpdate: now.Add(-time.Second)}
+	if got := r.State(now); got != Expired {
+		t.Fatalf("got %s", got)
+	}
+	if got := (Result{}).State(now); got != Missing {
+		t.Fatalf("an empty result is %s", got)
+	}
+}
+
+func serve(t *testing.T, h http.HandlerFunc) string {
+	t.Helper()
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
+func TestFetchPostsTheRequestAndReturnsTheAnswer(t *testing.T) {
+	var gotType, gotMethod string
+	var gotBody []byte
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		gotType, gotMethod = r.Header.Get("Content-Type"), r.Method
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/ocsp-response")
+		_, _ = w.Write([]byte("answer"))
+	})
+	b, err := Fetch(context.Background(), u, []byte("req"))
+	if err != nil || string(b) != "answer" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if gotMethod != http.MethodPost || gotType != "application/ocsp-request" || string(gotBody) != "req" {
+		t.Fatalf("%s %s %q", gotMethod, gotType, gotBody)
+	}
+}
+
+func TestFetchFollowsNoRedirect(t *testing.T) {
+	hit := false
+	other := serve(t, func(http.ResponseWriter, *http.Request) { hit = true })
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other, http.StatusFound) })
+	if _, err := Fetch(context.Background(), u, []byte("r")); err == nil || hit {
+		t.Fatalf("a redirect was followed or accepted: %v hit=%v", err, hit)
+	}
+}
+
+func TestFetchRefusesAnAnswerOfTheWrongTypeOrSize(t *testing.T) {
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>"))
+	})
+	if _, err := Fetch(context.Background(), u, []byte("r")); err == nil {
+		t.Fatal("a page that is not an OCSP response was taken")
+	}
+	u = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/ocsp-response")
+		_, _ = w.Write([]byte(strings.Repeat("a", MaxResponse+1)))
+	})
+	if _, err := Fetch(context.Background(), u, []byte("r")); err == nil {
+		t.Fatal("an answer over the limit was taken")
+	}
+	u = serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusInternalServerError) })
+	if _, err := Fetch(context.Background(), u, []byte("r")); err == nil {
+		t.Fatal("a 500 was taken")
+	}
+}
+
+func TestFetchRefusesAnAddressThatIsNotHTTP(t *testing.T) {
+	for _, u := range []string{"ftp://x/y", "file:///etc/passwd", "http://user:pw@x/", "", "http:///nohost"} {
+		if _, err := Fetch(context.Background(), u, []byte("r")); err == nil {
+			t.Fatalf("address %q was used", u)
+		}
+	}
+}
+
+func TestCheckRunsTheWholeExchange(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	answer := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/ocsp-response")
+		_, _ = w.Write(answer)
+	})
+	res, err := Check(context.Background(), u, p.leaf, p.ca, now)
+	if err != nil || res.Status != Good {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

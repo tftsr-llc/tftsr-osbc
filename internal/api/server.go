@@ -24,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
 )
@@ -180,6 +181,9 @@ type Deps struct {
 	CRLContexts func() []string
 	CRLFetch    func() (crl.FetchStatus, error)
 	CRLInstall  func() (crl.InstallStatus, error)
+	// OCSPCerts names the pinned certificates of the running configuration ("<context>/<file>"), and OCSPInstall reads what the installer published.
+	OCSPCerts   func() []string
+	OCSPInstall func() (ocsp.InstallStatusDoc, error)
 	Reapply     func(reason string) (bool, error)
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
