@@ -252,7 +252,7 @@ func statusOf(s singleResponse) (int, time.Time, error) {
 		var at time.Time
 		if _, err := asn1.UnmarshalWithParams(s.Status.Bytes, &at, "generalized"); err != nil {
 			// the signature has been checked: the answer says revoked, and only its time cannot be used
-			return 1, time.Time{}, nil
+			return 1, time.Time{}, nil //nolint:nilerr // the answer is signed: it says revoked, and only the time is unusable
 		}
 		return 1, at, nil
 	case 2:
