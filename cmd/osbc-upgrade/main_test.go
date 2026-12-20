@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
@@ -83,3 +85,112 @@ func TestVerifyRefusesWhatMayNotBeUsed(t *testing.T) {
 
 // uid is the user running the tests, as the trusted owner of the key files they make.
 func uid() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a user id fits
+
+// fakeEnv is a host whose lock is refused: Apply and Recover end at once, and the test sees what was asked of the host.
+func fakeHost(current string, euid int, got *envAsked) host {
+	return host{version: current, arch: "x86_64", euid: euid, newEnv: func(stateDir string, drainWait time.Duration, drop bool) upgrade.Env {
+		*got = envAsked{stateDir, drainWait, drop}
+		return upgrade.Env{StageRoot: stateDir, Lock: func() (func(), error) { return nil, errors.New("another upgrade is running") }, Audit: func(string, ...string) {}}
+	}}
+}
+
+type envAsked struct {
+	stateDir string
+	wait     time.Duration
+	drop     bool
+}
+
+func TestApplyAndRecoverNeedRootAndTheirFlags(t *testing.T) {
+	iso, keys := medium(t, "2.1.0", "2.0.0")
+	var got envAsked
+	for name, c := range map[string]struct {
+		args []string
+		euid int
+	}{
+		"apply as a user":     {[]string{"apply", "-iso", iso, "-keys", keys}, 1000},
+		"recover as a user":   {[]string{"recover", "-keys", keys}, 1000},
+		"apply without iso":   {[]string{"apply", "-keys", keys}, 0},
+		"apply with an arg":   {[]string{"apply", "-iso", iso, "-keys", keys, "extra"}, 0},
+		"apply a bad wait":    {[]string{"apply", "-iso", iso, "-keys", keys, "-drain-wait", "-5m"}, 0},
+		"apply a huge wait":   {[]string{"apply", "-iso", iso, "-keys", keys, "-drain-wait", "9999h"}, 0},
+		"recover with an iso": {[]string{"recover", "-iso", iso}, 0},
+	} {
+		code, out, errs := func() (int, string, string) {
+			var o, e bytes.Buffer
+			c := run(c.args, &o, &e, fakeHost("2.0.0", c.euid, &got))
+			return c, o.String(), e.String()
+		}()
+		if code == 0 {
+			t.Errorf("%s: taken (%q %q)", name, out, errs)
+		}
+		if got != (envAsked{}) {
+			t.Errorf("%s: the host was touched: %+v", name, got)
+		}
+	}
+}
+
+func TestApplyPassesWhatTheOperatorAskedAndFailsWhenTheUpgradeFails(t *testing.T) {
+	iso, keys := medium(t, "2.1.0", "2.0.0")
+	var got envAsked
+	var o, e bytes.Buffer
+	code := run([]string{"apply", "-iso", iso, "-keys", keys, "-state-dir", "/some/state", "-drain-wait", "3m", "-drop-calls"}, &o, &e, fakeHost("2.0.0", 0, &got))
+	if code != 1 || got != (envAsked{"/some/state", 3 * time.Minute, true}) || !strings.Contains(e.String(), "another upgrade is running") {
+		t.Errorf("%d %+v %q", code, got, e.String())
+	}
+	// no key this host trusts: nothing is asked of the host at all
+	got = envAsked{}
+	e.Reset()
+	if code := run([]string{"apply", "-iso", iso, "-keys", t.TempDir()}, &o, &e, fakeHost("2.0.0", 0, &got)); code == 0 || got != (envAsked{}) {
+		t.Errorf("%d %+v", code, got)
+	}
+	// recover goes through the same environment
+	got = envAsked{}
+	e.Reset()
+	if code := run([]string{"recover", "-keys", keys, "-state-dir", "/some/state"}, &o, &e, fakeHost("2.0.0", 0, &got)); code != 1 || got.stateDir != "/some/state" {
+		t.Errorf("%d %+v %q", code, got, e.String())
+	}
+}
+
+func shipped(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "sbc", name)) //nolint:gosec // a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// What the image needs so that an upgrade that did not end is recovered at boot, without ever reaching the network, and no more.
+func TestTheImageShipsTheToolAndTheRecoveryUnit(t *testing.T) {
+	unit := shipped(t, "osbc-upgrade-recover.service")
+	for _, want := range []string{
+		"ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal\n", "ExecStart=/usr/sbin/osbc-upgrade recover\n", "Type=oneshot\n", "IPAddressDeny=any\n",
+		"UMask=0077\n", "WantedBy=multi-user.target\n", "After=local-fs.target kamailio.service rtpengine.service osbc-ha.service\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("the unit lacks %q", want)
+		}
+	}
+	for _, not := range []string{"\nNoNewPrivileges=yes", "\nRestrictAddressFamilies=", "Before=kamailio"} {
+		if strings.Contains(unit, not) {
+			t.Errorf("the unit has %q: it would stop the package manager, or deadlock the restart", not)
+		}
+	}
+	tmp := shipped(t, "osbc-tmpfiles.conf")
+	for _, want := range []string{"\nd /var/lib/osbc-upgrade 0700 root root -\n", "\nd /etc/osbc/upgrade-keys 0755 root root -\n"} {
+		if !strings.Contains(tmp, want) {
+			t.Errorf("tmpfiles lacks %q", want)
+		}
+	}
+	c := shipped(t, "Containerfile")
+	for _, want := range []string{"./cmd/osbc-upgrade", "/out/osbc-upgrade", "/usr/sbin/osbc-upgrade", "packaging/sbc/osbc-upgrade-recover.service",
+		"/usr/lib/systemd/system/osbc-upgrade-recover.service", "systemctl enable osbc-upgrade-recover.service"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+	// the release tool never goes onto an SBC: it holds no key, but it is for the release environment
+	if strings.Contains(c, "osbc-upgrade-sign") {
+		t.Error("the release tool is in the image")
+	}
+}

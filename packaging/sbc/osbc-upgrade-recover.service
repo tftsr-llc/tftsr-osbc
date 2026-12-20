@@ -1,0 +1,26 @@
+# Installed as /usr/lib/systemd/system/osbc-upgrade-recover.service. At boot, finishes or undoes an upgrade that did not end (a power loss in the middle of one:
+# docs/UPGRADE.md). It does nothing unless the journal of an upgrade is there. It never reaches the network: the SBC does not fetch software.
+[Unit]
+Description=OSBC finish or undo an upgrade that did not end
+ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal
+# after the services it restarts have had their start (a recovery that ran before them would wait for services that it queued itself behind)
+After=local-fs.target kamailio.service rtpengine.service osbc-ha.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-upgrade recover
+# a package transaction can take most of an hour, and the services are checked for a minute and a half after they were restarted
+TimeoutStartSec=2h
+UMask=0077
+# no NoNewPrivileges and no restriction of the address families: the package manager changes its security context (SELinux) and its scriptlets use netlink
+IPAddressDeny=any
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
