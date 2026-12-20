@@ -372,7 +372,7 @@ func (n *Node) Step(ctx context.Context) error {
 		n.splitAt = now
 	}
 	errs = append(errs, n.checkAddresses(ctx, now)...)
-	n.publish(n.role, in.Settled && n.gw && !(in.Quiesced && n.role != Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
+	n.publish(n.role, in.Settled && n.gw && (!in.Quiesced || n.role == Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))
 	}
