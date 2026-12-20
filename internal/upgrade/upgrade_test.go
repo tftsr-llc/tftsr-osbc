@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // rig is an unpacked ISO: a repository of two packages, a manifest and its signature, and the key that signed it.
@@ -248,6 +251,9 @@ func TestWhetherAnISOMayUpgradeThisHost(t *testing.T) {
 }
 
 func TestKeysAreReadOnlyFromPlainFilesNobodyElseCanWrite(t *testing.T) {
+	old := KeyOwner
+	t.Cleanup(func() { KeyOwner = old })
+	KeyOwner = uid()
 	d := t.TempDir()
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	good := hex.EncodeToString(pub) + "\n"
@@ -272,3 +278,207 @@ func TestKeysAreReadOnlyFromPlainFilesNobodyElseCanWrite(t *testing.T) {
 		t.Error("keys from a folder that is not there")
 	}
 }
+
+func TestAFifoInPlaceOfTheManifestDoesNotHangTheVerifier(t *testing.T) {
+	r := newRig(t)
+	for _, name := range []string{"manifest.json", "manifest.json.sig"} {
+		p := filepath.Join(r.root, name)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(p, 0o644); err != nil {
+			t.Skip("no fifo here:", err)
+		}
+		done := make(chan error, 1)
+		go func() { _, err := Open(r.root, []ed25519.PublicKey{r.pub}); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: a fifo was taken", name)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: Open hangs on a fifo", name)
+		}
+		r = newRig(t)
+	}
+}
+
+func TestAFifoInPlaceOfAPackageDoesNotHangTheVerifier(t *testing.T) {
+	r := newRig(t)
+	p := filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Skip("no fifo here:", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Open(r.root, []ed25519.PublicKey{r.pub}); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a fifo was taken")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Open hangs on a fifo")
+	}
+}
+
+func TestAFileSwappedBetweenTheCheckAndTheOpenIsRefused(t *testing.T) {
+	r := newRig(t)
+	p := filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm")
+	other := filepath.Join(r.root, "repo/kamailio-6.1.5.x86_64.rpm")
+	between = func(name string) { // the medium changes under the reader: the package becomes a link to a listed file
+		if strings.HasSuffix(name, "osbc-2.1.0.x86_64.rpm") {
+			_ = os.Remove(p)
+			_ = os.Symlink(other, p)
+		}
+	}
+	t.Cleanup(func() { between = nil })
+	if _, err := Open(r.root, []ed25519.PublicKey{r.pub}); err == nil {
+		t.Error("a swapped file was taken")
+	}
+}
+
+func TestTheRepositoryIsBoundedAndCheckedBeforeAnythingIsHashed(t *testing.T) {
+	r := newRig(t)
+	for i := 0; i < MaxFiles+200; i++ {
+		if err := os.Mkdir(filepath.Join(r.root, "repo", "d"+strconv.Itoa(i)), 0o755); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+	}
+	reads := 0
+	between = func(string) { reads++ }
+	t.Cleanup(func() { between = nil })
+	if _, err := Open(r.root, []ed25519.PublicKey{r.pub}); err == nil {
+		t.Error("a repository of thousands of folders was taken")
+	}
+	if reads != 0 {
+		t.Errorf("%d packages were read before the repository was refused", reads)
+	}
+	r = newRig(t)
+	deep := filepath.Join(r.root, "repo")
+	for i := 0; i < 20; i++ {
+		deep = filepath.Join(deep, "d")
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if _, err := Open(r.root, []ed25519.PublicKey{r.pub}); err == nil {
+		t.Error("a deep repository was taken")
+	}
+}
+
+func TestAManifestIsReadWithoutParserDifferences(t *testing.T) {
+	good := func() string {
+		b, _ := json.Marshal(newRig(t).m)
+		return string(b)
+	}
+	g := good()
+	for name, doc := range map[string]string{
+		"a duplicate key":       strings.Replace(g, `"version":"2.1.0"`, `"version":"1.0.0","version":"2.1.0"`, 1),
+		"a key in another case": strings.Replace(g, `"version":"2.1.0"`, `"VERSION":"2.1.0"`, 1),
+		"a duplicate in a file": strings.Replace(g, `"size":`, `"size":1,"size":`, 1),
+		"bad utf-8":             strings.Replace(g, `"2026-12-20"`, "\"2026-12-\xff0\"", 1),
+	} {
+		if _, err := ParseManifest([]byte(doc)); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+	if _, err := ParseManifest([]byte(g)); err != nil {
+		t.Errorf("a good one: %v", err)
+	}
+}
+
+func TestANameIsMadeSafeBeforeItIsCutOrShown(t *testing.T) {
+	got := shorten("\x1b[31m" + strings.Repeat("a", 70) + "\u009b\u202e")
+	for _, r := range got {
+		if r < 0x20 || r > 0x7e {
+			t.Fatalf("%q has a control, format or non-ASCII rune", got)
+		}
+	}
+	if len(got) > 70 {
+		t.Errorf("%d long", len(got))
+	}
+	if shorten("café") != "caf?" {
+		t.Errorf("%q", shorten("café"))
+	}
+}
+
+func TestKeysMustBeOwnedByTheTrustedUserAndLiveInASafeFolder(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	body := hex.EncodeToString(pub) + "\n"
+	put := func(dir string) {
+		if err := os.WriteFile(filepath.Join(dir, "a.pub"), []byte(body), 0o644); err != nil { //nolint:gosec // a test file
+			t.Fatal(err)
+		}
+	}
+	old := KeyOwner
+	t.Cleanup(func() { KeyOwner = old })
+	KeyOwner = uid()
+	d := t.TempDir()
+	put(d)
+	if keys, _ := LoadKeys(d); len(keys) != 1 {
+		t.Fatal("a good folder was refused")
+	}
+	KeyOwner = uid() + 1
+	if keys, problems := LoadKeys(d); len(keys) != 0 || len(problems) == 0 {
+		t.Errorf("keys of a user that is not the trusted one were taken: %d %v", len(keys), problems)
+	}
+	KeyOwner = uid()
+	w := t.TempDir()
+	put(w)
+	if err := os.Chmod(w, 0o777); err != nil { //nolint:gosec // the test makes it writable
+		t.Fatal(err)
+	}
+	if keys, problems := LoadKeys(w); len(keys) != 0 || len(problems) == 0 {
+		t.Errorf("a world-writable key folder was trusted: %d %v", len(keys), problems)
+	}
+	if _, problems := LoadKeys(filepath.Join(d, "none")); len(problems) == 0 {
+		t.Error("a folder that cannot be read was not said")
+	}
+	z := t.TempDir()
+	if err := os.WriteFile(filepath.Join(z, "zero.pub"), []byte(strings.Repeat("00", 32)+"\n"), 0o644); err != nil { //nolint:gosec // a test file
+		t.Fatal(err)
+	}
+	if keys, _ := LoadKeys(z); len(keys) != 0 {
+		t.Error("an all-zero key was taken")
+	}
+}
+
+// What is installed is the copy that was hashed.
+func TestStageCopiesExactlyWhatWasVerified(t *testing.T) {
+	r := newRig(t)
+	dest := filepath.Join(t.TempDir(), "stage")
+	m, err := Stage(r.root, []ed25519.PublicKey{r.pub}, dest)
+	if err != nil || len(m.Files) != 2 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	for _, f := range m.Files {
+		b, err := os.ReadFile(filepath.Join(dest, f.Path)) //nolint:gosec // a test path
+		if err != nil || sum(b) != f.SHA256 {
+			t.Errorf("%s: %v", f.Path, err)
+		}
+	}
+	if fi, _ := os.Stat(dest); fi.Mode().Perm() != 0o700 {
+		t.Errorf("the staging folder is %v", fi.Mode().Perm())
+	}
+	if _, err := Stage(r.root, []ed25519.PublicKey{r.pub}, dest); err == nil {
+		t.Error("an existing folder was reused")
+	}
+	// a medium that fails is not left behind
+	r2 := newRig(t)
+	if err := os.WriteFile(filepath.Join(r2.root, "repo/osbc-2.1.0.x86_64.rpm"), []byte("changed"), 0o644); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	d2 := filepath.Join(t.TempDir(), "stage")
+	if _, err := Stage(r2.root, []ed25519.PublicKey{r2.pub}, d2); err == nil {
+		t.Error("a changed medium was staged")
+	}
+	if _, err := os.Stat(d2); err == nil {
+		t.Error("a failed stage was left on the disk")
+	}
+}
+
+// uid is the user running the tests, as the trusted owner of the key files they make.
+func uid() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a user id fits

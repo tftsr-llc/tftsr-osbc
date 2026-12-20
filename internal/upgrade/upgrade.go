@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 const (
@@ -36,6 +37,8 @@ const (
 
 	signContext = "osbc-upgrade-manifest-v1\n"
 	maxKeyFile  = 256
+	maxDepth    = 8
+	maxFolders  = 100 // folders (and anything else) beyond the listed packages that the repository may hold
 )
 
 // File is a package of the medium.
@@ -122,6 +125,12 @@ func ParseManifest(b []byte) (Manifest, error) {
 	if len(b) > MaxManifest {
 		return m, errors.New("upgrade: the manifest is too big")
 	}
+	if !utf8.Valid(b) {
+		return m, errors.New("upgrade: the manifest is not valid UTF-8")
+	}
+	if err := checkKeys(b); err != nil {
+		return m, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
@@ -163,16 +172,84 @@ func ParseManifest(b []byte) (Manifest, error) {
 	return m, nil
 }
 
+// shorten makes a name from the medium safe to print: ASCII that can be shown only (everything else becomes ?), then cut.
 func shorten(s string) string {
-	if len(s) > 60 {
-		return s[:60] + "..."
-	}
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
+	var sb strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == 60 {
+			sb.WriteString("...")
+			break
 		}
-		return r
-	}, s)
+		if r < 0x20 || r > 0x7e {
+			r = '?'
+		}
+		sb.WriteRune(r)
+		n++
+	}
+	return sb.String()
+}
+
+// manifestKeys are the keys a manifest may have, spelled exactly so: encoding/json would take another case and the last of two equal keys.
+var manifestKeys = map[string]bool{"format": true, "product": true, "version": true, "min_from": true, "arch": true, "released": true, "files": true}
+var fileKeys = map[string]bool{"path": true, "sha256": true, "size": true}
+
+// checkKeys refuses a key of another case, and a key twice in one object, before the document is decoded: what a host acts on is what a person reading it sees.
+func checkKeys(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	type frame struct {
+		obj     bool
+		allowed map[string]bool
+		seen    map[string]bool
+		key     bool // the next string is a key
+	}
+	var st []frame
+	bad := errors.New("upgrade: the manifest has a key that is repeated or not spelled as it is defined")
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return errors.New("upgrade: the manifest cannot be read")
+		}
+		if d, isEnd := tok.(json.Delim); len(st) > 0 && st[len(st)-1].obj && st[len(st)-1].key && (!isEnd || d != '}') {
+			k, ok := tok.(string)
+			if !ok {
+				return bad
+			}
+			f := &st[len(st)-1]
+			if !f.allowed[k] || f.seen[k] {
+				return bad
+			}
+			f.seen[k] = true
+			f.key = false
+			continue
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				allowed := manifestKeys
+				if len(st) > 0 {
+					allowed = fileKeys
+				}
+				st = append(st, frame{obj: true, allowed: allowed, seen: map[string]bool{}, key: true})
+				if len(st) > 3 {
+					return errors.New("upgrade: the manifest is nested too deep")
+				}
+			case '[':
+				st = append(st, frame{})
+			default:
+				st = st[:len(st)-1]
+			}
+		}
+		if len(st) > 0 && st[len(st)-1].obj {
+			if d, ok := tok.(json.Delim); !ok || (d != '{' && d != '[') {
+				st[len(st)-1].key = true // a value is done: the next token is a key (or the end of the object)
+			}
+		}
+	}
 }
 
 func validPath(p string) bool {
@@ -220,14 +297,113 @@ func CheckApplicable(m Manifest, current, arch string) error {
 	return nil
 }
 
-// Open reads the medium mounted at root: the manifest, its signature against keys, and every package against the manifest. A package the manifest does not list,
-// a link, a package that differs in size or content, or one that is missing, refuses the medium: dnf is given the repository only after this.
-func Open(root string, keys []ed25519.PublicKey) (Manifest, error) {
-	r, err := os.OpenRoot(root)
+// between is a hook of the tests: it runs with the name of a package after it was looked at and before it is opened.
+var between func(name string)
+
+// readable is how a file of the medium is opened: not blocking (a pipe must not hang the host), and then checked to be what it was looked at as.
+func openPlain(r *os.Root, name string, li fs.FileInfo) (*os.File, fs.FileInfo, error) {
+	h, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return Manifest{}, errors.New("upgrade: the medium cannot be opened")
+		return nil, nil, err
 	}
-	defer func() { _ = r.Close() }()
+	fi, err := h.Stat()
+	if err != nil || !fi.Mode().IsRegular() || (li != nil && !os.SameFile(li, fi)) {
+		_ = h.Close()
+		return nil, nil, errors.New("not the plain file it was seen to be")
+	}
+	return h, fi, nil
+}
+
+func readSmall(r *os.Root, name string, max int64) ([]byte, error) {
+	li, err := r.Lstat(name)
+	if err != nil || !li.Mode().IsRegular() {
+		return nil, errors.New("not a plain file")
+	}
+	f, fi, err := openPlain(r, name, li)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi.Size() > max {
+		return nil, errors.New("too big")
+	}
+	return io.ReadAll(io.LimitReader(f, max+1))
+}
+
+// copyVerified reads a package once, through one descriptor, into w and the hash, and says whether it is what the manifest says.
+func copyVerified(r *os.Root, f File, w io.Writer) error {
+	bad := fmt.Errorf("upgrade: the package %q is not what the manifest says", shorten(f.Path))
+	li, err := r.Lstat(f.Path)
+	if err != nil || !li.Mode().IsRegular() {
+		return bad // missing, a link, or not a plain file
+	}
+	if between != nil {
+		between(f.Path)
+	}
+	h, fi, err := openPlain(r, f.Path, li)
+	if err != nil || fi.Size() != f.Size {
+		if h != nil {
+			_ = h.Close()
+		}
+		return bad
+	}
+	defer func() { _ = h.Close() }()
+	d := sha256.New()
+	n, err := io.Copy(io.MultiWriter(d, w), io.LimitReader(h, f.Size+1))
+	if err != nil || n != f.Size || hex.EncodeToString(d.Sum(nil)) != f.SHA256 {
+		return bad
+	}
+	return nil
+}
+
+// noExtras refuses anything in the repository folder the manifest does not list (a package dnf would install), anything that is not a plain file or a folder, a
+// repository with too many entries or too deep: it runs before any package is read.
+func noExtras(r *os.Root, m Manifest) error {
+	listed := map[string]bool{}
+	for _, f := range m.Files {
+		listed[f.Path] = true
+	}
+	count := 0
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
+		if depth > maxDepth {
+			return errors.New("upgrade: the repository is nested too deep")
+		}
+		d, err := r.Open(dir)
+		if err != nil {
+			return errors.New("upgrade: the repository cannot be read")
+		}
+		defer func() { _ = d.Close() }()
+		for {
+			ents, err := d.ReadDir(256)
+			for _, e := range ents {
+				if count++; count > MaxFiles+maxFolders {
+					return errors.New("upgrade: the repository has too many entries")
+				}
+				rel := path.Join(dir, e.Name())
+				switch {
+				case e.IsDir():
+					if err := walk(rel, depth+1); err != nil {
+						return err
+					}
+				case e.Type().IsRegular() && listed[rel]:
+				default:
+					return fmt.Errorf("upgrade: %q is in the repository and the manifest does not list it", shorten(rel))
+				}
+			}
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return errors.New("upgrade: the repository cannot be read")
+			}
+		}
+	}
+	return walk(RepoDir, 0)
+}
+
+// check reads the signature, the manifest and the layout of the medium; no package is read.
+func check(r *os.Root, keys []ed25519.PublicKey) (Manifest, error) {
 	mb, err := readSmall(r, ManifestFile, MaxManifest)
 	if err != nil {
 		return Manifest{}, errors.New("upgrade: the medium has no readable manifest")
@@ -243,83 +419,103 @@ func Open(root string, keys []ed25519.PublicKey) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	for _, f := range m.Files {
-		if err := checkFile(r, f); err != nil {
-			return Manifest{}, err
-		}
-	}
-	if err := noExtras(root, m); err != nil {
+	if err := noExtras(r, m); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil
 }
 
-func readSmall(r *os.Root, name string, max int64) ([]byte, error) {
-	f, err := r.Open(name)
+// Open reads the medium mounted at root: the signature against keys, the manifest, the layout, and every package against the manifest. It is for saying "this
+// medium is good"; what is installed must not be read from the medium again (the medium can change under the reader): use Stage.
+func Open(root string, keys []ed25519.PublicKey) (Manifest, error) {
+	r, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, err
+		return Manifest{}, errors.New("upgrade: the medium cannot be opened")
 	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > max {
-		return nil, errors.New("not a plain small file")
-	}
-	return io.ReadAll(io.LimitReader(f, max+1))
-}
-
-func checkFile(r *os.Root, f File) error {
-	bad := fmt.Errorf("upgrade: the package %q is not what the manifest says", shorten(f.Path))
-	li, err := r.Lstat(f.Path)
-	if err != nil || !li.Mode().IsRegular() {
-		return bad // missing, a link, or not a plain file
-	}
-	h, err := r.Open(f.Path)
+	defer func() { _ = r.Close() }()
+	m, err := check(r, keys)
 	if err != nil {
-		return bad
+		return Manifest{}, err
 	}
-	defer func() { _ = h.Close() }()
-	fi, err := h.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() != f.Size {
-		return bad
-	}
-	d := sha256.New()
-	if n, err := io.Copy(d, io.LimitReader(h, f.Size+1)); err != nil || n != f.Size {
-		return bad
-	}
-	if hex.EncodeToString(d.Sum(nil)) != f.SHA256 {
-		return bad
-	}
-	return nil
-}
-
-// noExtras refuses anything in the repository folder the manifest does not list (a package dnf would install), and anything that is not a plain file or folder.
-func noExtras(root string, m Manifest) error {
-	listed := map[string]bool{}
 	for _, f := range m.Files {
-		listed[f.Path] = true
+		if err := copyVerified(r, f, io.Discard); err != nil {
+			return Manifest{}, err
+		}
 	}
-	return filepath.WalkDir(filepath.Join(root, RepoDir), func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return errors.New("upgrade: the repository cannot be read")
-		}
-		rel, _ := filepath.Rel(root, p)
-		rel = filepath.ToSlash(rel)
-		switch {
-		case d.IsDir():
-			return nil
-		case d.Type().IsRegular() && listed[rel]:
-			return nil
-		}
-		return fmt.Errorf("upgrade: %q is in the repository and the manifest does not list it", shorten(rel))
-	})
+	return m, nil
 }
 
-// LoadKeys reads the public keys of dir: files named *.pub holding 64 hex digits, plain files that nobody but the owner can write. A file that is not a key is a
-// problem to say, not a reason to stop: the others are used.
-func LoadKeys(dir string) ([]ed25519.PublicKey, []error) {
-	ents, err := os.ReadDir(dir)
+// Stage verifies the medium and copies it into dest, a folder it makes (mode 0700, it must not exist): every package is read once, and the copy is the bytes that
+// were hashed. The install uses dest and never the medium. A medium that fails leaves nothing behind.
+func Stage(root string, keys []ed25519.PublicKey, dest string) (Manifest, error) {
+	r, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, nil
+		return Manifest{}, errors.New("upgrade: the medium cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	m, err := check(r, keys)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		return Manifest{}, errors.New("upgrade: the staging folder cannot be made (it must not exist)")
+	}
+	fail := func(err error) (Manifest, error) {
+		_ = os.RemoveAll(dest)
+		return Manifest{}, err
+	}
+	for _, f := range m.Files {
+		p := filepath.Join(dest, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // inside the folder this function made
+		if err != nil {
+			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+		err = copyVerified(r, f, out)
+		if err == nil {
+			err = out.Sync()
+		}
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
+	return m, nil
+}
+
+// KeyOwner is the user id that must own the key folder and the key files (root). Tests of this package set it.
+var KeyOwner uint32
+
+func ownedByKeyOwner(fi fs.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == KeyOwner
+}
+
+// LoadKeys reads the public keys of dir: files named *.pub holding 64 hex digits, plain files owned by KeyOwner that nobody else can write, in a folder owned by
+// KeyOwner that nobody else can write. A key file that is not good is a problem to say, not a reason to stop: the others are used. A folder that is not good, or
+// cannot be read, gives no key.
+func LoadKeys(dir string) ([]ed25519.PublicKey, []error) {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, []error{errors.New("upgrade: the key folder cannot be opened")}
+	}
+	defer func() { _ = r.Close() }()
+	d, err := r.Open(".")
+	if err != nil {
+		return nil, []error{errors.New("upgrade: the key folder cannot be read")}
+	}
+	defer func() { _ = d.Close() }()
+	di, err := d.Stat()
+	if err != nil || !di.IsDir() || !ownedByKeyOwner(di) || di.Mode().Perm()&0o022 != 0 {
+		return nil, []error{errors.New("upgrade: the key folder is not owned by the trusted user, or others can write to it: no key is trusted")}
+	}
+	ents, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, []error{errors.New("upgrade: the key folder cannot be read")}
 	}
 	var keys []ed25519.PublicKey
 	var problems []error
@@ -327,7 +523,7 @@ func LoadKeys(dir string) ([]ed25519.PublicKey, []error) {
 		if !strings.HasSuffix(e.Name(), ".pub") {
 			continue
 		}
-		k, err := readKey(filepath.Join(dir, e.Name()))
+		k, err := readKey(r, e.Name())
 		if err != nil {
 			problems = append(problems, fmt.Errorf("upgrade: the key file %s: %w", shorten(e.Name()), err))
 			continue
@@ -337,23 +533,35 @@ func LoadKeys(dir string) ([]ed25519.PublicKey, []error) {
 	return keys, problems
 }
 
-func readKey(p string) (ed25519.PublicKey, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a key file of the host, checked below
+func readKey(r *os.Root, name string) (ed25519.PublicKey, error) {
+	li, err := r.Lstat(name)
+	if err != nil || !li.Mode().IsRegular() {
+		return nil, errors.New("is not a plain file")
+	}
+	f, fi, err := openPlain(r, name, li)
 	if err != nil {
 		return nil, errors.New("cannot be opened")
 	}
 	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > maxKeyFile {
-		return nil, errors.New("is not a plain file that only its owner can write")
+	if fi.Mode().Perm()&0o022 != 0 || !ownedByKeyOwner(fi) || fi.Size() > maxKeyFile {
+		return nil, errors.New("is not owned by the trusted user, or others can write it")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
 	if err != nil {
 		return nil, errors.New("cannot be read")
 	}
 	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil || len(raw) != ed25519.PublicKeySize {
+	if err != nil || len(raw) != ed25519.PublicKeySize || allZero(raw) {
 		return nil, errors.New("does not hold a key of 64 hex digits")
 	}
 	return ed25519.PublicKey(raw), nil
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }

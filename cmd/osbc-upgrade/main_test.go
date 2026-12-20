@@ -20,6 +20,9 @@ import (
 // medium makes a signed medium and a key folder that trusts it.
 func medium(t *testing.T, version, minFrom string) (iso, keys string) {
 	t.Helper()
+	old := upgrade.KeyOwner
+	t.Cleanup(func() { upgrade.KeyOwner = old })
+	upgrade.KeyOwner = uid()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	iso, keys = t.TempDir(), t.TempDir()
 	if err := os.MkdirAll(filepath.Join(iso, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
@@ -56,6 +59,9 @@ func TestVerifySaysWhatTheMediumWouldUpgradeTo(t *testing.T) {
 }
 
 func TestVerifyRefusesWhatMayNotBeUsed(t *testing.T) {
+	old := upgrade.KeyOwner
+	t.Cleanup(func() { upgrade.KeyOwner = old })
+	upgrade.KeyOwner = uid()
 	iso, keys := medium(t, "2.1.0", "2.0.0")
 	for name, c := range map[string]struct {
 		args    []string
@@ -74,3 +80,6 @@ func TestVerifyRefusesWhatMayNotBeUsed(t *testing.T) {
 		}
 	}
 }
+
+// uid is the user running the tests, as the trusted owner of the key files they make.
+func uid() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a user id fits

@@ -88,11 +88,17 @@ func writeNew(path string, b []byte, mode os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	if _, err := f.Write(b); err != nil {
-		_ = f.Close()
-		return err
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
 	}
-	return f.Close()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path) // no half a key is left
+	}
+	return err
 }
 
 // manifest lists the repository folder of an unpacked medium with sizes and hashes and writes manifest.json (unsigned).
@@ -119,13 +125,18 @@ func manifest(args []string, stdout io.Writer) error {
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("%s is not a plain file", p)
 		}
-		b, err := os.ReadFile(p) //nolint:gosec // the release engineer's tree
+		f, err := os.Open(p) //nolint:gosec // the release engineer's tree
 		if err != nil {
 			return err
 		}
-		h := sha256.Sum256(b)
+		defer func() { _ = f.Close() }()
+		h := sha256.New()
+		n, err := io.Copy(h, f)
+		if err != nil {
+			return err
+		}
 		rp, _ := filepath.Rel(iso, p)
-		m.Files = append(m.Files, upgrade.File{Path: filepath.ToSlash(rp), SHA256: hex.EncodeToString(h[:]), Size: int64(len(b))})
+		m.Files = append(m.Files, upgrade.File{Path: filepath.ToSlash(rp), SHA256: hex.EncodeToString(h.Sum(nil)), Size: n})
 		return nil
 	})
 	if err != nil {
@@ -155,7 +166,16 @@ func sign(args []string, stdout io.Writer) error {
 	}); err != nil || iso == "" || key == "" {
 		return errors.New("sign needs -iso and -key")
 	}
-	kb, err := os.ReadFile(key) //nolint:gosec // the release engineer's key
+	kf, err := os.Open(key) //nolint:gosec // the release engineer's key
+	if err != nil {
+		return err
+	}
+	defer func() { _ = kf.Close() }()
+	ki, err := kf.Stat()
+	if err != nil || !ki.Mode().IsRegular() || ki.Mode().Perm()&0o077 != 0 || ki.Size() > 256 {
+		return errors.New("the key file must be a plain file that only its owner can read")
+	}
+	kb, err := io.ReadAll(kf)
 	if err != nil {
 		return err
 	}
@@ -170,8 +190,15 @@ func sign(args []string, stdout io.Writer) error {
 	if _, err := upgrade.ParseManifest(mb); err != nil {
 		return err
 	}
-	sig := upgrade.Sign(ed25519.NewKeyFromSeed(seed), mb)
-	if err := os.WriteFile(filepath.Join(iso, upgrade.SignatureFile), sig, 0o644); err != nil { //nolint:gosec // a medium is world-readable
+	priv := ed25519.NewKeyFromSeed(seed)
+	sig := upgrade.Sign(priv, mb)
+	sigPath := filepath.Join(iso, upgrade.SignatureFile)
+	if err := os.WriteFile(sigPath, sig, 0o644); err != nil { //nolint:gosec // a medium is world-readable
+		return err
+	}
+	// what a host would refuse is not published: the tree is checked as a host with this key would
+	if _, err := upgrade.Open(iso, []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}); err != nil {
+		_ = os.Remove(sigPath)
 		return err
 	}
 	_, _ = fmt.Fprintln(stdout, "manifest signed")
