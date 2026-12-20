@@ -78,4 +78,10 @@ The audit log has who asked, the number of calls last counted and whether it fai
 ## Not built yet
 
 - A pair (decision 6): the HA service neither promotes nor fences while its node is quiesced. Proposed with it: a critical alarm for as long as a standby is quiesced, because the pair then has no failover.
-- Manual switchover and the rolling upgrade.
+- The rolling upgrade.
+
+## Built: manual switchover (M4.8e)
+
+`POST /v1/ha/switchover` (administrator or an admin token, audited) asks the **active** node to hand the role to its standby. The management service calls the HA service through `/run/osbc-ha-sync/control.sock` (the folder of the replication socket; only the management service's user may use it, checked by the kernel's record of the other end). The node refuses at once, with the reason, unless it is the active node and its standby is seen on **both** heartbeat paths, says it is ready, reaches the gateway and has answered since this node last lost the gateway. A request that is taken stands for 30 s and is spent when the node hands over (a standby that does not become ready in that time leaves it unanswered, and nothing later carries it out). The hand-over is the one the gateway-loss rule and a planned stop already use: the node releases the virtual addresses, says in its heartbeats that it handed over, and the standby takes the role at once, with no fence. A node that cannot release its addresses stays active and says so (`ha.release.failed`); a node that changed role less than a dead time ago does not hand over. There is no switch back: the old active node stays a standby (decision of the gap analysis: no second glitch).
+
+**Limit.** Calls that are up when the role moves are lost, as in a failover: the calls are not replicated yet (M4.6). Quiesce first (and wait for `drained`) when that matters; a quiesced node of a pair is still refused (decision 8).

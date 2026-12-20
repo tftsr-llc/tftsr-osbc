@@ -202,3 +202,26 @@ func TestTheGatewayProbeIsDoneBeforeTheNextStep(t *testing.T) {
 		}
 	}
 }
+
+func TestTheControlSocketIsMadeWhenTheWiringNamesIt(t *testing.T) {
+	rt, err := RuntimeFrom(fullConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := wiring(t, &listenLog{})
+	w.Control = &ControlSetup{UID: 4242, Socket: "/run/osbc-ha-sync/control.sock"}
+	svc, closer, err := Assemble(rt, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closer.Close() }()
+	if svc.Control == nil || svc.Control.UID != 4242 || svc.Control.Node != SwitchNode(svc.Node) || svc.Control.Socket != "/run/osbc-ha-sync/control.sock" {
+		t.Errorf("%+v", svc.Control)
+	}
+	w.Control = nil
+	svc2, c2, err := Assemble(rt, wiring(t, &listenLog{}))
+	if err != nil || svc2.Control != nil {
+		t.Errorf("%v %+v", err, svc2.Control)
+	}
+	_ = c2.Close()
+}

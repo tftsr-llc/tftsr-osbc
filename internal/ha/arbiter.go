@@ -74,6 +74,7 @@ type Input struct {
 	GatewayRecent  bool
 	Settled        bool // this process has listened for at least the dead interval
 	PeerHeard      bool // the peer has been heard at least once since this process started
+	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)
 	HandedOver     bool // this node handed over on gateway loss and has not since seen an active peer: it is the last active node
 	HoldDown       bool // this node changed role a short while ago: it does not hand over, and does not take over by the lower-id rule
 	Grace          bool // the extra wait of the higher id for a peer that has never been heard has passed
@@ -131,6 +132,11 @@ func Decide(in Input) Action {
 		// Hand-over on gateway loss (owner, 2026-12-04): an active node that has lost the gateway, whose standby says (in a heartbeat sent after the loss, on both
 		// paths) that it reaches it and can take over, steps down; the standby then takes over through the rule for two standbys. If both have lost it, or the
 		// standby does not say, or the views are stale or one-sided, nothing changes: a common outage of the gateway must never leave the pair with no active node.
+		// A switchover asked for by an operator: the standby must be seen on both paths, say it is ready and that it reaches the gateway (what the active node's own
+		// gateway does is not the question: the node that takes over is). Nothing else decides it, and a node that has just changed role does not do it.
+		if in.Switchover && in.Peer.OnLink && in.Peer.OnSecond && !in.HoldDown && in.Peer.Role == Standby && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Ready && in.Peer.Fresh {
+			return Demote
+		}
 		if in.Peer.OnLink && in.Peer.OnSecond && !in.Gateway && !in.HoldDown && in.Peer.Role == Standby && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Ready && in.Peer.Fresh {
 			return Demote
 		}

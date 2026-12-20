@@ -34,6 +34,8 @@ type Wiring struct {
 	Fence func(ctx context.Context) error
 	// Relay, when set, makes the replication relay (relay.go) of the node run with the service.
 	Relay *RelaySetup
+	// Control, when set, makes the socket of the operator's commands (control.go) run with the service.
+	Control *ControlSetup
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -167,6 +169,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),
 			Peer: netip.AddrPortFrom(rt.Link.Peer, config.HASyncPort), Local: rt.Link.Local, OutSocket: w.Relay.OutSocket, InSocket: w.Relay.InSocket,
 			APIUID: w.Relay.APIUID, Logf: w.Logf}
+	}
+	if w.Control != nil {
+		svc.Control = &Control{Socket: w.Control.Socket, UID: w.Control.UID, Node: n, Logf: w.Logf}
 	}
 	return svc, cs, nil
 }
