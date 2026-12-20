@@ -8,7 +8,6 @@ package ocsp
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -18,8 +17,6 @@ import (
 	"net/url"
 	"slices"
 	"time"
-
-	xocsp "golang.org/x/crypto/ocsp"
 )
 
 const (
@@ -86,7 +83,7 @@ func BuildRequest(cert, issuer *x509.Certificate) ([]byte, error) {
 	if err := cert.CheckSignatureFrom(issuer); err != nil {
 		return nil, errors.New("ocsp: the issuer did not sign the certificate")
 	}
-	b, err := xocsp.CreateRequest(cert, issuer, &xocsp.RequestOptions{Hash: crypto.SHA1})
+	b, err := marshalRequest(cert, issuer)
 	if err != nil || len(b) > maxRequest {
 		return nil, errors.New("ocsp: the request could not be made")
 	}
@@ -99,28 +96,51 @@ func Identify(resp []byte, cert, issuer *x509.Certificate) (Result, error) {
 	if cert == nil || issuer == nil || len(resp) == 0 || len(resp) > MaxResponse {
 		return Result{}, errors.New("ocsp: no usable answer")
 	}
-	r, err := xocsp.ParseResponseForCert(resp, cert, issuer)
+	p, err := parseAnswer(resp, cert, issuer)
 	if err != nil {
 		return Result{}, errors.New("ocsp: the answer is not a valid answer about the certificate from its issuer")
 	}
-	// A certificate the authority signed is not for that reason a responder (RFC 6960 4.2.2.2): one that comes with the answer must have the OCSP signing usage, be
-	// valid when the answer was made, and not be the certificate the answer is about (whose key its holder has, revoked or not).
-	if rc := r.Certificate; rc != nil && !rc.Equal(issuer) {
-		if rc.Equal(cert) || !slices.Contains(rc.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning) || r.ThisUpdate.Before(rc.NotBefore) || r.ThisUpdate.After(rc.NotAfter) {
+	// The signer is the issuer, or a certificate the issuer signed that came with the answer (RFC 6960 4.2.2.2). A certificate the authority signed is not for
+	// that reason a responder: it must have the OCSP signing usage, be valid when the answer was made, and not be the certificate the answer is about (whose key
+	// its holder has, revoked or not).
+	signer := issuer
+	if rc := p.signer; rc != nil && !rc.Equal(issuer) {
+		if rc.Equal(cert) || !slices.Contains(rc.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning) || p.single.ThisUpdate.Before(rc.NotBefore) || p.single.ThisUpdate.After(rc.NotAfter) || rc.CheckSignatureFrom(issuer) != nil {
 			return Result{}, errors.New("ocsp: the answer is signed by a certificate that may not answer")
 		}
+		signer = rc
 	}
-	out := Result{ThisUpdate: r.ThisUpdate.UTC(), NextUpdate: r.NextUpdate.UTC()}
-	switch r.Status {
-	case xocsp.Good:
+	if p.keyID != nil {
+		key, kerr := publicKeyBytes(signer)
+		kh, _ := hashOf(oidSHA1, key)
+		if kerr != nil || !bytes.Equal(kh, p.keyID) {
+			return Result{}, errors.New("ocsp: the answer names another responder than the one that signed it")
+		}
+	}
+	if p.nameID != nil && !bytes.Equal(p.nameID, signer.RawSubject) {
+		return Result{}, errors.New("ocsp: the answer names another responder than the one that signed it")
+	}
+	if signer.CheckSignature(p.sigAlg, p.tbs, p.sig) != nil {
+		return Result{}, errors.New("ocsp: the answer's signature does not verify")
+	}
+	st, revokedAt, err := statusOf(p.single)
+	if err != nil {
+		return Result{}, err
+	}
+	this, next := p.single.ThisUpdate.UTC(), p.single.NextUpdate.UTC()
+	out := Result{ThisUpdate: this, NextUpdate: next}
+	if p.single.NextUpdate.IsZero() {
+		out.NextUpdate = time.Time{}
+	}
+	switch st {
+	case 0:
 		out.Status = Good
 		// a good answer must have an end the SBC can keep; a revoked one holds whatever it says (it may have none): it is not thrown away
-		if r.NextUpdate.IsZero() || !r.NextUpdate.After(r.ThisUpdate) || r.NextUpdate.Sub(r.ThisUpdate) > MaxLifetime {
+		if next.IsZero() || !next.After(this) || next.Sub(this) > MaxLifetime {
 			return Result{}, errors.New("ocsp: the answer's life is not usable")
 		}
-	case xocsp.Revoked:
-		out.Status = Revoked
-		out.RevokedAt = r.RevokedAt.UTC()
+	case 1:
+		out.Status, out.RevokedAt = Revoked, revokedAt.UTC()
 	default:
 		return Result{}, errors.New("ocsp: the responder does not know the certificate")
 	}

@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	xocsp "golang.org/x/crypto/ocsp"
-
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 )
 
@@ -39,7 +37,7 @@ func TestRefreshStagesAnAnswerForEachPinnedCertificate(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
 	u := responder(t, func() []byte {
-		return p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+		return p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
 	})
 	got := Refresh(context.Background(), []Source{srcFor(p, u)}, nil, now)
 	e := got["carrier"].Entries
@@ -51,7 +49,7 @@ func TestRefreshStagesAnAnswerForEachPinnedCertificate(t *testing.T) {
 func TestRefreshKeepsTheOldAnswerWhenTheResponderFails(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	good := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+	good := p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
 	up := true
 	u := responder(t, func() []byte {
 		if up {
@@ -73,7 +71,7 @@ func TestRefreshAsksAgainOnlyWhenTheAnswerIsOldEnoughOrFailed(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
 	asked := 0
-	good := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(12*time.Hour), p.ca, p.caKey)
+	good := p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(12*time.Hour), p.ca, p.caKey)
 	u := responder(t, func() []byte { asked++; return good })
 	first := Refresh(context.Background(), []Source{srcFor(p, u)}, nil, now)
 	Refresh(context.Background(), []Source{srcFor(p, u)}, first, now.Add(time.Hour))
@@ -89,7 +87,7 @@ func TestRefreshAsksAgainOnlyWhenTheAnswerIsOldEnoughOrFailed(t *testing.T) {
 func TestRefreshRefusesAnAnswerSignedByAStranger(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	forged, err := xocsp.CreateResponse(p.other, p.other, xocsp.Response{Status: xocsp.Good, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.otherK)
+	forged, err := MakeAnswer(p.other, p.other, AnswerSpec{Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.otherK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +122,11 @@ func TestPlanTheStateOfEachCertificate(t *testing.T) {
 		state  State
 		refuse string
 	}{
-		"good":              {p.respond(t, xocsp.Good, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), Valid, ""},
-		"stale":             {p.respond(t, xocsp.Good, now.Add(-7*time.Hour), now.Add(time.Hour), p.ca, p.caKey), Stale, ""},
-		"revoked":           {p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), Valid, "revoked"},
-		"ended":             {p.respond(t, xocsp.Good, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Expired, "expired"},
-		"ended and revoked": {p.respond(t, xocsp.Revoked, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Valid, "revoked"},
+		"good":              {p.respond(t, AnswerGood, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), Valid, ""},
+		"stale":             {p.respond(t, AnswerGood, now.Add(-7*time.Hour), now.Add(time.Hour), p.ca, p.caKey), Stale, ""},
+		"revoked":           {p.respond(t, AnswerRevoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), Valid, "revoked"},
+		"ended":             {p.respond(t, AnswerGood, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Expired, "expired"},
+		"ended and revoked": {p.respond(t, AnswerRevoked, now.Add(-8*time.Hour), now.Add(-time.Minute), p.ca, p.caKey), Valid, "revoked"},
 		"none":              {nil, Missing, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -146,7 +144,7 @@ func TestPlanTheStateOfEachCertificate(t *testing.T) {
 func TestPlanIgnoresAStagedAnswerThatDoesNotVerify(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	forged, err := xocsp.CreateResponse(p.other, p.other, xocsp.Response{Status: xocsp.Revoked, RevokedAt: now, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.otherK)
+	forged, err := MakeAnswer(p.other, p.other, AnswerSpec{Status: AnswerRevoked, RevokedAt: now, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.otherK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +246,7 @@ func TestSourcesAndStagedFilesAreReadStrictly(t *testing.T) {
 func TestTheKeyOfACertificateIsItsSerialInDecimal(t *testing.T) {
 	odd := newPKIWithSerial(t, 0xABC)
 	now := time.Now()
-	resp := odd.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), odd.ca, odd.caKey)
+	resp := odd.respond(t, AnswerRevoked, now.Add(-time.Hour), now.Add(7*time.Hour), odd.ca, odd.caKey)
 	d, _ := Plan([]Source{srcFor(odd, "http://x/")}, staged(odd, resp, now), nil, now)
 	if len(d.Refuse) != 1 || d.Refuse["carrier|2748"] != "revoked" {
 		t.Fatalf("got %v", d.Refuse)
@@ -261,8 +259,8 @@ func TestAnOlderAnswerPutBackIsIgnoredAndARevokedCertificateStaysRefused(t *test
 	p := newPKI(t)
 	now := time.Now()
 	src := []Source{srcFor(p, "http://x/")}
-	oldGood := p.respond(t, xocsp.Good, now.Add(-30*time.Hour), now.Add(100*time.Hour), p.ca, p.caKey)
-	revoked := p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
+	oldGood := p.respond(t, AnswerGood, now.Add(-30*time.Hour), now.Add(100*time.Hour), p.ca, p.caKey)
+	revoked := p.respond(t, AnswerRevoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
 	key := "carrier|" + p.leaf.SerialNumber.String()
 	d, mem := Plan(src, staged(p, revoked, now), nil, now)
 	if d.Refuse[key] != "revoked" {
@@ -285,8 +283,8 @@ func TestAGoodAnswerThatComesAfterARevokedOneDoesNotLiftIt(t *testing.T) {
 	now := time.Now()
 	src := []Source{srcFor(p, "http://x/")}
 	key := "carrier|" + p.leaf.SerialNumber.String()
-	_, mem := Plan(src, staged(p, p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
-	newer := p.respond(t, xocsp.Good, now, now.Add(7*time.Hour), p.ca, p.caKey)
+	_, mem := Plan(src, staged(p, p.respond(t, AnswerRevoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
+	newer := p.respond(t, AnswerGood, now, now.Add(7*time.Hour), p.ca, p.caKey)
 	if d, _ := Plan(src, staged(p, newer, now), mem, now.Add(time.Minute)); d.Refuse[key] != "revoked" {
 		t.Fatalf("%v", d.Refuse)
 	}
@@ -297,7 +295,7 @@ func TestAnAnswerThatWasSeenAndIsGoneRefusesThePeerAsAnEndedOneDoes(t *testing.T
 	now := time.Now()
 	src := []Source{srcFor(p, "http://x/")}
 	key := "carrier|" + p.leaf.SerialNumber.String()
-	good := p.respond(t, xocsp.Good, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
+	good := p.respond(t, AnswerGood, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey)
 	d, mem := Plan(src, staged(p, good, now), nil, now)
 	if len(d.Refuse) != 0 {
 		t.Fatalf("%v", d.Refuse)
@@ -312,7 +310,7 @@ func TestACertificateThatIsReplacedStartsAgainAndNeverSeenMeansFailOpen(t *testi
 	p := newPKI(t)
 	now := time.Now()
 	src := []Source{srcFor(p, "http://x/")}
-	_, mem := Plan(src, staged(p, p.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
+	_, mem := Plan(src, staged(p, p.respond(t, AnswerRevoked, now.Add(-time.Hour), now.Add(7*time.Hour), p.ca, p.caKey), now), nil, now)
 	// the file now holds another certificate: what was seen of the old one does not carry over
 	q := newPKIWithSerial(t, 99)
 	src2 := []Source{srcFor(q, "http://x/")}
@@ -351,7 +349,7 @@ func TestAResponderThatNeverAnswersDoesNotStarveTheNextContext(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { close(hang) }) // after the server's own cleanup was registered: it runs before it, and lets the handler go
-	good := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+	good := p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
 	fast := responder(t, func() []byte { return good })
 	a, b := srcFor(p, slow), srcFor(p, fast)
 	a.Context, b.Context = "aaa", "bbb"

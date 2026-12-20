@@ -3,6 +3,7 @@
 package ocsp
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	xocsp "golang.org/x/crypto/ocsp"
 )
 
 type pki struct {
@@ -70,12 +69,11 @@ func newPKIWithSerial(t *testing.T, serial int64) pki {
 // respond makes a signed answer about the leaf.
 func (p pki) respond(t *testing.T, status int, this, next time.Time, signer *x509.Certificate, key *ecdsa.PrivateKey) []byte {
 	t.Helper()
-	tpl := xocsp.Response{Status: status, SerialNumber: p.leaf.SerialNumber, ThisUpdate: this, NextUpdate: next}
-	if status == xocsp.Revoked {
+	tpl := AnswerSpec{Status: status, SerialNumber: p.leaf.SerialNumber, ThisUpdate: this, NextUpdate: next}
+	if status == AnswerRevoked {
 		tpl.RevokedAt = this.Add(-time.Minute)
-		tpl.RevocationReason = xocsp.KeyCompromise
 	}
-	b, err := xocsp.CreateResponse(p.ca, signer, tpl, key)
+	b, err := MakeAnswer(p.ca, signer, tpl, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +86,12 @@ func TestBuildRequestNamesTheCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := xocsp.ParseRequest(req)
+	serial, err := parseRequestSerial(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.SerialNumber.Cmp(p.leaf.SerialNumber) != 0 {
-		t.Fatalf("the request names serial %v", parsed.SerialNumber)
+	if serial.Cmp(p.leaf.SerialNumber) != 0 {
+		t.Fatalf("the request names serial %v", serial)
 	}
 }
 
@@ -110,7 +108,7 @@ func TestBuildRequestRefusesACertificateTheAuthorityDidNotSign(t *testing.T) {
 func TestVerifyGood(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	r, err := Verify(p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
+	r, err := Verify(p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +120,7 @@ func TestVerifyGood(t *testing.T) {
 func TestVerifyRevoked(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	r, err := Verify(p.respond(t, xocsp.Revoked, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
+	r, err := Verify(p.respond(t, AnswerRevoked, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +132,7 @@ func TestVerifyRevoked(t *testing.T) {
 func TestVerifyRefusesAnUnknownAnswer(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	if _, err := Verify(p.respond(t, xocsp.Unknown, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
+	if _, err := Verify(p.respond(t, AnswerUnknown, now.Add(-time.Minute), now.Add(4*time.Hour), p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
 		t.Fatal("an unknown answer was taken as one about the certificate")
 	}
 }
@@ -143,7 +141,7 @@ func TestVerifyRefusesAnAnswerSignedByAStranger(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
 	// signed by the other authority's key, naming the real one as issuer
-	b, err := xocsp.CreateResponse(p.other, p.other, xocsp.Response{Status: xocsp.Revoked, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), RevokedAt: now}, p.otherK)
+	b, err := MakeAnswer(p.other, p.other, AnswerSpec{Status: AnswerRevoked, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), RevokedAt: now}, p.otherK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +153,7 @@ func TestVerifyRefusesAnAnswerSignedByAStranger(t *testing.T) {
 func TestVerifyRefusesAnAnswerAboutAnotherCertificate(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	b, err := xocsp.CreateResponse(p.ca, p.ca, xocsp.Response{Status: xocsp.Good, SerialNumber: big.NewInt(99), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.caKey)
+	b, err := MakeAnswer(p.ca, p.ca, AnswerSpec{Status: AnswerGood, SerialNumber: big.NewInt(99), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.caKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +172,7 @@ func TestVerifyRefusesTimesThatCannotBeKept(t *testing.T) {
 		"too long":       {now.Add(-time.Minute), now.Add(MaxLifetime + 48*time.Hour)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Verify(p.respond(t, xocsp.Good, c.this, c.next, p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
+			if _, err := Verify(p.respond(t, AnswerGood, c.this, c.next, p.ca, p.caKey), p.leaf, p.ca, now); err == nil {
 				t.Fatal("answer taken")
 			}
 		})
@@ -275,7 +273,7 @@ func TestFetchRefusesAnAddressThatIsNotHTTP(t *testing.T) {
 func TestCheckRunsTheWholeExchange(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	answer := p.respond(t, xocsp.Good, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
+	answer := p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(6*time.Hour), p.ca, p.caKey)
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/ocsp-response")
 		_, _ = w.Write(answer)
@@ -291,7 +289,7 @@ func TestCheckRunsTheWholeExchange(t *testing.T) {
 func TestVerifyRefusesAnAnswerSignedByTheCertificateItIsAbout(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
-	b, err := xocsp.CreateResponse(p.ca, p.leaf, xocsp.Response{Certificate: p.leaf, Status: xocsp.Good, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.leafK)
+	b, err := MakeAnswer(p.ca, p.leaf, AnswerSpec{Certificate: p.leaf, Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, p.leafK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +321,7 @@ func TestVerifyTakesADelegatedResponderOnlyWithTheOCSPSigningUsageAndValidity(t 
 	} {
 		t.Run(name, func(t *testing.T) {
 			rc, rk := p.responder(t, c.usage, c.before, c.aft)
-			b, err := xocsp.CreateResponse(p.ca, rc, xocsp.Response{Certificate: rc, Status: xocsp.Good, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, rk)
+			b, err := MakeAnswer(p.ca, rc, AnswerSpec{Certificate: rc, Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour)}, rk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -340,12 +338,39 @@ func TestARevokedAnswerWithNoEndOrALongLifeIsStillTaken(t *testing.T) {
 	p := newPKI(t)
 	now := time.Now()
 	for name, next := range map[string]time.Time{"no end": {}, "long": now.Add(100 * 24 * time.Hour)} {
-		r, err := Identify(p.respond(t, xocsp.Revoked, now.Add(-time.Hour), next, p.ca, p.caKey), p.leaf, p.ca)
+		r, err := Identify(p.respond(t, AnswerRevoked, now.Add(-time.Hour), next, p.ca, p.caKey), p.leaf, p.ca)
 		if err != nil || r.Status != Revoked || r.State(now) != Valid {
 			t.Errorf("%s: %+v %v", name, r, err)
 		}
 	}
-	if _, err := Identify(p.respond(t, xocsp.Good, now.Add(-time.Hour), time.Time{}, p.ca, p.caKey), p.leaf, p.ca); err == nil {
+	if _, err := Identify(p.respond(t, AnswerGood, now.Add(-time.Hour), time.Time{}, p.ca, p.caKey), p.leaf, p.ca); err == nil {
 		t.Error("a good answer with no end was taken")
+	}
+}
+
+// An answer is read from the network: nothing a responder sends may panic the reader, whatever is cut or changed in a good answer.
+func TestMangledAnswersAreRefusedWithoutPanic(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	good := p.respond(t, AnswerGood, now.Add(-time.Minute), now.Add(time.Hour), p.ca, p.caKey)
+	if _, err := Identify(good, p.leaf, p.ca); err != nil {
+		t.Fatal(err)
+	}
+	for cut := 0; cut < len(good); cut++ {
+		if _, err := Identify(good[:cut], p.leaf, p.ca); err == nil {
+			t.Fatalf("a cut at %d was taken", cut)
+		}
+	}
+	for i := range good {
+		m := append([]byte(nil), good...)
+		m[i] ^= 0xff
+		if r, err := Identify(m, p.leaf, p.ca); err == nil && r.Status != Good {
+			t.Fatalf("a change at %d turned the answer into %+v", i, r)
+		}
+	}
+	for _, junk := range [][]byte{nil, {0x30}, {0x30, 0x80}, {0x30, 0x84, 0xff, 0xff, 0xff, 0xff}, bytes.Repeat([]byte{0x30, 0x82}, 100)} {
+		if _, err := Identify(junk, p.leaf, p.ca); err == nil {
+			t.Fatalf("%x was taken", junk)
+		}
 	}
 }

@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	xocsp "golang.org/x/crypto/ocsp"
-
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 )
@@ -46,11 +44,11 @@ func newOCSPRig(t *testing.T) *ocspRig {
 	lder, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(0xAB12), Subject: pkix.Name{CommonName: "peer"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour)}, ca, &lk.PublicKey, ck)
 	r.leaf, _ = x509.ParseCertificate(lder)
 	r.respond = func(status int) []byte {
-		tpl := xocsp.Response{Status: status, SerialNumber: r.leaf.SerialNumber, ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(12 * time.Hour)}
-		if status == xocsp.Revoked {
+		tpl := ocsp.AnswerSpec{Status: status, SerialNumber: r.leaf.SerialNumber, ThisUpdate: time.Now().Add(-time.Minute), NextUpdate: time.Now().Add(12 * time.Hour)}
+		if status == ocsp.AnswerRevoked {
 			tpl.RevokedAt = time.Now().Add(-time.Hour)
 		}
-		b, err := xocsp.CreateResponse(ca, ca, tpl, ck)
+		b, err := ocsp.MakeAnswer(ca, ca, tpl, ck)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,9 +59,9 @@ func newOCSPRig(t *testing.T) *ocspRig {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
-		st := xocsp.Good
+		st := ocsp.AnswerGood
 		if r.revoked {
-			st = xocsp.Revoked
+			st = ocsp.AnswerRevoked
 		}
 		w.Header().Set("Content-Type", "application/ocsp-response")
 		_, _ = w.Write(r.respond(st))
