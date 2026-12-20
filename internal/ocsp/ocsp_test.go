@@ -374,3 +374,86 @@ func TestMangledAnswersAreRefusedWithoutPanic(t *testing.T) {
 		}
 	}
 }
+
+// The clock decides what a delegated responder's certificate and an answer's dates are worth: they are the responder's own words.
+func TestAnExpiredResponderCertificateNoLongerSpeaksEvenForDatesInsideItsOldLife(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	rc, rk := p.responder(t, []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}, now.Add(-48*time.Hour), now.Add(-time.Hour))
+	for _, st := range []int{AnswerRevoked, AnswerGood} {
+		b, err := MakeAnswer(p.ca, rc, AnswerSpec{Status: st, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-2 * time.Hour), NextUpdate: now.Add(time.Hour), RevokedAt: now.Add(-3 * time.Hour), Certificate: rc}, rk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := identifyAt(b, p.leaf, p.ca, now); err == nil {
+			t.Fatalf("status %d: an expired responder's answer was taken", st)
+		}
+		if _, err := Verify(b, p.leaf, p.ca, now); err == nil {
+			t.Fatalf("status %d: Verify took it", st)
+		}
+	}
+}
+
+func TestAFutureDatedAnswerIsRefusedWhereTheClockIsKnown(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	b := p.respond(t, AnswerGood, now.Add(30*24*time.Hour), now.Add(31*24*time.Hour), p.ca, p.caKey)
+	if _, err := identifyAt(b, p.leaf, p.ca, now); err == nil {
+		t.Fatal("taken")
+	}
+}
+
+func TestARevokedAnswerWithATimeThatIsNotStrictStillRevokes(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	b := p.respond(t, AnswerRevoked, now.Add(-time.Minute), now.Add(time.Hour), p.ca, p.caKey)
+	// the revocation time becomes a form the strict reader does not take (fractional seconds); the signature is not over this change, so the answer is re-signed with it
+	b2, err := MakeAnswer(p.ca, p.ca, AnswerSpec{Status: AnswerRevoked, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), RevokedAt: now, BadRevocationTime: true}, p.caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b
+	r, err := Identify(b2, p.leaf, p.ca)
+	if err != nil || r.Status != Revoked {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestTwoAnswersAboutTheSameCertificateTakeTheRevokedOne(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	b, err := MakeAnswer(p.ca, p.ca, AnswerSpec{Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(time.Hour), AlsoRevoked: true, RevokedAt: now.Add(-time.Minute)}, p.caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Identify(b, p.leaf, p.ca); err == nil && r.Status == Good {
+		t.Fatalf("read as good: %+v", r)
+	}
+}
+
+func TestAnAnswerNeedsExactlyOneResponderName(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	for _, mode := range []int{ResponderNone, ResponderBoth} {
+		b, err := MakeAnswer(p.ca, p.ca, AnswerSpec{Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), Responder: mode}, p.caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Identify(b, p.leaf, p.ca); err == nil {
+			t.Fatalf("mode %d taken", mode)
+		}
+	}
+}
+
+func TestAResponderCertificateAfterAnotherOneInTheAnswerIsFound(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	rc, rk := p.responder(t, []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}, now.Add(-time.Hour), now.Add(time.Hour))
+	b, err := MakeAnswer(p.ca, rc, AnswerSpec{Status: AnswerGood, SerialNumber: p.leaf.SerialNumber, ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour), Certificate: rc, ExtraCertFirst: p.ca}, rk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Identify(b, p.leaf, p.ca); err != nil || r.Status != Good {
+		t.Fatalf("%+v %v", r, err)
+	}
+}

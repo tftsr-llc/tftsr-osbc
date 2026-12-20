@@ -262,7 +262,7 @@ func Plan(srcs []Source, staged map[string]Staged, mem Memory, now time.Time) (D
 			var res Result
 			taken := false
 			if iss := issuerOf(cert, r.cas); iss != nil && len(e.Response) > 0 {
-				if got, err := Identify(e.Response, cert, iss); err == nil && !got.ThisUpdate.Before(m.MaxThis) {
+				if got, err := identifyAt(e.Response, cert, iss, now); err == nil && !got.ThisUpdate.Before(m.MaxThis) {
 					res, taken = got, true
 				}
 			}

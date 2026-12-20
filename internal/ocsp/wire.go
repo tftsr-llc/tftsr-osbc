@@ -4,7 +4,6 @@ package ocsp
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha1" //nolint:gosec // names a certificate in a request (RFC 6960 4.1.1); the answer is trusted by its signature, not by this hash
 	"crypto/sha256"
 	"crypto/x509"
@@ -28,6 +27,9 @@ var (
 	oidSigRSA512   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}
 	oidSigEd25519  = asn1.ObjectIdentifier{1, 3, 101, 112}
 )
+
+// maxEmbedded is how many certificates an answer may bring.
+const maxEmbedded = 4
 
 type algID struct {
 	Algorithm  asn1.ObjectIdentifier
@@ -169,13 +171,13 @@ func marshalRequest(cert, issuer *x509.Certificate) ([]byte, error) {
 
 // parsedAnswer is an answer about one certificate whose signature is not yet checked.
 type parsedAnswer struct {
-	single singleResponse
-	signer *x509.Certificate // the certificate that came with the answer, or nil
-	tbs    []byte
-	sigAlg x509.SignatureAlgorithm
-	sig    []byte
-	nameID []byte // the responder's name, when it is named by name
-	keyID  []byte // the responder's key hash, when it is named by key
+	single  singleResponse
+	signers []*x509.Certificate // the certificates that came with the answer
+	tbs     []byte
+	sigAlg  x509.SignatureAlgorithm
+	sig     []byte
+	nameID  []byte // the responder's name, when it is named by name
+	keyID   []byte // the responder's key hash, when it is named by key
 }
 
 // parseAnswer reads an OCSP response and finds the single answer for cert under issuer. It does not check the signature.
@@ -195,23 +197,34 @@ func parseAnswer(resp []byte, cert, issuer *x509.Certificate) (*parsedAnswer, er
 	if !ok {
 		return nil, errors.New("the answer's signature algorithm is not taken")
 	}
+	// Every answer about the certificate is read, and the revoked one wins: an older "good" listed first cannot hide it.
 	var found *singleResponse
 	for i := range basic.TBS.Responses {
-		if sameCertID(basic.TBS.Responses[i].ID, cert, issuer) {
-			found = &basic.TBS.Responses[i]
-			break
+		r := &basic.TBS.Responses[i]
+		if !sameCertID(r.ID, cert, issuer) {
+			continue
+		}
+		if found == nil {
+			found = r
+		} else if st, _, err := statusOf(*r); err == nil && st == 1 {
+			found = r
 		}
 	}
 	if found == nil {
 		return nil, errors.New("the answer is not about the certificate")
 	}
+	hasN, hasK := len(basic.TBS.ResponderN.Bytes) > 0, len(basic.TBS.ResponderK.Bytes) > 0
+	if hasN == hasK {
+		return nil, errors.New("the answer must name its responder once")
+	}
 	p := &parsedAnswer{single: *found, tbs: basic.TBS.Raw, sigAlg: alg, sig: basic.Sig.RightAlign()}
-	if len(basic.Certs) > 0 {
-		c, err := x509.ParseCertificate(basic.Certs[0].FullBytes)
-		if err != nil {
-			return nil, errors.New("the responder's certificate cannot be read")
+	if len(basic.Certs) > maxEmbedded {
+		return nil, errors.New("the answer brings too many certificates")
+	}
+	for _, rv := range basic.Certs {
+		if c, err := x509.ParseCertificate(rv.FullBytes); err == nil { // one that cannot be read is not a candidate
+			p.signers = append(p.signers, c)
 		}
-		p.signer = c
 	}
 	if len(basic.TBS.ResponderN.Bytes) > 0 {
 		p.nameID = basic.TBS.ResponderN.Bytes
@@ -238,7 +251,8 @@ func statusOf(s singleResponse) (int, time.Time, error) {
 		// RevokedInfo is implicit: the bytes start with the time (a reason may follow)
 		var at time.Time
 		if _, err := asn1.UnmarshalWithParams(s.Status.Bytes, &at, "generalized"); err != nil {
-			return 1, time.Time{}, errors.New("the time of the revocation cannot be read")
+			// the signature has been checked: the answer says revoked, and only its time cannot be used
+			return 1, time.Time{}, nil
 		}
 		return 1, at, nil
 	case 2:
@@ -246,5 +260,3 @@ func statusOf(s singleResponse) (int, time.Time, error) {
 	}
 	return 0, time.Time{}, errors.New("the status cannot be read")
 }
-
-var _ crypto.Hash

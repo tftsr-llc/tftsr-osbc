@@ -93,6 +93,12 @@ func BuildRequest(cert, issuer *x509.Certificate) ([]byte, error) {
 // Identify checks that an answer is signed by issuer (or a responder it delegated to) and is about cert, and reads it; it does not look at its times. An answer
 // that is not good or revoked (the responder does not know the certificate) is an error: it says nothing about revocation.
 func Identify(resp []byte, cert, issuer *x509.Certificate) (Result, error) {
+	return identifyAt(resp, cert, issuer, time.Time{})
+}
+
+// identifyAt is Identify with a clock: when now is set, a delegated responder's certificate must be valid now as well as when the answer was made, and an answer dated
+// in the future is refused (the dates are the responder's own words, and a responder certificate that has ended no longer speaks).
+func identifyAt(resp []byte, cert, issuer *x509.Certificate, now time.Time) (Result, error) {
 	if cert == nil || issuer == nil || len(resp) == 0 || len(resp) > MaxResponse {
 		return Result{}, errors.New("ocsp: no usable answer")
 	}
@@ -100,28 +106,39 @@ func Identify(resp []byte, cert, issuer *x509.Certificate) (Result, error) {
 	if err != nil {
 		return Result{}, errors.New("ocsp: the answer is not a valid answer about the certificate from its issuer")
 	}
+	if !now.IsZero() && p.single.ThisUpdate.After(now.Add(skew)) {
+		return Result{}, errors.New("ocsp: the answer is dated in the future")
+	}
 	// The signer is the issuer, or a certificate the issuer signed that came with the answer (RFC 6960 4.2.2.2). A certificate the authority signed is not for
-	// that reason a responder: it must have the OCSP signing usage, be valid when the answer was made, and not be the certificate the answer is about (whose key
-	// its holder has, revoked or not).
-	signer := issuer
-	if rc := p.signer; rc != nil && !rc.Equal(issuer) {
-		if rc.Equal(cert) || !slices.Contains(rc.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning) || p.single.ThisUpdate.Before(rc.NotBefore) || p.single.ThisUpdate.After(rc.NotAfter) || rc.CheckSignatureFrom(issuer) != nil {
-			return Result{}, errors.New("ocsp: the answer is signed by a certificate that may not answer")
+	// that reason a responder: it must have the OCSP signing usage, be valid when the answer was made (and now), and not be the certificate the answer is about
+	// (whose key its holder has, revoked or not). Each certificate the answer brings is tried; the first that is allowed and whose signature verifies signs it.
+	signer := (*x509.Certificate)(nil)
+	for _, c := range append([]*x509.Certificate{issuer}, p.signers...) {
+		if c != issuer {
+			if c.Equal(issuer) {
+				c = issuer
+			} else if c.Equal(cert) || !slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning) || p.single.ThisUpdate.Before(c.NotBefore) || p.single.ThisUpdate.After(c.NotAfter) ||
+				(!now.IsZero() && (now.Before(c.NotBefore) || now.After(c.NotAfter))) || c.CheckSignatureFrom(issuer) != nil {
+				continue
+			}
 		}
-		signer = rc
-	}
-	if p.keyID != nil {
-		key, kerr := publicKeyBytes(signer)
-		kh, _ := hashOf(oidSHA1, key)
-		if kerr != nil || !bytes.Equal(kh, p.keyID) {
-			return Result{}, errors.New("ocsp: the answer names another responder than the one that signed it")
+		if p.keyID != nil {
+			key, kerr := publicKeyBytes(c)
+			kh, _ := hashOf(oidSHA1, key)
+			if kerr != nil || !bytes.Equal(kh, p.keyID) {
+				continue
+			}
+		}
+		if p.nameID != nil && !bytes.Equal(p.nameID, c.RawSubject) {
+			continue
+		}
+		if c.CheckSignature(p.sigAlg, p.tbs, p.sig) == nil {
+			signer = c
+			break
 		}
 	}
-	if p.nameID != nil && !bytes.Equal(p.nameID, signer.RawSubject) {
-		return Result{}, errors.New("ocsp: the answer names another responder than the one that signed it")
-	}
-	if signer.CheckSignature(p.sigAlg, p.tbs, p.sig) != nil {
-		return Result{}, errors.New("ocsp: the answer's signature does not verify")
+	if signer == nil {
+		return Result{}, errors.New("ocsp: the answer is not signed by the issuer or by a certificate that may answer")
 	}
 	st, revokedAt, err := statusOf(p.single)
 	if err != nil {
@@ -149,13 +166,11 @@ func Identify(resp []byte, cert, issuer *x509.Certificate) (Result, error) {
 
 // Verify is Identify for an answer that has just been fetched: it must also be current.
 func Verify(resp []byte, cert, issuer *x509.Certificate, now time.Time) (Result, error) {
-	out, err := Identify(resp, cert, issuer)
+	out, err := identifyAt(resp, cert, issuer, now)
 	if err != nil {
 		return Result{}, err
 	}
 	switch {
-	case out.ThisUpdate.After(now.Add(skew)):
-		return Result{}, errors.New("ocsp: the answer is dated in the future")
 	case out.Status == Revoked:
 		// a revoked answer is kept as it is: it is never an answer to be let go of
 	case !out.NextUpdate.After(now):

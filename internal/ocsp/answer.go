@@ -33,7 +33,22 @@ type AnswerSpec struct {
 	ByKey bool
 	// WrongIssuer makes the CertID name another issuer.
 	WrongIssuer bool
+	// BadRevocationTime writes the revocation time in a form a strict reader does not take.
+	BadRevocationTime bool
+	// AlsoRevoked adds a second answer about the same certificate, revoked (after the first).
+	AlsoRevoked bool
+	// Responder is ResponderName (the default), ResponderNone or ResponderBoth.
+	Responder int
+	// ExtraCertFirst is put before Certificate in the answer's certificates.
+	ExtraCertFirst *x509.Certificate
 }
+
+// How an answer names its responder.
+const (
+	ResponderName = iota
+	ResponderNone
+	ResponderBoth
+)
 
 func mustMarshal(v any) []byte {
 	b, err := asn1.Marshal(v)
@@ -67,20 +82,37 @@ func MakeAnswer(issuer, signer *x509.Certificate, tpl AnswerSpec, key crypto.Sig
 	if tpl.NextUpdate.IsZero() {
 		single.NextUpdate = time.Time{}
 	}
+	revokedStatus := func(bad bool) asn1.RawValue {
+		body := contentOf(mustMarshal(revokedInfo{Time: tpl.RevokedAt.UTC()}))
+		if bad {
+			body = append([]byte{0x18, 0x13}, []byte(tpl.RevokedAt.UTC().Format("20060102150405")+".000Z")...)
+		}
+		return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: body}
+	}
 	switch tpl.Status {
 	case AnswerGood:
 		single.Status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0}
 	case AnswerRevoked:
-		single.Status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: contentOf(mustMarshal(revokedInfo{Time: tpl.RevokedAt.UTC()}))}
+		single.Status = revokedStatus(tpl.BadRevocationTime)
 	default:
 		single.Status = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2}
 	}
 	rd := responseData{ProducedAt: time.Now().UTC(), Responses: []singleResponse{single}}
-	if tpl.ByKey {
+	if tpl.AlsoRevoked {
+		second := single
+		second.Status = revokedStatus(false)
+		rd.Responses = append(rd.Responses, second)
+	}
+	switch {
+	case tpl.Responder == ResponderNone:
+	case tpl.ByKey || tpl.Responder == ResponderBoth:
 		kb, _ := publicKeyBytes(signer)
 		kh, _ := hashOf(oidSHA1, kb)
 		rd.ResponderK = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: mustMarshal(kh)}
-	} else {
+		if tpl.Responder == ResponderBoth {
+			rd.ResponderN = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: signer.RawSubject}
+		}
+	default:
 		rd.ResponderN = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: signer.RawSubject}
 	}
 	tbs := mustMarshal(rd)
@@ -95,18 +127,19 @@ func MakeAnswer(issuer, signer *x509.Certificate, tpl AnswerSpec, key crypto.Sig
 	if err != nil {
 		return nil, err
 	}
-	basic := basicResponse{SigAlg: algID{Algorithm: alg}, Sig: asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}}
-	basicDER := mustMarshal(basic)
 	// the response data is spliced in as it was signed (its own encoding), and the certificates after the signature
 	var body []byte
 	body = append(body, tbs...)
 	body = append(body, mustMarshal(algID{Algorithm: alg})...)
 	body = append(body, mustMarshal(asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)})...)
 	if tpl.Certificate != nil {
-		certs := mustMarshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: tpl.Certificate.Raw})
+		raw := tpl.Certificate.Raw
+		if tpl.ExtraCertFirst != nil {
+			raw = append(append([]byte(nil), tpl.ExtraCertFirst.Raw...), raw...)
+		}
+		certs := mustMarshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: raw})
 		body = append(body, mustMarshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: certs})...)
 	}
-	_ = basicDER
 	basicFull := mustMarshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: body})
 	return mustMarshal(ocspResponse{Status: 0, Bytes: responseBytes{Type: oidBasicOCSP, Response: basicFull}}), nil
 }
