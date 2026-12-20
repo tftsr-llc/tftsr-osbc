@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,7 +35,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{root: t.TempDir(), pub: pub, priv: priv}
-	files := map[string]string{"repo/osbc-2.1.0.x86_64.rpm": "package one", "repo/kamailio-6.1.5.x86_64.rpm": "package two"}
+	files := map[string]string{"repo/osbc-2.1.0-1.x86_64.rpm": "package one", "repo/kamailio-6.1.5-1.x86_64.rpm": "package two"}
 	var list []File
 	for p, body := range files {
 		full := filepath.Join(r.root, p)
@@ -46,6 +47,7 @@ func newRig(t *testing.T) *rig {
 		}
 		list = append(list, File{Path: p, SHA256: sum([]byte(body)), Size: int64(len(body))})
 	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path }) // a map is not in order
 	r.m = Manifest{Format: 1, Product: "osbc", Version: "2.1.0", MinFrom: "2.0.0", Arch: "x86_64", Released: "2026-12-20", Files: list}
 	r.write(t)
 	return r
@@ -121,14 +123,14 @@ func TestATamperedManifestOrSignatureIsRefused(t *testing.T) {
 
 func TestAChangedPackageIsRefused(t *testing.T) {
 	r := newRig(t)
-	if err := os.WriteFile(filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm"), []byte("package ONE"), 0o644); err != nil { //nolint:gosec // a test tree
+	if err := os.WriteFile(filepath.Join(r.root, "repo/osbc-2.1.0-1.x86_64.rpm"), []byte("package ONE"), 0o644); err != nil { //nolint:gosec // a test tree
 		t.Fatal(err)
 	}
 	if _, err := Open(r.root, []ed25519.PublicKey{r.pub}); err == nil {
 		t.Error("a changed package was taken")
 	}
 	r = newRig(t)
-	if err := os.Remove(filepath.Join(r.root, "repo/kamailio-6.1.5.x86_64.rpm")); err != nil {
+	if err := os.Remove(filepath.Join(r.root, "repo/kamailio-6.1.5-1.x86_64.rpm")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(r.root, []ed25519.PublicKey{r.pub}); err == nil {
@@ -152,7 +154,7 @@ func TestALinkInTheRepositoryIsRefused(t *testing.T) {
 	if err := os.WriteFile(target, []byte("package one"), 0o644); err != nil { //nolint:gosec // a test file
 		t.Fatal(err)
 	}
-	p := filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm")
+	p := filepath.Join(r.root, "repo/osbc-2.1.0-1.x86_64.rpm")
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +307,7 @@ func TestAFifoInPlaceOfTheManifestDoesNotHangTheVerifier(t *testing.T) {
 
 func TestAFifoInPlaceOfAPackageDoesNotHangTheVerifier(t *testing.T) {
 	r := newRig(t)
-	p := filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm")
+	p := filepath.Join(r.root, "repo/osbc-2.1.0-1.x86_64.rpm")
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -326,10 +328,10 @@ func TestAFifoInPlaceOfAPackageDoesNotHangTheVerifier(t *testing.T) {
 
 func TestAFileSwappedBetweenTheCheckAndTheOpenIsRefused(t *testing.T) {
 	r := newRig(t)
-	p := filepath.Join(r.root, "repo/osbc-2.1.0.x86_64.rpm")
-	other := filepath.Join(r.root, "repo/kamailio-6.1.5.x86_64.rpm")
+	p := filepath.Join(r.root, "repo/osbc-2.1.0-1.x86_64.rpm")
+	other := filepath.Join(r.root, "repo/kamailio-6.1.5-1.x86_64.rpm")
 	between = func(name string) { // the medium changes under the reader: the package becomes a link to a listed file
-		if strings.HasSuffix(name, "osbc-2.1.0.x86_64.rpm") {
+		if strings.HasSuffix(name, "osbc-2.1.0-1.x86_64.rpm") {
 			_ = os.Remove(p)
 			_ = os.Symlink(other, p)
 		}
@@ -468,7 +470,7 @@ func TestStageCopiesExactlyWhatWasVerified(t *testing.T) {
 	}
 	// a medium that fails is not left behind
 	r2 := newRig(t)
-	if err := os.WriteFile(filepath.Join(r2.root, "repo/osbc-2.1.0.x86_64.rpm"), []byte("changed"), 0o644); err != nil { //nolint:gosec // a test tree
+	if err := os.WriteFile(filepath.Join(r2.root, "repo/osbc-2.1.0-1.x86_64.rpm"), []byte("changed"), 0o644); err != nil { //nolint:gosec // a test tree
 		t.Fatal(err)
 	}
 	d2 := filepath.Join(t.TempDir(), "stage")

@@ -57,6 +57,12 @@ type Manifest struct {
 	Arch     string `json:"arch"`
 	Released string `json:"released"`
 	Files    []File `json:"files"`
+
+	// what Open and Stage say of the medium they verified (not part of the document): the hash of the manifest and which key signed it
+	ManifestSHA256 string `json:"-"`
+	KeyID          string `json:"-"`
+
+	raw, sig []byte // the signed bytes and the signature, kept so a staged copy can be verified again
 }
 
 // Version is a release: three numbers.
@@ -107,16 +113,27 @@ func Sign(priv ed25519.PrivateKey, manifest []byte) []byte {
 
 // VerifySignature says nil when one of keys signed manifest.
 func VerifySignature(manifest, sig []byte, keys []ed25519.PublicKey) error {
+	_, err := verifySignature(manifest, sig, keys)
+	return err
+}
+
+// KeyID is a short name of a public key for records: the first 8 bytes of its SHA-256, in hex.
+func KeyID(k ed25519.PublicKey) string {
+	h := sha256.Sum256(k)
+	return hex.EncodeToString(h[:8])
+}
+
+func verifySignature(manifest, sig []byte, keys []ed25519.PublicKey) (string, error) {
 	if len(sig) != ed25519.SignatureSize {
-		return errors.New("upgrade: the medium has no valid signature")
+		return "", errors.New("upgrade: the medium has no valid signature")
 	}
 	msg := append([]byte(signContext), manifest...)
 	for _, k := range keys {
 		if len(k) == ed25519.PublicKeySize && ed25519.Verify(k, msg, sig) {
-			return nil
+			return KeyID(k), nil
 		}
 	}
-	return errors.New("upgrade: the signature is not one of a key this host trusts")
+	return "", errors.New("upgrade: the signature is not one of a key this host trusts")
 }
 
 // ParseManifest reads a manifest strictly: known fields only, one document, every value checked.
@@ -412,7 +429,8 @@ func check(r *os.Root, keys []ed25519.PublicKey) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, errors.New("upgrade: the medium is not signed")
 	}
-	if err := VerifySignature(mb, sb, keys); err != nil {
+	kid, err := verifySignature(mb, sb, keys)
+	if err != nil {
 		return Manifest{}, err
 	}
 	m, err := ParseManifest(mb)
@@ -422,6 +440,8 @@ func check(r *os.Root, keys []ed25519.PublicKey) (Manifest, error) {
 	if err := noExtras(r, m); err != nil {
 		return Manifest{}, err
 	}
+	h := sha256.Sum256(mb)
+	m.ManifestSHA256, m.KeyID, m.raw, m.sig = hex.EncodeToString(h[:]), kid, mb, sb
 	return m, nil
 }
 
@@ -448,6 +468,11 @@ func Open(root string, keys []ed25519.PublicKey) (Manifest, error) {
 // Stage verifies the medium and copies it into dest, a folder it makes (mode 0700, it must not exist): every package is read once, and the copy is the bytes that
 // were hashed. The install uses dest and never the medium. A medium that fails leaves nothing behind.
 func Stage(root string, keys []ed25519.PublicKey, dest string) (Manifest, error) {
+	return stageIf(root, keys, dest, nil)
+}
+
+// stageIf is Stage with a check of the verified manifest before anything is copied (is it for this host, does it fit).
+func stageIf(root string, keys []ed25519.PublicKey, dest string, pre func(Manifest) error) (Manifest, error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return Manifest{}, errors.New("upgrade: the medium cannot be opened")
@@ -457,6 +482,11 @@ func Stage(root string, keys []ed25519.PublicKey, dest string) (Manifest, error)
 	if err != nil {
 		return Manifest{}, err
 	}
+	if pre != nil {
+		if err := pre(m); err != nil {
+			return Manifest{}, err
+		}
+	}
 	if err := os.Mkdir(dest, 0o700); err != nil {
 		return Manifest{}, errors.New("upgrade: the staging folder cannot be made (it must not exist)")
 	}
@@ -464,10 +494,23 @@ func Stage(root string, keys []ed25519.PublicKey, dest string) (Manifest, error)
 		_ = os.RemoveAll(dest)
 		return Manifest{}, err
 	}
+	// the copy carries the signed manifest, so that it is verified again as it is when it is used (the way back)
+	dirs := map[string]bool{dest: true}
+	for name, b := range map[string][]byte{ManifestFile: m.raw, SignatureFile: m.sig} {
+		if err := writeSynced(filepath.Join(dest, name), b, 0o600); err != nil {
+			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+	}
 	for _, f := range m.Files {
 		p := filepath.Join(dest, filepath.FromSlash(f.Path))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+		for d := filepath.Dir(p); len(d) >= len(dest); d = filepath.Dir(d) {
+			dirs[d] = true
+			if d == dest {
+				break
+			}
 		}
 		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // inside the folder this function made
 		if err != nil {
@@ -484,7 +527,42 @@ func Stage(root string, keys []ed25519.PublicKey, dest string) (Manifest, error)
 			return fail(err)
 		}
 	}
+	dirs[filepath.Dir(dest)] = true
+	for d := range dirs { // the folders and the names in them must survive a power loss too
+		if err := syncDir(d); err != nil {
+			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+	}
 	return m, nil
+}
+
+// writeSynced writes a new file and makes it durable before it says so.
+func writeSynced(path string, b []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode) //nolint:gosec // inside a folder of ours
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// syncDir makes the names in a folder durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // a folder of ours
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // KeyOwner is the user id that must own the key folder and the key files (root). Tests of this package set it.

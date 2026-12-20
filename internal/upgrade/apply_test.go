@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package upgrade
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// host is a fake host that keeps what dnf and rpm would: the installed versions, changed by a transaction from a repository.
+type host struct {
+	t         *testing.T
+	log       []string
+	stage     string
+	iso       *rig
+	free      uint64
+	mounts    string
+	fail      map[string]error // a step (the first words of a command, or the name of a hook) that fails
+	healthy   []bool           // the answers of the health check, in order
+	audits    []string
+	resumed   int
+	restored  int
+	locked    int
+	installed map[string]string
+	skip      string // a package that a transaction leaves alone (an exclude in dnf.conf)
+	crashAt   string // a command at which the host loses power
+}
+
+type crash struct{}
+
+func (h *host) note(s string) { h.log = append(h.log, s) }
+
+// repoVersions is what the rpm files of a repository folder hold: name -> version-release.
+func repoVersions(t *testing.T, repo string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	ents, err := os.ReadDir(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if n, v, ok := parseRPMName(e.Name()); ok {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+func newHost(t *testing.T) *host {
+	t.Helper()
+	old := KeyOwner
+	t.Cleanup(func() { KeyOwner = old })
+	KeyOwner = uid()
+	h := &host{t: t, stage: filepath.Join(t.TempDir(), "state"), fail: map[string]error{}, free: 1 << 40, healthy: []bool{true},
+		installed: map[string]string{"osbc": "2.0.0-1", "kamailio": "6.1.4-1", "rtpengine": "26.3.1.4-1"}}
+	if err := os.Mkdir(h.stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.iso = newRig(t)
+	h.mounts = "36 1 7:0 / " + h.iso.root + " ro,nodev,nosuid,noexec,relatime - iso9660 /dev/loop0 ro\n"
+	// the release that runs now: kept as the real run keeps it, a staged copy of its own signed medium
+	old2 := &rig{root: t.TempDir(), pub: h.iso.pub, priv: h.iso.priv}
+	body := "old package"
+	if err := os.MkdirAll(filepath.Join(old2.root, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old2.root, "repo/osbc-2.0.0-1.x86_64.rpm"), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	old2.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01",
+		Files: []File{{Path: "repo/osbc-2.0.0-1.x86_64.rpm", SHA256: sum([]byte(body)), Size: int64(len(body))}}}
+	old2.write(t)
+	if _, err := Stage(old2.root, []ed25519.PublicKey{h.iso.pub}, filepath.Join(h.stage, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (h *host) env() Env {
+	return Env{
+		StageRoot: h.stage,
+		Run: func(name string, args ...string) ([]byte, error) {
+			c := name + " " + strings.Join(args, " ")
+			c = strings.TrimPrefix(c, "env SYSTEMD_OFFLINE=1 ") // dnf is run so that its scriptlets restart nothing
+			h.note(c)
+			if h.crashAt != "" && strings.HasPrefix(c, h.crashAt) {
+				panic(crash{})
+			}
+			for k, err := range h.fail {
+				if strings.HasPrefix(c, k) {
+					return nil, err
+				}
+			}
+			switch name {
+			case "rpm":
+				var names []string
+				for n := range h.installed {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				var sb strings.Builder
+				for _, n := range names {
+					sb.WriteString(n + " " + h.installed[n] + "\n")
+				}
+				return []byte(sb.String()), nil
+			case "env":
+				verb := args[2]
+				var repo string
+				for _, a := range args {
+					if strings.HasPrefix(a, "--repofrompath=osbc-upgrade,") {
+						repo = strings.TrimPrefix(a, "--repofrompath=osbc-upgrade,")
+					}
+				}
+				if verb == "downgrade" {
+					return nil, errors.New("no packages marked for downgrade") // what dnf says when nothing is lower
+				}
+				for n, v := range repoVersions(h.t, repo) {
+					if n != h.skip {
+						h.installed[n] = v
+					}
+				}
+			}
+			return nil, nil
+		},
+		Mountinfo: func() ([]byte, error) { return []byte(h.mounts), nil },
+		Resolve:   func(p string) (string, error) { return p, nil },
+		Free:      func(string) (uint64, error) { return h.free, nil },
+		Lock:      func() (func(), error) { h.locked++; return func() { h.locked-- }, nil },
+		Quiesce:   func() error { h.note("quiesce"); return h.fail["quiesce"] },
+		Drain:     func() error { h.note("drain"); return h.fail["drain"] },
+		Resume:    func() error { h.note("resume"); h.resumed++; return h.fail["resume"] },
+		SaveConfig: func() error {
+			h.note("save-config")
+			return h.fail["save-config"]
+		},
+		RestoreConfig: func() error { h.note("restore-config"); h.restored++; return h.fail["restore-config"] },
+		Check:         func() error { h.note("check"); return h.fail["check"] },
+		Restart:       func() error { h.note("restart"); return h.fail["restart"] },
+		Health: func() error {
+			h.note("health")
+			if h.crashAt == "health" {
+				panic(crash{})
+			}
+			ok := true
+			if len(h.healthy) > 0 {
+				ok, h.healthy = h.healthy[0], h.healthy[1:]
+			}
+			if !ok {
+				return errors.New("the self-test call failed")
+			}
+			return nil
+		},
+		Audit: func(event string, kv ...string) { h.audits = append(h.audits, event+" "+strings.Join(kv, " ")) },
+	}
+}
+
+func (h *host) keys() []ed25519.PublicKey { return []ed25519.PublicKey{h.iso.pub} }
+
+func (h *host) apply() error {
+	return Apply(h.iso.root, h.keys(), "2.0.0", "x86_64", h.env())
+}
+
+// applyCrashing runs Apply until the host loses power (the command named by crashAt), and says whether it did.
+func (h *host) applyCrashing(at string) (crashed bool) {
+	h.crashAt = at
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(crash); !ok {
+				panic(r)
+			}
+			crashed = true
+		}
+		h.crashAt = ""
+	}()
+	_ = h.apply()
+	return false
+}
+
+func (h *host) idx(prefix string) int {
+	for i, c := range h.log {
+		if strings.HasPrefix(c, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (h *host) auditHas(s string) bool {
+	return strings.Contains(strings.Join(h.audits, "\n"), s)
+}
+
+func (h *host) previousVersion() string {
+	m, err := openPrevious(h.stage, h.keys())
+	if err != nil {
+		return "ERR " + err.Error()
+	}
+	return m.Version
+}
+
+func TestAnUpgradeGoesInOrderAndKeepsThePreviousRelease(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil {
+		t.Fatalf("%v\n%v", err, h.log)
+	}
+	order := []string{"rpm -q", "quiesce", "drain", "save-config", "dnf upgrade", "rpm -q", "check", "restart", "health", "resume"}
+	last := -1
+	for _, p := range order {
+		i := -1
+		for j := last + 1; j < len(h.log); j++ {
+			if strings.HasPrefix(h.log[j], p) {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			t.Fatalf("%q is not in its place after %d: %v", p, last, h.log)
+		}
+		last = i
+	}
+	dnf := h.log[h.idx("dnf upgrade")]
+	for _, want := range []string{"-y", "--disablerepo=*", "--repofrompath=osbc-upgrade,", "--enablerepo=osbc-upgrade", "--disableexcludes=all", "--noplugins", "--refresh", "osbc", "kamailio"} {
+		if !strings.Contains(dnf, want) {
+			t.Errorf("dnf lacks %q: %s", want, dnf)
+		}
+	}
+	for _, c := range h.log {
+		if strings.Contains(c, h.iso.root) {
+			t.Errorf("the medium itself was given to a command: %s", c)
+		}
+		if strings.Contains(c, "sh -c") || strings.Contains(c, ";") {
+			t.Errorf("a shell: %s", c)
+		}
+	}
+	if h.installed["osbc"] != "2.1.0-1" || h.installed["kamailio"] != "6.1.5-1" {
+		t.Errorf("installed %v", h.installed)
+	}
+	if v := h.previousVersion(); v != "2.1.0" {
+		t.Errorf("previous is %s", v)
+	}
+	ents, _ := os.ReadDir(h.stage)
+	for _, e := range ents {
+		if e.Name() != "previous" {
+			t.Errorf("%s was left in the state folder", e.Name())
+		}
+	}
+	if h.locked != 0 {
+		t.Error("the lock was kept")
+	}
+	for _, ev := range []string{"upgrade-start", "upgrade-installed-after", "upgrade-done"} {
+		if !h.auditHas(ev) {
+			t.Errorf("no %s in %v", ev, h.audits)
+		}
+	}
+	if !h.auditHas("2.1.0") || !h.auditHas("osbc 2.1.0-1") {
+		t.Errorf("audit: %v", h.audits)
+	}
+}
+
+func TestAMediumThatIsNotMountedSafelyIsRefusedAndNothingChanges(t *testing.T) {
+	for name, mounts := range map[string]string{
+		"writable":                  "36 1 7:0 / ISO rw,nodev,nosuid,noexec - iso9660 /dev/loop0 rw\n",
+		"no nodev":                  "36 1 7:0 / ISO ro,nosuid,noexec - iso9660 /dev/loop0 ro\n",
+		"no nosuid":                 "36 1 7:0 / ISO ro,nodev,noexec - iso9660 /dev/loop0 ro\n",
+		"no noexec":                 "36 1 7:0 / ISO ro,nodev,nosuid - iso9660 /dev/loop0 ro\n",
+		"not a mount":               "36 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+		"a folder of another mount": "36 1 8:1 / /mnt rw,nodev,nosuid,noexec - ext4 /dev/sda1 rw\n",
+		"a bind of a writable fs":   "36 1 8:1 /x ISO ro,nodev,nosuid,noexec - ext4 /dev/sda1 rw\n",
+		"nothing":                   "",
+	} {
+		h := newHost(t)
+		h.mounts = strings.ReplaceAll(mounts, "ISO", h.iso.root)
+		if err := h.apply(); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+		if len(h.log) != 0 {
+			t.Errorf("%s: something ran: %v", name, h.log)
+		}
+		if !h.auditHas("upgrade-refused reason=mount") {
+			t.Errorf("%s: the refusal is not on record: %v", name, h.audits)
+		}
+	}
+	h := newHost(t) // a mount point written with escapes (a space) is read
+	h.mounts = "36 1 7:0 / " + strings.ReplaceAll(h.iso.root, " ", `\040`) + " ro,nodev,nosuid,noexec - iso9660 /dev/loop0 ro\n"
+	if err := h.apply(); err != nil {
+		t.Errorf("a good mount: %v", err)
+	}
+}
+
+func TestEveryRefusalIsOnRecordWithAReasonAndNoMessageText(t *testing.T) {
+	tamper := func(h *host) {
+		if err := os.WriteFile(filepath.Join(h.iso.root, "repo/osbc-2.1.0-1.x86_64.rpm"), []byte("changed"), 0o644); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		prep   func(h *host)
+		host   string
+		reason string // the event and the reason: a refusal, or a stop of an upgrade that had begun
+	}{
+		"a tampered package":   {tamper, "2.0.0", "medium"},
+		"another key":          {func(h *host) { h.iso.pub, _, _ = ed25519.GenerateKey(rand.Reader) }, "2.0.0", "medium"},
+		"a downgrade":          {func(h *host) {}, "2.2.0", "version"},
+		"a full disk":          {func(h *host) { h.free = 10 }, "2.0.0", "space"},
+		"no way back":          {func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) }, "2.0.0", "previous"},
+		"a running lock":       {func(h *host) {}, "2.0.0", "lock"},
+		"a quiesce refused":    {func(h *host) { h.fail["quiesce"] = errors.New("the active node of a pair at /secret/path") }, "2.0.0", "quiesce"},
+		"a configuration lost": {func(h *host) { h.fail["save-config"] = errors.New("disk") }, "2.0.0", "config"},
+	} {
+		h := newHost(t)
+		c.prep(h)
+		env := h.env()
+		if name == "a running lock" {
+			env.Lock = func() (func(), error) { return nil, errors.New("another upgrade is running") }
+		}
+		keys := []ed25519.PublicKey{h.iso.pub}
+		if name == "another key" {
+			keys = []ed25519.PublicKey{h.iso.pub}
+		}
+		if err := Apply(h.iso.root, keys, c.host, "x86_64", env); err == nil {
+			t.Errorf("%s: taken", name)
+			continue
+		}
+		event := "upgrade-refused"
+		if c.reason == "config" {
+			event = "upgrade-stopped" // the node was quiesced: it is the stop of an upgrade that began
+		}
+		if !h.auditHas(event + " reason=" + c.reason) {
+			t.Errorf("%s: %v", name, h.audits)
+		}
+		if h.auditHas("/secret/path") || h.auditHas(h.stage) {
+			t.Errorf("%s: a path reached the audit: %v", name, h.audits)
+		}
+	}
+}
+
+func TestAnUpgradeThatCannotBeRolledBackOrDoesNotFitIsRefusedFirst(t *testing.T) {
+	h := newHost(t)
+	if err := os.WriteFile(filepath.Join(h.stage, "previous/repo/osbc-2.0.0-1.x86_64.rpm"), []byte("tampered"), 0o644); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
+		t.Errorf("a tampered previous release was taken: %v", err)
+	}
+	h = newHost(t)                                   // a state folder others can write to
+	if err := os.Chmod(h.stage, 0o777); err != nil { //nolint:gosec // the test makes it writable
+		t.Fatal(err)
+	}
+	if err := h.apply(); err == nil || len(h.log) != 0 {
+		t.Errorf("a writable state folder was taken: %v", err)
+	}
+	h = newHost(t) // a parent that others can write to
+	parent := filepath.Dir(h.stage)
+	if err := os.Chmod(parent, 0o777); err != nil { //nolint:gosec // the test makes it writable
+		t.Fatal(err)
+	}
+	if err := h.apply(); err == nil || len(h.log) != 0 {
+		t.Errorf("a state folder under a writable folder was taken: %v", err)
+	}
+	_ = os.Chmod(parent, 0o700) //nolint:gosec // the test makes the folder writable
+}
+
+func TestThePreviousReleaseMustBeTheOneThatRuns(t *testing.T) {
+	h := newHost(t) // the host runs 2.0.0 but a different osbc is installed: the kept copy is not the way back
+	h.installed["osbc"] = "2.0.1-1"
+	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 || h.idx("dnf") >= 0 {
+		t.Errorf("a kept copy that is not the running release was taken: %v %v", err, h.log)
+	}
+	h = newHost(t) // the kept copy is another version than the host reports
+	if err := Apply(h.iso.root, h.keys(), "2.0.5", "x86_64", h.env()); err == nil || h.idx("quiesce") >= 0 {
+		t.Errorf("a kept copy of another version was taken: %v", err)
+	}
+}
+
+func TestAKeptCopyIsTrustedByTheHashItWasAcceptedWithEvenAfterAKeyRotation(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil { // 2.0.0 -> 2.1.0: previous is now 2.1.0, signed by the old key
+		t.Fatal(err)
+	}
+	// the next medium is signed by a new key; the old key is no longer trusted
+	newPub, newPriv, _ := ed25519.GenerateKey(rand.Reader)
+	next := newRig(t)
+	next.pub, next.priv = newPub, newPriv
+	next.m.Version, next.m.MinFrom = "2.2.0", "2.1.0"
+	next.m.Files = []File{{Path: "repo/osbc-2.2.0-1.x86_64.rpm"}, {Path: "repo/kamailio-6.1.6-1.x86_64.rpm"}} // osbc first: the bodies below follow it
+	for i, body := range []string{"package one", "package two"} {
+		if err := os.WriteFile(filepath.Join(next.root, next.m.Files[i].Path), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+		next.m.Files[i].SHA256, next.m.Files[i].Size = sum([]byte(body)), int64(len(body))
+	}
+	_ = os.Remove(filepath.Join(next.root, "repo/osbc-2.1.0-1.x86_64.rpm"))
+	_ = os.Remove(filepath.Join(next.root, "repo/kamailio-6.1.5-1.x86_64.rpm"))
+	next.write(t)
+	h.mounts = "36 1 7:0 / " + next.root + " ro,nodev,nosuid,noexec - iso9660 /dev/loop0 ro\n"
+	h.healthy = []bool{true}
+	h.log = nil
+	if err := Apply(next.root, []ed25519.PublicKey{newPub}, "2.1.0", "x86_64", h.env()); err != nil {
+		t.Fatalf("a key rotation blocks the upgrade: %v\n%v", err, h.log)
+	}
+	// a kept copy that was changed on the disk is still refused, whoever signed it
+	h2 := newHost(t)
+	if err := h2.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h2.stage, "previous/repo/osbc-2.1.0-1.x86_64.rpm"), []byte("tampered"), 0o644); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if _, err := openPrevious(h2.stage, nil); err == nil {
+		t.Error("a changed kept copy was trusted")
+	}
+}
+
+func TestAnActiveNodeThatCannotBeQuiescedIsNotUpgraded(t *testing.T) {
+	h := newHost(t)
+	h.fail["quiesce"] = errors.New("the active node of a pair is not quiesced")
+	if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.idx("restart") >= 0 || h.resumed != 0 {
+		t.Errorf("%v %v", err, h.log)
+	}
+	if _, err := os.Stat(filepath.Join(h.stage, journalFile)); err == nil {
+		t.Error("a journal of an upgrade that never began was left")
+	}
+}
+
+func TestAFailedHealthCheckRollsBackToTheKeptReleaseAndResumesOnlyWhenHealthy(t *testing.T) {
+	h := newHost(t)
+	h.healthy = []bool{false, true}
+	err := h.apply()
+	if err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("%v", err)
+	}
+	if h.installed["osbc"] != "2.0.0-1" || h.restored != 1 || h.resumed != 1 {
+		t.Errorf("installed %v restored %d resumed %d: %v", h.installed, h.restored, h.resumed, h.log)
+	}
+	if h.idx("dnf downgrade") >= 0 {
+		t.Error("the rollback used downgrade, which fails when nothing is lower")
+	}
+	if v := h.previousVersion(); v != "2.0.0" {
+		t.Errorf("previous: %s", v)
+	}
+	if _, err := os.Stat(filepath.Join(h.stage, journalFile)); err == nil {
+		t.Error("the journal was kept after a rollback that worked")
+	}
+}
+
+func TestAPackageTransactionThatFailsBeforeChangingAnythingEndsHealthyAndResumed(t *testing.T) {
+	h := newHost(t)
+	h.fail["dnf upgrade"] = errors.New("depsolve failed") // nothing is installed: there is nothing lower to go back to
+	err := h.apply()
+	if err == nil || !strings.Contains(err.Error(), "rolled back") || h.resumed != 1 {
+		t.Fatalf("%v resumed %d: %v", err, h.resumed, h.log)
+	}
+}
+
+func TestAPartialTransactionOrASkippedPackageIsPutRight(t *testing.T) {
+	h := newHost(t)
+	h.skip = "kamailio" // an exclude in dnf.conf: the transaction ends well and kamailio did not move
+	err := h.apply()
+	if err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("a package that did not move was taken: %v", err)
+	}
+	if h.idx("restart") >= 0 && h.idx("restart") < h.idx("dnf distro-sync") {
+		t.Errorf("the new release was restarted with a package missing: %v", h.log)
+	}
+	if h.installed["osbc"] != "2.0.0-1" {
+		t.Errorf("osbc stayed on the new release: %v", h.installed)
+	}
+	if v := h.previousVersion(); v != "2.0.0" {
+		t.Errorf("previous: %s", v)
+	}
+}
+
+func TestABadConfigurationRollsBackBeforeAnyRestart(t *testing.T) {
+	h := newHost(t)
+	h.fail["check"] = errors.New("it failed")
+	err := h.apply()
+	if err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("%v", err)
+	}
+	down := h.idx("dnf distro-sync")
+	first := h.idx("restart")
+	if down < 0 || (first >= 0 && first < down) {
+		t.Errorf("the new release was restarted before the way back: %v", h.log)
+	}
+}
+
+func TestARollbackThatFailsLeavesTheNodeQuiescedAndTheJournalForRecovery(t *testing.T) {
+	h := newHost(t)
+	h.healthy = []bool{false, false}
+	err := h.apply()
+	if err == nil || !strings.Contains(err.Error(), "NOT rolled back") {
+		t.Fatalf("%v", err)
+	}
+	if h.resumed != 0 || !h.auditHas("rollback-failed") {
+		t.Errorf("resumed %d audits %v", h.resumed, h.audits)
+	}
+	if _, err := os.Stat(filepath.Join(h.stage, journalFile)); err != nil {
+		t.Error("no journal is left to recover from")
+	}
+	// the next upgrade is refused until the node is recovered
+	h.healthy = []bool{true}
+	if err := h.apply(); err == nil || !h.auditHas("upgrade-refused reason=unfinished") {
+		t.Errorf("an upgrade went on top of an unfinished one: %v", err)
+	}
+	// and recovery puts the node right
+	if err := Recover(h.keys(), h.env()); err != nil {
+		t.Fatalf("recover: %v\n%v", err, h.log)
+	}
+	if h.installed["osbc"] != "2.0.0-1" || h.resumed != 1 {
+		t.Errorf("installed %v resumed %d", h.installed, h.resumed)
+	}
+	if _, err := os.Stat(filepath.Join(h.stage, journalFile)); err == nil {
+		t.Error("the journal was kept after recovery")
+	}
+	if err := Recover(h.keys(), h.env()); err == nil {
+		t.Error("recovery with nothing to recover from was taken")
+	}
+}
+
+func TestAPowerLossInTheMiddleOfAnUpgradeIsRecoveredByARollback(t *testing.T) {
+	for _, at := range []string{"dnf upgrade", "health"} {
+		h := newHost(t)
+		if !h.applyCrashing(at) {
+			t.Fatalf("%s: no crash", at)
+		}
+		if err := h.apply(); err == nil {
+			t.Errorf("%s: an upgrade went on top of a half one", at)
+		}
+		if err := Recover(h.keys(), h.env()); err != nil {
+			t.Fatalf("%s: %v\n%v", at, err, h.log)
+		}
+		if h.installed["osbc"] != "2.0.0-1" || h.resumed != 1 || h.previousVersion() != "2.0.0" {
+			t.Errorf("%s: installed %v resumed %d previous %s", at, h.installed, h.resumed, h.previousVersion())
+		}
+	}
+}
+
+func TestAPowerLossAfterTheHealthCheckFinishesTheUpgradeInsteadOfUndoingIt(t *testing.T) {
+	h := newHost(t)
+	env := h.env()
+	env.Resume = func() error { panic(crash{}) } // the host dies as the node is resumed
+	func() {
+		defer func() { _ = recover() }()
+		_ = Apply(h.iso.root, h.keys(), "2.0.0", "x86_64", env)
+	}()
+	if err := Recover(h.keys(), h.env()); err != nil {
+		t.Fatalf("%v\n%v", err, h.log)
+	}
+	if h.installed["osbc"] != "2.1.0-1" || h.resumed != 1 || h.previousVersion() != "2.1.0" {
+		t.Errorf("installed %v resumed %d previous %s", h.installed, h.resumed, h.previousVersion())
+	}
+}
+
+func TestAPowerLossBetweenTheTwoRenamesOfTheRotationLeavesAWayBack(t *testing.T) {
+	h := newHost(t)
+	rotateHook = func() { panic(crash{}) } // between previous -> previous.old and staging -> previous
+	t.Cleanup(func() { rotateHook = nil })
+	func() {
+		defer func() { _ = recover() }()
+		_ = h.apply()
+	}()
+	rotateHook = nil
+	if err := Recover(h.keys(), h.env()); err != nil {
+		t.Fatalf("%v\n%v", err, h.log)
+	}
+	if v := h.previousVersion(); v != "2.1.0" {
+		t.Errorf("previous: %s", v)
+	}
+	for _, n := range []string{"previous.old", "staging"} {
+		if _, err := os.Stat(filepath.Join(h.stage, n)); err == nil {
+			t.Errorf("%s was left", n)
+		}
+	}
+}
+
+func TestOnlyOneUpgradeRunsAtATime(t *testing.T) {
+	h := newHost(t)
+	env := h.env()
+	env.Lock = func() (func(), error) { return nil, errors.New("another upgrade is running") }
+	if err := Apply(h.iso.root, h.keys(), "2.0.0", "x86_64", env); err == nil || len(h.log) != 0 {
+		t.Errorf("%v %v", err, h.log)
+	}
+}
+
+func TestADowngradeOrADevelopmentHostIsRefusedBeforeAnythingRuns(t *testing.T) {
+	h := newHost(t)
+	for _, cur := range []string{"2.1.0", "2.2.0", "dev", "1.0.0"} {
+		if err := Apply(h.iso.root, h.keys(), cur, "x86_64", h.env()); err == nil {
+			t.Errorf("%s was upgraded", cur)
+		}
+	}
+	if len(h.log) != 0 {
+		t.Errorf("%v", h.log)
+	}
+}
+
+// Calls that did not end in time change nothing yet: the node goes back to taking calls and nothing was installed or downgraded.
+func TestCallsThatDoNotEndInTimeStopTheUpgradeBeforeAnythingIsInstalled(t *testing.T) {
+	h := newHost(t)
+	h.fail["drain"] = errors.New("calls are still up")
+	if err := h.apply(); err == nil {
+		t.Fatal("taken")
+	}
+	if h.idx("dnf") >= 0 || h.resumed != 1 {
+		t.Errorf("resumed %d: %v", h.resumed, h.log)
+	}
+}
+
+func TestTheNamesOfPackagesAreReadFromTheirFiles(t *testing.T) {
+	for in, want := range map[string]string{
+		"osbc-2.1.0-1.x86_64.rpm":         "osbc 2.1.0-1",
+		"kamailio-6.1.5-1.el9.x86_64.rpm": "kamailio 6.1.5-1.el9",
+		"rtpengine-26.3.1.5-2.x86_64.rpm": "rtpengine 26.3.1.5-2",
+		"kamailio-tls-6.1.5-1.x86_64.rpm": "",
+		"osbc-2.1.0.x86_64.rpm":           "",
+		"repomd.xml":                      "",
+		"../osbc-2.1.0-1.x86_64.rpm":      "",
+		"unrelated-1.0-1.x86_64.rpm":      "",
+	} {
+		n, v, ok := parseRPMName(in)
+		got := ""
+		if ok {
+			got = n + " " + v
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
