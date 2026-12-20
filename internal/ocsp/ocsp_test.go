@@ -42,7 +42,9 @@ func mk(t *testing.T, tpl, parent *x509.Certificate, pk *ecdsa.PrivateKey, signe
 	return c
 }
 
-func newPKI(t *testing.T) pki {
+func newPKI(t *testing.T) pki { return newPKIWithSerial(t, 42) }
+
+func newPKIWithSerial(t *testing.T, serial int64) pki {
 	t.Helper()
 	key := func() *ecdsa.PrivateKey {
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -57,7 +59,7 @@ func newPKI(t *testing.T) pki {
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature}
 	p.ca = mk(t, catpl, catpl, p.caKey, p.caKey)
 	p.leafK = key()
-	p.leaf = mk(t, &x509.Certificate{SerialNumber: big.NewInt(42), Subject: pkix.Name{CommonName: "peer"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}, p.ca, p.leafK, p.caKey)
+	p.leaf = mk(t, &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "peer"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}, p.ca, p.leafK, p.caKey)
 	p.otherK = key()
 	otpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "other ca"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}

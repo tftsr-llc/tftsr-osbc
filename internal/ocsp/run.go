@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -206,12 +207,17 @@ func Plan(srcs []Source, staged map[string]Staged, now time.Time) Decision {
 				if iss := issuerOf(cert, r.cas); iss != nil {
 					if res, err := Identify(e.Response, cert, iss); err == nil {
 						cs.State, cs.Status, cs.NextUpdate = res.State(now), res.Status, res.NextUpdate
-						key := s.Context + "|" + strings.ToLower(cert.SerialNumber.Text(16))
+						why := ""
 						switch {
 						case res.Status == Revoked:
-							d.Refuse[key] = "revoked"
+							why = "revoked"
 						case cs.State == Expired:
-							d.Refuse[key] = "expired"
+							why = "expired"
+						}
+						for _, k := range tableKeys(s.Context, cert.SerialNumber) {
+							if why != "" {
+								d.Refuse[k] = why
+							}
 						}
 					}
 				}
@@ -226,6 +232,17 @@ func Plan(srcs []Source, staged map[string]Staged, now time.Time) Decision {
 		return d.Certs[i].Name < d.Certs[j].Name
 	})
 	return d
+}
+
+// tableKeys are the keys under which a certificate is looked up: the context and the serial in lower case hex. The signalling service may write a serial as
+// whole bytes (a leading 0 for an odd number of digits), so both writings are keys.
+func tableKeys(context string, serial *big.Int) []string {
+	h := strings.ToLower(serial.Text(16))
+	keys := []string{context + "|" + h}
+	if len(h)%2 == 1 {
+		keys = append(keys, context+"|0"+h)
+	}
+	return keys
 }
 
 // current lists the table's entries as the signalling service holds them.

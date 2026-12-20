@@ -243,3 +243,18 @@ func TestSourcesAndStagedFilesAreReadStrictly(t *testing.T) {
 		t.Fatal("a context name that is a path was written")
 	}
 }
+
+// The signalling service writes a serial as whole bytes (an odd number of digits has a leading 0) and Go writes none: both are refused, so that neither way of
+// writing a serial lets a revoked certificate pass.
+func TestASerialWithAnOddNumberOfDigitsIsRefusedWrittenBothWays(t *testing.T) {
+	p := newPKI(t)
+	now := time.Now()
+	odd := newPKIWithSerial(t, 0xABC)
+	src := []Source{srcFor(odd, "http://x/")}
+	resp := odd.respond(t, xocsp.Revoked, now.Add(-time.Hour), now.Add(7*time.Hour), odd.ca, odd.caKey)
+	d := Plan(src, staged(odd, resp, now), now)
+	if d.Refuse["carrier|abc"] != "revoked" || d.Refuse["carrier|0abc"] != "revoked" || len(d.Refuse) != 2 {
+		t.Fatalf("got %v", d.Refuse)
+	}
+	_ = p
+}
