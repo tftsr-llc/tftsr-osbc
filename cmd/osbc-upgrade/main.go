@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Command osbc-upgrade checks an upgrade medium (docs/UPGRADE.md). This slice only verifies: it reads a mounted ISO, checks its signature against the keys of the
-// host and its packages against the manifest, and says whether it may upgrade this host. It changes nothing.
+// Command osbc-upgrade upgrades this SBC from a mounted ISO (docs/UPGRADE.md); the SBC never fetches software.
+//
+//	osbc-upgrade verify  -iso DIR [-keys DIR]                            checks the medium and says whether it may upgrade this host; changes nothing
+//	osbc-upgrade apply   -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls]   (root)
+//	osbc-upgrade recover [-keys DIR] [-state-dir DIR]                    finishes or undoes an upgrade that did not end (root)
 package main
 
 import (
@@ -9,50 +12,127 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"runtime"
+	"strconv"
+	"strings"
+	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
-// DefaultKeys is where the host keeps the keys it trusts: part of the installed image, never fetched.
-const DefaultKeys = "/etc/osbc/upgrade-keys"
+const (
+	// DefaultKeys is where the host keeps the keys it trusts: part of the installed image, never fetched.
+	DefaultKeys = "/etc/osbc/upgrade-keys"
+	// DefaultStateDir holds the kept release, the staged copy, the saved configuration and the journal.
+	DefaultStateDir = "/var/lib/osbc-upgrade"
+	defaultConfig   = "/var/lib/osbc/config"
+	maxDrainWait    = 24 * time.Hour
+)
+
+// programs are the only programs this tool runs, by absolute path: nothing is found through PATH.
+var programs = map[string]string{
+	"rpm": "/usr/bin/rpm", "env": "/usr/bin/env", "dnf": "/usr/bin/dnf", "systemctl": "/usr/bin/systemctl",
+	"kamcmd": "/usr/sbin/kamcmd", "kamailio": "/usr/sbin/kamailio", "osbc-render": "/usr/sbin/osbc-render",
+}
 
 // host is what this run knows of the host.
 type host struct {
 	version string
 	arch    string
+	euid    int
+	// newEnv makes the environment of an upgrade on this host.
+	newEnv func(stateDir string, drainWait time.Duration, dropCalls bool) upgrade.Env
 }
 
 func thisHost() host {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-	return host{version: buildinfo.Version, arch: arch}
+	return host{version: buildinfo.Version, arch: arch, euid: os.Geteuid(), newEnv: realEnv}
+}
+
+func realEnv(stateDir string, drainWait time.Duration, dropCalls bool) upgrade.Env {
+	return newEnv(options{
+		Root: "/", StageRoot: stateDir, ConfigDir: defaultConfig, DrainWait: drainWait, DropCalls: dropCalls,
+		Run: upgrade.ExecRun(programs, os.Stderr), RPC: binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second),
+		HAOwner: haOwner, Now: time.Now, Sleep: time.Sleep, Out: os.Stdout,
+	})
+}
+
+// haOwner is the user id of the HA service (its status file is believed only when that user wrote it).
+func haOwner() (int, error) {
+	u, err := user.Lookup("osbc-ha")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(u.Uid)
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, thisHost())) }
 
 func run(args []string, stdout, stderr io.Writer, h host) int {
-	if len(args) == 0 || args[0] != "verify" {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR]")
+	usage := func() int {
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] | recover [-keys DIR] [-state-dir DIR]")
 		return 2
 	}
-	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	if len(args) == 0 {
+		return usage()
+	}
+	verb := args[0]
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	iso := fs.String("iso", "", "the mounted medium")
-	keyDir := fs.String("keys", DefaultKeys, "the folder of the public keys this host trusts")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *iso == "" {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR]")
-		return 2
+	var iso, keyDir, stateDir string
+	var wait time.Duration
+	var drop bool
+	keys := fs.String("keys", DefaultKeys, "the folder of the public keys this host trusts")
+	switch verb {
+	case "verify":
+		fs.StringVar(&iso, "iso", "", "the mounted medium")
+	case "apply":
+		fs.StringVar(&iso, "iso", "", "the mounted medium")
+		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
+		fs.DurationVar(&wait, "drain-wait", 10*time.Minute, "how long to wait for calls to end")
+		fs.BoolVar(&drop, "drop-calls", false, "end the calls that are left when the wait is over (without it the upgrade stops)")
+	case "recover":
+		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
+	default:
+		return usage()
 	}
-	keys, problems := upgrade.LoadKeys(*keyDir)
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && iso == "") || wait < 0 || wait > maxDrainWait {
+		return usage()
+	}
+	keyDir = *keys
+	if (verb == "apply" || verb == "recover") && h.euid != 0 {
+		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", verb, "is run as root")
+		return 1
+	}
+	trusted, problems := upgrade.LoadKeys(keyDir)
 	for _, p := range problems {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", p)
 	}
-	if len(keys) == 0 {
+	if len(trusted) == 0 {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade: no key this host trusts was found: nothing can be verified")
 		return 1
 	}
-	m, err := upgrade.Open(*iso, keys)
+	switch verb {
+	case "apply":
+		if err := upgrade.Apply(iso, trusted, h.version, h.arch, h.newEnv(stateDir, wait, drop)); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, "the upgrade is done and the node takes calls again")
+		return 0
+	case "recover":
+		if err := upgrade.Recover(trusted, h.newEnv(stateDir, 0, false)); err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, "the unfinished upgrade is recovered and the node takes calls again")
+		return 0
+	}
+	m, err := upgrade.Open(iso, trusted)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 		return 1
