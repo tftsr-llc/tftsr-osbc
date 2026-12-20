@@ -221,6 +221,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	msrpFile := fs.String("msrp-status-file", "/run/osbc-msrp/status.json", "the status of the MSRP relay (osbc-msrp), from which the msrp.* alarms are raised when the configuration has an msrp section")
 	haFile := fs.String("ha-status-file", "/run/osbc-ha/status.json", "the conditions of the HA service (osbc-ha), from which the ha.* alarms are raised on a node in a pair")
 	haUser := fs.String("ha-user", "osbc-ha", "the user of the HA service: the replication of the configuration talks to the programs of that user only (empty: no replication)")
+	haCtlSock := fs.String("ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha takes the switchover command")
 	haSyncSock := fs.String("ha-sync-socket", "/run/osbc-ha-sync/sync.sock", "the socket on which osbc-ha takes this service's offers for the standby")
 	replicaSock := fs.String("replica-socket", "/run/osbc-replica/replica.sock", "the socket this service serves to osbc-ha for what the active node pushes to this node when it is the standby")
 	sigFile := fs.String("sigstatus-file", sigstatus.DefaultFile, "the state of the signalling service and the media relay, published by osbc-sigstatus (alarms are raised from it)")
@@ -383,7 +384,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -838,5 +839,29 @@ func haStatus(cs *cfgstore.Store, path string) func() ([]alarm.Condition, bool, 
 		}
 		conds, err := ha.ReadStatus(path, time.Now())
 		return conds, true, err
+	}
+}
+
+// switchoverOf is how the API asks the HA service of this node to hand the role to its standby: through the control socket the service serves for the management
+// service's user. It is nil when the HA user is not set. A host whose running configuration has no pair, and a user that cannot be trusted (root, the unmapped
+// user), are refused without the socket being touched.
+func switchoverOf(running func() (config.Config, bool), sock, haUser string, uidOf func(string) (int, error), ask func(ctx context.Context, path string, uid int) error) func(context.Context) error {
+	if haUser == "" {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		if c, ok := running(); !ok || c.HA == nil {
+			return &api.SwitchRefused{Reason: "this host is not configured as a node of a pair"}
+		}
+		uid, err := uidOf(haUser)
+		if err != nil || uid <= 0 || uid == 65534 || uid == os.Geteuid() {
+			return errors.New("the HA user is not one that can be trusted")
+		}
+		err = ask(ctx, sock, uid)
+		var re *ha.SyncRefused
+		if errors.As(err, &re) && !strings.HasPrefix(re.Reason, "timed out") && !strings.HasPrefix(re.Reason, "busy") {
+			return &api.SwitchRefused{Reason: re.Reason} // the node's own answer; a time-out or a busy socket may still be carried out, and is not a refusal
+		}
+		return err
 	}
 }

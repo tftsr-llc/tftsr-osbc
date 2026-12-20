@@ -27,6 +27,8 @@ type Service struct {
 	Logf   func(format string, args ...any)
 	// Relay, if set, runs with the service (it carries the replication of the configuration; it does not take part in the decisions).
 	Relay *Relay
+	// Control, if set, serves the operator's commands (a switchover) with the service.
+	Control *Control
 	// Sessions, if set, probes the session database of the peer on a loop of its own (SetSessionsWritable tells the node what it found).
 	Sessions func(ctx context.Context) error
 }
@@ -53,6 +55,23 @@ func (s *Service) Run(ctx context.Context) error {
 		go func() { defer close(relayDone); s.Relay.Keep(ctx) }() // it stops with the signal to stop: a node that is handing over pushes nothing more
 	} else {
 		close(relayDone)
+	}
+	controlDone := make(chan struct{})
+	if s.Control != nil {
+		go func() {
+			defer close(controlDone)
+			for ctx.Err() == nil { // a socket that cannot be made is not a reason to stop failing over: it is tried again
+				if err := s.Control.Run(ctx); err != nil && ctx.Err() == nil {
+					s.Logf("osbc-ha: the control socket: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(retryRelayFor):
+				}
+			}
+		}()
+	} else {
+		close(controlDone)
 	}
 	sessionsDone := make(chan struct{})
 	pctx, pcancel := context.WithCancel(ctx) // the probe ends with the loop below, whatever ends it
@@ -122,6 +141,11 @@ loop:
 	case <-relayDone:
 	case <-waitedFor():
 		out = errors.Join(out, errors.New("ha: the replication relay did not stop"))
+	}
+	select {
+	case <-controlDone:
+	case <-waitedFor():
+		out = errors.Join(out, errors.New("ha: the control socket did not stop"))
 	}
 	select {
 	case <-sessionsDone:

@@ -30,6 +30,7 @@ const (
 	// the sockets of the replication: this program serves the first (the management service calls it), the management service serves the second
 	defaultOutSocket = "/run/osbc-ha-sync/sync.sock"
 	defaultInSocket  = "/run/osbc-replica/replica.sock"
+	defaultCtlSocket = "/run/osbc-ha-sync/control.sock" // beside the replication socket: the same folder, the same user
 	defaultAPIUser   = "osbc"
 )
 
@@ -165,6 +166,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 	statusPath := fs.String("status", defaultStatus, "the status file for the management service")
 	apiUser := fs.String("api-user", defaultAPIUser, "the user of the management service, which the replication relay serves (empty: no relay)")
 	outSocket := fs.String("out-socket", defaultOutSocket, "the socket this program serves for the management service")
+	ctlSocket := fs.String("control-socket", defaultCtlSocket, "the socket this program serves for the management service's switchover command")
 	inSocket := fs.String("in-socket", defaultInSocket, "the socket the management service serves for this program")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
@@ -199,6 +201,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 			logf("osbc-ha: no replication relay: the user %q is root, the unmapped user or this service's own", *apiUser)
 		} else {
 			w.Relay = &ha.RelaySetup{APIUID: uid, OutSocket: *outSocket, InSocket: *inSocket}
+			w.Control = &ha.ControlSetup{UID: uid, Socket: *ctlSocket}
 		}
 	}
 	if err := e.serve(context.Background(), rt, w); err != nil {

@@ -196,6 +196,8 @@ type Deps struct {
 	AckClock func(by string) error
 	// Maintenance, when set, quiesces the SBC through its root helper.
 	Maintenance *Maintenance
+	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
+	Switchover func(ctx context.Context) error
 	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
 	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
 	// Recorder, when set, gives the recording client (docs/SIPREC.md) that the recordings routes ask, or nil when the running configuration has no siprec
@@ -399,7 +401,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

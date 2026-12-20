@@ -76,6 +76,30 @@ func TestTheDecisionTable(t *testing.T) {
 		{"active, peer silent, gateway lost: the last active node stays active (owner decision)", noGW(ac(5, gone, 1, 2)), Stay},
 		{"active, standby seen with no gateway field, gateway lost: stays", noGW(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby}, 1, 2)), Stay},
 		{"active, standby seen and it reaches the gateway, this gateway lost: hands over", noGW(ac(5, seen(Standby, 0), 1, 2)), Demote},
+		// a node that handed over, whose peer is a plain standby that did not take the role after the hold-down, takes it back (a standby that cannot take the addresses)
+		{"handed over, the peer stayed a ready standby past the hold-down: takes the role back", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver = 2, 1, true
+			return i
+		}(), Promote},
+		{"handed over, the peer is a standby but the hold-down is still on: waits", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver, i.HoldDown = 2, 1, true, true
+			return i
+		}(), Stay},
+		// a manual switchover asked for by an operator
+		{"active, switchover asked, a ready standby that reaches the gateway: hands over", sw(ac(5, seen(Standby, 0), 1, 2)), Demote},
+		{"active, switchover asked, the standby has no gateway: stays", sw(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true, Ready: true, Fresh: true}, 1, 2)), Stay},
+		{"active, switchover asked, the standby is not ready: stays", sw(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby, Gateway: true, GatewayKnown: true, Fresh: true}, 1, 2)), Stay},
+		{"active, switchover asked, the standby is seen on one path only: stays", sw(ac(5, Peer{OnLink: true, Role: Standby, Gateway: true, GatewayKnown: true, Ready: true, Fresh: true}, 1, 2)), Stay},
+		{"active, switchover asked, the peer is silent: stays", sw(ac(5, gone, 1, 2)), Stay},
+		{"active, switchover asked, this node changed role a moment ago: stays", func() Input { i := sw(ac(5, seen(Standby, 0), 1, 2)); i.HoldDown = true; return i }(), Stay},
+		{"active, switchover asked, this node has no gateway itself: hands over (the standby has it)", sw(noGW(ac(5, seen(Standby, 0), 1, 2))), Demote},
+		{"a standby never hands over on a switchover", func() Input {
+			i := sw(sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure))
+			i.ID, i.PeerID = 2, 1
+			return i
+		}(), Stay},
 		{"active, standby seen and it has no gateway either, gateway lost: stays", noGW(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true}, 1, 2)), Stay},
 		{"active, gateway lost, the standby is not seen: stays (the last active node)", noGW(ac(5, gone, 1, 2)), Stay},
 		{"active, gateway lost, a heartbeat that says gateway but not that it is known: stays", noGW(ac(5, Peer{OnLink: true, Role: Standby, Gateway: true}, 1, 2)), Stay},
@@ -266,3 +290,6 @@ func TestTheNamesOfTheActionsAreForTheLogs(t *testing.T) {
 		}
 	}
 }
+
+// sw asks for a switchover on an input.
+func sw(i Input) Input { i.Switchover = true; return i }
