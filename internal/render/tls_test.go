@@ -604,3 +604,70 @@ func TestAllowClearSRTPKeysSwitchesTheKeyRulesOff(t *testing.T) {
 		}
 	}
 }
+
+func withOCSP() config.Config {
+	c := withTLS()
+	c.TLSContexts[1].OCSPURL = "http://ocsp.example.net/"
+	c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/pbx-peer.pem"}
+	return c
+}
+
+// A trunk whose context pins certificates for OCSP refuses a connection whose certificate the answers say is revoked (or whose answer has ended): the check is
+// part of the certificate gate, so the probe and the reply of a call both apply it.
+func TestAnOCSPTrunkRefusesARevokedCertificateInItsCertificateGate(t *testing.T) {
+	f := mustRender(t, withOCSP())
+	if !strings.Contains(f["kamailio.cfg"], `"htable", "ocspbad=>`) {
+		t.Error("no table of the refused certificates is declared")
+	}
+	r := f["routes.cfg"]
+	i := strings.Index(r, "route[TLSNAME]")
+	if i < 0 {
+		t.Fatal("no certificate gate")
+	}
+	gate := r[i:]
+	if j := strings.Index(gate, "route[TLSREPLY]"); j > 0 {
+		gate = gate[:j]
+	}
+	for _, want := range []string{`"carrier|"`, "tls_peer_serial", "ocspbad", "$var(ocspk)"} {
+		if !strings.Contains(gate, want) {
+			t.Errorf("the certificate gate does not hold %q", want)
+		}
+	}
+	// the check comes before any name is accepted
+	if strings.Index(gate, "ocspbad") > strings.Index(gate, "$var(nameok) = 1") {
+		t.Error("a name is accepted before the revocation answers are looked at")
+	}
+}
+
+func TestWithoutOCSPNoRevocationTableIsRendered(t *testing.T) {
+	f := mustRender(t, withTLS())
+	if strings.Contains(f["kamailio.cfg"], "ocspbad") || strings.Contains(f["routes.cfg"], "ocspbad") {
+		t.Error("the table appears without OCSP")
+	}
+}
+
+func TestOnlyTheTrunksOfAnOCSPContextAreChecked(t *testing.T) {
+	c := withOCSP()
+	c.TLSContexts = append(c.TLSContexts, config.TLSContext{Name: "other", CAFile: "/etc/osbc/tls/other-ca.pem"})
+	c.Trunks = append(c.Trunks, config.Trunk{Name: "pbx2", Host: "pbx2.example.com", Port: 5071, Transport: "tls", TLSContext: "other", Sources: []string{"192.0.2.77"}})
+	r := mustRender(t, c)["routes.cfg"]
+	if strings.Contains(r, `"other|"`) {
+		t.Error("a trunk of a context with no OCSP is looked up in the table")
+	}
+	if !strings.Contains(r, `"carrier|"`) {
+		t.Error("the trunk of the OCSP context is not checked")
+	}
+}
+
+// The key is a variable of its own: the reply route keeps a flag in $var(ok) and a string there would end its tests.
+func TestTheOCSPKeyDoesNotUseAVariableTheRoutesKeepAFlagIn(t *testing.T) {
+	r := mustRender(t, withOCSP())
+	for name, text := range r {
+		if strings.Contains(text, "tls_peer_serial") && strings.Contains(text, "$var(ok) = \"carrier|") {
+			t.Errorf("%s keeps the key in $var(ok)", name)
+		}
+	}
+	if strings.Contains(r["routes.cfg"], "tls_peer_serial{s.tolower}") {
+		t.Error("the serial is a decimal number: there is no case to fold")
+	}
+}

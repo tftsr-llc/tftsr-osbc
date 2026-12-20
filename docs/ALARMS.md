@@ -107,6 +107,12 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.crl.fetch.failing` | major | The revocation lists of a TLS context cannot be fetched (12 hours with no list, or no first list in an hour), or the fetcher does not report |
 | `tls.crl.apply.failing` | major | The running configuration was applied again several times for the revocation lists and is still not what the lists need: no more attempts are made until the lists change |
 | `tls.crl.status.unknown` | major | The installer of the revocation lists does not report: a list that has ended would not be noticed |
+| `tls.ocsp.revoked` | critical | A pinned peer certificate is revoked according to the OCSP responder: the peer is refused |
+| `tls.ocsp.expired` | critical | The OCSP answer for a pinned peer certificate has ended and none has come since: the peer is refused |
+| `tls.ocsp.stale` | major | The OCSP answer for a pinned peer certificate is running out (a quarter of its life is left) and the refresh has not brought a new one |
+| `tls.ocsp.missing` | major | No OCSP answer is kept for a pinned peer certificate: the peer is not checked for revocation |
+| `tls.ocsp.fetch.failing` | major | The OCSP responder of a TLS context has not answered for 12 hours |
+| `tls.ocsp.status.unknown` | major | The installer of the OCSP answers does not report: a revoked certificate would not be noticed |
 | `signalling.memory.high` | major | 80% or more of the signalling service's shared memory is in use: dialogs, transactions and tables live there, and at 100% calls fail |
 | `signalling.memory.critical` | critical | 90% or more of the signalling service's shared memory is in use: new calls are about to fail |
 | `media.ports.high` | major | 70% or more of the media relay's ports are in use: a leaked session holds its ports for hours, and at 100% every new call is refused |
@@ -185,6 +191,17 @@ configuration, and raises, with the context as the key:
 - `tls.crl.expired` (critical): a list has ended. The text says whether the profile still names it (the peers are refused until the profile is applied again) or no longer does (the peers are not checked for revocation).
 - `tls.crl.status.unknown`: the installer has not reported for 5 minutes beyond the 30 that its state is believed (no key). The alarms about the contexts stay as they were while it is not reporting, since what the installer last said is not known to be over.
 - `tls.crl.apply.failing`: see below.
+
+### OCSP answers
+
+A TLS context with `ocsp_url` and `ocsp_cert_files` has each pinned peer certificate checked by the responder it names (`osbc-crl` does it, as the same two programs: the fetcher asks, the installer checks the answers again with no network and loads the signalling service's table of refused certificates). The key of an alarm is `<context>/<file name>`.
+
+- `tls.ocsp.revoked` (critical): the responder says the certificate is revoked; the peer is refused at once, in the certificate gate of its trunk.
+- `tls.ocsp.expired` (critical): the last answer has ended and no new one came. The owner's rule is to fail closed while an answer is kept, so the peer is refused until a new answer arrives.
+- `tls.ocsp.missing`: no answer has ever been kept (or the first fetch failed). The owner's rule is to fail open then: the peer is accepted unchecked, and this alarm says so. A new certificate whose first fetch has not failed is waited for an hour.
+- `tls.ocsp.stale`: a quarter of the answer's life is left and the refresh has not brought a new one.
+- `tls.ocsp.fetch.failing`: the responder has not given an answer for 12 hours. The text is what the fetcher says if it is short plain words.
+- `tls.ocsp.status.unknown`: the installer has not reported for 5 minutes beyond the 30 its state is believed; the alarms about the certificates stay as they were meanwhile.
 
 **The running configuration is applied again** (no new version; the audit log records `config.reapply`, or `config.reapply.failed`) when the lists that are good are not the lists the rendered profile names (a list newly kept, or one that has ended and is still named). When the TLS profile is the only file that changes, the signalling service is told to read it again (`systemctl reload-or-restart kamailio`, whose unit runs `osbc-crl reload`, which runs `kamcmd tls.reload` and fails unless the service says it read the profile; kamcmd exits 0 on a fault): calls in progress go on. A connection that is up keeps the context it was made with, so a peer that is connected when its certificate is revoked stays until the connection closes. Only this automatic apply reloads: an operator's commit is a restart, as ever. The first attempt is at once (for each new reason), then after 10 minutes, then twice as long each time while the attempt leaves things as they were (10, 20, 40, 80 minutes), and after 6 attempts `tls.crl.apply.failing` says so and no more are made until the lists change. It runs in the background, one at a time, and not while a commit waits for its confirmation (an ended list is then still named, and its peers refused, until the confirmation or the revert). Note that it renders with everything the host knows now (the license, the host's network): a change of those since the last commit goes live with it.
 

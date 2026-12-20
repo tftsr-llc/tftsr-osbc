@@ -318,3 +318,70 @@ func TestOptionalMediaSecurityNeedsATLSTrunkLikeRequired(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestOCSPNeedsAResponderAddressAndPinnedCertificatesOfAContextWithACAFile(t *testing.T) {
+	good := func() Config {
+		c := withTLS()
+		c.TLSContexts[1].OCSPURL = "http://ocsp.example.net/"
+		c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/peer-a.pem", "/etc/osbc/tls/peer-b.crt"}
+		return c
+	}
+	if err := good().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mod := range map[string]func(*Config){
+		"ftp":             func(c *Config) { c.TLSContexts[1].OCSPURL = "ftp://x/" },
+		"credentials":     func(c *Config) { c.TLSContexts[1].OCSPURL = "http://u:p@x/" },
+		"no host":         func(c *Config) { c.TLSContexts[1].OCSPURL = "http:///" },
+		"a query":         func(c *Config) { c.TLSContexts[1].OCSPURL = "http://x/?t=1" },
+		"too long":        func(c *Config) { c.TLSContexts[1].OCSPURL = "http://x/" + strings.Repeat("a", 600) },
+		"no certificates": func(c *Config) { c.TLSContexts[1].OCSPCertFiles = nil },
+		"no address":      func(c *Config) { c.TLSContexts[1].OCSPURL = "" },
+		"without CAFile":  func(c *Config) { c.TLSContexts[1].CAFile = "" },
+		"a key":           func(c *Config) { c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/peer.key"} },
+		"another folder":  func(c *Config) { c.TLSContexts[1].OCSPCertFiles = []string{"/etc/passwd"} },
+		"a dot dot":       func(c *Config) { c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/../x.pem"} },
+		"twice": func(c *Config) {
+			c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/a.pem", "/etc/osbc/tls/a.pem"}
+		},
+		"the CA file": func(c *Config) { c.TLSContexts[1].OCSPCertFiles = []string{c.TLSContexts[1].CAFile} },
+		"the own identity": func(c *Config) {
+			c.TLSContexts[1].OCSPCertFiles = []string{"/etc/osbc/tls/own.pem"}
+			c.TLSContexts[1].CertificateFile = "/etc/osbc/tls/own.pem"
+			c.TLSContexts[1].PrivateKeyFile = "/etc/osbc/tls/own.key"
+		},
+		"too many": func(c *Config) {
+			c.TLSContexts[1].OCSPCertFiles = make([]string, 17)
+			for i := range c.TLSContexts[1].OCSPCertFiles {
+				c.TLSContexts[1].OCSPCertFiles[i] = "/etc/osbc/tls/p" + strconv.Itoa(i) + ".pem"
+			}
+		},
+	} {
+		c := good()
+		mod(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	c := good()
+	c.TLSContexts[1].OCSPURL = ""
+	c.TLSContexts[1].OCSPCertFiles = nil
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a context with no OCSP is refused: %v", err)
+	}
+}
+
+// OCSP is checked in the certificate gate of a TLS trunk only: a context that no TLS trunk uses would be told its peers are checked when nothing checks them.
+func TestOCSPOnAContextNoTLSTrunkUsesIsRefused(t *testing.T) {
+	c := withTLS()
+	c.TLSContexts[0].OCSPURL = "http://ocsp.example.net/" // the listener's own context
+	c.TLSContexts[0].OCSPCertFiles = []string{"/etc/osbc/tls/client-a.pem"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ocsp") {
+		t.Fatalf("got %v", err)
+	}
+	c = withTLS()
+	c.TLSContexts = append(c.TLSContexts, TLSContext{Name: "unused", CAFile: "/etc/osbc/tls/u-ca.pem", OCSPURL: "http://ocsp.example.net/", OCSPCertFiles: []string{"/etc/osbc/tls/u.pem"}})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ocsp") {
+		t.Fatalf("got %v", err)
+	}
+}

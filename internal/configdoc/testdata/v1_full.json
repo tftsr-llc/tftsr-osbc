@@ -375,6 +375,10 @@
         "verify_client": "optional",
         "crl_urls": [
           "http://crl.example.net/ca.crl"
+        ],
+        "ocsp_url": "http://ocsp.example.net/",
+        "ocsp_cert_files": [
+          "/etc/osbc/tls/peer.pem"
         ]
       },
       {

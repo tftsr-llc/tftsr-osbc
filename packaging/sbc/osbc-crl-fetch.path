@@ -5,6 +5,7 @@ Description=OSBC certificate revocation lists, sources changed
 
 [Path]
 PathChanged=/var/lib/osbc-crl-sources
+PathChanged=/var/lib/osbc-ocsp-sources
 Unit=osbc-crl-fetch.service
 
 [Install]

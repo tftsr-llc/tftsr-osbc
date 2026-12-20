@@ -4,6 +4,7 @@ Description=OSBC certificate revocation lists staged
 
 [Path]
 PathChanged=/var/lib/osbc-crl-staging
+PathChanged=/var/lib/osbc-ocsp-staging
 Unit=osbc-crl-install.service
 
 [Install]

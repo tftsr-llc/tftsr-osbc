@@ -18,7 +18,7 @@ User=osbc-crl
 Group=osbc-crl
 TimeoutStartSec=300
 ExecStart=/usr/sbin/osbc-crl fetch
-ReadWritePaths=/var/lib/osbc-crl-staging /run/osbc-crl
+ReadWritePaths=/var/lib/osbc-crl-staging /var/lib/osbc-ocsp-staging /run/osbc-crl
 UMask=0022
 MemoryMax=512M
 Environment=GOMEMLIMIT=400MiB
