@@ -1420,3 +1420,45 @@ func TestAnActiveNodeThatHandedOverTakesTheRoleBackWhenTheStandbyDoesNotTakeIt(t
 		t.Errorf("the pair was left with no active node: %+v", r.n.State())
 	}
 }
+
+func TestAQuiescedStandbyDoesNotTakeOverAndSaysSo(t *testing.T) {
+	r := newRig(t, 1)
+	quiesced := true
+	r.n.Quiesced = func() bool { return quiesced }
+	r.n.Fence = func(context.Context) error { t.Error("a quiesced standby fenced its peer"); return nil }
+	r.peers.p = Peer{} // the peer is silent
+	_ = r.step(10 * time.Second)
+	_ = r.step(10 * time.Second)
+	if r.n.State().Role != Standby || !r.al.has("ha.standby.quiesced") {
+		t.Fatalf("%+v %v", r.n.State(), r.al.conds)
+	}
+	for _, c := range r.al.conds {
+		if c.ID == "ha.standby.quiesced" && !strings.Contains(c.Detail, "no failover") {
+			t.Errorf("%q", c.Detail)
+		}
+	}
+	// resumed: the alarm clears and the node acts as any standby does
+	quiesced = false
+	r.n.Fence = func(context.Context) error { return nil }
+	_ = r.step(10 * time.Second)
+	_ = r.step(10 * time.Second)
+	if r.al.has("ha.standby.quiesced") {
+		t.Errorf("%v", r.al.conds)
+	}
+}
+
+// A quiesced standby says it is not ready, so that a switchover is never handed to a node that would not take it.
+func TestAQuiescedStandbyIsNotReadyToTakeOver(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Quiesced = func() bool { return true }
+	r.peers.p = seenStandby()
+	_ = r.step(10 * time.Second)
+	if r.n.State().Ready {
+		t.Errorf("%+v", r.n.State())
+	}
+	r.n.Quiesced = func() bool { return false }
+	_ = r.step(time.Second)
+	if !r.n.State().Ready {
+		t.Errorf("%+v", r.n.State())
+	}
+}

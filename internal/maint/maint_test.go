@@ -4,6 +4,7 @@ package maint
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,11 +143,12 @@ func TestQuiesceRefusesACodeThatIsNotARefusal(t *testing.T) {
 	}
 }
 
-func TestANodeOfAPairIsNotQuiescedButCanResume(t *testing.T) {
+func TestTheActiveNodeOfAPairIsNotQuiescedButCanResume(t *testing.T) {
 	r := newRig(t)
 	r.pair(t)
+	r.haStatus(t, "active", 0)
 	err := r.h.Quiesce(503)
-	if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), "pair") {
+	if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), "active") {
 		t.Fatalf("%v", err)
 	}
 	if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
@@ -373,5 +375,61 @@ func TestAResumeThatIsNotConfirmedStaysOnTheRecord(t *testing.T) {
 	}
 	if r.saved(t) != 0 {
 		t.Errorf("the next start takes calls: %d", r.saved(t))
+	}
+}
+
+// haStatus writes the status file of the HA service under the root, as the service writes it (role and term), made this long ago.
+func (r *rig) haStatus(t *testing.T, role string, age time.Duration) {
+	t.Helper()
+	dir := filepath.Join(r.root, "run/osbc-ha")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test folder, like the service's
+		t.Fatal(err)
+	}
+	doc := fmt.Sprintf(`{"time":%q,"conditions":[],"role":%q,"term":3}`, r.now.Add(-age).Format(time.RFC3339Nano), role)
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(doc), 0o644); err != nil { //nolint:gosec // like the service's
+		t.Fatal(err)
+	}
+	r.h.HAOwner = func() (int, error) { return os.Geteuid(), nil }
+}
+
+// A standby is quiesced, and then it is kept from taking over (the HA service reads the record): the first half of decision 6.
+func TestTheStandbyOfAPairCanBeQuiesced(t *testing.T) {
+	r := newRig(t)
+	r.pair(t)
+	r.haStatus(t, "standby", time.Second)
+	if err := r.h.Quiesce(503); err != nil {
+		t.Fatal(err)
+	}
+	if r.saved(t) != 503 || r.record(t).Code != 503 {
+		t.Errorf("%d %+v", r.saved(t), r.record(t))
+	}
+}
+
+func TestAPairNodeWhoseRoleIsNotKnownForSureIsNotQuiesced(t *testing.T) {
+	for name, set := range map[string]func(r *rig, t *testing.T){
+		"no status":      func(r *rig, t *testing.T) {},
+		"a stale one":    func(r *rig, t *testing.T) { r.haStatus(t, "standby", 5*time.Minute) },
+		"an unknown":     func(r *rig, t *testing.T) { r.haStatus(t, "unknown", time.Second) },
+		"promoting":      func(r *rig, t *testing.T) { r.haStatus(t, "promoting", time.Second) },
+		"no owner known": func(r *rig, t *testing.T) { r.haStatus(t, "standby", time.Second); r.h.HAOwner = nil },
+		"owner lookup fails": func(r *rig, t *testing.T) {
+			r.haStatus(t, "standby", time.Second)
+			r.h.HAOwner = func() (int, error) { return 0, errors.New("no such user") }
+		},
+		"another owner": func(r *rig, t *testing.T) {
+			r.haStatus(t, "standby", time.Second)
+			r.h.HAOwner = func() (int, error) { return os.Geteuid() + 1, nil }
+		},
+	} {
+		r := newRig(t)
+		r.pair(t)
+		set(r, t)
+		err := r.h.Quiesce(503)
+		if !errors.Is(err, applyspool.ErrRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
+			t.Errorf("%s: something was done: %d %v", name, r.saved(t), r.svc.cmds)
+		}
 	}
 }

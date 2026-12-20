@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -41,16 +41,18 @@ const (
 // heartbeat senders read it). Now must be the process clock with its monotonic reading (time.Now, not rounded or converted): a wall clock that jumps would make a
 // fresh process settled at once, or never. Fence runs inside Step and may take a while (it is bounded): the heartbeats go on meanwhile, because they do not wait for Step.
 type Node struct {
-	sessMu      sync.Mutex // the probe of the peer's session database runs on its own loop
-	sessBad     bool
-	sessWhy     string
-	sessAt      time.Time // when the probe found it
-	heardSince  time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
-	ID, PeerID  int
-	Peers       Peers
-	VIP         Addresses
-	Alarms      Alarms
-	Fence       func(ctx context.Context) error // nil: no way to fence is configured
+	sessMu     sync.Mutex // the probe of the peer's session database runs on its own loop
+	sessBad    bool
+	sessWhy    string
+	sessAt     time.Time // when the probe found it
+	heardSince time.Time // since when the peer has been heard without a gap in the steps (zero: it is not)
+	ID, PeerID int
+	Peers      Peers
+	VIP        Addresses
+	Alarms     Alarms
+	Fence      func(ctx context.Context) error // nil: no way to fence is configured
+	// Quiesced says whether an operator has quiesced this node (nil: never). A quiesced standby does not take over.
+	Quiesced    func() bool
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
@@ -133,7 +135,7 @@ func (n *Node) publish(role Role, ready bool) {
 func (n *Node) input(now time.Time, p Peer) Input {
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
-		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now)}
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), Quiesced: n.quiesced()}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -175,6 +177,8 @@ func (n *Node) RequestSwitchover() error {
 	n.switchUntil = now.Add(switchoverWait)
 	return nil
 }
+
+func (n *Node) quiesced() bool { return n.Quiesced != nil && n.Quiesced() }
 
 // look reads the peer and keeps what follows from it: that it was heard, the highest term seen, the loss of the peer (a new episode each time it goes silent) and
 // the end of a hand-over once an active peer of a higher term is seen.
@@ -361,7 +365,7 @@ func (n *Node) Step(ctx context.Context) error {
 		n.splitAt = now
 	}
 	errs = append(errs, n.checkAddresses(ctx, now)...)
-	n.publish(n.role, in.Settled && n.gw) // before the alarms are synced: the status file says what the node is now, not what it was a step ago
+	n.publish(n.role, in.Settled && n.gw && !in.Quiesced) // before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))
 	}
@@ -451,6 +455,9 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	}
 	if holding && !seen {
 		add("ha.fence.hold", fmt.Sprintf("node %d does not take over: node %d is silent and is not confirmed powered off (or there is no fence, or the site has not chosen what to do without one)", n.ID, n.PeerID))
+	}
+	if n.role != Active && n.quiesced() {
+		add("ha.standby.quiesced", fmt.Sprintf("node %d is quiesced and does not take over: the pair has no failover until an operator resumes it", n.ID))
 	}
 	if n.pendRelease || n.handoverFail {
 		add("ha.release.failed", fmt.Sprintf("node %d could not release the virtual addresses (as a standby, or to hand over to its peer): it keeps trying", n.ID))

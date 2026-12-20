@@ -144,7 +144,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	}
 	n := &Node{
 		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
-		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(),
+		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(), Quiesced: QuiesceRecord(DefaultQuiesceRecord, 0),
 	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{

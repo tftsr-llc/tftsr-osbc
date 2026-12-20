@@ -87,6 +87,22 @@ func TestTheDecisionTable(t *testing.T) {
 			i.ID, i.PeerID, i.HandedOver, i.HoldDown = 2, 1, true, true
 			return i
 		}(), Stay},
+		// a quiesced standby is kept from taking over (owner decision 6, docs/MAINTENANCE.md)
+		{"quiesced standby, the peer is silent and was fenced: stays", func() Input { i := sb(gone, FenceDone, HoldOnFenceFailure); i.Quiesced = true; return i }(), Stay},
+		{"quiesced standby, the peer is silent and not yet fenced: neither fences nor waits to promote", func() Input { i := sb(gone, FenceNotTried, HoldOnFenceFailure); i.Quiesced = true; return i }(), Stay},
+		{"quiesced standby, both standby and it has the lower id: stays", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.Quiesced = true
+			return i
+		}(), Stay},
+		{"quiesced standby, the peer handed over: stays", func() Input {
+			p := seen(Standby, 0)
+			p.HandedOver = true
+			i := sb(p, FenceNotTried, HoldOnFenceFailure)
+			i.Quiesced = true
+			return i
+		}(), Stay},
+		{"the peer is quiesced: nothing changes for this node", func() Input { return sb(gone, FenceDone, HoldOnFenceFailure) }(), Promote},
 		// a manual switchover asked for by an operator
 		{"active, switchover asked, a ready standby that reaches the gateway: hands over", sw(ac(5, seen(Standby, 0), 1, 2)), Demote},
 		{"active, switchover asked, the standby has no gateway: stays", sw(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true, Ready: true, Fresh: true}, 1, 2)), Stay},
