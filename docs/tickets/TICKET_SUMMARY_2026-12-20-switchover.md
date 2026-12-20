@@ -10,6 +10,7 @@ An operator needs to move the active role to the standby on purpose (maintenance
 - Only the management service's user can use the control socket; any other request on it is refused.
 - A host that is not a node of a pair answers 404; an unreachable HA service answers 503 without the socket path in the answer.
 - The request is in the audit log.
+- A node that became active less than 2 minutes ago refuses the request (no ping-pong from a retried request); a node that handed over and sees its peer stay a standby past the hold-down takes the role back; a time-out or busy socket is not reported as a refusal.
 
 ## Work Implemented
 - `internal/ha` arbiter: `Input.Switchover`, a new Demote rule; `Node.RequestSwitchover` (any goroutine) with a 30 s stand; table rows and node tests.

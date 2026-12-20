@@ -859,8 +859,8 @@ func switchoverOf(running func() (config.Config, bool), sock, haUser string, uid
 		}
 		err = ask(ctx, sock, uid)
 		var re *ha.SyncRefused
-		if errors.As(err, &re) {
-			return &api.SwitchRefused{Reason: re.Reason}
+		if errors.As(err, &re) && !strings.HasPrefix(re.Reason, "timed out") && !strings.HasPrefix(re.Reason, "busy") {
+			return &api.SwitchRefused{Reason: re.Reason} // the node's own answer; a time-out or a busy socket may still be carried out, and is not a refusal
 		}
 		return err
 	}

@@ -86,6 +86,7 @@ type Node struct {
 	seenSince    time.Time // since when the peer has been seen without a gap
 	nextHandover time.Time // a hand-over that failed is not tried again before this
 	handoverFail bool      // the last hand-over failed to release the addresses
+	changedAt    time.Time // when the node last changed role (under mu; RequestSwitchover reads it)
 	switchUntil  time.Time // a switchover was asked for and stands until then (set by RequestSwitchover, under mu)
 	failoverAt   time.Time
 	failoverText string
@@ -122,6 +123,9 @@ func (n *Node) State() State {
 
 func (n *Node) publish(role Role, ready bool) {
 	n.mu.Lock()
+	if role != n.pub.Role {
+		n.changedAt = n.Now()
+	}
 	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver}
 	n.mu.Unlock()
 }
@@ -135,6 +139,10 @@ func (n *Node) input(now time.Time, p Peer) Input {
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
 // not carry out a request nobody remembers.
 const switchoverWait = 30 * time.Second
+
+// switchCooldown is how long after a change of role a node takes no request for a switchover: a request that is retried (an answer that was lost) or replayed must not
+// reach the node that has just taken over and send the role, and every call with it, back again.
+const switchCooldown = 2 * time.Minute
 
 func (n *Node) switchAsked(now time.Time) bool {
 	n.mu.Lock()
@@ -153,6 +161,8 @@ func (n *Node) RequestSwitchover() error {
 	switch {
 	case !n.pub.Ready || n.pub.Role != Active:
 		return errors.New("this node is not the active node of the pair")
+	case now.Sub(n.changedAt) < switchCooldown:
+		return fmt.Errorf("this node became active less than %s ago: a switchover is not repeated at once", switchCooldown)
 	case !p.OnLink || !p.OnSecond:
 		return errors.New("the standby is not seen on both heartbeat paths")
 	case p.Role != Standby:
@@ -308,6 +318,9 @@ func (n *Node) Step(ctx context.Context) error {
 			} else if n.fence != FenceDone {
 				why = "the peer is silent and could not be fenced: the site chose to take over"
 			}
+			n.mu.Lock()
+			n.switchUntil = time.Time{} // a request is for the node that was active when it was made
+			n.mu.Unlock()
 			n.role, n.term, n.handedOver, n.lastChange, n.lastHeld = Active, max(n.maxTerm, n.term)+1, false, now, now
 			n.failoverAt, n.failoverText = now, fmt.Sprintf("node %d is active (term %d): %s", n.ID, n.term, why)
 		}

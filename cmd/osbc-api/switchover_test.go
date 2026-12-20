@@ -36,6 +36,18 @@ func TestTheSwitchoverIsAskedOfTheHAUserOnlyWhenTheConfigurationHasAPair(t *test
 	if err := switchoverOf(inPair, "/run/x/control.sock", "osbc-ha", uid, ask)(context.Background()); !errors.As(err, &refused) || refused.Reason != "the standby is not ready" {
 		t.Errorf("%v", err)
 	}
+	// a request that was not answered in time, or was turned away as busy, may still be carried out: it is not a refusal
+	for _, reason := range []string{"timed out: the outcome is not known", "busy: an earlier request is still running"} {
+		ask = func(context.Context, string, int) error { return &ha.SyncRefused{Reason: reason} }
+		if err := switchoverOf(inPair, "/run/x/control.sock", "osbc-ha", uid, ask)(context.Background()); err == nil || errors.As(err, &refused) {
+			t.Errorf("%q: %v", reason, err)
+		}
+	}
+	// the outcome unknown of a request that was sent is not a refusal either
+	ask = func(context.Context, string, int) error { return ha.ErrOutcomeUnknown }
+	if err := switchoverOf(inPair, "/run/x/control.sock", "osbc-ha", uid, ask)(context.Background()); err == nil || errors.As(err, &refused) {
+		t.Errorf("%v", err)
+	}
 	// a user that cannot be trusted is not asked
 	for _, id := range []int{0, 65534} {
 		bad := func(string) (int, error) { return id, nil }

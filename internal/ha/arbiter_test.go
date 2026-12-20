@@ -76,6 +76,17 @@ func TestTheDecisionTable(t *testing.T) {
 		{"active, peer silent, gateway lost: the last active node stays active (owner decision)", noGW(ac(5, gone, 1, 2)), Stay},
 		{"active, standby seen with no gateway field, gateway lost: stays", noGW(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby}, 1, 2)), Stay},
 		{"active, standby seen and it reaches the gateway, this gateway lost: hands over", noGW(ac(5, seen(Standby, 0), 1, 2)), Demote},
+		// a node that handed over, whose peer is a plain standby that did not take the role after the hold-down, takes it back (a standby that cannot take the addresses)
+		{"handed over, the peer stayed a ready standby past the hold-down: takes the role back", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver = 2, 1, true
+			return i
+		}(), Promote},
+		{"handed over, the peer is a standby but the hold-down is still on: waits", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.HandedOver, i.HoldDown = 2, 1, true, true
+			return i
+		}(), Stay},
 		// a manual switchover asked for by an operator
 		{"active, switchover asked, a ready standby that reaches the gateway: hands over", sw(ac(5, seen(Standby, 0), 1, 2)), Demote},
 		{"active, switchover asked, the standby has no gateway: stays", sw(ac(5, Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true, Ready: true, Fresh: true}, 1, 2)), Stay},

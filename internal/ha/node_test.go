@@ -1330,6 +1330,10 @@ func TestASwitchoverAskedOfTheActiveNodeHandsOverToAReadyStandby(t *testing.T) {
 	r := newRig(t, 1)
 	r.peers.p = seenStandby()
 	r.settle()
+	if err := r.n.RequestSwitchover(); err == nil {
+		t.Fatal("a node that has just become active took a request: a retried request would send the role back and forth")
+	}
+	_ = r.step(switchCooldown + time.Second)
 	if err := r.n.RequestSwitchover(); err != nil {
 		t.Fatal(err)
 	}
@@ -1338,7 +1342,7 @@ func TestASwitchoverAskedOfTheActiveNodeHandsOverToAReadyStandby(t *testing.T) {
 	if st := r.n.State(); st.Role != Standby || !st.HandedOver {
 		t.Fatalf("%+v", st)
 	}
-	if r.log[len(r.log)-1] != "release" && !contains(r.log, "release") {
+	if r.log[len(r.log)-1] != "release" {
 		t.Errorf("%v", r.log)
 	}
 	// it is asked once: it does not hand over again, and does not take the role back by itself
@@ -1353,6 +1357,7 @@ func TestASwitchoverIsRefusedWhenItCannotHappen(t *testing.T) {
 	r := newRig(t, 1)
 	r.peers.p = seenStandby()
 	r.settle()
+	_ = r.step(switchCooldown + time.Second)
 	r.peers.p = Peer{} // the peer is silent
 	_ = r.step(time.Second)
 	if err := r.n.RequestSwitchover(); err == nil {
@@ -1371,6 +1376,7 @@ func TestASwitchoverThatTheStandbyDoesNotTakeUpIsWithdrawn(t *testing.T) {
 	p := seenStandby()
 	r.peers.p = p
 	r.settle()
+	_ = r.step(switchCooldown + time.Second)
 	if err := r.n.RequestSwitchover(); err != nil {
 		t.Fatal(err)
 	}
@@ -1387,5 +1393,30 @@ func TestASwitchoverThatTheStandbyDoesNotTakeUpIsWithdrawn(t *testing.T) {
 	_ = r.step(time.Second)
 	if r.n.State().Role != Active {
 		t.Errorf("a stale request handed over: %+v", r.n.State())
+	}
+}
+
+func TestAnActiveNodeThatHandedOverTakesTheRoleBackWhenTheStandbyDoesNotTakeIt(t *testing.T) {
+	r := newRig(t, 2) // the higher id: the lower-id rule does not bring it back
+	p := seenStandby()
+	p.HandedOver = true // the peer handed over: this node takes the role
+	r.peers.p = p
+	_ = r.step(10 * time.Second)
+	if r.n.State().Role != Active {
+		t.Fatalf("%+v", r.n.State())
+	}
+	_ = r.step(switchCooldown + time.Second)
+	if err := r.n.RequestSwitchover(); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.step(time.Second)
+	if st := r.n.State(); st.Role != Standby || !st.HandedOver {
+		t.Fatalf("it did not hand over: %+v", st)
+	}
+	// the standby stays a standby (it cannot take the addresses): after the hold-down this node takes the role back
+	r.peers.p = seenStandby()
+	_ = r.step(6 * time.Second)
+	if r.n.State().Role != Active {
+		t.Errorf("the pair was left with no active node: %+v", r.n.State())
 	}
 }

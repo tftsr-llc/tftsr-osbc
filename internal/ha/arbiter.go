@@ -151,6 +151,11 @@ func Decide(in Input) Action {
 	if in.HandedOver && seen && in.Peer.Role == Standby && in.Peer.GatewayKnown && !in.Peer.Gateway {
 		return Promote
 	}
+	// A node that handed over and sees its peer stay a plain standby past the hold-down takes the role back: the peer cannot take the addresses (a fault of its
+	// own), and the pair would otherwise have no active node. A peer that took the role too is settled by the terms.
+	if in.HandedOver && seen && in.Gateway && !in.HoldDown && in.Peer.Role == Standby && !in.Peer.HandedOver && in.Peer.GatewayKnown && in.Peer.Gateway {
+		return Promote
+	}
 	// A standby with no gateway does nothing: if it cannot reach the gateway the fault may be its own.
 	if !in.Gateway {
 		return Stay
