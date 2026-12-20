@@ -495,8 +495,9 @@ func stageIf(root string, keys []ed25519.PublicKey, dest string, pre func(Manife
 		return Manifest{}, err
 	}
 	// the copy carries the signed manifest, so that it is verified again as it is when it is used (the way back)
+	dirs := map[string]bool{dest: true}
 	for name, b := range map[string][]byte{ManifestFile: m.raw, SignatureFile: m.sig} {
-		if err := os.WriteFile(filepath.Join(dest, name), b, 0o600); err != nil {
+		if err := writeSynced(filepath.Join(dest, name), b, 0o600); err != nil {
 			return fail(errors.New("upgrade: the staging folder cannot be written"))
 		}
 	}
@@ -504,6 +505,12 @@ func stageIf(root string, keys []ed25519.PublicKey, dest string, pre func(Manife
 		p := filepath.Join(dest, filepath.FromSlash(f.Path))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+		for d := filepath.Dir(p); len(d) >= len(dest); d = filepath.Dir(d) {
+			dirs[d] = true
+			if d == dest {
+				break
+			}
 		}
 		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // inside the folder this function made
 		if err != nil {
@@ -520,7 +527,42 @@ func stageIf(root string, keys []ed25519.PublicKey, dest string, pre func(Manife
 			return fail(err)
 		}
 	}
+	dirs[filepath.Dir(dest)] = true
+	for d := range dirs { // the folders and the names in them must survive a power loss too
+		if err := syncDir(d); err != nil {
+			return fail(errors.New("upgrade: the staging folder cannot be written"))
+		}
+	}
 	return m, nil
+}
+
+// writeSynced writes a new file and makes it durable before it says so.
+func writeSynced(path string, b []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode) //nolint:gosec // inside a folder of ours
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// syncDir makes the names in a folder durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // a folder of ours
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // KeyOwner is the user id that must own the key folder and the key files (root). Tests of this package set it.

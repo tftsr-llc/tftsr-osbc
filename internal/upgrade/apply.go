@@ -5,21 +5,31 @@ package upgrade
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
-	"time"
+	"syscall"
 )
 
 // Packages are the packages an upgrade moves, by name.
 var Packages = []string{"osbc", "kamailio", "rtpengine"}
 
 const (
-	stagingDir  = "staging"
-	previousDir = "previous"
+	stagingDir   = "staging"
+	previousDir  = "previous"
+	oldDir       = "previous.old"
+	acceptedFile = "accepted-sha256" // in a kept release: the hash of the manifest it was accepted with
+	journalFile  = "upgrade.journal"
 )
 
 // Run runs a command (never through a shell) and returns its standard output.
@@ -27,47 +37,129 @@ type Run func(name string, args ...string) ([]byte, error)
 
 // Env is what Apply does to the host. Everything that touches the host is here, so that the order of the steps and every way back can be tested.
 type Env struct {
-	StageRoot  string // the state folder: root-owned, mode 0700; holds `previous` (the verified packages of the release that runs now)
-	Run        Run
-	Mountinfo  func() ([]byte, error) // /proc/self/mountinfo
-	Resolve    func(path string) (string, error)
-	Free       func(dir string) (uint64, error) // bytes free for the state folder
-	Lock       func() (unlock func(), err error)
-	Quiesce    func() error // refuses new calls; refuses the active node of a pair (decision 5)
-	Drain      func() error // waits for calls to end, up to a limit
-	Resume     func() error
-	SaveConfig func() (restore func() error, err error) // exports the configuration; restore imports it again
-	Check      func() error                             // renders the configuration with the NEW binaries and checks it, before anything is restarted
-	Restart    func() error
-	Health     func() error // the service is up, its configuration is clean, and a self-test call went through
-	Audit      func(event string, kv ...string)
-	Now        func() time.Time
+	StageRoot     string // the state folder: root-owned, mode 0700, under folders nobody else can write; holds `previous` (the packages of the release that runs now)
+	Run           Run
+	Mountinfo     func() ([]byte, error) // /proc/self/mountinfo
+	Resolve       func(path string) (string, error)
+	Free          func(dir string) (uint64, error) // bytes free for the state folder
+	Lock          func() (unlock func(), err error)
+	Quiesce       func() error // refuses new calls; refuses the active node of a pair (decision 5)
+	Drain         func() error // waits for calls to end, up to a limit
+	Resume        func() error
+	SaveConfig    func() error // exports the configuration to a durable place of the host
+	RestoreConfig func() error // imports the last export again
+	Check         func() error // renders the configuration with the NEW binaries and checks it, before anything is restarted
+	Restart       func() error
+	Health        func() error // the service is up, its configuration is clean, and a self-test call went through
+	// Audit records an event; every value is "key=value" with no message text of an error that carries paths or command output.
+	Audit func(event string, kv ...string)
 }
+
+// coded is a refusal with the reason code that goes on record.
+type coded struct {
+	code string
+	err  error
+}
+
+func (c coded) Error() string { return c.err.Error() }
+func (c coded) Unwrap() error { return c.err }
+
+func refusal(code string, err error) error { return coded{code, err} }
+
+// rotateHook is a hook of the tests: it runs between the two renames of a rotation.
+var rotateHook func()
+
+// journal says that an upgrade is under way: written and made durable before the packages are touched, removed when the node is resumed.
+type journal struct {
+	Phase    string `json:"phase"` // "installing": the packages may be half changed; "healthy": the new release runs and only the keeping of it and the resume are left
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Manifest string `json:"manifest"`
+}
+
+func writeJournal(root string, j journal) error {
+	b, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(root, journalFile+".tmp")
+	if err := writeSynced(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(root, journalFile)); err != nil {
+		return err
+	}
+	return syncDir(root)
+}
+
+func readJournal(root string) (journal, error) {
+	var j journal
+	b, err := os.ReadFile(filepath.Join(root, journalFile)) //nolint:gosec // our state folder
+	if err != nil {
+		return j, err
+	}
+	if err := json.Unmarshal(b, &j); err != nil || (j.Phase != "installing" && j.Phase != "healthy") {
+		return j, errors.New("upgrade: the journal of an upgrade cannot be read")
+	}
+	return j, nil
+}
+
+func removeJournal(root string) {
+	_ = os.Remove(filepath.Join(root, journalFile))
+	_ = syncDir(root)
+}
+
+func clip(err error) string { return shorten(err.Error()) }
 
 // Apply upgrades this host from the medium mounted at iso. In this order, and a step that fails stops what follows it:
 // nothing changes until the medium is mounted read-only with nodev, nosuid and noexec, is signed, is for this host, fits, and a verified copy of the release that
-// runs now is kept to go back to; then the configuration is saved, the node quiesced and drained, the packages are upgraded from the copy (never from the medium),
-// the configuration is checked with the new binaries before any restart, the services restarted and the health checked. Any failure after the quiesce takes the
-// way back (downgrade from the kept copy, import of the saved configuration, restart, health) and resumes the node only when it is healthy again.
-func Apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) (err error) {
+// runs now (and is what runs: its package versions are the installed ones) is kept to go back to; then the node is quiesced and drained, the configuration saved,
+// an intent is made durable, the packages are upgraded from the verified copy (never from the medium) with no service restarted by their scriptlets, the
+// installed versions are checked against the copy, the configuration is checked with the new binaries before any restart, the services restarted and the health
+// checked. Any failure after the quiesce takes the way back (the kept release is synced back, the configuration imported, restart, health) and the node is
+// resumed only when it is healthy again; a power loss is recovered by Recover from the intent that was made durable.
+func Apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) error {
+	err := apply(iso, keys, host, arch, env)
+	// the staged copy goes unless an unfinished upgrade still needs it (a power loss runs no code at all, and then it is the journal that says)
+	if _, jerr := os.Lstat(filepath.Join(env.StageRoot, journalFile)); jerr != nil {
+		_ = os.RemoveAll(filepath.Join(env.StageRoot, stagingDir))
+	}
+	return err
+}
+
+func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) error {
+	var info []string
+	refuse := func(err error) error {
+		code := "medium"
+		var c coded
+		if errors.As(err, &c) {
+			code = c.code
+		}
+		env.Audit("upgrade-refused", append([]string{"reason=" + code}, info...)...)
+		return err
+	}
 	unlock, err := env.Lock()
 	if err != nil {
-		return fmt.Errorf("upgrade: %w", err)
+		return refuse(refusal("lock", fmt.Errorf("upgrade: %w", err)))
 	}
 	defer unlock()
 	if err := stateFolderOK(env.StageRoot); err != nil {
-		return err
+		return refuse(refusal("state", err))
+	}
+	if _, err := os.Lstat(filepath.Join(env.StageRoot, journalFile)); err == nil {
+		return refuse(refusal("unfinished", errors.New("upgrade: an upgrade did not finish: recover the node first")))
 	}
 	if err := mountedSafely(iso, env); err != nil {
-		return err
+		return refuse(refusal("mount", err))
 	}
 	staging := filepath.Join(env.StageRoot, stagingDir)
 	if err := os.RemoveAll(staging); err != nil {
-		return errors.New("upgrade: a leftover staging folder cannot be removed")
+		return refuse(refusal("state", errors.New("upgrade: a leftover staging folder cannot be removed")))
 	}
 	m, err := stageIf(iso, keys, staging, func(m Manifest) error {
+		info = []string{"manifest=" + m.ManifestSHA256, "key=" + m.KeyID, "to=" + m.Version}
 		if err := CheckApplicable(m, host, arch); err != nil {
-			return err
+			return refusal("version", err)
 		}
 		var total uint64
 		for _, f := range m.Files {
@@ -75,43 +167,70 @@ func Apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) (er
 		}
 		free, err := env.Free(env.StageRoot)
 		if err != nil || free < 3*total {
-			return errors.New("upgrade: there is not room for the packages, their copy and the installation")
+			return refusal("space", errors.New("upgrade: there is not room for the packages, their copy and the installation"))
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return refuse(err)
 	}
-	defer func() { _ = os.RemoveAll(staging) }()
+	want, err := nevras(m.Files)
+	if err != nil || want["osbc"] == "" {
+		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry a release of the packages")))
+	}
 	prevDir := filepath.Join(env.StageRoot, previousDir)
-	prev, err := Open(prevDir, keys)
+	prev, err := openPrevious(env.StageRoot, keys)
 	if err != nil {
-		return fmt.Errorf("upgrade: there is no verified copy of the release that runs now to go back to: %w", err)
+		return refuse(refusal("previous", fmt.Errorf("upgrade: there is no verified copy of the release that runs now to go back to: %w", err)))
 	}
-	env.Audit("upgrade-start", "from", host, "to", m.Version, "manifest", m.ManifestSHA256, "key", m.KeyID)
-	installed, err := env.Run("rpm", append([]string{"-q", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\\n"}, Packages...)...)
+	if prev.Version != host || prev.Arch != arch {
+		return refuse(refusal("previous", errors.New("upgrade: the kept copy is not of the release that runs now")))
+	}
+	prevWant, err := nevras(prev.Files)
 	if err != nil {
-		return errors.New("upgrade: the installed packages cannot be listed")
+		return refuse(refusal("previous", err))
 	}
-	env.Audit("upgrade-installed", "packages", strings.Join(strings.Fields(strings.ReplaceAll(string(bytes.TrimSpace(installed)), "\n", ",")), " "))
-	restore, err := env.SaveConfig()
+	have, err := installedVersions(env)
 	if err != nil {
-		return fmt.Errorf("upgrade: the configuration cannot be saved: %w", err)
+		return refuse(refusal("rpm", err))
 	}
+	if err := sameVersions(have, prevWant); err != nil {
+		return refuse(refusal("previous", fmt.Errorf("upgrade: the kept copy is not what is installed: %w", err)))
+	}
+	env.Audit("upgrade-start", append([]string{"from=" + host}, info...)...)
 	if err := env.Quiesce(); err != nil {
-		return fmt.Errorf("upgrade: the node is not quiesced, nothing was changed: %w", err)
+		return refuse(refusal("quiesce", fmt.Errorf("upgrade: the node is not quiesced, nothing was changed: %w", err)))
 	}
-	back := func(cause error) error { return rollback(env, prevDir, prev.Version, restore, cause) }
-	if err := env.Drain(); err != nil {
-		// nothing is installed yet: the node takes calls again, and there is nothing to go back from
-		env.Audit("upgrade-stopped", "cause", err.Error())
+	stop := func(code string, cause error) error { // nothing is installed yet: the node takes calls again
+		env.Audit("upgrade-stopped", "reason="+code, "error="+clip(cause))
 		if rerr := env.Resume(); rerr != nil {
-			return fmt.Errorf("upgrade: calls did not end (%w) and the node could not be resumed: %w", err, rerr)
+			return fmt.Errorf("upgrade: %w, and the node could not be resumed: %w", cause, rerr)
 		}
-		return fmt.Errorf("upgrade: calls did not end in time, nothing was changed: %w", err)
+		return fmt.Errorf("upgrade: %w, nothing was changed", cause)
 	}
-	if _, err := env.Run("dnf", dnfArgs("upgrade", filepath.Join(staging, RepoDir))...); err != nil {
+	if err := env.Drain(); err != nil {
+		return stop("drain", fmt.Errorf("calls did not end in time: %w", err))
+	}
+	if err := env.SaveConfig(); err != nil {
+		return stop("config", fmt.Errorf("the configuration cannot be saved: %w", err))
+	}
+	if err := writeSynced(filepath.Join(staging, acceptedFile), []byte(m.ManifestSHA256+"\n"), 0o600); err != nil {
+		return stop("state", errors.New("the staged release cannot be marked"))
+	}
+	if err := writeJournal(env.StageRoot, journal{Phase: "installing", From: host, To: m.Version, Manifest: m.ManifestSHA256}); err != nil {
+		return stop("state", errors.New("the intent of the upgrade cannot be made durable"))
+	}
+	back := func(cause error) error { return rollback(env, prevDir, prev, prevWant, cause) }
+	if _, err := env.Run("env", dnfArgs("upgrade", filepath.Join(staging, RepoDir), names(want))...); err != nil {
 		return back(fmt.Errorf("the package transaction failed: %w", err))
+	}
+	have, err = installedVersions(env)
+	if err != nil {
+		return back(err)
+	}
+	env.Audit("upgrade-installed-after", "packages="+listVersions(have))
+	if err := sameVersions(have, want); err != nil {
+		return back(fmt.Errorf("the installed packages are not those of the medium: %w", err))
 	}
 	if err := env.Check(); err != nil {
 		return back(fmt.Errorf("the configuration is not accepted by the new release: %w", err))
@@ -122,68 +241,288 @@ func Apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) (er
 	if err := env.Health(); err != nil {
 		return back(fmt.Errorf("the new release is not healthy: %w", err))
 	}
-	// the new release is what is kept to go back to next time
-	rotErr := rotate(env.StageRoot, staging)
-	env.Audit("upgrade-done", "version", m.Version)
+	if err := writeJournal(env.StageRoot, journal{Phase: "healthy", From: host, To: m.Version, Manifest: m.ManifestSHA256}); err != nil {
+		return back(errors.New("the new release cannot be recorded as healthy"))
+	}
+	return finish(env, m.Version)
+}
+
+// finish keeps the new release to go back to next time, says so, resumes the node and ends the journal. It is the same after a power loss.
+func finish(env Env, version string) error {
+	rotErr := finishRotate(env.StageRoot)
+	if rotErr != nil {
+		env.Audit("upgrade-keep-failed", "error="+clip(rotErr))
+	}
+	env.Audit("upgrade-done", "version="+version)
 	if err := env.Resume(); err != nil {
-		return fmt.Errorf("upgrade: version %s runs, but the node could not be resumed and stays quiesced: %w", m.Version, err)
+		return fmt.Errorf("upgrade: version %s runs, but the node could not be resumed and stays quiesced: %w", version, err)
+	}
+	if rotErr == nil {
+		removeJournal(env.StageRoot)
 	}
 	return rotErr
 }
 
-// rollback takes the way back after cause: and resumes the node only when the old release is healthy again.
-func rollback(env Env, prevDir, prevVersion string, restore func() error, cause error) error {
-	env.Audit("rollback-start", "cause", cause.Error(), "to", prevVersion)
-	fail := func(step string, err error) error {
-		env.Audit("rollback-failed", "step", step, "error", err.Error())
-		return fmt.Errorf("upgrade failed (%w) and the rollback failed at %s (%w): the node is NOT rolled back and stays quiesced", cause, step, err)
+// Recover finishes or undoes an upgrade that did not end (a power loss, a rollback that failed): after the new release was found healthy it is kept and the
+// node resumed; before that the way back is taken.
+func Recover(keys []ed25519.PublicKey, env Env) error {
+	unlock, err := env.Lock()
+	if err != nil {
+		return fmt.Errorf("upgrade: %w", err)
 	}
-	if _, err := env.Run("dnf", dnfArgs("downgrade", filepath.Join(prevDir, RepoDir))...); err != nil {
-		return fail("the downgrade", err)
+	defer unlock()
+	if err := stateFolderOK(env.StageRoot); err != nil {
+		return err
 	}
-	if err := restore(); err != nil {
-		return fail("the import of the configuration", err)
+	j, err := readJournal(env.StageRoot)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return errors.New("upgrade: there is no unfinished upgrade")
+		}
+		return err
+	}
+	env.Audit("upgrade-recover", "phase="+j.Phase, "to="+j.To, "manifest="+j.Manifest)
+	if j.Phase == "healthy" {
+		return finish(env, j.To)
+	}
+	prev, err := openPrevious(env.StageRoot, keys)
+	if err != nil {
+		return fmt.Errorf("upgrade: there is no verified copy of the release to go back to: %w", err)
+	}
+	prevWant, err := nevras(prev.Files)
+	if err != nil {
+		return err
+	}
+	if step, err := restoreRelease(env, filepath.Join(env.StageRoot, previousDir), prevWant); err != nil {
+		env.Audit("rollback-failed", "step="+step, "error="+clip(err))
+		return fmt.Errorf("upgrade: the recovery failed at %s: %w", step, err)
+	}
+	_ = os.RemoveAll(filepath.Join(env.StageRoot, stagingDir))
+	removeJournal(env.StageRoot)
+	env.Audit("rollback-done", "version="+prev.Version)
+	return nil
+}
+
+// restoreRelease puts the kept release back, whatever the packages are now (a failed transaction can leave any mix): it syncs the three packages to the
+// versions of the kept repository, in either direction, imports the configuration, restarts, checks the health and the versions, and resumes the node.
+func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string, error) {
+	if _, err := env.Run("env", dnfArgs("distro-sync", filepath.Join(prevDir, RepoDir), names(prevWant))...); err != nil {
+		return "the package transaction", err
+	}
+	have, err := installedVersions(env)
+	if err == nil {
+		err = sameVersions(have, prevWant)
+	}
+	if err != nil {
+		return "the check of the installed packages", err
+	}
+	if err := env.RestoreConfig(); err != nil {
+		return "the import of the configuration", err
 	}
 	if err := env.Restart(); err != nil {
-		return fail("the restart", err)
+		return "the restart", err
 	}
 	if err := env.Health(); err != nil {
-		return fail("the health check", err)
+		return "the health check", err
 	}
 	if err := env.Resume(); err != nil {
-		return fail("the resume", err)
+		return "the resume", err
 	}
-	env.Audit("rollback-done", "version", prevVersion)
-	return fmt.Errorf("upgrade failed (%w): rolled back to version %s", cause, prevVersion)
+	return "", nil
 }
 
-// dnfArgs is a transaction from the staged repository only: no other repository, no network, the three packages by name.
-func dnfArgs(verb, repo string) []string {
-	return append([]string{verb, "-y", "--disablerepo=*", "--repofrompath=osbc-upgrade," + repo, "--enablerepo=osbc-upgrade",
-		"--setopt=osbc-upgrade.gpgcheck=0", "--setopt=skip_if_unavailable=0", "--setopt=install_weak_deps=0"}, Packages...)
+// rollback takes the way back after cause.
+func rollback(env Env, prevDir string, prev Manifest, prevWant map[string]string, cause error) error {
+	env.Audit("rollback-start", "cause="+clip(cause), "to="+prev.Version)
+	if step, err := restoreRelease(env, prevDir, prevWant); err != nil {
+		env.Audit("rollback-failed", "step="+step, "error="+clip(err))
+		return fmt.Errorf("upgrade failed (%w) and the rollback failed at %s (%w): the node is NOT rolled back and stays quiesced; recover it", cause, step, err)
+	}
+	removeJournal(env.StageRoot)
+	env.Audit("rollback-done", "version="+prev.Version)
+	return fmt.Errorf("upgrade failed (%w): rolled back to version %s", cause, prev.Version)
 }
 
-// rotate makes the staged release the one to go back to.
-func rotate(root, staging string) error {
-	prev, old := filepath.Join(root, previousDir), filepath.Join(root, previousDir+".old")
-	if err := os.RemoveAll(old); err != nil {
-		return errors.New("upgrade: the previous release cannot be replaced")
+// dnfArgs is a transaction from one repository only: no other repository, no exclude, no plugin, no cached metadata, no network. It is run with
+// SYSTEMD_OFFLINE=1 so that no scriptlet restarts a service before the configuration was checked.
+func dnfArgs(verb, repo string, pkgs []string) []string {
+	return append([]string{"SYSTEMD_OFFLINE=1", "dnf", verb, "-y", "--disablerepo=*", "--repofrompath=osbc-upgrade," + repo, "--enablerepo=osbc-upgrade",
+		"--disableexcludes=all", "--noplugins", "--refresh", "--setopt=osbc-upgrade.gpgcheck=0", "--setopt=skip_if_unavailable=0", "--setopt=install_weak_deps=0"}, pkgs...)
+}
+
+func names(m map[string]string) []string {
+	var out []string
+	for n := range m {
+		out = append(out, n)
 	}
-	if err := os.Rename(prev, old); err != nil {
-		return errors.New("upgrade: the previous release cannot be replaced")
+	sort.Strings(out)
+	return out
+}
+
+// parseRPMName reads name and version-release from the file name of one of the packages of Packages: <name>-<version>-<release>.<arch>.rpm.
+func parseRPMName(file string) (name, vr string, ok bool) {
+	s, found := strings.CutSuffix(file, ".rpm")
+	if !found || strings.ContainsAny(s, "/\\ ") {
+		return "", "", false
 	}
-	if err := os.Rename(staging, prev); err != nil {
-		_ = os.Rename(old, prev) // the old way back is kept
-		return errors.New("upgrade: the new release cannot be kept to go back to")
+	dot := strings.LastIndex(s, ".")
+	if dot < 0 {
+		return "", "", false
+	}
+	s = s[:dot] // without the architecture
+	rel := strings.LastIndex(s, "-")
+	if rel < 0 {
+		return "", "", false
+	}
+	ver := strings.LastIndex(s[:rel], "-")
+	if ver < 0 {
+		return "", "", false
+	}
+	name = s[:ver]
+	for _, p := range Packages {
+		if name == p {
+			return name, s[ver+1:], true
+		}
+	}
+	return "", "", false
+}
+
+// nevras are the versions the rpm files of a repository say: name -> version-release.
+func nevras(files []File) (map[string]string, error) {
+	out := map[string]string{}
+	for _, f := range files {
+		n, v, ok := parseRPMName(path.Base(f.Path))
+		if !ok {
+			continue
+		}
+		if old, dup := out[n]; dup && old != v {
+			return nil, fmt.Errorf("upgrade: the repository holds two versions of %s", n)
+		}
+		out[n] = v
+	}
+	return out, nil
+}
+
+func installedVersions(env Env) (map[string]string, error) {
+	b, err := env.Run("rpm", append([]string{"-q", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\\n"}, Packages...)...)
+	if err != nil {
+		return nil, errors.New("upgrade: the installed packages cannot be listed")
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(string(bytes.TrimSpace(b)), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 2 {
+			out[f[0]] = f[1]
+		}
+	}
+	return out, nil
+}
+
+func sameVersions(have, want map[string]string) error {
+	for n, v := range want {
+		if have[n] != v {
+			return fmt.Errorf("%s is %s and should be %s", shorten(n), shorten(have[n]), shorten(v))
+		}
+	}
+	return nil
+}
+
+func listVersions(m map[string]string) string {
+	var parts []string
+	for _, n := range names(m) {
+		parts = append(parts, n+" "+m[n])
+	}
+	return strings.Join(parts, ",")
+}
+
+// openPrevious verifies the kept release: by the hash of the manifest it was accepted with when this host accepted it (so a key that was rotated out since does
+// not lock the host out of its way back), or, for a copy that came with the image, by the signature of a trusted key. Every package is hashed either way.
+func openPrevious(root string, keys []ed25519.PublicKey) (Manifest, error) {
+	dir := filepath.Join(root, previousDir)
+	b, err := os.ReadFile(filepath.Join(dir, acceptedFile)) //nolint:gosec // our state folder
+	if err != nil {
+		return Open(dir, keys)
+	}
+	want := strings.TrimSpace(string(b))
+	if !validHash(want) {
+		return Manifest{}, errors.New("upgrade: the record of the kept release is not valid")
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return Manifest{}, errors.New("upgrade: the kept release cannot be opened")
+	}
+	defer func() { _ = r.Close() }()
+	mb, err := readSmall(r, ManifestFile, MaxManifest)
+	if err != nil {
+		return Manifest{}, errors.New("upgrade: the kept release has no readable manifest")
+	}
+	h := sha256.Sum256(mb)
+	if hex.EncodeToString(h[:]) != want {
+		return Manifest{}, errors.New("upgrade: the kept release is not the one that was accepted")
+	}
+	m, err := ParseManifest(mb)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if err := noExtras(r, m); err != nil {
+		return Manifest{}, err
+	}
+	for _, f := range m.Files {
+		if err := copyVerified(r, f, io.Discard); err != nil {
+			return Manifest{}, err
+		}
+	}
+	m.ManifestSHA256 = want
+	return m, nil
+}
+
+// finishRotate makes the staged release the kept one. It can be run again after a power loss at any point: it finishes what was begun.
+func finishRotate(root string) error {
+	prev, old, stg := filepath.Join(root, previousDir), filepath.Join(root, oldDir), filepath.Join(root, stagingDir)
+	if _, err := os.Lstat(stg); err == nil {
+		if _, err := os.Lstat(prev); err == nil {
+			if err := os.RemoveAll(old); err != nil {
+				return errors.New("upgrade: the previous release cannot be replaced")
+			}
+			if err := os.Rename(prev, old); err != nil {
+				return errors.New("upgrade: the previous release cannot be replaced")
+			}
+		}
+		if rotateHook != nil {
+			rotateHook()
+		}
+		if err := os.Rename(stg, prev); err != nil {
+			return errors.New("upgrade: the new release cannot be kept to go back to")
+		}
+		if err := syncDir(root); err != nil {
+			return errors.New("upgrade: the new release cannot be kept to go back to")
+		}
 	}
 	_ = os.RemoveAll(old)
 	return nil
 }
 
+// stateFolderOK says nil for a folder of the trusted user that nobody else can use, under folders that nobody else can change (a sticky folder, /tmp, only
+// lets its owner of a name rename it).
 func stateFolderOK(dir string) error {
-	fi, err := os.Lstat(dir)
+	bad := errors.New("upgrade: the state folder is not a folder of the trusted user that nobody else can use")
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return bad
+	}
+	fi, err := os.Lstat(real)
 	if err != nil || !fi.IsDir() || !ownedByKeyOwner(fi) || fi.Mode().Perm()&0o077 != 0 {
-		return errors.New("upgrade: the state folder is not a folder of the trusted user that nobody else can use")
+		return bad
+	}
+	for p := filepath.Dir(real); ; p = filepath.Dir(p) {
+		fi, err := os.Lstat(p)
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if err != nil || !ok || (st.Uid != KeyOwner && st.Uid != 0) || (fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0) {
+			return bad
+		}
+		if p == filepath.Dir(p) {
+			break
+		}
 	}
 	return nil
 }
