@@ -99,9 +99,11 @@ func (h *Helper) Quiesce(code int) error {
 		return err
 	}
 	defer unlock()
+	haNode := false
 	_, err = os.Lstat(filepath.Join(h.Root, pairFile))
 	switch {
 	case err == nil:
+		haNode = true
 		// Only the standby of a pair is quiesced (the active node fails over with its calls instead), and only when its role is known for sure: the HA service then
 		// keeps it from taking over while the record stands (docs/MAINTENANCE.md, decision 6).
 		if err := h.standbyOnly(); err != nil {
@@ -121,6 +123,10 @@ func (h *Helper) Quiesce(code int) error {
 	if err == nil {
 		err = h.tell(code)
 	}
+	if err == nil && haNode {
+		// the role can change between the check and the record (the active node died meanwhile): a node that is no longer the standby is not quiesced
+		err = h.standbyOnly()
+	}
 	if err == nil {
 		return nil
 	}
@@ -134,6 +140,9 @@ func (h *Helper) Quiesce(code int) error {
 	return fmt.Errorf("maint: the quiesce was not made: %w", err)
 }
 
+// maxRoleAge is how fresh the HA status must be for a quiesce: the file is written at every step and before a fence, so a role older than this is not believed.
+const maxRoleAge = 10 * time.Second
+
 // haStatusFile is where the HA service publishes its role (under the root).
 const haStatusFile = "run/osbc-ha/status.json"
 
@@ -146,7 +155,12 @@ func (h *Helper) standbyOnly() error {
 	if err != nil || uid < 0 {
 		return refusal{"this SBC is a node of a pair and the user of its HA service is not known: it is not quiesced"}
 	}
-	st, _, err := ha.ReadNode(filepath.Join(h.Root, haStatusFile), h.Now(), uid)
+	st, conds, err := ha.ReadNodeMaxAge(filepath.Join(h.Root, haStatusFile), h.Now(), uid, maxRoleAge)
+	for _, c := range conds {
+		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" { // what a pair in trouble says: the standby is then the node that may have to take over
+			return refusal{"the pair is not healthy (" + c.ID + "): the standby is not quiesced"}
+		}
+	}
 	switch {
 	case err != nil || st.Role == "":
 		return refusal{"this SBC is a node of a pair and its role is not known (the HA service has published nothing fresh): it is not quiesced"}

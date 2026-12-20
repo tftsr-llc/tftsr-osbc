@@ -15,6 +15,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -25,6 +26,7 @@ type service struct {
 	deaf    bool   // takes the command and does not do it
 	mute    bool   // its control socket does not answer
 	cmds    []string
+	onSet   func() // runs when the running service is told something
 }
 
 func (s *service) run(name string, args ...string) ([]byte, error) {
@@ -40,6 +42,9 @@ func (s *service) run(name string, args ...string) ([]byte, error) {
 		s.cmds = append(s.cmds, strings.Join(a, " "))
 		if !s.deaf {
 			s.running = strings.TrimPrefix(a[3], "s:")
+		}
+		if s.onSet != nil {
+			s.onSet()
 		}
 	case "htable.delete":
 		s.cmds = append(s.cmds, strings.Join(a, " "))
@@ -380,12 +385,16 @@ func TestAResumeThatIsNotConfirmedStaysOnTheRecord(t *testing.T) {
 
 // haStatus writes the status file of the HA service under the root, as the service writes it (role and term), made this long ago.
 func (r *rig) haStatus(t *testing.T, role string, age time.Duration) {
+	r.haStatusWith(t, role, age, "")
+}
+
+func (r *rig) haStatusWith(t *testing.T, role string, age time.Duration, conds string) {
 	t.Helper()
 	dir := filepath.Join(r.root, "run/osbc-ha")
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test folder, like the service's
 		t.Fatal(err)
 	}
-	doc := fmt.Sprintf(`{"time":%q,"conditions":[],"role":%q,"term":3}`, r.now.Add(-age).Format(time.RFC3339Nano), role)
+	doc := fmt.Sprintf(`{"time":%q,"conditions":[%s],"role":%q,"term":3}`, r.now.Add(-age).Format(time.RFC3339Nano), conds, role)
 	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(doc), 0o644); err != nil { //nolint:gosec // like the service's
 		t.Fatal(err)
 	}
@@ -431,5 +440,67 @@ func TestAPairNodeWhoseRoleIsNotKnownForSureIsNotQuiesced(t *testing.T) {
 		if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
 			t.Errorf("%s: something was done: %d %v", name, r.saved(t), r.svc.cmds)
 		}
+	}
+}
+
+func TestAStandbyOfAPairInTroubleIsNotQuiesced(t *testing.T) {
+	for _, id := range []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.fence.hold", "ha.fence.failed", "ha.split.brain", "ha.failover", "ha.release.failed"} {
+		r := newRig(t)
+		r.pair(t)
+		r.haStatusWith(t, "standby", time.Second, `{"id":"`+id+`","key":"ha","detail":"x"}`)
+		if err := r.h.Quiesce(503); !errors.Is(err, applyspool.ErrRefused) {
+			t.Errorf("%s: %v", id, err)
+		}
+		if r.saved(t) != 0 {
+			t.Errorf("%s: it was saved", id)
+		}
+	}
+}
+
+func TestTheStatusOfAStandbyMustBeVeryFreshToQuiesceIt(t *testing.T) {
+	for age, ok := range map[time.Duration]bool{2 * time.Second: true, 9 * time.Second: true, 15 * time.Second: false, 45 * time.Second: false} {
+		r := newRig(t)
+		r.pair(t)
+		r.haStatus(t, "standby", age)
+		err := r.h.Quiesce(503)
+		if ok != (err == nil) {
+			t.Errorf("%s old: %v", age, err)
+		}
+	}
+}
+
+// The role can change between the check and the record: the quiesce is taken back when the node is no longer a standby after the running service was told.
+func TestAQuiesceIsTakenBackWhenTheStandbyBecameActiveMeanwhile(t *testing.T) {
+	r := newRig(t)
+	r.pair(t)
+	r.haStatus(t, "standby", time.Second)
+	r.svc.onSet = func() {
+		if r.svc.running == "503" {
+			r.haStatus(t, "active", 0) // the peer died and this node took the role while the quiesce was being made
+		}
+	}
+	if err := r.h.Quiesce(503); !errors.Is(err, applyspool.ErrRefused) {
+		t.Fatalf("%v", err)
+	}
+	if r.saved(t) != 0 || r.svc.running != "" || r.record(t).Code != 0 {
+		t.Errorf("it stands: saved %d, running %q, record %+v", r.saved(t), r.svc.running, r.record(t))
+	}
+}
+
+// What the helper writes is what the HA service reads: the two packages share only the name of a key.
+func TestWhatTheHelperWritesIsWhatTheHAServiceReadsAsQuiesced(t *testing.T) {
+	r := newRig(t)
+	if err := r.h.Quiesce(503); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(r.h.StateDir, RecordFile)
+	if !ha.QuiesceRecord(path, os.Geteuid())() {
+		t.Error("the HA service does not see the quiesce the helper recorded")
+	}
+	if err := r.h.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if ha.QuiesceRecord(path, os.Geteuid())() {
+		t.Error("the HA service still sees a quiesce after the resume")
 	}
 }

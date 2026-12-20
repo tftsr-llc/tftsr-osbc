@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -89,6 +89,7 @@ type Node struct {
 	nextHandover time.Time // a hand-over that failed is not tried again before this
 	handoverFail bool      // the last hand-over failed to release the addresses
 	changedAt    time.Time // when the node last changed role (under mu; RequestSwitchover reads it)
+	q            bool      // whether the node is quiesced, read once at the start of a step (only the goroutine of Step uses it)
 	switchUntil  time.Time // a switchover was asked for and stands until then (set by RequestSwitchover, under mu)
 	failoverAt   time.Time
 	failoverText string
@@ -128,14 +129,15 @@ func (n *Node) publish(role Role, ready bool) {
 	if role != n.pub.Role {
 		n.changedAt = n.Now()
 	}
-	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver}
+	// a quiesced standby says it will not take the role (the peer then takes it: a restarted peer with the higher id would otherwise wait for it for ever)
+	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && n.q)}
 	n.mu.Unlock()
 }
 
 func (n *Node) input(now time.Time, p Peer) Input {
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
-		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), Quiesced: n.quiesced()}
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), Quiesced: n.q}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -249,6 +251,7 @@ func (n *Node) Step(ctx context.Context) error {
 		return err // a node that is stopping does not probe, decide or fence
 	}
 	var errs []error
+	n.q = n.quiesced() // once for the step: the decision, the readiness and the alarm must agree
 	gw := n.Gateway(ctx)
 	if err := ctx.Err(); err != nil {
 		return err // a probe cut short by the stop says nothing about the gateway
@@ -284,6 +287,10 @@ func (n *Node) Step(ctx context.Context) error {
 		}
 		n.fence, n.fenceFor = FenceRunning, n.episode
 		n.publish(Promoting, false) // the peer treats a node that is fencing as active
+		// the status file says so too before the fence starts (a fence takes most of a minute): the helper that quiesces a standby believes that file
+		if err := n.sync(now, p, seen, in.Settled, false); err != nil && n.Logf != nil {
+			n.Logf("osbc-ha: the status could not be written before the fence: %s", oneLine(err.Error()))
+		}
 		// the fence has its own limits and does not stop with the step
 		if err := n.Fence(context.WithoutCancel(ctx)); err != nil {
 			n.fence = FenceFailed
@@ -365,7 +372,7 @@ func (n *Node) Step(ctx context.Context) error {
 		n.splitAt = now
 	}
 	errs = append(errs, n.checkAddresses(ctx, now)...)
-	n.publish(n.role, in.Settled && n.gw && !in.Quiesced) // before the alarms are synced: the status file says what the node is now, not what it was a step ago
+	n.publish(n.role, in.Settled && n.gw && !(in.Quiesced && n.role != Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
 		errs = append(errs, fmt.Errorf("ha: the alarms could not be updated: %w", err))
 	}
@@ -456,7 +463,10 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	if holding && !seen {
 		add("ha.fence.hold", fmt.Sprintf("node %d does not take over: node %d is silent and is not confirmed powered off (or there is no fence, or the site has not chosen what to do without one)", n.ID, n.PeerID))
 	}
-	if n.role != Active && n.quiesced() {
+	if n.role == Active && n.q {
+		add("ha.active.quiesced", fmt.Sprintf("node %d is the active node and is quiesced: it refuses new calls, 911 included; resume it, or switch over to the standby", n.ID))
+	}
+	if n.role != Active && n.q {
 		add("ha.standby.quiesced", fmt.Sprintf("node %d is quiesced and does not take over: the pair has no failover until an operator resumes it", n.ID))
 	}
 	if n.pendRelease || n.handoverFail {

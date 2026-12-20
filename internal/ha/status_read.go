@@ -60,7 +60,7 @@ type NodeStatus struct {
 // ReadStatus reads the conditions the HA service published: a plain file that only its owner can write (a link is not followed, a pipe is not waited for), one
 // JSON object of the form StatusFile writes, not older than MaxStatusAge and not from the future, with only ids of the HA alarms and bounded text.
 func ReadStatus(path string, now time.Time) ([]alarm.Condition, error) {
-	_, c, err := readNode(path, now, -1)
+	_, c, err := readNode(path, now, -1, MaxStatusAge)
 	return c, err
 }
 
@@ -75,13 +75,18 @@ const maxTermInFile = 1 << 62
 // user id), in a folder of that user that others cannot write to. A file without a role (an older service), one that is older than MaxRoleAge, and a role without a
 // term say "unknown" or are refused, so that nothing takes them for the standby.
 func ReadNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condition, error) {
+	return ReadNodeMaxAge(path, now, owner, MaxStatusAge)
+}
+
+// ReadNodeMaxAge is ReadNode with an age limit of the caller's (at most MaxStatusAge): the helper that quiesces a standby believes a role only when it is this fresh.
+func ReadNodeMaxAge(path string, now time.Time, owner int, maxAge time.Duration) (NodeStatus, []alarm.Condition, error) {
 	if owner < 0 {
 		return NodeStatus{}, nil, errors.New("ha: the user of the service is needed to read its role")
 	}
-	return readNode(path, now, owner)
+	return readNode(path, now, owner, min(maxAge, MaxStatusAge))
 }
 
-func readNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condition, error) {
+func readNode(path string, now time.Time, owner int, maxAge time.Duration) (NodeStatus, []alarm.Condition, error) {
 	if owner >= 0 {
 		di, err := os.Lstat(filepath.Dir(path))
 		if err != nil {
@@ -134,7 +139,7 @@ func readNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condit
 		return NodeStatus{}, nil, errors.New("ha: the status file has no time or no conditions")
 	}
 	switch age := now.Sub(*st.Time); {
-	case age > MaxStatusAge:
+	case age > maxAge:
 		return NodeStatus{}, nil, ErrStatusStale
 	case age < -MaxStatusSkew:
 		return NodeStatus{}, nil, errors.New("ha: the status file is from the future")
@@ -143,7 +148,7 @@ func readNode(path string, now time.Time, owner int) (NodeStatus, []alarm.Condit
 		return NodeStatus{}, nil, errors.New("ha: the status file has too many conditions")
 	}
 	for _, c := range *st.Conditions {
-		// the node raises its alarms with this key and no other: the alarms it can make are the eight, and the churn it can cause is bounded by that
+		// the node raises its alarms with this key and no other: the alarms it can make are the HA alarms, and the churn it can cause is bounded by that
 		if len(c.ID) > maxStatusID || !IsHAAlarm(c.ID) || c.Key != conditionKey || len(c.Detail) > maxStatusDetail {
 			return NodeStatus{}, nil, errors.New("ha: the status file has a condition that is not the service's")
 		}

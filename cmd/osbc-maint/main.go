@@ -84,7 +84,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	helper := func(root, stateDir string) journal {
 		logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, "osbc-maint: "+format+"\n", a...) }
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
-		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwner}, stdout}
+		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir)}, stdout}
 	}
 	if len(args) > 0 && args[0] == "resume" {
 		fs := flag.NewFlagSet("osbc-maint resume", flag.ContinueOnError)
@@ -144,6 +144,15 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 			return 1
 		}
 	}
+}
+
+// haOwnerFor is haOwner for a helper that keeps its record in the usual places, and nil for one that does not: the HA service reads the helper's record in its
+// own place only, so a quiesce recorded elsewhere would not keep a standby from taking over a node that refuses every call.
+func haOwnerFor(root, stateDir string) func() (int, error) {
+	if root != "/" || stateDir != maint.DefaultStateDir {
+		return nil
+	}
+	return haOwner
 }
 
 // haOwner is the user id of the HA service (its status file is believed only when that user wrote it).
