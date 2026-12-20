@@ -74,6 +74,7 @@ type Input struct {
 	GatewayRecent  bool
 	Settled        bool // this process has listened for at least the dead interval
 	PeerHeard      bool // the peer has been heard at least once since this process started
+	Quiesced       bool // this node is quiesced by an operator: a standby does not take over, whatever its peer does (owner decision, docs/MAINTENANCE.md)
 	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)
 	HandedOver     bool // this node handed over on gateway loss and has not since seen an active peer: it is the last active node
 	HoldDown       bool // this node changed role a short while ago: it does not hand over, and does not take over by the lower-id rule
@@ -144,6 +145,10 @@ func Decide(in Input) Action {
 	}
 	// Anything that is not a plain standby with a valid view waits: an unknown role, equal ids, a node that has not listened long enough.
 	if (in.Role != Standby && in.Role != Promoting) || in.ID == in.PeerID || !in.Settled {
+		return Stay
+	}
+	// A quiesced standby takes no role and fences nobody: if the active node fails meanwhile, neither node takes calls until an operator resumes this one.
+	if in.Quiesced {
 		return Stay
 	}
 	// The last active node takes the role back (owner: the last active node stays active) when it handed over on gateway loss and its peer says it has no gateway

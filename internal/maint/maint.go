@@ -22,6 +22,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -64,6 +65,8 @@ type Helper struct {
 	ResendAfter time.Duration                 // resendAfter when zero
 	ForceBudget time.Duration                 // forceBudget when zero
 	Logf        func(format string, a ...any) // what a force did, call by call
+	// HAOwner says which user the HA service runs as (its status file is believed only when that user wrote it); without it a node of a pair is not quiesced.
+	HAOwner func() (int, error)
 }
 
 func (h *Helper) lock() (func(), error) {
@@ -96,10 +99,16 @@ func (h *Helper) Quiesce(code int) error {
 		return err
 	}
 	defer unlock()
+	haNode := false
 	_, err = os.Lstat(filepath.Join(h.Root, pairFile))
 	switch {
 	case err == nil:
-		return refusal{"this SBC is a node of a pair: quiescing a node of a pair is not supported yet"}
+		haNode = true
+		// Only the standby of a pair is quiesced (the active node fails over with its calls instead), and only when its role is known for sure: the HA service then
+		// keeps it from taking over while the record stands (docs/MAINTENANCE.md, decision 6).
+		if err := h.standbyOnly(); err != nil {
+			return err
+		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("maint: cannot tell whether this SBC is a node of a pair: %w", err)
 	}
@@ -114,6 +123,10 @@ func (h *Helper) Quiesce(code int) error {
 	if err == nil {
 		err = h.tell(code)
 	}
+	if err == nil && haNode {
+		// the role can change between the check and the record (the active node died meanwhile): a node that is no longer the standby is not quiesced
+		err = h.standbyOnly()
+	}
 	if err == nil {
 		return nil
 	}
@@ -125,6 +138,38 @@ func (h *Helper) Quiesce(code int) error {
 		return fmt.Errorf("maint: the quiesce was not made (%w), and taking it back failed too: %w", err, undo)
 	}
 	return fmt.Errorf("maint: the quiesce was not made: %w", err)
+}
+
+// maxRoleAge is how fresh the HA status must be for a quiesce: the file is written at every step and before a fence, so a role older than this is not believed.
+const maxRoleAge = 10 * time.Second
+
+// haStatusFile is where the HA service publishes its role (under the root).
+const haStatusFile = "run/osbc-ha/status.json"
+
+// standbyOnly says nil when the HA service of this node says, in a status that is fresh and is its own, that the node is the standby.
+func (h *Helper) standbyOnly() error {
+	if h.HAOwner == nil {
+		return refusal{"this SBC is a node of a pair and the user of its HA service is not known: it is not quiesced"}
+	}
+	uid, err := h.HAOwner()
+	if err != nil || uid < 0 {
+		return refusal{"this SBC is a node of a pair and the user of its HA service is not known: it is not quiesced"}
+	}
+	st, conds, err := ha.ReadNodeMaxAge(filepath.Join(h.Root, haStatusFile), h.Now(), uid, maxRoleAge)
+	for _, c := range conds {
+		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" { // what a pair in trouble says: the standby is then the node that may have to take over
+			return refusal{"the pair is not healthy (" + c.ID + "): the standby is not quiesced"}
+		}
+	}
+	switch {
+	case err != nil || st.Role == "":
+		return refusal{"this SBC is a node of a pair and its role is not known (the HA service has published nothing fresh): it is not quiesced"}
+	case st.Role == "active":
+		return refusal{"this SBC is the active node of a pair: it is not quiesced (it fails over with its calls; switch over first, then quiesce the standby)"}
+	case st.Role != "standby":
+		return refusal{"this SBC is a node of a pair and is not a standby (it is " + st.Role + "): it is not quiesced"}
+	}
+	return nil
 }
 
 // Resume takes calls again. It is never refused for what the host is, and the running service is told whatever else fails: an SBC

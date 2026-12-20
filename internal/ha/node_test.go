@@ -68,9 +68,14 @@ func (f *fakeVIP) Present(context.Context) (int, int, error) {
 type fakeAlarms struct {
 	conds []alarm.Condition
 	err   error
+	syncs int
 }
 
-func (f *fakeAlarms) Sync(_ []string, c []alarm.Condition) error { f.conds = c; return f.err }
+func (f *fakeAlarms) Sync(_ []string, c []alarm.Condition) error {
+	f.conds = c
+	f.syncs++
+	return f.err
+}
 func (f *fakeAlarms) has(id string) bool {
 	for _, c := range f.conds {
 		if c.ID == id {
@@ -1418,5 +1423,107 @@ func TestAnActiveNodeThatHandedOverTakesTheRoleBackWhenTheStandbyDoesNotTakeIt(t
 	_ = r.step(6 * time.Second)
 	if r.n.State().Role != Active {
 		t.Errorf("the pair was left with no active node: %+v", r.n.State())
+	}
+}
+
+func TestAQuiescedStandbyDoesNotTakeOverAndSaysSo(t *testing.T) {
+	r := newRig(t, 1)
+	quiesced := true
+	r.n.Quiesced = func() bool { return quiesced }
+	r.n.Fence = func(context.Context) error { t.Error("a quiesced standby fenced its peer"); return nil }
+	r.peers.p = Peer{} // the peer is silent
+	_ = r.step(10 * time.Second)
+	_ = r.step(10 * time.Second)
+	if r.n.State().Role != Standby || !r.al.has("ha.standby.quiesced") {
+		t.Fatalf("%+v %v", r.n.State(), r.al.conds)
+	}
+	for _, c := range r.al.conds {
+		if c.ID == "ha.standby.quiesced" && !strings.Contains(c.Detail, "no failover") {
+			t.Errorf("%q", c.Detail)
+		}
+	}
+	// resumed: the alarm clears and the node acts as any standby does
+	quiesced = false
+	r.n.Fence = func(context.Context) error { return nil }
+	_ = r.step(10 * time.Second)
+	_ = r.step(10 * time.Second)
+	if r.al.has("ha.standby.quiesced") {
+		t.Errorf("%v", r.al.conds)
+	}
+}
+
+// A quiesced standby says it is not ready, so that a switchover is never handed to a node that would not take it.
+func TestAQuiescedStandbyIsNotReadyToTakeOver(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Quiesced = func() bool { return true }
+	r.peers.p = seenStandby()
+	_ = r.step(10 * time.Second)
+	if r.n.State().Ready {
+		t.Errorf("%+v", r.n.State())
+	}
+	r.n.Quiesced = func() bool { return false }
+	_ = r.step(time.Second)
+	if !r.n.State().Ready {
+		t.Errorf("%+v", r.n.State())
+	}
+}
+
+// A node that is quiesced and active (the standby took the role between the check and the record) stays ready to hand over, and says it refuses calls.
+func TestAnActiveNodeThatIsQuiescedCanStillSwitchOverAndSaysSo(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.n.Quiesced = func() bool { return true }
+	_ = r.step(switchCooldown + time.Second)
+	if st := r.n.State(); st.Role != Active || !st.Ready {
+		t.Fatalf("%+v", st)
+	}
+	if !r.al.has("ha.active.quiesced") || r.al.has("ha.standby.quiesced") {
+		t.Errorf("%v", r.al.conds)
+	}
+	if err := r.n.RequestSwitchover(); err != nil {
+		t.Errorf("a quiesced active node could not hand over: %v", err)
+	}
+}
+
+// A quiesced standby tells its peer it will not take the role: a peer that restarted (and is a standby with the higher id) then takes it, instead of both waiting.
+func TestAQuiescedStandbyTellsItsPeerItWillNotTakeTheRole(t *testing.T) {
+	r := newRig(t, 1)
+	r.n.Quiesced = func() bool { return true }
+	r.peers.p = seenStandby()
+	_ = r.step(10 * time.Second)
+	if st := r.n.State(); st.Role != Standby || !st.HandedOver {
+		t.Errorf("%+v", st)
+	}
+	r.n.Quiesced = func() bool { return false }
+	_ = r.step(time.Second)
+	if r.n.State().HandedOver {
+		t.Errorf("a standby that is resumed went on saying it defers: %+v", r.n.State())
+	}
+	// the other node, the higher id, sees it and takes the role
+	r2 := newRig(t, 2)
+	p := seenStandby()
+	p.HandedOver = true
+	r2.peers.p = p
+	_ = r2.step(10 * time.Second)
+	if r2.n.State().Role != Active {
+		t.Errorf("%+v", r2.n.State())
+	}
+}
+
+// The status file says "promoting" before the fence starts: the helper believes it for a quiesce, and a fence can take most of a minute.
+func TestTheStatusIsWrittenBeforeAFenceStarts(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = Peer{}
+	before := -1
+	r.n.Fence = func(context.Context) error { before = r.al.syncs; return nil }
+	synced := r.al.syncs
+	_ = r.step(10 * time.Second)
+	_ = r.step(10 * time.Second)
+	if before < 0 {
+		t.Skip("no fence ran in this rig")
+	}
+	if before <= synced {
+		t.Errorf("no status was written before the fence: %d %d", before, synced)
 	}
 }

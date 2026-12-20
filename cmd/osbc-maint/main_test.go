@@ -177,3 +177,10 @@ func TestTheImageShipsTheHelper(t *testing.T) {
 		}
 	}
 }
+
+func TestTheHelperKnowsWhoseStatusFileTheHAServiceWrites(t *testing.T) {
+	// the user does not exist on a test host: the answer is an error, and the helper then refuses to quiesce a node of a pair
+	if _, err := haOwner(); err == nil {
+		t.Skip("a user osbc-ha exists on this host")
+	}
+}
