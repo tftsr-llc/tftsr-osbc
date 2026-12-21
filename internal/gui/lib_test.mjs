@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'account']);
@@ -75,4 +75,105 @@ test('only an answer of 401 to a request that held the session ends it, and not 
   assert.equal(endsSession(401, '/v1/status', false), false);
   assert.equal(endsSession(403, '/v1/status', true), false);
   assert.equal(endsSession(200, '/v1/status', true), false);
+});
+
+const SCHEMA = {
+  kind: 'object', fields: [
+    { name: 'name', schema: { kind: 'string' } },
+    { name: 'port', schema: { kind: 'integer' } },
+    { name: 'on', schema: { kind: 'boolean' } },
+    { name: 'note', optional: true, schema: { kind: 'string' } },
+    { name: 'hosts', schema: { kind: 'array', item: { kind: 'string' } } },
+    { name: 'trunks', optional: true, schema: { kind: 'array', item: { kind: 'object', fields: [{ name: 'host', schema: { kind: 'string' } }, { name: 'tls', optional: true, schema: { kind: 'object', fields: [{ name: 'ctx', schema: { kind: 'string' } }] } }] } } },
+    { name: 'ha', optional: true, schema: { kind: 'object', fields: [{ name: 'id', schema: { kind: 'integer' } }] } },
+  ],
+};
+
+test('a blank value has the shape of its schema, without the parts that may be left out', () => {
+  assert.deepEqual(blankFor(SCHEMA), { name: '', port: 0, on: false, hosts: [] });
+  assert.deepEqual(blankFor(SCHEMA.fields[5].schema.item), { host: '' });
+  assert.equal(blankFor({ kind: 'any' }), null);
+  assert.equal(blankFor({ kind: 'number' }), 0);
+  assert.equal(blankFor(undefined), null);
+});
+
+test('a value is read and changed by its path, and the original stays as it was', () => {
+  const doc = { a: { b: [{ c: 1 }, { c: 2 }] } };
+  assert.equal(getAt(doc, ['a', 'b', 1, 'c']), 2);
+  assert.equal(getAt(doc, ['a', 'x', 1]), undefined);
+  const next = setAt(doc, ['a', 'b', 1, 'c'], 9);
+  assert.equal(getAt(next, ['a', 'b', 1, 'c']), 9);
+  assert.equal(getAt(doc, ['a', 'b', 1, 'c']), 2);
+  assert.deepEqual(setAt({}, ['x', 'y'], 1), { x: { y: 1 } });
+  assert.deepEqual(removeAt(doc, ['a', 'b', 0]), { a: { b: [{ c: 2 }] } });
+  assert.deepEqual(removeAt({ a: 1, b: 2 }, ['a']), { b: 2 });
+  assert.throws(() => setAt(doc, ['__proto__', 'x'], 1));
+  assert.throws(() => setAt(doc, ['constructor', 'prototype'], 1));
+  assert.equal({}.x, undefined);
+});
+
+test('what may be left out is left out when it is empty, and nothing else is touched', () => {
+  const doc = { name: 'a', port: 0, on: false, note: '', hosts: [], trunks: [], ha: null };
+  assert.deepEqual(prune(doc, SCHEMA), { name: 'a', port: 0, on: false, hosts: [] });
+  const full = { name: 'a', port: 5, on: true, note: 'n', hosts: ['x'], trunks: [{ host: 'h', tls: { ctx: '' } }], ha: { id: 1 } };
+  assert.deepEqual(prune(full, SCHEMA), full);
+  assert.deepEqual(prune({ name: 'a', trunks: [{ host: 'h', tls: null }] }, SCHEMA), { name: 'a', trunks: [{ host: 'h' }] });
+});
+
+test('a key that would change the prototype is not carried into a pruned document', () => {
+  const doc = JSON.parse('{"name":"a","__proto__":{"polluted":true},"constructor":{"x":1}}');
+  const out = prune(doc, SCHEMA);
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.equal(out.polluted, undefined);
+  assert.deepEqual(Object.keys(out), ['name']);
+});
+
+test('a number typed into a field is a number or an error, never a guess', () => {
+  assert.deepEqual(parseScalar({ kind: 'integer' }, '5060'), { ok: true, value: 5060 });
+  assert.deepEqual(parseScalar({ kind: 'integer' }, ' -3 '), { ok: true, value: -3 });
+  for (const bad of ['', 'x', '1.5', '1e3', '0x10', '99999999999999999999']) assert.equal(parseScalar({ kind: 'integer' }, bad).ok, false, bad);
+  assert.deepEqual(parseScalar({ kind: 'number' }, '1.5'), { ok: true, value: 1.5 });
+  assert.equal(parseScalar({ kind: 'number' }, 'NaN').ok, false);
+  assert.deepEqual(parseScalar({ kind: 'string' }, ' a b '), { ok: true, value: ' a b ' });
+  assert.deepEqual(parseScalar({ kind: 'any' }, '{"a":[1]}'), { ok: true, value: { a: [1] } });
+  assert.equal(parseScalar({ kind: 'any' }, '{').ok, false);
+});
+
+test('the lines of a diff are classed by their first character', () => {
+  assert.equal(diffClass('+added'), 'add');
+  assert.equal(diffClass('-removed'), 'del');
+  assert.equal(diffClass('@@ -1 +1 @@'), 'hunk');
+  assert.equal(diffClass(' same'), '');
+  assert.equal(diffClass('+++ b/x'), 'hunk');
+  assert.equal(diffClass('--- a/x'), 'hunk');
+  assert.equal(diffClass(''), '');
+});
+
+test('the time left to confirm a commit is whole seconds and never below zero', () => {
+  const now = Date.parse('2026-12-21T07:00:00Z');
+  assert.equal(secondsLeft('2026-12-21T07:01:30Z', now), 90);
+  assert.equal(secondsLeft('2026-12-21T07:00:00.400Z', now), 1);
+  assert.equal(secondsLeft('2026-12-21T06:59:00Z', now), 0);
+  assert.equal(secondsLeft('x', now), 0);
+  assert.equal(secondsLeft(undefined, now), 0);
+});
+
+test('a field name is shown as a title', () => {
+  assert.equal(titleOf('allowed_sources'), 'Allowed sources');
+  assert.equal(titleOf('i3_logging'), 'I3 logging');
+  assert.equal(titleOf(''), '');
+  assert.equal(titleOf(7), '');
+  assert.equal(titleOf('tls_contexts'), 'TLS contexts');
+  assert.equal(titleOf('ha'), 'HA');
+  assert.equal(titleOf('udp_port'), 'UDP port');
+  assert.equal(titleOf('rtpengine'), 'RTPengine');
+  assert.equal(titleOf('msrp'), 'MSRP');
+  assert.equal(titleOf('lost'), 'LoST');
+  assert.equal(titleOf('siprec'), 'SIPREC');
+  assert.equal(titleOf('trunk_ip_address'), 'Trunk IP address');
+});
+
+test('the configuration pages are for those who may read it', () => {
+  assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'config', 'account']);
+  assert.deepEqual(pagesFor(['config.read']).map(p => p.id), ['config', 'account']);
 });

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -111,6 +112,9 @@ func TestEditingDiffingCommittingAndReadingTheRunningConfiguration(t *testing.T)
 	d := h.do("GET", "/v1/config/diff", op, nil)
 	if d.status != 200 || d.json(t)["changed"] != true || !strings.Contains(d.json(t)["diff"].(string), `+      "port": 5060`) {
 		t.Errorf("%d %s", d.status, d.body)
+	}
+	if d.json(t)["revision"] != float64(1) {
+		t.Errorf("the diff does not say which revision of the candidate it is of: %s", d.body)
 	}
 	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2}); r.status != 409 {
 		t.Errorf("a commit of another revision: %d", r.status)
@@ -509,5 +513,26 @@ func TestTheAuditRecordNamesAChangeOfTheLogRetention(t *testing.T) {
 	rec := h.records(1)[0]
 	if rec.Action != "config.rollback" || rec.Detail["retention_days_before"] != "7" || rec.Detail["retention_days_after"] != "90" || rec.Detail["retention_lowered"] != "" {
 		t.Errorf("a rollback: %+v", rec)
+	}
+}
+
+func TestTheSchemaOfTheConfigurationIsServedToThoseWhoMayReadIt(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	viewer := h.login("vera")
+	r := h.do("GET", "/v1/config/schema", viewer, nil)
+	if r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	var s struct {
+		Kind   string `json:"kind"`
+		Fields []struct {
+			Name string `json:"name"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal(r.body, &s); err != nil || s.Kind != "object" || len(s.Fields) < 10 {
+		t.Errorf("%v %s", err, r.body)
+	}
+	if r := h.do("GET", "/v1/config/schema", "", nil); r.status != 401 {
+		t.Errorf("without a token: %d", r.status)
 	}
 }

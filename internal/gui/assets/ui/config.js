@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The configuration pages: edit the candidate with a form made from the schema the service gives, review the diff, commit (with a confirmation window), the
+// history with roll back, export and import. The service checks every candidate; the page only helps to write one.
+import { h, table, download } from './dom.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime } from './lib.js';
+
+const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
+
+// The state of the page lives here between redraws; a visit to another page ends it.
+const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, dirty: false, invalid: new Set(), uid: 0, raw: false };
+
+const can = (state, p) => listOf(state.me.permissions).includes(p);
+
+function notice(kind, text) {
+  return h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
+}
+
+// ---- the form
+
+function label(text, id) {
+  return h('label', { for: id }, text);
+}
+
+function scalarInput(ctx, node, path, value, editable) {
+  const id = `f${++page.uid}`;
+  const setValue = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; };
+  if (node.kind === 'boolean') {
+    return h('div', { class: 'field check' }, h('input', { type: 'checkbox', id, checked: value === true, disabled: !editable, on: { change: ev => setValue(ev.target.checked) } }), label(titleOf(path[path.length - 1]), id));
+  }
+  const err = h('span', { class: 'fielderr', role: 'alert' }, '');
+  const key = path.join('.');
+  const shown = node.kind === 'any' ? JSON.stringify(value ?? null) : value ?? '';
+  const input = node.kind === 'any'
+    ? h('textarea', { id, rows: 3, spellcheck: 'false', disabled: !editable })
+    : h('input', { type: 'text', id, autocomplete: 'off', spellcheck: 'false', disabled: !editable, inputmode: node.kind === 'integer' || node.kind === 'number' ? 'numeric' : null });
+  input.value = String(shown);
+  input.addEventListener('input', () => {
+    const r = parseScalar(node, input.value);
+    if (!r.ok && !(input.value.trim() === '' && node.kind !== 'any')) {
+      page.invalid.add(key);
+      err.textContent = node.kind === 'any' ? 'Not valid JSON.' : 'Not a number.';
+      return;
+    }
+    page.invalid.delete(key);
+    err.textContent = '';
+    setValue(r.ok ? r.value : node.kind === 'string' ? '' : null); // an emptied number is nothing, not a zero (a field that may be left out is then left out)
+  });
+  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), input, err);
+}
+
+function editNode(ctx, node, path, value, editable, redraw) {
+  const set = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; redraw(); };
+  if (node.kind === 'object') {
+    const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    return h('div', { class: 'group' }, (node.fields || []).map(f => fieldRow(ctx, f, [...path, f.name], v[f.name], editable, redraw)));
+  }
+  if (node.kind === 'array') {
+    const items = listOf(value);
+    const scalarItem = node.item && node.item.kind !== 'object' && node.item.kind !== 'array';
+    const rows = items.map((it, i) => {
+      const remove = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = removeAt(page.draft, [...path, i]); page.dirty = true; redraw(); } } }, 'Remove') : null;
+      if (scalarItem) return h('div', { class: 'row' }, scalarInput(ctx, node.item, [...path, i], it, editable), remove);
+      const name = it && typeof it === 'object' && typeof it.name === 'string' && it.name ? ` – ${it.name}` : '';
+      return h('details', { class: 'item', open: items.length <= 3 }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw), remove);
+    });
+    const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => set([...items, blankFor(node.item)]) } }, 'Add') : null;
+    return h('div', { class: 'list' }, rows, add);
+  }
+  return scalarInput(ctx, node, path, value, editable);
+}
+
+function fieldRow(ctx, f, path, value, editable, redraw) {
+  const title = titleOf(f.name);
+  const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
+  if (f.optional && f.schema.kind === 'object') {
+    const on = value !== undefined && value !== null;
+    const id = `f${++page.uid}`;
+    const toggle = h('div', { class: 'field check' }, h('input', {
+      type: 'checkbox', id, checked: on, disabled: !editable, on: {
+        change: ev => {
+          page.draft = ev.target.checked ? setAt(page.draft, path, blankFor(f.schema)) : removeAt(page.draft, path);
+          page.dirty = true;
+          redraw();
+        },
+      },
+    }), label(`${title} (off when not ticked)`, id));
+    return h('details', { class: 'section', open: on }, h('summary', null, title), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw) : null);
+  }
+  if (complex) {
+    return h('details', { class: 'section', open: false }, h('summary', null, title, f.optional ? ' (optional)' : ''), editNode(ctx, f.schema, path, value, editable, redraw));
+  }
+  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw);
+}
+
+// ---- the tabs
+
+async function loadSchemaAndCandidate(ctx) {
+  if (!page.schema) {
+    const s = await ctx.api('GET', '/v1/config/schema', {});
+    if (s.status !== 200 || !s.body) return errorText(s.status, s.body);
+    page.schema = s.body;
+  }
+  const c = await ctx.api('GET', '/v1/config/candidate', {});
+  if (c.status !== 200 || !c.body) return errorText(c.status, c.body);
+  page.revision = c.body.revision || 0;
+  page.present = c.body.present === true;
+  if (page.present && c.body.config) page.draft = c.body.config;
+  else {
+    const r = await ctx.api('GET', '/v1/config', {});
+    if (r.status !== 200 || !r.body || !r.body.config) return errorText(r.status, r.body);
+    page.draft = r.body.config;
+  }
+  page.dirty = false;
+  page.invalid = new Set();
+  return null;
+}
+
+async function editTab(ctx, box, banner) {
+  const editable = can(ctx.state, 'config.edit');
+  if (page.draft === null || !page.schema) {
+    const my = ctx.state.epoch;
+    const err = await loadSchemaAndCandidate(ctx);
+    if (my !== ctx.state.epoch) { page.draft = null; return; }
+    if (err) { box.append(notice('error', err)); return; }
+  }
+  const msg = h('div');
+  const form = h('div');
+  const redraw = () => {
+    page.uid = 0;
+    form.replaceChildren(page.raw ? rawEditor(ctx, editable, redraw) : editNode(ctx, page.schema, [], page.draft, editable, redraw));
+  };
+  redraw();
+  const save = h('button', {
+    type: 'button', on: {
+      click: async () => {
+        msg.replaceChildren();
+        if (page.invalid.size) { msg.append(notice('error', 'Some fields hold something that is not allowed. Correct them first.')); return; }
+        save.disabled = true;
+        const r = await ctx.api('PUT', '/v1/config/candidate', {}, { revision: page.revision, config: prune(page.draft, page.schema) });
+        save.disabled = false;
+        if (r.status === 200 && r.body) {
+          page.revision = r.body.revision;
+          page.present = true;
+          page.dirty = false;
+          msg.append(notice('good', `Saved as the candidate (revision ${r.body.revision}). It is not running until you commit it.`));
+        } else msg.append(notice('error', errorText(r.status, r.body)));
+      },
+    },
+  }, 'Save as the candidate');
+  const reload = h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = null; ctx.redraw(); } } }, 'Start again from the saved candidate');
+  const discard = h('button', {
+    type: 'button', class: 'secondary', on: {
+      click: () => {
+        const sure = h('button', {
+          type: 'button', on: {
+            click: async () => {
+              sure.disabled = true;
+              const r = await ctx.api('DELETE', '/v1/config/candidate', {}, undefined, { revision: page.revision });
+              if (r.status === 204 || r.status === 200) { page.draft = null; ctx.redraw(); } else { sure.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+            },
+          },
+        }, 'Discard it');
+        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, 'The saved candidate and the changes in the form are thrown away; the form starts again from the running configuration.'), sure, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Keep it')));
+      },
+    },
+  }, 'Discard the candidate');
+  const mode = h('button', { type: 'button', class: 'secondary', on: { click: () => { page.raw = !page.raw; redraw(); } } }, page.raw ? 'Form' : 'JSON');
+  box.append(
+    banner,
+    h('p', null, page.present ? `The candidate is revision ${page.revision}.` : 'There is no candidate yet: what is shown is the running configuration. Saving makes a candidate.'),
+    editable ? h('div', { class: 'toolbar' }, save, reload, page.present ? discard : null, mode) : h('p', { class: 'notice' }, 'You may read the configuration but not change it.'),
+    msg,
+    form,
+  );
+}
+
+function rawEditor(ctx, editable, redraw) {
+  const ta = h('textarea', { rows: 24, spellcheck: 'false', disabled: !editable, 'aria-label': 'The configuration as JSON' });
+  ta.value = JSON.stringify(prune(page.draft, page.schema), null, 2);
+  const err = h('p', { class: 'error', role: 'alert' }, '');
+  err.hidden = true;
+  const apply = h('button', {
+    type: 'button', class: 'secondary', on: {
+      click: () => {
+        try {
+          const v = JSON.parse(ta.value);
+          if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
+          page.draft = v;
+          page.dirty = true;
+          page.raw = false;
+          redraw();
+        } catch { err.hidden = false; err.textContent = 'That is not a JSON object.'; }
+      },
+    },
+  }, 'Use this JSON in the form');
+  return h('div', null, err, ta, editable ? apply : null);
+}
+
+function diffBlock(text) {
+  return h('pre', { class: 'diff', tabindex: '0' }, String(text || '').split('\n').map(l => h('span', { class: `dl ${diffClass(l)}` }, `${l}\n`)));
+}
+
+async function reviewTab(ctx, box, banner) {
+  const my = ctx.state.epoch;
+  const d = await ctx.api('GET', '/v1/config/diff', {});
+  if (my !== ctx.state.epoch) return;
+  if (d.status !== 200 || !d.body) { box.append(banner, notice('error', errorText(d.status, d.body))); return; }
+  const c = await ctx.api('GET', '/v1/config/candidate', {});
+  const present = c.status === 200 && c.body && c.body.present === true;
+  if (my !== ctx.state.epoch) return;
+  box.append(banner);
+  if (!present) { box.append(h('p', null, 'There is no candidate: nothing to commit.')); return; }
+  box.append(h('p', null, d.body.changed ? 'The candidate differs from the running configuration:' : 'The candidate is the same as the running configuration.'), diffBlock(d.body.diff));
+  if (page.dirty) box.append(notice('notice warn', 'The form holds changes that are not saved. This is the saved candidate: save first if you want those changes in it.'));
+  if (!d.body.changed || !can(ctx.state, 'config.commit')) return;
+  const secs = h('input', { type: 'text', id: 'cs', inputmode: 'numeric', autocomplete: 'off', placeholder: 'for example 120' });
+  const msg = h('div');
+  const confirmPanel = h('div', { class: 'notice warn' });
+  confirmPanel.hidden = true;
+  const doIt = h('button', {
+    type: 'button', on: {
+      click: async () => {
+        const body = { revision: d.body.revision }; // the revision the diff above is of
+        if (secs.value.trim() !== '') {
+          const p = parseScalar({ kind: 'integer' }, secs.value);
+          if (!p.ok || p.value < 1) { msg.replaceChildren(notice('error', 'The time to confirm is a whole number of seconds.')); return; }
+          body.confirm_seconds = p.value;
+        }
+        if (page.dirty && !doIt.dataset.sure) { doIt.dataset.sure = '1'; msg.replaceChildren(notice('error', 'There are unsaved changes in the form, which this commit does not include. Press Commit now again to commit the saved candidate as it is.')); return; }
+        doIt.disabled = true;
+        msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
+        const r = await ctx.api('POST', '/v1/config/commit', {}, body);
+        doIt.disabled = false;
+        if (r.status === 200 && r.body) { page.draft = null; page.tab = 'history'; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+      },
+    },
+  }, 'Commit now');
+  confirmPanel.append(h('p', null, 'Committing restarts the signalling service: calls in progress are dropped. ', 'If you give a time, the SBC goes back to the earlier configuration by itself unless you confirm in that time.'), doIt, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => { confirmPanel.hidden = true; } } }, 'Cancel'));
+  const start = h('button', { type: 'button', on: { click: () => { confirmPanel.hidden = false; } } }, 'Commit…');
+  box.append(h('div', { class: 'field' }, label('Go back by itself after this many seconds unless confirmed (optional)', 'cs'), secs), start, confirmPanel, msg);
+}
+
+async function historyTab(ctx, box, banner, versions) {
+  box.append(banner);
+  const list = listOf(versions.versions);
+  const canRoll = can(ctx.state, 'config.commit');
+  const msg = h('div');
+  const rows = list.map(v => h('tr', null,
+    h('td', null, String(v.n)), h('td', null, formatTime(v.time)), h('td', null, String(v.actor || '')), h('td', null, String(v.note || '')), h('td', null, String(v.digest || '').slice(0, 12)),
+    h('td', null, canRoll && v !== list[0] ? rollButton(ctx, v.n, msg) : '')));
+  box.append(msg, table(['Version', 'Time', 'By', 'Note', 'Digest', ''], rows, 'No versions yet.'));
+}
+
+function rollButton(ctx, n, msg) {
+  const b = h('button', {
+    type: 'button', class: 'secondary', on: {
+      click: () => {
+        const go = h('button', {
+          type: 'button', on: {
+            click: async () => {
+              go.disabled = true;
+              const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
+              if (r.status === 200) { page.draft = null; ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+            },
+          },
+        }, `Roll back to version ${n} now`);
+        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Rolling back to version ${n} restarts the signalling service: calls in progress are dropped.${page.dirty ? ' Changes in the form that are not saved are lost.' : ''}`), go, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel')));
+      },
+    },
+  }, 'Roll back…');
+  return b;
+}
+
+async function transferTab(ctx, box, banner) {
+  box.append(banner);
+  const msg = h('div');
+  const get = async source => {
+    const r = await ctx.api('GET', '/v1/config/export', {}, undefined, source === 'candidate' ? { source } : {});
+    if (r.status === 200 && r.body) download(`osbc-config-${source}.json`, JSON.stringify(r.body, null, 2), 'application/json');
+    else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+  };
+  box.append(h('h2', null, 'Export'), h('div', { class: 'toolbar' },
+    h('button', { type: 'button', on: { click: () => get('running') } }, 'Download the running configuration'),
+    h('button', { type: 'button', class: 'secondary', on: { click: () => get('candidate') } }, 'Download the candidate')));
+  if (can(ctx.state, 'config.edit')) {
+    const ta = h('textarea', { rows: 12, spellcheck: 'false', 'aria-label': 'An exported configuration document' });
+    const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Choose a file' });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      if (f && f.size <= 4 * 1024 * 1024) { try { ta.value = await f.text(); } catch { msg.replaceChildren(notice('error', 'That file could not be read.')); } }
+      else if (f) msg.replaceChildren(notice('error', 'That file is too big for a configuration.'));
+    });
+    const host = h('input', { type: 'checkbox', id: 'hb' });
+    const result = h('div');
+    const send = async dry => {
+      let doc;
+      try { doc = JSON.parse(ta.value); } catch { msg.replaceChildren(notice('error', 'That is not JSON.')); return; }
+      const c = await ctx.api('GET', '/v1/config/candidate', {});
+      if (c.status !== 200 || !c.body) { msg.replaceChildren(notice('error', errorText(c.status, c.body))); return; }
+      const r = await ctx.api('POST', '/v1/config/import', {}, { revision: c.body.revision || 0, document: doc, dry_run: dry, include_host_bound: host.checked });
+      if (r.status !== 200 || !r.body) { msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+      msg.replaceChildren();
+      page.draft = null;
+      result.replaceChildren(
+        notice(dry ? 'notice' : 'good', dry ? 'Nothing was changed. This is what loading it would do:' : 'Loaded into the candidate. Review it, then commit.'),
+        h('dl', { class: 'kv' }, h('dt', null, 'Applied'), h('dd', null, listOf(r.body.applied).join(', ') || 'none'), h('dt', null, 'Skipped'), h('dd', null, listOf(r.body.skipped).join(', ') || 'none'),
+          h('dt', null, 'Emptied'), h('dd', null, listOf(r.body.cleared).join(', ') || 'none')),
+        diffBlock(r.body.diff));
+    };
+    box.append(h('h2', null, 'Import'), h('p', null, 'An exported document goes into the candidate, never straight into the running configuration.'), file, ta,
+      h('div', { class: 'field check' }, host, label('Include what belongs to this host (addresses, interfaces, the node of a pair)', 'hb')),
+      h('div', { class: 'toolbar' }, h('button', { type: 'button', class: 'secondary', on: { click: () => send(true) } }, 'Check only'), h('button', { type: 'button', on: { click: () => send(false) } }, 'Load into the candidate')), result);
+  }
+  box.append(msg);
+}
+
+// The commit that waits for its confirmation is shown on every tab, with the time left.
+function pendingBanner(ctx, versions) {
+  const p = versions && versions.pending;
+  if (!p) return h('div');
+  const left = h('span', null, String(secondsLeft(p.deadline, Date.now())));
+  const first = secondsLeft(p.deadline, Date.now());
+  const tick = () => {
+    if (!left.isConnected) return; // the page was redrawn: this banner is gone
+    const n = secondsLeft(p.deadline, Date.now());
+    left.textContent = String(n);
+    if (n > 0) { setTimeout(tick, 1000); return; }
+    // the window has ended: look once, a little later and not while a field is being typed in (the service may still be going back)
+    const typing = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    setTimeout(() => { if (left.isConnected && !typing) ctx.redraw(); }, 3000);
+  };
+  if (first > 0) setTimeout(tick, 1000);
+  const msg = h('span');
+  const keep = can(ctx.state, 'config.commit') ? h('button', {
+    type: 'button', on: {
+      click: async () => {
+        const r = await ctx.api('POST', '/v1/config/confirm', {});
+        if (r.status === 204 || r.status === 200) ctx.redraw(); else msg.textContent = errorText(r.status, r.body);
+      },
+    },
+  }, 'Keep this configuration') : null;
+  return h('div', { class: 'notice warn' }, h('strong', null, 'A commit waits for your confirmation. '), 'The SBC goes back by itself in ', left, ' seconds. ', keep, ' ', msg);
+}
+
+export async function configView(ctx) {
+  const my = ctx.state.epoch;
+  const v = await ctx.api('GET', '/v1/config/versions', {});
+  if (my !== ctx.state.epoch) return;
+  const versions = v.status === 200 && v.body ? v.body : {};
+  const box = h('div');
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, title]) => h('button', {
+    type: 'button', role: 'tab', class: id === page.tab ? 'tab active' : 'tab', 'aria-selected': id === page.tab ? 'true' : 'false', on: { click: () => { page.tab = id; ctx.redraw(); } },
+  }, title)));
+  const banner = pendingBanner(ctx, versions);
+  ctx.shell('config', [h('h1', null, 'Configuration'), v.status !== 200 ? notice('error', errorText(v.status, v.body)) : null, versions.revert_error ? notice('error', 'The last automatic go-back failed. Check the SBC.') : null, tabs, box]);
+  if (page.tab === 'edit') await editTab(ctx, box, banner);
+  else if (page.tab === 'review') await reviewTab(ctx, box, banner);
+  else if (page.tab === 'history') await historyTab(ctx, box, banner, versions);
+  else await transferTab(ctx, box, banner);
+}
+
+// Leaving the pages forgets the draft: another visit starts from the service.
+export function leaveConfig() {
+  page.draft = null;
+  page.schema = null;
+  page.tab = 'edit';
+  page.raw = false;
+}

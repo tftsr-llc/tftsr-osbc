@@ -22,12 +22,15 @@ func get(t *testing.T, method, path string) *httptest.ResponseRecorder {
 
 func TestTheShellAndItsFilesAreServedWithTheirTypes(t *testing.T) {
 	for path, ct := range map[string]string{
-		"/":                       "text/html; charset=utf-8",
-		"/ui/app.js":              "text/javascript; charset=utf-8",
-		"/ui/lib.js":              "text/javascript; charset=utf-8",
-		"/ui/app.css":             "text/css; charset=utf-8",
-		"/ui/logo-horizontal.svg": "image/svg+xml",
-		"/ui/logo-icon.svg":       "image/svg+xml",
+		"/":                             "text/html; charset=utf-8",
+		"/ui/app.js":                    "text/javascript; charset=utf-8",
+		"/ui/lib.js":                    "text/javascript; charset=utf-8",
+		"/ui/dom.js":                    "text/javascript; charset=utf-8",
+		"/ui/config.js":                 "text/javascript; charset=utf-8",
+		"/ui/app.css":                   "text/css; charset=utf-8",
+		"/ui/logo-horizontal.svg":       "image/svg+xml",
+		"/ui/logo-icon.svg":             "image/svg+xml",
+		"/ui/logo-horizontal-light.svg": "image/svg+xml",
 	} {
 		w := get(t, http.MethodGet, path)
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != ct || w.Body.Len() == 0 {
@@ -142,9 +145,11 @@ func TestTheShippedFilesHoldNothingThatWouldLetScriptIn(t *testing.T) {
 			t.Errorf("index.html lacks %q", want)
 		}
 	}
-	svg, _ := fs.ReadFile(assets, "assets/ui/logo-horizontal.svg")
-	if regexp.MustCompile(`(?i)<script|on[a-z]+=|href=|<image|<foreignObject`).Match(svg) {
-		t.Error("the logo holds active content")
+	for _, name := range []string{"logo-horizontal.svg", "logo-horizontal-light.svg", "logo-icon.svg"} {
+		svg, err := fs.ReadFile(assets, "assets/ui/"+name)
+		if err != nil || regexp.MustCompile(`(?i)<script|on[a-z]+=|href=|<image|<foreignObject`).Match(svg) {
+			t.Errorf("%s: %v (or it holds active content)", name, err)
+		}
 	}
 }
 

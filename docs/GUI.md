@@ -14,6 +14,12 @@ The interface is a few static files (`internal/gui/assets`) built into `osbc-api
 
 Login, forced password change, dashboard (version, time, license and its notice, alarm counts, the offer of the source), alarms (active by severity, cleared, acknowledge for those who may), account (password, session end, log out), theme (auto, light, dark), a layout for narrow screens. The pages a user sees follow the permissions of the role (`/v1/me`).
 
+## Built (slice 2): configuration
+
+`GET /v1/config/schema` gives the shape of the configuration document (fields, kinds, which may be left out). It is made from the Go types by reflection, and a test fills every field and checks that every key is in it, so the editor cannot fall behind the configuration. The page builds its form from it: a section that may be off has a tick box, a list has Add and Remove, numbers are checked as they are typed, and a JSON view is there for those who prefer it. The service still checks every candidate; the page only helps to write one.
+
+Tabs: **Edit** (the candidate, saved with its revision; a stale revision is refused by the service), **Review and commit** (the diff; the commit asks first, says that calls in progress are dropped, and takes an optional time after which the SBC goes back by itself unless confirmed), **History** (the versions; roll back asks the same way), **Export and import** (download the running configuration or the candidate; an exported document is checked first (dry run) and then goes into the candidate, never straight into the running configuration). A commit that waits for its confirmation is shown on every tab with the time left and a button to keep it. Which buttons are there follows the permissions: read, edit, commit.
+
 ## Open
 
-Configuration (candidate, diff, commit with confirm, versions, export and import), users, tokens and audit, maintenance and switchover, recordings, license, the upgrade, SIP/RTP trace and CDR/KPI (these have no backend yet), a test in a real browser on the lab pair.
+Users, tokens and audit, maintenance and switchover, recordings, license, the upgrade, SIP/RTP trace and CDR/KPI (these have no backend yet), a test in a real browser on the lab pair.

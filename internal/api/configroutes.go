@@ -50,6 +50,8 @@ type RevisionResponse struct {
 type DiffResponse struct {
 	Changed bool   `json:"changed"`
 	Diff    string `json:"diff"`
+	// Revision is the revision of the candidate the diff is of: a commit of this revision commits what the diff showed.
+	Revision int `json:"revision"`
 }
 
 // CommitRequest makes the candidate live. ConfirmSeconds (10 to 3600, or 0 for none) goes back by itself unless confirmed in time.
@@ -135,6 +137,8 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/config", OperationID: "config.get", Summary: "The running configuration", Auth: AuthPermission, Permission: auth.PermConfigRead,
 			Response: ConfigResponse{}, Handler: h.running},
+		{Method: http.MethodGet, Path: "/v1/config/schema", OperationID: "config.schema", Summary: "The shape of the configuration document (fields, kinds, which may be left out), for editors",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: config.SchemaNode{}, Handler: func(*Call) (any, error) { return config.Schema(), nil }},
 		{Method: http.MethodGet, Path: "/v1/config/candidate", OperationID: "config.candidate.get", Summary: "The candidate configuration and its revision",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: CandidateResponse{}, Handler: h.candidate},
 		{Method: http.MethodPut, Path: "/v1/config/candidate", OperationID: "config.candidate.set", Summary: "Replace the candidate configuration (it must be valid and based on the current revision)",
@@ -299,11 +303,11 @@ func (h *configHandlers) discard(c *Call) (any, error) {
 }
 
 func (h *configHandlers) diff(*Call) (any, error) {
-	d, err := h.cs.Diff()
+	d, rev, err := h.cs.DiffRevision()
 	if err != nil {
 		return nil, err
 	}
-	return DiffResponse{Changed: d != "", Diff: d}, nil
+	return DiffResponse{Changed: d != "", Diff: d, Revision: rev}, nil
 }
 
 // changedLines counts the lines a diff adds or removes.
