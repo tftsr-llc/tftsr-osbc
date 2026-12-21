@@ -640,3 +640,32 @@ func TestTheHAServiceCommandsEnableAndDisableTheUnit(t *testing.T) {
 		}
 	}
 }
+
+// A relay that moved to another host is not started at boot here any more: the local one stays installed, but is no longer enabled.
+func TestARelayThatMovedToAnotherHostIsDisabledHere(t *testing.T) {
+	a, _, _ := newApplier(t)
+	var disabled []string
+	a.Enable = func(context.Context, string) error { return nil }
+	a.Disable = func(_ context.Context, unit string) error { disabled = append(disabled, unit); return nil }
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if len(disabled) != 0 {
+		t.Fatalf("a local relay was disabled: %q", disabled)
+	}
+	c := cfg(5060)
+	c.RTPEngine.Socket = "udp:media.example.com:22222"
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(disabled, ","); got != "rtpengine" {
+		t.Errorf("disabled %q", got)
+	}
+}
+
+func TestTheDisableOfTheRelayIsAFixedArgumentList(t *testing.T) {
+	if got := strings.Join(disableCommand("rtpengine"), " "); got != "/usr/bin/systemctl disable rtpengine" {
+		t.Errorf("%s", got)
+	}
+}

@@ -122,3 +122,15 @@ func TestTheOperationsGuideStatesTheBootBehaviour(t *testing.T) {
 		}
 	}
 }
+
+// At boot the services of a node do not start when the firewall failed to load: After= orders them but does not depend on it, and a node must not carry
+// signalling, media or the virtual addresses with no rules. A firewall that was skipped (no rules file) is not a failed one, and Requires= is not used: the
+// applier stops the firewall unit to remove the rules, which would stop the services with it.
+func TestTheServicesDoNotStartAtBootWhenTheFirewallFailed(t *testing.T) {
+	const guard = "ExecCondition=+/bin/sh -c '! /usr/bin/systemctl -q is-failed osbc-firewall.service'"
+	for _, f := range []string{"../sbc/osbc-boot-kamailio.conf", "../sbc/osbc-boot-rtpengine.conf", "../sbc/osbc-ha.service"} {
+		if !unitLines(readFile(t, f))[guard] {
+			t.Errorf("%s does not hold the firewall guard", f)
+		}
+	}
+}

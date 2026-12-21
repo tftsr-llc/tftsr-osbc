@@ -22,6 +22,8 @@ Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
 
 [Service]
+# not when the firewall failed to load (After= alone does not depend on it; a skipped firewall is not a failed one)
+ExecCondition=+/bin/sh -c '! /usr/bin/systemctl -q is-failed osbc-firewall.service'
 Type=simple
 User=osbc-ha
 Group=osbc-ha

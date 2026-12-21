@@ -55,6 +55,9 @@ var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 // so a node that restarted would have no signalling and no media until some later apply restarted them).
 func enableCommand(unit string) []string { return []string{"/usr/bin/systemctl", "enable", unit} }
 
+// disableCommand is the other way: a unit that is no longer this node's to start at boot.
+func disableCommand(unit string) []string { return []string{"/usr/bin/systemctl", "disable", unit} }
+
 // restartJournalCommand starts the unit that checks the number the apply installed, makes the drop-in of journald from it and restarts journald (journald does
 // not read its drop-ins again on SIGHUP, which only rotates the files). Lowering the retention deletes the older entries at that restart. The helper does not
 // write the drop-in itself: what it writes is a number.
@@ -120,6 +123,8 @@ type SystemApplier struct {
 	// Enable makes a unit start at boot (nil: nothing is enabled). It is called, once a configuration is live, for kamailio and, when the relay is this host's own,
 	// for rtpengine.
 	Enable func(ctx context.Context, unit string) error
+	// Disable stops a unit from starting at boot (nil: nothing is disabled): the media relay, when the configuration moves it to another host.
+	Disable func(ctx context.Context, unit string) error
 	// MediaDown says whether the media relay is not running. Nil means it is running.
 	MediaDown func(context.Context) bool
 	// FirewallHostCheck says whether the host can take the model of the interfaces (each link exists and has its addresses): rules written for a
@@ -170,6 +175,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
 		Enable:       func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
+		Disable:      func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
 		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 
 		FirewallHostCheck: hostHasLinks,
@@ -315,6 +321,13 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 // successful apply, an identical one too (enable is idempotent), so a node whose enable failed gets it with the next apply. A failure is logged and is no reason
 // to undo a configuration that is live. A node with no configuration never gets here, so it starts neither.
 func (a *SystemApplier) enableForBoot(c config.Config) {
+	if a.Disable != nil && a.RestartMedia != nil && !render.LocalRelay(c) {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		if err := a.Disable(ctx, "rtpengine"); err != nil {
+			log.Printf("cfgstore: rtpengine was not disabled for the next boot: %v", err)
+		}
+		cancel()
+	}
 	if a.Enable == nil {
 		return
 	}
