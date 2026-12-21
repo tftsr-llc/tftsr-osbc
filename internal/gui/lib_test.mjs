@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -946,4 +946,158 @@ test('the recordings page of a standby says where the calls are, and an active n
   assert.equal(recordingsPlace(HA({ role: 'active' })), null);
   assert.equal(recordingsPlace({ configured: false }), null);
   assert.equal(recordingsPlace(undefined), null);
+});
+
+// ---- the search of the whole interface
+
+const SEARCH_SCHEMA = { kind: 'object', fields: [
+  { name: 'ha', help: 'The pair of two SBCs.', optional: true, schema: { kind: 'object', fields: [
+    { name: 'management_vip', help: 'The virtual IP address of the management interface, held by the active node.', schema: { kind: 'string' } },
+    { name: 'switchover_timeout', help: 'Seconds to wait for a planned switchover.', schema: { kind: 'integer' } },
+    { name: 'fence', optional: true, help: 'How the peer is powered off.', schema: { kind: 'object', fields: [{ name: 'credentials_file', help: 'The file with the password of the BMC.', schema: { kind: 'string' } }] } },
+  ] } },
+  { name: 'trunks', help: 'The carriers.', schema: { kind: 'array', item: { kind: 'object', fields: [
+    { name: 'name', help: 'The name of the trunk.', schema: { kind: 'string' } },
+    { name: 'media_address', help: 'The address the media leaves from.', schema: { kind: 'string' } },
+  ] } } },
+  { name: 'interfaces', schema: { kind: 'array', item: { kind: 'object', fields: [{ name: 'mac', help: 'hidden', schema: { kind: 'string' } }, { name: 'name', schema: { kind: 'string' } }] } } },
+  { name: 'tls_contexts', schema: { kind: 'array', item: { kind: 'object', fields: [{ name: 'certificate_file', help: 'The certificate chain.', schema: { kind: 'string' } }] } } },
+] };
+const ALL_PERMS = ['status.read', 'config.read', 'config.edit', 'maintenance.read', 'maintenance.manage', 'recordings.read', 'users.manage', 'license.manage', 'audit.read', 'files.manage', 'sso.manage', 'upgrade.manage'];
+const sidx = (perms = ALL_PERMS, schema = SEARCH_SCHEMA) => buildIndex(pagesFor(perms), schema, perms);
+const top = (index, q) => search(index, q, 10)[0];
+
+test('the words of a text are lower case, split at every mark, and capped', () => {
+  assert.deepEqual(tokenise('ha.management_vip'), ['ha', 'management', 'vip']);
+  assert.deepEqual(tokenise('Pair  Switch-over!'), ['pair', 'switch', 'over']);
+  assert.deepEqual(tokenise('trunks[].media_address'), ['trunks', 'media', 'address']);
+  assert.deepEqual(tokenise(null), []);
+  assert.deepEqual(tokenise({}), []);
+  assert.ok(tokenise('a '.repeat(500)).length <= 64);
+  assert.ok(tokenise('x'.repeat(5000)).every(t => t.length <= 32));
+  assert.ok(tokenise('word '.repeat(10000)).length <= 64);
+});
+
+test('a fuzzy score is 0 for no match and rises with the closeness', () => {
+  const exact = fuzzyScore('recordings', 'Recordings');
+  const prefix = fuzzyScore('record', 'Recordings');
+  const typo = fuzzyScore('reording', 'Recordings');
+  const swap = fuzzyScore('recrodings', 'Recordings');
+  const sub = fuzzyScore('mgmt', 'management');
+  assert.equal(exact, 1);
+  assert.ok(exact > prefix && prefix > typo && typo > 0, `${exact} ${prefix} ${typo}`);
+  assert.ok(swap > 0);
+  assert.ok(sub > 0 && sub < prefix);
+  assert.equal(fuzzyScore('zebra', 'Recordings'), 0);
+  assert.equal(fuzzyScore('', 'Recordings'), 0);
+  assert.equal(fuzzyScore('record zebra', 'Recordings'), 0); // every word has to be found
+  assert.ok(fuzzyScore('RECORD', 'recordings') > 0);
+  assert.ok(fuzzyScore('manag vip', 'management vip') > 0.8);
+});
+
+test('the matcher is quick on hostile input', () => {
+  const t0 = Date.now();
+  for (let i = 0; i < 200; i++) fuzzyScore('a'.repeat(5000) + '!', 'a'.repeat(5000) + 'b '.repeat(3000));
+  fuzzyScore('(a+)+$ '.repeat(500), 'aaaa '.repeat(500));
+  search(sidx(), 'x'.repeat(100000), 10);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test('the index holds the pages the role may see, with their sections and actions', () => {
+  const full = sidx();
+  const titles = full.map(e => e.title);
+  for (const t of ['Dashboard', 'Alarms', 'Metrics', 'Configuration', 'Maintenance', 'Recordings', 'Upgrade', 'Alerts and metrics', 'Users and tokens', 'Single sign-on', 'Audit log', 'Account', 'Pair switchover', 'Quiesce', 'System clock', 'Review and commit', 'History', 'Export and import', 'Edit']) assert.ok(titles.includes(t), t);
+  const viewer = sidx(['status.read']).map(e => e.title);
+  assert.ok(viewer.includes('Alarms') && viewer.includes('Account'));
+  for (const t of ['Pair switchover', 'Users and tokens', 'Recordings', 'Configuration', 'Management VIP', 'Review and commit']) assert.ok(!viewer.includes(t), t);
+  assert.ok(!sidx(['maintenance.read']).some(e => e.title === 'Pair switchover')); // read, not manage
+  assert.ok(sidx(['maintenance.read']).some(e => e.title === 'Maintenance'));
+  assert.ok(!sidx(ALL_PERMS, null).some(e => e.title === 'Management VIP')); // no schema yet
+  assert.ok(sidx(ALL_PERMS, null).some(e => e.title === 'Alarms'));
+  assert.ok(!sidx(ALL_PERMS, 'junk').some(e => e.kind === 'field'));
+});
+
+test('every field and section of the schema is in the index with its path and its help', () => {
+  const full = sidx();
+  const vip = full.find(e => e.key === 'ha.management_vip');
+  assert.equal(vip.title, 'Management VIP');
+  assert.equal(vip.kind, 'field');
+  assert.deepEqual(vip.crumbs, ['Configuration', 'HA']);
+  assert.match(vip.help, /virtual IP/);
+  assert.equal(full.find(e => e.key === 'ha').kind, 'section');
+  assert.ok(full.some(e => e.key === 'ha.fence.credentials_file'));
+  const media = full.find(e => e.key === 'trunks[].media_address');
+  assert.deepEqual(media.crumbs, ['Configuration', 'Trunks']);
+  assert.ok(!full.some(e => e.key === 'interfaces[].mac')); // the form does not show it
+  assert.ok(full.some(e => e.key === 'interfaces[].name'));
+  assert.ok(full.every(e => typeof e.title === 'string' && Array.isArray(e.crumbs) && typeof e.help === 'string'));
+});
+
+test('a hostile schema cannot make the index large or deepSchema', () => {
+  const deepSchema = { kind: 'object', fields: [] };
+  let cur = deepSchema;
+  for (let i = 0; i < 100; i++) { const n = { kind: 'object', fields: [] }; cur.fields.push({ name: `f${i}`, schema: n }); cur = n; }
+  const wide = { kind: 'object', fields: Array.from({ length: 20000 }, (_, i) => ({ name: `w${i}`, schema: { kind: 'string' } })) };
+  assert.ok(sidx(ALL_PERMS, deepSchema).length < 200);
+  assert.ok(sidx(ALL_PERMS, wide).length <= SEARCH_MAX);
+  const odd = { kind: 'object', fields: [null, 5, { name: 7 }, { name: 'ok', help: { x: 1 }, schema: null }, { name: '<img src=x onerror=1>', schema: { kind: 'string' } }] };
+  assert.doesNotThrow(() => sidx(ALL_PERMS, odd));
+});
+
+test('the searches of the owner land where they should', () => {
+  const index = sidx();
+  assert.equal(top(index, 'manag vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'management_vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'ha.management_vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'switch').title, 'Pair switchover');
+  assert.equal(top(index, 'failover').title, 'Pair switchover'); // a synonym
+  assert.equal(top(index, 'reording').title, 'Recordings'); // a typo
+  assert.equal(top(index, 'recrodings').title, 'Recordings');
+  assert.equal(top(index, 'audit').title, 'Audit log');
+  assert.equal(top(index, 'sso').title, 'Single sign-on');
+  assert.equal(top(index, 'cert').key, 'tls_contexts[].certificate_file');
+  assert.equal(top(index, 'password').title, 'Change the password');
+  assert.ok(search(index, 'password', 10).some(e => e.key === 'ha.fence.credentials_file')); // credentials is a synonym and the help says password
+  assert.equal(top(index, 'media address').key, 'trunks[].media_address');
+});
+
+test('a search answers a short ranked list, and nothing for nothing', () => {
+  const index = sidx();
+  assert.deepEqual(search(index, '', 10), []);
+  assert.deepEqual(search(index, '   ', 10), []);
+  assert.deepEqual(search(index, null, 10), []);
+  assert.deepEqual(search(index, 'qqqqzzzz', 10), []);
+  assert.deepEqual(search(null, 'alarm', 10), []);
+  const r = search(index, 'a', 10);
+  assert.ok(r.length <= 10);
+  assert.ok(search(index, 'address', 3).length <= 3);
+  assert.ok(search(index, 'address', 1000).length <= 20); // a cap that holds whatever is asked
+  assert.equal(new Set(r.map(e => e.id)).size, r.length);
+  assert.deepEqual(search(index, 'alarm', 10), search(index, 'alarm', 10));
+});
+
+test('a result says where to go: a page, a tab, a heading, or the chain of the field', () => {
+  const index = sidx();
+  const sw = pathToTarget(index.find(e => e.title === 'Pair switchover'));
+  assert.deepEqual(sw, { hash: '#/maintenance', tab: null, heading: 'Pair switchover', action: true, chain: [] });
+  const rev = pathToTarget(index.find(e => e.title === 'Review and commit'));
+  assert.equal(rev.hash, '#/config');
+  assert.equal(rev.tab, 'review');
+  const f = pathToTarget(index.find(e => e.key === 'trunks[].media_address'));
+  assert.equal(f.hash, '#/config');
+  assert.equal(f.tab, 'edit');
+  assert.deepEqual(f.chain, ['trunks', 'trunks[]', 'trunks[].media_address']);
+  assert.deepEqual(pathToTarget(index.find(e => e.key === 'ha.management_vip')).chain, ['ha', 'ha.management_vip']);
+  assert.equal(pathToTarget(index.find(e => e.title === 'Audit log')).hash, '#/audit');
+  assert.equal(pathToTarget(null), null);
+  assert.equal(pathToTarget({ kind: 'field' }), null);
+});
+
+test('the deepest key of a chain the page has is the one to go to', () => {
+  const chain = ['trunks', 'trunks[]', 'trunks[].media_address'];
+  assert.equal(deepestPresent(chain, k => true), 'trunks[].media_address');
+  assert.equal(deepestPresent(chain, k => k === 'trunks'), 'trunks'); // no item yet: the list, to add one
+  assert.equal(deepestPresent(chain, k => k === 'trunks[]'), null); // a child without its parent is not on the path
+  assert.equal(deepestPresent(chain, () => false), null);
+  assert.equal(deepestPresent([], () => true), null);
 });

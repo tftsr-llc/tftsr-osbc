@@ -1036,3 +1036,255 @@ export function channelFileState(path, kind, files) {
   if (kind === 'certificate') return certStatus(info, Date.now());
   return { level: 'ok', text: `a file is on this host (${info.size} bytes; its content is never shown)` };
 }
+
+// ---- the search of the whole interface
+// The index is made from what the page already knows after the login: its pages (by role), their sections and actions (a list kept here), and the schema of the
+// configuration. A query is matched by words (prefix, a letter or two wrong, letters in order, synonyms): plain loops over capped lists, no regular expression
+// that can backtrack, so no query can make it slow.
+
+export const SEARCH_MAX = 4000; // entries in the index
+const QUERY_MAX = 100; // characters of a query that count
+const WORD_MAX = 32; // characters of a word that count
+const WORDS_MAX = 64; // words of a text that count
+const SCHEMA_DEPTH = 8;
+
+// tokenise: the words of a text, lower case, split at every mark (a dot, an underscore, a bracket, a dash).
+export function tokenise(text, maxWords = WORDS_MAX) {
+  if (typeof text !== 'string') return [];
+  const out = [];
+  for (const m of text.slice(0, 2000).toLowerCase().matchAll(/[a-z0-9]+/g)) {
+    out.push(m[0].slice(0, WORD_MAX));
+    if (out.length >= maxWords) break;
+  }
+  return out;
+}
+
+// the distance between two words: a change, an insertion, a removal, or two letters swapped, each 1 (the words are short and capped)
+function distance(a, b) {
+  const n = a.length;
+  const m = b.length;
+  if (Math.abs(n - m) > 2) return 3;
+  let prev2 = [];
+  let prev = Array.from({ length: m + 1 }, (_, j) => j);
+  for (let i = 1; i <= n; i++) {
+    const cur = [i];
+    for (let j = 1; j <= m; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+      cur.push(v);
+    }
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[m];
+}
+
+function inOrder(q, t) {
+  if (q.length > t.length || q[0] !== t[0]) return false;
+  let i = 0;
+  for (let j = 0; j < t.length && i < q.length; j++) if (t[j] === q[i]) i++;
+  return i === q.length;
+}
+
+// how well one word of the query is found in one word of the text: 0 (not), up to 1 (the same)
+function wordScore(q, t) {
+  if (q === t) return 1;
+  if (t.startsWith(q)) return q.length === 1 ? 0.6 : 0.9;
+  if (q.length >= 3 && t.includes(q)) return 0.7;
+  if (q.length < 3) return 0;
+  const k = q.length >= 8 ? 2 : q.length >= 4 ? 1 : 0;
+  if (k > 0) {
+    const d = Math.min(distance(q, t), distance(q, t.slice(0, q.length)));
+    if (d <= k) return 0.8 - 0.15 * d;
+  }
+  if (inOrder(q, t)) return 0.35 + 0.1 * (q.length / t.length);
+  return 0;
+}
+
+// Words that mean the same to the person who types: asked for one, the others are looked for too (a little lower).
+const SYNONYM_GROUPS = [
+  ['failover', 'switchover', 'takeover', 'standby'], ['password', 'credentials', 'secret', 'passphrase'], ['cert', 'certificate', 'tls'], ['ip', 'address', 'addr'],
+  ['sso', 'single', 'oidc', 'ldap', 'openid'], ['user', 'users', 'account', 'login'], ['log', 'logs', 'audit'], ['shutdown', 'quiesce', 'drain'], ['vip', 'virtual'],
+  ['mgmt', 'management'], ['carrier', 'trunk', 'trunks'], ['alert', 'alarm', 'alarms', 'notification'], ['record', 'recording', 'recordings', 'capture'], ['update', 'upgrade'],
+  ['time', 'clock', 'ntp'], ['backup', 'export', 'import'], ['rollback', 'history', 'revert'], ['token', 'tokens', 'api'], ['stat', 'stats', 'metric', 'metrics', 'statistics'],
+];
+const SYNONYMS = new Map();
+for (const g of SYNONYM_GROUPS) for (const w of g) SYNONYMS.set(w, [...(SYNONYMS.get(w) || []), ...g.filter(x => x !== w)]);
+
+// the best score of a query word against a list of text words, with the synonyms of the query word (at 0.85)
+function bestWord(q, words) {
+  let best = 0;
+  for (const t of words) { const s = wordScore(q, t); if (s > best) best = s; if (best === 1) return 1; }
+  for (const alt of SYNONYMS.get(q) || []) {
+    for (const t of words) { const s = 0.85 * wordScore(alt, t); if (s > best) best = s; }
+  }
+  return best;
+}
+
+// fuzzyScore: 0 when a word of the query is not found in the text, else the mean of the words' scores (1 is the same text).
+export function fuzzyScore(query, text) {
+  const qs = tokenise(typeof query === 'string' ? query.slice(0, QUERY_MAX) : '', 8);
+  if (!qs.length) return 0;
+  const words = tokenise(text);
+  let sum = 0;
+  for (const q of qs) {
+    const s = bestWord(q, words);
+    if (s === 0) return 0;
+    sum += s;
+  }
+  return sum / qs.length;
+}
+
+// The sections and actions of the pages that are not in the schema. `heading` is the text of the heading on the page that the result goes to; `act` says the
+// result is the button under it.
+const SECTIONS = [
+  { page: 'dashboard', title: 'Version', help: 'The version of the software that runs on this node.', heading: 'Version' },
+  { page: 'dashboard', title: 'License', help: 'The license state, edition and the number of sessions it allows.', heading: 'License' },
+  { page: 'dashboard', title: 'Alarms summary', help: 'How many alarms are raised and how many are not acknowledged.', heading: 'Alarms' },
+  { page: 'dashboard', title: 'Pair', help: 'The two nodes of the pair: which one is active, the standby, the peer link and the replication.', heading: 'Pair', needs: 'status.read' },
+  { page: 'alarms', title: 'Active alarms', help: 'Alarms that are raised now. Acknowledge one when it has been seen.', heading: 'Active' },
+  { page: 'alarms', title: 'Recently cleared alarms', help: 'Alarms that have cleared lately.', heading: 'Recently cleared' },
+  { page: 'maintenance', title: 'Quiesce', help: 'Refuse new calls while the calls that are up go on, before maintenance. Emergency calls are refused too.', heading: 'Quiesce', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Take calls again', help: 'End a quiesce and accept new calls again.', heading: 'Take calls again', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
+  { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
+  { page: 'upgrade', title: 'How an upgrade is made', help: 'The steps of an upgrade of this node, and what stands in its way.', heading: 'How an upgrade is made' },
+  { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
+  { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
+  { page: 'users', title: 'Add a user', help: 'Create an account with a role and a first password.', heading: 'Add a user', act: true },
+  { page: 'users', title: 'API tokens', help: 'Tokens for programs that call the API.', heading: 'API tokens' },
+  { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
+  { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },
+  { page: 'sso', title: 'LDAP and Active Directory', help: 'Sign in with a directory account: server, bind user, password file, search base and group to role mapping.', heading: 'LDAP and Active Directory' },
+  { page: 'account', title: 'Change the password', help: 'Change the password of the account you are signed in with.', heading: 'Password', act: true },
+];
+const TAB_ENTRIES = [
+  ['edit', 'Edit', 'Change the candidate configuration with a form made from the schema.'],
+  ['review', 'Review and commit', 'See the difference between the candidate and the running configuration, and commit it with a confirmation window.'],
+  ['history', 'History', 'Earlier committed versions of the configuration. Roll back to one.'],
+  ['transfer', 'Export and import', 'Download the configuration as a file or load one from a file.'],
+];
+const PAGE_HELP = {
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services.',
+  config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
+  upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
+  sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
+};
+
+// buildIndex: the entries a person with these permissions can reach. `pages` is what pagesFor gives; `schema` is the answer of GET /v1/config/schema (or null).
+export function buildIndex(pages, schema, permissions) {
+  const held = Array.isArray(permissions) ? permissions : [];
+  const out = [];
+  const add = e => { if (out.length < SEARCH_MAX) out.push({ ...e, id: `e${out.length}`, key: e.key || '', help: plain(e.help || '', 300) }); };
+  const shown = new Set();
+  for (const p of Array.isArray(pages) ? pages : []) {
+    if (!p || typeof p.id !== 'string') continue;
+    shown.add(p.id);
+    add({ kind: 'page', title: plain(p.title, 80), crumbs: [], help: PAGE_HELP[p.id] || '', key: p.id, page: p.id });
+  }
+  for (const s of SECTIONS) {
+    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act) });
+  }
+  if (shown.has('config')) {
+    for (const [tab, title, help] of TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Configuration'], help, key: '', page: 'config', tab });
+    if (schema && typeof schema === 'object') walkSchema(schema, [], ['Configuration'], 0, add);
+  }
+  return out;
+}
+
+const CRUMB_WORDS = { ha: 'High availability' };
+
+function walkSchema(node, path, crumbs, depth, add) {
+  if (!node || typeof node !== 'object' || depth > SCHEMA_DEPTH) return;
+  if (node.kind === 'array') {
+    if (node.item && node.item.kind === 'object') walkSchema(node.item, [...path, 0], crumbs, depth + 1, add);
+    return;
+  }
+  if (node.kind !== 'object' || !Array.isArray(node.fields)) return;
+  for (const f of node.fields) {
+    if (!f || typeof f !== 'object' || typeof f.name !== 'string' || f.name === '' || !f.schema || typeof f.schema !== 'object') continue;
+    const p = [...path, f.name];
+    const key = schemaKey(p);
+    if (hiddenField(key)) continue;
+    const title = titleOf(f.name);
+    const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
+    const alias = CRUMB_WORDS[f.name] && path.length === 0 ? ` ${CRUMB_WORDS[f.name]}` : '';
+    add({ kind: complex ? 'section' : 'field', title, crumbs, help: `${typeof f.help === 'string' ? f.help : ''}${alias}`, key, page: 'config', tab: 'edit' });
+    if (complex) walkSchema(f.schema, p, [...crumbs, title], depth + 1, add);
+  }
+}
+
+const KIND_RANK = { page: 0, action: 0, tab: 0, section: 1, field: 2 };
+const FIELD_WEIGHTS = [['t', 1], ['k', 0.9], ['c', 0.6], ['h', 0.45]];
+const SHOWN_MAX = 20;
+const cache = new WeakMap(); // the words of each entry, made once
+
+function wordsOf(e) {
+  let w = cache.get(e);
+  if (!w) {
+    w = { t: tokenise(e.title), k: tokenise(e.key), c: tokenise(e.crumbs.join(' ')), h: tokenise(e.help) };
+    cache.set(e, w);
+  }
+  return w;
+}
+
+// search: the entries that match, the best first, at most `limit` (never more than 20). Every word of the query has to be found in the title, the key, the
+// breadcrumb or the help.
+export function search(index, query, limit = 10) {
+  if (!Array.isArray(index) || typeof query !== 'string') return [];
+  const qs = tokenise(query.slice(0, QUERY_MAX), 8);
+  if (!qs.length) return [];
+  const max = Math.max(0, Math.min(SHOWN_MAX, Number.isInteger(limit) ? limit : 10));
+  const scored = [];
+  for (const e of index) {
+    const w = wordsOf(e);
+    let sum = 0;
+    let inTitle = 0;
+    for (const q of qs) {
+      let best = 0;
+      for (const [f, weight] of FIELD_WEIGHTS) {
+        const s = bestWord(q, w[f]) * weight;
+        if (s > best) best = s;
+        if (f === 't' && s >= 0.7) inTitle++;
+      }
+      if (best < 0.2) { sum = -1; break; }
+      sum += best;
+    }
+    if (sum < 0) continue;
+    scored.push({ e, score: sum / qs.length + (inTitle === qs.length ? 0.05 : 0) });
+  }
+  scored.sort((a, b) => b.score - a.score || KIND_RANK[a.e.kind] - KIND_RANK[b.e.kind] || a.e.crumbs.length - b.e.crumbs.length || (a.e.title < b.e.title ? -1 : a.e.title > b.e.title ? 1 : 0));
+  return scored.slice(0, max).map(s => s.e);
+}
+
+// pathToTarget: where a result goes. A field is found on the form by the chain of keys from its section to itself (an item of a list is the key with []).
+export function pathToTarget(entry) {
+  if (!entry || typeof entry.page !== 'string' || !PAGES.some(p => p.id === entry.page)) return null;
+  if (entry.page === 'config' && entry.key && entry.tab === 'edit') {
+    const chain = [];
+    let key = '';
+    for (const seg of entry.key.split('.')) {
+      const m = seg.match(/^([^[\]]*)((?:\[\])*)$/);
+      if (!m) return null;
+      key += (key ? '.' : '') + m[1];
+      chain.push(key);
+      for (let i = 0; i < m[2].length / 2; i++) { key += '[]'; chain.push(key); }
+    }
+    return { hash: '#/config', tab: 'edit', heading: '', action: false, chain };
+  }
+  if (entry.page === 'config' && !entry.tab && !entry.heading) return null; // a configuration key without its form
+  return { hash: `#/${entry.page}`, tab: entry.tab || null, heading: entry.heading || '', action: Boolean(entry.act), chain: [] };
+}
+
+// deepestPresent: of a chain of keys (from the outside in), the last one the page has, every one before it present too.
+export function deepestPresent(chain, exists) {
+  let found = null;
+  for (const k of Array.isArray(chain) ? chain : []) {
+    if (!exists(k)) break;
+    found = k;
+  }
+  return found;
+}
