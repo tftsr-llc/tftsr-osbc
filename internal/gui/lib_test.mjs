@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -472,4 +472,59 @@ test('no active alarms (the service says null) is an empty list, and an answer t
   assert.equal(activeAlarms({}), null, 'a body without the field is not an answer');
   assert.equal(activeAlarms({ active: 'x' }), null);
   assert.equal(upgradeReadiness('1.2.3', { state: 'in-service' }, activeAlarms({ active: null })).ready, true);
+});
+
+// ---- single sign-on
+
+test('the page after a sign-in at a provider reads a one-time code or a short reason from the address, and nothing else', () => {
+  const code = 'A'.repeat(43);
+  assert.deepEqual(parseSsoHash(`#sso=${code}`), { code });
+  assert.deepEqual(parseSsoHash('#sso_error=no_role'), { error: 'no_role' });
+  for (const bad of ['', '#', '#/dashboard', '#sso=', '#sso=short', `#sso=${'A'.repeat(300)}`, `#sso=${code}&x=1`, '#sso=a b', '#sso_error=', '#sso_error=<script>', `#sso_error=${'a'.repeat(40)}`, '#sso=%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41%41', null, undefined, 5]) {
+    assert.equal(parseSsoHash(bad), null, String(bad));
+  }
+});
+
+test('a reason from the sign-in is said in words, and an unknown one in the general words', () => {
+  for (const r of ['denied', 'no_role', 'unavailable', 'disabled', 'busy', 'failed']) assert.ok(ssoReasonText(r).length > 10, r);
+  assert.match(ssoReasonText('no_role'), /role/);
+  assert.equal(ssoReasonText('something else'), ssoReasonText('failed'));
+  assert.equal(ssoReasonText(undefined), ssoReasonText('failed'));
+});
+
+test('a role map is written as one line for each value, and read back with its mistakes named', () => {
+  const map = { 'cn=admins,ou=groups,dc=example,dc=com': 'admin', ops: 'operator' };
+  assert.equal(roleMapToText(map), 'cn=admins,ou=groups,dc=example,dc=com => admin\nops => operator');
+  assert.deepEqual(textToRoleMap(roleMapToText(map)), { ok: true, map });
+  assert.deepEqual(textToRoleMap('  \n\n'), { ok: true, map: {} });
+  assert.deepEqual(textToRoleMap(' a => viewer \r\n'), { ok: true, map: { a: 'viewer' } });
+  assert.deepEqual(textToRoleMap('a=b => auditor'), { ok: true, map: { 'a=b': 'auditor' } });
+  for (const bad of ['a', 'a => root', ' => admin', 'a => admin\na => viewer', '__proto__ => admin x', 'a =>']) assert.equal(textToRoleMap(bad).ok, false, bad);
+  assert.equal(textToRoleMap('__proto__ => admin').ok, true);
+  const m = textToRoleMap('__proto__ => admin').map; // a name of that kind is a key, not a way into the object
+  assert.equal(Object.getPrototypeOf(m), Object.prototype);
+  assert.deepEqual(Object.keys(m), ['__proto__']);
+  assert.equal(JSON.stringify(m), '{"__proto__":"admin"}');
+  assert.equal(textToRoleMap(`${'x'.repeat(600)} => admin`).ok, false);
+  assert.equal(textToRoleMap(Array.from({ length: 300 }, (_, i) => `g${i} => viewer`).join('\n')).ok, false);
+  assert.equal(roleMapToText(null), '');
+  assert.equal(roleMapToText({ a: 5 }), 'a => 5'); // shown as it is: the service refuses it
+});
+
+test('words are split on white space, and an empty text has none', () => {
+  assert.deepEqual(splitWords(' openid  profile\nemail '), ['openid', 'profile', 'email']);
+  assert.deepEqual(splitWords(''), []);
+  assert.deepEqual(splitWords(undefined), []);
+});
+
+test('the login page offers only the providers it knows, by a name that is text', () => {
+  assert.deepEqual(loginProviders({ providers: [{ id: 'oidc', name: 'Keycloak' }, { id: 'ldap', name: 'Corp' }] }), [{ id: 'oidc', name: 'Keycloak' }, { id: 'ldap', name: 'Corp' }]);
+  assert.deepEqual(loginProviders({ providers: [{ id: 'saml', name: 'x' }, { id: 'oidc' }, { id: 'oidc', name: 'a\u0000b' }, null, 5] }), [{ id: 'oidc', name: 'single sign-on' }, { id: 'oidc', name: 'a b' }]);
+  for (const bad of [null, undefined, {}, { providers: 'x' }, []]) assert.deepEqual(loginProviders(bad), []);
+  assert.equal(loginProviders({ providers: [{ id: 'oidc', name: 'x'.repeat(500) }] })[0].name.length <= 60, true);
+});
+
+test('the address to register at the provider is made from the origin of the page, https only', () => {
+  assert.equal(callbackUrl('https://sbc.example.com:8443'), 'https://sbc.example.com:8443/v1/sso/oidc/callback');
+  for (const bad of ['http://sbc.example.com', '', null, undefined, 'https://', 'javascript:x']) assert.equal(callbackUrl(bad), '');
 });
