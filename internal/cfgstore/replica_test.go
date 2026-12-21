@@ -923,3 +923,40 @@ func TestTheStandbyRefusesAnOfferFromAPeerMoreThanOneReleaseAway(t *testing.T) {
 		t.Error("a refused offer was applied")
 	}
 }
+
+// The management address of a pair is part of the shared configuration, and it is carried on the management link: the standby that takes it
+// re-renders its network, and still has its own addresses as they were. That is no change that can cut it off, so the apply of an offer needs no
+// time to confirm (without this the standby refused it, and a failover ran an older configuration without the address).
+func TestTheStandbyAppliesAnOfferWithTheManagementAddressWithoutATimeToConfirm(t *testing.T) {
+	na := &netApplier{fakeApplier: fakeApplier{err: errors.New("the check failed")}}
+	s, err := Open(filepath.Join(t.TempDir(), "config"), na)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := commitCfg(t, s, pairNode(), 0); err != nil {
+		t.Fatal(err)
+	}
+	s.SetStandby(func() bool { return true })
+	// the network as the node recorded it differs from what this build renders for the same interfaces (the first apply after an upgrade of the
+	// software, or a shared address that is rendered on the link): the node's own interfaces are the same
+	s.mu.Lock()
+	s.st.NetRender = "rendered by an older build"
+	s.mu.Unlock()
+	c := pairNode()
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	b, d := offerOf(t, c)
+	h := ReplicaHandler(s, "replica", nil)
+	if r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err != nil || r["status"] != "staged" {
+		t.Fatalf("offer: %v %v", r, err)
+	}
+	if r, err := replicaCall(t, h, map[string]any{"op": "apply", "digest": d}); err != nil || r["status"] != "applied" {
+		t.Fatalf("apply: %v %v", r, err)
+	}
+	// the node's own interfaces are not what an offer may change: that stays a commit with a time to confirm
+	l := localChanged()
+	l.HA.ManagementVIP = c.HA.ManagementVIP
+	if _, err := commitCfg(t, s, l, 0); err == nil || !strings.Contains(err.Error(), "time to confirm") {
+		t.Error("a change of the node's own addresses was committed with no time to confirm")
+	}
+}
