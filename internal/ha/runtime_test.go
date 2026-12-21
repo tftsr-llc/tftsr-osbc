@@ -333,3 +333,84 @@ func TestAnOlderRuntimeWithNoMethodIsIPMI(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func withManagementVIP(t *testing.T) config.Config {
+	t.Helper()
+	c := fullConfig(t)
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	return c
+}
+
+func TestTheRuntimeCarriesTheManagementVIPOnTheManagementLink(t *testing.T) {
+	c := withManagementVIP(t)
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.ManagementVIP == nil || rt.ManagementVIP.Prefix != netip.MustParsePrefix("10.0.0.20/24") {
+		t.Fatalf("%+v", rt.ManagementVIP)
+	}
+	name := ""
+	for _, n := range c.Interfaces {
+		if n.Role == config.RoleManagement {
+			name = n.Name
+		}
+	}
+	if rt.ManagementVIP.Iface != name || name == "" {
+		t.Errorf("the management address is on %q, the management link is %q", rt.ManagementVIP.Iface, name)
+	}
+	// the holder holds it with the service addresses: it moves with them
+	got := rt.HolderVIPs()
+	if len(got) != 3 || got[2] != (VIP{Iface: name, Prefix: netip.MustParsePrefix("10.0.0.20/24")}) {
+		t.Errorf("holder addresses: %+v", got)
+	}
+	// none: as it was
+	rt, _ = RuntimeFrom(fullConfig(t))
+	if rt.ManagementVIP != nil || len(rt.HolderVIPs()) != 2 {
+		t.Errorf("%+v %v", rt.ManagementVIP, rt.HolderVIPs())
+	}
+	// it round trips through the file, and a file without it is the file of an older version
+	rt, _ = RuntimeFrom(c)
+	b, err := rt.Marshal()
+	if err != nil || !strings.Contains(string(b), `"management_vip"`) {
+		t.Fatalf("%v %s", err, b)
+	}
+	back, err := ParseRuntime(bytes.NewReader(b))
+	if err != nil || back.ManagementVIP == nil {
+		t.Fatalf("%v %+v", err, back.ManagementVIP)
+	}
+	old, _ := RuntimeFrom(fullConfig(t))
+	ob, _ := old.Marshal()
+	if strings.Contains(string(ob), "management_vip") {
+		t.Errorf("an older file has the field: %s", ob)
+	}
+	if _, err := ParseRuntime(bytes.NewReader(ob)); err != nil {
+		t.Errorf("a file without it: %v", err)
+	}
+}
+
+func TestARuntimeWithABadManagementVIPIsRefused(t *testing.T) {
+	rt, err := RuntimeFrom(withManagementVIP(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*Runtime){
+		"loopback":            func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("127.0.0.1/8") },
+		"the network address": func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.0/24") },
+		"the broadcast":       func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.255/24") },
+		"a service address":   func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("192.0.2.20/24") },
+		"the second local":    func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.5/24") },
+		"no interface":        func(r *Runtime) { r.ManagementVIP.Iface = "" },
+		"lo":                  func(r *Runtime) { r.ManagementVIP.Iface = "lo" },
+		"a name with a colon": func(r *Runtime) { r.ManagementVIP.Iface = "a:b" },
+		"a short prefix":      func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.20/4") },
+	} {
+		c := rt
+		v := *rt.ManagementVIP
+		c.ManagementVIP = &v
+		mut(&c)
+		if _, err := c.Marshal(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -60,15 +60,17 @@ type RuntimeFence struct {
 // Runtime is what the HA program needs of the configuration, with the interfaces of the virtual addresses worked out: the program reads this file (made by
 // the management service from the validated configuration) and nothing else, so that it needs no parser of the whole configuration.
 type Runtime struct {
-	NodeID      int           `json:"node_id"`
-	Link        RuntimePath   `json:"link"`
-	Second      RuntimePath   `json:"second"`
-	Gateway     netip.Addr    `json:"gateway"`
-	VIPs        []RuntimeVIP  `json:"vips"`
-	Fence       *RuntimeFence `json:"fence,omitempty"`
-	PolicyName  string        `json:"policy"`
-	HeartbeatMS int           `json:"heartbeat_ms"`
-	DeadMS      int           `json:"dead_ms"`
+	NodeID  int          `json:"node_id"`
+	Link    RuntimePath  `json:"link"`
+	Second  RuntimePath  `json:"second"`
+	Gateway netip.Addr   `json:"gateway"`
+	VIPs    []RuntimeVIP `json:"vips"`
+	// ManagementVIP is the management address of the pair with the management link that carries it (absent: the pair has none, or the file is of an older version).
+	ManagementVIP *RuntimeVIP   `json:"management_vip,omitempty"`
+	Fence         *RuntimeFence `json:"fence,omitempty"`
+	PolicyName    string        `json:"policy"`
+	HeartbeatMS   int           `json:"heartbeat_ms"`
+	DeadMS        int           `json:"dead_ms"`
 
 	// Policy is PolicyName as the arbiter takes it.
 	Policy FencePolicy `json:"-"`
@@ -80,11 +82,15 @@ func (r Runtime) Heartbeat() time.Duration { return time.Duration(r.HeartbeatMS)
 // Dead is how long a path may be silent before it is lost.
 func (r Runtime) Dead() time.Duration { return time.Duration(r.DeadMS) * time.Millisecond }
 
-// HolderVIPs is the virtual addresses as the holder takes them.
+// HolderVIPs is the virtual addresses as the holder takes them: the service addresses, then the management address when the pair has one, so that it is
+// taken, announced, checked and released with them, and a standby never holds it.
 func (r Runtime) HolderVIPs() []VIP {
-	out := make([]VIP, len(r.VIPs))
+	out := make([]VIP, len(r.VIPs), len(r.VIPs)+1)
 	for i, v := range r.VIPs {
 		out[i] = VIP(v)
+	}
+	if r.ManagementVIP != nil {
+		out = append(out, VIP(*r.ManagementVIP))
 	}
 	return out
 }
@@ -129,6 +135,27 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 			return Runtime{}, fmt.Errorf("ha.vips: %s is on no service link", s)
 		}
 		r.VIPs = append(r.VIPs, RuntimeVIP{Iface: iface, Prefix: p})
+	}
+	if h.ManagementVIP != "" {
+		p, err := netip.ParsePrefix(h.ManagementVIP)
+		if err != nil {
+			return Runtime{}, fmt.Errorf("ha.management_vip: %w", err)
+		}
+		iface := ""
+		for _, n := range c.Interfaces {
+			if n.Role != config.RoleManagement {
+				continue
+			}
+			for _, a := range n.Addresses {
+				if mp, err := netip.ParsePrefix(a); err == nil && mp.Bits() == p.Bits() && mp.Masked() == p.Masked() {
+					iface = n.Name
+				}
+			}
+		}
+		if iface == "" {
+			return Runtime{}, fmt.Errorf("ha.management_vip: %s is on no management link", h.ManagementVIP)
+		}
+		r.ManagementVIP = &RuntimeVIP{Iface: iface, Prefix: p}
 	}
 	if f := h.Fence; f != nil {
 		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID,
@@ -179,7 +206,11 @@ func (r *Runtime) check() error {
 	if len(r.VIPs) == 0 || len(r.VIPs) > config.MaxVIPs {
 		return fmt.Errorf("vips: 1 to %d", config.MaxVIPs)
 	}
-	for _, v := range r.VIPs {
+	vips := r.VIPs
+	if r.ManagementVIP != nil {
+		vips = append(append([]RuntimeVIP(nil), r.VIPs...), *r.ManagementVIP) // the same rules: a unicast address with its prefix on a link, no edge address, no duplicate
+	}
+	for _, v := range vips {
 		a := v.Prefix.Addr()
 		if !runtimeIfRe.MatchString(v.Iface) || v.Iface == "lo" || !v.Prefix.IsValid() || !unicastAddr(a) {
 			return errors.New("a virtual address is not a unicast address with its prefix on a link")
