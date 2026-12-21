@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
@@ -61,6 +62,13 @@ func (s *Store) adoptAlarms(doc []byte) error {
 		return ErrNotStandby
 	}
 	return f(doc)
+}
+
+// SetRelease sets the release this node runs (empty: a development build, which takes every offer).
+func (s *Store) SetRelease(v string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.release = v
 }
 
 // SetCallsAdopter sets what takes the count of dialogs the active node holds ("calls" requests). It refuses what is not right with an error whose text begins "calls: ".
@@ -290,6 +298,8 @@ type replicaMsg struct {
 	Digest string          `json:"digest"`
 	Shared json.RawMessage `json:"shared,omitempty"`
 	Alarms json.RawMessage `json:"alarms,omitempty"`
+	// Release is the release the active node runs ("offer"); empty from a node of before this field.
+	Release string `json:"release,omitempty"`
 	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
 	Dialogs *int `json:"dialogs,omitempty"`
 }
@@ -315,6 +325,15 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		var err error
 		switch m.Op {
 		case "offer":
+			s.mu.Lock()
+			own := s.release
+			s.mu.Unlock()
+			if err := buildinfo.CompatiblePeer(own, m.Release); err != nil {
+				if errors.Is(err, buildinfo.ErrFarRelease) {
+					return nil, errors.New("release: the active node runs a release more than one release away from this node's: upgrade the nodes one after the other")
+				}
+				return nil, errors.New("release: a release of the pair is not three numbers (X.Y.Z)")
+			}
 			status, err = "staged", s.Stage(m.Shared, m.Digest)
 		case "apply":
 			if !validDigest(m.Digest) {

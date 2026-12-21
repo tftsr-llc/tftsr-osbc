@@ -3,6 +3,7 @@
 package buildinfo
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -114,6 +115,35 @@ func TestReleaseCheckBuildsWithTheVersionAndProvesIt(t *testing.T) {
 	for _, want := range []string{"VERSION", "RELEASE_DATE", "internal/buildinfo", "-X $(BUILDINFO).Version=$(VERSION)", "-X $(BUILDINFO).ReleaseDate=$(RELEASE_DATE)", "osbc-api version", "OSBC_RELEASE=1 go test"} {
 		if !strings.Contains(mk, want) {
 			t.Errorf("the Makefile lacks %q", want)
+		}
+	}
+}
+
+func TestTheReasonSaysWhetherTheReleaseIsFarOrNotARelease(t *testing.T) {
+	if err := CompatiblePeer("1.4.0", "1.9.0"); !errors.Is(err, ErrFarRelease) {
+		t.Errorf("%v", err)
+	}
+	if err := CompatiblePeer("1.4.0", "v1.4.0"); err == nil || errors.Is(err, ErrFarRelease) {
+		t.Errorf("%v", err)
+	}
+}
+
+// Two nodes of a pair may run releases one apart (the rolling upgrade) and no more.
+func TestPeersMayBeOneReleaseApartAndNoMore(t *testing.T) {
+	for _, ok := range [][2]string{
+		{"1.4.0", "1.4.0"}, {"1.4.2", "1.4.0"}, {"1.4.0", "1.5.3"}, {"1.5.0", "1.4.9"},
+		{"dev", "1.4.0"}, {"1.4.0", "dev"}, {"1.4.0", ""}, {"", "1.4.0"}, // not a release number: a development build, or a peer that does not say
+	} {
+		if err := CompatiblePeer(ok[0], ok[1]); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for _, bad := range [][2]string{
+		{"1.4.0", "1.6.0"}, {"1.6.0", "1.4.0"}, {"1.0.0", "1.9.0"}, {"1.4.0", "2.4.0"}, {"2.0.0", "1.9.0"},
+		{"1.4.0", "1.4"}, {"1.4.0", "1.4.0.1"}, {"1.4.0", "x.y.z"}, {"1.4.0", "1.4.0\n"}, {"1.4.0", "-1.4.0"}, {"1.4.0", "1.4.99999999999"},
+	} {
+		if err := CompatiblePeer(bad[0], bad[1]); err == nil {
+			t.Errorf("%v was taken", bad)
 		}
 	}
 }
