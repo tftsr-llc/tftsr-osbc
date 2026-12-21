@@ -2,12 +2,13 @@
 // The configuration pages: edit the candidate with a form made from the schema the service gives, review the diff, commit (with a confirmation window), the
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime } from './lib.js';
+import { PREFILL_EXAMPLES } from './preview.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
 // The state of the page lives here between redraws; a visit to another page ends it.
-const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, dirty: false, invalid: new Set(), uid: 0, raw: false };
+const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false, open: new Set() };
 
 const can = (state, p) => listOf(state.me.permissions).includes(p);
 
@@ -21,18 +22,19 @@ function label(text, id) {
   return h('label', { for: id }, text);
 }
 
-function scalarInput(ctx, node, path, value, editable) {
+function scalarInput(ctx, node, path, value, editable, meta) {
   const id = `f${++page.uid}`;
   const setValue = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; };
   if (node.kind === 'boolean') {
-    return h('div', { class: 'field check' }, h('input', { type: 'checkbox', id, checked: value === true, disabled: !editable, on: { change: ev => setValue(ev.target.checked) } }), label(titleOf(path[path.length - 1]), id));
+    return h('div', { class: 'field check' }, h('input', { type: 'checkbox', id, checked: value === true, disabled: !editable, on: { change: ev => setValue(ev.target.checked) } }), label(titleOf(path[path.length - 1]), id), helpLine(meta));
   }
+  if (meta && Array.isArray(meta.choices) && meta.choices.length && node.kind === 'string') return choiceInput(path, value, editable, meta, id, setValue);
   const err = h('span', { class: 'fielderr', role: 'alert' }, '');
   const key = path.join('.');
   const shown = node.kind === 'any' ? JSON.stringify(value ?? null) : value ?? '';
   const input = node.kind === 'any'
     ? h('textarea', { id, rows: 3, spellcheck: 'false', disabled: !editable })
-    : h('input', { type: 'text', id, autocomplete: 'off', spellcheck: 'false', disabled: !editable, inputmode: node.kind === 'integer' || node.kind === 'number' ? 'numeric' : null });
+    : h('input', { type: 'text', id, autocomplete: 'off', spellcheck: 'false', disabled: !editable, placeholder: placeholderOf(meta) || null, inputmode: node.kind === 'integer' || node.kind === 'number' ? 'numeric' : null });
   input.value = String(shown);
   input.addEventListener('input', () => {
     const r = parseScalar(node, input.value);
@@ -45,10 +47,44 @@ function scalarInput(ctx, node, path, value, editable) {
     err.textContent = '';
     setValue(r.ok ? r.value : node.kind === 'string' ? '' : null); // an emptied number is nothing, not a zero (a field that may be left out is then left out)
   });
-  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), input, err);
+  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(meta), input, err);
 }
 
-function editNode(ctx, node, path, value, editable, redraw) {
+// What a field is for, in the words the service gives.
+function helpLine(f) {
+  return f && typeof f.help === 'string' && f.help ? h('p', { class: 'help' }, plain(f.help, 700)) : null;
+}
+
+// A field that takes one of a fixed set of values.
+function choiceInput(path, value, editable, f, id, setValue) {
+  const cur = typeof value === 'string' ? value : '';
+  const sel = h('select', { id, disabled: !editable }, [h('option', { value: '' }, cur === '' ? '(not set)' : '(none)'), ...f.choices.map(c => h('option', { value: c }, c)), cur !== '' && !f.choices.includes(cur) ? h('option', { value: cur }, `${plain(cur, 60)} (not a listed value)`) : null]);
+  sel.value = cur;
+  sel.addEventListener('change', () => setValue(sel.value));
+  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(f), sel);
+}
+
+// A list whose entries are picked from a fixed set (the allowed codecs): one box for each, ticked when it is in the list. What the list holds that is not a choice stays, ticked.
+function multiChoice(path, value, editable, f, redraw) {
+  const have = [...new Set(listOf(value).filter(v => typeof v === 'string'))];
+  const all = [...f.choices, ...have.filter(v => !f.choices.includes(v))];
+  const boxes = all.map(c => {
+    const id = `f${++page.uid}`;
+    return h('div', { class: 'field check pick' }, h('input', {
+      type: 'checkbox', id, checked: have.includes(c), disabled: !editable, on: {
+        change: ev => {
+          const now = new Set(listOf(getAt(page.draft, path)).filter(v => typeof v === 'string'));
+          if (ev.target.checked) now.add(c); else now.delete(c);
+          page.draft = setAt(page.draft, path, all.filter(a => now.has(a)));
+          page.dirty = true;
+        },
+      },
+    }), label(plain(c, 60), id));
+  });
+  return h('div', { class: 'picks' }, helpLine(f), h('div', { class: 'pickgrid' }, boxes), h('p', { class: 'help' }, have.length ? '' : 'Nothing ticked: no limit, every codec the caller offers is allowed.'));
+}
+
+function editNode(ctx, node, path, value, editable, redraw, meta) {
   const set = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; redraw(); };
   if (node.kind === 'object') {
     const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -58,38 +94,44 @@ function editNode(ctx, node, path, value, editable, redraw) {
     const items = listOf(value);
     const scalarItem = node.item && node.item.kind !== 'object' && node.item.kind !== 'array';
     const rows = items.map((it, i) => {
+      const itemMeta = { example: meta && Array.isArray(meta.example) ? meta.example[0] : undefined, choices: undefined };
       const remove = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = removeAt(page.draft, [...path, i]); page.dirty = true; redraw(); } } }, 'Remove') : null;
-      if (scalarItem) return h('div', { class: 'row' }, scalarInput(ctx, node.item, [...path, i], it, editable), remove);
-      const name = it && typeof it === 'object' && typeof it.name === 'string' && it.name ? ` – ${it.name}` : '';
-      return h('details', { class: 'item', open: items.length <= 3 }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw), remove);
+      if (scalarItem) return h('div', { class: 'row' }, scalarInput(ctx, node.item, [...path, i], it, editable, itemMeta), remove);
+      const name = it && typeof it === 'object' && typeof it.name === 'string' && it.name ? ` – ${plain(it.name, 60)}` : '';
+      const key = [...path, i].join('.');
+      return h('details', { class: 'item', open: isOpen(page.open, key, items.length <= 3), on: { toggle: ev => toggleOpen(page.open, key, ev.target.open) } }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw, itemMeta), remove);
     });
-    const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => set([...items, blankFor(node.item)]) } }, 'Add') : null;
+    const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { toggleOpen(page.open, [...path, items.length].join('.'), true); set([...items, newItem({ schema: node, example: meta && meta.example }, PREFILL_EXAMPLES)]); } } }, 'Add') : null;
     return h('div', { class: 'list' }, rows, add);
   }
-  return scalarInput(ctx, node, path, value, editable);
+  return scalarInput(ctx, node, path, value, editable, meta);
 }
 
 function fieldRow(ctx, f, path, value, editable, redraw) {
   const title = titleOf(f.name);
   const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
+  const key = path.join('.');
+  const keepOpen = ev => toggleOpen(page.open, key, ev.target.open);
+  if (f.multi && Array.isArray(f.choices) && f.schema.kind === 'array') return h('details', { class: 'section', open: isOpen(page.open, key, true), on: { toggle: keepOpen } }, h('summary', null, title), multiChoice(path, value, editable, f, redraw));
   if (f.optional && f.schema.kind === 'object') {
     const on = value !== undefined && value !== null;
     const id = `f${++page.uid}`;
     const toggle = h('div', { class: 'field check' }, h('input', {
       type: 'checkbox', id, checked: on, disabled: !editable, on: {
         change: ev => {
-          page.draft = ev.target.checked ? setAt(page.draft, path, blankFor(f.schema)) : removeAt(page.draft, path);
+          if (ev.target.checked) toggleOpen(page.open, key, true);
+          page.draft = ev.target.checked ? setAt(page.draft, path, startValue(f, PREFILL_EXAMPLES)) : removeAt(page.draft, path);
           page.dirty = true;
           redraw();
         },
       },
     }), label(`${title} (off when not ticked)`, id));
-    return h('details', { class: 'section', open: on }, h('summary', null, title), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw) : null);
+    return h('details', { class: 'section', open: isOpen(page.open, key, on), on: { toggle: keepOpen } }, h('summary', null, title), helpLine(f), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw, f) : null);
   }
   if (complex) {
-    return h('details', { class: 'section', open: false }, h('summary', null, title, f.optional ? ' (optional)' : ''), editNode(ctx, f.schema, path, value, editable, redraw));
+    return h('details', { class: 'section', open: isOpen(page.open, key, false), on: { toggle: keepOpen } }, h('summary', null, title, f.optional ? ' (optional)' : ''), helpLine(f), editNode(ctx, f.schema, path, value, editable, redraw, f));
   }
-  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw);
+  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw, f);
 }
 
 // ---- the tabs
@@ -107,8 +149,9 @@ async function loadSchemaAndCandidate(ctx) {
   if (page.present && c.body.config) page.draft = c.body.config;
   else {
     const r = await ctx.api('GET', '/v1/config', {});
-    if (r.status !== 200 || !r.body || !r.body.config) return errorText(r.status, r.body);
-    page.draft = r.body.config;
+    if (r.status === 404) { page.draft = blankFor(page.schema); page.fresh = true; } // nothing committed yet: a new configuration starts blank
+    else if (r.status !== 200 || !r.body || !r.body.config) return errorText(r.status, r.body);
+    else { page.draft = r.body.config; page.fresh = false; }
   }
   page.dirty = false;
   page.invalid = new Set();
@@ -127,7 +170,9 @@ async function editTab(ctx, box, banner) {
   const form = h('div');
   const redraw = () => {
     page.uid = 0;
+    const y = window.scrollY;
     form.replaceChildren(page.raw ? rawEditor(ctx, editable, redraw) : editNode(ctx, page.schema, [], page.draft, editable, redraw));
+    window.scrollTo(0, y); // a form drawn again stays where it was
   };
   redraw();
   const save = h('button', {
@@ -167,7 +212,7 @@ async function editTab(ctx, box, banner) {
   const mode = h('button', { type: 'button', class: 'secondary', on: { click: () => { page.raw = !page.raw; redraw(); } } }, page.raw ? 'Form' : 'JSON');
   box.append(
     banner,
-    h('p', null, page.present ? `The candidate is revision ${page.revision}.` : 'There is no candidate yet: what is shown is the running configuration. Saving makes a candidate.'),
+    h('p', null, page.present ? `The candidate is revision ${page.revision}.` : page.fresh ? 'Nothing has been committed on this SBC yet: this is a new, blank configuration. Fill it in and save it as the candidate, then review and commit it.' : 'There is no candidate yet: what is shown is the running configuration. Saving makes a candidate.'),
     editable ? h('div', { class: 'toolbar' }, save, reload, page.present ? discard : null, mode) : h('p', { class: 'notice' }, 'You may read the configuration but not change it.'),
     msg,
     form,
@@ -363,6 +408,7 @@ export async function configView(ctx) {
 export function leaveConfig() {
   page.draft = null;
   page.schema = null;
+  page.open = new Set();
   page.tab = 'edit';
   page.raw = false;
 }

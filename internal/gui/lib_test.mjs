@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
-  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'account']);
+  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
   assert.deepEqual(pagesFor([]).map(p => p.id), ['account']);
   assert.deepEqual(pagesFor(undefined).map(p => p.id), ['account']);
   assert.deepEqual(pagesFor('status.read').map(p => p.id), ['account']); // not a list: nothing is shown but the account
@@ -174,6 +174,302 @@ test('a field name is shown as a title', () => {
 });
 
 test('the configuration pages are for those who may read it', () => {
-  assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'config', 'account']);
+  assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'config', 'account']);
   assert.deepEqual(pagesFor(['config.read']).map(p => p.id), ['config', 'account']);
+  assert.deepEqual(pagesFor(['users.manage', 'audit.read']).map(p => p.id), ['users', 'audit', 'account']);
+  assert.deepEqual(pagesFor(['maintenance.read', 'recordings.read']).map(p => p.id), ['maintenance', 'recordings', 'upgrade', 'account']);
+  assert.deepEqual(pagesFor(['maintenance.read']).map(p => p.id), ['maintenance', 'upgrade', 'account']);
+  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
+});
+
+test('the audit records are filtered by what is typed, in the fields a person looks at', () => {
+  const recs = [
+    { seq: 3, actor: 'alice', action: 'config.commit', target: 'v4', result: 'ok', detail: { revision: '2' } },
+    { seq: 2, actor: 'bob', action: 'login', target: '', result: 'denied', source: '10.0.0.9' },
+    { seq: 1, actor: 'alice', action: 'users.create', target: 'carol', result: 'ok' },
+  ];
+  assert.deepEqual(filterRecords(recs, '').map(r => r.seq), [3, 2, 1]);
+  assert.deepEqual(filterRecords(recs, 'ALICE').map(r => r.seq), [3, 1]);
+  assert.deepEqual(filterRecords(recs, 'denied').map(r => r.seq), [2]);
+  assert.deepEqual(filterRecords(recs, '10.0.0.9').map(r => r.seq), [2]);
+  assert.deepEqual(filterRecords(recs, 'revision').map(r => r.seq), [3]);
+  assert.deepEqual(filterRecords(recs, 'nothing like it'), []);
+  assert.deepEqual(filterRecords(undefined, 'x'), []);
+  assert.deepEqual(filterRecords([null, 5, { seq: 1, actor: 'a' }], 'a').map(r => r.seq), [1]);
+});
+
+test('the roles are those of the service, and a detail is shown as plain text', () => {
+  assert.deepEqual(ROLES, ['viewer', 'operator', 'auditor', 'admin']);
+  assert.equal(detailText({ b: '2', a: '1' }), 'a=1 b=2');
+  assert.equal(detailText(undefined), '');
+  assert.equal(detailText({ x: 'a\nb\u001b' }), 'x=a b');
+  assert.equal(detailText({ k: 5 }), 'k=5');
+});
+
+test('the state of maintenance is said in words, and a count that is not known is not shown as zero', () => {
+  assert.match(maintenanceText({ state: 'in-service' }), /taking calls/i);
+  const q = maintenanceText({ state: 'quiescing', code: 503, calls: 4, since: '2026-12-21T07:00:00Z' });
+  assert.match(q, /refus/i); assert.match(q, /503/); assert.match(q, /4 calls/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503 }), /not known/i);
+  assert.match(maintenanceText({ state: 'drained', code: 503, calls: 0 }), /no calls/i);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1 }), /1 call\b/);
+  assert.match(maintenanceText({ state: 'unknown', detail: 'x\u001by' }), /x y/);
+  assert.equal(maintenanceText(null), '');
+  assert.match(maintenanceText({ state: 'something new' }), /something new/);
+});
+
+test('the quiesce answer codes and the phrase that ends all calls are the service\'s', () => {
+  assert.deepEqual(QUIESCE_CODES, [503, 480, 486, 488, 500, 502, 504]);
+  assert.equal(FORCE_PHRASE, 'END ALL CALLS');
+});
+
+test('a call id is 1 to 256 printable characters without a space', () => {
+  assert.equal(validCallId('abc@host'), true);
+  assert.equal(validCallId(''), false);
+  assert.equal(validCallId('a b'), false);
+  assert.equal(validCallId('a\u0000b'), false);
+  assert.equal(validCallId('x'.repeat(256)), true);
+  assert.equal(validCallId('x'.repeat(257)), false);
+  assert.equal(validCallId(5), false);
+});
+
+test('text of the audit log has its direction and invisible characters removed and its length capped', () => {
+  assert.equal(plain('ad\u202Emin'), 'ad min');
+  assert.equal(plain('a\u200Bb\uFEFFc\u2066d'), 'a b c d');
+  assert.equal(plain('line\none'), 'line one');
+  assert.equal(plain(undefined), '');
+  assert.equal(plain('x'.repeat(1000)).length, 300);
+  assert.equal(plain('x'.repeat(10), 4), 'xxxx');
+  assert.match(errorText(400, { error: { message: 'bad\u202Ename' } }), /^bad name$/);
+  assert.equal(detailText({ k: 'a\u202Eb' }), 'k=a b');
+});
+
+test('a path part of . or .. is refused', () => {
+  assert.throws(() => safePath('/v1/users/{name}', { name: '..' }));
+  assert.throws(() => safePath('/v1/users/{name}', { name: '.' }));
+  assert.equal(safePath('/v1/users/{name}', { name: 'a.b' }), '/v1/users/a.b');
+});
+
+test('what stands in the way of an upgrade is said before anyone starts one', () => {
+  const ok = upgradeReadiness('1.4.2', { state: 'in-service' }, []);
+  assert.equal(ok.ready, true); assert.deepEqual(ok.problems, []);
+  const q = upgradeReadiness('1.4.2', { state: 'quiescing', code: 503 }, []);
+  assert.equal(q.ready, false); assert.match(q.problems.join(' '), /quiesced/i);
+  const d = upgradeReadiness('dev', { state: 'in-service' }, []);
+  assert.equal(d.ready, false); assert.match(d.problems.join(' '), /release/i);
+  const a = upgradeReadiness('1.4.2', { state: 'in-service' }, [{ severity: 'critical', state: 'active', text: 'x' }]);
+  assert.equal(a.ready, false); assert.match(a.problems.join(' '), /critical alarm/i);
+  const u = upgradeReadiness('1.4.2', null, []);
+  assert.equal(u.ready, false); assert.match(u.problems.join(' '), /maintenance/i);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'in-service' }, [{ severity: 'warning' }]).ready, true);
+});
+
+test('the steps name the tool, and never a remote trigger', () => {
+  const all = UPGRADE_STEPS.join('\n');
+  assert.match(all, /osbc-upgrade apply/);
+  assert.match(all, /standby/);
+  assert.ok(UPGRADE_STEPS.length >= 5);
+});
+
+test('the metrics text is read into families with labels and values', () => {
+  const text = [
+    '# HELP osbc_up Whether the API is up',
+    '# TYPE osbc_up gauge',
+    'osbc_up 1',
+    '# HELP osbc_alarm_active An active alarm',
+    '# TYPE osbc_alarm_active gauge',
+    'osbc_alarm_active{id="a.b",severity="critical"} 1',
+    'osbc_alarm_active{id="q \\"x\\" \\\\ z",severity="minor"} 2',
+    'osbc_signalling_events_total{kind="invite"} 12.5',
+    'bad line here',
+    'osbc_nan NaN',
+    '',
+  ].join('\n');
+  const fam = parseMetrics(text);
+  const up = fam.find(f => f.name === 'osbc_up');
+  assert.equal(up.help, 'Whether the API is up'); assert.equal(up.type, 'gauge'); assert.deepEqual(up.samples, [{ labels: {}, value: 1 }]);
+  const al = fam.find(f => f.name === 'osbc_alarm_active');
+  assert.equal(al.samples.length, 2);
+  assert.deepEqual(al.samples[0].labels, { id: 'a.b', severity: 'critical' });
+  assert.equal(al.samples[1].labels.id, 'q "x" \\ z');
+  assert.equal(fam.find(f => f.name === 'osbc_signalling_events_total').samples[0].value, 12.5);
+  assert.equal(fam.find(f => f.name === 'osbc_nan'), undefined); // a value that is not a number is dropped
+  assert.deepEqual(parseMetrics(undefined), []);
+  assert.deepEqual(parseMetrics(5), []);
+});
+
+test('the metrics reader is bounded and does not trust a name', () => {
+  const many = Array.from({ length: 20000 }, (_, i) => `m_${i} 1`).join('\n');
+  assert.ok(parseMetrics(many).length <= 2000);
+  const fam = parseMetrics('__proto__ 1\nconstructor{a="b"} 2');
+  assert.ok(Array.isArray(fam));
+  assert.equal(Object.getPrototypeOf(fam[0] ? fam[0].samples[0].labels : {}), Object.prototype);
+});
+
+test('a metric value is shown plainly', () => {
+  assert.equal(formatMetric(1), '1');
+  assert.equal(formatMetric(12.5), '12.5');
+  assert.equal(formatMetric(1234567890123), '1234567890123');
+  assert.equal(formatMetric(0.1 + 0.2), '0.3');
+});
+
+test('a label block that is not well formed costs little time and gives no labels past the fault', () => {
+  const t0 = Date.now();
+  parseMetrics('m{' + 'x'.repeat(200000) + '} 1');
+  parseMetrics('m{a="' + 'x'.repeat(200000) + '} 1');
+  assert.ok(Date.now() - t0 < 500, 'linear in the length');
+  const f = parseMetrics('m{a="1",b="2"} 3')[0];
+  assert.deepEqual(f.samples[0].labels, { a: '1', b: '2' });
+  assert.deepEqual(parseMetrics('m{a="1",b=2} 3')[0].samples[0].labels, { a: '1' }); // stops at the first fault
+  assert.deepEqual(parseMetrics('m{a="1" b="2"} 3')[0].samples[0].labels, {}); // a pair with no comma is not well formed
+});
+
+test('families that have no samples do not use up the room for those that have', () => {
+  const junk = Array.from({ length: 3000 }, (_, i) => `# HELP junk_${i} x`).join('\n');
+  const f = parseMetrics(junk + '\nosbc_up 1');
+  assert.equal(f.length, 1); assert.equal(f[0].name, 'osbc_up');
+});
+
+test('a text that is cut is cut at the end of a line, and the cut is known', () => {
+  assert.deepEqual(cutAtLine('a 1\nb 2\n', 100), { text: 'a 1\nb 2\n', cut: false });
+  const r = cutAtLine('a 1\nb 12345\n', 8);
+  assert.equal(r.cut, true); assert.equal(r.text, 'a 1\n');
+  assert.deepEqual(cutAtLine('abcdefghij', 4), { text: '', cut: true });
+});
+
+test('tag characters and the like are removed, and a cut never splits a character', () => {
+  assert.equal(plain('a\u{E0041}\u{E0042}b'), 'a b');
+  assert.equal(plain('a\u{E0100}b'), 'a b');
+  assert.equal(plain('a\uFFFCb'), 'a b');
+  const s = '\u{1F600}'.repeat(10);
+  assert.equal(plain(s, 3), '\u{1F600}'.repeat(3));
+});
+
+test('a metric value of any size is shown', () => {
+  assert.equal(formatMetric(1e305), String(1e305));
+  assert.equal(formatMetric(-2.5), '-2.5');
+});
+
+test('an upgrade is ready only when the state says in service and the alarms were read', () => {
+  assert.equal(upgradeReadiness('1.4.2', {}, []).ready, false);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'draining' }, []).ready, false);
+  const n = upgradeReadiness('1.4.2', { state: 'in-service' }, null);
+  assert.equal(n.ready, false); assert.match(n.problems.join(' '), /alarms cannot be read/i);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'in-service' }, []).ready, true);
+});
+
+test('a section ticked on, and a list entry added, start from the example of the schema, never share it, and fall back to a blank', () => {
+  const f = { name: 'emergency', optional: true, example: { numbers: ['911'], max_invite_per_sec: 20 }, schema: { kind: 'object', fields: [{ name: 'numbers', schema: { kind: 'array', item: { kind: 'string' } } }] } };
+  assert.deepEqual(startValue(f), { numbers: [] }, 'shipped: a section starts blank, the example is only a hint');
+  const a = startValue(f, true);
+  assert.deepEqual(a, { numbers: ['911'], max_invite_per_sec: 20 });
+  a.numbers.push('112');
+  assert.deepEqual(startValue(f, true).numbers, ['911'], 'a change to one start is not a change to the example');
+  assert.deepEqual(startValue({ name: 'x', optional: true, schema: { kind: 'object', fields: [{ name: 'n', schema: { kind: 'integer' } }] } }), { n: 0 });
+  const list = { name: 'trunks', schema: { kind: 'array', item: { kind: 'object', fields: [] } }, example: [{ name: 'carrier-a', port: 5060 }] };
+  assert.deepEqual(newItem(list), {}, 'shipped: an entry starts blank');
+  assert.deepEqual(newItem(list, true), { name: 'carrier-a', port: 5060 });
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } } }), '');
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } }, example: ['203.0.113.5'] }, true), '203.0.113.5');
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } }, example: ['203.0.113.5'] }), '');
+  assert.deepEqual(newItem({ name: 'bad', schema: { kind: 'array', item: { kind: 'string' } }, example: 'nope' }, true), '', 'an example of the wrong shape is not used');
+});
+
+test('the example is shown as a hint in an empty field, as text only', () => {
+  assert.equal(placeholderOf({ example: '203.0.113.10' }), 'for example 203.0.113.10');
+  assert.equal(placeholderOf({ example: 5060 }), 'for example 5060');
+  assert.equal(placeholderOf({ example: ['a'] }), '');
+  assert.equal(placeholderOf({}), '');
+  assert.ok(placeholderOf({ example: 'x'.repeat(500) }).length < 120);
+});
+
+test('a section the person opened stays open after the form is drawn again, whatever it started as', () => {
+  const open = new Set();
+  assert.equal(isOpen(open, 'listen.addresses', false), false);
+  assert.equal(isOpen(open, 'trunks.0', true), true);
+  toggleOpen(open, 'listen.addresses', true);
+  assert.equal(isOpen(open, 'listen.addresses', false), true);
+  toggleOpen(open, 'trunks.0', false);
+  assert.equal(isOpen(open, 'trunks.0', true), false, 'one that was closed on purpose stays closed');
+  toggleOpen(open, 'trunks.0', true);
+  assert.equal(isOpen(open, 'trunks.0', false), true);
+});
+
+test('the overview is drawn as a list of nodes, parts and states, with only what is known', () => {
+  const d = overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'down' }, calls: 7, ha: { configured: true, role: 'active' }, taking_calls: 'no', refusing_code: 503, memory_percent: 12, alarms: { critical: 1, major: 0, minor: 2, warning: 0, info: 0, unacknowledged: 3 } });
+  assert.equal(d.role, 'active');
+  assert.equal(d.takingCalls, false);
+  assert.equal(d.calls, 7);
+  assert.deepEqual(d.parts.map(p => [p.id, p.tone]), [['signalling', 'ok'], ['media_relay', 'bad']]);
+  assert.equal(d.alarmTotal, 3);
+  assert.equal(d.worst, 'critical');
+  const u = overviewDiagram({ signalling: { state: 'unknown' }, media_relay: { state: 'unknown' }, ha: { configured: false } });
+  assert.equal(u.role, 'single');
+  assert.equal(u.calls, null);
+  assert.equal(u.takingCalls, null);
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'yes', ha: {} }).takingCalls, true);
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'unknown', ha: {} }).takingCalls, null, 'up is not the same as taking calls');
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, ha: {} }).takingCalls, null, 'an answer without it says nothing');
+  assert.deepEqual(u.parts.map(p => p.tone), ['unknown', 'unknown']);
+  assert.equal(overviewDiagram(null).role, 'unknown');
+  assert.equal(overviewDiagram({ ha: { configured: true, role: 'evil<script>' }, signalling: {}, media_relay: {} }).role, 'unknown');
+});
+
+test('bytes go over the wire as base64, in any size', () => {
+  assert.equal(bytesToBase64(new Uint8Array([])), '');
+  assert.equal(bytesToBase64(new Uint8Array([104, 105])), 'aGk=');
+  const big = new Uint8Array(200000).map((_, i) => i % 251);
+  assert.equal(Buffer.from(bytesToBase64(big), 'base64').equals(Buffer.from(big)), true);
+});
+
+test('an image is cut into pieces that follow one another and add up to the file', () => {
+  assert.deepEqual(chunkRanges(0, 10), []);
+  assert.deepEqual(chunkRanges(10, 4), [[0, 4], [4, 8], [8, 10]]);
+  assert.deepEqual(chunkRanges(8, 4), [[0, 4], [4, 8]]);
+  const r = chunkRanges(1000003, 4096);
+  assert.equal(r[0][0], 0);
+  assert.equal(r.at(-1)[1], 1000003);
+  assert.ok(r.every((c, i) => i === 0 || c[0] === r[i - 1][1]));
+  assert.deepEqual(chunkRanges(5, 0), [], 'no piece size, no pieces');
+  assert.deepEqual(chunkRanges(-1, 4), []);
+  assert.deepEqual(chunkRanges(Number.NaN, 4), []);
+});
+
+test('the words to type to upgrade are the ones the service wants, and different when calls are to be ended', () => {
+  assert.equal(applyPhrase(false), 'UPGRADE THIS NODE');
+  assert.equal(applyPhrase(true), 'UPGRADE THIS NODE AND END CALLS');
+});
+
+test('what the helper did is said in words, and what it printed is plain text', () => {
+  assert.match(upgradeStatusText({ state: 'none' }), /nothing/i);
+  assert.match(upgradeStatusText({ state: 'running', op: 'apply' }), /upgrad/i);
+  assert.match(upgradeStatusText({ state: 'running', op: 'verify' }), /check/i);
+  assert.match(upgradeStatusText({ state: 'verified' }), /may install/i);
+  assert.match(upgradeStatusText({ state: 'done' }), /done/i);
+  assert.match(upgradeStatusText({ state: 'failed', detail: 'the signature does not verify' }), /signature/);
+  assert.equal(upgradeStatusText(null), 'The state of the upgrade is not known.');
+  assert.ok(!/‮/.test(upgradeStatusText({ state: 'failed', detail: 'a‮b' })));
+  assert.match(upgradeStatusText({ state: 'bogus' }), /not known/);
+});
+
+test('sizes and hashes are shown and checked', () => {
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(1536), '1.5 KiB');
+  assert.equal(formatBytes(5 * 1024 ** 3), '5.0 GiB');
+  assert.equal(formatBytes(-1), '—');
+  assert.equal(formatBytes('x'), '—');
+  assert.equal(validSha256('a'.repeat(64)), true);
+  assert.equal(validSha256('A'.repeat(64)), true, 'a hash is written in either case');
+  assert.equal(validSha256('a'.repeat(63)), false);
+  assert.equal(validSha256('g'.repeat(64)), false);
+  assert.equal(validSha256(5), false);
+});
+
+test('no active alarms (the service says null) is an empty list, and an answer that is not the list is not read', () => {
+  assert.deepEqual(activeAlarms({ active: null, history: [] }), []);
+  assert.deepEqual(activeAlarms({ active: [{ id: 'a' }] }), [{ id: 'a' }]);
+  assert.equal(activeAlarms(null), null);
+  assert.equal(activeAlarms({}), null, 'a body without the field is not an answer');
+  assert.equal(activeAlarms({ active: 'x' }), null);
+  assert.equal(upgradeReadiness('1.2.3', { state: 'in-service' }, activeAlarms({ active: null })).ready, true);
 });

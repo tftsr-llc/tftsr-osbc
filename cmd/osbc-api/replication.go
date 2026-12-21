@@ -225,3 +225,15 @@ func uidOf(name string) (int, error) {
 	}
 	return strconv.Atoi(u.Uid)
 }
+
+// overviewRoleOf is what the overview shows of the node's place in its pair: nothing for a host whose running configuration has no pair (the role is not asked
+// for), the role otherwise, or an error when the HA service's status cannot be read.
+func overviewRoleOf(running func() (config.Config, bool), role func() (string, error)) func() (string, bool, error) {
+	return func() (string, bool, error) {
+		if c, ok := running(); !ok || c.HA == nil {
+			return "", false, nil
+		}
+		r, err := role()
+		return r, true, err
+	}
+}

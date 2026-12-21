@@ -9,7 +9,7 @@ export function h(tag, attrs, ...kids) {
     if ((k === 'href' && !/^#\/[a-z]+$/.test(v) && !(v.startsWith('https://') && tag === 'a')) || (k === 'src' && !/^\/ui\/[a-z-]+\.svg$/.test(v))) throw new Error(`${k} is not one the page links to`);
     if (k === 'class') el.className = v;
     else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
-    else if (/^(type|name|value|id|for|autocomplete|placeholder|disabled|href|rel|target|role|aria-[a-z]+|data-[a-z]+|src|alt|title|colspan|scope|required|minlength|autofocus|checked|rows|accept|min|max|step|open|spellcheck|inputmode|multiple|tabindex)$/.test(k)) el.setAttribute(k, v === true ? '' : String(v));
+    else if (/^(type|name|value|id|for|autocomplete|placeholder|disabled|href|rel|target|role|aria-[a-z]+|data-[a-z]+|src|alt|title|colspan|scope|required|minlength|autofocus|checked|rows|accept|min|max|step|open|spellcheck|inputmode|multiple|tabindex|readonly)$/.test(k)) el.setAttribute(k, v === true ? '' : String(v));
     else throw new Error(`attribute ${k} is not one the page uses`);
   }
   for (const kid of kids.flat()) {

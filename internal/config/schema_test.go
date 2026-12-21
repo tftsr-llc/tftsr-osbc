@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -163,4 +164,92 @@ func TestTheSchemaIsPlainJSONAndStable(t *testing.T) {
 	if strings.Contains(string(a), "password") || strings.Contains(string(a), "secret") && false {
 		t.Log("a field with a secret in its name is in the schema: it is a name, never a value")
 	}
+}
+
+// Every field of the document says what it is for and shows an example, so that the editor can teach the form (and no entry is left over when a field goes).
+func TestSchemaDocsCoverEveryField(t *testing.T) {
+	seen := map[string]bool{}
+	var walk func(p string, n SchemaNode)
+	walk = func(p string, n SchemaNode) {
+		switch n.Kind {
+		case "object":
+			for _, f := range n.Fields {
+				q := f.Name
+				if p != "" {
+					q = p + "." + f.Name
+				}
+				seen[q] = true
+				if len(f.Help) < 25 {
+					t.Errorf("%s: help is missing or too short", q)
+				}
+				if len(f.Example) == 0 || !json.Valid(f.Example) {
+					t.Errorf("%s: example is missing or not JSON: %q", q, f.Example)
+				}
+				if len(f.Choices) > 0 {
+					if f.Schema.Kind != "string" && (!f.Multi || f.Schema.Kind != "array") {
+						t.Errorf("%s: choices on a field that is neither a string nor a list", q)
+					}
+					var ex any
+					_ = json.Unmarshal(f.Example, &ex)
+					var vals []string
+					switch v := ex.(type) {
+					case string:
+						vals = []string{v}
+					case []any:
+						for _, e := range v {
+							s, _ := e.(string)
+							vals = append(vals, s)
+						}
+					}
+					for _, v := range vals {
+						if v != "" && !slices.Contains(f.Choices, v) {
+							t.Errorf("%s: example %q is not among the choices", q, v)
+						}
+					}
+				}
+				walk(q, f.Schema)
+			}
+		case "array":
+			if n.Item != nil {
+				walk(p+"[]", *n.Item)
+			}
+		}
+	}
+	walk("", *Schema())
+	for k := range fieldDocs {
+		if !seen[k] {
+			t.Errorf("fieldDocs has %q, which is not a field of the document", k)
+		}
+	}
+	if f := schemaFieldAt(t, "trunks[].allowed_codecs"); !f.Multi || !slices.Contains(f.Choices, "PCMU") || !slices.Contains(f.Choices, "opus") {
+		t.Errorf("allowed_codecs must be a multi-select of the audio codecs")
+	}
+}
+
+func schemaFieldAt(t *testing.T, path string) SchemaField {
+	t.Helper()
+	var find func(p string, n SchemaNode) *SchemaField
+	find = func(p string, n SchemaNode) *SchemaField {
+		if n.Kind == "array" && n.Item != nil {
+			return find(p+"[]", *n.Item)
+		}
+		for _, f := range n.Fields {
+			q := f.Name
+			if p != "" {
+				q = p + "." + f.Name
+			}
+			if q == path {
+				return &f
+			}
+			if r := find(q, f.Schema); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	f := find("", *Schema())
+	if f == nil {
+		t.Fatalf("no field %s", path)
+	}
+	return *f
 }

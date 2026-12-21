@@ -2,8 +2,12 @@
 // The web interface of the SBC. Every piece of text from the service goes into the page as a text node (never as markup), and the only thing that leaves
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
+import { overviewBox } from './overview.js';
 import { configView, leaveConfig } from './config.js';
-import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './lib.js';
+import { metricsView, forgetMetrics } from './metrics.js';
+import { maintenanceView, recordingsView, upgradeView } from './ops.js';
+import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
+import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
 const THEME_KEY = 'osbc.theme';
@@ -46,6 +50,9 @@ function saveSession(token, expires) {
 
 function endSession() {
   state.epoch++;
+  forgetAdmin();
+  forgetMetrics();
+  leaveConfig();
   clearTimeout(state.timer);
   state.token = '';
   state.expires = '';
@@ -53,13 +60,15 @@ function endSession() {
   sessionStorage.removeItem(SESSION_KEY);
 }
 
-async function api(method, template, params, body, query) {
-  const headers = { Accept: 'application/json', ...authHeader(state.token) };
+// asText: the answer is text (the metrics), read to at most 2 MB, and given as a string.
+async function api(method, template, params, body, query, asText) {
+  const headers = { Accept: asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
   const init = { method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  const sent = state.token; // the session that makes this request: its 401 ends that session only
   let res;
   try {
     const qs = query && Object.keys(query).length ? `?${new URLSearchParams(query)}` : '';
@@ -68,14 +77,17 @@ async function api(method, template, params, body, query) {
     return { status: 0, body: null };
   }
   let data = null;
+  let cut = false;
   if (res.status !== 204) {
-    try { data = await res.json(); } catch { data = null; }
+    try {
+      if (asText) { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
+    } catch { data = null; }
   }
-  if (endsSession(res.status, template, Boolean(state.token))) {
+  if (endsSession(res.status, template, Boolean(sent) && state.token === sent)) {
     endSession();
     route();
   }
-  return { status: res.status, body: data };
+  return { status: res.status, body: data, cut };
 }
 
 // ---- theme
@@ -156,6 +168,9 @@ async function dashboardView() {
   const r = await api('GET', '/v1/status', {});
   if (my !== state.epoch) return;
   const box = h('div');
+  const node = await overviewBox(ctx);
+  if (my !== state.epoch) return;
+  if (node) box.append(node);
   if (r.status !== 200 || !r.body) {
     box.append(h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body)));
   } else {
@@ -182,7 +197,7 @@ function alarmRow(a, canAck, reload) {
   const cells = [
     h('td', null, h('span', { class: `sevtext ${sev}` }, String(a.severity || '—'))),
     h('td', null, String(a.title || a.id || '—')),
-    h('td', null, String(a.detail || '')),
+    h('td', { class: 'wrap' }, String(a.detail || '')),
     h('td', null, formatTime(a.raised)),
   ];
   if (a.cleared) cells.push(h('td', null, formatTime(a.cleared)));
@@ -279,8 +294,9 @@ function accountView() {
 
 // ---- routing
 
+
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);
@@ -306,6 +322,7 @@ async function route() {
     const id = allowed.includes(want) ? want : allowed[0];
     if (location.hash !== `#/${id}`) history.replaceState(null, '', `#/${id}`); // no event: this call goes on
     if (id !== 'config') leaveConfig();
+    if (id !== 'users') leaveAdmin();
     await views[id]();
   } catch {
     // a view that could not be built: say so, and keep the way out (log out) and a way to try again

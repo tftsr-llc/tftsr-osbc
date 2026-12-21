@@ -4,7 +4,13 @@
 const PAGES = [
   { id: 'dashboard', title: 'Dashboard', needs: 'status.read' },
   { id: 'alarms', title: 'Alarms', needs: 'status.read' },
+  { id: 'metrics', title: 'Metrics', needs: 'status.read' },
   { id: 'config', title: 'Configuration', needs: 'config.read' },
+  { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
+  { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
+  { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
+  { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
+  { id: 'audit', title: 'Audit log', needs: 'audit.read' },
   { id: 'account', title: 'Account', needs: null },
 ];
 
@@ -31,7 +37,7 @@ export function formatTime(value) {
 // What the service said is shown as text, once, without control characters and cut: it is never markup.
 export function errorText(status, body) {
   const m = body && body.error && body.error.message;
-  if (typeof m === 'string' && m.length > 0) return m.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').slice(0, 300);
+  if (typeof m === 'string' && m.length > 0) return plain(m);
   if (!status) return 'The service cannot be reached.';
   return `The service answered with an error (${status}).`;
 }
@@ -64,7 +70,9 @@ export function safePath(template, params) {
   if (typeof template !== 'string' || !template.startsWith('/') || template.startsWith('//')) throw new Error('not a path of the API');
   return template.replace(/\{([a-z_]+)\}/g, (_, k) => {
     if (!params || params[k] === undefined || params[k] === null) throw new Error('a part of the path is missing');
-    return encodeURIComponent(String(params[k]));
+    const v = String(params[k]);
+    if (v === '.' || v === '..') throw new Error('a part of the path is not allowed');
+    return encodeURIComponent(v);
   });
 }
 
@@ -182,4 +190,275 @@ export function titleOf(name) {
   const words = name.split('_').map(w => ACRONYMS[w] || w);
   const t = words.join(' ');
   return t[0].toUpperCase() + t.slice(1);
+}
+
+// ---- users, tokens and the audit log
+
+export const ROLES = ['viewer', 'operator', 'auditor', 'admin'];
+
+// Text from outside, as a person may read it: control, direction and invisible characters become a space (they can reorder or hide what is shown), capped in length.
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]+/gu;
+export function plain(s, max = 300) {
+  if (s === undefined || s === null) return '';
+  const t = String(s).replace(HIDDEN, ' ').trim();
+  return t.length <= max ? t : Array.from(t.slice(0, max * 2)).slice(0, max).join('');
+}
+const clean = s => plain(s);
+
+// The detail of a record as one line of text, in key order.
+export function detailText(detail) {
+  if (!detail || typeof detail !== 'object') return '';
+  return Object.keys(detail).sort().map(k => `${clean(k)}=${clean(detail[k])}`).join(' ');
+}
+
+// The records that hold the text typed (any case) in what a person looks at: who, what, on what, the result, from where, and the detail.
+export function filterRecords(records, text) {
+  const list = Array.isArray(records) ? records.filter(r => r && typeof r === 'object') : [];
+  const q = String(text || '').trim().toLowerCase();
+  if (q === '') return list;
+  return list.filter(r => [r.actor, r.action, r.target, r.result, r.source, r.role, detailText(r.detail)].some(v => typeof v === 'string' && v.toLowerCase().includes(q)));
+}
+
+// ---- maintenance and recordings
+
+// The answer codes a quiesce may give, the service's own list; 503 first, the default.
+export const QUIESCE_CODES = [503, 480, 486, 488, 500, 502, 504];
+
+// What must be typed to end every call that is up, emergency calls included (the service checks it again).
+export const FORCE_PHRASE = 'END ALL CALLS';
+
+// A call id as the service takes it: 1 to 256 printable characters, no space.
+export function validCallId(id) {
+  return typeof id === 'string' && /^[\u0021-\u007e]{1,256}$/.test(id);
+}
+
+// The report of the maintenance helper as a sentence. A count that is not known is said to be unknown, never shown as zero.
+export function maintenanceText(r) {
+  if (!r || typeof r !== 'object') return '';
+  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) : 'how many calls are up is not known';
+  let text;
+  switch (r.state) {
+    case 'in-service': text = 'In service: the SBC is taking calls.'; break;
+    case 'quiescing': text = `Quiescing: new calls are refused with ${Number(r.code) || '?'} (emergency calls included); ${calls}.`; break;
+    case 'drained': text = `Drained: new calls are refused with ${Number(r.code) || '?'} and ${calls}.`; break;
+    case 'not-in-effect': text = 'The request is not in effect.'; break;
+    case 'unknown': text = 'The state is not known.'; break;
+    default: text = `State: ${clean(r.state)}.`;
+  }
+  const d = r.detail ? ` ${clean(r.detail)}` : '';
+  return text + d;
+}
+
+// ---- the upgrade page: what is read and said here; the upgrade itself is made on the host (a package upgrade as root is not started from the web)
+
+export const UPGRADE_STEPS = [
+  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or on the host: mount the release ISO read-only and check it with osbc-upgrade verify -iso <folder>.',
+  'In a pair, start with the standby (this page refuses the active node; on the host: osbc-upgrade apply -iso <folder>). The standby is quiesced, installed, checked, restarted and taken back into service.',
+  'On the active node, hand over the role (Maintenance, Pair switchover, or osbc-cli). The upgraded node takes it. There is no switch back, so the pair has one glitch only.',
+  'On the node that is now standby: osbc-upgrade apply -iso <folder>.',
+  'Look at the alarms and at this page: both nodes must show the new release.',
+  'After a power loss or a failed run, the node recovers by itself at boot (osbc-upgrade recover).',
+];
+
+// What stands in the way of an upgrade of this node: the release, a quiesce that was made on purpose, a critical alarm, an unknown state.
+export function upgradeReadiness(version, maintenance, alarms) {
+  const problems = [];
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) problems.push('This is not a release build (the version is not X.Y.Z), so it is not upgraded by a release.');
+  if (!maintenance || typeof maintenance !== 'object') problems.push('The state of maintenance cannot be read.');
+  else if (maintenance.state === 'quiescing' || maintenance.state === 'drained') problems.push('The node is quiesced: a node quiesced on purpose is not upgraded (the upgrade would end by lifting the quiesce). Take calls again first, or leave it.');
+  else if (maintenance.state !== 'in-service') problems.push('The state of maintenance is not clear: only a node that is in service is upgraded.');
+  if (!Array.isArray(alarms)) problems.push('The alarms cannot be read, so it is not known whether a critical one is active.');
+  else {
+    const crit = alarms.filter(a => a && a.severity === 'critical' && a.state !== 'cleared').length;
+    if (crit > 0) problems.push(`${crit} critical alarm${crit === 1 ? ' is' : 's are'} active: look at them first.`);
+  }
+  return { ready: problems.length === 0, problems };
+}
+
+// ---- metrics (the Prometheus text of GET /v1/metrics)
+
+const MAX_FAMILIES = 2000;
+const MAX_SAMPLES = 20000;
+
+function unescapeLabel(s) {
+  return s.replace(/\\(["\\n])/g, (_, c) => (c === 'n' ? '\n' : c));
+}
+
+// The text cut at the end of a line when it is longer than max, with whether it was cut (a line cut in the middle would show a wrong value).
+export function cutAtLine(text, max) {
+  if (typeof text !== 'string') return { text: '', cut: false };
+  if (text.length <= max) return { text, cut: false };
+  const head = text.slice(0, max);
+  const nl = head.lastIndexOf('\n');
+  return { text: nl < 0 ? '' : head.slice(0, nl + 1), cut: true };
+}
+
+const MAX_LABELS = 8192;
+
+// The labels of one sample: name="value" pairs separated by commas, read in one pass; the first thing that is not well formed ends them.
+function readLabels(block) {
+  const labels = {};
+  if (block.length > MAX_LABELS) return labels;
+  const re = /\s*([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"\s*(?:,|$)/y;
+  while (re.lastIndex < block.length) {
+    const x = re.exec(block);
+    if (x === null) break;
+    Object.defineProperty(labels, x[1], { value: plain(unescapeLabel(x[2]), 200), enumerable: true, writable: true, configurable: true });
+  }
+  return labels;
+}
+
+// Families (name, help, type, samples) from the text exposition format. A line that is not understood, or a value that is not a number, is dropped.
+// A family exists only when it has a sample, so lines of help cannot use up the room.
+export function parseMetrics(text) {
+  if (typeof text !== 'string') return [];
+  const fams = new Map();
+  const meta = new Map();
+  let samples = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line === '') continue;
+    if (line.startsWith('#')) {
+      const m = /^#\s+(HELP|TYPE)\s+([A-Za-z_:][A-Za-z0-9_:]*)\s*(.*)$/.exec(line);
+      if (m && (meta.size < MAX_FAMILIES * 4 || meta.has(m[2]))) {
+        const e = meta.get(m[2]) || { help: '', type: '' };
+        if (m[1] === 'HELP') e.help = plain(m[3]); else e.type = plain(m[3], 20);
+        meta.set(m[2], e);
+      }
+      continue;
+    }
+    const m = /^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+(\S+)(?:\s+\S+)?$/.exec(line);
+    if (!m) continue;
+    const value = Number(m[3]);
+    if (!Number.isFinite(value)) continue;
+    if (fams.size >= MAX_FAMILIES && !fams.has(m[1])) continue;
+    if (++samples > MAX_SAMPLES) break;
+    if (!fams.has(m[1])) { const e = meta.get(m[1]) || { help: '', type: '' }; fams.set(m[1], { name: m[1], help: e.help, type: e.type, samples: [] }); }
+    fams.get(m[1]).samples.push({ labels: m[2] ? readLabels(m[2]) : {}, value });
+  }
+  return [...fams.values()];
+}
+
+export function formatMetric(v) {
+  if (!Number.isFinite(v)) return '';
+  if (Math.abs(v) > 1e15) return String(v);
+  return String(Math.round(v * 1e6) / 1e6);
+}
+
+// ---- examples and choices in the configuration form
+
+const copyOf = v => JSON.parse(JSON.stringify(v));
+const shapeOf = (kind, v) => (kind === 'object' ? v !== null && typeof v === 'object' && !Array.isArray(v) : kind === 'array' ? Array.isArray(v) : kind === 'string' ? typeof v === 'string' : kind === 'boolean' ? typeof v === 'boolean' : kind === 'integer' || kind === 'number' ? typeof v === 'number' : true);
+
+// What a section starts as when it is ticked on: blank. Only for a review (prefill, see preview.js) it is the example of the schema (a copy).
+export function startValue(f, prefill) {
+  if (prefill === true && f && f.example !== undefined && f.example !== null && shapeOf(f.schema && f.schema.kind, f.example)) return copyOf(f.example);
+  return blankFor(f && f.schema);
+}
+
+// What a list entry starts as when it is added: blank. Only for a review (prefill) it is the first entry of the list's example.
+export function newItem(f, prefill) {
+  const item = f && f.schema && f.schema.item;
+  const ex = prefill === true && f && Array.isArray(f.example) ? f.example[0] : undefined;
+  if (ex !== undefined && ex !== null && item && shapeOf(item.kind, ex)) return copyOf(ex);
+  return blankFor(item);
+}
+
+// The hint in an empty field. It is text only.
+export function placeholderOf(f) {
+  const e = f && f.example;
+  if (typeof e === 'string' || typeof e === 'number') return `for example ${String(e).slice(0, 80)}`;
+  return '';
+}
+
+// Which sections of the form are open. The form is drawn again at every change; a section that was opened stays open, one that was closed stays closed.
+export function isOpen(set, key, byDefault) {
+  if (set.has(`+${key}`)) return true;
+  if (set.has(`-${key}`)) return false;
+  return byDefault;
+}
+export function toggleOpen(set, key, open) {
+  set.delete(`+${key}`);
+  set.delete(`-${key}`);
+  set.add(`${open ? '+' : '-'}${key}`);
+}
+
+// ---- the overview of a node
+
+const TONES = { up: 'ok', down: 'bad', unknown: 'unknown' };
+const ROLE_NAMES = ['active', 'standby', 'promoting'];
+
+// What the node diagram shows, from the answer of /v1/overview: only what the service said. A part that was not reported is "unknown", never "up".
+export function overviewDiagram(o) {
+  const v = o && typeof o === 'object' ? o : {};
+  const ha = v.ha && typeof v.ha === 'object' ? v.ha : {};
+  const role = ha.configured === true ? (ROLE_NAMES.includes(ha.role) ? ha.role : 'unknown') : o ? 'single' : 'unknown';
+  const part = (id, title) => { const s = v[id] && typeof v[id].state === 'string' ? v[id].state : 'unknown'; return { id, title, state: s, tone: TONES[s] || 'unknown' }; };
+  const al = v.alarms && typeof v.alarms === 'object' ? v.alarms : null;
+  const sev = ['critical', 'major', 'minor', 'warning', 'info'];
+  const worst = al ? sev.find(s => Number.isInteger(al[s]) && al[s] > 0) || null : null;
+  return {
+    role,
+    calls: Number.isInteger(v.calls) && v.calls >= 0 ? v.calls : null,
+    takingCalls: v.taking_calls === 'yes' ? true : v.taking_calls === 'no' ? false : null,
+    refusingCode: Number.isInteger(v.refusing_code) ? v.refusing_code : null,
+    memory: Number.isInteger(v.memory_percent) ? v.memory_percent : null,
+    ports: Number.isInteger(v.ports_percent) ? v.ports_percent : null,
+    parts: [part('signalling', 'Signalling'), part('media_relay', 'Media relay')],
+    alarmTotal: al ? sev.reduce((n, s) => n + (Number.isInteger(al[s]) ? al[s] : 0), 0) : null,
+    worst,
+  };
+}
+
+// ---- the upgrade from the web interface
+
+// Bytes as base64, in steps: a string made of a whole piece at once would not fit the call stack.
+export function bytesToBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// The [start, end) of each piece of a file of `size` bytes cut into pieces of at most `piece`.
+export function chunkRanges(size, piece) {
+  if (!Number.isFinite(size) || !Number.isFinite(piece) || size <= 0 || piece <= 0) return [];
+  const out = [];
+  for (let at = 0; at < size; at += piece) out.push([at, Math.min(at + piece, size)]);
+  return out;
+}
+
+// What an administrator types to start an upgrade: the service wants exactly these words.
+export const APPLY_PHRASE = 'UPGRADE THIS NODE';
+export const APPLY_DROP_PHRASE = 'UPGRADE THIS NODE AND END CALLS';
+export const applyPhrase = dropCalls => (dropCalls ? APPLY_DROP_PHRASE : APPLY_PHRASE);
+
+// What the helper last did, in words.
+export function upgradeStatusText(st) {
+  if (!st || typeof st !== 'object') return 'The state of the upgrade is not known.';
+  switch (st.state) {
+    case 'none': return 'Nothing has been checked or installed from here yet.';
+    case 'running': return st.op === 'apply' ? 'The upgrade is running. The services restart during it; this page waits for the node to come back.' : 'The image is being checked.';
+    case 'verified': return 'The image is good: it is a release this node may install.';
+    case 'done': return 'The upgrade is done and the node takes calls again.';
+    case 'failed': return `It did not succeed: ${plain(st.detail, 300)}`;
+    default: return 'The state of the upgrade is not known.';
+  }
+}
+
+export function formatBytes(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let v = n / 1024, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+export const validSha256 = s => typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);
+
+// The active alarms of the answer of GET /v1/alarms: the service says null when there are none. Null for an answer that does not have the field.
+export function activeAlarms(body) {
+  if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'active')) return null;
+  if (body.active === null) return [];
+  return Array.isArray(body.active) ? body.active : null;
 }
