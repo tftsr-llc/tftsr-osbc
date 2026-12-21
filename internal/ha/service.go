@@ -240,6 +240,8 @@ type StatusFile struct {
 	// State, if set, gives the node's role and term, which the file carries too (the management service needs them: only the standby takes the active node's
 	// configuration). Assemble sets it.
 	State func() State
+	// Pair, if set, gives the pair as the node sees it (the peer, the switchover, the last change of role), which the file carries too. Assemble sets it.
+	Pair func() *PairStatus
 	// retired is set when the service ends: the file then says "unknown", so that a reader does not go on trusting the role of a service that is gone.
 	retired bool
 	lastC   []alarm.Condition
@@ -276,15 +278,31 @@ func (f *StatusFile) Sync(_ []string, conds []alarm.Condition) error {
 	defer f.mu.Unlock()
 	f.lastC = conds
 	role, term := "unknown", uint64(0)
+	var pair *PairStatus
 	if f.State != nil && !f.retired {
 		st := f.State()
 		role, term = roleName(st.Role), st.Term
+		if f.Pair != nil {
+			pair = f.Pair()
+		}
+	}
+	// what decides whether the file is written again: the age of a heartbeat moves at every step and is not a change
+	var steady *PairStatus
+	if pair != nil {
+		c := *pair
+		c.Peer.Paths = make([]PairPath, len(pair.Peer.Paths))
+		for i, pp := range pair.Peer.Paths {
+			pp.HeardAgoMS = nil
+			c.Peer.Paths[i] = pp
+		}
+		steady = &c
 	}
 	key, err := json.Marshal(struct {
 		C []alarm.Condition
 		R string
 		T uint64
-	}{conds, role, term})
+		P *PairStatus
+	}{conds, role, term, steady})
 	if err != nil {
 		return err
 	}
@@ -298,7 +316,8 @@ func (f *StatusFile) Sync(_ []string, conds []alarm.Condition) error {
 		Conditions []alarm.Condition `json:"conditions"`
 		Role       string            `json:"role"`
 		Term       uint64            `json:"term"`
-	}{t, conds, role, term})
+		Pair       *PairStatus       `json:"pair,omitempty"`
+	}{t, conds, role, term, utcPair(pair)})
 	if err != nil {
 		return err
 	}

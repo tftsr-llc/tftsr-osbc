@@ -95,6 +95,12 @@ type Node struct {
 	failoverText string
 	splitAt      time.Time
 
+	// what the status of the pair says (under mu: the status file is written by the goroutine of Step and by the one that retires the service)
+	switchSince  time.Time // when the request for a switchover standing now was made
+	switchFailed time.Time // when the last request ended with no hand-over (zero: none, or it is long ago)
+	changeAt     time.Time // the last change of role this node made, and why
+	changeWhy    string
+
 	mu        sync.Mutex
 	pub       State
 	lastConds []alarm.Condition // the conditions of the last sync: Stop writes them again with the role it ends with
@@ -130,7 +136,7 @@ func (n *Node) publish(role Role, ready bool) {
 		n.changedAt = n.Now()
 	}
 	// a quiesced standby says it will not take the role (the peer then takes it: a restarted peer with the higher id would otherwise wait for it for ever)
-	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && n.q)}
+	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && n.q), Quiesced: n.q}
 	n.mu.Unlock()
 }
 
@@ -176,7 +182,7 @@ func (n *Node) RequestSwitchover() error {
 	case !p.GatewayKnown || !p.Gateway:
 		return errors.New("the standby does not reach the gateway")
 	}
-	n.switchUntil = now.Add(switchoverWait)
+	n.switchUntil, n.switchSince, n.switchFailed = now.Add(switchoverWait), now, time.Time{}
 	return nil
 }
 
@@ -268,6 +274,7 @@ func (n *Node) Step(ctx context.Context) error {
 		}
 	}
 	now := n.Now()
+	n.expireSwitchover(now)
 	if n.pendRelease && n.role != Active {
 		if err := n.VIP.Release(ctx); err != nil {
 			errs = append(errs, err)
@@ -334,9 +341,11 @@ func (n *Node) Step(ctx context.Context) error {
 			n.mu.Unlock()
 			n.role, n.term, n.handedOver, n.lastChange, n.lastHeld = Active, max(n.maxTerm, n.term)+1, false, now, now
 			n.failoverAt, n.failoverText = now, fmt.Sprintf("node %d is active (term %d): %s", n.ID, n.term, why)
+			n.noteChange(now, "this node became active: "+why)
 		}
 	case Demote:
 		n.mu.Lock()
+		asked := !n.switchUntil.IsZero()
 		n.switchUntil = time.Time{} // asked once: whatever follows, the request is spent
 		n.mu.Unlock()
 		split := seen && p.Role == Active
@@ -361,6 +370,14 @@ func (n *Node) Step(ctx context.Context) error {
 			n.handoverTerm = n.term
 			n.handedOver, n.handoverFail = !split, false
 			n.role, n.lastChange, n.lastHeld = Standby, now, now
+			switch {
+			case split:
+				n.noteChange(now, "this node became standby: the peer is active with the higher term")
+			case asked:
+				n.noteChange(now, "this node became standby: an operator asked for a switchover")
+			default:
+				n.noteChange(now, "this node became standby: it handed the role to its peer (it lost the gateway and the peer reaches it)")
+			}
 		}
 		if split {
 			n.lastChange = now

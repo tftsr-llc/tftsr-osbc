@@ -463,3 +463,69 @@ func TestAClockThatGoesBackDoesNotRevive(t *testing.T) {
 		t.Errorf("a clock that went back revived a lost path: %+v", p)
 	}
 }
+
+// The quiesce state of a node goes in its heartbeats (under the MAC), so that the peer can tell an operator's quiesce from a node that merely does not answer.
+func TestTheQuiesceStateOfANodeIsInItsHeartbeatAndKnownOnlyWhenItWasSaid(t *testing.T) {
+	a, b := newPair(t)
+	sa := state(Active, 5)
+	sa.Quiesced = true
+	handshake(t, a, sa, b, state(Standby, 0), now0)
+	p := b.Peer(now0.Add(time.Second))
+	if !p.QuiescedKnown || !p.Quiesced {
+		t.Errorf("a quiesced active node: %+v", p)
+	}
+	t1 := now0.Add(time.Second)
+	must(t, b.Receive(PathLink, a.Build(state(Active, 5), t1), t1))
+	if p := b.Peer(t1); !p.QuiescedKnown || p.Quiesced {
+		t.Errorf("resumed: %+v", p)
+	}
+	// and the other way: a is told of b
+	sb := state(Standby, 0)
+	sb.Quiesced = true
+	must(t, a.Receive(PathLink, b.Build(sb, t1), t1))
+	if p := a.Peer(t1); !p.QuiescedKnown || !p.Quiesced || p.Role != Standby {
+		t.Errorf("a quiesced standby: %+v", p)
+	}
+}
+
+func TestAHeartbeatOfAnOlderVersionSaysNothingOfTheQuiesceState(t *testing.T) {
+	a, b := newPair(t)
+	handshake(t, a, state(Active, 5), b, state(Standby, 0), now0)
+	// an older node never set the two flags: re-made without them (and a MAC to fit) it is a heartbeat whose quiesce state is not known
+	t1 := now0.Add(time.Second)
+	m := a.Build(state(Active, 5), t1)
+	m[3] &^= flagQuiesced | flagQuiesceKnown
+	copy(m[MessageSize-32:], b.mac(m[:MessageSize-32])) // the key is shared: the test signs as the pair
+	must(t, b.Receive(PathLink, m, t1))
+	if p := b.Peer(t1); p.QuiescedKnown || p.Quiesced {
+		t.Errorf("%+v", p)
+	}
+	// the flag cannot be changed on the way: the MAC covers it
+	m = a.Build(state(Active, 5), t1.Add(time.Second))
+	m[3] ^= flagQuiesced
+	if err := b.Receive(PathLink, m, t1.Add(time.Second)); err == nil {
+		t.Error("a heartbeat with the quiesce flag flipped was accepted")
+	}
+}
+
+func TestThePathsReportTheirLivenessAndWhenTheyWereLastHeard(t *testing.T) {
+	a, b := newPair(t)
+	if v := b.Paths(now0); v[PathLink].Heard || v[PathSecond].Heard || v[PathLink].Up || v[PathSecond].Up {
+		t.Errorf("nothing heard yet: %+v", v)
+	}
+	handshake(t, a, state(Active, 5), b, state(Standby, 0), now0)
+	t1 := now0.Add(500 * time.Millisecond)
+	must(t, b.Receive(PathSecond, a.BuildFor(PathSecond, state(Active, 5), t1), t1)) // heard on the second path (the echo is shared by the paths)
+	v := b.Paths(now0.Add(time.Second))
+	if !v[PathLink].Heard || !v[PathLink].Up || v[PathLink].Ago != time.Second {
+		t.Errorf("link: %+v", v[PathLink])
+	}
+	if !v[PathSecond].Heard || !v[PathSecond].Up || v[PathSecond].Ago != 500*time.Millisecond {
+		t.Errorf("second: %+v", v[PathSecond])
+	}
+	// silent for longer than the dead time: not up, still heard once
+	v = b.Paths(now0.Add(5 * time.Second))
+	if v[PathLink].Up || !v[PathLink].Heard || v[PathLink].Ago != 5*time.Second {
+		t.Errorf("silent link: %+v", v[PathLink])
+	}
+}

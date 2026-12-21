@@ -50,6 +50,10 @@ const (
 	flagHandedOver = 4
 	flagPathLink   = 8 // the path the heartbeat was made for: under the MAC, so one copied onto the other path is refused
 	flagPathSecond = 16
+	// flagQuiesced says the node is quiesced by an operator (it refuses new calls); flagQuiesceKnown says the sender knows to say so, so that a heartbeat of an
+	// older version (which sets neither) is "not known" and not "not quiesced". Both are under the MAC.
+	flagQuiesced     = 32
+	flagQuiesceKnown = 64
 )
 
 func pathFlag(p Path) byte {
@@ -75,12 +79,15 @@ type State struct {
 	Gateway    bool
 	Ready      bool
 	HandedOver bool
+	// Quiesced is whether an operator has quiesced the node (it refuses new calls). It is always sent, so the peer knows it.
+	Quiesced bool
 }
 
 type lastHeard struct {
 	epoch, seq uint64
 	at         time.Time
-	live       bool // proved by a round trip at `at`
+	live       bool      // proved by a round trip at `at`
+	heardAt    time.Time // when a heartbeat last arrived on the path (any, proved or not)
 }
 
 type sent struct {
@@ -89,6 +96,7 @@ type sent struct {
 }
 
 type newest struct {
+	quiesceKnown       bool
 	have               bool
 	epoch, seq         uint64
 	st                 State
@@ -193,6 +201,10 @@ func (t *Tracker) BuildFor(p Path, s State, now time.Time) []byte {
 	if s.HandedOver {
 		flags |= flagHandedOver
 	}
+	flags |= flagQuiesceKnown
+	if s.Quiesced {
+		flags |= flagQuiesced
+	}
 	b = append(b, version, nodeByte(t.id), roleByte(s.Role), flags)
 	for _, v := range []uint64{t.epoch, t.seq, s.Term, t.news.epoch, t.news.seq} {
 		b = binary.BigEndian.AppendUint64(b, v)
@@ -268,6 +280,7 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		return errors.New("ha: a heartbeat that is not beyond the last one of the path")
 	}
 	sp.epoch, sp.seq = epoch, seq
+	sp.heardAt = now
 	if proved {
 		// the path is alive from the time this node sent the heartbeat that was echoed: a message cannot be older than that when it was made, so one that was
 		// delayed on the way does not live longer than the dead time after it was made
@@ -276,7 +289,8 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 	}
 	if !t.news.have || seq > t.news.seq {
 		t.news = newest{have: true, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,
-			st: State{Role: role, Term: term, Gateway: flags&flagGateway != 0, Ready: flags&flagReady != 0, HandedOver: flags&flagHandedOver != 0}}
+			st: State{Role: role, Term: term, Gateway: flags&flagGateway != 0, Ready: flags&flagReady != 0, HandedOver: flags&flagHandedOver != 0,
+				Quiesced: flags&flagQuiesced != 0}, quiesceKnown: flags&flagQuiesceKnown != 0}
 	}
 	return nil
 }
@@ -323,6 +337,7 @@ func (t *Tracker) Peer(now time.Time) Peer {
 	}
 	n := t.news
 	p.Role, p.Term, p.Gateway, p.GatewayKnown, p.Ready, p.HandedOver = n.st.Role, n.st.Term, n.st.Gateway, true, n.st.Ready, n.st.HandedOver
+	p.Quiesced, p.QuiescedKnown = n.st.Quiesced, n.quiesceKnown
 	p.Fresh = t.lostSeq == 0 || (n.echoEpoch == t.epoch && n.echoSeq >= t.lostSeq)
 	return p
 }
@@ -360,4 +375,27 @@ func roleOf(b byte) Role {
 		return Promoting
 	}
 	return Unknown
+}
+
+// PathView is what the tracker knows of one heartbeat path: whether it is alive (a round trip proved within the dead time), whether a heartbeat has been heard
+// on it at all since the peer's process began, and how long ago the last one arrived.
+type PathView struct {
+	Up    bool
+	Heard bool
+	Ago   time.Duration
+}
+
+// Paths is the view of the two paths at a time (indexed by PathLink and PathSecond): for the status of the pair, not for a decision.
+func (t *Tracker) Paths(now time.Time) [2]PathView {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now = t.clamp(now)
+	var out [2]PathView
+	for i, s := range t.paths {
+		if s.heardAt.IsZero() {
+			continue
+		}
+		out[i] = PathView{Up: s.live && now.Sub(s.at) <= t.dead, Heard: true, Ago: max(0, now.Sub(s.heardAt))}
+	}
+	return out
 }

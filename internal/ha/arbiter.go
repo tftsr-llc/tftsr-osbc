@@ -60,6 +60,8 @@ type Peer struct {
 	GatewayKnown     bool // ... and whether the heartbeat said so at all (a missing field is not "no gateway")
 	Ready            bool // it says it is settled and able to take over
 	HandedOver       bool // it says it handed over on gateway loss and is the last active node
+	Quiesced         bool // it says an operator has quiesced it ...
+	QuiescedKnown    bool // ... and whether the heartbeat said so at all (an older version does not: that is not "not quiesced")
 	Fresh            bool // the heartbeat was sent after this node last lost the gateway (the caller echoes a probe sequence number)
 }
 

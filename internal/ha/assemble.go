@@ -159,6 +159,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if sf, ok := w.Alarms.(*StatusFile); ok && sf.State == nil {
 		sf.State = n.State // the status file says what the node is, not only what is wrong with it
 	}
+	if sf, ok := w.Alarms.(*StatusFile); ok && sf.Pair == nil {
+		sf.Pair = func() *PairStatus { p := n.Pair(); return &p } // and how it sees its peer
+	}
 	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
 	if pw, err := SessionPassword(w.Key); err == nil { // the key was checked by the tracker, so this holds
 		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw}

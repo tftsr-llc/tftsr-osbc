@@ -18,7 +18,10 @@ import (
 type fakePeers struct {
 	p           Peer
 	gatewayLost int
+	paths       [2]PathView
 }
+
+func (f *fakePeers) Paths(time.Time) [2]PathView { return f.paths }
 
 func (f *fakePeers) Peer(time.Time) Peer { return f.p }
 func (f *fakePeers) GatewayLost()        { f.gatewayLost++ }
