@@ -77,6 +77,9 @@ type Status struct {
 type DialogsInfo struct {
 	Time  time.Time `json:"time"`
 	Count int       `json:"count"`
+	// Listed is how many dialogs the service lists: the calls up, those being set up that are in no count, and those ended and not yet removed.
+	// A drain waits for it; the dashboard shows Count.
+	Listed int `json:"listed,omitempty"`
 }
 
 // MemUsage is the use of the signalling service's shared memory, in bytes.

@@ -353,7 +353,7 @@ func Evaluate(rec Record, st *sigstatus.Status) Report {
 	}
 	r.CheckedAt = &st.Time
 	if d := st.Dialogs; d != nil && !d.Time.Before(from) {
-		n := d.Count
+		n := max(d.Count, d.Listed) // a call being set up is listed and in no count
 		r.Calls = &n
 	}
 	if st.Maintenance == nil {
