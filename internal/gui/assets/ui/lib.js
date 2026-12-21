@@ -462,3 +462,95 @@ export function activeAlarms(body) {
   if (body.active === null) return [];
   return Array.isArray(body.active) ? body.active : null;
 }
+
+// ---- files the page can upload, and fields that depend on the kind of link
+
+// The key of a field in the schema from its place in the form: the numbers of list entries become "[]".
+export function schemaKey(path) {
+  let key = '';
+  for (const seg of path) {
+    if (typeof seg === 'number') key += '[]';
+    else key += key ? `.${seg}` : String(seg);
+  }
+  return key;
+}
+
+const FILE_FIELDS = {
+  'tls_contexts[].certificate_file': { area: 'tls', kind: 'certificate' },
+  'tls_contexts[].private_key_file': { area: 'tls', kind: 'key' },
+  'tls_contexts[].ca_file': { area: 'tls', kind: 'certificate' },
+  'tls_contexts[].ocsp_cert_files[]': { area: 'tls', kind: 'certificate' },
+  'i3_logging.signing.key': { area: 'tls', kind: 'key' },
+  'i3_logging.signing.cert': { area: 'tls', kind: 'certificate' },
+  'ha.fence.credentials_file': { area: 'ha', kind: 'secret' },
+};
+const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha' };
+
+// Whether a field names a file on the host that the page can upload, and where such a file goes (null when it is not one).
+export function fileField(key) {
+  return Object.hasOwn(FILE_FIELDS, key) ? { ...FILE_FIELDS[key] } : null;
+}
+
+// Where an uploaded file goes: under the name the field already has when it is in the folder, else the name of the chosen file made safe (and ending as its kind needs).
+export function uploadTarget(spec, current, chosen) {
+  const dir = AREA_DIRS[spec.area];
+  const nameRe = spec.area === 'tls' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/ : /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+  const keep = typeof current === 'string' && current.startsWith(`${dir}/`) ? current.slice(dir.length + 1) : '';
+  const keepOk = keep && nameRe.test(keep) && (spec.area !== 'tls' || (spec.kind === 'key') === keep.endsWith('.key'));
+  if (keepOk) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
+  let base = String(chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
+  if (spec.area === 'tls') {
+    base = base.slice(0, 90);
+    if (spec.kind === 'key') base = `${base.replace(/\.(pem|crt|key)$/, '') || 'private'}.key`;
+    else {
+      if (!/\.(pem|crt)$/.test(base)) base = `${base.replace(/\.key$/, '') || 'certificate'}.pem`;
+    }
+  } else base = base.slice(0, 64) || 'credential';
+  return { area: spec.area, name: base, path: `${dir}/${base}` };
+}
+
+// What to say under a certificate field: until when it is valid, in words, and how worrying that is.
+export function certStatus(info, nowMs) {
+  if (!info) return null;
+  const end = typeof info.not_after === 'string' ? Date.parse(info.not_after) : NaN;
+  if (!Number.isFinite(end)) return { level: 'warn', text: 'the file is not a certificate this page can read' };
+  const days = (end - nowMs) / 86400000;
+  const date = new Date(end).toISOString().slice(0, 10);
+  if (days < 0) {
+    const n = Math.max(1, Math.round(-days));
+    return { level: 'bad', text: `EXPIRED ${n} day${n === 1 ? '' : 's'} ago (${date})` };
+  }
+  const n = Math.round(days);
+  if (days < 30) return { level: 'warn', text: `expires in ${n} day${n === 1 ? '' : 's'} (${date})` };
+  return { level: 'ok', text: `valid until ${date} (in ${n} days)` };
+}
+
+// Fields the form does not ask for: the MAC address of a link is not needed (the name of the NIC names it).
+export function hiddenField(key) {
+  return key === 'interfaces[].mac';
+}
+
+const KIND_FIELDS = {
+  'interfaces[].parent': 'vlan',
+  'interfaces[].vlan_id': 'vlan',
+  'interfaces[].members': 'bond',
+  'interfaces[].bond_mode': 'bond',
+};
+
+// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode).
+export function fieldVisible(key, obj) {
+  const kind = KIND_FIELDS[key];
+  return !kind || (obj && obj.kind === kind);
+}
+
+// The links a VLAN may run on: the other ones that are not VLANs.
+export function parentChoices(interfaces, self) {
+  return listOf(interfaces).filter(i => i && typeof i.name === 'string' && i.name !== '' && i.name !== self && i.kind !== 'vlan').map(i => i.name);
+}
+
+// The names of NICs to choose from: those of the host, and the one the configuration already has.
+export function nicChoices(hostLinks, current) {
+  const names = new Set(listOf(hostLinks).filter(i => i && i.kind === 'ethernet' && typeof i.name === 'string').map(i => i.name));
+  if (typeof current === 'string' && current !== '') names.add(current);
+  return [...names].sort();
+}

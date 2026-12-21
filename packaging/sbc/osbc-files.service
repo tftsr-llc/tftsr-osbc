@@ -1,0 +1,34 @@
+# Installed as /usr/lib/systemd/system/osbc-files.service. The root helper of the file upload in the web interface (docs/GUI.md, "Files"): it writes a
+# certificate, key or credential into /etc/osbc/tls or /etc/osbc-ha after checking that it is what its name says, lists those folders, and reads the GUID of
+# this node's BMC. Started by osbc-files.path; never enabled by itself. It can write only those two folders and its answer in the spool.
+[Unit]
+Description=OSBC file helper (certificates, keys and credentials uploaded in the web interface)
+After=local-fs.target
+# a page makes several requests in a few seconds (the list, an upload, the list again): systemd must not stop starting the helper for that
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-files run -spool /var/spool/osbc-files -owner osbc
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/spool/osbc-files -/etc/osbc/tls -/etc/osbc-ha
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+# ipmitool talks to /dev/ipmi0, so the devices are not hidden
+PrivateDevices=no
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_RAWIO

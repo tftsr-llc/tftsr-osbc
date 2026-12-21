@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-files.path and enabled in the image: starts osbc-files.service whenever the management service has left a request to
+# put, remove or list a certificate, key or credential file, or to read the GUID of this node's BMC (docs/GUI.md, "Files"). The helper takes the request out of this name first.
+[Unit]
+Description=OSBC file helper: a request from the management service is waiting
+
+[Path]
+PathExists=/var/spool/osbc-files/request.json
+Unit=osbc-files.service
+
+[Install]
+WantedBy=multi-user.target

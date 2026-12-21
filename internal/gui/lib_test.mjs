@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms , schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices } from "./assets/ui/lib.js";
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -472,4 +472,74 @@ test('no active alarms (the service says null) is an empty list, and an answer t
   assert.equal(activeAlarms({}), null, 'a body without the field is not an answer');
   assert.equal(activeAlarms({ active: 'x' }), null);
   assert.equal(upgradeReadiness('1.2.3', { state: 'in-service' }, activeAlarms({ active: null })).ready, true);
+});
+
+test('a path in the form is the key of the field in the schema', () => {
+  assert.equal(schemaKey(['tls_contexts', 0, 'certificate_file']), 'tls_contexts[].certificate_file');
+  assert.equal(schemaKey(['tls_contexts', 2, 'ocsp_cert_files', 1]), 'tls_contexts[].ocsp_cert_files[]');
+  assert.equal(schemaKey(['ha', 'fence', 'credentials_file']), 'ha.fence.credentials_file');
+});
+
+test('which fields are files the page can upload, and where they go', () => {
+  assert.deepEqual(fileField('tls_contexts[].certificate_file'), { area: 'tls', kind: 'certificate' });
+  assert.deepEqual(fileField('tls_contexts[].private_key_file'), { area: 'tls', kind: 'key' });
+  assert.deepEqual(fileField('tls_contexts[].ca_file'), { area: 'tls', kind: 'certificate' });
+  assert.deepEqual(fileField('tls_contexts[].ocsp_cert_files[]'), { area: 'tls', kind: 'certificate' });
+  assert.deepEqual(fileField('i3_logging.signing.key'), { area: 'tls', kind: 'key' });
+  assert.deepEqual(fileField('i3_logging.signing.cert'), { area: 'tls', kind: 'certificate' });
+  assert.deepEqual(fileField('ha.fence.credentials_file'), { area: 'ha', kind: 'secret' });
+  assert.equal(fileField('trunks[].host'), null);
+});
+
+test('the name a file is put under: the one the field already has, else the chosen file made safe, with the right ending', () => {
+  const cert = { area: 'tls', kind: 'certificate' }, key = { area: 'tls', kind: 'key' }, sec = { area: 'ha', kind: 'secret' };
+  assert.deepEqual(uploadTarget(cert, '/etc/osbc/tls/sbc.pem', 'new.crt'), { area: 'tls', name: 'sbc.pem', path: '/etc/osbc/tls/sbc.pem' });
+  assert.equal(uploadTarget(cert, '', 'My Cert (1).pem').name, 'My_Cert__1_.pem');
+  assert.equal(uploadTarget(cert, '', 'bundle').name, 'bundle.pem');
+  assert.equal(uploadTarget(cert, '', 'a.crt').name, 'a.crt');
+  assert.equal(uploadTarget(key, '', 'server.pem').name, 'server.key');
+  assert.equal(uploadTarget(key, '/etc/osbc/tls/x.key', 'y.key').path, '/etc/osbc/tls/x.key');
+  assert.equal(uploadTarget(key, '/elsewhere/x.key', 'y.key').path, '/etc/osbc/tls/y.key', 'a value outside the folder is not kept');
+  assert.equal(uploadTarget(sec, '', 'fence.cred').path, '/etc/osbc-ha/fence.cred');
+  assert.equal(uploadTarget(cert, '', '../../etc/passwd').name, 'passwd.pem');
+  assert.equal(uploadTarget(cert, '', '.hidden').name, 'hidden.pem');
+  assert.equal(uploadTarget(cert, '', '').name, 'certificate.pem');
+});
+
+test('what the page says about a certificate and its end date', () => {
+  const day = 86400000, now = Date.parse('2026-12-21T00:00:00Z');
+  const c = n => ({ not_after: new Date(now + n * day).toISOString(), subject: 'sbc' });
+  assert.deepEqual(certStatus(c(90), now), { level: 'ok', text: 'valid until 2027-03-21 (in 90 days)' });
+  assert.equal(certStatus(c(20), now).level, 'warn');
+  assert.match(certStatus(c(20), now).text, /expires in 20 days/);
+  assert.equal(certStatus(c(-3), now).level, 'bad');
+  assert.match(certStatus(c(-3), now).text, /EXPIRED 3 days ago/);
+  assert.equal(certStatus(c(0.5), now).level, 'warn');
+  assert.deepEqual(certStatus({ kind: 'certificate' }, now), { level: 'warn', text: 'the file is not a certificate this page can read' });
+  assert.equal(certStatus(null, now), null);
+});
+
+test('fields that depend on the kind of link, and the one that is not asked', () => {
+  assert.equal(hiddenField('interfaces[].mac'), true);
+  assert.equal(hiddenField('interfaces[].name'), false);
+  assert.equal(fieldVisible('interfaces[].parent', { kind: 'vlan' }), true);
+  assert.equal(fieldVisible('interfaces[].parent', { kind: 'ethernet' }), false);
+  assert.equal(fieldVisible('interfaces[].vlan_id', { kind: 'vlan' }), true);
+  assert.equal(fieldVisible('interfaces[].members', { kind: 'bond' }), true);
+  assert.equal(fieldVisible('interfaces[].bond_mode', { kind: 'vlan' }), false);
+  assert.equal(fieldVisible('interfaces[].name', { kind: 'vlan' }), true);
+  assert.equal(fieldVisible('trunks[].host', {}), true);
+});
+
+test('the names a VLAN may run on: the other links that are not VLANs', () => {
+  const ifs = [{ name: 'eth0', kind: 'ethernet' }, { name: 'bond0', kind: 'bond' }, { name: 'eth0.100', kind: 'vlan' }, { name: '' }, null];
+  assert.deepEqual(parentChoices(ifs, 'eth0.100'), ['eth0', 'bond0']);
+  assert.deepEqual(parentChoices(undefined, ''), []);
+});
+
+test('the names of NICs to choose from', () => {
+  const host = [{ name: 'eth1', kind: 'ethernet' }, { name: 'eth0', kind: 'ethernet' }, { name: 'bond0', kind: 'bond' }];
+  assert.deepEqual(nicChoices(host, 'eth7'), ['eth0', 'eth1', 'eth7'], 'a name already in the configuration stays');
+  assert.deepEqual(nicChoices(host, 'eth0'), ['eth0', 'eth1']);
+  assert.deepEqual(nicChoices(null, 'eth0'), ['eth0']);
 });

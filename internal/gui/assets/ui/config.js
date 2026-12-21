@@ -3,12 +3,12 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain } from './lib.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
 // The state of the page lives here between redraws; a visit to another page ends it.
-const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false, open: new Set() };
+const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false, open: new Set(), files: null, hostLinks: null, fileMsg: new Map(), redraw: () => {} };
 
 const can = (state, p) => listOf(state.me.permissions).includes(p);
 
@@ -22,13 +22,25 @@ function label(text, id) {
   return h('label', { for: id }, text);
 }
 
-function scalarInput(ctx, node, path, value, editable, meta) {
+function scalarInput(ctx, node, path, value, editable, meta, parent) {
   const id = `f${++page.uid}`;
+  const skey = schemaKey(path);
   const setValue = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; };
   if (node.kind === 'boolean') {
     return h('div', { class: 'field check' }, h('input', { type: 'checkbox', id, checked: value === true, disabled: !editable, on: { change: ev => setValue(ev.target.checked) } }), label(titleOf(path[path.length - 1]), id), helpLine(meta));
   }
   if (meta && Array.isArray(meta.choices) && meta.choices.length && node.kind === 'string') return choiceInput(path, value, editable, meta, id, setValue);
+  // the name of an ethernet link is one of the host's NICs; the link a VLAN runs on is one of the other links of the configuration
+  if (node.kind === 'string' && skey === 'interfaces[].name' && parent && parent.kind === 'ethernet' && page.hostLinks) {
+    return choiceInput(path, value, editable, { help: meta && meta.help, choices: nicChoices(page.hostLinks, value) }, id, setValue);
+  }
+  if (node.kind === 'string' && skey === 'trunks[].media_address') {
+    const addrs = listOf(page.draft && page.draft.rtpengine && page.draft.rtpengine.media_addresses).filter(a => typeof a === 'string' && a !== '');
+    if (addrs.length) return choiceInput(path, value, editable, { help: meta && meta.help, choices: addrs }, id, setValue);
+  }
+  if (node.kind === 'string' && skey === 'interfaces[].parent') {
+    return choiceInput(path, value, editable, { help: meta && meta.help, choices: parentChoices(page.draft && page.draft.interfaces, parent && parent.name) }, id, setValue);
+  }
   const err = h('span', { class: 'fielderr', role: 'alert' }, '');
   const key = path.join('.');
   const shown = node.kind === 'any' ? JSON.stringify(value ?? null) : value ?? '';
@@ -36,6 +48,11 @@ function scalarInput(ctx, node, path, value, editable, meta) {
     ? h('textarea', { id, rows: 3, spellcheck: 'false', disabled: !editable })
     : h('input', { type: 'text', id, autocomplete: 'off', spellcheck: 'false', disabled: !editable, placeholder: placeholderOf(meta) || null, inputmode: node.kind === 'integer' || node.kind === 'number' ? 'numeric' : null });
   input.value = String(shown);
+  const spec = node.kind === 'string' ? fileField(skey) : null;
+  const extra = [];
+  if (spec && can(ctx.state, 'files.manage') && editable) extra.push(fileWidget(ctx, spec, path, input, setValue));
+  else if (spec) extra.push(fileNote(spec, () => input.value));
+  if (skey === 'ha.fence.system_guid') extra.push(guidWidget(ctx));
   input.addEventListener('input', () => {
     const r = parseScalar(node, input.value);
     if (!r.ok && !(input.value.trim() === '' && node.kind !== 'any')) {
@@ -47,7 +64,107 @@ function scalarInput(ctx, node, path, value, editable, meta) {
     err.textContent = '';
     setValue(r.ok ? r.value : node.kind === 'string' ? '' : null); // an emptied number is nothing, not a zero (a field that may be left out is then left out)
   });
-  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(meta), input, err);
+  return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(meta), input, err, ...extra);
+}
+
+
+// ---- what the host has: the files the page can upload, and its network links
+
+async function loadExtras(ctx) {
+  page.files = null;
+  page.hostLinks = null;
+  const my = ctx.state.epoch;
+  const [f, l] = await Promise.all([
+    can(ctx.state, 'files.manage') ? ctx.api('GET', '/v1/files', {}) : Promise.resolve(null),
+    can(ctx.state, 'config.read') ? ctx.api('GET', '/v1/host/interfaces', {}) : Promise.resolve(null),
+  ]);
+  if (my !== ctx.state.epoch) return;
+  if (f && f.status === 200 && f.body) page.files = new Map(listOf(f.body.files).map(x => [`${x.area === 'ha' ? '/etc/osbc-ha' : '/etc/osbc/tls'}/${x.name}`, x]));
+  if (l && l.status === 200 && l.body) page.hostLinks = listOf(l.body.interfaces);
+}
+
+// Under a file field: what the host has by that name (for a certificate, until when it is valid).
+function fileState(spec, value) {
+  if (typeof value !== 'string' || value === '') return null;
+  if (!page.files) return null;
+  const info = page.files.get(value);
+  if (!info) return { level: 'warn', text: 'no file of that name is on this host yet' };
+  if (spec.kind === 'certificate') {
+    const c = certStatus(info, Date.now());
+    return { level: c.level, text: `${plain(info.subject || info.name, 80)}: ${c.text}` };
+  }
+  return { level: 'ok', text: `${spec.kind === 'key' ? 'a private key' : 'a credential'} is on this host (${info.size} bytes; its content is never shown)` };
+}
+
+function fileNote(spec, current) {
+  const st = fileState(spec, current());
+  return st ? h('p', { class: `filestate ${st.level}` }, st.text) : null;
+}
+
+// The upload button of a file field: the file is sent to the host (a root helper checks that it is what its name says and puts it in the right folder with the right mode), and the field then holds its path.
+function fileWidget(ctx, spec, path, input, setValue) {
+  const key = path.join('.');
+  const out = h('div', { class: 'filewidget' });
+  const note = () => {
+    const kids = [];
+    const st = fileState(spec, input.value);
+    if (st) kids.push(h('p', { class: `filestate ${st.level}` }, st.text));
+    const m = page.fileMsg.get(key);
+    if (m) kids.push(h('p', { class: m.kind, role: m.kind === 'error' ? 'alert' : 'status' }, m.text));
+    return kids;
+  };
+  const finish = (kind, text) => { page.fileMsg.set(key, { kind, text }); out.replaceChildren(...draw()); };
+  const send = async (t, file) => {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const r = await ctx.api('PUT', '/v1/files/{area}/{name}', { area: t.area, name: t.name }, { content: bytesToBase64(buf) });
+    if (r.status !== 204 && r.status !== 200) { finish('error', errorText(r.status, r.body)); return; }
+    input.value = t.path;
+    setValue(t.path);
+    await loadExtras(ctx);
+    finish('good', `Uploaded to ${t.path}. Save the configuration to use it.`);
+  };
+  const pick = h('input', { type: 'file', class: 'hidden', 'aria-label': `File for ${titleOf(path[path.length - 1])}`, on: {
+    change: async ev => {
+      const file = ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (file.size > 65536) { finish('error', 'The file is larger than 64 KiB: a certificate chain, key or credential is smaller than that.'); return; }
+      const t = uploadTarget(spec, input.value, file.name);
+      const existing = page.files && page.files.get(t.path);
+      if (existing && t.path !== input.value) {
+        page.fileMsg.delete(key);
+        const yes = h('button', { type: 'button', on: { click: () => send(t, file) } }, 'Replace it');
+        out.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `A file named ${t.path} is already on this host and may be used by something else. Uploading replaces it.`), yes), ...note());
+        return;
+      }
+      await send(t, file);
+    },
+  } });
+  const draw = () => [h('div', { class: 'toolbar' }, h('button', { type: 'button', class: 'secondary', on: { click: () => pick.click() } }, spec.kind === 'secret' ? 'Upload the credential file…' : spec.kind === 'key' ? 'Upload the private key…' : 'Upload the certificate…'), pick), ...note()];
+  out.replaceChildren(...draw());
+  return out;
+}
+
+// Under the peer's system GUID: this node's own, to be put in the other node's configuration.
+function guidWidget(ctx) {
+  const out = h('div', { class: 'filewidget' });
+  if (!can(ctx.state, 'files.manage')) return out;
+  const btn = h('button', {
+    type: 'button', class: 'secondary', on: {
+      click: async () => {
+        btn.disabled = true;
+        const r = await ctx.api('GET', '/v1/host/bmc-guid', {});
+        btn.disabled = false;
+        if (r.status !== 200 || !r.body) { out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body))); return; }
+        const g = plain(String(r.body.guid), 40);
+        const note = h('span');
+        const copy = h('button', { type: 'button', class: 'secondary', on: { click: async () => { try { await navigator.clipboard.writeText(g); note.textContent = ' Copied.'; } catch { note.textContent = ' Select it and copy it by hand.'; } } } }, 'Copy');
+        out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'filestate ok' }, 'The system GUID of THIS node\'s BMC: ', h('code', null, g), ' ', copy, note), h('p', { class: 'help' }, 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node.'));
+      },
+    },
+  }, 'Read this node\'s BMC GUID');
+  out.append(h('div', { class: 'toolbar' }, btn));
+  return out;
 }
 
 // What a field is for, in the words the service gives.
@@ -60,7 +177,7 @@ function choiceInput(path, value, editable, f, id, setValue) {
   const cur = typeof value === 'string' ? value : '';
   const sel = h('select', { id, disabled: !editable }, [h('option', { value: '' }, cur === '' ? '(not set)' : '(none)'), ...f.choices.map(c => h('option', { value: c }, c)), cur !== '' && !f.choices.includes(cur) ? h('option', { value: cur }, `${plain(cur, 60)} (not a listed value)`) : null]);
   sel.value = cur;
-  sel.addEventListener('change', () => setValue(sel.value));
+  sel.addEventListener('change', () => { setValue(sel.value); if (schemaKey(path) === 'interfaces[].kind') page.redraw(); });
   return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(f), sel);
 }
 
@@ -84,11 +201,11 @@ function multiChoice(path, value, editable, f, redraw) {
   return h('div', { class: 'picks' }, helpLine(f), h('div', { class: 'pickgrid' }, boxes), h('p', { class: 'help' }, have.length ? '' : 'Nothing ticked: no limit, every codec the caller offers is allowed.'));
 }
 
-function editNode(ctx, node, path, value, editable, redraw, meta) {
+function editNode(ctx, node, path, value, editable, redraw, meta, parent) {
   const set = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; redraw(); };
   if (node.kind === 'object') {
     const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    return h('div', { class: 'group' }, (node.fields || []).map(f => fieldRow(ctx, f, [...path, f.name], v[f.name], editable, redraw)));
+    return h('div', { class: 'group' }, (node.fields || []).map(f => fieldRow(ctx, f, [...path, f.name], v[f.name], editable, redraw, v)));
   }
   if (node.kind === 'array') {
     const items = listOf(value);
@@ -104,10 +221,12 @@ function editNode(ctx, node, path, value, editable, redraw, meta) {
     const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { toggleOpen(page.open, [...path, items.length].join('.'), true); set([...items, newItem({ schema: node, example: meta && meta.example }, PREFILL_EXAMPLES)]); } } }, 'Add') : null;
     return h('div', { class: 'list' }, rows, add);
   }
-  return scalarInput(ctx, node, path, value, editable, meta);
+  return scalarInput(ctx, node, path, value, editable, meta, parent);
 }
 
-function fieldRow(ctx, f, path, value, editable, redraw) {
+function fieldRow(ctx, f, path, value, editable, redraw, parent) {
+  const skey = schemaKey(path);
+  if (hiddenField(skey) || !fieldVisible(skey, parent)) return null;
   const title = titleOf(f.name);
   const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
   const key = path.join('.');
@@ -131,7 +250,7 @@ function fieldRow(ctx, f, path, value, editable, redraw) {
   if (complex) {
     return h('details', { class: 'section', open: isOpen(page.open, key, false), on: { toggle: keepOpen } }, h('summary', null, title, f.optional ? ' (optional)' : ''), helpLine(f), editNode(ctx, f.schema, path, value, editable, redraw, f));
   }
-  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw, f);
+  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw, f, parent);
 }
 
 // ---- the tabs
@@ -166,6 +285,7 @@ async function editTab(ctx, box, banner) {
     if (my !== ctx.state.epoch) { page.draft = null; return; }
     if (err) { box.append(notice('error', err)); return; }
   }
+  await loadExtras(ctx);
   const msg = h('div');
   const form = h('div');
   const redraw = () => {
@@ -174,6 +294,7 @@ async function editTab(ctx, box, banner) {
     form.replaceChildren(page.raw ? rawEditor(ctx, editable, redraw) : editNode(ctx, page.schema, [], page.draft, editable, redraw));
     window.scrollTo(0, y); // a form drawn again stays where it was
   };
+  page.redraw = redraw;
   redraw();
   const save = h('button', {
     type: 'button', on: {
