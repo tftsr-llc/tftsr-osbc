@@ -3,6 +3,8 @@
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
 import { configView, leaveConfig } from './config.js';
+import { maintenanceView, recordingsView } from './ops.js';
+import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
 import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
@@ -46,6 +48,7 @@ function saveSession(token, expires) {
 
 function endSession() {
   state.epoch++;
+  forgetAdmin();
   clearTimeout(state.timer);
   state.token = '';
   state.expires = '';
@@ -280,7 +283,7 @@ function accountView() {
 // ---- routing
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);
@@ -306,6 +309,7 @@ async function route() {
     const id = allowed.includes(want) ? want : allowed[0];
     if (location.hash !== `#/${id}`) history.replaceState(null, '', `#/${id}`); // no event: this call goes on
     if (id !== 'config') leaveConfig();
+    if (id !== 'users') leaveAdmin();
     await views[id]();
   } catch {
     // a view that could not be built: say so, and keep the way out (log out) and a way to try again

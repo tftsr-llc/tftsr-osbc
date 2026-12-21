@@ -5,6 +5,10 @@ const PAGES = [
   { id: 'dashboard', title: 'Dashboard', needs: 'status.read' },
   { id: 'alarms', title: 'Alarms', needs: 'status.read' },
   { id: 'config', title: 'Configuration', needs: 'config.read' },
+  { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
+  { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
+  { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
+  { id: 'audit', title: 'Audit log', needs: 'audit.read' },
   { id: 'account', title: 'Account', needs: null },
 ];
 
@@ -31,7 +35,7 @@ export function formatTime(value) {
 // What the service said is shown as text, once, without control characters and cut: it is never markup.
 export function errorText(status, body) {
   const m = body && body.error && body.error.message;
-  if (typeof m === 'string' && m.length > 0) return m.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').slice(0, 300);
+  if (typeof m === 'string' && m.length > 0) return plain(m);
   if (!status) return 'The service cannot be reached.';
   return `The service answered with an error (${status}).`;
 }
@@ -64,7 +68,9 @@ export function safePath(template, params) {
   if (typeof template !== 'string' || !template.startsWith('/') || template.startsWith('//')) throw new Error('not a path of the API');
   return template.replace(/\{([a-z_]+)\}/g, (_, k) => {
     if (!params || params[k] === undefined || params[k] === null) throw new Error('a part of the path is missing');
-    return encodeURIComponent(String(params[k]));
+    const v = String(params[k]);
+    if (v === '.' || v === '..') throw new Error('a part of the path is not allowed');
+    return encodeURIComponent(v);
   });
 }
 
@@ -182,4 +188,60 @@ export function titleOf(name) {
   const words = name.split('_').map(w => ACRONYMS[w] || w);
   const t = words.join(' ');
   return t[0].toUpperCase() + t.slice(1);
+}
+
+// ---- users, tokens and the audit log
+
+export const ROLES = ['viewer', 'operator', 'auditor', 'admin'];
+
+// Text from outside, as a person may read it: control, direction and invisible characters become a space (they can reorder or hide what is shown), capped in length.
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]+/g;
+export function plain(s, max = 300) {
+  if (s === undefined || s === null) return '';
+  return String(s).replace(HIDDEN, ' ').trim().slice(0, max);
+}
+const clean = s => plain(s);
+
+// The detail of a record as one line of text, in key order.
+export function detailText(detail) {
+  if (!detail || typeof detail !== 'object') return '';
+  return Object.keys(detail).sort().map(k => `${clean(k)}=${clean(detail[k])}`).join(' ');
+}
+
+// The records that hold the text typed (any case) in what a person looks at: who, what, on what, the result, from where, and the detail.
+export function filterRecords(records, text) {
+  const list = Array.isArray(records) ? records.filter(r => r && typeof r === 'object') : [];
+  const q = String(text || '').trim().toLowerCase();
+  if (q === '') return list;
+  return list.filter(r => [r.actor, r.action, r.target, r.result, r.source, r.role, detailText(r.detail)].some(v => typeof v === 'string' && v.toLowerCase().includes(q)));
+}
+
+// ---- maintenance and recordings
+
+// The answer codes a quiesce may give, the service's own list; 503 first, the default.
+export const QUIESCE_CODES = [503, 480, 486, 488, 500, 502, 504];
+
+// What must be typed to end every call that is up, emergency calls included (the service checks it again).
+export const FORCE_PHRASE = 'END ALL CALLS';
+
+// A call id as the service takes it: 1 to 256 printable characters, no space.
+export function validCallId(id) {
+  return typeof id === 'string' && /^[\u0021-\u007e]{1,256}$/.test(id);
+}
+
+// The report of the maintenance helper as a sentence. A count that is not known is said to be unknown, never shown as zero.
+export function maintenanceText(r) {
+  if (!r || typeof r !== 'object') return '';
+  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) : 'how many calls are up is not known';
+  let text;
+  switch (r.state) {
+    case 'in-service': text = 'In service: the SBC is taking calls.'; break;
+    case 'quiescing': text = `Quiescing: new calls are refused with ${Number(r.code) || '?'} (emergency calls included); ${calls}.`; break;
+    case 'drained': text = `Drained: new calls are refused with ${Number(r.code) || '?'} and ${calls}.`; break;
+    case 'not-in-effect': text = 'The request is not in effect.'; break;
+    case 'unknown': text = 'The state is not known.'; break;
+    default: text = `State: ${clean(r.state)}.`;
+  }
+  const d = r.detail ? ` ${clean(r.detail)}` : '';
+  return text + d;
 }

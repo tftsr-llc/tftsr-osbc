@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
+import { plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'account']);
@@ -176,4 +176,74 @@ test('a field name is shown as a title', () => {
 test('the configuration pages are for those who may read it', () => {
   assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'config', 'account']);
   assert.deepEqual(pagesFor(['config.read']).map(p => p.id), ['config', 'account']);
+  assert.deepEqual(pagesFor(['users.manage', 'audit.read']).map(p => p.id), ['users', 'audit', 'account']);
+  assert.deepEqual(pagesFor(['maintenance.read', 'recordings.read']).map(p => p.id), ['maintenance', 'recordings', 'account']);
+});
+
+test('the audit records are filtered by what is typed, in the fields a person looks at', () => {
+  const recs = [
+    { seq: 3, actor: 'alice', action: 'config.commit', target: 'v4', result: 'ok', detail: { revision: '2' } },
+    { seq: 2, actor: 'bob', action: 'login', target: '', result: 'denied', source: '10.0.0.9' },
+    { seq: 1, actor: 'alice', action: 'users.create', target: 'carol', result: 'ok' },
+  ];
+  assert.deepEqual(filterRecords(recs, '').map(r => r.seq), [3, 2, 1]);
+  assert.deepEqual(filterRecords(recs, 'ALICE').map(r => r.seq), [3, 1]);
+  assert.deepEqual(filterRecords(recs, 'denied').map(r => r.seq), [2]);
+  assert.deepEqual(filterRecords(recs, '10.0.0.9').map(r => r.seq), [2]);
+  assert.deepEqual(filterRecords(recs, 'revision').map(r => r.seq), [3]);
+  assert.deepEqual(filterRecords(recs, 'nothing like it'), []);
+  assert.deepEqual(filterRecords(undefined, 'x'), []);
+  assert.deepEqual(filterRecords([null, 5, { seq: 1, actor: 'a' }], 'a').map(r => r.seq), [1]);
+});
+
+test('the roles are those of the service, and a detail is shown as plain text', () => {
+  assert.deepEqual(ROLES, ['viewer', 'operator', 'auditor', 'admin']);
+  assert.equal(detailText({ b: '2', a: '1' }), 'a=1 b=2');
+  assert.equal(detailText(undefined), '');
+  assert.equal(detailText({ x: 'a\nb\u001b' }), 'x=a b');
+  assert.equal(detailText({ k: 5 }), 'k=5');
+});
+
+test('the state of maintenance is said in words, and a count that is not known is not shown as zero', () => {
+  assert.match(maintenanceText({ state: 'in-service' }), /taking calls/i);
+  const q = maintenanceText({ state: 'quiescing', code: 503, calls: 4, since: '2026-12-21T07:00:00Z' });
+  assert.match(q, /refus/i); assert.match(q, /503/); assert.match(q, /4 calls/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503 }), /not known/i);
+  assert.match(maintenanceText({ state: 'drained', code: 503, calls: 0 }), /no calls/i);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1 }), /1 call\b/);
+  assert.match(maintenanceText({ state: 'unknown', detail: 'x\u001by' }), /x y/);
+  assert.equal(maintenanceText(null), '');
+  assert.match(maintenanceText({ state: 'something new' }), /something new/);
+});
+
+test('the quiesce answer codes and the phrase that ends all calls are the service\'s', () => {
+  assert.deepEqual(QUIESCE_CODES, [503, 480, 486, 488, 500, 502, 504]);
+  assert.equal(FORCE_PHRASE, 'END ALL CALLS');
+});
+
+test('a call id is 1 to 256 printable characters without a space', () => {
+  assert.equal(validCallId('abc@host'), true);
+  assert.equal(validCallId(''), false);
+  assert.equal(validCallId('a b'), false);
+  assert.equal(validCallId('a\u0000b'), false);
+  assert.equal(validCallId('x'.repeat(256)), true);
+  assert.equal(validCallId('x'.repeat(257)), false);
+  assert.equal(validCallId(5), false);
+});
+
+test('text of the audit log has its direction and invisible characters removed and its length capped', () => {
+  assert.equal(plain('ad\u202Emin'), 'ad min');
+  assert.equal(plain('a\u200Bb\uFEFFc\u2066d'), 'a b c d');
+  assert.equal(plain('line\none'), 'line one');
+  assert.equal(plain(undefined), '');
+  assert.equal(plain('x'.repeat(1000)).length, 300);
+  assert.equal(plain('x'.repeat(10), 4), 'xxxx');
+  assert.match(errorText(400, { error: { message: 'bad\u202Ename' } }), /^bad name$/);
+  assert.equal(detailText({ k: 'a\u202Eb' }), 'k=a b');
+});
+
+test('a path part of . or .. is refused', () => {
+  assert.throws(() => safePath('/v1/users/{name}', { name: '..' }));
+  assert.throws(() => safePath('/v1/users/{name}', { name: '.' }));
+  assert.equal(safePath('/v1/users/{name}', { name: 'a.b' }), '/v1/users/a.b');
 });

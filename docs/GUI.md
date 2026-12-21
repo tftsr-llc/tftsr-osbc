@@ -20,6 +20,16 @@ Login, forced password change, dashboard (version, time, license and its notice,
 
 Tabs: **Edit** (the candidate, saved with its revision; a stale revision is refused by the service), **Review and commit** (the diff; the commit asks first, says that calls in progress are dropped, and takes an optional time after which the SBC goes back by itself unless confirmed), **History** (the versions; roll back asks the same way), **Export and import** (download the running configuration or the candidate; an exported document is checked first (dry run) and then goes into the candidate, never straight into the running configuration). A commit that waits for its confirmation is shown on every tab with the time left and a button to keep it. Which buttons are there follows the permissions: read, edit, commit.
 
+## Built (slices 3 and 4): users, tokens, audit, maintenance, recordings
+
+**Users and tokens** (`users.manage`): add a user (who must change the password at the first login), change a role (asks first, and says when it is your own account, whose permissions are then read again), reset a password, delete a user (asks first). API tokens: issue one (name, role, lifetime in hours) and revoke one (asks first). A new token is shown once, in a read-only box, and is forgotten when you press "I have copied it", leave the page or log out; an answer that arrives after the page or the session changed is not shown at all (the token is on the service and can be revoked from the list).
+
+**Audit log** (`audit.read`): the newest 100 to 1000 records, a filter on what is shown (who, what, on what, result, address, detail), and "Verify the chain". Text in the log can come from outside (a user name tried at the login), so it is shown without control, direction or invisible characters and cut to 300 characters; the filter and the limit are forgotten at logout.
+
+**Maintenance** (`maintenance.read`; the actions `maintenance.manage`): the state in words (a count that is not known is said to be unknown, never zero). Quiesce asks first and says emergency calls are refused too; "end the calls that are left" needs `END ALL CALLS` typed (the service checks it again); take calls again; the switchover of a pair (asks first; calls are not kept); and, for `license.manage`, the clock acknowledgement. **Recordings** (`recordings.read`, `recordings.manage`): the calls being recorded, record a call by its Call-ID, end a recording (asks first; the call goes on).
+
+The page shows what the role may do; the service decides. Every action also needs its permission on the service.
+
 ## Open
 
-Users, tokens and audit, maintenance and switchover, recordings, license, the upgrade, SIP/RTP trace and CDR/KPI (these have no backend yet), a test in a real browser on the lab pair.
+The upgrade page (needs an API route for the upgrade), SIP/RTP trace and CDR/KPI (no backend yet), a test in a real browser against the real service (done with a mock service while building).

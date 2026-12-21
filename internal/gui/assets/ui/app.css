@@ -94,3 +94,12 @@ img.logo-on-dark { display: none; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) img.logo-on-light { display: none; } :root:not([data-theme="light"]) img.logo-on-dark { display: block; }
 }
+
+/* users, tokens and audit */
+select { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+h3 { font-size: 15px; margin: 18px 0 6px; }
+.toolbar input[type="text"] { width: auto; min-width: 260px; flex: 1; }
+td { word-break: break-word; }
+
+button.danger { background: transparent; border: 2px solid var(--critical); color: var(--critical); font-weight: 700; }
