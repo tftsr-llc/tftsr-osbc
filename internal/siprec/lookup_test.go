@@ -13,7 +13,7 @@ import (
 func dlg(callid string, state int64, ftag, ttag string, vars ...binrpc.Member) binrpc.Struct {
 	return binrpc.Struct{
 		{Name: "h_entry", Value: int64(1)}, {Name: "h_id", Value: int64(7)},
-		{Name: "callid", Value: callid}, {Name: "state", Value: state},
+		{Name: "call-id", Value: callid}, {Name: "state", Value: state},
 		{Name: "from_uri", Value: "sip:+15551230001@carrier.example"}, {Name: "to_uri", Value: "sip:911@psap.example"},
 		{Name: "caller", Value: binrpc.Struct{{Name: "tag", Value: ftag}}},
 		{Name: "callee", Value: binrpc.Struct{{Name: "tag", Value: ttag}}},

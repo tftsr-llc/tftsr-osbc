@@ -4,9 +4,12 @@ package binrpc
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -169,5 +172,40 @@ func TestPlainValuesOfAnArrayInsideAStruct(t *testing.T) {
 	want := []any{Struct{{"profiles", Struct{{"", "licensed"}, {"", "cap_1"}, {"", int64(7)}}}, {"flags", int64(0)}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%#v", got)
+	}
+}
+
+// The control socket is named the way kamcmd takes it ("unix:/run/kamailio/kamailio_ctl", the address the other programs of the SBC keep): a dial of that
+// text as a file name found no file, and the recording lookup could not list a call on a real host.
+func TestAControlSocketNamedWithTheUnixPrefixIsReached(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "ctl")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	reached := make(chan bool, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			reached <- true
+			_ = c.Close()
+		}
+	}()
+	for _, name := range []string{path, "unix:" + path} {
+		_, _ = Call(name, time.Second, "dlg.dlg_list")
+		select {
+		case <-reached:
+		case <-time.After(2 * time.Second):
+			t.Errorf("%q was not reached", name)
+		}
 	}
 }
