@@ -142,3 +142,5 @@ details.section > .help, details.item > .help { margin: 4px 0 8px; }
 .track { display: block; height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; } .fill { display: block; height: 100%; background: var(--ok); }
 .fill.warn { background: var(--major); } .fill.bad { background: var(--critical); } .meterval { text-align: right; }
 @media (max-width: 760px) { .nodebody { grid-template-columns: 1fr; } .meter { grid-template-columns: 8em 1fr 3em; } }
+.upgradebox input[type="text"], .upgradebox input[type="file"] { max-width: 720px; }
+.upgradebox progress { width: min(100%, 520px); vertical-align: middle; }

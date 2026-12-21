@@ -15,11 +15,23 @@ Type=oneshot
 ExecStart=/usr/sbin/osbc-upgrade-web run -spool /var/spool/osbc-upgrade -owner osbc
 # the wait for calls to end is at most a day; the install itself takes minutes
 TimeoutStartSec=26h
+# (the helper's own limit on osbc-upgrade is shorter, so it can write what happened before systemd would stop it)
 # the mount point of the medium: a directory of root's under /run
 RuntimeDirectory=osbc-upgrade
 RuntimeDirectoryMode=0700
-UMask=0077
-NoNewPrivileges=yes
+# 0022 like the command-line upgrade, so that what the packages make is the same either way (the helper's own files are made 0600 and 0640 on purpose)
+UMask=0022
+# NoNewPrivileges is not set: with SELinux enforcing it can change the domain of rpm's scriptlets and of the services an upgrade restarts
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+KeyringMode=private
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes
 RestrictRealtime=yes

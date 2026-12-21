@@ -29,7 +29,7 @@ const (
 	// mountOptions are what osbc-upgrade requires of a medium: read-only, and no device files, set-user-id programs or programs run from it.
 	mountOptions = "loop,ro,nodev,nosuid,noexec"
 	// runLimit is the longest an osbc-upgrade run may take: the wait for calls is at most a day, and the install takes minutes.
-	runLimit = 26 * time.Hour
+	runLimit = 25*time.Hour + 50*time.Minute
 )
 
 // the programs it runs, by absolute path: nothing is found through PATH

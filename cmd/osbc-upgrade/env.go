@@ -32,7 +32,7 @@ const (
 var unitRE = regexp.MustCompile(unitPattern)
 
 // notRestarted are units of the SBC that a restart must not touch: the helpers that run as one-shots from path units, and this tool's own recovery.
-var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true}
+var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-web.service": true}
 
 // options is what the real environment of an upgrade is made of; tests give it fakes.
 type options struct {

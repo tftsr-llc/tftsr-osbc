@@ -165,10 +165,13 @@ export async function usersView(ctx) {
   if (issued.value) body.push(issuedPanel(ctx));
   body.push(h('h2', null, 'Users'));
   if (u.status !== 200 || !u.body) body.push(notice('error', errorText(u.status, u.body)));
-  else body.push(table(['Name', 'Role', 'Password', 'Created', 'Password changed', ''], listOf(u.body.users).map(x => userRow(ctx, x, msg)), 'No users.'), h('h3', null, 'Add a user'), createUserForm(ctx, msg));
+  else body.push(table(['Name', 'Role', 'Password', 'Created', 'Password changed', ''], listOf(u.body.users).map(x => userRow(ctx, x, msg)), 'No users.'));
+  const addUser = h('div', null, h('h3', null, 'Add a user'), createUserForm(ctx, msg));
   body.push(h('h2', null, 'API tokens'));
   if (t.status !== 200 || !t.body) body.push(notice('error', errorText(t.status, t.body)));
-  else body.push(table(['Name', 'Owner', 'Role', 'Created', 'Expires', ''], listOf(t.body.tokens).map(x => tokenRow(ctx, x, msg)), 'No tokens.'), h('h3', null, 'Issue a token'), createTokenForm(ctx, msg));
+  else body.push(table(['Name', 'Owner', 'Role', 'Created', 'Expires', ''], listOf(t.body.tokens).map(x => tokenRow(ctx, x, msg)), 'No tokens.'));
+  const issueToken = h('div', null, h('h3', null, 'Issue a token'), createTokenForm(ctx, msg));
+  body.push(h('div', { class: 'formgrid' }, addUser, issueToken));
   ctx.shell('users', body);
 }
 

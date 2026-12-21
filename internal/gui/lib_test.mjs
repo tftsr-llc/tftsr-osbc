@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256 } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -463,4 +463,13 @@ test('sizes and hashes are shown and checked', () => {
   assert.equal(validSha256('a'.repeat(63)), false);
   assert.equal(validSha256('g'.repeat(64)), false);
   assert.equal(validSha256(5), false);
+});
+
+test('no active alarms (the service says null) is an empty list, and an answer that is not the list is not read', () => {
+  assert.deepEqual(activeAlarms({ active: null, history: [] }), []);
+  assert.deepEqual(activeAlarms({ active: [{ id: 'a' }] }), [{ id: 'a' }]);
+  assert.equal(activeAlarms(null), null);
+  assert.equal(activeAlarms({}), null, 'a body without the field is not an answer');
+  assert.equal(activeAlarms({ active: 'x' }), null);
+  assert.equal(upgradeReadiness('1.2.3', { state: 'in-service' }, activeAlarms({ active: null })).ready, true);
 });

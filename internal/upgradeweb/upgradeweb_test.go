@@ -315,3 +315,55 @@ func TestStatusIsReadOnlyFromAFileTheHelperWrote(t *testing.T) {
 		t.Error("a state that is not one of ours")
 	}
 }
+
+func TestARunningStatusThatNeverEndedIsInterruptedNotForever(t *testing.T) {
+	d := newSpool(t)
+	root, err := os.OpenRoot(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-30 * time.Hour).UTC()
+	if err := writeStatus(root, Status{State: StateRunning, Op: OpApply, Started: &old}); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	s := &Stager{Dir: d, MaxSize: 1 << 20}
+	st, err := s.Status()
+	if err != nil || st.State != StateFailed || !strings.Contains(st.Detail, "interrupted") {
+		t.Fatalf("a run that began over a day ago is over: %+v %v", st, err)
+	}
+	if err := s.Begin(); err != nil {
+		t.Errorf("the page is not blocked for good by a run that was cut off: %v", err)
+	}
+	// a recent run still blocks
+	root, _ = os.OpenRoot(d)
+	now := time.Now().UTC()
+	_ = writeStatus(root, Status{State: StateRunning, Op: OpApply, Started: &now})
+	_ = root.Close()
+	if err := s.Begin(); !errors.Is(err, ErrBusy) {
+		t.Errorf("a run in progress blocks: %v", err)
+	}
+}
+
+func TestHelperRefusesAnImageOverTheCapOrWithoutRoomForTheCopy(t *testing.T) {
+	d := newSpool(t)
+	f, _ := newFake(t)
+	f.env.MaxSize = 4
+	stage(t, d, []byte("image-bytes"), "verify", nil)
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(t, d); st.State != StateFailed || !strings.Contains(st.Detail, "too big") || len(f.mounted) != 0 {
+		t.Errorf("over the cap: %+v mounted %v", st, f.mounted)
+	}
+	d = newSpool(t)
+	f, _ = newFake(t)
+	f.env.Free = func(string) (uint64, error) { return 1000, nil }
+	stage(t, d, []byte("image-bytes"), "verify", nil)
+	if err := Handle(d, f.env); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(t, d); st.State != StateFailed || !strings.Contains(st.Detail, "room") || len(f.mounted) != 0 {
+		t.Errorf("no room: %+v mounted %v", st, f.mounted)
+	}
+}

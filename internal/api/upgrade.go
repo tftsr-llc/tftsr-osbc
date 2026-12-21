@@ -196,6 +196,7 @@ func (s *Server) upgradeVerify(c *Call) (any, error) {
 	if err != nil {
 		return nil, s.upgradeError(err)
 	}
+	c.Note("request_id", id)
 	return UpgradeAsked{ID: id}, nil
 }
 
@@ -233,6 +234,7 @@ func (s *Server) upgradeApply(c *Call) (any, error) {
 	if err != nil {
 		return nil, s.upgradeError(err)
 	}
+	c.Note("request_id", id)
 	return UpgradeAsked{ID: id}, nil
 }
 

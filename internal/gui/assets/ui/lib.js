@@ -455,3 +455,10 @@ export function formatBytes(n) {
 }
 
 export const validSha256 = s => typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);
+
+// The active alarms of the answer of GET /v1/alarms: the service says null when there are none. Null for an answer that does not have the field.
+export function activeAlarms(body) {
+  if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'active')) return null;
+  if (body.active === null) return [];
+  return Array.isArray(body.active) ? body.active : null;
+}

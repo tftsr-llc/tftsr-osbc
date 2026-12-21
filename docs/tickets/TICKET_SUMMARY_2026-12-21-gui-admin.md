@@ -12,7 +12,7 @@ The web interface gets the pages an administrator and an operator need besides t
 - Pages are shown by permission; the service still enforces every action.
 - No inline script, no `innerHTML`; the static scan of the shipped files passes.
 
-- Upgrade page: release, readiness checks, the steps; it has no control that starts an upgrade (decision: no remote root package install).
+- Upgrade page: release, readiness checks, the steps; administrators can stage a release ISO, check it and install it (root helper `osbc-upgrade-web`; the owner asked for an upgrade from the UI).
 - Metrics page: the Prometheus text read with bounds (2 MB, 2000 families, 20000 samples), a filter, three status cards (up, down, not reported).
 
 ## Work Implemented
@@ -25,3 +25,9 @@ The web interface gets the pages an administrator and an operator need besides t
 - `node --test internal/gui/lib_test.mjs` (26 tests), `go test ./internal/gui`, `make lint`.
 - A real Chrome run (Playwright, against a mock service) of both flows: no console errors, dialogs or CSP violations.
 - On the lab pair: the same flows against the real service once deployed (a quiesce must be undone at once, and only on the standby).
+
+## Added after the owner's review (2026-12-21)
+- Configuration: sections stay open while worked on; help text and examples on every field; codecs as a multi-select; wide layout.
+- Node card (HA role, calls, signalling and media relay, memory and ports, alarms) on the dashboard and Maintenance (`GET /v1/overview`).
+- Upgrade from the web interface (staging, check, apply; admin only; typed confirmation; standby only). Testing needed: a signed release ISO (none exists until M5) on a standby, end to end.
+- Review-only switch `PREFILL_EXAMPLES` (false in the shipped code) fills the form with examples for the visual review.

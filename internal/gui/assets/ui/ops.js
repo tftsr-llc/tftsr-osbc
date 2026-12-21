@@ -3,7 +3,7 @@
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
-import { bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -191,7 +191,7 @@ export async function upgradeView(ctx) {
     body.push(notice('error', errorText(st.status, st.body)));
   } else {
     const version = String(st.body.version || '');
-    rd = upgradeReadiness(version, mt.status === 200 ? mt.body : null, al.status === 200 && al.body && Array.isArray(al.body.active) ? al.body.active : null);
+    rd = upgradeReadiness(version, mt.status === 200 ? mt.body : null, al.status === 200 ? activeAlarms(al.body) : null);
     body.push(h('dl', { class: 'kv' }, h('dt', null, 'Release running'), h('dd', null, plain(version) || '—')),
       rd.ready ? notice('good', 'Nothing stands in the way of an upgrade of this node.') : h('div', { class: 'notice warn' }, h('p', null, 'Before an upgrade of this node:'), h('ul', null, rd.problems.map(p => h('li', null, p)))));
   }
@@ -207,7 +207,7 @@ export async function upgradeView(ctx) {
 
 function installSection(ctx, initial, rd) {
   let cur = initial;
-  const here = stillHere(ctx);
+  let here = () => true; // set when the page is on the screen: showing it starts a new epoch, so it cannot be taken before
   const box = h('div', { class: 'upgradebox' });
   const msg = h('div');
   const progress = h('div');
@@ -217,7 +217,7 @@ function installSection(ctx, initial, rd) {
   const refresh = async () => {
     const r = await ctx.api('GET', '/v1/upgrade', {});
     if (!here() || !box.isConnected) return false;
-    if (r.status === 200 && r.body) { cur = r.body; if (waiting && cur.status && ['done', 'failed', 'verified'].includes(cur.status.state)) waiting = false; draw(); return true; }
+    if (r.status === 200 && r.body) { const was = cur.status && cur.status.state; cur = r.body; if (was === 'running' && cur.status.state !== 'running') msg.replaceChildren(); if (waiting && cur.status && ['done', 'failed', 'verified'].includes(cur.status.state)) waiting = false; draw(); return true; }
     if (waiting && (r.status === 0 || r.status >= 500)) { msg.replaceChildren(notice('notice', 'The node is restarting: waiting for it to answer again.')); return false; }
     if (r.status !== 401) msg.replaceChildren(notice('error', errorText(r.status, r.body)));
     return false;
@@ -336,15 +336,17 @@ function installSection(ctx, initial, rd) {
     kids.push(h('div', { class: state === 'failed' ? 'notice warn' : 'notice' }, h('p', null, upgradeStatusText(sd)),
       Array.isArray(sd.output) && sd.output.length ? h('pre', { class: 'diff', tabindex: '0' }, sd.output.map(l => plain(l, 400)).join('\n')) : null));
     if (state === 'running' || waiting) { box.replaceChildren(...kids, progress, msg); return; }
+    // what was verified is this image, not another one that was staged after it
+    const verifiedHere = state === 'verified' && !!cur.medium && sd.sha256 === cur.medium.sha256;
     if (cur.medium) {
       kids.push(h('dl', { class: 'kv' }, h('dt', null, 'Image staged'), h('dd', null, `${formatBytes(cur.medium.size)}`), h('dt', null, 'SHA-256'), h('dd', null, h('code', null, plain(cur.medium.sha256, 64)))),
         h('p', { class: 'help' }, 'Compare this checksum with the one published with the release. The check below is what decides: it verifies the release\'s signature with the keys installed on this host.'),
         h('div', { class: 'toolbar' }, verifyBtn(), discardBtn()));
-      if (state === 'verified') kids.push(applyPanel());
+      if (verifiedHere) kids.push(applyPanel());
     } else if (typeof cur.uploaded_bytes === 'number') {
       kids.push(h('p', null, `An upload stopped at ${formatBytes(cur.uploaded_bytes)}. Choose the file again to start over.`));
     }
-    if (!cur.medium || state !== 'verified') {
+    if (!verifiedHere) {
       const file = h('input', { type: 'file', id: 'iso', accept: '.iso', 'aria-label': 'The release ISO' });
       const sum = h('input', { type: 'text', id: 'sum', autocomplete: 'off', spellcheck: 'false', placeholder: 'optional: the published SHA-256 of the ISO' });
       const go = h('button', { type: 'button', on: { click: () => upload(file.files[0], sum.value) } }, cur.medium ? 'Upload another image' : 'Upload the image');
@@ -353,5 +355,5 @@ function installSection(ctx, initial, rd) {
     box.replaceChildren(...kids, progress, msg);
   };
   draw();
-  return { el: box, start: poll };
+  return { el: box, start: () => { here = stillHere(ctx); poll(); } };
 }

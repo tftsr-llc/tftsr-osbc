@@ -355,7 +355,18 @@ func (s *Stager) Status() (Status, error) {
 	return statusOf(root)
 }
 
+// statusOf reads the status. A run that is "running" for longer than a run can last was cut off (a power loss, a kill): it is said so, and does not
+// block the next upload for good.
 func statusOf(root *os.Root) (Status, error) {
+	st, err := readStatus(root)
+	if err == nil && st.State == StateRunning && st.Started != nil && time.Since(*st.Started) > MaxRun {
+		ended := st.Started.Add(MaxRun)
+		st.State, st.Detail, st.Ended = StateFailed, "the run was interrupted: it did not end (the host may have lost power or the helper was stopped)", &ended
+	}
+	return st, err
+}
+
+func readStatus(root *os.Root) (Status, error) {
 	b, err := readSmall(root, StatusFile, MaxStatus)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Status{State: StateNone}, nil
@@ -432,6 +443,24 @@ type Env struct {
 	// Run runs osbc-upgrade with the arguments and returns what it printed.
 	Run func(args []string) (string, error)
 	Now func() time.Time
+	// MaxSize is the largest image the helper copies (DefaultMaxSize when zero): the service's own cap is not the helper's to trust.
+	MaxSize int64
+	// Free says how many bytes can still be written in the directory (the file system's free space when nil).
+	Free func(dir string) (uint64, error)
+}
+
+// copyMargin is what must stay free on the file system of the helper's copy after the copy is made.
+const copyMargin = 256 << 20
+
+// MaxRun is how long a run may last before the service takes a "running" status to be a run that was cut off (the helper's own limit is shorter).
+const MaxRun = 27 * time.Hour
+
+func freeBytes(dir string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), nil //nolint:gosec // a block count and a block size
 }
 
 func ownedBy(fi os.FileInfo, uid int) bool {
@@ -577,14 +606,29 @@ func takeCopy(root *os.Root, env Env, want string) (string, error) {
 	if err != nil || !li.Mode().IsRegular() {
 		return "", errors.New("no image is staged")
 	}
-	src, err := root.OpenFile(MediumFile, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// not blocking: a pipe put in the place of the image must not hold the helper
+	src, err := root.OpenFile(MediumFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = src.Close() }()
 	fi, err := src.Stat()
-	if err != nil || !os.SameFile(fi, li) || !ownedBy(fi, env.Owner) || fi.Mode().Perm()&0o022 != 0 {
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, li) || !ownedBy(fi, env.Owner) || fi.Mode().Perm()&0o022 != 0 {
 		return "", errors.New("the staged image is not the service user's, or others can write it")
+	}
+	limit := env.MaxSize
+	if limit <= 0 {
+		limit = DefaultMaxSize
+	}
+	if fi.Size() > limit {
+		return "", fmt.Errorf("the staged image is too big (%d bytes; at most %d)", fi.Size(), limit)
+	}
+	free := env.Free
+	if free == nil {
+		free = freeBytes
+	}
+	if avail, ferr := free(env.Work); ferr != nil || avail < uint64(fi.Size())+copyMargin { //nolint:gosec // size is not negative here
+		return "", errors.New("there is not enough room for the helper's copy of the image")
 	}
 	dst, err := wr.OpenFile(MediumFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
