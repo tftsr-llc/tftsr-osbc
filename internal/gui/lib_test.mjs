@@ -809,15 +809,15 @@ test('hostile values from the service do not throw or flood', () => {
 });
 
 test('the fence form shows per method only the fields that apply', () => {
-  const shown = m => ['address', 'port', 'user', 'credentials_file', 'system_guid', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'].filter(f => fieldVisible(`ha.fence.${f}`, { method: m }));
-  assert.deepEqual(shown('ipmi'), ['address', 'user', 'credentials_file', 'system_guid']);
+  const shown = m => ['address', 'port', 'user', 'credentials_file', 'system_guid', 'cipher_suite', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'].filter(f => fieldVisible(`ha.fence.${f}`, { method: m }));
+  assert.deepEqual(shown('ipmi'), ['address', 'user', 'credentials_file', 'system_guid', 'cipher_suite']);
   assert.deepEqual(shown('redfish'), ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file']);
   assert.deepEqual(shown('proxmox'), ['address', 'port', 'user', 'credentials_file', 'system_uuid', 'ca_file', 'node', 'vmid']);
   assert.deepEqual(shown(undefined), shown('ipmi'), 'no method yet is the first one, ipmi');
   assert.deepEqual(shown(''), shown('ipmi'));
   assert.equal(fieldVisible('ha.fence.method', { method: 'redfish' }), true, 'the method itself is always asked');
   assert.equal(fieldVisible('ha.fence.future_field', { method: 'redfish' }), true, 'a field this table does not know is not hidden');
-  assert.deepEqual(shown('something-new'), ['address', 'port', 'user', 'credentials_file', 'system_guid', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'], 'an unknown method hides nothing');
+  assert.deepEqual(shown('something-new'), ['address', 'port', 'user', 'credentials_file', 'system_guid', 'cipher_suite', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'], 'an unknown method hides nothing');
   assert.equal(fieldVisible('ha.on_fence_failure', { method: 'ipmi' }), true);
   assert.deepEqual(FENCE_METHODS, ['ipmi', 'redfish', 'proxmox']);
   assert.deepEqual(fenceKeys('proxmox'), ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid']);
@@ -827,7 +827,7 @@ test('the fence form shows per method only the fields that apply', () => {
 test('changing the method drops the fields of the old one, and keeps the ones both use', () => {
   const f = { method: 'redfish', address: '10.0.0.5', port: 8443, user: 'fence', credentials_file: '/etc/osbc-ha/f.cred', system_id: '1', system_uuid: 'u', ca_file: '/etc/osbc-ha/ca.pem' };
   assert.deepEqual(pruneFence({ ...f, method: 'ipmi' }), { method: 'ipmi', address: '10.0.0.5', user: 'fence', credentials_file: '/etc/osbc-ha/f.cred' });
-  assert.deepEqual(pruneFence({ method: 'redfish', system_guid: 'g', address: 'a' }), { method: 'redfish', address: 'a' });
+  assert.deepEqual(pruneFence({ method: 'redfish', system_guid: 'g', cipher_suite: 3, address: 'a' }), { method: 'redfish', address: 'a' });
   assert.deepEqual(pruneFence({ method: 'weird', x: 1 }), { method: 'weird', x: 1 });
   assert.equal(pruneFence(null), null);
 });

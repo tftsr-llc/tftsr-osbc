@@ -316,6 +316,7 @@ func TestTheRuntimeOfARedfishFenceCarriesItsFields(t *testing.T) {
 		"bad ca":       func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
 		"a guid":       func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
 		"unknown kind": func(f *RuntimeFence) { f.Method = "ssh" },
+		"a cipher":     func(f *RuntimeFence) { f.CipherSuite = 3 },
 	} {
 		r := rt
 		ff := *rt.Fence
@@ -440,6 +441,7 @@ func TestTheRuntimeOfAProxmoxFenceCarriesItsFields(t *testing.T) {
 		"bad ca":              func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
 		"a guid":              func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
 		"a system id":         func(f *RuntimeFence) { f.SystemID = "vm1" },
+		"a cipher":            func(f *RuntimeFence) { f.CipherSuite = 3 },
 		"a bare user":         func(f *RuntimeFence) { f.User = "fence" },
 		"redfish with a vmid": func(f *RuntimeFence) { f.Method, f.SystemID, f.User = "redfish", "vm1", "fence" },
 	} {
@@ -449,6 +451,32 @@ func TestTheRuntimeOfAProxmoxFenceCarriesItsFields(t *testing.T) {
 		r.Fence = &ff
 		if err := r.check(); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTheCipherSuiteOfAnIPMIFenceIsCarriedAndChecked(t *testing.T) {
+	c := fullConfig(t)
+	c.HA.Fence.CipherSuite = 3
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Fence.CipherSuite != 3 {
+		t.Fatalf("%+v", rt.Fence)
+	}
+	b, _ := rt.Marshal()
+	back, err := ParseRuntime(strings.NewReader(string(b)))
+	if err != nil || back.Fence.CipherSuite != 3 {
+		t.Fatalf("%v %+v", err, back.Fence)
+	}
+	for _, bad := range []int{1, 5, 18, -3} {
+		r := rt
+		ff := *rt.Fence
+		ff.CipherSuite = bad
+		r.Fence = &ff
+		if r.check() == nil {
+			t.Errorf("cipher suite %d accepted", bad)
 		}
 	}
 }

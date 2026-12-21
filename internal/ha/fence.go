@@ -35,7 +35,7 @@ var (
 // Fencer powers the peer off through its BMC (IPMI over the network) before the standby takes over. It first checks that the BMC is the peer's: the system GUID
 // it reports must be the one pinned in the configuration, because a BMC that is not the peer's (a typo, a spare server, a reassigned address) that says "off" would
 // put two nodes in charge. The fence then succeeds only when the power status read back says the chassis is off: a power off that the BMC accepted is not enough.
-// The session uses cipher suite 17 (the BMC proves it knows the password and every reply is checked) and the operator privilege. The password is in a file that only
+// The session uses cipher suite 17 (or 3 when the configuration says so, for a BMC that cannot do 17) (the BMC proves it knows the password and every reply is checked) and the operator privilege. The password is in a file that only
 // the service can read; the file is opened once, checked as the open file, and handed to ipmitool as an open descriptor (/dev/fd/3), so it is never on a command
 // line and cannot be swapped after the check.
 type Fencer struct {
@@ -43,6 +43,8 @@ type Fencer struct {
 	User            string
 	CredentialsFile string
 	SystemGUID      string
+	// CipherSuite is the IPMI cipher suite: 17 (SHA256 and AES) when 0 or 17, or 3 (SHA1 and AES) for a BMC that cannot do 17.
+	CipherSuite int
 	// Run runs a command with the password file as its descriptor 3 and returns its standard output (the process runner by default); Pause waits between two reads of
 	// the status (a second, by default) and ends with the context. CommandTime and TotalTime are the time of one command and of the whole fence.
 	Run         func(ctx context.Context, argv []string, passwd *os.File) (string, error)
@@ -76,8 +78,12 @@ func FenceFor(r *RuntimeFence) func(ctx context.Context) error {
 		f := &RedfishFencer{Address: r.Address, Port: r.Port, User: r.User, CredentialsFile: r.CredentialsFile, CAFile: r.CAFile, SystemID: r.SystemID, SystemUUID: r.SystemUUID}
 		return f.Fence
 	}
-	f := &Fencer{Address: r.Address, User: r.User, CredentialsFile: r.CredentialsFile, SystemGUID: r.SystemGUID}
-	return f.Fence
+	return ipmiFencerFor(r).Fence
+}
+
+// ipmiFencerFor is the IPMI fence of a runtime's fence section.
+func ipmiFencerFor(r *RuntimeFence) *Fencer {
+	return &Fencer{Address: r.Address, User: r.User, CredentialsFile: r.CredentialsFile, SystemGUID: r.SystemGUID, CipherSuite: r.CipherSuite}
 }
 
 func (f *Fencer) check() error {
@@ -85,6 +91,8 @@ func (f *Fencer) check() error {
 		return err
 	}
 	switch {
+	case f.CipherSuite != 0 && f.CipherSuite != 3 && f.CipherSuite != 17:
+		return errors.New("ha: the cipher suite of the fence is 3 or 17")
 	case !fenceUser.MatchString(f.User):
 		return errors.New("ha: the BMC user of the fence is not usable")
 	case !guidRe.MatchString(f.SystemGUID) || strings.EqualFold(f.SystemGUID, "00000000-0000-0000-0000-000000000000") || strings.EqualFold(f.SystemGUID, "ffffffff-ffff-ffff-ffff-ffffffffffff"):
@@ -133,7 +141,11 @@ func openPasswordMax(path string, limit int) (*os.File, error) {
 }
 
 func (f *Fencer) base() []string {
-	return []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", f.Address.String(), "-U", f.User, "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
+	cs := "17"
+	if f.CipherSuite == 3 {
+		cs = "3"
+	}
+	return []string{"ipmitool", "-I", "lanplus", "-C", cs, "-L", "OPERATOR", "-H", f.Address.String(), "-U", f.User, "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
 }
 
 // runStdout runs a program (found in the fixed directories, owned by root) with the password file as descriptor 3, and returns what it wrote on its standard

@@ -832,7 +832,7 @@ const KIND_FIELDS = {
 
 // The fields of ha.fence each method uses, in the order the form shows them. A field the schema does not have yet is simply never asked.
 const FENCE_FIELDS = {
-  ipmi: ['address', 'user', 'credentials_file', 'system_guid'],
+  ipmi: ['address', 'user', 'credentials_file', 'system_guid', 'cipher_suite'],
   redfish: ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file'],
   proxmox: ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid'],
 };

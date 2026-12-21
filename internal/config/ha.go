@@ -102,6 +102,8 @@ type HAFence struct {
 	// SystemGUID is the identity of the peer's BMC (`ipmitool mc guid`): the fence refuses to act on a BMC that reports another, because a BMC that is not the
 	// peer's (a typo, a spare server, a reassigned address) that says "off" would put two nodes in charge. It is not a secret.
 	SystemGUID string `json:"system_guid,omitempty"`
+	// CipherSuite is the IPMI cipher suite of the ipmi method: 17 (SHA256 and AES, the default when left out or 0) or 3 (SHA1 and AES), for a BMC that cannot do 17.
+	CipherSuite int `json:"cipher_suite,omitempty"`
 	// The fields of the redfish method. Port is the HTTPS port (443 when left out), SystemID the id of the ComputerSystem the fence acts on
 	// (/redfish/v1/Systems/<id>), SystemUUID its UUID property: the fence refuses to act on an endpoint that reports another (the identity, as the GUID is for
 	// ipmi), and CAFile the PEM file (directly in the credentials folder) of the certificate authority that signed the endpoint's certificate (the system roots
@@ -299,12 +301,18 @@ func (c Config) validateHA() error {
 			if !guidRe.MatchString(f.SystemGUID) || f.SystemGUID == zeroUUID || f.SystemGUID == onesUUID {
 				return bad("ha.fence.system_guid is the system GUID of the peer's BMC (ipmitool mc guid), in lower case: without it a BMC that is not the peer's could be taken for it")
 			}
+			if f.CipherSuite != 0 && f.CipherSuite != 3 && f.CipherSuite != 17 {
+				return bad("ha.fence.cipher_suite is 3 or 17 (17 when left out)")
+			}
 			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" || f.Node != "" || f.VMID != 0 {
 				return bad("ha.fence: port, system_id, system_uuid, ca_file, node and vmid are for the %s and %s methods only", FenceRedfish, FenceProxmox)
 			}
 		case FenceProxmox:
 			if !proxmoxTokenRe.MatchString(f.User) || len(f.User) > 128 {
 				return bad("ha.fence.user is the API token id as Proxmox writes it, user@realm!tokenname (letters, digits, dots, dashes and underscores)")
+			}
+			if f.CipherSuite != 0 {
+				return bad("ha.fence.cipher_suite is for the %s method only", FenceIPMI)
 			}
 			if f.SystemGUID != "" || f.SystemID != "" {
 				return bad("ha.fence.system_guid and system_id are for the %s and %s methods: a Proxmox fence is pinned by system_uuid", FenceIPMI, FenceRedfish)
@@ -330,6 +338,9 @@ func (c Config) validateHA() error {
 			}
 			if !redfishUserRe.MatchString(f.User) {
 				return bad("ha.fence.user is 1 to 64 letters, digits, dots, dashes, underscores and @, beginning with a letter or a digit")
+			}
+			if f.CipherSuite != 0 {
+				return bad("ha.fence.cipher_suite is for the %s method only", FenceIPMI)
 			}
 			if f.SystemGUID != "" {
 				return bad("ha.fence.system_guid is for the %s method only: a Redfish fence is pinned by system_uuid", FenceIPMI)
