@@ -495,6 +495,8 @@ route[FLOOD] {
 		return;
 {{- end}}
 	}
+	# A call to an emergency number (911, emergency.numbers) from a trusted source: $var(g911) = 1 (docs/EMERGENCY.md, "A call to 911 is always routed").
+	route(GUARANTEE);
 {{- if .Emergency}}
 	# An emergency call (a marker from an eligible address) has its own cap and spends neither the per-source nor
 	# the global counter below, so a surge of emergency calls cannot starve normal ones, nor the reverse.
@@ -543,9 +545,45 @@ route[FLOOD] {
 		if ($var(strong) == 1) {
 			setflag(3);
 		}
+		if ($var(g911) == 1) {
+			setflag(5);
+		}
 		return;
 	}
 {{- end}}
+	# A dialled emergency number from a source that is trusted (a trunk's address or an allowed source: an untrusted one was refused above) is never
+	# refused by the limits that follow, nor by a trunk's cap or rate limit (flag 5). It has a bound of its own, the same as the emergency class's: a
+	# stolen address cannot flood the SBC with calls to 911, and the calls it does send do not spend the counters of regular calls.
+	if ($var(g911) == 1) {
+		$var(k) = "gs:" + $si + ":" + $Ts;
+		route(COUNT);
+		if ($var(cnt) > {{.GuaranteePerSource}}) {
+			$var(sk) = "emergency_guarantee_refused";
+			route(STAT_INC);
+			route(LOG_OK_G);
+			if ($var(logok) == 1) {
+				xlog("L_CRIT", "INVITE to an emergency number from $si refused: over its limit of {{.GuaranteePerSource}} a second\n");
+			}
+			append_to_reply("Retry-After: 1\r\n");
+			sl_send_reply("503", "Service Unavailable");
+			exit;
+		}
+		$var(k) = "gg:" + $Ts;
+		route(COUNT);
+		if ($var(cnt) > {{.GuaranteeMax}}) {
+			$var(sk) = "emergency_guarantee_refused";
+			route(STAT_INC);
+			route(LOG_OK_G);
+			if ($var(logok) == 1) {
+				xlog("L_CRIT", "INVITE to an emergency number from $si refused: over the cap of {{.GuaranteeMax}} a second\n");
+			}
+			append_to_reply("Retry-After: 1\r\n");
+			sl_send_reply("503", "Service Unavailable");
+			exit;
+		}
+		setflag(5);
+		return;
+	}
 	$var(k) = "t:" + $Ts;
 	route(COUNT);
 	$var(over) = 0;
@@ -702,6 +740,25 @@ route[LOG_OK_EC] {
 }
 
 {{- end}}
+
+# route[LOG_OK_G]: a log budget of its own for the refusals of calls to an emergency number.
+route[LOG_OK_G] {
+	$var(lp) = "lg";
+	route(LOG_BUDGET);
+}
+
+# route[GUARANTEE]: $var(g911) = 1 when this initial INVITE dials an emergency number: the Request-URI user is 911 or one of emergency.numbers (the
+# same text match as the emergency class's: "sip:911@host", "sip:911;phone-context=+1@host" and "tel:911" match; "sip:911" (a host), "sip:9111@host" and
+# "sip:+911@host" do not). Where the call comes from is judged by the caller of the route (a trusted source only gets here).
+route[GUARANTEE] {
+	$var(g911) = 0;
+	$var(gruri) = $(ru{s.tolower});
+{{- range .GuaranteeNumbers}}
+	if ($var(g911) == 0 && ($var(gruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(gruri) =~ "^tel:{{.}}([;]|$)")) {
+		$var(g911) = 1;
+	}
+{{- end}}
+}
 {{- if .Failover}}
 # route[ALT_RURI]: the Request-URI names the address chosen by the dispatcher (the trunk must see its own address). $dd is the
 # host of the destination URI (an IPv6 address keeps its brackets) and $dp its port.
@@ -1451,6 +1508,18 @@ request_route {
 		}
 		if ($var(rn3) =~ ".") {
 			$dlg_var(rn3) = $var(rn3);
+		}
+		if ($var(rn4) =~ ".") {
+			$dlg_var(rn4) = $var(rn4);
+		}
+		if ($var(rn5) =~ ".") {
+			$dlg_var(rn5) = $var(rn5);
+		}
+		if ($var(rn6) =~ ".") {
+			$dlg_var(rn6) = $var(rn6);
+		}
+		if ($var(rn7) =~ ".") {
+			$dlg_var(rn7) = $var(rn7);
 		}
 		$dlg_var(rset) = $var(rset);
 		$dlg_var(oru) = $var(oru);
@@ -3399,7 +3468,11 @@ route[ROUTE_MOVE] {
 		$var(ovrt) = $dlg_var(rn1);
 		$dlg_var(rn1) = $dlg_var(rn2);
 		$dlg_var(rn2) = $dlg_var(rn3);
-		$dlg_var(rn3) = $null;
+		$dlg_var(rn3) = $dlg_var(rn4);
+		$dlg_var(rn4) = $dlg_var(rn5);
+		$dlg_var(rn5) = $dlg_var(rn6);
+		$dlg_var(rn6) = $dlg_var(rn7);
+		$dlg_var(rn7) = $null;
 		$ru = $dlg_var(oru);
 		route(DISPATCH_ALT);
 		if ($var(ovfno) == 0 && ($var(ovpv) == 0 || $var(ovgate) == 1)) {
@@ -3698,6 +3771,8 @@ type mainData struct {
 	EmergencyMax                                                          int
 	EmergencyPerSource                                                    int
 	EmergencyNumbers                                                      []string
+	GuaranteeNumbers                                                      []string // the numbers a trusted source may always dial (911 and emergency.numbers)
+	GuaranteeMax, GuaranteePerSource                                      int      // the bounds of those calls
 	RTPEngine                                                             string
 	UDP, TCP, TLS                                                         []string // host:port of every listen address, IPv6 hosts bracketed; none when the transport is disabled
 	Realms                                                                bool     // the media addresses are realms of the relay with names: each side of a call has its own
@@ -3811,6 +3886,8 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	if c.HA != nil && LocalRelay(c) && !goodSessionPassword(rt.SessionPassword) {
 		return nil, ErrSessionPassword
 	}
+	svc := c // what the services beside Kamailio are given: the configuration as it was written
+	c = c.WithEmergencyNet()
 	var main bytes.Buffer
 	ring, maxCall := c.Timers.Ring(), c.Timers.MaxCall()
 	d := mainData{
@@ -3828,7 +3905,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	}
 	if d.NoProgMS > 0 {
 		// every move starts the ring time again: the early dialog and the call slot outlast the most the moves can add
-		extra := config.MaxRoutingDestinations * (c.Timers.NoProgress() + config.MaxAlternates*3)
+		extra := config.MaxEmergencyChain * (c.Timers.NoProgress() + config.MaxAlternates*3)
 		d.EarlySec, d.PreSlot = d.EarlySec+extra, d.PreSlot+extra
 		d.NoProgFR, d.NoProgMoved = strconv.Itoa(d.NoProgMS), strconv.Itoa(d.RingMS)
 	}
@@ -3837,7 +3914,11 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.DMQHost, d.DMQPeerHost = uriHost(c.HA.Link.Local), uriHost(c.HA.Link.Peer)
 		d.DMQPeerAddr, d.DMQLocalAddr = c.HA.Link.Peer, c.HA.Link.Local
 	}
+	d.GuaranteeNumbers = c.EmergencyDialed()
+	d.GuaranteeMax = config.DefaultEmergencyMax
+	d.GuaranteePerSource = max(1, config.DefaultEmergencyMax/2)
 	if c.Emergency != nil {
+		d.GuaranteeMax, d.GuaranteePerSource = c.Emergency.Max(), c.Emergency.PerSource()
 		d.Emergency, d.EmergencyMax, d.EmergencyPerSource = true, c.Emergency.Max(), c.Emergency.PerSource()
 		d.EmergencyNumbers = append([]string(nil), c.Emergency.Numbers...)
 	}
@@ -3955,7 +4036,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		files["routes.dbtext"] = routesTable(c)
 	}
 	if c.LoST != nil {
-		sc, err := lostSidecarConfig(c)
+		sc, err := lostSidecarConfig(svc)
 		if err != nil {
 			return nil, err
 		}
@@ -3967,21 +4048,21 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		}
 	}
 	if c.MSRP != nil {
-		sc, err := msrpSidecarConfig(c)
+		sc, err := msrpSidecarConfig(svc)
 		if err != nil {
 			return nil, err
 		}
 		files[MSRPConfigFile] = sc
 	}
 	if c.SIPREC != nil {
-		sc, err := siprecServiceConfig(c)
+		sc, err := siprecServiceConfig(svc)
 		if err != nil {
 			return nil, err
 		}
 		files[SIPRECConfigFile] = sc
 	}
 	if c.I3Logging != nil {
-		sc, err := i3ServiceConfig(c)
+		sc, err := i3ServiceConfig(svc)
 		if err != nil {
 			return nil, err
 		}
@@ -4040,7 +4121,10 @@ func routes(c config.Config) string {
 	}
 	if listFailover(c) {
 		// no destination follows until a rule says so ($var values outlive the message in a worker); the call as the caller sent it, for those that follow
-		b.WriteString("\t$var(rn1) = \"\";\n\t$var(rn2) = \"\";\n\t$var(rn3) = \"\";\n\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n")
+		for i := 1; i <= routeSlots; i++ {
+			fmt.Fprintf(&b, "\t$var(rn%d) = \"\";\n", i)
+		}
+		b.WriteString("\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n")
 		if forkOn(c) {
 			b.WriteString("\t$var(fork) = 0;\n")
 		}

@@ -252,3 +252,16 @@ func TestRenderInstallsTheJournalRetentionAndSaysJournaldMustRestart(t *testing.
 		t.Error("4000 days was accepted")
 	}
 }
+
+// A configuration with no route or rule for 911 is legal (the safety net carries the call) but the person who renders it is told, on the error output, and
+// the exit status stays 0.
+func TestRenderWarnsWhenNoRouteIsWrittenFor911(t *testing.T) {
+	code, _, errs := run1(t, "", "-config", cfgFile(t, goodConfig), "-root", t.TempDir(), "-dry-run")
+	if code != 0 || !strings.Contains(errs, "warning") || !strings.Contains(errs, "911") {
+		t.Errorf("exit %d, want 0 with a warning about 911 on stderr: %q", code, errs)
+	}
+	routed := strings.Replace(goodConfig, `{"name": "us", "prefix": "1", "trunk": "carrier-a"}`, `{"name": "sos", "prefix": "911", "trunk": "carrier-a"}`, 1)
+	if code, _, errs := run1(t, "", "-config", cfgFile(t, routed), "-root", t.TempDir(), "-dry-run"); code != 0 || strings.Contains(errs, "warning") {
+		t.Errorf("exit %d, no warning wanted when 911 has a route: %q", code, errs)
+	}
+}

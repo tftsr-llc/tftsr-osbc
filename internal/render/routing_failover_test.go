@@ -34,11 +34,16 @@ func TestARuleNotesTheDestinationsThatFollow(t *testing.T) {
 	body := routeBody(t, mustRender(t, failingOver()), "DISPATCH")
 	inOrder(t, body,
 		// $var values outlive the message in a worker
-		"$var(rn1) = \"\";\n\t$var(rn2) = \"\";\n\t$var(rn3) = \"\";\n\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n",
-		"$var(rt) = \"psap\";\n\t\t$var(rn1) = \"spare\";\n\t\t$var(rset) = \"1\";\n\t\t$var(found) = 1;",
-		"$var(rt) = \"spare\";\n\t\t$var(rn1) = \"pbx\";\n\t\t$var(rn2) = \"psap\";\n\t\t$var(rset) = \"2\";\n\t\t$var(found) = 1;",
+		"$var(rn1) = \"\";\n\t$var(rn2) = \"\";\n\t$var(rn3) = \"\";\n\t$var(rn4) = \"\";\n\t$var(rn5) = \"\";\n\t$var(rn6) = \"\";\n\t$var(rn7) = \"\";\n\t$var(rset) = \"\";\n\t$var(oru) = $ru;\n",
+		// the 911 safety net: a copy of the rule that names the number goes on over the other trunks (its own list of replies is the first)
+		"# routing rule emergency-net-lab-911-911",
+		"$var(rt) = \"psap\";\n\t\t$var(rn1) = \"spare\";\n\t\t$var(rn2) = \"carrier-a\";\n\t\t$var(rn3) = \"pbx\";\n\t\t$var(rset) = \"1\";\n\t\t$var(found) = 1;",
+		"# routing rule lab-911",
+		"$var(rt) = \"psap\";\n\t\t$var(rn1) = \"spare\";\n\t\t$var(rset) = \"2\";\n\t\t$var(found) = 1;",
+		"$var(rt) = \"spare\";\n\t\t$var(rn1) = \"pbx\";\n\t\t$var(rn2) = \"psap\";\n\t\t$var(rset) = \"3\";\n\t\t$var(found) = 1;",
 		"# routing rule n11",
 		"$var(rt) = \"psap\";\n\t\t$var(found) = 1;",
+		"# routing rule emergency-net-911",
 	)
 }
 
@@ -53,18 +58,13 @@ func TestARefusalGoesToTheNextDestinationBeforeSending(t *testing.T) {
 		inOrder(t, dispatchBlock(t, f["routes.cfg"], name),
 			"if ($var(rn1) =~ \".\") {", "$var(sk) = \"route_skipped\";", "$ru = $var(oru);", "route(NEXT_TRUNK);\n\t\t\t\t\treturn;", "sl_send_reply(\"503\"")
 	}
-	if got := dispatchBlock(t, f["routes.cfg"], "carrier-a"); strings.Contains(got, "NEXT_TRUNK") {
-		t.Errorf("a trunk that is no rule's destination:\n%s", got)
-	}
+	// (every trunk is a destination of the 911 safety net's list, so every trunk may pass a call on)
 	next := block(t, f["routes.cfg"], "route[NEXT_TRUNK] {")
-	inOrder(t, next, "$var(rt) = $var(rn1);\n\t$var(rn1) = $var(rn2);\n\t$var(rn2) = $var(rn3);\n\t$var(rn3) = \"\";", "$var(trunkid) = \"\";")
+	inOrder(t, next, "$var(rt) = $var(rn1);\n\t$var(rn1) = $var(rn2);\n\t$var(rn2) = $var(rn3);\n\t$var(rn3) = $var(rn4);\n\t$var(rn4) = $var(rn5);\n\t$var(rn5) = $var(rn6);\n\t$var(rn6) = $var(rn7);\n\t$var(rn7) = \"\";", "$var(trunkid) = \"\";")
 	for _, want := range []string{"# trunk psap\n", "# trunk spare\n", "# trunk pbx\n", "sl_send_reply(\"404\", \"No route\");"} {
 		if !strings.Contains(next, want) {
 			t.Errorf("want %q in\n%s", want, next)
 		}
-	}
-	if strings.Contains(next, "# trunk carrier-a\n") {
-		t.Error("a trunk that never follows another has a block")
 	}
 }
 
@@ -76,14 +76,14 @@ func TestTheFailureRouteTriesTheDestinationsThatFollow(t *testing.T) {
 	}
 	f := mustRender(t, c)
 	alt := block(t, f["routes.cfg"], "route[DISPATCH_ALT] {")
-	inOrder(t, alt, "$var(ovfno) = 0;", "$var(rt) = $var(ovrt);", "# trunk pbx\n", "$var(ovfno) = 1;\n\t\t\t\treturn;")
+	inOrder(t, alt, "$var(ovfno) = 0;", "$var(rt) = $var(ovrt);", "# trunk pbx\n", "$var(ovfno) = 1;\n\t\t\t\t\treturn;")
 	if strings.Contains(alt, "sl_send_reply") || strings.Contains(alt, "NEXT_TRUNK") || strings.Contains(alt, "exit;") {
 		t.Errorf("it answers the caller or moves on by itself:\n%s", alt)
 	}
 	cfg := f["kamailio.cfg"]
 	inOrder(t, block(t, cfg, "route[ROUTE_MOVE] {"),
 		"while ($var(ovok) == 0 && $dlg_var(rn1) != $null) {",
-		"$var(ovrt) = $dlg_var(rn1);", "$dlg_var(rn1) = $dlg_var(rn2);", "$dlg_var(rn2) = $dlg_var(rn3);", "$dlg_var(rn3) = $null;",
+		"$var(ovrt) = $dlg_var(rn1);", "$dlg_var(rn1) = $dlg_var(rn2);", "$dlg_var(rn2) = $dlg_var(rn3);", "$dlg_var(rn6) = $dlg_var(rn7);", "$dlg_var(rn7) = $null;",
 		"$ru = $dlg_var(oru);", "route(DISPATCH_ALT);",
 		"$var(sk) = \"route_failover_unavailable\";",
 		"$var(sk) = \"route_failover\";",
@@ -91,7 +91,7 @@ func TestTheFailureRouteTriesTheDestinationsThatFollow(t *testing.T) {
 		"$dlg_var(to_trunk) = $du;")
 	// no reply moves a call of any rule; a reply moves it when its rule lists it
 	inOrder(t, block(t, cfg, "failure_route[MEDIA_FAIL] {"),
-		"if ($dlg_var(rn1) != $null && is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || ($dlg_var(rset) == \"1\" && t_check_status(\"408|503\")) || ($dlg_var(rset) == \"2\" && t_check_status(\"404|503\")))) {",
+		"if ($dlg_var(rn1) != $null && is_method(\"INVITE\") && !t_is_canceled() && $dlg_var(progress) == $null && ((t_branch_timeout() && !t_branch_replied()) || ($dlg_var(rset) == \"1\" && t_check_status(\"408|500|502|503|504\")) || ($dlg_var(rset) == \"2\" && t_check_status(\"408|503\")) || ($dlg_var(rset) == \"3\" && t_check_status(\"404|503\")))) {",
 		"route(ROUTE_MOVE);", "t_on_failure(\"MEDIA_FAIL\");", "t_relay()")
 	// what the failure route needs is kept with the call, and a destination with others after it gets 3 s to answer
 	inOrder(t, cfg, "if ($var(rn1) =~ \".\") {\n\t\t$dlg_var(rn1) = $var(rn1);", "$dlg_var(rset) = $var(rset);", "$dlg_var(oru) = $var(oru);", "t_set_fr(0, 3000);")
@@ -113,9 +113,12 @@ func TestAnEmergencyCallAtAFullDestination(t *testing.T) {
 		"while ($dlg_var(rn1) != $null) {", "$var(ovgate) = 1;", "route(ROUTE_MOVE);", "$var(ovgate) = 0;", "sl_send_reply(\"503\", \"Emergency Call Failed\");")
 }
 
-// Rules with one destination and no rules at all render nothing of this.
+// With one trunk (the 911 safety net has nowhere to move a call on to) and with none, nothing of this is rendered.
 func TestWithoutSeveralDestinationsNothingIsAdded(t *testing.T) {
-	for name, c := range map[string]config.Config{"one destination": routedByRules(), "no rules": base()} {
+	one, none := base(), base()
+	one.Trunks, one.Routes = one.Trunks[:1], one.Routes[:1]
+	none.Trunks, none.Routes = nil, nil
+	for name, c := range map[string]config.Config{"one trunk": one, "no trunk": none} {
 		f := mustRender(t, c)
 		for _, s := range []string{"rn1", "NEXT_TRUNK", "DISPATCH_ALT", "ROUTE_MOVE", "route_fail"} {
 			if strings.Contains(f["kamailio.cfg"]+f["routes.cfg"], s) {

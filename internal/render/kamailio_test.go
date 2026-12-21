@@ -134,7 +134,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\[0-9\]\+\$|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])
@@ -357,7 +357,8 @@ func TestOperationalSettings(t *testing.T) {
 
 func TestUnanchoredFinalRepliesNeverCarryTheTrunksMediaAddress(t *testing.T) {
 	m := mustRender(t, base())["kamailio.cfg"]
-	reply := m[strings.Index(m, "onreply_route[MEDIA_REPLY]"):strings.Index(m, "failure_route[MEDIA_FAIL]")]
+	from := strings.Index(m, "onreply_route[MEDIA_REPLY]")
+	reply := m[from : from+strings.Index(m[from:], "failure_route[MEDIA_FAIL] {")]
 	// drop only stops provisional replies; a final reply is forwarded regardless, so its body must be removed.
 	if strings.Count(reply, `set_body("v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n", "application/sdp");`) < 2 {
 		t.Errorf("both the ambiguous-tag and the media-failure paths must replace the body of final replies with a media-less SDP:\n%s", reply)
@@ -599,7 +600,8 @@ func relaySection(m string) string {
 }
 
 func replySection(m string) string {
-	return m[strings.Index(m, "onreply_route[MEDIA_REPLY]"):strings.Index(m, "failure_route[MEDIA_FAIL]")]
+	from := strings.Index(m, "onreply_route[MEDIA_REPLY]")
+	return m[from : from+strings.Index(m[from:], "failure_route[MEDIA_FAIL] {")]
 }
 
 func TestSDPDetectionIsStructuralNotAListOfSpellings(t *testing.T) {
@@ -1166,8 +1168,10 @@ func TestHostNamesAreResolvedByATimerNotByThePacketPath(t *testing.T) {
 			t.Errorf("osbc-dns.sh lacks %s:\n%s", want, script)
 		}
 	}
-	if strings.Count(script, "pbx.example.com") != 1 {
-		t.Error("a host name is resolved once, however many places list it")
+	// (the pbx trunk is also a destination of the 911 safety net's list: that run only keeps whether the name resolves, and is the second place it is written)
+	names := script[strings.Index(script, "names=\""):]
+	if names = names[:strings.Index(names, "\n")]; strings.Count(names, "pbx.example.com") != 1 {
+		t.Errorf("a host name is resolved once, however many places list it: %s", names)
 	}
 	fast := routes[strings.Index(routes, "route[SRC_TRUSTED] {"):]
 	fast = fast[:strings.Index(fast, "\n}\n")]
@@ -1720,7 +1724,8 @@ func TestEveryLogLineIsBudgetedOrBoundedAnotherWay(t *testing.T) {
 				for e := range exempt {
 					skip = skip || strings.Contains(l, e)
 				}
-				if !skip && (i < 2 || strings.TrimSpace(lines[i-1]) != "if ($var(logok) == 1) {" || !strings.HasPrefix(strings.TrimSpace(lines[i-2]), "route(LOG_OK")) {
+				if !skip && (i < 2 || strings.TrimSpace(lines[i-1]) != "if ($var(logok) == 1) {" || (!strings.HasPrefix(strings.TrimSpace(lines[i-2]), "route(LOG_OK") &&
+					strings.TrimSpace(lines[i-2]) != "$var(logok) = 0;")) { // the second form is a destination's setup in a failure route, where nothing is logged
 					t.Errorf("%s %s: line %d is not directly under a log budget call and its guard: %s", name, file, i+1, strings.TrimSpace(l))
 				}
 			}

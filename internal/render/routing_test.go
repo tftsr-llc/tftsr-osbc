@@ -3,6 +3,7 @@
 package render
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -101,8 +102,14 @@ func TestSourceGroupsOnlyWhenARuleNamesASource(t *testing.T) {
 	}
 	c.Routing = nil
 	f = mustRender(t, c)
-	if strings.Contains(f["routes.cfg"], "routing rule") || strings.Contains(f["routes.cfg"], "$var(grp") {
-		t.Error("rule statements without rules")
+	// (the 911 safety net's own rules are always there; a rule a person wrote is not)
+	for _, m := range regexp.MustCompile(`# routing rule (\S+)`).FindAllStringSubmatch(f["routes.cfg"], -1) {
+		if !strings.HasPrefix(m[1], "emergency-net-") {
+			t.Errorf("rule statements without rules: %s", m[1])
+		}
+	}
+	if strings.Contains(f["routes.cfg"], "$var(grp") {
+		t.Error("a source group without a rule that names one")
 	}
 }
 
@@ -132,7 +139,9 @@ func TestWithRulesARetransmissionIsAbsorbedBeforeRouting(t *testing.T) {
 	if got := branch(routedByRules()); !strings.HasSuffix(got, "exit;") {
 		t.Errorf("with rules: %q", got)
 	}
-	if got := branch(base()); !strings.HasSuffix(got, "return;") {
+	none := base()
+	none.Trunks, none.Routes = nil, nil // with a trunk the 911 safety net is a set of rules
+	if got := branch(none); !strings.HasSuffix(got, "return;") {
 		t.Errorf("without rules the script is as it was: %q", got)
 	}
 }

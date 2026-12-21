@@ -18,7 +18,7 @@ func withRate() config.Config {
 
 func TestARateLimitedTrunkRefusesACallWhenItsBucketIsEmptyBeforeAnythingIsSent(t *testing.T) {
 	f := renderEmergency(t, withRate())
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	for _, want := range []string{
 		`sht_lock("cps=>tok_1");`,
 		"$sht(cps=>tok_1) == $null", // the first use is told from the entry itself (a missing value read into a variable is 0, not null)
@@ -38,7 +38,7 @@ func TestARateLimitedTrunkRefusesACallWhenItsBucketIsEmptyBeforeAnythingIsSent(t
 			t.Errorf("the route to carrier-a lacks %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(between(f["routes.cfg"], `$var(trunkid) = "pbx"`, "return;"), "cps=>") {
+	if strings.Contains(between(f["routes.cfg"], `$var(trunkid) = "pbx"`, "\n\t\treturn;\n\t}\n"), "cps=>") {
 		t.Error("a trunk without max_cps is limited")
 	}
 	if strings.Contains(block, "cps=>ts_") {
@@ -55,12 +55,12 @@ func TestARateLimitedTrunkRefusesACallWhenItsBucketIsEmptyBeforeAnythingIsSent(t
 // An emergency call is never refused by a rate limit (and does not spend a token): a surge of regular calls cannot shut it out.
 func TestAnEmergencyCallIsNotRefusedByTheRateLimit(t *testing.T) {
 	f := renderEmergency(t, withRate())
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	i := strings.Index(block, `sht_lock("cps=>tok_1")`)
 	if i < 0 {
 		t.Fatal("no rate limit")
 	}
-	if j := strings.LastIndex(block[:i], "if (!isflagset(2)) {"); j < 0 || strings.Contains(block[j:i], "}\n\t\t\t}") {
+	if j := strings.LastIndex(block[:i], "if (!isflagset(2) && !isflagset(5)) {"); j < 0 || strings.Contains(block[j:i], "}\n\t\t\t}") {
 		t.Errorf("the rate limit is not inside a test that the call is not an emergency call:\n%s", block)
 	}
 }
@@ -69,7 +69,7 @@ func TestWithoutEmergencyClassTheRateLimitHasNoEmergencyTest(t *testing.T) {
 	c := base()
 	c.Trunks[0].MaxCPS = 4
 	f := mustRender(t, c)
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	if strings.Contains(block, "isflagset(2)") || !strings.Contains(block, "$var(cpstok) > 4") {
 		t.Errorf("the burst defaults to the rate:\n%s", block)
 	}
@@ -79,7 +79,7 @@ func TestACapAndARateLimitAreBothAppliedAndTheCapComesFirst(t *testing.T) {
 	c := withRate()
 	c.Trunks[0].MaxCalls = 10
 	f := renderEmergency(t, c)
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	a, b := strings.Index(block, "get_profile_size"), strings.Index(block, `sht_lock("cps=>tok_1")`)
 	if a < 0 || b < 0 || a > b {
 		t.Errorf("a call refused by the cap must not spend a token: cap at %d, rate at %d", a, b)
@@ -104,8 +104,8 @@ func TestRateLimitedTrunksHaveTheirOwnBuckets(t *testing.T) {
 	c.Trunks = append(c.Trunks, config.Trunk{Name: "zeta", Host: "203.0.113.9", Port: 5060, Transport: "udp", MaxCPS: 1})
 	c.Routes = append(c.Routes, config.Route{Name: "z", Prefix: "7", Trunk: "zeta"})
 	f := renderEmergency(t, c)
-	a := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
-	z := between(f["routes.cfg"], `$var(trunkid) = "zeta"`, "return;")
+	a := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
+	z := between(f["routes.cfg"], `$var(trunkid) = "zeta"`, "\n\t\treturn;\n\t}\n")
 	if !strings.Contains(a, "cps=>tok_1") || strings.Contains(a, "tok_2") || !strings.Contains(z, "cps=>tok_2") || strings.Contains(z, "tok_1") {
 		t.Errorf("the buckets are not separate:\n%s\n%s", a, z)
 	}

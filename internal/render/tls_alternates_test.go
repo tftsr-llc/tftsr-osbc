@@ -69,7 +69,7 @@ func TestTheAnswerOfAnAddressProbeSetsTheEntryAndTheDispatcherState(t *testing.T
 // A call goes only to an address whose entry is set: the gate looks at the address the dispatcher chose, after it chose.
 func TestACallToATLSTrunkWithAlternatesChecksTheAddressChosen(t *testing.T) {
 	routes := mustRender(t, tlsAlternates())["routes.cfg"]
-	blk := between(routes, `if ($var(rt) =~ "^pbx$") {`, "return;")
+	blk := between(routes, `if ($var(rt) =~ "^pbx$") {`, "\n\t\treturn;\n\t}\n")
 	sel := strings.Index(blk, "ds_select_dst")
 	gate := strings.Index(blk, `$var(tlskey) = "pbx|" + $dd + ":" + $dp;`)
 	if sel < 0 || gate < sel {

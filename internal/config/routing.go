@@ -4,6 +4,7 @@ package config
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/numpattern"
 )
@@ -248,6 +249,8 @@ func (c Config) validateRouting() error {
 			return bad("routing rule name %q must match %s", r.Name, nameRe)
 		case names[r.Name]:
 			return bad("duplicate routing rule name %q", r.Name)
+		case strings.HasPrefix(r.Name, netPrefix):
+			return bad("routing rule name %q: the prefix %q is the 911 safety net's own", r.Name, netPrefix)
 		case r.Prefix != "" && (len(r.Prefix) > maxRoutingPrefix || !allDigits(r.Prefix)):
 			return bad("routing rule %q: prefix must be 1 to %d digits", r.Name, maxRoutingPrefix)
 		case r.Prefix != "" && r.Pattern != "":
