@@ -32,9 +32,14 @@ const (
 
 	FenceIPMI    = "ipmi"
 	FenceRedfish = "redfish"
+	FenceProxmox = "proxmox"
 
 	// DefaultRedfishPort is the HTTPS port of a Redfish service when ha.fence.port is left out.
 	DefaultRedfishPort = 443
+	// DefaultProxmoxPort is the HTTPS port of the Proxmox VE API when ha.fence.port is left out.
+	DefaultProxmoxPort = 8006
+	MinProxmoxVMID     = 100
+	MaxProxmoxVMID     = 999999999
 
 	OnFenceFailureHold    = "hold"
 	OnFenceFailurePromote = "promote"
@@ -47,6 +52,9 @@ var (
 	// a Redfish user (any ASCII letters, digits and . _ - @, never a colon: HTTP Basic would cut it) and the id of a ComputerSystem
 	redfishUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
 	redfishIDRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	// a Proxmox VE API token id (user@realm!tokenname) and a node name
+	proxmoxTokenRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z][A-Za-z0-9._-]{0,31}![A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	proxmoxNodeRe  = regexp.MustCompile(`^[A-Za-z0-9-]{1,63}$`)
 )
 
 const (
@@ -99,6 +107,11 @@ type HAFence struct {
 	SystemID   string `json:"system_id,omitempty"`
 	SystemUUID string `json:"system_uuid,omitempty"`
 	CAFile     string `json:"ca_file,omitempty"`
+	// The fields of the proxmox method (besides address, port, user, credentials_file, system_uuid and ca_file, which mean what they do for redfish): Node is the
+	// Proxmox node the peer's VM runs on, VMID its id, and User the API token id as Proxmox writes it (user@realm!tokenname); the credentials file holds the
+	// token secret alone. SystemUUID is the SMBIOS UUID of the peer's VM (smbios1: uuid=... in its configuration).
+	Node string `json:"node,omitempty"`
+	VMID int    `json:"vmid,omitempty"`
 }
 
 // Heartbeat is the interval of the heartbeats in milliseconds.
@@ -261,8 +274,8 @@ func (c Config) validateHA() error {
 	}
 	// the fence
 	if f := h.Fence; f != nil {
-		if f.Method != FenceIPMI && f.Method != FenceRedfish {
-			return bad("ha.fence.method is %q or %q", FenceIPMI, FenceRedfish)
+		if f.Method != FenceIPMI && f.Method != FenceRedfish && f.Method != FenceProxmox {
+			return bad("ha.fence.method is %q, %q or %q", FenceIPMI, FenceRedfish, FenceProxmox)
 		}
 		a, ok := parseAddr(f.Address)
 		if !ok {
@@ -275,17 +288,43 @@ func (c Config) validateHA() error {
 		if edgeAddr(mp, a) || routers[a] || a.String() == h.Link.Peer || a.String() == h.Second.Peer {
 			return bad("ha.fence.address must be the peer's BMC: not a network or broadcast address, a router or the peer's own address")
 		}
-		if f.Method == FenceIPMI {
+		switch f.Method {
+		case FenceIPMI:
 			if !fenceUserRe.MatchString(f.User) {
 				return bad("ha.fence.user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit (the IPMI limit)")
 			}
 			if !guidRe.MatchString(f.SystemGUID) || f.SystemGUID == zeroUUID || f.SystemGUID == onesUUID {
 				return bad("ha.fence.system_guid is the system GUID of the peer's BMC (ipmitool mc guid), in lower case: without it a BMC that is not the peer's could be taken for it")
 			}
-			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" {
-				return bad("ha.fence: port, system_id, system_uuid and ca_file are for the %s method only", FenceRedfish)
+			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" || f.Node != "" || f.VMID != 0 {
+				return bad("ha.fence: port, system_id, system_uuid, ca_file, node and vmid are for the %s and %s methods only", FenceRedfish, FenceProxmox)
 			}
-		} else {
+		case FenceProxmox:
+			if !proxmoxTokenRe.MatchString(f.User) || len(f.User) > 128 {
+				return bad("ha.fence.user is the API token id as Proxmox writes it, user@realm!tokenname (letters, digits, dots, dashes and underscores)")
+			}
+			if f.SystemGUID != "" || f.SystemID != "" {
+				return bad("ha.fence.system_guid and system_id are for the %s and %s methods: a Proxmox fence is pinned by system_uuid", FenceIPMI, FenceRedfish)
+			}
+			if !guidRe.MatchString(f.SystemUUID) || f.SystemUUID == zeroUUID || f.SystemUUID == onesUUID {
+				return bad("ha.fence.system_uuid is the SMBIOS UUID of the peer's VM (smbios1: uuid=... in its Proxmox configuration), in lower case: without it a VM that is not the peer's could be taken for it")
+			}
+			if !proxmoxNodeRe.MatchString(f.Node) {
+				return bad("ha.fence.node is the name of the Proxmox node the peer's VM runs on: 1 to 63 letters, digits and dashes")
+			}
+			if f.VMID < MinProxmoxVMID || f.VMID > MaxProxmoxVMID {
+				return bad("ha.fence.vmid is the id of the peer's VM: %d to %d", MinProxmoxVMID, MaxProxmoxVMID)
+			}
+			if f.Port < 0 || f.Port > 65535 {
+				return bad("ha.fence.port is 1 to 65535 (8006 when left out)")
+			}
+			if f.CAFile != "" && (!credFileRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
+				return bad("ha.fence.ca_file is a file directly in %s", HACredentialsFolder)
+			}
+		default:
+			if f.Node != "" || f.VMID != 0 {
+				return bad("ha.fence: node and vmid are for the %s method only", FenceProxmox)
+			}
 			if !redfishUserRe.MatchString(f.User) {
 				return bad("ha.fence.user is 1 to 64 letters, digits, dots, dashes, underscores and @, beginning with a letter or a digit")
 			}

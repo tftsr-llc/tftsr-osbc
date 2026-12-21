@@ -457,3 +457,78 @@ func TestIPMIFenceRefusesTheRedfishFields(t *testing.T) {
 		}
 	}
 }
+
+func proxmoxFence() *HAFence {
+	return &HAFence{Method: "proxmox", Address: "10.0.0.60", Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/pve-ca.pem"} //nolint:gosec // a test value
+}
+
+func TestAProxmoxFenceIsAccepted(t *testing.T) {
+	c := withHA()
+	c.HA.Fence = proxmoxFence()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.HA.Fence.Port, c.HA.Fence.CAFile = 0, ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("default port, system roots: %v", err)
+	}
+}
+
+func TestAProxmoxFenceIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mut  func(*HAFence)
+		why  string
+	}{
+		{"no uuid", func(f *HAFence) { f.SystemUUID = "" }, "system_uuid"},
+		{"uuid in capitals", func(f *HAFence) { f.SystemUUID = "4C4C4544-0042-5710-8052-B4C04F4D3332" }, "system_uuid"},
+		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
+		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
+		{"a system id of the redfish kind", func(f *HAFence) { f.SystemID = "vm1" }, "system_id"},
+		{"no node", func(f *HAFence) { f.Node = "" }, "node"},
+		{"node with a slash", func(f *HAFence) { f.Node = "a/b" }, "node"},
+		{"node with dots", func(f *HAFence) { f.Node = ".." }, "node"},
+		{"node too long", func(f *HAFence) { f.Node = strings.Repeat("a", 64) }, "node"},
+		{"no vmid", func(f *HAFence) { f.VMID = 0 }, "vmid"},
+		{"vmid below 100", func(f *HAFence) { f.VMID = 99 }, "vmid"},
+		{"vmid too big", func(f *HAFence) { f.VMID = 1000000000 }, "vmid"},
+		{"port too big", func(f *HAFence) { f.Port = 70000 }, "port"},
+		{"port negative", func(f *HAFence) { f.Port = -1 }, "port"},
+		{"ca outside the folder", func(f *HAFence) { f.CAFile = "/etc/ssl/ca.pem" }, "ca_file"},
+		{"user without a realm", func(f *HAFence) { f.User = "fence!osbc" }, "user"},
+		{"user without a token name", func(f *HAFence) { f.User = "fence@pve" }, "user"},
+		{"user with a space", func(f *HAFence) { f.User = "fence@pve!os bc" }, "user"},
+		{"user with an equal sign", func(f *HAFence) { f.User = "fence@pve!os=bc" }, "user"},
+		{"no user", func(f *HAFence) { f.User = "" }, "user"},
+		{"credentials outside the folder", func(f *HAFence) { f.CredentialsFile = "/tmp/x" }, "credentials_file"},
+		{"address on the service link", func(f *HAFence) { f.Address = "192.0.2.60" }, "management network"},
+		{"address of this node", func(f *HAFence) { f.Address = "10.0.0.5" }, "not an address of this node"},
+	} {
+		cfg := withHAOwn()
+		cfg.HA.Fence = proxmoxFence()
+		c.mut(cfg.HA.Fence)
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestOtherMethodsRefuseTheProxmoxFields(t *testing.T) {
+	for name, mut := range map[string]func(*HAFence){
+		"node": func(f *HAFence) { f.Node = "pve1" },
+		"vmid": func(f *HAFence) { f.VMID = 101 },
+	} {
+		cfg := withHAOwn()
+		mut(cfg.HA.Fence)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted with ipmi", name)
+		}
+		cfg = withHAOwn()
+		cfg.HA.Fence = redfishFence()
+		mut(cfg.HA.Fence)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted with redfish", name)
+		}
+	}
+}

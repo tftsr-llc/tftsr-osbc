@@ -333,3 +333,40 @@ func TestAnOlderRuntimeWithNoMethodIsIPMI(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTheRuntimeOfAProxmoxFenceCarriesItsFields(t *testing.T) {
+	c := fullConfig(t)
+	c.HA.Fence = &config.HAFence{Method: "proxmox", Address: c.HA.Fence.Address, Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := rt.Fence
+	if f == nil || f.Method != "proxmox" || f.Node != "pve1" || f.VMID != 101 || f.Port != 8006 || f.SystemUUID != "4c4c4544-0042-5710-8052-b4c04f4d3332" || f.SystemGUID != "" || f.SystemID != "" {
+		t.Fatalf("%+v", f)
+	}
+	b, _ := rt.Marshal()
+	if _, err := ParseRuntime(strings.NewReader(string(b))); err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*RuntimeFence){
+		"no uuid":             func(f *RuntimeFence) { f.SystemUUID = "" },
+		"bad node":            func(f *RuntimeFence) { f.Node = "a/b" },
+		"no node":             func(f *RuntimeFence) { f.Node = "" },
+		"bad vmid":            func(f *RuntimeFence) { f.VMID = 5 },
+		"bad port":            func(f *RuntimeFence) { f.Port = 99999 },
+		"bad ca":              func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
+		"a guid":              func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
+		"a system id":         func(f *RuntimeFence) { f.SystemID = "vm1" },
+		"a bare user":         func(f *RuntimeFence) { f.User = "fence" },
+		"redfish with a vmid": func(f *RuntimeFence) { f.Method, f.SystemID, f.User = "redfish", "vm1", "fence" },
+	} {
+		r := rt
+		ff := *rt.Fence
+		mut(&ff)
+		r.Fence = &ff
+		if err := r.check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

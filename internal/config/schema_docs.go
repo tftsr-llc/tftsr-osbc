@@ -812,20 +812,20 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `{"method": "ipmi", "address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/fence.cred", "system_guid": "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}`,
 	},
 	"ha.fence.method": {
-		Help:    "How the peer is powered off: ipmi (the peer's BMC, over IPMI; needs system_guid) or redfish (the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine; needs system_id and system_uuid; the certificate is always verified).",
+		Help:    "How the peer is powered off: ipmi (the peer's BMC, over IPMI; needs system_guid), redfish (the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine; needs system_id and system_uuid) or proxmox (the peer is a Proxmox VE virtual machine, stopped through the Proxmox API; needs node, vmid, user and system_uuid). The certificate is always verified.",
 		Example: `"redfish"`,
-		Choices: []string{"ipmi", "redfish"},
+		Choices: []string{"ipmi", "redfish", "proxmox"},
 	},
 	"ha.fence.address": {
-		Help:    "The address of the peer's BMC (ipmi) or Redfish endpoint (redfish), in the management network, not an address of this node or the peer's own. For redfish the endpoint's certificate must name this address.",
+		Help:    "The address of the peer's BMC (ipmi), Redfish endpoint (redfish) or Proxmox VE API host (proxmox), in the management network, not an address of this node or the peer's own. For redfish and proxmox the certificate must name this address.",
 		Example: `"192.0.2.50"`,
 	},
 	"ha.fence.user": {
-		Help:    "The BMC user name. ipmi: 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit (the IPMI limit). redfish: the same, up to 64, and @ as well.",
+		Help:    "The BMC user name. ipmi: 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit (the IPMI limit). redfish: the same, up to 64, and @ as well. proxmox: the API token id as Proxmox writes it, user@realm!tokenname (for example fence@pve!osbc).",
 		Example: `"fence"`,
 	},
 	"ha.fence.credentials_file": {
-		Help:    "The file with the BMC password, directly in /etc/osbc-ha/ (only root reads it, mode 0600), the password alone on one line with no spaces (up to 20 bytes for ipmi, 127 for redfish). A path only: the configuration never holds a password.",
+		Help:    "The file with the BMC password (proxmox: the API token secret, the UUID Proxmox shows once when the token is created), directly in /etc/osbc-ha/ (only root reads it, mode 0600), the password alone on one line with no spaces (up to 20 bytes for ipmi, 127 for redfish and proxmox). A path only: the configuration never holds a password.",
 		Example: `"/etc/osbc-ha/fence.cred"`,
 	},
 	"ha.fence.system_guid": {
@@ -833,7 +833,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
 	},
 	"ha.fence.port": {
-		Help:    "redfish only: the HTTPS port of the Redfish endpoint. 443 when left out. Plain HTTP is never used.",
+		Help:    "redfish and proxmox: the HTTPS port of the Redfish endpoint (443 when left out) or of the Proxmox VE API (8006 when left out). Plain HTTP is never used.",
 		Example: `8443`,
 	},
 	"ha.fence.system_id": {
@@ -841,12 +841,20 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"System.Embedded.1"`,
 	},
 	"ha.fence.system_uuid": {
-		Help:    "redfish only: the UUID property of the peer's system (read it from /redfish/v1/Systems/<id>), in lower case. The fence refuses to power off a system that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret.",
+		Help:    "redfish and proxmox: the identity of the peer, in lower case. redfish: the UUID property of the peer's system (read it from /redfish/v1/Systems/<id>). proxmox: the SMBIOS UUID of the peer's VM, the uuid= part of the smbios1 line of `qm config <vmid>`. The fence refuses to power off a system that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret.",
 		Example: `"4c4c4544-0042-5710-8052-b4c04f4d3332"`,
 	},
 	"ha.fence.ca_file": {
-		Help:    "redfish only: a PEM file, directly in /etc/osbc-ha/, with the certificate authority that signed the endpoint's certificate (or the endpoint's own certificate). Left out, the system's trusted roots are used. The certificate is always verified; there is no way to switch that off.",
+		Help:    "redfish and proxmox: a PEM file, directly in /etc/osbc-ha/, with the certificate authority that signed the endpoint's certificate (or the endpoint's own certificate: Proxmox's default certificate is self-signed, so upload its CA or the node certificate here). Left out, the system's trusted roots are used. The certificate is always verified; there is no way to switch that off.",
 		Example: `"/etc/osbc-ha/redfish-ca.pem"`,
+	},
+	"ha.fence.node": {
+		Help:    "proxmox only: the name of the Proxmox node the peer's VM runs on, as the Proxmox web interface lists it (letters, digits and dashes).",
+		Example: `"pve1"`,
+	},
+	"ha.fence.vmid": {
+		Help:    "proxmox only: the id of the peer's VM in Proxmox (100 or more). The fence stops this VM only if its SMBIOS UUID is system_uuid, so a wrong or re-used id cannot stop another machine. The API token needs the VM.PowerMgmt and VM.Audit privileges on /vms/<vmid> and nothing else.",
+		Example: `101`,
 	},
 	"ha.on_fence_failure": {
 		Help:    "What a standby does when it cannot fence the peer: hold (it waits and alarms, safe from two active nodes) or promote (it takes over anyway, with the risk of two nodes active at once). There is no default; it is a decision for each site.",
