@@ -137,7 +137,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `10`,
 	},
 	"trunks[].max_calls": {
-		Help:    "The most calls the SBC holds to this trunk at once. 0 means no cap. A call over the cap is refused with 503 before anything is sent to the trunk. This is separate from the flood limits, which count requests a second.",
+		Help:    "The most calls the SBC holds to this trunk at once. 0 means no cap. A call over the cap is refused with 503 before anything is sent to the trunk. This is separate from the flood limits, which count requests a second. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is never refused by it: where the call has another trunk to go to it goes there, and on the last it exceeds the cap.",
 		Example: `200`,
 	},
 	"trunks[].max_replay_body": {
@@ -153,7 +153,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `true`,
 	},
 	"trunks[].max_cps": {
-		Help:    "The most new calls a second to this trunk (a token bucket refilled this many a second). 0 means no limit, maximum 10000. A call over the limit is refused with 503; emergency calls are never refused by it.",
+		Help:    "The most new calls a second to this trunk (a token bucket refilled this many a second). 0 means no limit, maximum 10000. A call over the limit is refused with 503; emergency calls, and calls to an emergency number from a trusted source, are never refused by it.",
 		Example: `50`,
 	},
 	"trunks[].cps_burst": {
@@ -183,7 +183,7 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"keep", "rewrite"},
 	},
 	"routes": {
-		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first.",
+		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is always routed: the trunk a route names for it is tried first, then every other trunk. Write a route for 911 so that the choice is yours; the configuration warns when there is none.",
 		Example: `[{"name": "local-911", "prefix": "911", "trunk": "carrier-a"}]`,
 	},
 	"routes[].name": {
@@ -285,7 +285,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"gateway1.example.net"`,
 	},
 	"routing": {
-		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call.",
+		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call. A rule cannot make a call to an emergency number from a trusted source fail by leaving it out or limiting it to some trunks: such a call that no rule takes goes to every trunk, and one a rule takes moves on, after the rule's destinations, to the other trunks.",
 		Example: `[{"name": "emergency-out", "prefix": "911", "to": ["carrier-a", "carrier-b"]}]`,
 	},
 	"routing[].name": {
@@ -293,7 +293,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"emergency-out"`,
 	},
 	"routing[].from_trunks": {
-		Help:    "Limits the rule to calls from these trunks (up to 32). With neither from_trunks nor from_rules the rule takes a call from anywhere.",
+		Help:    "Limits the rule to calls from these trunks (up to 32). With neither from_trunks nor from_rules the rule takes a call from anywhere. A call to an emergency number from another source still gets through (to every trunk).",
 		Example: `["carrier-a"]`,
 	},
 	"routing[].from_rules": {
@@ -494,7 +494,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `{"numbers": ["911"], "max_invite_per_sec": 500, "trusted_from": "trunks"}`,
 	},
 	"emergency.numbers": {
-		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them.",
+		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them. A trusted source (a trunk's address or an allowed source) may always dial 911 and these numbers: no routing rule, route gap, flood limit or trunk cap refuses the call (licensing is unchanged: the emergency class with its markers, caps of its own and preemption still needs the nena entitlement).",
 		Example: `["911", "112"]`,
 	},
 	"emergency.max_invite_per_sec": {

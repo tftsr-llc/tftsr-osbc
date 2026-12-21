@@ -563,6 +563,9 @@ func (c Config) Validate() error {
 	if len(c.Routes) > MaxRoutes {
 		return bad("more than %d routes", MaxRoutes)
 	}
+	if err := c.validateEmergencyNet(); err != nil {
+		return err
+	}
 	trunks := map[string]bool{}
 	for _, t := range c.Trunks {
 		if err := t.validate(); err != nil {

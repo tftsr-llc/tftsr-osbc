@@ -52,7 +52,7 @@ A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]`
 
 A rule needs a `prefix`, a `pattern`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
 
-**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix.
+**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number.
 
 The source of a call is known by its address (not its transport), so:
 
