@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 )
@@ -267,7 +268,7 @@ func checkPair(p *PairStatus) error {
 	default:
 		return bad("the switchover")
 	}
-	if c := p.LastChange; c != nil && (c.Time.IsZero() || len(c.Reason) > maxPairReason || strings.ContainsFunc(c.Reason, func(r rune) bool { return r < 0x20 || r == 0x7f })) {
+	if c := p.LastChange; c != nil && (c.Time.IsZero() || len(c.Reason) > maxPairReason || strings.ContainsFunc(c.Reason, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })) {
 		return bad("the last change")
 	}
 	return nil

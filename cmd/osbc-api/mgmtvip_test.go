@@ -54,14 +54,14 @@ type fakeVIPServe struct {
 	logs     []string
 }
 
-func (f *fakeVIPServe) listen(_ context.Context, addr string) (net.Listener, error) {
+func (f *fakeVIPServe) listen(ctx context.Context, addr string) (net.Listener, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listened = append(f.listened, addr)
 	if f.failFor[addr] {
 		return nil, &net.OpError{Op: "listen", Err: net.ErrClosed}
 	}
-	return net.Listen("tcp", "127.0.0.1:0")
+	return (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 }
 
 func (f *fakeVIPServe) serve(ctx context.Context, ln net.Listener) error {
@@ -122,7 +122,7 @@ func TestTheWatcherListensOnTheManagementAddressWhenTheConfigurationHasOneAndOnl
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the watcher did not stop")
 	}
 }

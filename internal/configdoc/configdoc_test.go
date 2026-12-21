@@ -66,7 +66,7 @@ func full() config.Config {
 		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
 	}
 	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
-		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
+		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, ManagementVIP: "10.0.0.20/24", Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
@@ -1056,5 +1056,17 @@ func TestARedfishFenceRoundTrips(t *testing.T) {
 	}
 	if !reflect.DeepEqual(res.Config.HA.Fence, c.HA.Fence) {
 		t.Errorf("%+v", res.Config.HA.Fence)
+	}
+}
+
+// The golden document of the format before the management address of a pair existed still imports, and leaves it empty.
+func TestAnExportMadeBeforeTheManagementVIPStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_mgmtvip.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.HA == nil || res.Config.HA.ManagementVIP != "" {
+		t.Fatalf("%v %+v", err, res.Config.HA)
 	}
 }

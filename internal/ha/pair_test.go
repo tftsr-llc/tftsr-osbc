@@ -257,3 +257,12 @@ func TestAnUnchangedPairIsNotWrittenAgainForTheAgeOfAHeartbeatAlone(t *testing.T
 		t.Error("the file was written again for the age of a heartbeat: that is a sync of a disk at every step")
 	}
 }
+
+func TestAReasonWithHiddenControlCharactersIsRefused(t *testing.T) {
+	for _, r := range []string{"a‮b", "a\u0085b", "a⁦b"} {
+		if err := checkPair(&PairStatus{Peer: PairPeer{Role: "unknown", Quiesced: "unknown"}, Switchover: PairSwitch{State: "idle"},
+			LastChange: &PairChange{Time: time.Now(), Reason: r}}); err == nil {
+			t.Errorf("%q accepted", r)
+		}
+	}
+}
