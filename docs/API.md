@@ -39,6 +39,7 @@ audited.
 - **Who may do what is checked in the store**, not only by the route: creating, resetting, demoting, deleting users, issuing, listing and
   revoking tokens need `users.manage` (and a finished password change), and the actor must hold the role it hands out and the role of the
   user it touches. `auth.System` is the principal of the installer and of commands run on the host.
+- **Single sign-on** (OpenID Connect, LDAP/AD: [SSO.md](SSO.md)): a user the provider vouches for gets a session with the role the provider's groups map to, named `oidc:<user>` or `ldap:<user>`, not stored in the user store, with no password and no API token here. Local users and the local administrator always work.
 - The users and tokens are one file (`/var/lib/osbc/auth/auth.json`, mode 0600, directory 0700, written by temporary file and rename)
   owned by one process at a time (a lock file); a link, a file others can use or a file with an invalid entry is refused.
 
@@ -50,7 +51,7 @@ Fixed roles first (custom roles later), each a set of permissions; a route names
 | --- | --- |
 | `viewer` | read the running configuration, the status, the counters |
 | `operator` | viewer, and edit the candidate configuration (not commit it); see which calls are recorded (`recordings.read`) |
-| `admin` | operator, commit and roll back the configuration, manage users and tokens, read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`) |
+| `admin` | operator, commit and roll back the configuration, manage users and tokens, set up single sign-on (`sso.manage`), read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`) |
 | `auditor` | read the audit log and verify it, and see whether the SBC is quiesced; nothing else |
 
 An administrator cannot remove the last administrator, cannot raise a user above their own role, and cannot read another user's tokens.
@@ -178,11 +179,16 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/openapi.json` | nothing | the document; its `externalDocs.url` is the offer of the source |
 | `GET /v1/source` | nothing | the server's version and the offer of its source (`source.license`, `source.url`; AGPL-3.0-only, section 13): every user is offered it, whatever the role, a forced password change or no login at all |
 | `POST /v1/login` | nothing | `{username, password}` gives `{token, expires, role, must_change_password}`; audited |
-| `POST /v1/logout`, `GET /v1/me` | a token | `me` says who the token is and its permissions |
+| `POST /v1/logout`, `GET /v1/me` | a token | `me` says who the token is and its permissions (and `realm`, `oidc` or `ldap`, for a user who signed in through single sign-on) |
+| `GET /v1/sso/providers` | nothing | the sign-ins that are on besides the local one (`providers`: `id` oidc or ldap, `name`), for the login page |
+| `GET /v1/sso/oidc/start`, `GET /v1/sso/oidc/callback` | nothing | the browser's way through an OpenID Connect sign-in: 302 to the provider with the cookie `osbc_sso`; the callback (query `state`, `code`) answers 302 to `/#sso=<one-time code>` or `/#sso_error=<denied, no_role, unavailable, disabled, busy, failed>`; the callback is audited |
+| `POST /v1/sso/exchange` | nothing | `{code}` gives `{token, expires, role, must_change_password}` like a login; the code works once, for 60 s; 401 `invalid_code`; audited |
+| `POST /v1/sso/ldap/login` | nothing | `{username, password}` as `login`, checked at the directory: 401 `invalid_credentials`, 403 `no_role`, 429 `locked` (counted like local logins), 503 `sso_unavailable`, 404 when LDAP is off; audited |
+| `GET /v1/sso/settings`, `PUT /v1/sso/settings`, `POST /v1/sso/test` | `sso.manage` (admin) | the settings (`oidc`, `ldap`, `secret_dir`; secrets are file names only, a field that is not a setting is refused), replaced as a whole (ends the sessions of single sign-on; 400 `invalid` names the mistake); `test` with `{provider: oidc or ldap}` gives `{ok, message}` without logging anyone in; all audited. See [SSO.md](SSO.md) |
 | `POST /v1/password` | a session token (also while the password must be changed) | `{old_password, new_password}` gives a new session; ends the user's other sessions and API tokens |
 | `GET /v1/status` | `status.read` | version and time, the host license (`license`, when known: `state` free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked, `edition`, `max_sessions` or `unlimited`, dates, `updates_until` and a `notice` for the states that need one, and `time_sources` (`state` unexpected, missing or not_checked, and `offending`, the directives of the chrony configuration that name a source that is not allowed; present only for a license that depends on the clock, and only when something is wrong), `clock` (`mode` ok, rollback or locked, `behind_seconds`, `grace_used_seconds`, `since`, `grace_ends`, `tampered`, `no_lock` (the clock decides no licensed feature on this host, because the license is perpetual or there is nothing licensed to take: nothing is switched off, and there is no `grace_ends`), `acked_at`, `acked_by`; present while the clock is not fine or was acknowledged; see [LICENSING.md](LICENSING.md#clock-rollback))), audit forwarding and rotation, and `source` (`source.license` `AGPL-3.0-only` and `source.url`, as `GET /v1/source` gives it) |
 | `POST /v1/license/clock/ack` | `license.manage` (admin) | asks for a clock rollback (or a lock, or a grace that was used) to be acknowledged (202); 409 `nothing_to_acknowledge` when the clock is fine and no grace is used, 404 when the host has no guard, 503 `license_state_unknown` while the published license state is stale or missing, 429 within 30 s of the last request; audited with the mode and `behind_seconds`; carried out within a minute by the root publisher |
-| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | |
+| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | the list has `users` and `external` (users of single sign-on seen since the service started, with `realm`, `role` and `role_source`); a name with a colon is an external user: 409 `external_user` |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/metrics` | `status.read` | the state of the SBC as Prometheus metrics (text, not JSON); see [MONITORING.md](MONITORING.md) |
 | `GET /v1/maintenance` | `maintenance.read` (every role) | whether the SBC is quiesced: `state` (`in-service`, `quiescing`, `drained`, `not-in-effect`), `code`, `since`, `calls` (absent when not known), `checked_at`, `detail`; 404 on a host without maintenance (with a helper that cannot be asked, the state is still shown and quiesce and cancel answer 404); see [MAINTENANCE.md](MAINTENANCE.md) |

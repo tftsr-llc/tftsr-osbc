@@ -36,6 +36,10 @@ The page shows what the role may do; the service decides. Every action also need
 
 **Metrics** (`status.read`): the Prometheus text of `GET /v1/metrics`, read at most 2 MB, at most 2000 families and 20000 samples, shown as a table with a filter, and three cards (API, signalling, media relay: "up", "down", or "not reported", never a guess).
 
+## Built: single sign-on
+
+The login page offers "Sign in with <name>" (OpenID Connect) and a choice of the directory (LDAP) when the service says they are on; the local login is always there. An OpenID Connect sign-in ends at the page with a one-time code in the address fragment, which the page removes at once and trades with a POST for the session: the token is never in an address. The administrator's page **Single sign-on** (`sso.manage`) has every setting with a plain-language line, role maps as `value => role` lines, and Test buttons; secrets are never typed, only the names of the files that hold them. Users who sign in this way are listed on the users page as external, and have no password form on the account page. See [SSO.md](SSO.md).
+
 ## Open
 
 SIP/RTP trace and CDR have no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting; CDR records are not built: ROADMAP, EMERGENCY.md); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).
