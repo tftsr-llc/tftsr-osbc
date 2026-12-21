@@ -166,6 +166,12 @@ export async function usersView(ctx) {
   body.push(h('h2', null, 'Users'));
   if (u.status !== 200 || !u.body) body.push(notice('error', errorText(u.status, u.body)));
   else body.push(table(['Name', 'Role', 'Password', 'Created', 'Password changed', ''], listOf(u.body.users).map(x => userRow(ctx, x, msg)), 'No users.'));
+  const external = u.status === 200 && u.body ? listOf(u.body.external) : [];
+  if (external.length) {
+    body.push(h('h3', null, 'Signed in through a provider'),
+      h('p', { class: 'help' }, 'These users are not kept here: they sign in at OpenID Connect or a directory, and their role comes from their groups there. A change of role is made in the settings of single sign-on or at the provider. The list is of those who signed in since the service started.'),
+      table(['Name', 'Provider', 'Role', 'Role came from', 'Last signed in'], external.map(x => h('tr', null, h('td', null, plain(x.name)), h('td', null, plain(x.realm)), h('td', null, plain(x.role)), h('td', { class: 'wrap' }, plain(x.role_source)), h('td', null, formatTime(x.last_login)))), 'Nobody.'));
+  }
   const addUser = h('div', null, h('h3', null, 'Add a user'), createUserForm(ctx, msg));
   body.push(h('h2', null, 'API tokens'));
   if (t.status !== 200 || !t.body) body.push(notice('error', errorText(t.status, t.body)));

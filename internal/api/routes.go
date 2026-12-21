@@ -39,6 +39,8 @@ type MeResponse struct {
 	Kind               string            `json:"kind"`
 	MustChangePassword bool              `json:"must_change_password"`
 	Permissions        []auth.Permission `json:"permissions"`
+	// Realm is "oidc" or "ldap" for a user who signed in through single sign-on, and absent for a local user.
+	Realm string `json:"realm,omitempty"`
 }
 
 // PasswordRequest is the body of POST /v1/password.
@@ -73,6 +75,8 @@ type UserResetRequest struct {
 // UsersResponse lists the users.
 type UsersResponse struct {
 	Users []auth.UserInfo `json:"users"`
+	// External are the users of single sign-on seen since the service started (they are not in the user store: their role comes from the provider).
+	External []auth.ExternalInfo `json:"external"`
 }
 
 // TokenCreateRequest is the body of POST /v1/tokens. Owner defaults to the caller.
@@ -296,12 +300,15 @@ func (s *Server) logout(c *Call) (any, error) {
 }
 
 func (s *Server) me(c *Call) (any, error) {
-	return MeResponse{Name: c.P.Name, Role: c.P.Role, Kind: c.P.Kind, MustChangePassword: c.P.MustChange, Permissions: c.P.Role.Permissions()}, nil
+	return MeResponse{Name: c.P.Name, Role: c.P.Role, Kind: c.P.Kind, MustChangePassword: c.P.MustChange, Permissions: c.P.Role.Permissions(), Realm: c.P.Realm}, nil
 }
 
 func (s *Server) changePassword(c *Call) (any, error) {
 	if c.P.Kind != "session" {
 		return nil, errf(http.StatusForbidden, "forbidden", "an API token cannot change a password")
+	}
+	if c.P.Realm != "" {
+		return nil, errf(http.StatusForbidden, "external_user", "this account is managed by the sign-in provider: the password is changed there")
 	}
 	req := c.Body.(*PasswordRequest)
 	c.Target(c.P.Name)
@@ -427,7 +434,11 @@ func (s *Server) usersList(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return UsersResponse{Users: us}, nil
+	ext, err := s.deps.Auth.ExternalUsers(c.P)
+	if err != nil {
+		return nil, err
+	}
+	return UsersResponse{Users: us, External: ext}, nil
 }
 
 func (s *Server) userCreate(c *Call) (any, error) {
@@ -447,10 +458,21 @@ type UserCreatedResponse struct {
 	MustChangePassword bool      `json:"must_change_password"`
 }
 
+// externalName refuses a user of single sign-on where a local user is meant: their role and their account are the provider's.
+func externalName(name string) error {
+	if strings.Contains(name, ":") {
+		return errf(http.StatusConflict, "external_user", "that user signs in through a provider: its role comes from the provider's groups, and it has no password here")
+	}
+	return nil
+}
+
 func (s *Server) userPatch(c *Call) (any, error) {
 	req := c.Body.(*UserPatchRequest)
 	name := c.R.PathValue("name")
 	c.Target(s.safeTarget(name))
+	if err := externalName(name); err != nil {
+		return nil, err
+	}
 	c.Note("role", audit.SafeText(string(req.Role), 32))
 	return nil, s.deps.Auth.SetRole(c.P, name, req.Role)
 }
@@ -459,12 +481,18 @@ func (s *Server) userReset(c *Call) (any, error) {
 	req := c.Body.(*UserResetRequest)
 	name := c.R.PathValue("name")
 	c.Target(s.safeTarget(name))
+	if err := externalName(name); err != nil {
+		return nil, err
+	}
 	return nil, s.deps.Auth.ResetPassword(c.P, name, req.Password)
 }
 
 func (s *Server) userDelete(c *Call) (any, error) {
 	name := c.R.PathValue("name")
 	c.Target(s.safeTarget(name))
+	if err := externalName(name); err != nil {
+		return nil, err
+	}
 	return nil, s.deps.Auth.DeleteUser(c.P, name)
 }
 

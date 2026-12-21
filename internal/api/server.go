@@ -104,7 +104,8 @@ type Call struct {
 	Token  string // the bearer token of this request
 
 	srv       *Server
-	skipAudit bool // the call changed nothing and is not worth a record (a logout by an API token)
+	skipAudit bool   // the call changed nothing and is not worth a record (a logout by an API token)
+	failed    string // set by a handler that answered with a redirect but whose call failed: the audit record says so
 	actor     string
 	role      string
 	target    string
@@ -118,6 +119,9 @@ func (c *Call) Note(k, v string) {
 	}
 	c.detail[k] = v
 }
+
+// Fail says the call failed although the handler answers normally (a redirect to the login page with a reason): the audit record is a denial.
+func (c *Call) Fail(reason string) { c.failed = reason }
 
 // Target names what the call is about in the audit record.
 func (c *Call) Target(t string) { c.target = t }
@@ -216,6 +220,8 @@ type Deps struct {
 	Switchover func(ctx context.Context) error
 	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
 	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
+	// SSO, when set, is single sign-on (internal/sso): the sign-in routes and the settings routes use it; nil serves a login page with no provider.
+	SSO SSO
 	// Recorder, when set, gives the recording client (docs/SIPREC.md) that the recordings routes ask, or nil when the running configuration has no siprec
 	// section (it is asked for each request: the configuration changes while the service runs).
 	Recorder func() Recorder
@@ -417,7 +423,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -861,13 +867,25 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		if rt.Audited && !c.skipAudit {
-			if aerr := s.record(c, rt, audit.ResultOK, ""); aerr != nil && rt.Method != http.MethodGet && !rt.RestoresService {
+			result, why := audit.ResultOK, ""
+			if c.failed != "" {
+				result, why = audit.ResultDenied, c.failed
+			}
+			if aerr := s.record(c, rt, result, why); aerr != nil && rt.Method != http.MethodGet && !rt.RestoresService {
 				writeError(w, errf(http.StatusInternalServerError, "audit_failed", "the request was carried out but could not be recorded"))
 				return
 			}
 		}
 		if res == nil {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if rd, ok := res.(Redirect); ok {
+			for _, ck := range rd.Cookies {
+				http.SetCookie(w, ck)
+			}
+			w.Header().Set("Location", rd.Location)
+			w.WriteHeader(http.StatusFound)
 			return
 		}
 		if t, ok := res.(Text); ok {
@@ -886,14 +904,14 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 func (s *Server) record(c *Call, rt Route, result, why string) error {
 	// before anything is throttled: a lock and a change of users are alarms, whether or not the audit line is written
 	switch {
-	case (rt.OperationID == "login" || rt.OperationID == "password.change") && result != audit.ResultOK && why == "locked":
+	case (isLoginOp(rt.OperationID) || rt.OperationID == "password.change") && result != audit.ResultOK && why == "locked":
 		s.authAl.noteLocked(s.deps.Now())
 	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "tokens.create"):
 		// (an API token is a way in that outlives a session: its owner and role are in the alarm; its label and id are in the audit log)
 		s.authAl.noteChange(s.deps.Now(), rt.OperationID, c.actor, c.target, c.detail["role"])
 	}
 	switch {
-	case result != audit.ResultOK && rt.OperationID == "login":
+	case result != audit.ResultOK && isLoginOp(rt.OperationID):
 		if !s.admit(&s.logins, c.Source) {
 			return nil
 		}
@@ -936,6 +954,11 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		s.deps.Logf("api: audit failed: %v", err)
 	}
 	return err
+}
+
+// isLoginOp says whether the operation is a way to get a session: a failure of one is counted with the failed logins.
+func isLoginOp(id string) bool {
+	return id == "login" || id == "sso.ldap.login" || id == "sso.exchange" || id == "sso.oidc.callback"
 }
 
 func nonEmpty(a, b string) string {

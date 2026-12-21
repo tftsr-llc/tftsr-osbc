@@ -8,7 +8,8 @@ import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
 import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
-import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine } from './lib.js';
+import { ssoView } from './sso.js';
+import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine, parseSsoHash, ssoReasonText, loginProviders } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
 const THEME_KEY = 'osbc.theme';
@@ -115,18 +116,21 @@ function themeButton() {
 
 // ---- views
 
-function loginView(message) {
+async function loginView(message) {
   const user = h('input', { type: 'text', id: 'u', name: 'username', autocomplete: 'username', required: true, autofocus: true });
   const pass = h('input', { type: 'password', id: 'p', name: 'password', autocomplete: 'current-password', required: true });
   const err = h('p', { class: 'error', role: 'alert' }, message || '');
   err.hidden = !message;
   const btn = h('button', { type: 'submit' }, 'Log in');
+  const how = h('select', { id: 'how', name: 'how' }, h('option', { value: 'local' }, 'Local account'));
+  const howField = h('div', { class: 'field' }, h('label', { for: 'how' }, 'Sign in with'), how);
+  howField.hidden = true;
   const form = h('form', {
     class: 'panel', on: {
       submit: async ev => {
         ev.preventDefault();
         btn.disabled = true;
-        const r = await api('POST', '/v1/login', {}, { username: user.value, password: pass.value });
+        const r = how.value === 'ldap' ? await api('POST', '/v1/sso/ldap/login', {}, { username: user.value, password: pass.value }) : await api('POST', '/v1/login', {}, { username: user.value, password: pass.value });
         pass.value = '';
         if (r.status === 200 && r.body && typeof r.body.token === 'string') {
           saveSession(r.body.token, r.body.expires);
@@ -138,8 +142,21 @@ function loginView(message) {
         btn.disabled = false;
       },
     },
-  }, err, h('label', { for: 'u' }, 'User name'), user, h('label', { for: 'p' }, 'Password'), pass, btn);
-  mount(h('div', { class: 'login' }, h('div', { class: 'box' }, h('img', { src: '/ui/logo-horizontal.svg', alt: 'TFTSR', class: 'logo-on-light' }), h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR', class: 'logo-on-dark' }), form, h('p', null, themeButton()))));
+  }, err, howField, h('label', { for: 'u' }, 'User name'), user, h('label', { for: 'p' }, 'Password'), pass, btn);
+  const sso = h('div', { class: 'sso' });
+  mount(h('div', { class: 'login' }, h('div', { class: 'box' }, h('img', { src: '/ui/logo-horizontal.svg', alt: 'TFTSR', class: 'logo-on-light' }), h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR', class: 'logo-on-dark' }), form, sso, h('p', null, themeButton()))));
+  // The other ways to sign in are offered when the service says they are on; the local login works without them.
+  const my = state.epoch; // after the mount: a page drawn later makes this answer out of date
+  const pr = await api('GET', '/v1/sso/providers', {});
+  if (my !== state.epoch || pr.status !== 200) return;
+  for (const p of loginProviders(pr.body)) {
+    if (p.id === 'oidc') {
+      sso.append(h('button', { type: 'button', class: 'secondary', on: { click: () => location.assign('/v1/sso/oidc/start') } }, `Sign in with ${p.name}`));
+    } else {
+      how.append(h('option', { value: 'ldap' }, p.name));
+      howField.hidden = false;
+    }
+  }
 }
 
 function shell(current, content) {
@@ -288,8 +305,7 @@ function accountView() {
     h('h1', null, 'Account'),
     forced ? h('p', { class: 'notice warn', role: 'status' }, 'You must change your password before you can use anything else.') : null,
     h('dl', { class: 'kv' }, h('dt', null, 'User'), h('dd', null, state.me.name), h('dt', null, 'Role'), h('dd', null, state.me.role), h('dt', null, 'Session ends'), h('dd', null, formatTime(state.expires))),
-    h('h2', null, 'Password'),
-    form,
+    state.me.realm ? h('p', { class: 'notice' }, 'This account signs in through a provider: its password and its role are managed there.') : [h('h2', null, 'Password'), form],
   ]);
 }
 
@@ -297,7 +313,7 @@ function accountView() {
 
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), sso: () => ssoView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);
@@ -333,7 +349,25 @@ async function route() {
   }
 }
 
+// The page is sent back from a sign-in at a provider with a one-time code (or a reason) in the fragment. The fragment is taken out of the address at once
+// (it is not kept in the history), and the code is traded for the session in a POST: the session token itself is never in an address.
+async function finishSso() {
+  const found = parseSsoHash(location.hash);
+  if (!found) return false;
+  history.replaceState(null, '', location.pathname);
+  endSession();
+  if (found.error) { loginView(ssoReasonText(found.error)); return true; }
+  const r = await api('POST', '/v1/sso/exchange', {}, { code: found.code });
+  if (r.status === 200 && r.body && typeof r.body.token === 'string') {
+    saveSession(r.body.token, r.body.expires);
+    go('#/dashboard');
+  } else {
+    loginView(errorText(r.status, r.body));
+  }
+  return true;
+}
+
 applyTheme();
 loadSession();
 window.addEventListener('hashchange', route);
-route();
+finishSso().then(done => { if (!done) route(); });

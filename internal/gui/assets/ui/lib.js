@@ -11,6 +11,7 @@ const PAGES = [
   { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
   { id: 'channels', title: 'Alerts and metrics', needs: 'files.manage' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
+  { id: 'sso', title: 'Single sign-on', needs: 'sso.manage' },
   { id: 'audit', title: 'Audit log', needs: 'audit.read' },
   { id: 'account', title: 'Account', needs: null },
 ];
@@ -462,6 +463,82 @@ export function activeAlarms(body) {
   if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'active')) return null;
   if (body.active === null) return [];
   return Array.isArray(body.active) ? body.active : null;
+}
+
+// ---- single sign-on
+
+// What the page is sent back with from a sign-in at a provider: a one-time code, or a short reason, in the fragment of the address (a fragment is
+// not sent to any server). Anything else is nothing.
+export function parseSsoHash(hash) {
+  if (typeof hash !== 'string') return null;
+  let m = hash.match(/^#sso=([A-Za-z0-9_-]{20,100})$/);
+  if (m) return { code: m[1] };
+  m = hash.match(/^#sso_error=([a-z_]{1,24})$/);
+  return m ? { error: m[1] } : null;
+}
+
+const SSO_REASONS = {
+  denied: 'The sign-in was refused. Try again, or sign in with a local account.',
+  no_role: 'You signed in, but none of your groups is given a role here. Ask an administrator.',
+  unavailable: 'The sign-in service could not be reached or did not answer as expected. Try again later, or sign in with a local account.',
+  disabled: 'That sign-in is not switched on.',
+  busy: 'Too many sign-ins were started from this address. Wait a minute and try again.',
+  failed: 'The sign-in failed. Try again, or sign in with a local account.',
+};
+
+export function ssoReasonText(code) {
+  return Object.hasOwn(SSO_REASONS, code) ? SSO_REASONS[code] : SSO_REASONS.failed;
+}
+
+const MAX_MAP_ENTRIES = 200;
+const MAX_MAP_KEY = 512;
+
+// A role map as the text of a box: one line for each value, "value => role".
+export function roleMapToText(map) {
+  if (map === null || typeof map !== 'object') return '';
+  return Object.entries(map).map(([k, v]) => `${k} => ${v}`).join('\n');
+}
+
+// The text of the box as a role map, or the first mistake. A value that is a name of a property of every object (__proto__) is only a key.
+export function textToRoleMap(text) {
+  const map = {};
+  const seen = new Set();
+  const lines = String(text === undefined || text === null ? '' : text).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === '') continue;
+    const at = line.lastIndexOf('=>');
+    if (at < 0) return { ok: false, error: `Line ${i + 1}: write the group or value, then " => ", then the role.` };
+    const key = line.slice(0, at).trim();
+    const role = line.slice(at + 2).trim();
+    if (key === '' || key.length > MAX_MAP_KEY) return { ok: false, error: `Line ${i + 1}: the group or value is empty or too long.` };
+    if (!ROLES.includes(role)) return { ok: false, error: `Line ${i + 1}: "${plain(role, 30)}" is not a role (${ROLES.join(', ')}).` };
+    if (seen.has(key)) return { ok: false, error: `Line ${i + 1}: that group or value is listed twice.` };
+    if (seen.size >= MAX_MAP_ENTRIES) return { ok: false, error: `At most ${MAX_MAP_ENTRIES} lines.` };
+    seen.add(key);
+    Object.defineProperty(map, key, { value: role, enumerable: true, writable: true, configurable: true });
+  }
+  return { ok: true, map };
+}
+
+export function splitWords(text) {
+  return typeof text === 'string' ? text.split(/\s+/).filter(Boolean) : [];
+}
+
+// The sign-ins the login page offers: the two it knows, each by a name that is text.
+export function loginProviders(body) {
+  const list = body && Array.isArray(body.providers) ? body.providers : [];
+  const out = [];
+  for (const p of list) {
+    if (!p || typeof p !== 'object' || (p.id !== 'oidc' && p.id !== 'ldap')) continue;
+    out.push({ id: p.id, name: plain(p.name, 60) || 'single sign-on' });
+  }
+  return out;
+}
+
+// The address the provider sends the browser back to, which is registered at the provider: this page's own origin, and only when it is https.
+export function callbackUrl(origin) {
+  return typeof origin === 'string' && /^https:\/\/[^/?#\s]+$/.test(origin) ? `${origin}/v1/sso/oidc/callback` : '';
 }
 
 // ---- files the page can upload, and fields that depend on the kind of link
