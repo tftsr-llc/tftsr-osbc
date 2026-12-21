@@ -41,7 +41,7 @@ func Lookup(rpc binrpc.RPC, callID string) (Request, error) {
 	var found []binrpc.Struct
 	for _, v := range values {
 		s, ok := v.(binrpc.Struct)
-		if !ok || s.String("callid") != callID || s.Int("state") != dialogConfirmed {
+		if !ok || s.String("call-id") != callID || s.Int("state") != dialogConfirmed {
 			continue
 		}
 		found = append(found, s)
