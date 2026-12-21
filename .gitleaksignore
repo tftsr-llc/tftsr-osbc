@@ -12,3 +12,5 @@ de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:gene
 de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:generic-api-key:454
 de35b74d9196c8379215d5f700bf2b378a8aba51:internal/hygiene/rpminputs_test.go:generic-api-key:455
 01e7e05cf43837e0164e5f7be43ceb7dc7284500:internal/render/topology_test.go:generic-api-key:13
+8a5be71893cb7c6bfe87aea25ca15e7b395eea86:internal/api/files_test.go:generic-api-key:297
+b5ff24a71e199de557bdb75236f9249b187390e6:internal/ha/proxmox_test.go:generic-api-key:22
