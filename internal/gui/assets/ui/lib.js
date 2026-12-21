@@ -9,6 +9,7 @@ const PAGES = [
   { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
   { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
   { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
+  { id: 'channels', title: 'Alerts and metrics', needs: 'files.manage' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
   { id: 'sso', title: 'Single sign-on', needs: 'sso.manage' },
   { id: 'audit', title: 'Audit log', needs: 'audit.read' },
@@ -538,4 +539,188 @@ export function loginProviders(body) {
 // The address the provider sends the browser back to, which is registered at the provider: this page's own origin, and only when it is https.
 export function callbackUrl(origin) {
   return typeof origin === 'string' && /^https:\/\/[^/?#\s]+$/.test(origin) ? `${origin}/v1/sso/oidc/callback` : '';
+}
+
+// ---- files the page can upload, and fields that depend on the kind of link
+
+// The key of a field in the schema from its place in the form: the numbers of list entries become "[]".
+export function schemaKey(path) {
+  let key = '';
+  for (const seg of path) {
+    if (typeof seg === 'number') key += '[]';
+    else key += key ? `.${seg}` : String(seg);
+  }
+  return key;
+}
+
+const FILE_FIELDS = {
+  'tls_contexts[].certificate_file': { area: 'tls', kind: 'certificate' },
+  'tls_contexts[].private_key_file': { area: 'tls', kind: 'key' },
+  'tls_contexts[].ca_file': { area: 'tls', kind: 'certificate' },
+  'tls_contexts[].ocsp_cert_files[]': { area: 'tls', kind: 'certificate' },
+  'i3_logging.signing.key': { area: 'tls', kind: 'key' },
+  'i3_logging.signing.cert': { area: 'tls', kind: 'certificate' },
+  'ha.fence.credentials_file': { area: 'ha', kind: 'secret' },
+};
+const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api' };
+
+// Whether a field names a file on the host that the page can upload, and where such a file goes (null when it is not one).
+export function fileField(key) {
+  return Object.hasOwn(FILE_FIELDS, key) ? { ...FILE_FIELDS[key] } : null;
+}
+
+// Where an uploaded file goes: under the name the field already has when it is in the folder, else the name of the chosen file made safe (and ending as its kind needs).
+export function uploadTarget(spec, current, chosen, suggested) {
+  const dir = AREA_DIRS[spec.area];
+  const nameRe = spec.area === 'tls' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/ : spec.area === 'ha' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/ : /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+  const kindEnds = spec.area === 'channels' ? ['key', 'certificate'].includes(spec.kind) : spec.area === 'tls';
+  const keep = typeof current === 'string' && current.startsWith(`${dir}/`) ? current.slice(dir.length + 1) : '';
+  const keepOk = keep && keep !== 'alarms.json' && nameRe.test(keep) && (!kindEnds || (spec.kind === 'key') === keep.endsWith('.key'));
+  if (keepOk) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
+  let base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
+  if (spec.area === 'tls' || (spec.area === 'channels' && kindEnds)) {
+    base = base.slice(0, 90);
+    if (spec.kind === 'key') base = `${base.replace(/\.(pem|crt|key)$/, '') || 'private'}.key`;
+    else {
+      if (!/\.(pem|crt)$/.test(base)) base = `${base.replace(/\.key$/, '') || 'certificate'}.pem`;
+    }
+  } else if (spec.area === 'ha') {
+    base = base.slice(0, 58) || 'credential';
+    if (!base.endsWith('.cred')) base += '.cred';
+  } else base = (base.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
+  return { area: spec.area, name: base, path: `${dir}/${base}` };
+}
+
+// What to say under a certificate field: until when it is valid, in words, and how worrying that is.
+export function certStatus(info, nowMs) {
+  if (!info) return null;
+  const end = typeof info.not_after === 'string' ? Date.parse(info.not_after) : NaN;
+  if (!Number.isFinite(end)) return { level: 'warn', text: 'the file is not a certificate this page can read' };
+  const days = (end - nowMs) / 86400000;
+  const date = new Date(end).toISOString().slice(0, 10);
+  if (days < 0) {
+    const n = Math.max(1, Math.round(-days));
+    return { level: 'bad', text: `EXPIRED ${n} day${n === 1 ? '' : 's'} ago (${date})` };
+  }
+  const n = Math.round(days);
+  if (days < 30) return { level: 'warn', text: `expires in ${n} day${n === 1 ? '' : 's'} (${date})` };
+  return { level: 'ok', text: `valid until ${date} (in ${n} days)` };
+}
+
+// Fields the form does not ask for: the MAC address of a link is not needed (the name of the NIC names it).
+export function hiddenField(key) {
+  return key === 'interfaces[].mac';
+}
+
+const KIND_FIELDS = {
+  'interfaces[].parent': 'vlan',
+  'interfaces[].vlan_id': 'vlan',
+  'interfaces[].members': 'bond',
+  'interfaces[].bond_mode': 'bond',
+};
+
+// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode).
+export function fieldVisible(key, obj) {
+  const kind = KIND_FIELDS[key];
+  return !kind || (obj && obj.kind === kind);
+}
+
+// The links a VLAN may run on: the other ones that are not VLANs.
+export function parentChoices(interfaces, self) {
+  return listOf(interfaces).filter(i => i && typeof i.name === 'string' && i.name !== '' && i.name !== self && i.kind !== 'vlan').map(i => i.name);
+}
+
+// The names of NICs to choose from: those of the host, and the one the configuration already has.
+export function nicChoices(hostLinks, current) {
+  const names = new Set(listOf(hostLinks).filter(i => i && i.kind === 'ethernet' && typeof i.name === 'string').map(i => i.name));
+  if (typeof current === 'string' && current !== '') names.add(current);
+  return [...names].sort();
+}
+
+// ---- the alarm and metric channels (the channels file)
+
+export const CHANNEL_TYPES = [
+  { id: 'otlp', title: 'OpenTelemetry (OTLP/HTTP): Grafana, Elastic and others through a collector' },
+  { id: 'influxdb', title: 'InfluxDB (v2)' },
+  { id: 'syslog', title: 'Syslog over TLS (RFC 5424)' },
+  { id: 'webhook', title: 'Webhook (HTTPS, signed)' },
+  { id: 'snmpv3', title: 'SNMPv3 traps' },
+];
+
+const TLS_FIELDS = [
+  { key: 'server_name', label: 'Server name', kind: 'text', help: 'The name the server\'s certificate must be valid for, when it is not the host in the address (the certificate is always checked; there is no way to switch that off).' },
+  { key: 'ca_file', label: 'CA certificate', kind: 'file', fileKind: 'certificate', help: 'The certificate authority that signs the server\'s certificate (PEM). Empty trusts the system\'s authorities.' },
+  { key: 'cert_file', label: 'Client certificate', kind: 'file', fileKind: 'certificate', help: 'The certificate this SBC presents to a server that asks for one (mutual TLS; PEM). Goes with the client key.' },
+  { key: 'key_file', label: 'Client key', kind: 'file', fileKind: 'key', help: 'The private key of the client certificate (PEM, not encrypted). It is kept on the SBC and never shown again.' },
+];
+const URL_FIELD = (what) => ({ key: 'url', label: 'URL', kind: 'text', placeholder: 'https://collector.example.org:4318', help: `${what} Always https; the certificate is always checked.` });
+const METRICS_FIELD = { key: 'metrics_every_seconds', label: 'Send the metrics every (seconds)', kind: 'int', help: 'Also sends the SBC\'s metrics (calls, media, memory, trunks, HA) to this channel this often: 10 to 3600. Empty or 0 sends alarms only.' };
+
+const CHANNEL_FIELDS = {
+  otlp: [URL_FIELD('The base address of the collector\'s OTLP/HTTP receiver (port 4318), for example an OpenTelemetry Collector that exports to Grafana, Tempo, Loki, Elastic (ECK) or any other backend.'),
+    { key: 'bearer_file', label: 'Bearer token', kind: 'file', fileKind: 'secret', help: 'A file with the token the collector expects in the Authorization header. Optional.' }, ...TLS_FIELDS, METRICS_FIELD],
+  influxdb: [URL_FIELD('The address of the InfluxDB 2 server.'),
+    { key: 'org', label: 'Organization', kind: 'text', help: 'The InfluxDB organization the data is written to.' },
+    { key: 'bucket', label: 'Bucket', kind: 'text', help: 'The bucket the alarm events (and the metrics, when asked for) are written to.' },
+    { key: 'token_file', label: 'API token', kind: 'file', fileKind: 'secret', help: 'A file with an InfluxDB API token that may write to the bucket.' }, ...TLS_FIELDS, METRICS_FIELD],
+  syslog: [{ key: 'addr', label: 'Address', kind: 'text', placeholder: 'logs.example.org:6514', help: 'The syslog server as host:port (TLS, RFC 5425; usually port 6514). Alarm events are sent as RFC 5424 messages.' }, ...TLS_FIELDS],
+  webhook: [URL_FIELD('Where each alarm event is posted as JSON.'),
+    { key: 'secret_file', label: 'Signing secret', kind: 'file', fileKind: 'secret', help: 'A file with the secret the SBC signs each post with (an HMAC the receiver can check). Optional.' },
+    { key: 'bearer_file', label: 'Bearer token', kind: 'file', fileKind: 'secret', help: 'A file with a token sent in the Authorization header. Optional.' }, ...TLS_FIELDS],
+  snmpv3: [{ key: 'addr', label: 'Address', kind: 'text', placeholder: 'nms.example.org:162', help: 'The trap receiver as host:port (UDP, usually 162).' },
+    { key: 'user', label: 'User name', kind: 'text', help: 'The SNMPv3 user the receiver knows.' },
+    { key: 'notify', label: 'Notification', kind: 'select', choices: ['trap', 'inform'], help: 'trap (no answer expected, the default) or inform (the receiver confirms each one).' },
+    { key: 'auth', label: 'Authentication', kind: 'select', choices: ['sha1', 'sha224', 'sha256', 'sha384', 'sha512'], help: 'How the messages are signed.' },
+    { key: 'auth_password_file', label: 'Authentication password', kind: 'file', fileKind: 'secret', help: 'A file with the authentication password.' },
+    { key: 'priv', label: 'Privacy', kind: 'select', choices: ['aes128', 'none'], help: 'aes128 (the default) hides the content; none only signs it.' },
+    { key: 'priv_password_file', label: 'Privacy password', kind: 'file', fileKind: 'secret', help: 'A file with the privacy password (when privacy is on).' },
+    { key: 'engine_id', label: 'Engine ID', kind: 'text', help: 'The SNMP engine id in hexadecimal. Empty makes one at the first start.' },
+    { key: 'enterprise', label: 'Enterprise OID', kind: 'text', help: 'The enterprise object id the traps are sent under. Empty uses the product\'s own.' },
+    { key: 'context_name', label: 'Context name', kind: 'text', help: 'The SNMP context name, when the receiver needs one.' }],
+};
+
+export function channelFields(type) {
+  return Object.hasOwn(CHANNEL_FIELDS, type) ? CHANNEL_FIELDS[type] : [];
+}
+
+// A new channel of a type, named after it and unique among the others.
+export function newChannel(type, existing) {
+  const taken = new Set(listOf(existing).map(c => c && c.name));
+  let name = type, n = 1;
+  while (taken.has(name)) name = `${type}${++n}`;
+  return { name, type };
+}
+
+// A channel as the service takes it: only what its type takes, trimmed, numbers as numbers, nothing empty.
+export function cleanChannel(ch) {
+  const out = { name: String(ch.name || '').trim(), type: ch.type };
+  const sev = typeof ch.min_severity === 'string' ? ch.min_severity.trim() : '';
+  if (sev) out.min_severity = sev;
+  for (const f of channelFields(ch.type)) {
+    const v = ch[f.key];
+    if (v === undefined || v === null) continue;
+    if (f.kind === 'int') {
+      const n = typeof v === 'number' ? v : Number(String(v).trim());
+      if (String(v).trim() !== '' && Number.isInteger(n) && n !== 0) out[f.key] = n;
+    } else if (String(v).trim() !== '') out[f.key] = String(v).trim();
+  }
+  return out;
+}
+
+// The name a channel's uploaded file is given: the channel and what the file is for.
+export function channelFileName(channel, field) {
+  const stem = String(field).replace(/_file$/, '');
+  const base = `${String(channel).replace(/[^A-Za-z0-9_-]/g, '_')}-${stem}`;
+  if (field === 'ca_file' || field === 'cert_file') return `${base}.pem`;
+  if (field === 'key_file') return `${base}.key`;
+  return base;
+}
+
+// What the page says under a file field of a channel.
+export function channelFileState(path, kind, files) {
+  if (typeof path !== 'string' || path === '' || !(files instanceof Map)) return null;
+  const info = files.get(path);
+  if (!info) return { level: 'warn', text: 'no file of that name is on this host yet' };
+  if (kind === 'certificate') return certStatus(info, Date.now());
+  return { level: 'ok', text: `a file is on this host (${info.size} bytes; its content is never shown)` };
 }

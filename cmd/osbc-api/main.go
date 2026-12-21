@@ -7,7 +7,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,6 +40,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
+	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/gui"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	i3service "github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
@@ -212,6 +215,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	ssoDir := fs.String("sso-dir", "/etc/osbc-api/sso", "the directory that holds the files the single sign-on settings name (client secret, service account password, CA certificates); the settings themselves are in the state directory (docs/SSO.md)")
+	filesSpool := fs.String("files-spool", "/var/spool/osbc-files", "the directory in which requests are left for the root helper that puts certificates, keys and credentials on the host (osbc-files); a host without it has no file upload")
 	upgradeSpool := fs.String("upgrade-spool", "/var/spool/osbc-upgrade", "the directory in which release images are staged and requests are left for the root helper (osbc-upgrade-web); a host without it has no upgrade from the web")
 	maintSpool := fs.String("maint-spool", "/var/spool/osbc-maint", "the directory in which quiesce and resume requests are left for the root helper (osbc-maint)")
 	maintRecord := fs.String("maint-record", filepath.Join(maint.DefaultStateDir, maint.RecordFile), "what the maintenance helper last recorded")
@@ -394,7 +398,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), ChannelsFile: *alarmFile, FileInUse: fileInUseBy(cs), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -885,4 +889,43 @@ func switchoverOf(running func() (config.Config, bool), sock, haUser string, uid
 		}
 		return err
 	}
+}
+
+// filesClientOf is the client of the file helper: nil (no routes) when the host has no spool for it. The interface is nil, not a nil pointer in an interface.
+func filesClientOf(spool string) api.FileHelper {
+	if spool == "" {
+		return nil
+	}
+	if fi, err := os.Stat(spool); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return &filesweb.Client{Dir: spool}
+}
+
+// fileInUseBy says whether the running or the candidate configuration names a file: it is not removed then.
+func fileInUseBy(cs *cfgstore.Store) func(string) bool {
+	return func(path string) bool {
+		docs := []any{}
+		if c, ok := cs.Running(); ok {
+			docs = append(docs, c)
+		}
+		if c, _, ok := cs.Candidate(); ok {
+			docs = append(docs, c)
+		}
+		return namesPath(path, docs...)
+	}
+}
+
+// namesPath says whether a document holds the path as a whole string value.
+func namesPath(path string, docs ...any) bool {
+	for _, d := range docs {
+		b, err := json.Marshal(d)
+		if err != nil {
+			return true // what cannot be read is not shown to be unused
+		}
+		if bytes.Contains(b, []byte(`"`+path+`"`)) {
+			return true
+		}
+	}
+	return false
 }

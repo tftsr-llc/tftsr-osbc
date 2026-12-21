@@ -148,3 +148,9 @@ details.section > .help, details.item > .help { margin: 4px 0 8px; }
 .sso button { width: 100%; }
 form.panel.wide { max-width: 860px; }
 form.panel.wide input[type="text"] { max-width: 640px; }
+.hidden { display: none; }
+.filestate { margin: 4px 0; font-size: 0.9em; }
+.filestate.ok { color: var(--good, #2e7d32); }
+.filestate.warn { color: var(--warn, #b26a00); }
+.filestate.bad { color: var(--bad, #c62828); font-weight: 600; }
+.filewidget { margin-top: 4px; }

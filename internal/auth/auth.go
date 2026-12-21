@@ -52,6 +52,8 @@ const (
 	PermUpgrade Permission = "upgrade.manage"
 	// PermSSOManage is the settings of single sign-on (docs/SSO.md): who may sign in to the management plane, and with which role, is decided there.
 	PermSSOManage Permission = "sso.manage"
+	// PermFiles is putting certificates, keys and credentials on the host (docs/GUI.md, "Files") and reading the GUID of its BMC: admin only.
+	PermFiles Permission = "files.manage"
 	// PermAlarmAck is what an operator may do about an alarm: say that they have seen it.
 	PermAlarmAck Permission = "alarms.ack"
 )
@@ -60,7 +62,7 @@ var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true},
 	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true, PermRecordingsRead: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermUpgrade: true, PermSSOManage: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermUpgrade: true, PermFiles: true, PermSSOManage: true},
 	RoleAuditor: {PermAuditRead: true, PermMaintenanceRead: true},
 }
 
