@@ -46,6 +46,7 @@ type Shared struct {
 // SharedHA is the part of the ha section that both nodes have in common.
 type SharedHA struct {
 	VIPs           []string `json:"vips"`
+	ManagementVIP  string   `json:"management_vip,omitempty"`
 	Gateway        string   `json:"gateway"`
 	OnFenceFailure string   `json:"on_fence_failure"`
 	HeartbeatMS    int      `json:"heartbeat_ms,omitempty"`

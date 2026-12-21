@@ -557,13 +557,20 @@ func (c Config) addressesOf(role, carries string) []string {
 	return out
 }
 
-// virtualAddressesOf are the virtual addresses of the pair that live on a service link: the link whose network holds them, with its prefix length.
+// virtualAddressesOf are the virtual addresses of the pair that live on a link: the service addresses on a service link, the management address on a management link; the link whose network holds them, with its prefix length.
 func (c Config) virtualAddressesOf(n Interface) []string {
-	if c.HA == nil || n.Role != RoleService {
+	if c.HA == nil || (n.Role != RoleService && n.Role != RoleManagement) {
 		return nil
 	}
+	vips := c.HA.VIPs
+	if n.Role == RoleManagement { // the management link holds the management address of the pair, and no service address
+		vips = nil
+		if c.HA.ManagementVIP != "" {
+			vips = []string{c.HA.ManagementVIP}
+		}
+	}
 	var out []string
-	for _, s := range c.HA.VIPs {
+	for _, s := range vips {
 		vp, err := netip.ParsePrefix(s)
 		if err != nil {
 			continue

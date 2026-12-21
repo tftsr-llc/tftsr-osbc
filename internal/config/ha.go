@@ -64,6 +64,9 @@ type HA struct {
 	Second HAPath `json:"second"`
 	// VIPs are the virtual addresses the active node holds, with the prefix length of the service link they are on ("192.0.2.20/24").
 	VIPs []string `json:"vips"`
+	// ManagementVIP is the one address the active node holds on the management link, with the prefix length of that link ("10.0.0.20/24"): the GUI, the API and
+	// SSH reach the active node on it, whichever node that is. Optional; the standby never holds it. It is the same on both nodes.
+	ManagementVIP string `json:"management_vip,omitempty"`
 	// Gateway is the address each node probes to know that it reaches the network upstream (the tie-break of the arbiter).
 	Gateway string `json:"gateway"`
 	// Fence is how a node powers the peer off. Nil: no way to fence, and OnFenceFailure says what a standby does then.
@@ -309,6 +312,9 @@ func (c Config) validateHA() error {
 			return bad("ha.fence.credentials_file is a file directly in %s", HACredentialsFolder)
 		}
 	}
+	if err := c.validateManagementVIP(seen, all, mgmt, routers); err != nil {
+		return err
+	}
 	if h.OnFenceFailure != OnFenceFailureHold && h.OnFenceFailure != OnFenceFailurePromote {
 		return bad("ha.on_fence_failure is %q or %q: it is a decision for each site, there is no default", OnFenceFailureHold, OnFenceFailurePromote)
 	}
@@ -349,4 +355,47 @@ func (c Config) validateHA() error {
 func mustAddr(s string) netip.Addr {
 	a, _ := netip.ParseAddr(s)
 	return a
+}
+
+// validateManagementVIP holds ha.management_vip to the rules of the service virtual addresses, on the management link: an address with its prefix length in a
+// network of a management link, which is no address of a link of this node, no network, broadcast or router address, and none of the pair's other addresses
+// (the service virtual addresses, the peer's addresses, the peer's BMC, the gateway). seen holds the service virtual addresses.
+func (c Config) validateManagementVIP(seen map[netip.Addr]bool, all, mgmt []netip.Prefix, routers map[netip.Addr]bool) error {
+	h := c.HA
+	if h.ManagementVIP == "" {
+		return nil
+	}
+	p, err := netip.ParsePrefix(h.ManagementVIP)
+	if err != nil || p.String() != h.ManagementVIP || !unicast(p.Addr()) {
+		return bad("ha.management_vip: %s is not an address with its prefix length", show(h.ManagementVIP))
+	}
+	a := p.Addr()
+	if seen[a] {
+		return bad("ha.management_vip: %s is also a service virtual address (ha.vips): the two are different addresses", h.ManagementVIP)
+	}
+	if isLocal(all, a) {
+		return bad("ha.management_vip: %s is an address of a link of this node: a virtual address is not", h.ManagementVIP)
+	}
+	onMgmt := false
+	for _, mp := range mgmt {
+		if mp.Masked() == p.Masked() && mp.Bits() == p.Bits() {
+			onMgmt = true
+		}
+	}
+	if !onMgmt {
+		return bad("ha.management_vip: %s is not in a network of the management link, with its prefix length", h.ManagementVIP)
+	}
+	if edgeAddr(p, a) {
+		return bad("ha.management_vip: %s is the network or the broadcast address (or the anycast address of an IPv6 subnet)", h.ManagementVIP)
+	}
+	if routers[a] {
+		return bad("ha.management_vip: %s is the router of a link: a virtual address never is", h.ManagementVIP)
+	}
+	if s := a.String(); s == h.Link.Peer || s == h.Second.Peer || s == h.Gateway {
+		return bad("ha.management_vip: %s is the address of the peer or the gateway of the pair", h.ManagementVIP)
+	}
+	if f := h.Fence; f != nil && f.Address == a.String() {
+		return bad("ha.management_vip: %s is the address of the peer's BMC", h.ManagementVIP)
+	}
+	return nil
 }

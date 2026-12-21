@@ -457,3 +457,101 @@ func TestIPMIFenceRefusesTheRedfishFields(t *testing.T) {
 		}
 	}
 }
+
+// The management virtual address (ha.management_vip): an address of the management link's network that the active node holds, so that one address always
+// reaches the active node's GUI, API and SSH.
+func TestAManagementVIPThatFollowsTheRulesIsAccepted(t *testing.T) {
+	c := withHA()
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Interfaces[2].Role; got != RoleManagement {
+		t.Fatalf("the fixture changed: %s", got)
+	}
+	// the link of the network holds it as a virtual address: the firewall and the routing of the link know it
+	if v := c.VirtualAddresses(c.Interfaces[2]); len(v) != 1 || v[0] != "10.0.0.20" {
+		t.Errorf("virtual addresses of the management link = %v", v)
+	}
+	if v := c.VirtualAddresses(c.Interfaces[4]); len(v) != 2 { // the service link is unchanged
+		t.Errorf("virtual addresses of the service link = %v", v)
+	}
+	// none: as it was
+	c.HA.ManagementVIP = ""
+	if v := c.VirtualAddresses(c.Interfaces[2]); len(v) != 0 {
+		t.Errorf("a pair without a management address has %v on the management link", v)
+	}
+}
+
+func TestAManagementVIPIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		vip  string
+		mut  func(*Config)
+		why  string
+	}{
+		{"not an address", "mgmt.example.com", nil, "ha.management_vip"},
+		{"no prefix length", "10.0.0.20", nil, "ha.management_vip"},
+		{"not canonical", "10.00.0.20/24", nil, "ha.management_vip"},
+		{"in no management network", "10.9.0.20/24", nil, "management"},
+		{"the prefix length of the link is not the link's", "10.0.0.20/16", nil, "management"},
+		{"an address of the service network", "192.0.2.50/24", nil, "management"},
+		{"this node's own management address", "10.0.0.5/24", nil, "of a link of this node"},
+		{"the peer's management address", "10.0.0.6/24", nil, "the peer"},
+		{"the network address", "10.0.0.0/24", nil, "network or the broadcast"},
+		{"the broadcast address", "10.0.0.255/24", nil, "network or the broadcast"},
+		{"the router", "10.0.0.1/24", nil, "router"},
+		{"the same as a service vip", "192.0.2.20/24", nil, "service virtual address"},
+		{"the peer's BMC", "10.0.0.60/24", nil, "BMC"},
+		{"the address of the HA link", "172.16.0.1/30", nil, "of a link of this node"},
+		{"loopback", "127.0.0.1/8", nil, "ha.management_vip"},
+		{"the gateway of the pair", "10.0.0.20/24", func(c *Config) { c.HA.Gateway = "10.0.0.20" }, "ha.gateway"},
+	} {
+		cfg := withHA()
+		cfg.HA.ManagementVIP = c.vip
+		if c.mut != nil {
+			c.mut(&cfg)
+		}
+		err := cfg.Validate()
+		if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v (want %q)", c.name, err, c.why)
+		}
+	}
+}
+
+func TestAManagementVIPIsSharedByTheTwoNodes(t *testing.T) {
+	c := withHA()
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	s, l, err := Split(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.HA == nil || s.HA.ManagementVIP != "10.0.0.20/24" {
+		t.Fatalf("the shared part lost the management address: %+v", s.HA)
+	}
+	j, err := Join(s, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.HA.ManagementVIP != "10.0.0.20/24" {
+		t.Errorf("the joined configuration has %q", j.HA.ManagementVIP)
+	}
+	// node 2 takes the same address (its own management address is another one)
+	n2 := node2()
+	_, l2, err := Split(n2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := Join(s, l2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range j2.Interfaces {
+		if j2.Interfaces[i].Role == RoleService {
+			j2.Interfaces[i].Addresses = []string{"192.0.2.12/24", "192.0.2.13/24", "2001:db8::12/64"}
+		}
+	}
+	if err := j2.Validate(); err != nil {
+		t.Fatalf("node 1's shared part with a management address on node 2: %v", err)
+	}
+}

@@ -803,6 +803,10 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "The virtual addresses the active node holds, each with the prefix length of the service link it is on (1 to 8). Peers reach the pair on them; listen and the media addresses are written from them so both nodes have the same configuration.",
 		Example: `["203.0.113.10/24"]`,
 	},
+	"ha.management_vip": {
+		Help:    "Optional. One address of the management link's network, with its prefix length, that the active node holds, so that the GUI, the API and SSH always reach the active node on one address whichever node that is (the standby never holds it). Not an address of any link of either node, not the network, broadcast or router address, and not one of the virtual addresses of ha.vips, the peer's addresses, the BMC or the gateway. The management link's allowed_sources apply to it unchanged. The certificate of the API must name this address.",
+		Example: `"10.0.0.20/24"`,
+	},
 	"ha.gateway": {
 		Help:    "The address each node probes to know that it reaches the network upstream (the tie-break of the arbiter). An address in a service network that is not one of this node's or a virtual address.",
 		Example: `"203.0.113.1"`,

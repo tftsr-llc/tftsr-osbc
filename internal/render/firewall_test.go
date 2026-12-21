@@ -702,3 +702,35 @@ func TestTheMSRPPortIsLetInOnTheSignalingAddressesOnlyWithTheSection(t *testing.
 		t.Errorf("the port is open on the media address:\n%s", c)
 	}
 }
+
+// The management address of the pair is an address of the management link for the firewall: the API and SSH are let in to it from the allowed sources (and
+// from no other), and a packet for it that comes in on another link is dropped, as for the node's own addresses.
+func TestTheManagementVIPIsAcceptedAsADestinationOfTheManagementLink(t *testing.T) {
+	cfg := haNICConfig()
+	cfg.HA.ManagementVIP = "10.0.0.20/24"
+	r := haFirewall(t, cfg)
+	mgmt := chainOf(t, r, "bond0")
+	if !strings.Contains(mgmt, "ip saddr { 10.0.0.0/24, 203.0.113.7/32 } ip daddr { 10.0.0.5, 10.0.0.20 } tcp dport { 22, 8443 } accept") {
+		t.Errorf("the management link does not accept the management address:\n%s", mgmt)
+	}
+	// before the established rule: a session of a source that is no longer allowed is not kept on the VIP either
+	est := strings.Index(r, "ct state established,related accept")
+	guard := strings.Index(r, `iifname "bond0" ip daddr { 10.0.0.5, 10.0.0.20 } tcp dport { 22, 8443 } ip saddr != { 10.0.0.0/24, 203.0.113.7/32 } drop`)
+	if guard < 0 || guard > est {
+		t.Errorf("no drop of a management port of the VIP from a source that is not allowed before the established rule:\n%s", r)
+	}
+	// the other links do not take it: the weak host guard lists it for the management link only
+	for _, name := range []string{"eno3.100", "eno4"} {
+		if c := chainOf(t, r, name); strings.Contains(c, "10.0.0.20") {
+			t.Errorf("link %s mentions the management address:\n%s", name, c)
+		}
+	}
+	if !strings.Contains(r, `iifname != "bond0" ip daddr { 10.0.0.5, 10.0.0.20 }`) && !strings.Contains(r, "10.0.0.20") {
+		t.Errorf("the management address is not in the rules at all:\n%s", r)
+	}
+	// without it: nothing of it
+	cfg.HA.ManagementVIP = ""
+	if r := haFirewall(t, cfg); strings.Contains(r, "10.0.0.20") {
+		t.Errorf("no management address, but the rules name one:\n%s", r)
+	}
+}
