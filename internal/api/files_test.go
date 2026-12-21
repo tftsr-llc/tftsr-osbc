@@ -43,7 +43,7 @@ func TestOnlyAnAdministratorReachesTheFileRoutes(t *testing.T) {
 	for _, rt := range []struct {
 		m, p string
 		b    any
-	}{{"GET", "/v1/files", nil}, {"PUT", "/v1/files/tls/a.pem", body}, {"DELETE", "/v1/files/tls/a.pem", nil}, {"GET", "/v1/host/bmc-guid", nil}} {
+	}{{"GET", "/v1/files", nil}, {"PUT", "/v1/files/tls/a.pem", body}, {"DELETE", "/v1/files/tls/a.pem", nil}, {"GET", "/v1/host/bmc-guid", nil}, {"GET", "/v1/host/system-uuid", nil}, {"PUT", "/v1/files/capture/ops.secret", body}, {"DELETE", "/v1/files/capture/ops.secret", nil}} {
 		for _, who := range []string{"oscar", "vera", "ada"} {
 			if r := h.do(rt.m, rt.p, h.login(who), rt.b); r.status != 403 {
 				t.Errorf("%s %s as %s: %d", rt.m, rt.p, who, r.status)
@@ -267,5 +267,97 @@ func TestAFileNameThatIsNotOneIsRefusedBeforeTheHelperIsAsked(t *testing.T) {
 	}
 	if len(f.got) != 0 {
 		t.Errorf("the helper was asked: %v", f.got)
+	}
+}
+
+func TestSystemUUIDOfThisNode(t *testing.T) {
+	h, f := filesHarness(t)
+	f.res = filesweb.Result{OK: true, UUID: "4c4c4544-0042-3510-8052-b9c04f4d3033"}
+	r := h.do("GET", "/v1/host/system-uuid", h.login("alice"), nil)
+	if r.status != 200 || r.json(t)["uuid"] != f.res.UUID {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	if g := f.got[len(f.got)-1]; g.Op != filesweb.OpSystemUUID {
+		t.Errorf("%+v", g)
+	}
+	f.res = filesweb.Result{OK: false, Error: "this host does not show a system UUID"}
+	if r := h.do("GET", "/v1/host/system-uuid", h.login("alice"), nil); r.status != 422 || !strings.Contains(string(r.body), "system UUID") {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	// an answer that is not a canonical UUID is not passed on
+	f.res = filesweb.Result{OK: true, UUID: "<script>"}
+	if r := h.do("GET", "/v1/host/system-uuid", h.login("alice"), nil); r.status == 200 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestCaptureAreaPutAndDelete(t *testing.T) {
+	h, f := filesHarness(t)
+	tok := h.login("alice")
+	secret := "hunter2-never-logged"
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(secret))}
+	if r := h.do("PUT", "/v1/files/capture/ops.secret", tok, body); r.status != 204 && r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if g := f.got[len(f.got)-1]; g.Op != filesweb.OpPut || g.Area != filesweb.AreaCapture || g.Name != "ops.secret" || string(g.Content) != secret {
+		t.Errorf("%+v", g)
+	}
+	for _, bad := range []string{"ops.cred", "ops", ".secret", "a%2Fb.secret"} {
+		if r := h.do("PUT", "/v1/files/capture/"+bad, tok, body); r.status != 400 && r.status != 404 {
+			t.Errorf("%s: %d", bad, r.status)
+		}
+	}
+	// nothing of the content in the audit trail
+	if ev := h.auditText(); strings.Contains(ev, secret) || strings.Contains(ev, base64.StdEncoding.EncodeToString([]byte(secret))) {
+		t.Errorf("the secret is in the audit trail")
+	}
+	h.srv.deps.FileInUse = func(p string) bool { return p == "/etc/osbc-capture/ops.secret" }
+	n := len(f.got)
+	if r := h.do("DELETE", "/v1/files/capture/ops.secret", tok, nil); r.status != 409 || r.errCode(t) != "in_use" || len(f.got) != n {
+		t.Errorf("a file a feed names: %d %s", r.status, r.body)
+	}
+	if r := h.do("DELETE", "/v1/files/capture/other.secret", tok, nil); r.status != 204 && r.status != 200 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestHACAFileIsAuditedWithAHashButACredentialIsNot(t *testing.T) {
+	h, f := filesHarness(t)
+	pem := "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n"
+	if r := h.do("PUT", "/v1/files/ha/redfish-ca.pem", h.login("alice"), map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(pem))}); r.status != 204 && r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if g := f.got[len(f.got)-1]; g.Area != "ha" || g.Name != "redfish-ca.pem" {
+		t.Errorf("%+v", g)
+	}
+	sum := sha256.Sum256([]byte(pem))
+	if !strings.Contains(h.auditText(), hex.EncodeToString(sum[:])) {
+		t.Error("the hash of a CA certificate says which one was put")
+	}
+}
+
+func TestAHashOfAFileTheHelperRefusedIsNotKept(t *testing.T) {
+	h, f := filesHarness(t)
+	f.res = filesweb.Result{OK: false, Error: "the file holds no PEM certificate"}
+	h.do("PUT", "/v1/files/sso/client.pem", h.login("alice"), map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("a-client-secret"))})
+	sum := sha256.Sum256([]byte("a-client-secret"))
+	if strings.Contains(h.auditText(), hex.EncodeToString(sum[:])) {
+		t.Error("the hash of what was refused (it may be a password) is in the audit log")
+	}
+}
+
+func TestSSOAreaPutAndDelete(t *testing.T) {
+	h, f := filesHarness(t)
+	tok := h.login("alice")
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("pw"))}
+	if r := h.do("PUT", "/v1/files/sso/ldap-bind-password", tok, body); r.status != 204 && r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if g := f.got[len(f.got)-1]; g.Area != filesweb.AreaSSO || g.Name != "ldap-bind-password" {
+		t.Errorf("%+v", g)
+	}
+	h.srv.deps.FileInUse = func(p string) bool { return p == "/etc/osbc-api/sso/ldap-bind-password" }
+	if r := h.do("DELETE", "/v1/files/sso/ldap-bind-password", tok, nil); r.status != 409 {
+		t.Errorf("%d %s", r.status, r.body)
 	}
 }

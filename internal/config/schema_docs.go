@@ -744,7 +744,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `101`,
 	},
 	"capture.feeds[].auth_key_file": {
-		Help:    "A file holding the receiver's password (HEP's authentication chunk): a .secret file directly in /etc/osbc-capture/. A path only, never the password. Over tls only, and a feed with one carries no rtcp.",
+		Help:    "A file holding the receiver's password (HEP's authentication chunk): a .secret file directly in /etc/osbc-capture/; upload it with the button. A path only, never the password. Over tls only, and a feed with one carries no rtcp.",
 		Example: `"/etc/osbc-capture/homer.secret"`,
 	},
 	"capture.feeds[].interface": {
@@ -808,32 +808,32 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"203.0.113.1"`,
 	},
 	"ha.fence": {
-		Help:    "How a node powers the peer off before taking over. Absent means no way to fence, and on_fence_failure says what a standby does then.",
+		Help:    "How a node powers the peer off before it takes over (fencing), so that the two nodes are never active at once. Leave it off (not ticked) and the standby has no way to power the peer off; on_fence_failure then decides what it does when the peer goes silent: hold means it never takes over by itself (it waits and raises an alarm, and a person switches over), promote means it takes over anyway, and if only the link between the nodes failed both nodes end up active. Tick it and pick a method: ipmi for a physical server's BMC, redfish for a server's Redfish API or an emulator in front of a virtual machine, proxmox for a Proxmox VE virtual machine.",
 		Example: `{"method": "ipmi", "address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/fence.cred", "system_guid": "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}`,
 	},
 	"ha.fence.method": {
-		Help:    "How the peer is powered off: ipmi (the peer's BMC, over IPMI; needs system_guid) or redfish (the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine; needs system_id and system_uuid; the certificate is always verified).",
+		Help:    "How the peer is powered off. ipmi: the peer's BMC over IPMI (address, user, credentials_file, system_guid). redfish: the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine (address, port, user, credentials_file, system_id, system_uuid, ca_file; the certificate is always verified). proxmox: the Proxmox VE API for a virtual machine (address, port, node, vmid, user, credentials_file, ca_file, system_uuid; the certificate is always verified). The form shows only the fields of the method chosen.",
 		Example: `"redfish"`,
 		Choices: []string{"ipmi", "redfish"},
 	},
 	"ha.fence.address": {
-		Help:    "The address of the peer's BMC (ipmi) or Redfish endpoint (redfish), in the management network, not an address of this node or the peer's own. For redfish the endpoint's certificate must name this address.",
+		Help:    "The address of the peer's BMC (ipmi), Redfish endpoint (redfish) or Proxmox VE API (proxmox), in the management network, not an address of this node or the peer's own. For redfish and proxmox the endpoint's certificate must name this address.",
 		Example: `"192.0.2.50"`,
 	},
 	"ha.fence.user": {
-		Help:    "The BMC user name. ipmi: 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit (the IPMI limit). redfish: the same, up to 64, and @ as well.",
+		Help:    "The user that unlocks the endpoint. ipmi: 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit (the IPMI limit). redfish: the same, up to 64, and @ as well. proxmox: the API token id, user@realm!tokenname.",
 		Example: `"fence"`,
 	},
 	"ha.fence.credentials_file": {
-		Help:    "The file with the BMC password, directly in /etc/osbc-ha/ (only root reads it, mode 0600), the password alone on one line with no spaces (up to 20 bytes for ipmi, 127 for redfish). A path only: the configuration never holds a password.",
+		Help:    "The file with the secret that unlocks the endpoint, directly in /etc/osbc-ha/ (only root reads it, mode 0600); upload it with the button. ipmi and redfish: the BMC password alone on one line with no spaces (up to 20 bytes for ipmi, 127 for redfish). proxmox: the API token secret alone. A path only: the configuration never holds a password.",
 		Example: `"/etc/osbc-ha/fence.cred"`,
 	},
 	"ha.fence.system_guid": {
-		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret.",
+		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's BMC GUID' in the form; a virtual machine has no BMC, so use redfish or proxmox there.",
 		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
 	},
 	"ha.fence.port": {
-		Help:    "redfish only: the HTTPS port of the Redfish endpoint. 443 when left out. Plain HTTP is never used.",
+		Help:    "redfish and proxmox: the HTTPS port of the endpoint (443 for redfish when left out; the Proxmox API listens on 8006). Plain HTTP is never used.",
 		Example: `8443`,
 	},
 	"ha.fence.system_id": {
@@ -841,15 +841,15 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"System.Embedded.1"`,
 	},
 	"ha.fence.system_uuid": {
-		Help:    "redfish only: the UUID property of the peer's system (read it from /redfish/v1/Systems/<id>), in lower case. The fence refuses to power off a system that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret.",
+		Help:    "redfish and proxmox: the SMBIOS system UUID of the peer, in lower case. For redfish it is the UUID property of the peer's system (/redfish/v1/Systems/<id>); for proxmox the smbios1 uuid of the peer's virtual machine. The fence refuses to power off a machine that reports another UUID, so a typo or a reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's system UUID' in the form.",
 		Example: `"4c4c4544-0042-5710-8052-b4c04f4d3332"`,
 	},
 	"ha.fence.ca_file": {
-		Help:    "redfish only: a PEM file, directly in /etc/osbc-ha/, with the certificate authority that signed the endpoint's certificate (or the endpoint's own certificate). Left out, the system's trusted roots are used. The certificate is always verified; there is no way to switch that off.",
+		Help:    "redfish and proxmox: a PEM file, directly in /etc/osbc-ha/, with the certificate authority that signed the endpoint's certificate (or the endpoint's own certificate); upload it with the button. Left out, the system's trusted roots are used. The certificate is always verified; there is no way to switch that off.",
 		Example: `"/etc/osbc-ha/redfish-ca.pem"`,
 	},
 	"ha.on_fence_failure": {
-		Help:    "What a standby does when it cannot fence the peer: hold (it waits and alarms, safe from two active nodes) or promote (it takes over anyway, with the risk of two nodes active at once). There is no default; it is a decision for each site.",
+		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it waits and raises an alarm, so it never takes over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself). promote: it takes over anyway, with the risk of two nodes active at once after a one-way partition. There is no default; it is a decision for each site.",
 		Example: `"hold"`,
 		Choices: []string{"hold", "promote"},
 	},

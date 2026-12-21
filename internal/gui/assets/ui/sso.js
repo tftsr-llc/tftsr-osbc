@@ -2,7 +2,7 @@
 // The single sign-on page: who may sign in through OpenID Connect or a directory, and with which role. The service checks every setting; the page only helps
 // to write them. A secret is never typed here: the settings name the files that hold them.
 import { h } from './dom.js';
-import { plain, errorText, listOf, splitWords, roleMapToText, textToRoleMap, callbackUrl, ROLES } from './lib.js';
+import { plain, errorText, listOf, splitWords, roleMapToText, textToRoleMap, callbackUrl, ROLES, fileField, uploadTarget, bytesToBase64, AREA_DIRS } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 
@@ -14,6 +14,27 @@ function text(id, value, attrs) {
   const el = h('input', { type: 'text', id, autocomplete: 'off', spellcheck: 'false', ...attrs });
   el.value = typeof value === 'string' ? value : '';
   return el;
+}
+
+// Under a field that names a file: a button that sends the file to the single sign-on folder of the host (a root helper checks it and gives it the owner and mode the
+// service reads) and puts its path in the field. Shown only to who may manage files, and when the folder is the one the helper writes.
+function withUpload(ctx, key, input, dir) {
+  const spec = fileField(key);
+  if (!spec || !listOf(ctx.state.me.permissions).includes('files.manage') || dir !== AREA_DIRS.sso) return input;
+  const out = h('div');
+  const say = (kind, t) => out.replaceChildren(h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, t));
+  const pick = h('input', { type: 'file', class: 'hidden', 'aria-label': `File for ${key}`, on: { change: async ev => {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    if (file.size > 65536) { say('error', 'The file is larger than 64 KiB: a secret or a certificate is smaller than that.'); return; }
+    const t = uploadTarget(spec, input.value, file.name);
+    const r = await ctx.api('PUT', '/v1/files/{area}/{name}', { area: t.area, name: t.name }, { content: bytesToBase64(new Uint8Array(await file.arrayBuffer())) });
+    if (r.status !== 204 && r.status !== 200) { say('error', errorText(r.status, r.body)); return; }
+    input.value = t.path;
+    say('good', `Uploaded to ${t.path} (it replaced a file of that name, if there was one). Save the settings to use it.`);
+  } } });
+  return h('div', null, input, h('div', { class: 'toolbar' }, h('button', { type: 'button', class: 'secondary', on: { click: () => pick.click() } }, spec.kind === 'secret' ? 'Upload the secret file…' : 'Upload the certificate…'), pick), out);
 }
 
 function check(id, title, help, on) {
@@ -60,10 +81,10 @@ export async function ssoView(ctx) {
     field('o-name', 'Name on the button', 'What the login page says: "Sign in with <name>".', oLabel),
     field('o-iss', 'Issuer address', 'The address of the provider\'s realm or tenant, exactly as the provider names itself (https only, no trailing slash unless the provider uses one).', oIssuer),
     field('o-cid', 'Client id', 'The client this SBC is registered as at the provider.', oClient),
-    field('o-sec', 'Client secret file', `The path of a file that holds the client secret. The secret is never typed here and never shown. Put the file in ${dir || 'the single sign-on directory'}, owned by root, group osbc, mode 0640. Leave empty for a public client (the exchange is then protected by PKCE alone).`, oSecret),
+    field('o-sec', 'Client secret file', `The path of a file that holds the client secret. The secret is never typed here and never shown. Put the file in ${dir || 'the single sign-on directory'}, owned by root, group osbc, mode 0640. Leave empty for a public client (the exchange is then protected by PKCE alone).`, withUpload(ctx, 'sso.oidc.client_secret_file', oSecret, dir)),
     field('o-red', 'Redirect address', `Where the provider sends the browser back. Register exactly this address at the provider. ${suggested ? `For this page it is ${suggested}` : 'It is this SBC\'s own https address followed by /v1/sso/oidc/callback.'}`, oRedirect),
     field('o-scp', 'Scopes', 'Separated by spaces. openid is required; the roles claim may need more (for example groups).', oScopes),
-    field('o-ca', 'CA certificates file (optional)', `A PEM file with the certificate authority that signed the provider's certificate, when it is a private one. It replaces the host's list of authorities for this provider; the file must be in ${dir || 'the single sign-on directory'}.`, oCA),
+    field('o-ca', 'CA certificates file (optional)', `A PEM file with the certificate authority that signed the provider's certificate, when it is a private one. It replaces the host's list of authorities for this provider; the file must be in ${dir || 'the single sign-on directory'}.`, withUpload(ctx, 'sso.oidc.ca_file', oCA, dir)),
     field('o-usr', 'User name claim', 'The claim that holds the user name shown in the SBC and its audit log (preferred_username if left empty; the subject is used when the token has none).', oUser),
     field('o-rcl', 'Roles claim', 'The claim that lists the user\'s groups or roles. A dotted name reaches into objects: realm_access.roles for the realm roles of Keycloak.', oRoles),
     field('o-map', 'Role map', `One line for each group or role: value => role. The roles are ${ROLES.join(', ')}. A user with several gets the highest (admin, operator, viewer, auditor). A user with none of them gets no access at all.`, oMap),
@@ -92,9 +113,9 @@ export async function ssoView(ctx) {
     field('l-name', 'Name on the login page', 'What the choice on the login page is called.', lName),
     field('l-url', 'Directory address', 'ldaps://host or ldaps://host:636 (encrypted from the start), or ldap://host with StartTLS ticked.', lUrl),
     lTls.node,
-    field('l-ca', 'CA certificates file (optional)', `A PEM file with the certificate authority that signed the directory's certificate, when it is a private one. It must be in ${dir || 'the single sign-on directory'}.`, lCA),
+    field('l-ca', 'CA certificates file (optional)', `A PEM file with the certificate authority that signed the directory's certificate, when it is a private one. It must be in ${dir || 'the single sign-on directory'}.`, withUpload(ctx, 'sso.ldap.ca_file', lCA, dir)),
     field('l-dn', 'Service account DN', 'The account that searches for users. Give it read access to the user and group entries only. The directory is never searched anonymously.', lDn),
-    field('l-pw', 'Service account password file', `The path of a file that holds the service account's password. The password is never typed here and never shown. Put the file in ${dir || 'the single sign-on directory'}, owned by root, group osbc, mode 0640.`, lPw),
+    field('l-pw', 'Service account password file', `The path of a file that holds the service account's password. The password is never typed here and never shown. Put the file in ${dir || 'the single sign-on directory'}, owned by root, group osbc, mode 0640.`, withUpload(ctx, 'sso.ldap.bind_password_file', lPw, dir)),
     field('l-base', 'User search base', 'Where users are searched for (the whole subtree below it).', lBase),
     field('l-flt', 'User search filter', 'Must contain {username}, which is replaced by what the user typed, with every special character made harmless. Use (sAMAccountName={username}) on Active Directory. A name that matches more than one entry is refused.', lFilter),
     field('l-uat', 'User name attribute', 'The attribute that holds the user name shown in the SBC and its audit log (uid; sAMAccountName on Active Directory).', lAttr),

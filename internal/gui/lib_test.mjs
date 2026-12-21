@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -636,4 +636,83 @@ test('what the page can say about the files of a channel', () => {
   assert.equal(channelFileState('/etc/osbc-api/g-bearer', 'secret', new Map()).level, 'warn');
   assert.equal(channelFileState('', 'secret', new Map()), null);
   assert.equal(channelFileState('/etc/x', 'secret', null), null);
+});
+
+test('the fence form shows per method only the fields that apply', () => {
+  const shown = m => ['address', 'port', 'user', 'credentials_file', 'system_guid', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'].filter(f => fieldVisible(`ha.fence.${f}`, { method: m }));
+  assert.deepEqual(shown('ipmi'), ['address', 'user', 'credentials_file', 'system_guid']);
+  assert.deepEqual(shown('redfish'), ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file']);
+  assert.deepEqual(shown('proxmox'), ['address', 'port', 'user', 'credentials_file', 'system_uuid', 'ca_file', 'node', 'vmid']);
+  assert.deepEqual(shown(undefined), shown('ipmi'), 'no method yet is the first one, ipmi');
+  assert.deepEqual(shown(''), shown('ipmi'));
+  assert.equal(fieldVisible('ha.fence.method', { method: 'redfish' }), true, 'the method itself is always asked');
+  assert.equal(fieldVisible('ha.fence.future_field', { method: 'redfish' }), true, 'a field this table does not know is not hidden');
+  assert.deepEqual(shown('something-new'), ['address', 'port', 'user', 'credentials_file', 'system_guid', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'], 'an unknown method hides nothing');
+  assert.equal(fieldVisible('ha.on_fence_failure', { method: 'ipmi' }), true);
+  assert.deepEqual(FENCE_METHODS, ['ipmi', 'redfish', 'proxmox']);
+  assert.deepEqual(fenceKeys('proxmox'), ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid']);
+  assert.equal(fenceKeys('nope'), null);
+});
+
+test('changing the method drops the fields of the old one, and keeps the ones both use', () => {
+  const f = { method: 'redfish', address: '10.0.0.5', port: 8443, user: 'fence', credentials_file: '/etc/osbc-ha/f.cred', system_id: '1', system_uuid: 'u', ca_file: '/etc/osbc-ha/ca.pem' };
+  assert.deepEqual(pruneFence({ ...f, method: 'ipmi' }), { method: 'ipmi', address: '10.0.0.5', user: 'fence', credentials_file: '/etc/osbc-ha/f.cred' });
+  assert.deepEqual(pruneFence({ method: 'redfish', system_guid: 'g', address: 'a' }), { method: 'redfish', address: 'a' });
+  assert.deepEqual(pruneFence({ method: 'weird', x: 1 }), { method: 'weird', x: 1 });
+  assert.equal(pruneFence(null), null);
+});
+
+test('this node\'s own identity: the BMC GUID for ipmi, the system UUID for redfish and proxmox', () => {
+  assert.equal(hostIdentity('ipmi').path, '/v1/host/bmc-guid');
+  assert.equal(hostIdentity('ipmi').field, 'guid');
+  assert.equal(hostIdentity(undefined).path, '/v1/host/bmc-guid');
+  assert.equal(hostIdentity('redfish').path, '/v1/host/system-uuid');
+  assert.equal(hostIdentity('redfish').field, 'uuid');
+  assert.equal(hostIdentity('proxmox').path, '/v1/host/system-uuid');
+  assert.match(hostIdentity('redfish').button, /system UUID/);
+  assert.match(hostIdentity('proxmox').help, /OTHER node/);
+  assert.match(hostIdentity('proxmox').help, /smbios1/);
+  assert.match(hostIdentity('redfish').help, /system_uuid/);
+  assert.match(hostIdentity('ipmi').button, /BMC GUID/);
+  assert.equal(hostIdentity('nope'), null);
+});
+
+test('every configuration field that names a file has an upload target', () => {
+  assert.deepEqual(fileField('capture.feeds[].auth_key_file'), { area: 'capture', kind: 'secret' });
+  assert.deepEqual(fileField('ha.fence.ca_file'), { area: 'ha', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.oidc.client_secret_file'), { area: 'sso', kind: 'secret' });
+  assert.deepEqual(fileField('sso.oidc.ca_file'), { area: 'sso', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.ldap.ca_file'), { area: 'sso', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.ldap.bind_password_file'), { area: 'sso', kind: 'secret' });
+});
+
+test('the name of a capture password, a CA of the fence and a single sign-on file', () => {
+  const cap = { area: 'capture', kind: 'secret' }, ca = { area: 'ha', kind: 'certificate' }, ssoSec = { area: 'sso', kind: 'secret' }, ssoCa = { area: 'sso', kind: 'certificate' };
+  assert.deepEqual(uploadTarget(cap, '', 'homer.txt'), { area: 'capture', name: 'homer.txt.secret', path: '/etc/osbc-capture/homer.txt.secret' });
+  assert.equal(uploadTarget(cap, '', 'ops.secret').name, 'ops.secret');
+  assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.secret', 'other').path, '/etc/osbc-capture/ops.secret');
+  assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.txt', 'other').name, 'other.secret', 'a name the helper would refuse is not kept');
+  assert.equal(uploadTarget(cap, '', '../../x y').name, 'x_y.secret');
+  assert.equal(uploadTarget(cap, '', '').name, 'receiver.secret');
+  assert.ok(uploadTarget(cap, '', 'a'.repeat(200)).name.length <= 71);
+  assert.equal(uploadTarget(ssoSec, '', 'client.pem').name, 'client', 'a secret is not named like a certificate');
+  assert.equal(uploadTarget(ssoSec, '/etc/osbc-api/sso/old.crt', 'pw').name, 'pw');
+  assert.equal(uploadTarget(ca, '', 'redfish ca.crt').name, 'redfish_ca.pem');
+  assert.equal(uploadTarget(ca, '/etc/osbc-ha/ca.pem', 'x.pem').path, '/etc/osbc-ha/ca.pem');
+  assert.equal(uploadTarget(ca, '/etc/osbc-ha/fence.cred', 'x.pem').name, 'x.pem', 'a credential is not kept as a CA');
+  assert.equal(uploadTarget({ area: 'ha', kind: 'secret' }, '/etc/osbc-ha/ca.pem', 'f').name, 'f.cred');
+  assert.equal(uploadTarget(ssoSec, '', 'client secret').path, '/etc/osbc-api/sso/client_secret');
+  assert.equal(uploadTarget(ssoCa, '', 'idp').path, '/etc/osbc-api/sso/idp.pem');
+  assert.equal(uploadTarget(ssoCa, '/etc/osbc-api/sso/idp-ca.crt', 'x').name, 'idp-ca.crt');
+});
+
+test('the path of a listed file is the folder of its area, whatever the area', () => {
+  assert.equal(listedPath({ area: 'tls', name: 'a.pem' }), '/etc/osbc/tls/a.pem');
+  assert.equal(listedPath({ area: 'ha', name: 'f.cred' }), '/etc/osbc-ha/f.cred');
+  assert.equal(listedPath({ area: 'capture', name: 'ops.secret' }), '/etc/osbc-capture/ops.secret');
+  assert.equal(listedPath({ area: 'sso', name: 'ca.pem' }), '/etc/osbc-api/sso/ca.pem');
+  assert.equal(listedPath({ area: 'channels', name: 'tok' }), '/etc/osbc-api/tok');
+  assert.equal(listedPath({ area: 'etc', name: 'x' }), null);
+  assert.equal(listedPath({ area: 'toString', name: 'x' }), null);
+  assert.equal(listedPath(null), null);
 });
