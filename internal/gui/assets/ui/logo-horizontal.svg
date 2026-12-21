@@ -1,0 +1,20 @@
+<svg width="620" height="180" viewBox="0 0 600 150" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22496B"/>
+      <stop offset="1" stop-color="#2E9DB0"/>
+    </linearGradient>
+  </defs>
+  <!-- icon -->
+  <g transform="translate(14,15) scale(1.0)">
+    <rect x="0" y="0" width="120" height="120" rx="26" fill="url(#tf)"/>
+    <rect x="26" y="64" width="13" height="14" rx="3" fill="#FFFFFF" opacity="0.72"/>
+    <rect x="47" y="52" width="13" height="26" rx="3" fill="#FFFFFF" opacity="0.88"/>
+    <rect x="68" y="41" width="13" height="37" rx="3" fill="#FFFFFF"/>
+    <path d="M57 38 L80 24 L80 33 M80 24 L71 24" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="22" y="80" width="64" height="9" rx="4.5" fill="#FFFFFF"/>
+  </g>
+  <!-- wordmark -->
+  <text x="162" y="80" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="58" font-weight="800" letter-spacing="3" fill="#1F3B57">TFTSR</text>
+  <text x="164" y="106" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="600" letter-spacing="1.7" fill="#2E7D8A">BUILT ON RELIABILITY. ENGINEERED FOR GROWTH.</text>
+</svg>

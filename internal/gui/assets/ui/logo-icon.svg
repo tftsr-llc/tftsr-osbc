@@ -1,0 +1,17 @@
+<svg width="240" height="240" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22496B"/>
+      <stop offset="1" stop-color="#2E9DB0"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="108" height="108" rx="26" fill="url(#tf)"/>
+  <!-- ascending bars: reliability -> growth -->
+  <rect x="32" y="70" width="13" height="14" rx="3" fill="#FFFFFF" opacity="0.72"/>
+  <rect x="53" y="58" width="13" height="26" rx="3" fill="#FFFFFF" opacity="0.88"/>
+  <rect x="74" y="47" width="13" height="37" rx="3" fill="#FFFFFF"/>
+  <!-- growth arrow -->
+  <path d="M63 44 L86 30 L86 39 M86 30 L77 30" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- foundation baseline -->
+  <rect x="28" y="86" width="64" height="9" rx="4.5" fill="#FFFFFF"/>
+</svg>
