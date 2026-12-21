@@ -42,7 +42,15 @@ func TestNothingWaitingIsNotAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if c := run([]string{"run", "-spool", dir, "-owner", me(t), "-work", t.TempDir()}, &out, &errb, 0); c != 0 {
+	c := run([]string{"run", "-spool", dir, "-owner", me(t), "-work", t.TempDir()}, &out, &errb, 0)
+	if os.Geteuid() == 0 {
+		// where the tests run as root (CI), the service user is root: the helper refuses that, which is what it must do
+		if c != 1 || !strings.Contains(errb.String(), "must not be root") {
+			t.Errorf("a root service user: %d %s", c, errb.String())
+		}
+		return
+	}
+	if c != 0 {
 		t.Errorf("%d %s", c, errb.String())
 	}
 }

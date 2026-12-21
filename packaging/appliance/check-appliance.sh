@@ -145,7 +145,7 @@ enabled_at_boot() { find "$root/etc/systemd/system" -name "$1" -type l 2>/dev/nu
 product_enabled() {
     for u in osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path \
         osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-crl-fetch.timer \
-        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-upgrade-recover.service osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-dialog.service osbc-i3log.service osbc-i3log.socket osbc-maint.path osbc-upgrade-web.path osbc-logfwd.service chronyd.service; do
+        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-upgrade-recover.service osbc-upgrade-web.path osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-dialog.service osbc-i3log.service osbc-i3log.socket osbc-maint.path osbc-logfwd.service chronyd.service; do
         enabled_at_boot "$u" || return 1
     done
 }
