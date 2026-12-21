@@ -806,6 +806,7 @@ test('hostile values from the service do not throw or flood', () => {
   assert.ok(n.vips.service.length <= 9);
   const down = many.map(p => ({ ...p, up: false }));
   assert.ok(pairEvents({ ha: HA({ peer: { ...HA().peer, paths: many } }) }, { ha: HA({ peer: { ...HA().peer, paths: down } }) }).length <= 8); // and the page says at most 4 of them
+});
 
 test('the fence form shows per method only the fields that apply', () => {
   const shown = m => ['address', 'port', 'user', 'credentials_file', 'system_guid', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'].filter(f => fieldVisible(`ha.fence.${f}`, { method: m }));
