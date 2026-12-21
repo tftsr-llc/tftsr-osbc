@@ -26,7 +26,8 @@ ExecReload=/usr/sbin/nft -f /etc/osbc-firewall/osbc.nft
 ExecStop=/bin/sh -c 'test -e /etc/osbc-firewall/osbc.nft || ! /usr/sbin/nft list table inet osbc >/dev/null 2>&1 || exec /usr/sbin/nft delete table inet osbc'
 # nft talks netlink to the kernel and needs only this
 CapabilityBoundingSet=CAP_NET_ADMIN
-NoNewPrivileges=yes
+# No NoNewPrivileges: nft is labelled iptables_exec_t, and on the enforcing image the kernel refuses the change of SELinux domain to a process that cannot gain
+# privileges (avc nnp_transition), so the unit failed with status 203. The unit runs nothing but nft, with CAP_NET_ADMIN only, and the limits below.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
