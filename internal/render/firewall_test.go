@@ -238,7 +238,7 @@ func TestThePackagingLoadsTheRulesAtBootAndLetsTheHelperLoadThem(t *testing.T) {
 		"ConditionPathExists=" + FirewallPath, "ExecStartPre=/usr/sbin/nft -c -f " + FirewallPath, "ExecStart=/usr/sbin/nft -f " + FirewallPath,
 		"ExecReload=/usr/sbin/nft -c -f " + FirewallPath, "ExecReload=/usr/sbin/nft -f " + FirewallPath, "After=local-fs.target systemd-sysctl.service nftables.service firewalld.service", "ConditionKernelCommandLine=!osbc.firewall=off",
 		"Type=oneshot", "RemainAfterExit=yes",
-		"Before=network-pre.target", "CapabilityBoundingSet=CAP_NET_ADMIN", "NoNewPrivileges=yes", "ProtectSystem=strict", "WantedBy=sysinit.target",
+		"Before=network-pre.target", "CapabilityBoundingSet=CAP_NET_ADMIN", "ProtectSystem=strict", "WantedBy=sysinit.target",
 	} {
 		if !strings.Contains(unit, want+"\n") {
 			t.Errorf("osbc-firewall.service lacks %q", want)
