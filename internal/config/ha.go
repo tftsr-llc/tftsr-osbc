@@ -30,7 +30,11 @@ const (
 	HADMQPort           = 5090
 	HACredentialsFolder = "/etc/osbc-ha/" //nolint:gosec // a folder name, not a credential
 
-	FenceIPMI = "ipmi"
+	FenceIPMI    = "ipmi"
+	FenceRedfish = "redfish"
+
+	// DefaultRedfishPort is the HTTPS port of a Redfish service when ha.fence.port is left out.
+	DefaultRedfishPort = 443
 
 	OnFenceFailureHold    = "hold"
 	OnFenceFailurePromote = "promote"
@@ -40,6 +44,14 @@ var (
 	fenceUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
 	guidRe      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	credFileRe  = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
+	// a Redfish user (any ASCII letters, digits and . _ - @, never a colon: HTTP Basic would cut it) and the id of a ComputerSystem
+	redfishUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
+	redfishIDRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+const (
+	zeroUUID = "00000000-0000-0000-0000-000000000000"
+	onesUUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 )
 
 // HA is the pair as one node sees it.
@@ -79,6 +91,14 @@ type HAFence struct {
 	// SystemGUID is the identity of the peer's BMC (`ipmitool mc guid`): the fence refuses to act on a BMC that reports another, because a BMC that is not the
 	// peer's (a typo, a spare server, a reassigned address) that says "off" would put two nodes in charge. It is not a secret.
 	SystemGUID string `json:"system_guid,omitempty"`
+	// The fields of the redfish method. Port is the HTTPS port (443 when left out), SystemID the id of the ComputerSystem the fence acts on
+	// (/redfish/v1/Systems/<id>), SystemUUID its UUID property: the fence refuses to act on an endpoint that reports another (the identity, as the GUID is for
+	// ipmi), and CAFile the PEM file (directly in the credentials folder) of the certificate authority that signed the endpoint's certificate (the system roots
+	// when left out). The certificate is always verified: there is no way to turn that off.
+	Port       int    `json:"port,omitempty"`
+	SystemID   string `json:"system_id,omitempty"`
+	SystemUUID string `json:"system_uuid,omitempty"`
+	CAFile     string `json:"ca_file,omitempty"`
 }
 
 // Heartbeat is the interval of the heartbeats in milliseconds.
@@ -241,8 +261,8 @@ func (c Config) validateHA() error {
 	}
 	// the fence
 	if f := h.Fence; f != nil {
-		if f.Method != FenceIPMI {
-			return bad("ha.fence.method is %q", FenceIPMI)
+		if f.Method != FenceIPMI && f.Method != FenceRedfish {
+			return bad("ha.fence.method is %q or %q", FenceIPMI, FenceRedfish)
 		}
 		a, ok := parseAddr(f.Address)
 		if !ok {
@@ -255,11 +275,35 @@ func (c Config) validateHA() error {
 		if edgeAddr(mp, a) || routers[a] || a.String() == h.Link.Peer || a.String() == h.Second.Peer {
 			return bad("ha.fence.address must be the peer's BMC: not a network or broadcast address, a router or the peer's own address")
 		}
-		if !fenceUserRe.MatchString(f.User) {
-			return bad("ha.fence.user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit (the IPMI limit)")
-		}
-		if !guidRe.MatchString(f.SystemGUID) || f.SystemGUID == "00000000-0000-0000-0000-000000000000" || f.SystemGUID == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
-			return bad("ha.fence.system_guid is the system GUID of the peer's BMC (ipmitool mc guid), in lower case: without it a BMC that is not the peer's could be taken for it")
+		if f.Method == FenceIPMI {
+			if !fenceUserRe.MatchString(f.User) {
+				return bad("ha.fence.user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit (the IPMI limit)")
+			}
+			if !guidRe.MatchString(f.SystemGUID) || f.SystemGUID == zeroUUID || f.SystemGUID == onesUUID {
+				return bad("ha.fence.system_guid is the system GUID of the peer's BMC (ipmitool mc guid), in lower case: without it a BMC that is not the peer's could be taken for it")
+			}
+			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" {
+				return bad("ha.fence: port, system_id, system_uuid and ca_file are for the %s method only", FenceRedfish)
+			}
+		} else {
+			if !redfishUserRe.MatchString(f.User) {
+				return bad("ha.fence.user is 1 to 64 letters, digits, dots, dashes, underscores and @, beginning with a letter or a digit")
+			}
+			if f.SystemGUID != "" {
+				return bad("ha.fence.system_guid is for the %s method only: a Redfish fence is pinned by system_uuid", FenceIPMI)
+			}
+			if !guidRe.MatchString(f.SystemUUID) || f.SystemUUID == zeroUUID || f.SystemUUID == onesUUID {
+				return bad("ha.fence.system_uuid is the UUID of the peer's system (the UUID property of /redfish/v1/Systems/<id>), in lower case: without it an endpoint that is not the peer's could be taken for it")
+			}
+			if !redfishIDRe.MatchString(f.SystemID) {
+				return bad("ha.fence.system_id is the id of the peer's ComputerSystem: 1 to 64 letters, digits, dots, dashes and underscores")
+			}
+			if f.Port < 0 || f.Port > 65535 {
+				return bad("ha.fence.port is 1 to 65535 (443 when left out)")
+			}
+			if f.CAFile != "" && (!credFileRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
+				return bad("ha.fence.ca_file is a file directly in %s", HACredentialsFolder)
+			}
 		}
 		if !credFileRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
 			return bad("ha.fence.credentials_file is a file directly in %s", HACredentialsFolder)

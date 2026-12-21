@@ -408,9 +408,52 @@ One active node and one standby on one site; the peers reach the pair on virtual
 | `second.local`, `second.peer` | the second heartbeat path, on the management link. |
 | `vips[]` | the virtual addresses with the prefix length of the service link they are on (1 to 8); not an address of any link of the node, not the network or broadcast address. In a pair the signalling (`listen`, every address of it), the relay (`rtpengine.media_addresses`) and each trunk's `local_address` and `media_address` use only them (a node's own address is refused, so that the active node can hand the same configuration to the standby), on the service link that holds them (the host binds them before the node holds them: `ip_nonlocal_bind`); what is sent from one goes by the table of its link.
 | `gateway` | the address each node probes to know it reaches the network upstream: in a service link's network, not a node's or a virtual address. |
-| `fence` | optional: `method` `ipmi`, `address` of the peer's BMC (in the management network), `user`, `credentials_file` (a file directly in `/etc/osbc-ha/`), `system_guid` (required: the system GUID of the peer's BMC, in lower case, from `ipmitool mc guid`; the fence refuses a BMC that reports another, so a typo or a spare server's BMC is never taken for the peer's; not a secret). **What unlocks the BMC is only in that file** (the password alone, a regular file owned by root with mode 0600 in a root-only directory; the fence slice refuses a file or a directory that is not, and gives the password to the tool by an open file descriptor, never on a command line): the configuration has no field for a password (a document that carries one is refused as an unknown field), so the exported configuration and the audit log never hold one. |
+| `fence` | optional: `method` `ipmi` or `redfish` (see [Fencing through Redfish](#fencing-through-redfish) for the Redfish fields: `port`, `system_id`, `system_uuid`, `ca_file`; they are refused with `ipmi`, and `system_guid` with `redfish`). For `ipmi`: `address` of the peer's BMC (in the management network), `user`, `credentials_file` (a file directly in `/etc/osbc-ha/`), `system_guid` (required: the system GUID of the peer's BMC, in lower case, from `ipmitool mc guid`; the fence refuses a BMC that reports another, so a typo or a spare server's BMC is never taken for the peer's; not a secret). **What unlocks the BMC is only in that file** (the password alone, a regular file owned by root with mode 0600 in a root-only directory; the fence slice refuses a file or a directory that is not, and gives the password to the tool by an open file descriptor, never on a command line): the configuration has no field for a password (a document that carries one is refused as an unknown field), so the exported configuration and the audit log never hold one. |
 | `on_fence_failure` | `hold` (a standby that cannot fence the peer waits and alarms) or `promote` (it takes over anyway, with the risk of two active nodes after a one-way partition). Required: there is no default. A pair with no `fence` and `hold` never fails over by itself. Use a long random BMC password, a user name that is not the default, the BMC on the isolated management network, and no IPMI cipher suite 0: with IPMI 2.0 the address and a valid user name are enough to fetch a hash of the password. |
 | `heartbeat_ms`, `dead_ms` | the heartbeat interval (100 to 5000, 500 by default) and how long a path may be silent (at least five heartbeats and 100 ms, six by default, at most 60000; four heartbeats by default). |
+
+### Fencing through Redfish
+
+`method: redfish` powers the peer off through the standard Redfish API: a server's BMC (iDRAC, iLO, and others) or a Redfish emulator in front of a virtual machine. It has the same safety as `ipmi`: the peer's identity is checked before anything is done, and the fence succeeds only when the power state read back is `Off`. `on_fence_failure`, the alarms (`ha.fence.failed`, `ha.fence.hold`, `ha.failover`) and the audit and log lines are the same as for `ipmi`.
+
+| Field | Meaning |
+|---|---|
+| `address` | the Redfish endpoint of the peer, in the management network (same rules as the BMC address of `ipmi`: not this node, not a router, not a network or broadcast address, not the peer's own address). |
+| `port` | the HTTPS port, 443 when left out. Plain HTTP is never used. |
+| `user` | the Redfish user: 1 to 64 letters, digits, `.`, `_`, `-`, `@`, starting with a letter or digit (no colon). It needs the right to power the system off. |
+| `credentials_file` | a file directly in `/etc/osbc-ha/`, owned by the service, mode 0600, holding the password alone on one line with no spaces (1 to 127 bytes). The configuration has no field for a password. The password is sent as HTTP Basic over TLS and is never logged. |
+| `system_id` | the id of the peer's ComputerSystem, the last part of `/redfish/v1/Systems/<id>` (letters, digits, `.`, `_`, `-`). |
+| `system_uuid` | required, lower case: the `UUID` property of `/redfish/v1/Systems/<id>`. If the endpoint reports another UUID the fence does nothing (no reset is sent) and fails. The UUID is read again with every poll. It is not a secret. |
+| `ca_file` | optional: a PEM file directly in `/etc/osbc-ha/` (owned by the service, not writable by others) with the CA that signed the endpoint's certificate (or the certificate itself). Without it the system's trusted roots are used. |
+
+What the fence does, in order: `GET /redfish/v1/Systems/<id>` and compare `UUID`; `POST /redfish/v1/Systems/<id>/Actions/ComputerSystem.Reset` with exactly `{"ResetType":"ForceOff"}`; then read the system once a second, up to 10 times, until `PowerState` is `Off`. The whole fence has 45 seconds, each request 10. A refused or failed reset is not final by itself: the power state decides, as with IPMI (a peer that was already off is a success).
+
+The connection is always verified: TLS 1.2 or later, the certificate must be trusted (the `ca_file` or the system roots) **and name the address** of the endpoint (an IP address in its subject alternative names), and there is no option to skip that. Use a `ca_file` that signs only the peer's endpoint (or the endpoint's own certificate): the first request carries the password before the UUID is confirmed, so a CA that signs many BMCs would let a wrong one at that address receive it (it would still not be fenced). Redirects are refused, the proxy variables of the environment are ignored, an answer is read up to 64 KiB, and the text of an error holds a status code and its standard name, never the body of an answer.
+
+#### Setting it up for a Proxmox VM through a Redfish emulator
+
+Proxmox has no Redfish service of its own, so a small emulator sits between the SBC and the Proxmox API and presents each VM as a ComputerSystem. This is only a way to get a Redfish endpoint; any emulator that serves `/redfish/v1/Systems/<id>` with `UUID` and `PowerState`, and accepts `ComputerSystem.Reset` with `ForceOff`, works.
+
+1. Run the emulator on a host in the management network, not on either SBC. Give it a Proxmox API token that may only power the peer's VM (`VM.PowerMgmt` on that VM) and a Redfish user and password of its own for the SBCs. Serve it on HTTPS with a certificate that names the emulator's IP address, signed by a CA you control.
+2. Find the id and UUID: `curl --cacert ca.pem -u fence https://<emulator>/redfish/v1/Systems` lists the systems; then `curl --cacert ca.pem -u fence https://<emulator>/redfish/v1/Systems/<id>` and note `UUID` (lower case it). For a Proxmox VM this is normally the SMBIOS UUID of the VM (`qm config <vmid>` shows it as `smbios1: uuid=...`). Use the UUID the endpoint reports, since that is what the fence compares.
+3. On each node, as root: put the password alone in `/etc/osbc-ha/redfish.cred` (`install -m 0600 -o root -g root /dev/null`, then write it; the folder is mode 0700) and the CA certificate in `/etc/osbc-ha/redfish-ca.pem` (mode 0644 or 0600). On the node that fences the other, `system_id` and `system_uuid` are those of the other node's VM: each node's configuration names its peer.
+4. Set the section, on each node, with the peer's values:
+
+```json
+"fence": {"method": "redfish", "address": "10.0.0.60", "user": "fence", "credentials_file": "/etc/osbc-ha/redfish.cred",
+          "system_id": "101", "system_uuid": "4c4c4544-0042-5710-8052-b4c04f4d3332", "ca_file": "/etc/osbc-ha/redfish-ca.pem"}
+```
+
+For iDRAC the `system_id` is usually `System.Embedded.1`, for iLO `1`; the BMC's certificate must name its IP address (replace the factory certificate if it does not).
+
+#### Live scenarios to run
+
+Run these on the lab pair with the fence pointing at the peer's VM (not on a production pair), with `on_fence_failure: hold` unless the scenario says otherwise:
+
+1. **Fence success.** Stop the heartbeats of the active node (power it off at the hypervisor, or isolate it). Expect on the standby: the journal of `osbc-ha` shows the fence, the VM's power state in Proxmox goes to stopped, the standby takes the virtual addresses, and `ha.failover` is raised with the fence result "done". Check that the standby took over only after the peer was `Off`.
+2. **Wrong UUID refused.** Change `system_uuid` on the standby to another valid UUID and cut the active node's heartbeats. Expect: no reset is sent (the emulator's log has a GET and no POST), the fence fails with "is not the peer's", `ha.fence.failed` and, with `hold`, `ha.fence.hold` are raised, and the standby does not take over. Put the UUID back afterwards.
+3. **Unreachable endpoint.** Stop the emulator (or block its address from the standby) and cut the active node's heartbeats. Expect: the fence fails within about 45 seconds, `ha.fence.failed` is raised, and `on_fence_failure` decides: `hold` leaves the standby waiting with `ha.fence.hold`; `promote` takes over anyway with `ha.failover` saying the fence failed. Run it once with each policy.
+4. Optional: a wrong password (expect "401 Unauthorized" in the failure, no reset) and a certificate that does not name the address (expect a failure in the TLS handshake, nothing sent).
 
 The decision of each node is `internal/ha` (`Decide`, [ROADMAP.md](ROADMAP.md) M4.2). This section is validated only: nothing acts on it yet (the heartbeat, the address and the fence are the later slices of M4).
 

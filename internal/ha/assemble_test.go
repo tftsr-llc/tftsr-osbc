@@ -225,3 +225,13 @@ func TestTheControlSocketIsMadeWhenTheWiringNamesIt(t *testing.T) {
 	}
 	_ = c2.Close()
 }
+
+func TestTheFenceOfARedfishRuntimeIsTheRedfishOne(t *testing.T) {
+	if FenceFor(&RuntimeFence{Method: "redfish", Address: netip.MustParseAddr("10.0.0.60")}) == nil || FenceFor(&RuntimeFence{Address: netip.MustParseAddr("10.0.0.60")}) == nil {
+		t.Fatal("no fence")
+	}
+	// a runtime that names redfish with nothing else is refused when it acts, before any request
+	if err := FenceFor(&RuntimeFence{Method: "redfish", Address: netip.MustParseAddr("10.0.0.60")})(context.Background()); err == nil {
+		t.Error("an unusable redfish fence ran")
+	}
+}

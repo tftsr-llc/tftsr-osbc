@@ -675,6 +675,10 @@ func TestTheFullSampleSetsEveryField(t *testing.T) {
 		}
 	}
 	walk(reflect.ValueOf(full()), "Config")
+	// the fence has two methods, and a configuration has one: full() is the ipmi one, the fields of redfish are covered by TestARedfishFenceRoundTrips
+	for _, f := range []string{"SystemID", "SystemUUID", "Port", "CAFile"} {
+		delete(seen, "Config.HA.Fence."+f)
+	}
 	for p := range seen {
 		if !set[p] {
 			t.Errorf("%s is not set in full(): set it, so that the golden document carries its name", p)
@@ -1039,5 +1043,18 @@ func TestAnExportMadeBeforeMSRPFilesStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.MSRP == nil || res.Config.MSRP.Files != nil || res.Config.MSRP.TLSContext == "" {
 		t.Fatalf("%v %+v", err, res.Config.MSRP)
+	}
+}
+
+func TestARedfishFenceRoundTrips(t *testing.T) {
+	c := full()
+	c.HA.Fence = &config.HAFence{Method: "redfish", Address: c.HA.Fence.Address, Port: 8443, User: "fence", CredentialsFile: "/etc/osbc-ha/rf.cred", SystemID: "vm1", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	doc := mustExport(t, c, nil)
+	res, err := Import(doc, full(), ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Config.HA.Fence, c.HA.Fence) {
+		t.Errorf("%+v", res.Config.HA.Fence)
 	}
 }

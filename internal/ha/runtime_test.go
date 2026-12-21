@@ -292,3 +292,44 @@ func TestLoadRuntimeRefusesADirectoryOthersCanWriteOrALinkedOne(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRuntimeOfARedfishFenceCarriesItsFields(t *testing.T) {
+	c := fullConfig(t)
+	c.HA.Fence = &config.HAFence{Method: "redfish", Address: c.HA.Fence.Address, Port: 8443, User: "fence", CredentialsFile: "/etc/osbc-ha/rf.cred", SystemID: "vm1", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := rt.Fence
+	if f == nil || f.Method != "redfish" || f.Port != 8443 || f.SystemID != "vm1" || f.SystemUUID != "4c4c4544-0042-5710-8052-b4c04f4d3332" || f.CAFile != "/etc/osbc-ha/ca.pem" || f.SystemGUID != "" {
+		t.Fatalf("%+v", f)
+	}
+	b, _ := rt.Marshal()
+	if _, err := ParseRuntime(strings.NewReader(string(b))); err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*RuntimeFence){
+		"no uuid":      func(f *RuntimeFence) { f.SystemUUID = "" },
+		"bad id":       func(f *RuntimeFence) { f.SystemID = "a/b" },
+		"bad port":     func(f *RuntimeFence) { f.Port = 99999 },
+		"bad ca":       func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
+		"a guid":       func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
+		"unknown kind": func(f *RuntimeFence) { f.Method = "ssh" },
+	} {
+		r := rt
+		ff := *rt.Fence
+		mut(&ff)
+		r.Fence = &ff
+		if err := r.check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestAnOlderRuntimeWithNoMethodIsIPMI(t *testing.T) {
+	rt, _ := RuntimeFrom(fullConfig(t))
+	rt.Fence.Method = ""
+	if err := rt.check(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -139,8 +139,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	}
 	fence := w.Fence
 	if fence == nil && rt.Fence != nil {
-		f := &Fencer{Address: rt.Fence.Address, User: rt.Fence.User, CredentialsFile: rt.Fence.CredentialsFile, SystemGUID: rt.Fence.SystemGUID}
-		fence = f.Fence
+		fence = FenceFor(rt.Fence)
 	}
 	n := &Node{
 		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
