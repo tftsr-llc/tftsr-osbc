@@ -1,4 +1,4 @@
-# Web interface, slices 3 and 4 (M3): users, tokens, audit, maintenance, recordings
+# Web interface, slices 3 to 5 (M3): users, tokens, audit, maintenance, recordings, upgrade, metrics
 
 ## Description
 The web interface gets the pages an administrator and an operator need besides the configuration: users and API tokens, the audit log, maintenance (quiesce, force, take calls again), the switchover of a pair, the clock acknowledgement, and the recordings of calls.
@@ -12,9 +12,13 @@ The web interface gets the pages an administrator and an operator need besides t
 - Pages are shown by permission; the service still enforces every action.
 - No inline script, no `innerHTML`; the static scan of the shipped files passes.
 
+- Upgrade page: release, readiness checks, the steps; it has no control that starts an upgrade (decision: no remote root package install).
+- Metrics page: the Prometheus text read with bounds (2 MB, 2000 families, 20000 samples), a filter, three status cards (up, down, not reported).
+
 ## Work Implemented
 - `internal/gui/assets/ui/admin.js` (users, tokens, audit), `ops.js` (maintenance, switchover, clock, recordings), wiring in `app.js`, helpers in `lib.js` (`plain`, `filterRecords`, `detailText`, `maintenanceText`, `validCallId`, `ROLES`, `QUIESCE_CODES`, `FORCE_PHRASE`), `safePath` refuses `.` and `..`.
 - Security review fixes: logout forgets the issued token and the audit filter, a stale token answer is dropped, role changes ask first, audit text is sanitised, a cancelled reset clears the typed password, confirm actions cannot stay stuck on an error.
+- `ops.js` upgrade view, `metrics.js`, `api()` text mode, `parseMetrics`, `upgradeReadiness`.
 - `docs/GUI.md`.
 
 ## Testing Needed

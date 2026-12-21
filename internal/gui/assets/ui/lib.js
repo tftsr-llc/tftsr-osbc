@@ -4,9 +4,11 @@
 const PAGES = [
   { id: 'dashboard', title: 'Dashboard', needs: 'status.read' },
   { id: 'alarms', title: 'Alarms', needs: 'status.read' },
+  { id: 'metrics', title: 'Metrics', needs: 'status.read' },
   { id: 'config', title: 'Configuration', needs: 'config.read' },
   { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
   { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
+  { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
   { id: 'audit', title: 'Audit log', needs: 'audit.read' },
   { id: 'account', title: 'Account', needs: null },
@@ -195,10 +197,11 @@ export function titleOf(name) {
 export const ROLES = ['viewer', 'operator', 'auditor', 'admin'];
 
 // Text from outside, as a person may read it: control, direction and invisible characters become a space (they can reorder or hide what is shown), capped in length.
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]+/g;
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]+/gu;
 export function plain(s, max = 300) {
   if (s === undefined || s === null) return '';
-  return String(s).replace(HIDDEN, ' ').trim().slice(0, max);
+  const t = String(s).replace(HIDDEN, ' ').trim();
+  return t.length <= max ? t : Array.from(t.slice(0, max * 2)).slice(0, max).join('');
 }
 const clean = s => plain(s);
 
@@ -244,4 +247,100 @@ export function maintenanceText(r) {
   }
   const d = r.detail ? ` ${clean(r.detail)}` : '';
   return text + d;
+}
+
+// ---- the upgrade page: what is read and said here; the upgrade itself is made on the host (a package upgrade as root is not started from the web)
+
+export const UPGRADE_STEPS = [
+  'Mount the release ISO on the node, read-only, and check it: osbc-upgrade verify -iso <folder>.',
+  'In a pair, start with the standby: osbc-upgrade apply -iso <folder>. The standby is quiesced, installed, checked, restarted and taken back into service.',
+  'On the active node, hand over the role (Maintenance, Pair switchover, or osbc-cli). The upgraded node takes it. There is no switch back, so the pair has one glitch only.',
+  'On the node that is now standby: osbc-upgrade apply -iso <folder>.',
+  'Look at the alarms and at this page: both nodes must show the new release.',
+  'After a power loss or a failed run, the node recovers by itself at boot (osbc-upgrade recover).',
+];
+
+// What stands in the way of an upgrade of this node: the release, a quiesce that was made on purpose, a critical alarm, an unknown state.
+export function upgradeReadiness(version, maintenance, alarms) {
+  const problems = [];
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) problems.push('This is not a release build (the version is not X.Y.Z), so it is not upgraded by a release.');
+  if (!maintenance || typeof maintenance !== 'object') problems.push('The state of maintenance cannot be read.');
+  else if (maintenance.state === 'quiescing' || maintenance.state === 'drained') problems.push('The node is quiesced: a node quiesced on purpose is not upgraded (the upgrade would end by lifting the quiesce). Take calls again first, or leave it.');
+  else if (maintenance.state !== 'in-service') problems.push('The state of maintenance is not clear: only a node that is in service is upgraded.');
+  if (!Array.isArray(alarms)) problems.push('The alarms cannot be read, so it is not known whether a critical one is active.');
+  else {
+    const crit = alarms.filter(a => a && a.severity === 'critical' && a.state !== 'cleared').length;
+    if (crit > 0) problems.push(`${crit} critical alarm${crit === 1 ? ' is' : 's are'} active: look at them first.`);
+  }
+  return { ready: problems.length === 0, problems };
+}
+
+// ---- metrics (the Prometheus text of GET /v1/metrics)
+
+const MAX_FAMILIES = 2000;
+const MAX_SAMPLES = 20000;
+
+function unescapeLabel(s) {
+  return s.replace(/\\(["\\n])/g, (_, c) => (c === 'n' ? '\n' : c));
+}
+
+// The text cut at the end of a line when it is longer than max, with whether it was cut (a line cut in the middle would show a wrong value).
+export function cutAtLine(text, max) {
+  if (typeof text !== 'string') return { text: '', cut: false };
+  if (text.length <= max) return { text, cut: false };
+  const head = text.slice(0, max);
+  const nl = head.lastIndexOf('\n');
+  return { text: nl < 0 ? '' : head.slice(0, nl + 1), cut: true };
+}
+
+const MAX_LABELS = 8192;
+
+// The labels of one sample: name="value" pairs separated by commas, read in one pass; the first thing that is not well formed ends them.
+function readLabels(block) {
+  const labels = {};
+  if (block.length > MAX_LABELS) return labels;
+  const re = /\s*([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"\s*(?:,|$)/y;
+  while (re.lastIndex < block.length) {
+    const x = re.exec(block);
+    if (x === null) break;
+    Object.defineProperty(labels, x[1], { value: plain(unescapeLabel(x[2]), 200), enumerable: true, writable: true, configurable: true });
+  }
+  return labels;
+}
+
+// Families (name, help, type, samples) from the text exposition format. A line that is not understood, or a value that is not a number, is dropped.
+// A family exists only when it has a sample, so lines of help cannot use up the room.
+export function parseMetrics(text) {
+  if (typeof text !== 'string') return [];
+  const fams = new Map();
+  const meta = new Map();
+  let samples = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line === '') continue;
+    if (line.startsWith('#')) {
+      const m = /^#\s+(HELP|TYPE)\s+([A-Za-z_:][A-Za-z0-9_:]*)\s*(.*)$/.exec(line);
+      if (m && (meta.size < MAX_FAMILIES * 4 || meta.has(m[2]))) {
+        const e = meta.get(m[2]) || { help: '', type: '' };
+        if (m[1] === 'HELP') e.help = plain(m[3]); else e.type = plain(m[3], 20);
+        meta.set(m[2], e);
+      }
+      continue;
+    }
+    const m = /^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+(\S+)(?:\s+\S+)?$/.exec(line);
+    if (!m) continue;
+    const value = Number(m[3]);
+    if (!Number.isFinite(value)) continue;
+    if (fams.size >= MAX_FAMILIES && !fams.has(m[1])) continue;
+    if (++samples > MAX_SAMPLES) break;
+    if (!fams.has(m[1])) { const e = meta.get(m[1]) || { help: '', type: '' }; fams.set(m[1], { name: m[1], help: e.help, type: e.type, samples: [] }); }
+    fams.get(m[1]).samples.push({ labels: m[2] ? readLabels(m[2]) : {}, value });
+  }
+  return [...fams.values()];
+}
+
+export function formatMetric(v) {
+  if (!Number.isFinite(v)) return '';
+  if (Math.abs(v) > 1e15) return String(v);
+  return String(Math.round(v * 1e6) / 1e6);
 }

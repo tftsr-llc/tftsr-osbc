@@ -3,9 +3,10 @@
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
 import { configView, leaveConfig } from './config.js';
-import { maintenanceView, recordingsView } from './ops.js';
+import { metricsView, forgetMetrics } from './metrics.js';
+import { maintenanceView, recordingsView, upgradeView } from './ops.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
-import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './lib.js';
+import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
 const THEME_KEY = 'osbc.theme';
@@ -49,6 +50,8 @@ function saveSession(token, expires) {
 function endSession() {
   state.epoch++;
   forgetAdmin();
+  forgetMetrics();
+  leaveConfig();
   clearTimeout(state.timer);
   state.token = '';
   state.expires = '';
@@ -56,13 +59,15 @@ function endSession() {
   sessionStorage.removeItem(SESSION_KEY);
 }
 
-async function api(method, template, params, body, query) {
-  const headers = { Accept: 'application/json', ...authHeader(state.token) };
+// asText: the answer is text (the metrics), read to at most 2 MB, and given as a string.
+async function api(method, template, params, body, query, asText) {
+  const headers = { Accept: asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
   const init = { method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  const sent = state.token; // the session that makes this request: its 401 ends that session only
   let res;
   try {
     const qs = query && Object.keys(query).length ? `?${new URLSearchParams(query)}` : '';
@@ -71,14 +76,17 @@ async function api(method, template, params, body, query) {
     return { status: 0, body: null };
   }
   let data = null;
+  let cut = false;
   if (res.status !== 204) {
-    try { data = await res.json(); } catch { data = null; }
+    try {
+      if (asText) { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
+    } catch { data = null; }
   }
-  if (endsSession(res.status, template, Boolean(state.token))) {
+  if (endsSession(res.status, template, Boolean(sent) && state.token === sent)) {
     endSession();
     route();
   }
-  return { status: res.status, body: data };
+  return { status: res.status, body: data, cut };
 }
 
 // ---- theme
@@ -283,7 +291,7 @@ function accountView() {
 // ---- routing
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);

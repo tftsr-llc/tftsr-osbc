@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
-  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'account']);
+  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
   assert.deepEqual(pagesFor([]).map(p => p.id), ['account']);
   assert.deepEqual(pagesFor(undefined).map(p => p.id), ['account']);
   assert.deepEqual(pagesFor('status.read').map(p => p.id), ['account']); // not a list: nothing is shown but the account
@@ -174,10 +174,12 @@ test('a field name is shown as a title', () => {
 });
 
 test('the configuration pages are for those who may read it', () => {
-  assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'config', 'account']);
+  assert.deepEqual(pagesFor(['status.read', 'config.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'config', 'account']);
   assert.deepEqual(pagesFor(['config.read']).map(p => p.id), ['config', 'account']);
   assert.deepEqual(pagesFor(['users.manage', 'audit.read']).map(p => p.id), ['users', 'audit', 'account']);
-  assert.deepEqual(pagesFor(['maintenance.read', 'recordings.read']).map(p => p.id), ['maintenance', 'recordings', 'account']);
+  assert.deepEqual(pagesFor(['maintenance.read', 'recordings.read']).map(p => p.id), ['maintenance', 'recordings', 'upgrade', 'account']);
+  assert.deepEqual(pagesFor(['maintenance.read']).map(p => p.id), ['maintenance', 'upgrade', 'account']);
+  assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
 });
 
 test('the audit records are filtered by what is typed, in the fields a person looks at', () => {
@@ -246,4 +248,112 @@ test('a path part of . or .. is refused', () => {
   assert.throws(() => safePath('/v1/users/{name}', { name: '..' }));
   assert.throws(() => safePath('/v1/users/{name}', { name: '.' }));
   assert.equal(safePath('/v1/users/{name}', { name: 'a.b' }), '/v1/users/a.b');
+});
+
+test('what stands in the way of an upgrade is said before anyone starts one', () => {
+  const ok = upgradeReadiness('1.4.2', { state: 'in-service' }, []);
+  assert.equal(ok.ready, true); assert.deepEqual(ok.problems, []);
+  const q = upgradeReadiness('1.4.2', { state: 'quiescing', code: 503 }, []);
+  assert.equal(q.ready, false); assert.match(q.problems.join(' '), /quiesced/i);
+  const d = upgradeReadiness('dev', { state: 'in-service' }, []);
+  assert.equal(d.ready, false); assert.match(d.problems.join(' '), /release/i);
+  const a = upgradeReadiness('1.4.2', { state: 'in-service' }, [{ severity: 'critical', state: 'active', text: 'x' }]);
+  assert.equal(a.ready, false); assert.match(a.problems.join(' '), /critical alarm/i);
+  const u = upgradeReadiness('1.4.2', null, []);
+  assert.equal(u.ready, false); assert.match(u.problems.join(' '), /maintenance/i);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'in-service' }, [{ severity: 'warning' }]).ready, true);
+});
+
+test('the steps name the tool, and never a remote trigger', () => {
+  const all = UPGRADE_STEPS.join('\n');
+  assert.match(all, /osbc-upgrade apply/);
+  assert.match(all, /standby/);
+  assert.ok(UPGRADE_STEPS.length >= 5);
+});
+
+test('the metrics text is read into families with labels and values', () => {
+  const text = [
+    '# HELP osbc_up Whether the API is up',
+    '# TYPE osbc_up gauge',
+    'osbc_up 1',
+    '# HELP osbc_alarm_active An active alarm',
+    '# TYPE osbc_alarm_active gauge',
+    'osbc_alarm_active{id="a.b",severity="critical"} 1',
+    'osbc_alarm_active{id="q \\"x\\" \\\\ z",severity="minor"} 2',
+    'osbc_signalling_events_total{kind="invite"} 12.5',
+    'bad line here',
+    'osbc_nan NaN',
+    '',
+  ].join('\n');
+  const fam = parseMetrics(text);
+  const up = fam.find(f => f.name === 'osbc_up');
+  assert.equal(up.help, 'Whether the API is up'); assert.equal(up.type, 'gauge'); assert.deepEqual(up.samples, [{ labels: {}, value: 1 }]);
+  const al = fam.find(f => f.name === 'osbc_alarm_active');
+  assert.equal(al.samples.length, 2);
+  assert.deepEqual(al.samples[0].labels, { id: 'a.b', severity: 'critical' });
+  assert.equal(al.samples[1].labels.id, 'q "x" \\ z');
+  assert.equal(fam.find(f => f.name === 'osbc_signalling_events_total').samples[0].value, 12.5);
+  assert.equal(fam.find(f => f.name === 'osbc_nan'), undefined); // a value that is not a number is dropped
+  assert.deepEqual(parseMetrics(undefined), []);
+  assert.deepEqual(parseMetrics(5), []);
+});
+
+test('the metrics reader is bounded and does not trust a name', () => {
+  const many = Array.from({ length: 20000 }, (_, i) => `m_${i} 1`).join('\n');
+  assert.ok(parseMetrics(many).length <= 2000);
+  const fam = parseMetrics('__proto__ 1\nconstructor{a="b"} 2');
+  assert.ok(Array.isArray(fam));
+  assert.equal(Object.getPrototypeOf(fam[0] ? fam[0].samples[0].labels : {}), Object.prototype);
+});
+
+test('a metric value is shown plainly', () => {
+  assert.equal(formatMetric(1), '1');
+  assert.equal(formatMetric(12.5), '12.5');
+  assert.equal(formatMetric(1234567890123), '1234567890123');
+  assert.equal(formatMetric(0.1 + 0.2), '0.3');
+});
+
+test('a label block that is not well formed costs little time and gives no labels past the fault', () => {
+  const t0 = Date.now();
+  parseMetrics('m{' + 'x'.repeat(200000) + '} 1');
+  parseMetrics('m{a="' + 'x'.repeat(200000) + '} 1');
+  assert.ok(Date.now() - t0 < 500, 'linear in the length');
+  const f = parseMetrics('m{a="1",b="2"} 3')[0];
+  assert.deepEqual(f.samples[0].labels, { a: '1', b: '2' });
+  assert.deepEqual(parseMetrics('m{a="1",b=2} 3')[0].samples[0].labels, { a: '1' }); // stops at the first fault
+  assert.deepEqual(parseMetrics('m{a="1" b="2"} 3')[0].samples[0].labels, {}); // a pair with no comma is not well formed
+});
+
+test('families that have no samples do not use up the room for those that have', () => {
+  const junk = Array.from({ length: 3000 }, (_, i) => `# HELP junk_${i} x`).join('\n');
+  const f = parseMetrics(junk + '\nosbc_up 1');
+  assert.equal(f.length, 1); assert.equal(f[0].name, 'osbc_up');
+});
+
+test('a text that is cut is cut at the end of a line, and the cut is known', () => {
+  assert.deepEqual(cutAtLine('a 1\nb 2\n', 100), { text: 'a 1\nb 2\n', cut: false });
+  const r = cutAtLine('a 1\nb 12345\n', 8);
+  assert.equal(r.cut, true); assert.equal(r.text, 'a 1\n');
+  assert.deepEqual(cutAtLine('abcdefghij', 4), { text: '', cut: true });
+});
+
+test('tag characters and the like are removed, and a cut never splits a character', () => {
+  assert.equal(plain('a\u{E0041}\u{E0042}b'), 'a b');
+  assert.equal(plain('a\u{E0100}b'), 'a b');
+  assert.equal(plain('a\uFFFCb'), 'a b');
+  const s = '\u{1F600}'.repeat(10);
+  assert.equal(plain(s, 3), '\u{1F600}'.repeat(3));
+});
+
+test('a metric value of any size is shown', () => {
+  assert.equal(formatMetric(1e305), String(1e305));
+  assert.equal(formatMetric(-2.5), '-2.5');
+});
+
+test('an upgrade is ready only when the state says in service and the alarms were read', () => {
+  assert.equal(upgradeReadiness('1.4.2', {}, []).ready, false);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'draining' }, []).ready, false);
+  const n = upgradeReadiness('1.4.2', { state: 'in-service' }, null);
+  assert.equal(n.ready, false); assert.match(n.problems.join(' '), /alarms cannot be read/i);
+  assert.equal(upgradeReadiness('1.4.2', { state: 'in-service' }, []).ready, true);
 });

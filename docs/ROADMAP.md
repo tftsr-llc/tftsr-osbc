@@ -106,7 +106,7 @@ guarantees, SIPREC, the MSRP relay.
 Modern TFTSR-themed UI with logo; config, status, SIP/RTP trace, CDR/KPI, RBAC. The management plane under it (the REST API with roles, the
 transactional configuration, status and alarms) is built. **Slice 1 built (2026-12-21):** the shell (`internal/gui`: static files built into `osbc-api`, served at `/` behind the same access list, no build step and no framework), the TFTSR theme (tokens of BRANDING.md, light, dark and auto), login with the forced password change, the dashboard (version, time, license with its notice, alarm counts, the offer of the source) and the alarms page (active and cleared, acknowledge). See [GUI.md](GUI.md). Open: configuration (candidate, diff, commit with confirm, versions, export and import), users, tokens and audit, maintenance, switchover and recordings, the upgrade, SIP/RTP trace and CDR/KPI (those need a backend first).
 
-**Slices 3 and 4 built (2026-12-21):** users and tokens, the audit log, maintenance, the pair switchover, the clock acknowledgement and recordings (`docs/GUI.md`). Open: the upgrade page (needs an API route), SIP/RTP trace and CDR/KPI (no backend yet).
+**Slices 3 and 4 built (2026-12-21):** users and tokens, the audit log, maintenance, the pair switchover, the clock acknowledgement and recordings (`docs/GUI.md`). **Slice 5:** the upgrade page (read-only by decision: no web route starts an upgrade) and a metrics page. Open: SIP/RTP trace and CDR (no backend to show yet).
 
 ## M4 HA and licensing [~]
 

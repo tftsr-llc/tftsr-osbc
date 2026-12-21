@@ -30,6 +30,12 @@ Tabs: **Edit** (the candidate, saved with its revision; a stale revision is refu
 
 The page shows what the role may do; the service decides. Every action also needs its permission on the service.
 
+## Built (slice 5): upgrade and metrics
+
+**Upgrade** (`maintenance.read`) only reads and says: the release running, what stands in the way of an upgrade of this node (a build that is not a release, a quiesce made on purpose, a critical alarm, an unreadable state) and the steps. **It has no button that starts an upgrade, on purpose:** the upgrade is a package install as root, made on the host from a release ISO that an operator mounts there (`osbc-upgrade`, docs/UPGRADE.md). A web or API route that started it would let anyone who holds a token replace the software of an emergency call system. The same tool is the way for a pair, from the standby first.
+
+**Metrics** (`status.read`): the Prometheus text of `GET /v1/metrics`, read at most 2 MB, at most 2000 families and 20000 samples, shown as a table with a filter, and three cards (API, signalling, media relay: "up", "down", or "not reported", never a guess).
+
 ## Open
 
-The upgrade page (needs an API route for the upgrade), SIP/RTP trace and CDR/KPI (no backend yet), a test in a real browser against the real service (done with a mock service while building).
+SIP/RTP trace and CDR have no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting; CDR records are not built: ROADMAP, EMERGENCY.md); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).
