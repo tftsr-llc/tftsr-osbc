@@ -26,6 +26,7 @@ func TestTheHAUnitCanBeEnabledAndOrdersAfterTheAddresses(t *testing.T) {
 		"Restart=on-failure",
 		"NoNewPrivileges=yes",
 		"User=osbc-ha",
+		"LimitCORE=0", // the password of the BMC is in the environment of ipmitool while it runs: a core file would hold it
 	} {
 		if !u[want] {
 			t.Errorf("osbc-ha.service lost %q", want)

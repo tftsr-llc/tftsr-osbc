@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -391,6 +392,47 @@ func TestEachCallPassesThePasswordInTheEnvironmentOfIpmitool(t *testing.T) {
 	for i, s := range seen {
 		if s != "s3cret" {
 			t.Errorf("call %d read %q", i, s)
+		}
+	}
+}
+
+// ipmitool gets nothing but a fixed PATH, LC_ALL and the password: no variable of the service (and no IPMITOOL_PASSWORD from outside, which it reads first).
+func TestIpmitoolRunsWithAnEnvironmentOfThreeVariables(t *testing.T) {
+	t.Setenv("IPMITOOL_PASSWORD", "from-outside")
+	fe := newFencer(t, &fakeIPMI{})
+	pw, err := openPassword(fe.CredentialsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pw.Close() }()
+	out, err := runIPMI(context.Background(), []string{"/usr/bin/env"}, pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		got = append(got, strings.SplitN(l, "=", 2)[0])
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, []string{"IPMI_PASSWORD", "LC_ALL", "PATH"}) {
+		t.Errorf("environment: %q", got)
+	}
+}
+
+// The file is checked when it is opened; a file rewritten in place afterwards must not reach ipmitool unchecked.
+func TestAPasswordRewrittenAfterTheCheckIsRefused(t *testing.T) {
+	fe := newFencer(t, &fakeIPMI{})
+	pw, err := openPassword(fe.CredentialsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pw.Close() }()
+	for _, bad := range []string{"this password is far too long for ipmitool\n", "has space\n", "nul\x00byte\n", "\n"} {
+		if err := os.WriteFile(fe.CredentialsFile, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runIPMI(context.Background(), []string{"/usr/bin/env"}, pw); err == nil {
+			t.Errorf("%q reached ipmitool", bad)
 		}
 	}
 }

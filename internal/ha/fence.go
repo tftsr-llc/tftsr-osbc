@@ -108,6 +108,15 @@ func (f *Fencer) check() error {
 // as a password (one line of 1 to 20 bytes with no white space: it would cut anything else short without a word).
 func openPassword(path string) (*os.File, error) { return openPasswordMax(path, 20) }
 
+// checkedPassword is the password in the content of a credentials file (its first line), when it is what the tool reads: 1 to limit bytes with no white space.
+func checkedPassword(b []byte, limit int) (string, error) {
+	pw := strings.TrimSuffix(string(b), "\n")
+	if len(pw) < 1 || len(pw) > limit || strings.ContainsAny(pw, " \t\r\n\x00") {
+		return "", fmt.Errorf("ha: the BMC password in the credentials file must be 1 to %d bytes on one line with no white space", limit)
+	}
+	return pw, nil
+}
+
 // openPasswordMax is openPassword with the longest password the tool reads (ipmitool: 20 bytes; a Redfish service: more).
 func openPasswordMax(path string, limit int) (*os.File, error) {
 	r, err := openDir(filepath.Dir(path))
@@ -129,10 +138,9 @@ func openPasswordMax(path string, limit int) (*os.File, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	pw := strings.TrimSuffix(string(b), "\n")
-	if len(pw) < 1 || len(pw) > limit || strings.ContainsAny(pw, " \t\r\n\x00") {
+	if _, err := checkedPassword(b, limit); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("ha: the BMC password in the credentials file must be 1 to %d bytes on one line with no white space", limit)
+		return nil, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		_ = f.Close()
@@ -161,12 +169,16 @@ func runIPMI(ctx context.Context, argv []string, passwd *os.File) (string, error
 		if err != nil {
 			return "", err
 		}
-		env = []string{"IPMI_PASSWORD=" + strings.TrimSuffix(string(b), "\n")}
+		pw, err := checkedPassword(b, 20) // checked again: the file may have been rewritten since it was opened
+		if err != nil {
+			return "", err
+		}
+		env = []string{"IPMI_PASSWORD=" + pw}
 	}
 	return runProgram(ctx, argv, nil, env)
 }
 
-// runStdout runs a program (found in the fixed directories, owned by root) with the password file as descriptor 3, and returns what it wrote on its standard
+// runStdout runs a program (found in the fixed directories, owned by root) with the file given as descriptor 3 (not for ipmitool: see runIPMI), and returns what it wrote on its standard
 // output; its standard error is kept for the error. A program that exits with a failure gives no output.
 func runStdout(ctx context.Context, argv []string, passwd *os.File) (string, error) {
 	return runProgram(ctx, argv, passwd, nil)

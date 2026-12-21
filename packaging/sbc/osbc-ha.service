@@ -25,6 +25,8 @@ ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
 # not when the firewall failed to load (After= alone does not depend on it; a skipped firewall is not a failed one)
 ExecCondition=+/bin/sh -c '! /usr/bin/systemctl -q is-failed osbc-firewall.service'
 Type=simple
+# the BMC password is in the environment of ipmitool while it fences: no core file may hold it
+LimitCORE=0
 User=osbc-ha
 Group=osbc-ha
 ExecStart=/usr/sbin/osbc-ha run
