@@ -43,7 +43,7 @@ function scalarInput(ctx, node, path, value, editable) {
     }
     page.invalid.delete(key);
     err.textContent = '';
-    setValue(r.ok ? r.value : node.kind === 'string' ? '' : 0);
+    setValue(r.ok ? r.value : node.kind === 'string' ? '' : null); // an emptied number is nothing, not a zero (a field that may be left out is then left out)
   });
   return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), input, err);
 }
@@ -118,7 +118,9 @@ async function loadSchemaAndCandidate(ctx) {
 async function editTab(ctx, box, banner) {
   const editable = can(ctx.state, 'config.edit');
   if (page.draft === null || !page.schema) {
+    const my = ctx.state.epoch;
     const err = await loadSchemaAndCandidate(ctx);
+    if (my !== ctx.state.epoch) { page.draft = null; return; }
     if (err) { box.append(notice('error', err)); return; }
   }
   const msg = h('div');
@@ -148,9 +150,17 @@ async function editTab(ctx, box, banner) {
   const reload = h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = null; ctx.redraw(); } } }, 'Start again from the saved candidate');
   const discard = h('button', {
     type: 'button', class: 'secondary', on: {
-      click: async () => {
-        const r = await ctx.api('DELETE', '/v1/config/candidate', {}, undefined, { revision: page.revision });
-        if (r.status === 204 || r.status === 200) { page.draft = null; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+      click: () => {
+        const sure = h('button', {
+          type: 'button', on: {
+            click: async () => {
+              sure.disabled = true;
+              const r = await ctx.api('DELETE', '/v1/config/candidate', {}, undefined, { revision: page.revision });
+              if (r.status === 204 || r.status === 200) { page.draft = null; ctx.redraw(); } else { sure.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+            },
+          },
+        }, 'Discard it');
+        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, 'The saved candidate and the changes in the form are thrown away; the form starts again from the running configuration.'), sure, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Keep it')));
       },
     },
   }, 'Discard the candidate');
@@ -191,13 +201,17 @@ function diffBlock(text) {
 }
 
 async function reviewTab(ctx, box, banner) {
+  const my = ctx.state.epoch;
   const d = await ctx.api('GET', '/v1/config/diff', {});
+  if (my !== ctx.state.epoch) return;
   if (d.status !== 200 || !d.body) { box.append(banner, notice('error', errorText(d.status, d.body))); return; }
   const c = await ctx.api('GET', '/v1/config/candidate', {});
   const present = c.status === 200 && c.body && c.body.present === true;
+  if (my !== ctx.state.epoch) return;
   box.append(banner);
   if (!present) { box.append(h('p', null, 'There is no candidate: nothing to commit.')); return; }
   box.append(h('p', null, d.body.changed ? 'The candidate differs from the running configuration:' : 'The candidate is the same as the running configuration.'), diffBlock(d.body.diff));
+  if (page.dirty) box.append(notice('notice warn', 'The form holds changes that are not saved. This is the saved candidate: save first if you want those changes in it.'));
   if (!d.body.changed || !can(ctx.state, 'config.commit')) return;
   const secs = h('input', { type: 'text', id: 'cs', inputmode: 'numeric', autocomplete: 'off', placeholder: 'for example 120' });
   const msg = h('div');
@@ -206,12 +220,13 @@ async function reviewTab(ctx, box, banner) {
   const doIt = h('button', {
     type: 'button', on: {
       click: async () => {
-        const body = { revision: c.body.revision };
+        const body = { revision: d.body.revision }; // the revision the diff above is of
         if (secs.value.trim() !== '') {
           const p = parseScalar({ kind: 'integer' }, secs.value);
           if (!p.ok || p.value < 1) { msg.replaceChildren(notice('error', 'The time to confirm is a whole number of seconds.')); return; }
           body.confirm_seconds = p.value;
         }
+        if (page.dirty && !doIt.dataset.sure) { doIt.dataset.sure = '1'; msg.replaceChildren(notice('error', 'There are unsaved changes in the form, which this commit does not include. Press Commit now again to commit the saved candidate as it is.')); return; }
         doIt.disabled = true;
         msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
@@ -245,11 +260,11 @@ function rollButton(ctx, n, msg) {
             click: async () => {
               go.disabled = true;
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
-              if (r.status === 200) { page.draft = null; ctx.redraw(); } else { msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+              if (r.status === 200) { page.draft = null; ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },
         }, `Roll back to version ${n} now`);
-        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Rolling back to version ${n} restarts the signalling service: calls in progress are dropped.`), go, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel')));
+        msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Rolling back to version ${n} restarts the signalling service: calls in progress are dropped.${page.dirty ? ' Changes in the form that are not saved are lost.' : ''}`), go, ' ', h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel')));
       },
     },
   }, 'Roll back…');
@@ -272,7 +287,7 @@ async function transferTab(ctx, box, banner) {
     const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Choose a file' });
     file.addEventListener('change', async () => {
       const f = file.files[0];
-      if (f && f.size <= 4 * 1024 * 1024) ta.value = await f.text();
+      if (f && f.size <= 4 * 1024 * 1024) { try { ta.value = await f.text(); } catch { msg.replaceChildren(notice('error', 'That file could not be read.')); } }
       else if (f) msg.replaceChildren(notice('error', 'That file is too big for a configuration.'));
     });
     const host = h('input', { type: 'checkbox', id: 'hb' });
@@ -304,13 +319,17 @@ function pendingBanner(ctx, versions) {
   const p = versions && versions.pending;
   if (!p) return h('div');
   const left = h('span', null, String(secondsLeft(p.deadline, Date.now())));
+  const first = secondsLeft(p.deadline, Date.now());
   const tick = () => {
     if (!left.isConnected) return; // the page was redrawn: this banner is gone
     const n = secondsLeft(p.deadline, Date.now());
     left.textContent = String(n);
-    if (n === 0) ctx.redraw(); else setTimeout(tick, 1000);
+    if (n > 0) { setTimeout(tick, 1000); return; }
+    // the window has ended: look once, a little later and not while a field is being typed in (the service may still be going back)
+    const typing = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    setTimeout(() => { if (left.isConnected && !typing) ctx.redraw(); }, 3000);
   };
-  setTimeout(tick, 1000);
+  if (first > 0) setTimeout(tick, 1000);
   const msg = h('span');
   const keep = can(ctx.state, 'config.commit') ? h('button', {
     type: 'button', on: {
@@ -320,7 +339,7 @@ function pendingBanner(ctx, versions) {
       },
     },
   }, 'Keep this configuration') : null;
-  return h('div', { class: 'notice warn', role: 'status' }, h('strong', null, 'A commit waits for your confirmation. '), 'The SBC goes back by itself in ', left, ' seconds. ', keep, ' ', msg);
+  return h('div', { class: 'notice warn' }, h('strong', null, 'A commit waits for your confirmation. '), 'The SBC goes back by itself in ', left, ' seconds. ', keep, ' ', msg);
 }
 
 export async function configView(ctx) {

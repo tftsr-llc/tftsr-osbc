@@ -129,6 +129,7 @@ export function prune(value, node) {
     const out = {};
     const fields = new Map((node.fields || []).map(f => [f.name, f]));
     for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN.includes(k)) continue; // never a key that sets the prototype of the copy
       const f = fields.get(k);
       if (!f) { out[k] = v; continue; }
       if (f.optional && (v === null || v === '' || (Array.isArray(v) && v.length === 0))) continue;
@@ -172,8 +173,13 @@ export function secondsLeft(by, nowMs) {
   return Number.isFinite(ms) ? Math.max(0, Math.ceil((ms - nowMs) / 1000)) : 0;
 }
 
+const ACRONYMS = { tls: 'TLS', ha: 'HA', udp: 'UDP', tcp: 'TCP', ip: 'IP', sip: 'SIP', rtp: 'RTP', srtp: 'SRTP', msrp: 'MSRP', siprec: 'SIPREC', lost: 'LoST', rtpengine: 'RTPengine',
+  crl: 'CRL', ocsp: 'OCSP', dns: 'DNS', ntp: 'NTP', nat: 'NAT', uri: 'URI', url: 'URL', vip: 'VIP', vips: 'VIPs', id: 'ID', ca: 'CA', cdr: 'CDR', psap: 'PSAP', esn: 'ESN', ani: 'ANI', i3: 'I3' };
+
+// A field name as a title: words, with the acronyms in capitals.
 export function titleOf(name) {
   if (typeof name !== 'string' || name === '') return '';
-  const t = name.replace(/_/g, ' ');
+  const words = name.split('_').map(w => ACRONYMS[w] || w);
+  const t = words.join(' ');
   return t[0].toUpperCase() + t.slice(1);
 }

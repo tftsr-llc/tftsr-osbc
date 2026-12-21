@@ -113,6 +113,9 @@ func TestEditingDiffingCommittingAndReadingTheRunningConfiguration(t *testing.T)
 	if d.status != 200 || d.json(t)["changed"] != true || !strings.Contains(d.json(t)["diff"].(string), `+      "port": 5060`) {
 		t.Errorf("%d %s", d.status, d.body)
 	}
+	if d.json(t)["revision"] != float64(1) {
+		t.Errorf("the diff does not say which revision of the candidate it is of: %s", d.body)
+	}
 	if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2}); r.status != 409 {
 		t.Errorf("a commit of another revision: %d", r.status)
 	}

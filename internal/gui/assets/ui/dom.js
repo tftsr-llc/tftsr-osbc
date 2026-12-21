@@ -27,12 +27,6 @@ export function safeLink(url, text) {
   return document.createTextNode(text);
 }
 
-// go moves to a page once: by the hash (whose change routes) or, when it is the page already shown, by routing.
-function go(hash) {
-  if (location.hash === hash) route();
-  else location.hash = hash;
-}
-
 export function table(head, rows, empty) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty' }, empty));
   return h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, head.map(t => h('th', { scope: 'col' }, t)))), h('tbody', null, rows)));

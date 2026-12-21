@@ -120,6 +120,14 @@ test('what may be left out is left out when it is empty, and nothing else is tou
   assert.deepEqual(prune({ name: 'a', trunks: [{ host: 'h', tls: null }] }, SCHEMA), { name: 'a', trunks: [{ host: 'h' }] });
 });
 
+test('a key that would change the prototype is not carried into a pruned document', () => {
+  const doc = JSON.parse('{"name":"a","__proto__":{"polluted":true},"constructor":{"x":1}}');
+  const out = prune(doc, SCHEMA);
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.equal(out.polluted, undefined);
+  assert.deepEqual(Object.keys(out), ['name']);
+});
+
 test('a number typed into a field is a number or an error, never a guess', () => {
   assert.deepEqual(parseScalar({ kind: 'integer' }, '5060'), { ok: true, value: 5060 });
   assert.deepEqual(parseScalar({ kind: 'integer' }, ' -3 '), { ok: true, value: -3 });
@@ -155,6 +163,14 @@ test('a field name is shown as a title', () => {
   assert.equal(titleOf('i3_logging'), 'I3 logging');
   assert.equal(titleOf(''), '');
   assert.equal(titleOf(7), '');
+  assert.equal(titleOf('tls_contexts'), 'TLS contexts');
+  assert.equal(titleOf('ha'), 'HA');
+  assert.equal(titleOf('udp_port'), 'UDP port');
+  assert.equal(titleOf('rtpengine'), 'RTPengine');
+  assert.equal(titleOf('msrp'), 'MSRP');
+  assert.equal(titleOf('lost'), 'LoST');
+  assert.equal(titleOf('siprec'), 'SIPREC');
+  assert.equal(titleOf('trunk_ip_address'), 'Trunk IP address');
 });
 
 test('the configuration pages are for those who may read it', () => {

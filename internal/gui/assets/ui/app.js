@@ -20,6 +20,12 @@ function mount(...nodes) {
   root.replaceChildren(...nodes);
 }
 
+// go moves to a page once: by the hash (whose change routes) or, when it is the page already shown, by routing.
+function go(hash) {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
 // ---- the session
 
 function loadSession() {
@@ -120,7 +126,7 @@ function loginView(message) {
       },
     },
   }, err, h('label', { for: 'u' }, 'User name'), user, h('label', { for: 'p' }, 'Password'), pass, btn);
-  mount(h('div', { class: 'login' }, h('div', { class: 'box' }, h('img', { src: '/ui/logo-horizontal.svg', alt: 'TFTSR' }), form, h('p', null, themeButton()))));
+  mount(h('div', { class: 'login' }, h('div', { class: 'box' }, h('img', { src: '/ui/logo-horizontal.svg', alt: 'TFTSR', class: 'logo-on-light' }), h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR', class: 'logo-on-dark' }), form, h('p', null, themeButton()))));
 }
 
 function shell(current, content) {
@@ -136,7 +142,7 @@ function shell(current, content) {
     },
   }, 'Log out');
   mount(
-    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal.svg', alt: 'TFTSR' }), nav, h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out)),
+    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR' }), nav, h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out)),
     h('main', null, content),
   );
 }

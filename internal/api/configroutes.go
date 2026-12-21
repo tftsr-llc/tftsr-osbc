@@ -50,6 +50,8 @@ type RevisionResponse struct {
 type DiffResponse struct {
 	Changed bool   `json:"changed"`
 	Diff    string `json:"diff"`
+	// Revision is the revision of the candidate the diff is of: a commit of this revision commits what the diff showed.
+	Revision int `json:"revision"`
 }
 
 // CommitRequest makes the candidate live. ConfirmSeconds (10 to 3600, or 0 for none) goes back by itself unless confirmed in time.
@@ -301,11 +303,11 @@ func (h *configHandlers) discard(c *Call) (any, error) {
 }
 
 func (h *configHandlers) diff(*Call) (any, error) {
-	d, err := h.cs.Diff()
+	d, rev, err := h.cs.DiffRevision()
 	if err != nil {
 		return nil, err
 	}
-	return DiffResponse{Changed: d != "", Diff: d}, nil
+	return DiffResponse{Changed: d != "", Diff: d, Revision: rev}, nil
 }
 
 // changedLines counts the lines a diff adds or removes.

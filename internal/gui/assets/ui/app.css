@@ -22,7 +22,7 @@
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 a { color: var(--accent); }
 header.top { background: var(--head-bg); color: var(--head-text); display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 10px 20px; }
-header.top img { height: 36px; display: block; }
+header.top img { height: 44px; display: block; }
 header.top nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
 header.top nav a { color: var(--head-text); text-decoration: none; padding: 6px 12px; border-radius: 6px; opacity: .85; }
 header.top nav a[aria-current="page"] { background: var(--accent); opacity: 1; }
@@ -87,3 +87,10 @@ input[type="file"] { margin: 8px 0; max-width: 100%; }
 pre.diff { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0 0 16px; }
 .dl.add { color: var(--ok); } .dl.del { color: var(--critical); } .dl.hunk { color: var(--accent); }
 h2 { font-size: 17px; margin: 20px 0 8px; }
+
+/* the logo has a dark wordmark for light pages and a light one for dark pages */
+img.logo-on-dark { display: none; }
+:root[data-theme="dark"] img.logo-on-light { display: none; } :root[data-theme="dark"] img.logo-on-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) img.logo-on-light { display: none; } :root:not([data-theme="light"]) img.logo-on-dark { display: block; }
+}
