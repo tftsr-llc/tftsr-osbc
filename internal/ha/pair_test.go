@@ -259,7 +259,7 @@ func TestAnUnchangedPairIsNotWrittenAgainForTheAgeOfAHeartbeatAlone(t *testing.T
 }
 
 func TestAReasonWithHiddenControlCharactersIsRefused(t *testing.T) {
-	for _, r := range []string{"a‮b", "a\u0085b", "a⁦b"} {
+	for _, r := range []string{"a" + string(rune(0x202e)) + "b", "a" + string(rune(0x85)) + "b", "a" + string(rune(0x2066)) + "b"} {
 		if err := checkPair(&PairStatus{Peer: PairPeer{Role: "unknown", Quiesced: "unknown"}, Switchover: PairSwitch{State: "idle"},
 			LastChange: &PairChange{Time: time.Now(), Reason: r}}); err == nil {
 			t.Errorf("%q accepted", r)

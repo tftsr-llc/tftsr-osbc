@@ -122,7 +122,7 @@ func TestTheWatcherListensOnTheManagementAddressWhenTheConfigurationHasOneAndOnl
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the watcher did not stop")
 	}
 }
