@@ -201,7 +201,7 @@ export const ROLES = ['viewer', 'operator', 'auditor', 'admin'];
 // Text from outside, as a person may read it: control, direction and invisible characters become a space (they can reorder or hide what is shown), capped in length.
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]+/gu;
 export function plain(s, max = 300) {
-  if (s === undefined || s === null) return '';
+  if (typeof s !== 'string' && typeof s !== 'number' && typeof s !== 'boolean') return ''; // an object or a list is not text (and may not convert)
   const t = String(s).replace(HIDDEN, ' ').trim();
   return t.length <= max ? t : Array.from(t.slice(0, max * 2)).slice(0, max).join('');
 }
@@ -410,6 +410,179 @@ export function overviewDiagram(o) {
     alarmTotal: al ? sev.reduce((n, s) => n + (Number.isInteger(al[s]) ? al[s] : 0), 0) : null,
     worst,
   };
+}
+
+// ---- the pair: the strip in the header, the panel of the dashboard and what changed between two polls
+// Drawn only from what /v1/overview says in `ha`: a field that is not there is "not known", never a guess.
+
+const LEVEL_RANK = { ok: 0, unknown: 1, info: 1, warn: 2, bad: 3 };
+const worseOf = (a, b) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// The level of the state of the peer: online is ok, degraded is a warning, offline is bad, anything else is not known.
+export function peerStateLevel(state) {
+  return state === 'online' ? 'ok' : state === 'degraded' ? 'warn' : state === 'offline' ? 'bad' : 'unknown';
+}
+
+// How long ago a heartbeat was heard, in plain units.
+export function ageText(ms) {
+  if (!Number.isInteger(ms) || ms < 0) return 'age not known';
+  if (ms < 1000) return `${ms} ms ago`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s ago`;
+  return `${Math.round(ms / 60000)} min ago`;
+}
+
+// A role word as the page shows it: the two roles of a pair, any other short word in capitals, and anything else (markup, long text) as unknown.
+function roleWord(role) {
+  if (role === 'active' || role === 'standby') return role.toUpperCase();
+  return typeof role === 'string' && role !== 'unknown' && /^[a-z][a-z0-9 _-]{0,23}$/i.test(role) ? role.toUpperCase() : 'UNKNOWN';
+}
+const lowerRole = role => (roleWord(role) === 'UNKNOWN' ? 'unknown' : roleWord(role).toLowerCase());
+const yesNo = v => (v === true || v === 'yes' ? 'yes' : v === false || v === 'no' ? 'no' : 'not known');
+const termOf = ha => (Number.isInteger(ha.term) && ha.term >= 0 ? ha.term : null);
+const nodeName = ha => (Number.isInteger(ha.node_id) && ha.node_id > 0 ? `Node ${ha.node_id}` : 'This node');
+const peerOf = ha => (isObj(ha.peer) ? ha.peer : {});
+const thisOf = ha => (isObj(ha.this_node) ? ha.this_node : {});
+
+// The strip of the page header: the place of this node in its pair, in one line, and the reasons for a warning.
+export function pairStrip(ha, origin) {
+  const where = typeof origin === 'string' && origin !== '' ? `connected to ${origin.replace(/[^A-Za-z0-9.:[\]%_-]/g, '')}` : '';
+  if (!isObj(ha)) return { mode: 'unknown', level: 'unknown', text: 'Pair state not known', where, flags: [] };
+  if (ha.configured !== true) return { mode: 'single', level: 'ok', text: 'Single node', where, flags: [] };
+  const peer = peerOf(ha);
+  const mine = thisOf(ha);
+  const flags = [];
+  const flag = (level, text) => flags.push({ level, text });
+  const role = roleWord(ha.role);
+  if (role === 'UNKNOWN') flag('warn', 'role not known');
+  const pstate = peer.state === 'online' || peer.state === 'degraded' || peer.state === 'offline' ? peer.state : 'unknown';
+  if (pstate === 'offline') flag('bad', 'peer offline');
+  else if (pstate === 'degraded') flag('warn', 'peer degraded');
+  if (role === 'ACTIVE' && peer.role === 'active') flag('bad', 'both nodes claim to be active');
+  if (mine.quiesced === true) flag('warn', 'this node is quiesced: it refuses new calls');
+  else if (mine.taking_calls === 'no' && role !== 'STANDBY') flag('warn', 'this node is not taking new calls');
+  if (peer.quiesced === true) flag('warn', 'peer quiesced');
+  const sw = isObj(ha.switchover) ? ha.switchover.state : '';
+  if (sw === 'in_progress') flag('warn', 'switchover in progress');
+  else if (sw === 'failed') flag('bad', 'switchover failed');
+  if (isObj(ha.fence) && ha.fence.configured === false) flag('warn', 'no fence');
+  const t = termOf(ha);
+  const text = `${nodeName(ha)}${nodeName(ha) === 'This node' ? '' : ' of 2'} · ${role === 'UNKNOWN' ? 'ROLE UNKNOWN' : role}${t === null ? '' : ` (term ${t})`} · peer: ${lowerRole(peer.role)}, ${pstate}`;
+  return { mode: 'pair', level: flags.reduce((l, f) => worseOf(l, f.level), 'ok'), text, where, flags };
+}
+
+// The two nodes of the pair side by side, for the panel of the dashboard. `calls` is the number of calls up on this node: the service gives none for the peer.
+export function nodeLines(ha, calls) {
+  const h0 = isObj(ha) ? ha : {};
+  const peer = peerOf(h0);
+  const mine = thisOf(h0);
+  const callsText = Number.isInteger(calls) && calls >= 0 ? String(calls) : 'not known';
+  const lvl = v => (v === 'yes' ? 'ok' : v === 'no' ? 'warn' : 'unknown');
+  const roleLevel = r => (r === 'ACTIVE' ? 'ok' : r === 'STANDBY' ? 'info' : 'warn');
+  const quiet = q => ({ label: 'Quiesced', value: yesNo(q), level: q === true ? 'warn' : q === false ? 'ok' : 'unknown' });
+  const takes = (v, role) => ({ label: 'Takes new calls', value: yesNo(v), level: yesNo(v) === 'no' && role === 'STANDBY' ? 'none' : lvl(yesNo(v)) }); // a standby takes none, and that is right
+  const holds = h0.holds_vips === true ? 'yes' : h0.holds_vips === false ? 'no' : null;
+  const allPaths = Array.isArray(peer.paths) ? peer.paths.filter(isObj) : [];
+  const paths = allPaths.slice(0, 8);
+  const pathRows = paths.length ? paths.map(p => {
+    const age = ageText(p.last_heard_ms);
+    const up = p.up === true ? 'up' : p.up === false ? 'down' : 'not known';
+    return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: age === 'age not known' ? `${up}, age not known` : `${up}, last heard ${age}`, level: p.up === true ? 'ok' : p.up === false ? 'bad' : 'unknown' };
+  }) : [{ label: 'Heartbeat', value: 'not reported', level: 'unknown' }];
+  if (allPaths.length > paths.length) pathRows.push({ label: 'Heartbeat', value: `and ${allPaths.length - paths.length} more`, level: 'none' });
+  const rw = roleWord(h0.role);
+  const pw = roleWord(peer.role);
+  const pstate = ['online', 'degraded', 'offline'].includes(peer.state) ? peer.state : 'not known';
+  const sw = isObj(h0.switchover) ? h0.switchover : {};
+  let banner = null;
+  if (sw.state === 'in_progress') banner = { level: 'warn', text: `Switchover in progress${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` since ${formatTime(sw.since)}` : ''}: the active role is moving to the other node.` };
+  else if (sw.state === 'failed') banner = { level: 'bad', text: `Switchover failed${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` (started ${formatTime(sw.since)})` : ''}: look at the alarms.` };
+  const f = isObj(h0.fence) ? h0.fence : null;
+  let fence = 'fence: not reported';
+  if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
+  else if (f && f.configured === false) {
+    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until an operator acts).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
+  }
+  const lc = isObj(h0.last_change) ? h0.last_change : null;
+  const lcTime = lc && typeof lc.time === 'string' && formatTime(lc.time) !== '—' ? formatTime(lc.time) : '';
+  const lastChange = lc && (lcTime || lc.reason) ? `${lcTime}${lcTime && lc.reason ? ': ' : ''}${plain(lc.reason, 200)}` : 'no role change reported';
+  const vipList = (Array.isArray(h0.vips) ? h0.vips.slice(0, 9) : []).filter(v => typeof v === 'string').map(v => plain(v, 64)).filter(Boolean);
+  return {
+    banner,
+    mine: { title: 'This node', rows: [
+      { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
+      { label: 'Calls up', value: callsText, level: 'none' },
+      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
+    ] },
+    peer: { title: 'Peer', rows: [
+      { label: 'Role', value: pw, level: roleLevel(pw) }, { label: 'State', value: pstate, level: peerStateLevel(peer.state) },
+      { label: 'Address', value: plain(peer.address, 64) || 'not known', level: 'none' }, takes(peer.taking_calls, pw), quiet(peer.quiesced),
+      { label: 'Calls up', value: 'not shown for the peer', level: 'none' }, ...pathRows,
+      { label: 'Holds the service address', value: holds === 'yes' ? 'no' : 'not shown for the peer', level: 'none' },
+    ] },
+    vips: { service: vipList, management: typeof h0.management_vip === 'string' && h0.management_vip !== '' ? plain(h0.management_vip, 64) : null },
+    term: termOf(h0) === null ? 'not known' : String(termOf(h0)),
+    fence, lastChange,
+  };
+}
+
+// The state of a quiesce, from the overview (the live one) and, when there is one, the report of /v1/maintenance. Calls that are up drain; they are not cut.
+export function quiesceStatus(o, m) {
+  if (!isObj(o)) return { kind: 'unknown', code: null, calls: null, text: '' };
+  const calls = Number.isInteger(o.calls) && o.calls >= 0 ? o.calls : null;
+  const rep = isObj(m) ? m : {};
+  const code = Number.isInteger(o.refusing_code) ? o.refusing_code : Number.isInteger(rep.code) ? rep.code : null;
+  const quiesced = rep.state === 'quiescing' || rep.state === 'drained' || (isObj(o.ha) && thisOf(o.ha).quiesced === true) || (o.taking_calls === 'no' && Number.isInteger(o.refusing_code));
+  if (!quiesced) return { kind: o.taking_calls === 'yes' || o.taking_calls === 'no' ? 'off' : 'unknown', code: null, calls, text: '' };
+  const refuse = code === null ? 'refusing new calls' : `refusing new calls with ${code}`;
+  if (calls === null) return { kind: 'quiesced', code, calls, text: `QUIESCED: ${refuse}. How many calls are up is not known.` };
+  if (calls === 0) return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+  return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. ${calls} ${calls === 1 ? 'call is still up and drains; it is' : 'calls are still up and drain; they are'} not cut.` };
+}
+
+// What changed between two answers of /v1/overview, in words. The first answer (prev null) has nothing to compare to.
+export function pairEvents(prev, next) {
+  if (!isObj(prev) || !isObj(next)) return [];
+  const ev = [];
+  const say = (level, text) => ev.push({ level, text });
+  const a = isObj(prev.ha) && prev.ha.configured === true ? prev.ha : null;
+  const b = isObj(next.ha) && next.ha.configured === true ? next.ha : null;
+  if (a && b) {
+    const t = termOf(b) === null ? '' : ` (term ${termOf(b)})`;
+    if (a.role !== b.role) {
+      if (b.role === 'active') say('ok', `${nodeName(b)} became active${t}`);
+      else if (b.role === 'standby') say('info', `${nodeName(b)} became standby${t}`);
+      else say('warn', `${nodeName(b)} has no known role`);
+    }
+    const pa = peerOf(a), pb = peerOf(b);
+    if (pa.state !== pb.state) {
+      if (pb.state === 'offline') say('bad', 'Peer went offline');
+      else if (pb.state === 'degraded') say('warn', 'Peer is degraded');
+      else if (pb.state === 'online') say('ok', 'Peer is back online');
+    }
+    if (pa.role !== pb.role && (pb.role === 'active' || pb.role === 'standby')) say(pb.role === 'active' ? 'warn' : 'info', `Peer became ${pb.role}`);
+    if (pa.quiesced !== true && pb.quiesced === true) say('warn', 'Peer is quiesced: it refuses new calls');
+    else if (pa.quiesced === true && pb.quiesced === false) say('ok', 'Peer takes new calls again');
+    const was = new Map((Array.isArray(pa.paths) ? pa.paths : []).filter(isObj).map(p => [p.name, p.up]));
+    for (const p of (Array.isArray(pb.paths) ? pb.paths.slice(0, 8) : []).filter(isObj)) {
+      if (was.get(p.name) === true && p.up === false) say('bad', `Heartbeat path ${plain(p.name, 24)} is down`);
+      else if (was.get(p.name) === false && p.up === true) say('ok', `Heartbeat path ${plain(p.name, 24)} is up again`);
+    }
+    const sa = isObj(a.switchover) ? a.switchover.state : '', sb = isObj(b.switchover) ? b.switchover.state : '';
+    if (sa !== sb) {
+      if (sb === 'in_progress') say('warn', 'Switchover in progress');
+      else if (sb === 'failed') say('bad', 'Switchover failed');
+      else if (sb === 'idle' && sa === 'in_progress') say('ok', 'Switchover finished');
+    }
+  }
+  const qa = quiesceStatus(prev, null), qb = quiesceStatus(next, null);
+  const on = k => k === 'quiesced' || k === 'draining' || k === 'drained';
+  if (!on(qa.kind) && on(qb.kind)) {
+    const cnt = qb.calls === null ? '' : qb.calls === 0 ? ', no calls are up' : `, ${qb.calls} ${qb.calls === 1 ? 'call' : 'calls'} still up`;
+    say('warn', `This node is quiesced: it refuses new calls${qb.code === null ? '' : ` with ${qb.code}`}${cnt}`);
+  } else if (on(qa.kind) && qb.kind === 'off') say('ok', 'This node takes new calls again');
+  else if (qa.kind === 'draining' && qb.kind === 'drained') say('ok', 'Draining finished: no calls are up');
+  return ev;
 }
 
 // ---- the upgrade from the web interface

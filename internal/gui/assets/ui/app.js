@@ -3,6 +3,7 @@
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
 import { overviewBox } from './overview.js';
+import { startPairPoll, stopPairPoll, pairStripEl } from './pair.js';
 import { configView, leaveConfig } from './config.js';
 import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
@@ -52,6 +53,7 @@ function saveSession(token, expires) {
 
 function endSession() {
   state.epoch++;
+  stopPairPoll();
   forgetAdmin();
   forgetMetrics();
   leaveConfig();
@@ -171,8 +173,10 @@ function shell(current, content) {
       },
     },
   }, 'Log out');
+  const strip = pairStripEl(ctx); // null for a role that may not read the overview
+  if (strip) startPairPoll(ctx); else stopPairPoll();
   mount(
-    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR' }), nav, h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out)),
+    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR' }), nav, h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out), strip),
     h('main', null, content),
   );
 }
