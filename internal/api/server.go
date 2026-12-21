@@ -174,6 +174,14 @@ type Deps struct {
 	HA func() (conds []alarm.Condition, configured bool, err error)
 	// Upgrade, when set, stages release images and leaves requests for the root helper that upgrades the host (internal/upgradeweb); nil serves no upgrade routes.
 	Upgrade *upgradeweb.Stager
+	// Files, when set, puts certificates, keys and credentials on the host and lists them (the root helper osbc-files); nil serves no file routes. FileInUse says whether a
+	// configuration (running or candidate) names the path, so that a file in use is not removed. HostInterfaces lists the host's links (the real ones when nil).
+	Files          FileHelper
+	FileInUse      func(path string) bool
+	HostInterfaces func() ([]HostInterface, error)
+	// ChannelsFile is the channels file the service reads at its start, and ChannelsDir the folder its files are in (/etc/osbc-api when empty).
+	ChannelsFile string
+	ChannelsDir  string
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
@@ -409,7 +417,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
