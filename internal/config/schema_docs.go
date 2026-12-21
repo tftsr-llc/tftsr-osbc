@@ -81,7 +81,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"203.0.113.10"`,
 	},
 	"trunks[].media_address": {
-		Help:    "The media address (one of rtpengine.media_addresses, same family as local_address) this trunk's media goes through. Empty means the media address of the link the local address is on. Needs a relay on this host when there are several media addresses.",
+		Help:    "The media address (one of rtpengine.media_addresses, same family as local_address) this trunk's media goes through. Empty means the media address of the link the local address is on. A trunk has exactly one media address, never a list: pick the one of the network this trunk's peer is on. Needs a relay on this host when there are several media addresses.",
 		Example: `"203.0.113.10"`,
 	},
 	"trunks[].tls_context": {
@@ -417,7 +417,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `[{"name": "eth0", "kind": "ethernet", "role": "service", "addresses": ["203.0.113.10/24"], "gateway": "203.0.113.1", "default_route": true}]`,
 	},
 	"interfaces[].name": {
-		Help:    "The device name in the kernel, at most 15 characters (lower case letter first, then letters, digits, '_', '.' or '-'). An ethernet link is named as the system names it; a VLAN or bond is created with this name.",
+		Help:    "For an ethernet link, pick one of the NICs this host has (the name identifies the NIC; no hardware address is needed). Otherwise the device name in the kernel, at most 15 characters (lower case letter first, then letters, digits, '_', '.' or '-'). An ethernet link is named as the system names it; a VLAN or bond is created with this name.",
 		Example: `"eth0"`,
 	},
 	"interfaces[].kind": {
@@ -430,7 +430,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"02:00:00:00:00:01"`,
 	},
 	"interfaces[].parent": {
-		Help:    "For a vlan: the ethernet link or bond it runs on.",
+		Help:    "The link this VLAN runs on: pick an ethernet link or a bond of this configuration. Only a VLAN has a parent (a tagged copy of its link); this page shows the field only for a VLAN.",
 		Example: `"eth0"`,
 	},
 	"interfaces[].vlan_id": {

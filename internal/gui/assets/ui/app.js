@@ -6,6 +6,7 @@ import { overviewBox } from './overview.js';
 import { configView, leaveConfig } from './config.js';
 import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
+import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
 import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine } from './lib.js';
 
@@ -296,7 +297,7 @@ function accountView() {
 
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
-const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), channels: () => channelsView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);
@@ -323,6 +324,7 @@ async function route() {
     if (location.hash !== `#/${id}`) history.replaceState(null, '', `#/${id}`); // no event: this call goes on
     if (id !== 'config') leaveConfig();
     if (id !== 'users') leaveAdmin();
+    if (id !== 'channels') leaveChannels();
     await views[id]();
   } catch {
     // a view that could not be built: say so, and keep the way out (log out) and a way to try again
