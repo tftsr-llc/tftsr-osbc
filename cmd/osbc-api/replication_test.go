@@ -269,3 +269,21 @@ func TestTheWatchOfTheCallsGivesItsAlarmsWithThoseOfTheSender(t *testing.T) {
 		}
 	}
 }
+
+func TestOverviewRoleOnlyForAHostWithAPair(t *testing.T) {
+	var asked int
+	role := func() (string, error) { asked++; return "standby", nil }
+	solo := func() (config.Config, bool) { return config.Config{}, true }
+	pair := func() (config.Config, bool) { return config.Config{HA: &config.HA{NodeID: 1}}, true }
+	if _, conf, _ := overviewRoleOf(solo, role)(); conf || asked != 0 {
+		t.Errorf("a host without a pair: configured %v, asked %d", conf, asked)
+	}
+	r, conf, err := overviewRoleOf(pair, role)()
+	if !conf || err != nil || r != "standby" {
+		t.Errorf("a node of a pair: %q %v %v", r, conf, err)
+	}
+	bad := func() (string, error) { return "", errors.New("stale") }
+	if _, conf, err := overviewRoleOf(pair, bad)(); !conf || err == nil {
+		t.Errorf("a role that cannot be read: %v %v", conf, err)
+	}
+}

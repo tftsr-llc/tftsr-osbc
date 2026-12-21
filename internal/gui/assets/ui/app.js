@@ -2,6 +2,7 @@
 // The web interface of the SBC. Every piece of text from the service goes into the page as a text node (never as markup), and the only thing that leaves
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
+import { overviewBox } from './overview.js';
 import { configView, leaveConfig } from './config.js';
 import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
@@ -167,6 +168,9 @@ async function dashboardView() {
   const r = await api('GET', '/v1/status', {});
   if (my !== state.epoch) return;
   const box = h('div');
+  const node = await overviewBox(ctx);
+  if (my !== state.epoch) return;
+  if (node) box.append(node);
   if (r.status !== 200 || !r.body) {
     box.append(h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body)));
   } else {
@@ -193,7 +197,7 @@ function alarmRow(a, canAck, reload) {
   const cells = [
     h('td', null, h('span', { class: `sevtext ${sev}` }, String(a.severity || '—'))),
     h('td', null, String(a.title || a.id || '—')),
-    h('td', null, String(a.detail || '')),
+    h('td', { class: 'wrap' }, String(a.detail || '')),
     h('td', null, formatTime(a.raised)),
   ];
   if (a.cleared) cells.push(h('td', null, formatTime(a.cleared)));
@@ -289,6 +293,7 @@ function accountView() {
 }
 
 // ---- routing
+
 
 const ctx = { api, shell, state, refreshLater, redraw: () => route() };
 const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), metrics: () => metricsView(ctx), maintenance: () => maintenanceView(ctx), recordings: () => recordingsView(ctx), upgrade: () => upgradeView(ctx), users: () => usersView(ctx), audit: () => auditView(ctx), account: accountView };

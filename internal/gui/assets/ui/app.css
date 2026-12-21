@@ -103,3 +103,42 @@ h3 { font-size: 15px; margin: 18px 0 6px; }
 td { word-break: break-word; }
 
 button.danger { background: transparent; border: 2px solid var(--critical); color: var(--critical); font-weight: 700; }
+
+/* use the width of the screen: the pages are not a narrow column */
+main { max-width: min(2200px, 100%); }
+.group { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 0 20px; align-items: start; }
+.group > details, .group > .list, .group > .field.check { grid-column: 1 / -1; }
+.group > .field.check { margin: 6px 0; }
+.list .row { align-items: flex-start; } .list { display: grid; gap: 6px; justify-items: start; } .list > .row, .list > details { justify-self: stretch; }
+.row .field { max-width: 520px; }
+td, th { white-space: nowrap; } td.wrap, th.wrap { white-space: normal; word-break: break-word; min-width: 18em; }
+form.panel { max-width: 560px; }
+.formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 0 28px; align-items: start; }
+.formgrid form.panel { max-width: none; }
+.help { margin: 2px 0 4px; font-size: 13px; color: var(--muted); max-width: 90ch; }
+details.section > .help, details.item > .help { margin: 4px 0 8px; }
+.pickgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 12px; margin: 6px 0; }
+.field.pick { margin: 2px 0; }
+
+/* the node at a glance */
+.nodecard { background: var(--surface); border: 1px solid var(--line); border-left: 6px solid var(--muted); border-radius: 12px; padding: 14px 18px; margin: 0 0 20px; }
+.nodecard.role-active { border-left-color: var(--ok); } .nodecard.role-standby { border-left-color: var(--accent); } .nodecard.role-promoting, .nodecard.role-unknown { border-left-color: var(--major); }
+.nodehead { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+.badge { font-weight: 700; letter-spacing: .06em; padding: 3px 12px; border-radius: 999px; background: var(--muted); color: #fff; font-size: 13px; }
+.badge.role-active { background: var(--ok); } .badge.role-standby { background: var(--accent); } .badge.role-promoting, .badge.role-unknown { background: var(--major); } .badge.role-single { background: var(--logo-blue); }
+.chip { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; text-decoration: none; color: var(--text); }
+.chip.ok { border-color: var(--ok); color: var(--ok); } .chip.critical { border-color: var(--critical); color: var(--critical); font-weight: 600; } .chip.major { border-color: var(--major); color: var(--major); font-weight: 600; }
+.chip.minor, .chip.warning, .chip.info { border-color: var(--minor); color: var(--minor); }
+.nodebody { display: grid; grid-template-columns: minmax(180px, 240px) 1fr; gap: 24px; align-items: center; }
+.calls { text-align: center; padding: 10px; border: 2px solid var(--line); border-radius: 10px; } .calls.ok { border-color: var(--ok); } .calls.bad { border-color: var(--critical); }
+.calls .big { font-size: 40px; font-weight: 700; line-height: 1.1; } .sub { color: var(--muted); font-size: 13px; }
+.flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin-bottom: 14px; }
+.flow .arrow { align-self: center; font-size: 22px; color: var(--muted); }
+.tile { border: 2px solid var(--line); border-radius: 10px; padding: 8px 16px; display: grid; min-width: 150px; text-align: center; }
+.tile.ok { border-color: var(--ok); } .tile.bad { border-color: var(--critical); } .tile.unknown { border-style: dashed; } .tile.edge { border-style: dotted; align-content: center; color: var(--muted); }
+.tile.ok span { color: var(--ok); } .tile.bad span { color: var(--critical); font-weight: 600; }
+.meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 6px 24px; }
+.meter { display: grid; grid-template-columns: 11em 1fr 3.5em; gap: 8px; align-items: center; font-size: 13px; }
+.track { display: block; height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; } .fill { display: block; height: 100%; background: var(--ok); }
+.fill.warn { background: var(--major); } .fill.bad { background: var(--critical); } .meterval { text-align: right; }
+@media (max-width: 760px) { .nodebody { grid-template-columns: 1fr; } .meter { grid-template-columns: 8em 1fr 3em; } }

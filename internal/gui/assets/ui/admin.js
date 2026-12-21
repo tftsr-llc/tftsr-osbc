@@ -205,7 +205,7 @@ export async function auditView(ctx) {
     const out = h('div');
     const draw = () => {
       const rows = filterRecords(all, filter.value).map(x => h('tr', null, h('td', null, String(x.seq)), h('td', null, formatTime(x.time)), h('td', null, plain(x.actor)), h('td', null, plain(x.action)),
-        h('td', null, plain(x.target)), h('td', null, plain(x.result)), h('td', null, plain(x.source)), h('td', null, detailText(x.detail))));
+        h('td', null, plain(x.target)), h('td', null, plain(x.result)), h('td', null, plain(x.source)), h('td', { class: 'wrap' }, detailText(x.detail))));
       out.replaceChildren(table(['#', 'Time', 'Who', 'What', 'On', 'Result', 'From', 'Detail'], rows, 'No records match.'));
     };
     filter.addEventListener('input', () => { view.text = filter.value; draw(); });

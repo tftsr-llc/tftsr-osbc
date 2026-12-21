@@ -1,0 +1,856 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package config
+
+// fieldDoc is what the editor shows for one field of the document.
+type fieldDoc struct {
+	Help    string   // what the field is for, in plain words
+	Example string   // a realistic value, as JSON
+	Choices []string // the values it may take
+	Multi   bool     // a list field whose entries are picked from Choices
+}
+
+// AudioCodecs are the audio codecs the allowed_codecs picker offers (SDP names).
+var AudioCodecs = []string{"PCMU", "PCMA", "G722", "G729", "opus", "AMR", "AMR-WB", "GSM", "iLBC", "speex", "EVS"}
+
+// fieldDocs is keyed by the path of the field: names joined by dots, with [] after a list (trunks[].name).
+var fieldDocs = map[string]fieldDoc{
+	"listen": {
+		Help:    "Where the SBC accepts SIP signalling: the address it listens on and advertises, and the UDP, TCP and TLS ports. At least one port must be non-zero.",
+		Example: `{"address": "203.0.113.10", "udp_port": 5060, "tcp_port": 5060, "tls_port": 5061, "tls_context": "sip-tls"}`,
+	},
+	"listen.address": {
+		Help:    "The IP address the SIP listeners are opened on and that the SBC advertises in its messages. It must be a specific unicast address (not 0.0.0.0, multicast or a name). In a high-availability pair it is a virtual address of the pair.",
+		Example: `"203.0.113.10"`,
+	},
+	"listen.addresses": {
+		Help:    "More addresses the SIP listeners are opened on, with the same ports: another service link or the other address family (IPv4/IPv6). These are NOT an allow-list of who may call in; that is security.allowed_sources. Up to 7; a trunk sends from the one its local_address names.",
+		Example: `["2001:db8::10"]`,
+	},
+	"listen.udp_port": {
+		Help:    "The UDP port for SIP. 0 turns UDP off. It may not fall in the kernel's ephemeral range 10000-16383 or, on a media address, in the relay's media range 16384-65535.",
+		Example: `5060`,
+	},
+	"listen.tcp_port": {
+		Help:    "The TCP port for SIP. 0 turns TCP off. It may not fall in the kernel's ephemeral range 10000-16383.",
+		Example: `5060`,
+	},
+	"listen.tls_port": {
+		Help:    "The TLS port for SIP (usually 5061). 0 turns TLS off. Needs tls_context, and TLS trunks need it too, because the SBC opens its outgoing TLS connections from this listener.",
+		Example: `5061`,
+	},
+	"listen.tls_context": {
+		Help:    "The name of the TLS context (see tls_contexts) whose certificate the TLS listener presents. Required when tls_port is set, and not allowed when it is 0.",
+		Example: `"sip-tls"`,
+	},
+	"rtpengine": {
+		Help:    "The media relay (RTPEngine) that carries the audio and video of calls: where the SBC's signalling reaches it and which addresses it sends media from.",
+		Example: `{"socket": "udp:127.0.0.1:22222", "media_addresses": ["203.0.113.10"]}`,
+	},
+	"rtpengine.socket": {
+		Help:    "Where the SBC's signalling talks to the media relay (the ng protocol, written udp:HOST:PORT). The packaged default udp:127.0.0.1:22222 is right for a normal install. It is configurable because the relay may run on another host or on a different port: with a loopback address the SBC writes and restarts the relay's own configuration; with any other host the relay is configured where it runs. Change it only for a remote relay or a port clash.",
+		Example: `"udp:127.0.0.1:22222"`,
+	},
+	"rtpengine.media_addresses": {
+		Help:    "The addresses the relay sends and receives media on (1 to 8, specific unicast IP addresses). They appear in the SDP of every call, and the SBC refuses an SDP that carries any other media address. Every address family the SIP listeners use needs one here.",
+		Example: `["203.0.113.10"]`,
+	},
+	"trunks": {
+		Help:    "The SIP peers the SBC sends calls to and trusts calls from: carriers, PSAPs, PBXes. Up to 1000. Calls to a trunk are chosen by routes or routing rules.",
+		Example: `[{"name": "carrier-a", "host": "198.51.100.20", "port": 5060, "transport": "udp"}]`,
+	},
+	"trunks[].name": {
+		Help:    "The trunk's name, used by routes, routing rules and alarms. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"carrier-a"`,
+	},
+	"trunks[].host": {
+		Help:    "The trunk's IP address or host name. A trunk with alternates needs an IP address; a host name trunk needs sources when the SBC has several listen addresses. Loopback and the SBC's own listener are refused.",
+		Example: `"198.51.100.20"`,
+	},
+	"trunks[].port": {
+		Help:    "The port the trunk receives SIP on, 1 to 65535.",
+		Example: `5060`,
+	},
+	"trunks[].transport": {
+		Help:    "How the SBC talks to the trunk: udp, tcp, or tls (encrypted; needs tls_context and the TLS listener).",
+		Example: `"udp"`,
+		Choices: []string{"udp", "tcp", "tls"},
+	},
+	"trunks[].local_address": {
+		Help:    "The address of this SBC that the trunk's messages are sent from: the primary listen address or one of listen.addresses. Empty means the primary one. The trunk's address family follows it.",
+		Example: `"203.0.113.10"`,
+	},
+	"trunks[].media_address": {
+		Help:    "The media address (one of rtpengine.media_addresses, same family as local_address) this trunk's media goes through. Empty means the media address of the link the local address is on. Needs a relay on this host when there are several media addresses.",
+		Example: `"203.0.113.10"`,
+	},
+	"trunks[].tls_context": {
+		Help:    "The TLS context that verifies this trunk's certificate and supplies the client certificate the SBC presents to it. Required for a tls trunk, and its ca_file must belong to this peer alone.",
+		Example: `"carrier-a-tls"`,
+	},
+	"trunks[].tls_server_name": {
+		Help:    "The server name sent to the trunk (SNI) and checked against its certificate. Empty means the host. Needed on a TLS trunk with alternates, and when the host is an IP address and the certificate names a host.",
+		Example: `"sbc.carrier-a.example.net"`,
+	},
+	"trunks[].media_security": {
+		Help:    "What the SBC offers this trunk for media. Empty leaves the caller's offer as it is; off is plain RTP (an SRTP offer is decrypted); optional offers SRTP with SDES keys; required is SRTP (a plain offer is encrypted). SDES puts keys in the SDP, so optional and required work on a tls trunk only.",
+		Example: `"off"`,
+		Choices: []string{"off", "optional", "required"},
+	},
+	"trunks[].record": {
+		Help:    "When on, every call this trunk takes is recorded at the recording servers (the siprec section) from the moment it is answered. Needs the siprec section.",
+		Example: `true`,
+	},
+	"trunks[].allowed_codecs": {
+		Help:    "The audio codecs calls on this trunk may use, by their SDP names. The media relay removes every other audio codec in both directions; a call left with none is refused with 488. Video, text, telephone-event and comfort noise are not touched. Empty means no limit.",
+		Example: `["PCMU", "PCMA"]`,
+		Choices: AudioCodecs,
+		Multi:   true,
+	},
+	"trunks[].sources": {
+		Help:    "Addresses the trunk sends from when they differ from its host (a carrier that answers from several addresses, or a host name trunk). Up to 8 IP addresses; the SBC trusts the trunk only from these. A host name trunk without them is pinned to the first reply, which is weaker.",
+		Example: `["198.51.100.21", "198.51.100.22"]`,
+	},
+	"trunks[].alternates": {
+		Help:    "Backup addresses of the same trunk, tried in the order written when the primary is down (it misses 2 OPTIONS probes sent every 5 seconds) or answers a call with 408, 503 or nothing. Up to 7. Only for a UDP or TCP trunk whose host is an IP address, or a TLS trunk with tls_server_name.",
+		Example: `[{"host": "198.51.100.30", "port": 5060}]`,
+	},
+	"trunks[].alternates[].host": {
+		Help:    "The backup address, an IP address of the same family as the trunk's local address (not loopback, not the SBC itself).",
+		Example: `"198.51.100.30"`,
+	},
+	"trunks[].alternates[].port": {
+		Help:    "The backup address's SIP port, 1 to 65535.",
+		Example: `5060`,
+	},
+	"trunks[].alternates[].weight": {
+		Help:    "This address's share when the trunk's distribution is weighted, 1 to 100 (empty means 1). Allowed only with distribution weighted.",
+		Example: `10`,
+	},
+	"trunks[].distribution": {
+		Help:    "How calls are spread over the trunk's addresses: failover (the default, the first address that is up), round_robin (each in turn), weighted (in proportion to the weights) or random. In every mode an address that answers 408 or 503, or not at all, hands the call to another. Only for a trunk with alternates.",
+		Example: `"failover"`,
+		Choices: []string{"failover", "round_robin", "weighted", "random"},
+	},
+	"trunks[].weight": {
+		Help:    "The share of the trunk's own address when distribution is weighted, 1 to 100 (empty means 1). Not allowed with any other distribution.",
+		Example: `10`,
+	},
+	"trunks[].max_calls": {
+		Help:    "The most calls the SBC holds to this trunk at once. 0 means no cap. A call over the cap is refused with 503 before anything is sent to the trunk. This is separate from the flood limits, which count requests a second.",
+		Example: `200`,
+	},
+	"trunks[].max_replay_body": {
+		Help:    "The largest answer body (SDP, in bytes) accepted from this trunk, 8192 to 32000. 0 means the default of 32000, which is also the largest the SBC accepts. A lower value saves shared memory; a larger answer is refused and counted.",
+		Example: `16000`,
+	},
+	"trunks[].emergency_reserved": {
+		Help:    "How many of max_calls only emergency calls may use: regular calls are refused once max_calls minus this many are in use. Needs max_calls and the emergency class; may not exceed max_calls.",
+		Example: `20`,
+	},
+	"trunks[].preemption": {
+		Help:    "When on, an emergency call that finds the trunk at max_calls ends a regular call to make room (newest first, ringing before answered, never an emergency call). Needs max_calls and the emergency class. Off by default: the emergency call is then refused at the cap.",
+		Example: `true`,
+	},
+	"trunks[].max_cps": {
+		Help:    "The most new calls a second to this trunk (a token bucket refilled this many a second). 0 means no limit, maximum 10000. A call over the limit is refused with 503; emergency calls are never refused by it.",
+		Example: `50`,
+	},
+	"trunks[].cps_burst": {
+		Help:    "How many calls may arrive at once after a quiet time (the size of the bucket). 0 means the same as max_cps. May not be below max_cps, and needs it.",
+		Example: `100`,
+	},
+	"trunks[].redirects": {
+		Help:    "What the SBC does with a 3xx answer from this trunk: block (the default) refuses it, so the caller gets 502 and never sees a Contact the trunk chose; pass relays it as it is. pass cannot be used with topology_hiding.",
+		Example: `"block"`,
+		Choices: []string{"block", "pass"},
+	},
+	"trunks[].lost_uris": {
+		Help:    "The service URIs (sip: or sips:) a LoST answer may name this trunk by. Up to 16; no two trunks share one. Needs the lost section.",
+		Example: `["sip:psap1@198.51.100.20"]`,
+	},
+	"trunks[].msrp": {
+		Help:    "When on, MSRP text sessions (text-to-911, RCS) may go to this trunk through the relay. Needs the msrp section, and the trunk needs 1 to 16 addresses (an IP host or sources).",
+		Example: `true`,
+	},
+	"trunks[].msrp_tls_context": {
+		Help:    "Makes this trunk's MSRP sessions secure (MSRPS): the name of the context whose ca_file vouches for the trunk's own certificate. A trunk with it takes secure sessions only, one without takes plain sessions only. Each trunk needs a context of its own.",
+		Example: `"carrier-a-msrp"`,
+	},
+	"trunks[].emergency_request_uri": {
+		Help:    "What a call routed by LoST carries to this trunk: keep (the default) leaves the service URN and adds a Route to the trunk; rewrite sends sip:911@trunk.",
+		Example: `"keep"`,
+		Choices: []string{"keep", "rewrite"},
+	},
+	"routes": {
+		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first.",
+		Example: `[{"name": "local-911", "prefix": "911", "trunk": "carrier-a"}]`,
+	},
+	"routes[].name": {
+		Help:    "The route's name, for reference. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"local-911"`,
+	},
+	"routes[].prefix": {
+		Help:    "The leading digits of the number asked for (1 to 32 digits, no '+'). Must be unique across routes.",
+		Example: `"911"`,
+	},
+	"routes[].trunk": {
+		Help:    "The name of the trunk a call with this prefix is sent to.",
+		Example: `"carrier-a"`,
+	},
+	"timers": {
+		Help:    "The call-handling time limits. Any value left at 0 or out uses its default.",
+		Example: `{"ring_seconds": 300, "max_call_seconds": 43200, "no_progress_seconds": 0}`,
+	},
+	"timers.ring_seconds": {
+		Help:    "How long a call may ring or queue before the SBC gives up on it, 30 to 3600 seconds. 0 means the default of 300. A PSAP may legitimately queue a call far longer than an enterprise.",
+		Example: `300`,
+	},
+	"timers.max_call_seconds": {
+		Help:    "The longest an answered call may last, 3600 to 172800 seconds. 0 means the default of 43200 (12 hours). After it the SBC forgets the call, so long incidents need a larger value.",
+		Example: `43200`,
+	},
+	"timers.no_progress_seconds": {
+		Help:    "How long a destination may answer with nothing but 100 Trying before the SBC moves the call to the next destination (an alternate, a LoST default trunk, the next name of a routing rule). 0 means no limit but the ring time; otherwise 2 to 20 and under ring_seconds. A destination that has sent 180 or 183 keeps the call.",
+		Example: `0`,
+	},
+	"security": {
+		Help:    "Who may send the SBC calls, and the flood limits that protect it. The defaults are safe: only trunk addresses may send initial INVITEs.",
+		Example: `{"allowed_sources": ["192.0.2.0/24"], "limits": {"unknown_invite_per_sec": 5, "trusted_invite_per_sec": 50}}`,
+	},
+	"security.allowed_sources": {
+		Help:    "Who may send initial INVITEs besides the trunks: the PSAPs, gateways and phones that call this SBC, as an IP address, a CIDR (0.0.0.0/0 and ::/0 mean anyone) or a host name. Up to 64. With no trunk and no entry here every initial INVITE is refused with 403, and a refused INVITE counts against its source's flood limit.",
+		Example: `["192.0.2.0/24", "pbx.example.net"]`,
+	},
+	"security.limits": {
+		Help:    "The flood limits and capacity settings. A value left at 0 uses its default.",
+		Example: `{"unknown_invite_per_sec": 5, "trusted_invite_per_sec": 50, "global_invite_per_sec": 200, "ban_seconds": 60, "tcp_per_source": 64, "shared_memory_mb": 256}`,
+	},
+	"security.limits.unknown_invite_per_sec": {
+		Help:    "How many initial requests a second a source that is neither a trunk nor allowed may send before it is banned (silently dropped) for ban_seconds. 1 to 1000; 0 means the default of 5.",
+		Example: `5`,
+	},
+	"security.limits.trusted_invite_per_sec": {
+		Help:    "How many initial INVITEs a second one trusted source may send before the excess is answered 503 with Retry-After. A trusted source is never banned. 1 to 10000; 0 means 50. Not below unknown_invite_per_sec.",
+		Example: `50`,
+	},
+	"security.limits.global_invite_per_sec": {
+		Help:    "The cap on initial INVITEs a second from all sources together; the excess gets 503. 1 to 100000; 0 means 200. Not below trusted_invite_per_sec. Emergency calls are exempt.",
+		Example: `200`,
+	},
+	"security.limits.ban_seconds": {
+		Help:    "How long an unknown source that exceeded its limit is ignored, 10 to 600 seconds. 0 means the default of 60.",
+		Example: `60`,
+	},
+	"security.limits.tcp_per_source": {
+		Help:    "The most TCP connections from one address, 4 to 4096. It applies to every address, trunks included. 0 means the default of 64.",
+		Example: `64`,
+	},
+	"security.limits.shared_memory_mb": {
+		Help:    "The shared memory of the signalling service in megabytes (call slots, transactions, dialogs, counters), 64 to 8192. 0 means the default of 256.",
+		Example: `256`,
+	},
+	"security.allow_clear_srtp_keys": {
+		Help:    "When on, SDES keys may cross a signalling that is not encrypted. Off by default: an SDP with a key line from a caller on UDP or TCP is refused. For a lab or load test only; the keys can be read on the wire.",
+		Example: `false`,
+	},
+	"classification": {
+		Help:    "Explicit rules that admit or refuse a source before the trunks and security.allowed_sources are read. Read top down; the first rule whose conditions all hold decides. A rule matches what the connection proves (address, transport, listener, client certificate), never what the message claims. Up to 64.",
+		Example: `[{"name": "block-scanner", "action": "reject", "sources": ["198.51.100.99"]}]`,
+	},
+	"classification[].name": {
+		Help:    "The rule's name, which routing and number rules can refer to (from_rules). Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"block-scanner"`,
+	},
+	"classification[].action": {
+		Help:    "What happens to a request that meets every condition: allow admits it, reject refuses it.",
+		Example: `"reject"`,
+		Choices: []string{"allow", "reject"},
+	},
+	"classification[].sources": {
+		Help:    "IP addresses or CIDRs the rule applies to (up to 16, of a family the SBC listens on, host bits clear). A rule needs sources or tls_peer_name.",
+		Example: `["198.51.100.99"]`,
+	},
+	"classification[].transport": {
+		Help:    "Limits the rule to requests that arrive over udp, tcp or tls. Empty means any. The SBC must have a listener for it.",
+		Example: `"udp"`,
+		Choices: []string{"udp", "tcp", "tls"},
+	},
+	"classification[].local_address": {
+		Help:    "Limits the rule to requests that arrive on this listen address. Empty means any.",
+		Example: `"203.0.113.10"`,
+	},
+	"classification[].tls_peer_name": {
+		Help:    "Limits the rule to TLS connections whose verified client certificate names this DNS name or IP address. The listener's TLS context must verify client certificates (verify_client optional or required).",
+		Example: `"gateway1.example.net"`,
+	},
+	"routing": {
+		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call.",
+		Example: `[{"name": "emergency-out", "prefix": "911", "to": ["carrier-a", "carrier-b"]}]`,
+	},
+	"routing[].name": {
+		Help:    "The rule's name. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"emergency-out"`,
+	},
+	"routing[].from_trunks": {
+		Help:    "Limits the rule to calls from these trunks (up to 32). With neither from_trunks nor from_rules the rule takes a call from anywhere.",
+		Example: `["carrier-a"]`,
+	},
+	"routing[].from_rules": {
+		Help:    "Limits the rule to calls admitted by these classification rules (up to 32).",
+		Example: `["psap-gateways"]`,
+	},
+	"routing[].prefix": {
+		Help:    "The leading digits of the number asked for (one '+' before it is not counted). Empty takes any number. Not together with pattern.",
+		Example: `"911"`,
+	},
+	"routing[].pattern": {
+		Help:    "Matches the whole number instead of a prefix: digits, x for any digit, [...] sets, and a * at the end. Not together with prefix.",
+		Example: `"1[2-9]xxxxxxxxx"`,
+	},
+	"routing[].to": {
+		Help:    "The trunk the call goes to, then in order the ones it moves on to when that one cannot take it. 1 to 4 trunks. The trunks must allow the same codecs, media security, media address and address family so the call can move between them.",
+		Example: `["carrier-a", "carrier-b"]`,
+	},
+	"routing[].failover_on": {
+		Help:    "The reply codes (400 to 599, but not 401, 407, 486 or 487) that move the call on to the next destination. Empty means 408 and 503. Needs several destinations and does not apply to a parallel rule.",
+		Example: `[408, 503]`,
+	},
+	"routing[].mode": {
+		Help:    "serial (the default) tries the destinations one after the other; parallel rings them all at once and the first to answer takes the call. A parallel rule needs 2 to 4 destinations and never takes an emergency number.",
+		Example: `"serial"`,
+		Choices: []string{"serial", "parallel"},
+	},
+	"routing[].record": {
+		Help:    "When on, the calls this rule routes are recorded at the recording servers (the siprec section) from the moment they are answered. Needs the siprec section.",
+		Example: `true`,
+	},
+	"number_rules": {
+		Help:    "Rules that edit the number asked for. Inbound rules run before routing reads the number; outbound rules run just before the call is sent to the trunk. Within a stage the first rule whose pattern takes the number is the only one applied. The number of an emergency call is never edited. Up to 128.",
+		Example: `[{"name": "strip-ten-digit", "stage": "inbound", "pattern": "1xxxxxxxxxx", "remove_left": 1}]`,
+	},
+	"number_rules[].name": {
+		Help:    "The rule's name. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"strip-ten-digit"`,
+	},
+	"number_rules[].stage": {
+		Help:    "inbound runs before routing reads the number (may be limited with from_trunks and from_rules); outbound runs when the destination trunk is known, just before the call is sent (may be limited with to_trunks).",
+		Example: `"inbound"`,
+		Choices: []string{"inbound", "outbound"},
+	},
+	"number_rules[].from_trunks": {
+		Help:    "Limits an inbound rule to calls from these trunks (up to 32). Not allowed on an outbound rule.",
+		Example: `["carrier-a"]`,
+	},
+	"number_rules[].from_rules": {
+		Help:    "Limits an inbound rule to calls admitted by these classification rules (up to 32). Not allowed on an outbound rule.",
+		Example: `["psap-gateways"]`,
+	},
+	"number_rules[].to_trunks": {
+		Help:    "Limits an outbound rule to calls sent to these trunks (up to 32). Empty takes every trunk. Not allowed on an inbound rule.",
+		Example: `["carrier-b"]`,
+	},
+	"number_rules[].pattern": {
+		Help:    "What the whole number must match: digits, x for any digit, [...] sets, a * at the end; * alone takes any number. A rule written for an emergency number, or that could turn a number into one, is refused.",
+		Example: `"1xxxxxxxxxx"`,
+	},
+	"number_rules[].remove_left": {
+		Help:    "How many digits to remove from the left of a matching number, before anything is added. At least one digit must stay.",
+		Example: `1`,
+	},
+	"number_rules[].remove_right": {
+		Help:    "How many digits to remove from the right of a matching number. At least one digit must stay.",
+		Example: `0`,
+	},
+	"number_rules[].add_prefix": {
+		Help:    "Digits to put in front of the number after removal.",
+		Example: `"011"`,
+	},
+	"number_rules[].add_suffix": {
+		Help:    "Digits to put behind the number after removal.",
+		Example: `"0"`,
+	},
+	"tls_contexts": {
+		Help:    "Named sets of certificate files and TLS policy. The SIP TLS listener, TLS trunks, SIPREC, LoST, capture and the other TLS clients refer to one by name. Files live directly in /etc/osbc/tls; the private key is only ever a path. Up to 16.",
+		Example: `[{"name": "sip-tls", "certificate_file": "/etc/osbc/tls/sbc.pem", "private_key_file": "/etc/osbc/tls/sbc.key", "ca_file": "/etc/osbc/tls/ca.pem"}]`,
+	},
+	"tls_contexts[].name": {
+		Help:    "The context's name, used by the other sections. Lower case letter first, then lower case letters, digits, '_' or '-', at most 32 characters. Must be unique.",
+		Example: `"sip-tls"`,
+	},
+	"tls_contexts[].certificate_file": {
+		Help:    "The certificate (PEM, leaf first then the chain) the SBC presents, a file directly in /etc/osbc/tls ending .pem or .crt. Goes with private_key_file; a context with neither can only verify peers.",
+		Example: `"/etc/osbc/tls/sbc.pem"`,
+	},
+	"tls_contexts[].private_key_file": {
+		Help:    "The private key for certificate_file, a file directly in /etc/osbc/tls ending .key. It is a path only: never key material, and a different file from the certificate.",
+		Example: `"/etc/osbc/tls/sbc.key"`,
+	},
+	"tls_contexts[].ca_file": {
+		Help:    "The PEM bundle of the certificate authorities that sign the certificates of the peers (a trunk's server, or the clients of the listener). A TLS trunk's context needs one; there is no fallback to the system bundle. Keep it to that one peer's authority, and do not share it between trunks.",
+		Example: `"/etc/osbc/tls/carrier-a-ca.pem"`,
+	},
+	"tls_contexts[].min_version": {
+		Help:    "The oldest TLS version offered: 1.2 (the default) or 1.3. Older versions are never offered.",
+		Example: `"1.2"`,
+		Choices: []string{"1.2", "1.3"},
+	},
+	"tls_contexts[].verify_client": {
+		Help:    "The listener's client-certificate policy: off (the default), optional (not required, but if presented it must verify) or required (mutual TLS). Needs ca_file and is meaningful only for the listener's context.",
+		Example: `"off"`,
+		Choices: []string{"off", "optional", "required"},
+	},
+	"tls_contexts[].crl_urls": {
+		Help:    "The http or https addresses the SBC fetches the certificate revocation lists of ca_file's authorities from (up to 16, every authority needs one; no credentials, query or fragment). Only these are fetched. Refreshed every 6 hours; with no good list the context is not checked and a major alarm says so.",
+		Example: `["http://crl.example.net/ca.crl"]`,
+	},
+	"tls_contexts[].ocsp_url": {
+		Help:    "The OCSP responder (http or https) asked whether the peer certificates in ocsp_cert_files are revoked. Only this address is used. Goes with ocsp_cert_files, needs ca_file, and applies to TLS trunks only. An answer is asked for every 6 hours; a revoked certificate is refused.",
+		Example: `"http://ocsp.example.net"`,
+	},
+	"tls_contexts[].ocsp_cert_files": {
+		Help:    "The peers' certificates (PEM, issued by an authority of ca_file; a .pem or .crt file directly in /etc/osbc/tls, up to 16) that the SBC checks by OCSP. A certificate not listed is not checked.",
+		Example: `["/etc/osbc/tls/carrier-a-peer.pem"]`,
+	},
+	"interfaces": {
+		Help:    "The host's network links and the role of each (management, service or ha). Without this section the addresses in listen and rtpengine are used as given; with it, every service address must be on a link allowed to carry it, so signalling and media cannot end up on the management network by a typing mistake. Up to 16.",
+		Example: `[{"name": "eth0", "kind": "ethernet", "role": "service", "addresses": ["203.0.113.10/24"], "gateway": "203.0.113.1", "default_route": true}]`,
+	},
+	"interfaces[].name": {
+		Help:    "The device name in the kernel, at most 15 characters (lower case letter first, then letters, digits, '_', '.' or '-'). An ethernet link is named as the system names it; a VLAN or bond is created with this name.",
+		Example: `"eth0"`,
+	},
+	"interfaces[].kind": {
+		Help:    "ethernet (a NIC), vlan (a tagged VLAN on a link) or bond (several NICs together).",
+		Example: `"ethernet"`,
+		Choices: []string{"ethernet", "vlan", "bond"},
+	},
+	"interfaces[].mac": {
+		Help:    "Pins an ethernet link to the NIC with this hardware address (lower case, colon separated) so it stays the same link if the kernel names the NICs in another order. Ethernet only.",
+		Example: `"02:00:00:00:00:01"`,
+	},
+	"interfaces[].parent": {
+		Help:    "For a vlan: the ethernet link or bond it runs on.",
+		Example: `"eth0"`,
+	},
+	"interfaces[].vlan_id": {
+		Help:    "For a vlan: its tag, 1 to 4094.",
+		Example: `100`,
+	},
+	"interfaces[].members": {
+		Help:    "For a bond: the ethernet links it joins. Each must be an ethernet link of this list, listed once; the members carry no role or address.",
+		Example: `["eth1", "eth2"]`,
+	},
+	"interfaces[].bond_mode": {
+		Help:    "For a bond: active-backup (the default; one link carries, the other waits) or 802.3ad (LACP, needs switch support).",
+		Example: `"active-backup"`,
+		Choices: []string{"active-backup", "802.3ad"},
+	},
+	"interfaces[].role": {
+		Help:    "What the link is for: management (the API and SSH), service (signalling and media) or ha (the heartbeat and replication link of a pair). Empty only for a link that merely carries others (a bond member or a VLAN parent). A link with an address needs a role.",
+		Example: `"service"`,
+		Choices: []string{"management", "service", "ha"},
+	},
+	"interfaces[].carries": {
+		Help:    "What a service link may carry: signaling, media, or both (the default). Only for a service link.",
+		Example: `["signaling", "media"]`,
+		Choices: []string{"signaling", "media"},
+		Multi:   true,
+	},
+	"interfaces[].addresses": {
+		Help:    "The link's addresses with their prefix length, such as 203.0.113.10/24. Up to 8; a link with a role needs at least one.",
+		Example: `["203.0.113.10/24"]`,
+	},
+	"interfaces[].gateway": {
+		Help:    "The IPv4 next hop of the link's networks. It makes a route for the link's own traffic; it is the host's default route only when default_route is set. The HA link has none.",
+		Example: `"203.0.113.1"`,
+	},
+	"interfaces[].gateway6": {
+		Help:    "The IPv6 next hop of the link's networks (a link-local address is allowed). Same meaning as gateway for IPv6.",
+		Example: `"2001:db8::1"`,
+	},
+	"interfaces[].default_route": {
+		Help:    "Makes this link's gateway the host's default route. At most one link may do so for each address family.",
+		Example: `true`,
+	},
+	"interfaces[].mtu": {
+		Help:    "The link's MTU, 576 to 9216. Empty keeps the kernel's. A VLAN's MTU may not exceed its parent's, and a bond's members take the bond's.",
+		Example: `1500`,
+	},
+	"interfaces[].allowed_sources": {
+		Help:    "For the management link only: who may reach the management API and SSH through it, as addresses or CIDRs (unicast, no wider than /8 IPv4 or /32 IPv6). At least one: a management link nobody may reach is refused. The firewall lets nothing else in on that link.",
+		Example: `["192.0.2.0/24"]`,
+	},
+	"interfaces[].https_port": {
+		Help:    "For the management link only: the port of the management API. Empty means 8443.",
+		Example: `8443`,
+	},
+	"interfaces[].ssh_port": {
+		Help:    "For the management link only: the SSH port. Empty means 22.",
+		Example: `22`,
+	},
+	"emergency": {
+		Help:    "The emergency class (911/112 style calls), a paid feature that needs the nena entitlement in the licence (without it the SBC refuses a configuration that has this section). Its presence switches it on. An initial INVITE from an eligible address that carries an emergency marker (a urn:service:sos URI, a Resource-Priority of esnet or emergency, Priority: emergency, or one of the numbers) is recognised as an emergency call. It is exempt from the per-source and global INVITE flood limits and the trunk call-rate limit, can use capacity reserved on a trunk, and can preempt a regular call, with caps of its own so the exemption cannot be abused.",
+		Example: `{"numbers": ["911"], "max_invite_per_sec": 500, "trusted_from": "trunks"}`,
+	},
+	"emergency.numbers": {
+		Help:    "Dialled numbers (Request-URI users, digits only, 1 to 16 digits, up to 16 of them, for example 911 or 112) that count as emergency calls. Matching is exact: 9111 and +911 are not markers. Number rules may not edit them.",
+		Example: `["911", "112"]`,
+	},
+	"emergency.max_invite_per_sec": {
+		Help:    "The cap on all emergency INVITEs together, 1 to 10000 a second; 0 means the default of 500. It keeps the exemption from being abused with a stolen trunk address. Above it the INVITE gets 503.",
+		Example: `500`,
+	},
+	"emergency.max_invite_per_source_per_sec": {
+		Help:    "The cap on the emergency INVITEs of one source address a second. 0 means half of max_invite_per_sec (at least 1); it may not exceed the overall cap. It stops one source using up the cap of every other trunk.",
+		Example: `250`,
+	},
+	"emergency.trusted_from": {
+		Help:    "Whose emergency markers are honoured: trunks (the default) means only the trunks' configured addresses; trunks_and_allowed also honours the allowed IP addresses and CIDRs (a range wider than /24 IPv4 or /48 IPv6 is then refused, because anyone in it would bypass the limits). An address a DNS name resolved to is never eligible.",
+		Example: `"trunks"`,
+		Choices: []string{"trunks", "trunks_and_allowed"},
+	},
+	"lost": {
+		Help:    "LoST routing of emergency calls by the caller's location (RFC 5222), a paid, licensed feature: its presence switches it on. The SBC asks a LoST server (an ECRF) where the call belongs and sends it to the trunk that has that service URI. Needs the emergency class.",
+		Example: `{"servers": ["https://lost.example.net/lost"], "tls_context": "lost-tls", "default_trunk": "carrier-a"}`,
+	},
+	"lost.servers": {
+		Help:    "The LoST servers (ECRFs), asked in the order written, 1 to 4: https addresses, or http ones when insecure_http is on.",
+		Example: `["https://lost.example.net/lost"]`,
+	},
+	"lost.tls_context": {
+		Help:    "The TLS context whose ca_file verifies the https servers (and the dereference hosts); its certificate and key, if any, are presented to them. Needed when any server is https.",
+		Example: `"lost-tls"`,
+	},
+	"lost.insecure_http": {
+		Help:    "Allows http (unencrypted) LoST servers. The caller's location then travels in the clear. Off by default.",
+		Example: `false`,
+	},
+	"lost.dereference_hosts": {
+		Help:    "The location servers, as host:port (up to 8), whose https location URIs (location by reference, RFC 6753) are fetched when a request carries no location by value. None means a location by reference is never fetched. Needs i3_logging, because the fetch is logged.",
+		Example: `["location.example.net:443"]`,
+	},
+	"lost.service": {
+		Help:    "The service URN asked for when a call carries none (it was dialled as an emergency number), such as urn:service:sos. Lower case, at most 128 characters.",
+		Example: `"urn:service:sos"`,
+	},
+	"lost.timeout_ms": {
+		Help:    "How long one server may take to answer, 100 to 1500 milliseconds. 0 means the default of 800.",
+		Example: `800`,
+	},
+	"lost.default_trunk": {
+		Help:    "The trunk that takes every call the LoST answer does not place (and a call that finds all workers busy). Required.",
+		Example: `"carrier-a"`,
+	},
+	"lost.max_cache_seconds": {
+		Help:    "The longest an answer is kept, 1 to 86400 seconds. 0 means the default of 3600.",
+		Example: `3600`,
+	},
+	"lost.workers": {
+		Help:    "How many processes ask the LoST sidecar, 1 to 64 (0 means 16). That many calls at most wait for an answer at once; a further one goes to the default trunk without a query.",
+		Example: `16`,
+	},
+	"msrp": {
+		Help:    "The MSRP relay for text-to-911 and RCS sessions (RFC 4975), a paid feature: its presence switches it on. A trunk takes MSRP sessions when it has msrp set. Needs the emergency class. Every field is optional.",
+		Example: `{"port": 2855, "max_sessions": 2048, "content_types": ["text/plain"]}`,
+	},
+	"msrp.port": {
+		Help:    "The port the relay listens on at each service address, 1024 to 65535 and not a SIP port or the kernel's ephemeral range. 0 means the default of 2855.",
+		Example: `2855`,
+	},
+	"msrp.max_sessions": {
+		Help:    "How many MSRP sessions may be open at once, 1 to 100000. 0 means the default of 2048.",
+		Example: `2048`,
+	},
+	"msrp.max_message_bytes": {
+		Help:    "The most bytes of one message (sent as chunks), up to 67108864. 0 means the default of 65536.",
+		Example: `65536`,
+	},
+	"msrp.content_types": {
+		Help:    "The media types that cross, in lower case, without parameters or wildcards (up to 16, 1024 bytes together). Empty means text/plain, application/im-iscomposing+xml and message/imdn+xml. message/cpim is not in the default because its inner headers carry addresses.",
+		Example: `["text/plain", "message/imdn+xml"]`,
+	},
+	"msrp.files": {
+		Help:    "Lets files cross (RCS), with media types and a size of their own. Without it only content_types cross.",
+		Example: `{"content_types": ["image/jpeg", "image/png"], "max_bytes": 5242880}`,
+	},
+	"msrp.files.content_types": {
+		Help:    "The media types of the files, in lower case, without parameters, and not among the message content_types.",
+		Example: `["image/jpeg", "image/png"]`,
+	},
+	"msrp.files.max_bytes": {
+		Help:    "The most bytes of one file, 1 to 67108864. Required.",
+		Example: `5242880`,
+	},
+	"msrp.files.bytes_per_second": {
+		Help:    "The pace of the files of one side of a session, 65536 to 1073741824 bytes a second. 0 means 1 MiB a second; not above total_bytes_per_second.",
+		Example: `1048576`,
+	},
+	"msrp.files.total_bytes_per_second": {
+		Help:    "The pace of the files of all sessions together, 65536 to 1073741824 bytes a second. 0 means 8 MiB a second.",
+		Example: `8388608`,
+	},
+	"msrp.tls_context": {
+		Help:    "Turns MSRPS (TLS on both legs) on: the context whose certificate the relay presents and whose ca_file the callers' certificates must chain to. It must be the relay's own, not one the SIP listener or a trunk uses. Without it the relay carries plain MSRP only.",
+		Example: `"msrp-tls"`,
+	},
+	"msrp.tls_port": {
+		Help:    "The port of the secure listener at each service address, 1024 to 65535. 0 means the default of 2856. Needs tls_context.",
+		Example: `2856`,
+	},
+	"siprec": {
+		Help:    "Call recording at SIPREC recording servers (RFC 7866), a paid, licensed feature: its presence switches the recording client on. Calls are recorded when a trunk or routing rule has record set, or when an administrator starts a recording through the API; never because a peer asks.",
+		Example: `{"servers": ["rec1.example.net:5060"], "mode": "active-standby", "transport": "udp"}`,
+	},
+	"siprec.servers": {
+		Help:    "The recording servers as host:port, 1 to 8, in the order they are tried. The number of servers times timeout_seconds may not exceed 45 seconds.",
+		Example: `["rec1.example.net:5060", "rec2.example.net:5060"]`,
+	},
+	"siprec.mode": {
+		Help:    "active-standby (the default) uses the first server that answers; parallel records each call at several servers at once (see parallel).",
+		Example: `"active-standby"`,
+		Choices: []string{"active-standby", "parallel"},
+	},
+	"siprec.parallel": {
+		Help:    "How many servers record a call at once. Only with mode parallel: 2 up to the number of servers.",
+		Example: `2`,
+	},
+	"siprec.transport": {
+		Help:    "udp (the default), tcp or tls. Over tls the servers are verified against the ca_file of tls_context and the certificate (if the context has one) is presented to a server that asks.",
+		Example: `"udp"`,
+		Choices: []string{"udp", "tcp", "tls"},
+	},
+	"siprec.tls_context": {
+		Help:    "The TLS context of a tls transport; its ca_file verifies the recording servers. Required for tls, not allowed for another transport. Give it a context of its own (without crl_urls, ocsp, min_version or verify_client).",
+		Example: `"siprec-tls"`,
+	},
+	"siprec.timeout_seconds": {
+		Help:    "How long to wait for a server's answer, 1 to 30 seconds. 0 means the default of 8.",
+		Example: `8`,
+	},
+	"i3_logging": {
+		Help:    "Sends NENA i3 LogEvents about emergency calls to the agency's Logging Services, a paid, licensed feature. Its presence switches it on, but it is not active yet: a configuration that has it is refused when stored or rendered. Needs the emergency class.",
+		Example: `{"element_id": "sbc1.example.net", "agency_id": "agency.example", "servers": [{"url": "https://log1.example.net/logevents", "name": "log1"}, {"url": "https://log2.example.net/logevents", "name": "log2"}], "tls_context": "i3-tls", "signing": {"mode": "prefer"}}`,
+	},
+	"i3_logging.element_id": {
+		Help:    "The FQDN of this element (at least two labels, not an address, at most 253 characters). It appears in every event and in the emergency call and incident identifiers it makes.",
+		Example: `"sbc1.example.net"`,
+	},
+	"i3_logging.agency_id": {
+		Help:    "Names the agency the events are for: 1 to 64 letters, digits, '.', '-' or '_', starting and ending with a letter or digit.",
+		Example: `"agency.example"`,
+	},
+	"i3_logging.servers": {
+		Help:    "The Logging Services, tried in the order written, 1 to 4: https addresses, or http with insecure_http. NENA expects two; one needs single_server_ok.",
+		Example: `[{"url": "https://log1.example.net/logevents", "name": "log1"}]`,
+	},
+	"i3_logging.servers[].url": {
+		Help:    "The Logging Service address: https (or http with insecure_http), a host, an optional port and a plain path, at most 512 characters, with no credentials, query or fragment.",
+		Example: `"https://log1.example.net/logevents"`,
+	},
+	"i3_logging.servers[].name": {
+		Help:    "What alarms and the status call this server (1 to 64 letters, digits, '.', '-' or '_'). Optional; an unnamed one is server1, server2 and so on by its place. Must be unique.",
+		Example: `"log1"`,
+	},
+	"i3_logging.tls_context": {
+		Help:    "The TLS context that verifies the https servers (its ca_file) and presents this element's certificate to them. NENA requires mutual TLS, so it needs a certificate and key as well as a ca_file.",
+		Example: `"i3-tls"`,
+	},
+	"i3_logging.insecure_http": {
+		Help:    "Allows http (unencrypted) Logging Services. The events carry call data, which then travels in the clear. Off by default.",
+		Example: `false`,
+	},
+	"i3_logging.single_server_ok": {
+		Help:    "Acknowledges that only one Logging Service is configured, where NENA expects two. Without it a single server is refused.",
+		Example: `false`,
+	},
+	"i3_logging.signing": {
+		Help:    "How each event is signed (JWS, EdDSA): the mode and the key and certificate files.",
+		Example: `{"mode": "prefer", "key": "/etc/osbc/tls/i3-sign.key", "cert": "/etc/osbc/tls/i3-sign.pem"}`,
+	},
+	"i3_logging.signing.mode": {
+		Help:    "prefer (the default) signs when a key is configured; require needs a key and never sends an unsigned event; none does not sign and takes no key or cert.",
+		Example: `"prefer"`,
+		Choices: []string{"prefer", "require", "none"},
+	},
+	"i3_logging.signing.key": {
+		Help:    "The signing private key, a file directly in /etc/osbc/tls ending .key. A path only. Goes with cert.",
+		Example: `"/etc/osbc/tls/i3-sign.key"`,
+	},
+	"i3_logging.signing.cert": {
+		Help:    "The signing certificate, a file directly in /etc/osbc/tls ending .pem or .crt (never .key), a different file from the key. Goes with key.",
+		Example: `"/etc/osbc/tls/i3-sign.pem"`,
+	},
+	"i3_logging.spool_max_mb": {
+		Help:    "The most disk the events waiting for a server may take, 64 to 65536 MB. 0 means the default of 2048.",
+		Example: `2048`,
+	},
+	"i3_logging.max_age_hours": {
+		Help:    "How long an event waiting for a server is kept, 1 to 720 hours. 0 means the default of 168 (one week).",
+		Example: `168`,
+	},
+	"capture": {
+		Help:    "Sends a copy of the SBC's signalling, and the statistics of its media, to monitoring tools (Homer, HEPIC, sngrep, VoIPmonitor, Wireshark). Its presence switches it on; each feed is one destination, up to 4. The real traffic is never changed.",
+		Example: `{"feeds": [{"name": "homer", "type": "hep", "address": "homer.example.net:9060", "transport": "tls", "tls_context": "homer-tls", "sip": true}]}`,
+	},
+	"capture.feeds": {
+		Help:    "The destinations of the copy, 1 to 4.",
+		Example: `[{"name": "homer", "type": "hep", "address": "homer.example.net:9060", "transport": "tls", "tls_context": "homer-tls", "sip": true}]`,
+	},
+	"capture.feeds[].name": {
+		Help:    "What alarms, metrics and the status call the feed: 1 to 32 lower case letters, digits or '-', starting with a letter. Must be unique.",
+		Example: `"homer"`,
+	},
+	"capture.feeds[].type": {
+		Help:    "The kind of feed. Only hep (HEP, the open protocol read by Homer, HEPIC, heplify-server and others) exists so far.",
+		Example: `"hep"`,
+		Choices: []string{"hep"},
+	},
+	"capture.feeds[].address": {
+		Help:    "The receiver: a host name or address with an optional port (9060 by default); an IPv6 address goes in brackets. A receiver on this host needs allow_local; link-local addresses and cloud metadata services are never accepted.",
+		Example: `"homer.example.net:9060"`,
+	},
+	"capture.feeds[].transport": {
+		Help:    "tls (the default, encrypted, verified by tls_context), or tcp or udp, which send the copy in the clear and need insecure_plaintext.",
+		Example: `"tls"`,
+		Choices: []string{"tls", "tcp", "udp"},
+	},
+	"capture.feeds[].insecure_plaintext": {
+		Help:    "Acknowledges that tcp and udp send the copy in the clear. Required for tcp and udp, refused for tls.",
+		Example: `false`,
+	},
+	"capture.feeds[].tls_context": {
+		Help:    "The TLS context whose ca_file verifies the receiver (tls only); its certificate and key, if any, are presented to it. Required for a tls feed.",
+		Example: `"homer-tls"`,
+	},
+	"capture.feeds[].sip": {
+		Help:    "Puts the SIP messages in the feed. A feed must carry sip or rtcp.",
+		Example: `true`,
+	},
+	"capture.feeds[].rtcp": {
+		Help:    "Puts the RTCP statistics of the media relay in the feed. Only one feed may carry it; it needs an IP address receiver, a relay on this host, udp or tcp, hep_version 3 and no auth_key_file.",
+		Example: `false`,
+	},
+	"capture.feeds[].include_bodies": {
+		Help:    "Puts the bodies of the SIP messages (the SDP and the location of an emergency call) in the copy; without it the copy has the headers only. Needs tls, because bodies carry location and media addresses.",
+		Example: `false`,
+	},
+	"capture.feeds[].hep_version": {
+		Help:    "The HEP version: 2 (SIP only, over udp or tcp, one receiver) or 3 (the default). 0 means 3.",
+		Example: `3`,
+	},
+	"capture.feeds[].capture_id": {
+		Help:    "The agent id the receiver sees in every packet of the feed, 1 to 2147483647 (1 to 65535 for hep_version 2). All feeds that carry sip use the same one.",
+		Example: `101`,
+	},
+	"capture.feeds[].auth_key_file": {
+		Help:    "A file holding the receiver's password (HEP's authentication chunk): a .secret file directly in /etc/osbc-capture/. A path only, never the password. Over tls only, and a feed with one carries no rtcp.",
+		Example: `"/etc/osbc-capture/homer.secret"`,
+	},
+	"capture.feeds[].interface": {
+		Help:    "The link (management or service role) whose network reaches the receiver; the firewall lets the copy leave by no other. Required when the configuration has interfaces.",
+		Example: `"mgmt0"`,
+	},
+	"capture.feeds[].max_pps": {
+		Help:    "The most SIP messages a second the feed takes; the rest are dropped and counted. 1 to 20000; 0 means the default of 1000.",
+		Example: `1000`,
+	},
+	"capture.feeds[].allow_local": {
+		Help:    "Accepts a receiver on this host (a loopback address). A link-local address or a cloud metadata service is never accepted.",
+		Example: `false`,
+	},
+	"topology_hiding": {
+		Help:    "Keeps the addresses of the network behind the SBC from the far side of a call: the Via, Record-Route and Contact headers carry the SBC's address, with the real value kept in an encoded parameter only this SBC (and its pair partner) can read. Its presence switches it on. Trunks may not pass redirects on while it is on.",
+		Example: `{"mask_address": "203.0.113.10"}`,
+	},
+	"topology_hiding.mask_address": {
+		Help:    "The address the rewritten headers carry: one of the addresses the SBC listens on. Empty means listen.address.",
+		Example: `"203.0.113.10"`,
+	},
+	"ha": {
+		Help:    "Makes this node one of an active/standby pair on one site. The peers reach the pair on virtual addresses the active node holds. Needs interfaces, because the heartbeat paths are named by the links they run on. Absent means a single SBC.",
+		Example: `{"node_id": 1, "link": {"local": "10.255.0.1", "peer": "10.255.0.2"}, "second": {"local": "192.0.2.11", "peer": "192.0.2.12"}, "vips": ["203.0.113.10/24"], "gateway": "203.0.113.1", "on_fence_failure": "hold"}`,
+	},
+	"ha.node_id": {
+		Help:    "1 or 2. The two nodes have different ids; the lower id wins a tie in the arbiter.",
+		Example: `1`,
+	},
+	"ha.link": {
+		Help:    "The dedicated HA link: this node's address on it and the peer's. They must be in the same network.",
+		Example: `{"local": "10.255.0.1", "peer": "10.255.0.2"}`,
+	},
+	"ha.link.local": {
+		Help:    "This node's address on the HA link (an address of the ha-role link).",
+		Example: `"10.255.0.1"`,
+	},
+	"ha.link.peer": {
+		Help:    "The peer node's address on the HA link: in the same network as the local address, and not the network, broadcast or a router address.",
+		Example: `"10.255.0.2"`,
+	},
+	"ha.second": {
+		Help:    "The second heartbeat path, on the management network, so that losing the HA link alone is not taken for the peer being dead.",
+		Example: `{"local": "192.0.2.11", "peer": "192.0.2.12"}`,
+	},
+	"ha.second.local": {
+		Help:    "This node's address on the management link.",
+		Example: `"192.0.2.11"`,
+	},
+	"ha.second.peer": {
+		Help:    "The peer node's address on the management network, in the same network as the local address.",
+		Example: `"192.0.2.12"`,
+	},
+	"ha.vips": {
+		Help:    "The virtual addresses the active node holds, each with the prefix length of the service link it is on (1 to 8). Peers reach the pair on them; listen and the media addresses are written from them so both nodes have the same configuration.",
+		Example: `["203.0.113.10/24"]`,
+	},
+	"ha.gateway": {
+		Help:    "The address each node probes to know that it reaches the network upstream (the tie-break of the arbiter). An address in a service network that is not one of this node's or a virtual address.",
+		Example: `"203.0.113.1"`,
+	},
+	"ha.fence": {
+		Help:    "How a node powers the peer off before taking over. Absent means no way to fence, and on_fence_failure says what a standby does then.",
+		Example: `{"method": "ipmi", "address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/fence.cred", "system_guid": "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}`,
+	},
+	"ha.fence.method": {
+		Help:    "How the peer is powered off. Only ipmi (the peer's BMC) exists.",
+		Example: `"ipmi"`,
+		Choices: []string{"ipmi"},
+	},
+	"ha.fence.address": {
+		Help:    "The address of the peer's BMC, in the management network, not an address of this node or the peer's own.",
+		Example: `"192.0.2.50"`,
+	},
+	"ha.fence.user": {
+		Help:    "The BMC user name: 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit (the IPMI limit).",
+		Example: `"fence"`,
+	},
+	"ha.fence.credentials_file": {
+		Help:    "The file with the BMC password, directly in /etc/osbc-ha/ (only root reads it). A path only: the configuration never holds a password.",
+		Example: `"/etc/osbc-ha/fence.cred"`,
+	},
+	"ha.fence.system_guid": {
+		Help:    "The identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret.",
+		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
+	},
+	"ha.on_fence_failure": {
+		Help:    "What a standby does when it cannot fence the peer: hold (it waits and alarms, safe from two active nodes) or promote (it takes over anyway, with the risk of two nodes active at once). There is no default; it is a decision for each site.",
+		Example: `"hold"`,
+		Choices: []string{"hold", "promote"},
+	},
+	"ha.heartbeat_ms": {
+		Help:    "The interval between heartbeats, 100 to 5000 milliseconds. 0 means the default of 500.",
+		Example: `500`,
+	},
+	"ha.dead_ms": {
+		Help:    "How long a peer may be silent on a path before the path is lost, in milliseconds: at least five heartbeats and 100 ms, at most 60000. 0 means six heartbeats.",
+		Example: `3000`,
+	},
+	"logging": {
+		Help:    "How long the host keeps its journal. Absent means the default of 30 days.",
+		Example: `{"retention_days": 30}`,
+	},
+	"logging.retention_days": {
+		Help:    "The age in days at which old journal entries are removed, 7 to 3650. 0 means 30. The journal's size limits apply as well, and whichever is reached first removes the oldest entries.",
+		Example: `30`,
+	},
+}

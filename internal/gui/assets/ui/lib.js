@@ -344,3 +344,68 @@ export function formatMetric(v) {
   if (Math.abs(v) > 1e15) return String(v);
   return String(Math.round(v * 1e6) / 1e6);
 }
+
+// ---- examples and choices in the configuration form
+
+const copyOf = v => JSON.parse(JSON.stringify(v));
+const shapeOf = (kind, v) => (kind === 'object' ? v !== null && typeof v === 'object' && !Array.isArray(v) : kind === 'array' ? Array.isArray(v) : kind === 'string' ? typeof v === 'string' : kind === 'boolean' ? typeof v === 'boolean' : kind === 'integer' || kind === 'number' ? typeof v === 'number' : true);
+
+// What a section starts as when it is ticked on: blank. Only for a review (prefill, see preview.js) it is the example of the schema (a copy).
+export function startValue(f, prefill) {
+  if (prefill === true && f && f.example !== undefined && f.example !== null && shapeOf(f.schema && f.schema.kind, f.example)) return copyOf(f.example);
+  return blankFor(f && f.schema);
+}
+
+// What a list entry starts as when it is added: blank. Only for a review (prefill) it is the first entry of the list's example.
+export function newItem(f, prefill) {
+  const item = f && f.schema && f.schema.item;
+  const ex = prefill === true && f && Array.isArray(f.example) ? f.example[0] : undefined;
+  if (ex !== undefined && ex !== null && item && shapeOf(item.kind, ex)) return copyOf(ex);
+  return blankFor(item);
+}
+
+// The hint in an empty field. It is text only.
+export function placeholderOf(f) {
+  const e = f && f.example;
+  if (typeof e === 'string' || typeof e === 'number') return `for example ${String(e).slice(0, 80)}`;
+  return '';
+}
+
+// Which sections of the form are open. The form is drawn again at every change; a section that was opened stays open, one that was closed stays closed.
+export function isOpen(set, key, byDefault) {
+  if (set.has(`+${key}`)) return true;
+  if (set.has(`-${key}`)) return false;
+  return byDefault;
+}
+export function toggleOpen(set, key, open) {
+  set.delete(`+${key}`);
+  set.delete(`-${key}`);
+  set.add(`${open ? '+' : '-'}${key}`);
+}
+
+// ---- the overview of a node
+
+const TONES = { up: 'ok', down: 'bad', unknown: 'unknown' };
+const ROLE_NAMES = ['active', 'standby', 'promoting'];
+
+// What the node diagram shows, from the answer of /v1/overview: only what the service said. A part that was not reported is "unknown", never "up".
+export function overviewDiagram(o) {
+  const v = o && typeof o === 'object' ? o : {};
+  const ha = v.ha && typeof v.ha === 'object' ? v.ha : {};
+  const role = ha.configured === true ? (ROLE_NAMES.includes(ha.role) ? ha.role : 'unknown') : o ? 'single' : 'unknown';
+  const part = (id, title) => { const s = v[id] && typeof v[id].state === 'string' ? v[id].state : 'unknown'; return { id, title, state: s, tone: TONES[s] || 'unknown' }; };
+  const al = v.alarms && typeof v.alarms === 'object' ? v.alarms : null;
+  const sev = ['critical', 'major', 'minor', 'warning', 'info'];
+  const worst = al ? sev.find(s => Number.isInteger(al[s]) && al[s] > 0) || null : null;
+  return {
+    role,
+    calls: Number.isInteger(v.calls) && v.calls >= 0 ? v.calls : null,
+    takingCalls: Number.isInteger(v.refusing_code) ? false : v.signalling && v.signalling.state === 'up' ? true : null,
+    refusingCode: Number.isInteger(v.refusing_code) ? v.refusing_code : null,
+    memory: Number.isInteger(v.memory_percent) ? v.memory_percent : null,
+    ports: Number.isInteger(v.ports_percent) ? v.ports_percent : null,
+    parts: [part('signalling', 'Signalling'), part('media_relay', 'Media relay')],
+    alarmTotal: al ? sev.reduce((n, s) => n + (Number.isInteger(al[s]) ? al[s] : 0), 0) : null,
+    worst,
+  };
+}

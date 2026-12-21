@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 )
@@ -23,17 +24,23 @@ type SchemaField struct {
 	// Optional is true when the document may leave the field out (omitempty, or a section that is off when it is not there).
 	Optional bool       `json:"optional,omitempty"`
 	Schema   SchemaNode `json:"schema"`
+	// Help says in plain words what the field is for and what happens with it; Example is a realistic value (JSON) the editor shows as a placeholder and
+	// starts a new section or list entry from; Choices are the values the field may take (a list of strings with Multi: any number of them).
+	Help    string          `json:"help,omitempty"`
+	Example json.RawMessage `json:"example,omitempty"`
+	Choices []string        `json:"choices,omitempty"`
+	Multi   bool            `json:"multi,omitempty"`
 }
 
 // Schema is the shape of the whole configuration document.
 func Schema() *SchemaNode {
-	n := nodeOf(reflect.TypeOf(Config{}), 0)
+	n := nodeOf(reflect.TypeOf(Config{}), 0, "")
 	return &n
 }
 
 const maxSchemaDepth = 12
 
-func nodeOf(t reflect.Type, depth int) SchemaNode {
+func nodeOf(t reflect.Type, depth int, path string) SchemaNode {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -55,10 +62,19 @@ func nodeOf(t reflect.Type, depth int) SchemaNode {
 			if name == "" {
 				name = f.Name
 			}
+			at := name
+			if path != "" {
+				at = path + "." + name
+			}
+			d := fieldDocs[at]
 			n.Fields = append(n.Fields, SchemaField{
 				Name:     name,
 				Optional: f.Type.Kind() == reflect.Pointer || strings.Contains(","+opts+",", ",omitempty,"),
-				Schema:   nodeOf(f.Type, depth+1),
+				Schema:   nodeOf(f.Type, depth+1, at),
+				Help:     d.Help,
+				Example:  json.RawMessage(d.Example),
+				Choices:  d.Choices,
+				Multi:    d.Multi,
 			})
 		}
 		return n
@@ -66,7 +82,7 @@ func nodeOf(t reflect.Type, depth int) SchemaNode {
 		if t.Elem().Kind() == reflect.Uint8 {
 			return SchemaNode{Kind: "any"}
 		}
-		item := nodeOf(t.Elem(), depth+1)
+		item := nodeOf(t.Elem(), depth+1, path+"[]")
 		return SchemaNode{Kind: "array", Item: &item}
 	case reflect.String:
 		return SchemaNode{Kind: "string"}

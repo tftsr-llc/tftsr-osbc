@@ -28,6 +28,8 @@ func TestTheShellAndItsFilesAreServedWithTheirTypes(t *testing.T) {
 		"/ui/dom.js":                    "text/javascript; charset=utf-8",
 		"/ui/admin.js":                  "text/javascript; charset=utf-8",
 		"/ui/ops.js":                    "text/javascript; charset=utf-8",
+		"/ui/overview.js":               "text/javascript; charset=utf-8",
+		"/ui/preview.js":                "text/javascript; charset=utf-8",
 		"/ui/metrics.js":                "text/javascript; charset=utf-8",
 		"/ui/config.js":                 "text/javascript; charset=utf-8",
 		"/ui/app.css":                   "text/css; charset=utf-8",
@@ -174,5 +176,16 @@ func TestTheLogicOfThePageRunsItsOwnTests(t *testing.T) {
 	out, err := exec.CommandContext(context.Background(), node, "--test", "lib_test.mjs").CombinedOutput() //nolint:gosec // the test file of this package
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// The example data in the editor is for a visual review: a release never starts a section from it.
+func TestShippedFormDoesNotPrefillExamples(t *testing.T) {
+	b, err := assets.ReadFile("assets/ui/preview.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "export const PREFILL_EXAMPLES = false;") {
+		t.Fatal("PREFILL_EXAMPLES must be false in what is shipped")
 	}
 }

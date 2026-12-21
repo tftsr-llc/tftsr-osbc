@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -356,4 +356,58 @@ test('an upgrade is ready only when the state says in service and the alarms wer
   const n = upgradeReadiness('1.4.2', { state: 'in-service' }, null);
   assert.equal(n.ready, false); assert.match(n.problems.join(' '), /alarms cannot be read/i);
   assert.equal(upgradeReadiness('1.4.2', { state: 'in-service' }, []).ready, true);
+});
+
+test('a section ticked on, and a list entry added, start from the example of the schema, never share it, and fall back to a blank', () => {
+  const f = { name: 'emergency', optional: true, example: { numbers: ['911'], max_invite_per_sec: 20 }, schema: { kind: 'object', fields: [{ name: 'numbers', schema: { kind: 'array', item: { kind: 'string' } } }] } };
+  assert.deepEqual(startValue(f), { numbers: [] }, 'shipped: a section starts blank, the example is only a hint');
+  const a = startValue(f, true);
+  assert.deepEqual(a, { numbers: ['911'], max_invite_per_sec: 20 });
+  a.numbers.push('112');
+  assert.deepEqual(startValue(f, true).numbers, ['911'], 'a change to one start is not a change to the example');
+  assert.deepEqual(startValue({ name: 'x', optional: true, schema: { kind: 'object', fields: [{ name: 'n', schema: { kind: 'integer' } }] } }), { n: 0 });
+  const list = { name: 'trunks', schema: { kind: 'array', item: { kind: 'object', fields: [] } }, example: [{ name: 'carrier-a', port: 5060 }] };
+  assert.deepEqual(newItem(list), {}, 'shipped: an entry starts blank');
+  assert.deepEqual(newItem(list, true), { name: 'carrier-a', port: 5060 });
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } } }), '');
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } }, example: ['203.0.113.5'] }, true), '203.0.113.5');
+  assert.deepEqual(newItem({ name: 'sources', schema: { kind: 'array', item: { kind: 'string' } }, example: ['203.0.113.5'] }), '');
+  assert.deepEqual(newItem({ name: 'bad', schema: { kind: 'array', item: { kind: 'string' } }, example: 'nope' }, true), '', 'an example of the wrong shape is not used');
+});
+
+test('the example is shown as a hint in an empty field, as text only', () => {
+  assert.equal(placeholderOf({ example: '203.0.113.10' }), 'for example 203.0.113.10');
+  assert.equal(placeholderOf({ example: 5060 }), 'for example 5060');
+  assert.equal(placeholderOf({ example: ['a'] }), '');
+  assert.equal(placeholderOf({}), '');
+  assert.ok(placeholderOf({ example: 'x'.repeat(500) }).length < 120);
+});
+
+test('a section the person opened stays open after the form is drawn again, whatever it started as', () => {
+  const open = new Set();
+  assert.equal(isOpen(open, 'listen.addresses', false), false);
+  assert.equal(isOpen(open, 'trunks.0', true), true);
+  toggleOpen(open, 'listen.addresses', true);
+  assert.equal(isOpen(open, 'listen.addresses', false), true);
+  toggleOpen(open, 'trunks.0', false);
+  assert.equal(isOpen(open, 'trunks.0', true), false, 'one that was closed on purpose stays closed');
+  toggleOpen(open, 'trunks.0', true);
+  assert.equal(isOpen(open, 'trunks.0', false), true);
+});
+
+test('the overview is drawn as a list of nodes, parts and states, with only what is known', () => {
+  const d = overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'down' }, calls: 7, ha: { configured: true, role: 'active' }, refusing_code: 503, memory_percent: 12, alarms: { critical: 1, major: 0, minor: 2, warning: 0, info: 0, unacknowledged: 3 } });
+  assert.equal(d.role, 'active');
+  assert.equal(d.takingCalls, false);
+  assert.equal(d.calls, 7);
+  assert.deepEqual(d.parts.map(p => [p.id, p.tone]), [['signalling', 'ok'], ['media_relay', 'bad']]);
+  assert.equal(d.alarmTotal, 3);
+  assert.equal(d.worst, 'critical');
+  const u = overviewDiagram({ signalling: { state: 'unknown' }, media_relay: { state: 'unknown' }, ha: { configured: false } });
+  assert.equal(u.role, 'single');
+  assert.equal(u.calls, null);
+  assert.equal(u.takingCalls, null);
+  assert.deepEqual(u.parts.map(p => p.tone), ['unknown', 'unknown']);
+  assert.equal(overviewDiagram(null).role, 'unknown');
+  assert.equal(overviewDiagram({ ha: { configured: true, role: 'evil<script>' }, signalling: {}, media_relay: {} }).role, 'unknown');
 });
