@@ -408,7 +408,7 @@ One active node and one standby on one site; the peers reach the pair on virtual
 | `second.local`, `second.peer` | the second heartbeat path, on the management link. |
 | `vips[]` | the virtual addresses with the prefix length of the service link they are on (1 to 8); not an address of any link of the node, not the network or broadcast address. In a pair the signalling (`listen`, every address of it), the relay (`rtpengine.media_addresses`) and each trunk's `local_address` and `media_address` use only them (a node's own address is refused, so that the active node can hand the same configuration to the standby), on the service link that holds them (the host binds them before the node holds them: `ip_nonlocal_bind`); what is sent from one goes by the table of its link.
 | `gateway` | the address each node probes to know it reaches the network upstream: in a service link's network, not a node's or a virtual address. |
-| `fence` | optional: `method` `ipmi` or `redfish` (see [Fencing through Redfish](#fencing-through-redfish) for the Redfish fields: `port`, `system_id`, `system_uuid`, `ca_file`; they are refused with `ipmi`, and `system_guid` with `redfish`). For `ipmi`: `address` of the peer's BMC (in the management network), `user`, `credentials_file` (a file directly in `/etc/osbc-ha/`), `system_guid` (required: the system GUID of the peer's BMC, in lower case, from `ipmitool mc guid`; the fence refuses a BMC that reports another, so a typo or a spare server's BMC is never taken for the peer's; not a secret). **What unlocks the BMC is only in that file** (the password alone, a regular file owned by root with mode 0600 in a root-only directory; the fence slice refuses a file or a directory that is not, and gives the password to the tool by an open file descriptor, never on a command line): the configuration has no field for a password (a document that carries one is refused as an unknown field), so the exported configuration and the audit log never hold one. |
+| `fence` | optional: `method` `ipmi`, `redfish` or `proxmox` (see [Fencing through Redfish](#fencing-through-redfish) for the Redfish fields: `port`, `system_id`, `system_uuid`, `ca_file`, and [Fencing a Proxmox VM](#fencing-a-proxmox-vm) for `node`, `vmid` and the others of the Proxmox method; the fields of another method are refused with `ipmi`, and `system_guid` with `redfish` and `proxmox`). For `ipmi`: `address` of the peer's BMC (in the management network), `user`, `credentials_file` (a file directly in `/etc/osbc-ha/`), `system_guid` (required: the system GUID of the peer's BMC, in lower case, from `ipmitool mc guid`; the fence refuses a BMC that reports another, so a typo or a spare server's BMC is never taken for the peer's; not a secret). **What unlocks the BMC is only in that file** (the password alone, a regular file owned by root with mode 0600 in a root-only directory; the fence slice refuses a file or a directory that is not, and gives the password to the tool by an open file descriptor, never on a command line): the configuration has no field for a password (a document that carries one is refused as an unknown field), so the exported configuration and the audit log never hold one. |
 | `on_fence_failure` | `hold` (a standby that cannot fence the peer waits and alarms) or `promote` (it takes over anyway, with the risk of two active nodes after a one-way partition). Required: there is no default. A pair with no `fence` and `hold` never fails over by itself. Use a long random BMC password, a user name that is not the default, the BMC on the isolated management network, and no IPMI cipher suite 0: with IPMI 2.0 the address and a valid user name are enough to fetch a hash of the password. |
 | `heartbeat_ms`, `dead_ms` | the heartbeat interval (100 to 5000, 500 by default) and how long a path may be silent (at least five heartbeats and 100 ms, six by default, at most 60000; four heartbeats by default). |
 
@@ -454,6 +454,53 @@ Run these on the lab pair with the fence pointing at the peer's VM (not on a pro
 2. **Wrong UUID refused.** Change `system_uuid` on the standby to another valid UUID and cut the active node's heartbeats. Expect: no reset is sent (the emulator's log has a GET and no POST), the fence fails with "is not the peer's", `ha.fence.failed` and, with `hold`, `ha.fence.hold` are raised, and the standby does not take over. Put the UUID back afterwards.
 3. **Unreachable endpoint.** Stop the emulator (or block its address from the standby) and cut the active node's heartbeats. Expect: the fence fails within about 45 seconds, `ha.fence.failed` is raised, and `on_fence_failure` decides: `hold` leaves the standby waiting with `ha.fence.hold`; `promote` takes over anyway with `ha.failover` saying the fence failed. Run it once with each policy.
 4. Optional: a wrong password (expect "401 Unauthorized" in the failure, no reset) and a certificate that does not name the address (expect a failure in the TLS handshake, nothing sent).
+
+### Fencing a Proxmox VM
+
+`method: proxmox` is for a pair whose nodes are Proxmox VE virtual machines: the SBC itself powers its peer VM off through the Proxmox VE API, with no emulator in between. It has the same safety as the other methods: the peer's identity is checked before anything is done, and the fence succeeds only when the VM is read back as `stopped`. `on_fence_failure`, the alarms (`ha.fence.failed`, `ha.fence.hold`, `ha.failover`) and the audit and log lines are the same as for `ipmi`.
+
+| Field | Meaning |
+|---|---|
+| `address` | the Proxmox VE API host (any node of the cluster), in the management network (same rules as the BMC address of `ipmi`). |
+| `port` | the HTTPS port, 8006 when left out. Plain HTTP is never used. |
+| `node` | the name of the Proxmox node the peer's VM runs on, as the Proxmox web interface lists it (1 to 63 letters, digits and dashes). |
+| `vmid` | the id of the peer's VM (100 to 999999999). |
+| `user` | the API token id as Proxmox writes it: `user@realm!tokenname`, for example `fence@pve!osbc`. |
+| `credentials_file` | a file directly in `/etc/osbc-ha/`, owned by the service, mode 0600, holding **only the token secret** (the UUID Proxmox shows once when the token is created) on one line. The configuration has no field for a secret. It is sent only in the `Authorization` header and is never logged or put in an error. |
+| `system_uuid` | required, lower case: the SMBIOS UUID of the peer's VM, the `uuid=` part of the `smbios1:` line of its Proxmox configuration (`qm config <vmid>` on the Proxmox host). If the VM at that node and id reports another UUID, or none, the fence does nothing (no stop is sent) and fails: a wrong or re-used VM id can never stop another machine. The UUID is read again with every poll. It is not a secret. |
+| `ca_file` | optional: a PEM file directly in `/etc/osbc-ha/` (owned by the service, not writable by others). **The default certificate of Proxmox is self-signed, so upload its CA, or the node's certificate itself (`/etc/pve/pve-root-ca.pem` or `/etc/pve/local/pve-ssl.pem` on the Proxmox host), as `ca_file`**; without it only the system's trusted roots are used. The certificate must name the `address` (an IP address in its subject alternative names: the default Proxmox certificate does only if the address was known when it was made, otherwise install one that does). There is no option to skip the verification. |
+
+What the fence does, in order: `GET /api2/json/nodes/<node>/qemu/<vmid>/config` and compare the UUID of `smbios1`; `POST /api2/json/nodes/<node>/qemu/<vmid>/status/stop` (a hard stop, the equivalent of pulling the power; Proxmox answers with a task id, `UPID:...`); then, once a second up to 10 times, the config is read again (identity) and `GET .../status/current` until `status` is `stopped`. The whole fence has 45 seconds, each request 10. A refused or failed stop is not final by itself: the status decides, as with IPMI and Redfish (a peer that was already stopped is a success). The connection is TLS 1.2 or later, redirects are refused, the proxy variables of the environment are ignored, an answer is read up to 64 KiB and parsed into small fixed structures, and the text of an error holds a status code and its standard name, never the body of an answer.
+
+#### Setting it up
+
+1. On a Proxmox host, as root, make a role, a user and a token that can do nothing else (privilege separation on, so the token has only the permissions given to it, not those of the user). The names are examples; replace `101` by the peer's VM id. Run these yourself:
+
+```
+pveum role add OsbcFence --privs "VM.PowerMgmt VM.Audit"
+pveum user add fence@pve --comment "SBC fence"
+pveum user token add fence@pve osbc --privsep 1
+pveum acl modify /vms/101 --tokens 'fence@pve!osbc' --roles OsbcFence
+```
+
+   The third command prints the token secret once: put it alone in the credentials file. `VM.PowerMgmt` is the right to stop the VM and `VM.Audit` the right to read its configuration and status, both on `/vms/101` only. Give each node of the pair a token that reaches only its peer's VM (the VM id differs on each side), and nothing on `/` or on any other VM. Check it: `pveum user token permissions fence@pve osbc --path /vms/101`.
+2. Find the VM's SMBIOS UUID: `qm config 101 | grep smbios1` shows `smbios1: uuid=...`. A VM made without a fixed one gets one when it is created; copy it in lower case as `system_uuid`.
+3. On each node, as root: put the secret alone in `/etc/osbc-ha/pve.cred` (`install -m 0600 -o root -g root /dev/null /etc/osbc-ha/pve.cred`, then write it; the folder is mode 0700) and the CA certificate in `/etc/osbc-ha/pve-ca.pem` (mode 0644 or 0600). Each node's configuration names its peer: `node`, `vmid` and `system_uuid` are those of the other node's VM.
+4. Set the section, on each node, with the peer's values:
+
+```json
+"fence": {"method": "proxmox", "address": "10.0.0.18", "user": "fence@pve!osbc", "credentials_file": "/etc/osbc-ha/pve.cred",
+          "node": "pve1", "vmid": 101, "system_uuid": "4c4c4544-0042-5710-8052-b4c04f4d3332", "ca_file": "/etc/osbc-ha/pve-ca.pem"}
+```
+
+#### Live scenarios to run
+
+Run these on the lab pair with the fence pointing at the peer's VM (not on a production pair), with `on_fence_failure: hold` unless the scenario says otherwise:
+
+1. **Fence success.** Stop the heartbeats of the active node (isolate it, or cut its heartbeat paths at the hypervisor). Expect on the standby: the journal of `osbc-ha` shows the fence, the VM's status in Proxmox goes to `stopped` (a `qmstop` task in the task log), the standby takes the virtual addresses, and `ha.failover` is raised with the fence result "done". Check that the standby took over only after the VM was `stopped`.
+2. **Wrong UUID refused.** Change `system_uuid` on the standby to another valid UUID and cut the active node's heartbeats. Expect: no stop is sent (the Proxmox task log has no `qmstop`), the fence fails with "is not the peer's", `ha.fence.failed` and, with `hold`, `ha.fence.hold` are raised, and the standby does not take over. Put the UUID back afterwards. The same happens when `vmid` names another VM.
+3. **Unreachable API.** Block the Proxmox address from the standby (or stop `pveproxy`) and cut the active node's heartbeats. Expect: the fence fails within about 45 seconds, `ha.fence.failed` is raised, and `on_fence_failure` decides: `hold` leaves the standby waiting with `ha.fence.hold`; `promote` takes over anyway with `ha.failover` saying the fence failed. Run it once with each policy.
+4. Optional: a wrong token secret (expect "401 Unauthorized", no stop), a token without `VM.PowerMgmt` (expect "403 Forbidden" on the stop and the fence failing unless the VM reads `stopped`), and a certificate that does not name the address (expect a failure in the TLS handshake, nothing sent).
 
 The decision of each node is `internal/ha` (`Decide`, [ROADMAP.md](ROADMAP.md) M4.2). This section is validated only: nothing acts on it yet (the heartbeat, the address and the fence are the later slices of M4).
 
