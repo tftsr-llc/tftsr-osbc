@@ -3,7 +3,7 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices } from './lib.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -52,7 +52,10 @@ function scalarInput(ctx, node, path, value, editable, meta, parent) {
   const extra = [];
   if (spec && can(ctx.state, 'files.manage') && editable) extra.push(fileWidget(ctx, spec, path, input, setValue));
   else if (spec) extra.push(fileNote(spec, () => input.value));
-  if (skey === 'ha.fence.system_guid') extra.push(guidWidget(ctx));
+  if (skey === 'ha.fence.system_guid' || skey === 'ha.fence.system_uuid') {
+    const idn = hostIdentity(parent && parent.method);
+    if (idn && (skey === 'ha.fence.system_guid') === (idn.field === 'guid')) extra.push(guidWidget(ctx, idn));
+  }
   input.addEventListener('input', () => {
     const r = parseScalar(node, input.value);
     if (!r.ok && !(input.value.trim() === '' && node.kind !== 'any')) {
@@ -79,7 +82,7 @@ async function loadExtras(ctx) {
     can(ctx.state, 'config.read') ? ctx.api('GET', '/v1/host/interfaces', {}) : Promise.resolve(null),
   ]);
   if (my !== ctx.state.epoch) return;
-  if (f && f.status === 200 && f.body) page.files = new Map(listOf(f.body.files).map(x => [`${x.area === 'ha' ? '/etc/osbc-ha' : '/etc/osbc/tls'}/${x.name}`, x]));
+  if (f && f.status === 200 && f.body) page.files = new Map(listOf(f.body.files).filter(x => listedPath(x)).map(x => [listedPath(x), x]));
   if (l && l.status === 200 && l.body) page.hostLinks = listOf(l.body.interfaces);
 }
 
@@ -148,24 +151,24 @@ function fileWidget(ctx, spec, path, input, setValue) {
   return out;
 }
 
-// Under the peer's system GUID: this node's own, to be put in the other node's configuration.
-function guidWidget(ctx) {
+// Under the peer's system GUID (ipmi) or system UUID (redfish, proxmox): this node's own, to be put in the other node's configuration.
+function guidWidget(ctx, idn) {
   const out = h('div', { class: 'filewidget' });
   if (!can(ctx.state, 'files.manage')) return out;
   const btn = h('button', {
     type: 'button', class: 'secondary', on: {
       click: async () => {
         btn.disabled = true;
-        const r = await ctx.api('GET', '/v1/host/bmc-guid', {});
+        const r = await ctx.api('GET', idn.path, {});
         btn.disabled = false;
         if (r.status !== 200 || !r.body) { out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body))); return; }
-        const g = plain(String(r.body.guid), 40);
+        const g = plain(String(r.body[idn.field]), 40);
         const note = h('span');
         const copy = h('button', { type: 'button', class: 'secondary', on: { click: async () => { try { await navigator.clipboard.writeText(g); note.textContent = ' Copied.'; } catch { note.textContent = ' Select it and copy it by hand.'; } } } }, 'Copy');
-        out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'filestate ok' }, 'The system GUID of THIS node\'s BMC: ', h('code', null, g), ' ', copy, note), h('p', { class: 'help' }, 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node.'));
+        out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'filestate ok' }, idn.shown, h('code', null, g), ' ', copy, note), h('p', { class: 'help' }, idn.help));
       },
     },
-  }, 'Read this node\'s BMC GUID');
+  }, idn.button);
   out.append(h('div', { class: 'toolbar' }, btn));
   return out;
 }
@@ -180,7 +183,14 @@ function choiceInput(path, value, editable, f, id, setValue) {
   const cur = typeof value === 'string' ? value : '';
   const sel = h('select', { id, disabled: !editable }, [h('option', { value: '' }, cur === '' ? '(not set)' : '(none)'), ...f.choices.map(c => h('option', { value: c }, c)), cur !== '' && !f.choices.includes(cur) ? h('option', { value: cur }, `${plain(cur, 60)} (not a listed value)`) : null]);
   sel.value = cur;
-  sel.addEventListener('change', () => { setValue(sel.value); if (schemaKey(path) === 'interfaces[].kind') page.redraw(); });
+  sel.addEventListener('change', () => {
+    setValue(sel.value);
+    if (schemaKey(path) === 'ha.fence.method') { // the fields of the old method are not the new one's: they are dropped, not left to be refused
+      const at = path.slice(0, -1);
+      page.draft = setAt(page.draft, at, pruneFence(getAt(page.draft, at)));
+    }
+    if (['interfaces[].kind', 'ha.fence.method'].includes(schemaKey(path))) page.redraw();
+  });
   return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(f), sel);
 }
 

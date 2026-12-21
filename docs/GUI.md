@@ -40,6 +40,37 @@ The page shows what the role may do; the service decides. Every action also need
 
 The login page offers "Sign in with <name>" (OpenID Connect) and a choice of the directory (LDAP) when the service says they are on; the local login is always there. An OpenID Connect sign-in ends at the page with a one-time code in the address fragment, which the page removes at once and trades with a POST for the session: the token is never in an address. The administrator's page **Single sign-on** (`sso.manage`) has every setting with a plain-language line, role maps as `value => role` lines, and Test buttons; secrets are never typed, only the names of the files that hold them. Users who sign in this way are listed on the users page as external, and have no password form on the account page. See [SSO.md](SSO.md).
 
+## Built: files and the fence form
+
+**Files** (`files.manage`). A field that names a file on the host has an "Upload" button: the page sends the file to the management service, which leaves a request in its spool; the root helper `osbc-files` (hardened unit, `ReadWritePaths` for its folders only, `os.Root` writes) checks that the file is what its name says and writes it into the folder of its area with the owner of that folder. The content is never logged or audited (a certificate is audited by its SHA-256, which says which one was put; a secret is not hashed), a key or a secret is never read back, and the helper refuses a name that is not valid for the area, a folder that already holds 200 files, and a delete of a file a configuration names (`409 in_use`).
+
+| Area | Folder | Names | Mode and owner | Checked as |
+|---|---|---|---|---|
+| `tls` | `/etc/osbc/tls` | `*.pem` `*.crt` `*.key` | 0640, folder's owner and group | certificate chain / one unencrypted private key |
+| `ha` | `/etc/osbc-ha` | `*.cred`, `*.pem` | 0600, folder's owner and group | credential (text up to 4096 bytes) / certificate chain |
+| `channels` | `/etc/osbc-api` | the alarm channels' files | 0600, the service's | by extension |
+| `capture` | `/etc/osbc-capture` | `[A-Za-z0-9][A-Za-z0-9._-]{0,57}.secret` | 0600, folder's owner and group (root: the apply program, which runs as root, is the only reader) | UTF-8 text up to 4096 bytes, no NUL |
+| `sso` | `/etc/osbc-api/sso` | any valid name, `.pem` and `.crt` are certificates | 0640, folder's owner and group (root:osbc) | secret text / certificate chain |
+
+**Every configuration field that holds a file path** and what it does now:
+
+| Field | Upload | Area, kind |
+|---|---|---|
+| `tls_contexts[].certificate_file` | yes | tls, certificate |
+| `tls_contexts[].private_key_file` | yes | tls, key |
+| `tls_contexts[].ca_file` | yes | tls, certificate |
+| `tls_contexts[].ocsp_cert_files[]` | yes | tls, certificate |
+| `i3_logging.signing.key` / `.cert` | yes | tls, key / certificate |
+| `ha.fence.credentials_file` | yes | ha, secret |
+| `ha.fence.ca_file` | yes | ha, certificate |
+| `capture.feeds[].auth_key_file` | yes | capture, secret |
+| Single sign-on page: `client_secret_file`, `ca_file` (OIDC), `ca_file` and `bind_password_file` (LDAP) | yes, when the folder is `/etc/osbc-api/sso` | sso |
+| Alarm channels (channels page): the CA, client certificate, client key and secret files of each channel | yes | channels |
+
+No path field is left without an upload; the paths of the system itself (the state directory, sockets) are command-line options of the services, not configuration fields.
+
+**The fence form** shows, for the method chosen, only the fields it uses (a table in `lib.js`, `FENCE_FIELDS`): ipmi: address, user, credentials_file, system_guid; redfish: address, port, user, credentials_file, system_id, system_uuid, ca_file; proxmox: address, port, node, vmid, user, credentials_file, ca_file, system_uuid. Changing the method drops the fields of the old one. The field a method needs from the other node has a "Read this node's ..." button: for ipmi the system GUID of this node's BMC (`GET /v1/host/bmc-guid`; a virtual machine has no BMC, and the error says to use redfish), for redfish and proxmox the SMBIOS system UUID of this host (`GET /v1/host/system-uuid`, read by the helper from `/sys/class/dmi/id/product_uuid`, which only root can read; lower case, canonical, and the all-zero and all-one values are refused). The value is entered as `system_uuid` of the OTHER node. The fence section says in plain words what no fence means: the standby cannot power the peer off, and `on_fence_failure` decides (`hold`: it never takes over by itself; `promote`: it takes over anyway, with the risk of two active nodes).
+
 ## Open
 
 SIP/RTP trace and CDR have no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting; CDR records are not built: ROADMAP, EMERGENCY.md); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).

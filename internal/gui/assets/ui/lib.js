@@ -734,34 +734,72 @@ const FILE_FIELDS = {
   'i3_logging.signing.key': { area: 'tls', kind: 'key' },
   'i3_logging.signing.cert': { area: 'tls', kind: 'certificate' },
   'ha.fence.credentials_file': { area: 'ha', kind: 'secret' },
+  'ha.fence.ca_file': { area: 'ha', kind: 'certificate' },
+  'capture.feeds[].auth_key_file': { area: 'capture', kind: 'secret' },
+  // the single sign-on page (not the configuration form) uses these keys
+  'sso.oidc.client_secret_file': { area: 'sso', kind: 'secret' },
+  'sso.oidc.ca_file': { area: 'sso', kind: 'certificate' },
+  'sso.ldap.ca_file': { area: 'sso', kind: 'certificate' },
+  'sso.ldap.bind_password_file': { area: 'sso', kind: 'secret' },
 };
-const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api' };
+export const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api', capture: '/etc/osbc-capture', sso: '/etc/osbc-api/sso' };
 
 // Whether a field names a file on the host that the page can upload, and where such a file goes (null when it is not one).
 export function fileField(key) {
   return Object.hasOwn(FILE_FIELDS, key) ? { ...FILE_FIELDS[key] } : null;
 }
 
+// The path on the host of a file the listing names (null for an area this page does not know).
+export function listedPath(info) {
+  return info && typeof info === 'object' && Object.hasOwn(AREA_DIRS, info.area) && typeof info.name === 'string' ? `${AREA_DIRS[info.area]}/${info.name}` : null;
+}
+
+const CERT_END = /\.(pem|crt)$/;
+
+// What the host's helper takes as a name in an area, and how to make a chosen file's name into one: the same rules as the helper (internal/filesweb), so that the
+// helper never has to refuse a name this page made.
+function nameRule(spec) {
+  const key = spec.kind === 'key';
+  const cert = spec.kind === 'certificate';
+  switch (spec.area) {
+    case 'tls':
+      return {
+        re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/,
+        keepOk: n => key === n.endsWith('.key'),
+        fix: b => { b = b.slice(0, 90); return key ? `${b.replace(/\.(pem|crt|key)$/, '') || 'private'}.key` : CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'certificate'}.pem`; },
+      };
+    case 'ha':
+      if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.pem$/, keepOk: () => true, fix: b => `${b.slice(0, 58).replace(/\.(pem|crt|key)$/, '') || 'ca'}.pem` };
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/, keepOk: () => true, fix: b => { b = b.slice(0, 58) || 'credential'; return b.endsWith('.cred') ? b : `${b}.cred`; } };
+    case 'capture':
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.secret$/, keepOk: () => true, fix: b => `${b.replace(/\.secret$/, '').slice(0, 64).replace(/^[._-]+/, '') || 'receiver'}.secret` };
+    case 'sso':
+      if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\.(pem|crt)$/, keepOk: () => true, fix: b => { b = b.slice(0, 58); return CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'ca'}.pem`; } };
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, keepOk: n => !/\.(pem|crt|key)$/.test(n), fix: b => b.slice(0, 64).replace(/\.(pem|crt|key)$/, '') || 'secret' }; // a secret never has a certificate's name
+    default: { // channels
+      const ends = key || cert;
+      return {
+        re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+        keepOk: n => n !== 'alarms.json' && (!ends || key === n.endsWith('.key')),
+        fix: b => {
+          if (!ends) return (b.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
+          b = b.slice(0, 90);
+          return key ? `${b.replace(/\.(pem|crt|key)$/, '') || 'private'}.key` : CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'certificate'}.pem`;
+        },
+      };
+    }
+  }
+}
+
 // Where an uploaded file goes: under the name the field already has when it is in the folder, else the name of the chosen file made safe (and ending as its kind needs).
 export function uploadTarget(spec, current, chosen, suggested) {
   const dir = AREA_DIRS[spec.area];
-  const nameRe = spec.area === 'tls' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/ : spec.area === 'ha' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/ : /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-  const kindEnds = spec.area === 'channels' ? ['key', 'certificate'].includes(spec.kind) : spec.area === 'tls';
+  const rule = nameRule(spec);
   const keep = typeof current === 'string' && current.startsWith(`${dir}/`) ? current.slice(dir.length + 1) : '';
-  const keepOk = keep && keep !== 'alarms.json' && nameRe.test(keep) && (!kindEnds || (spec.kind === 'key') === keep.endsWith('.key'));
-  if (keepOk) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
-  let base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
-  if (spec.area === 'tls' || (spec.area === 'channels' && kindEnds)) {
-    base = base.slice(0, 90);
-    if (spec.kind === 'key') base = `${base.replace(/\.(pem|crt|key)$/, '') || 'private'}.key`;
-    else {
-      if (!/\.(pem|crt)$/.test(base)) base = `${base.replace(/\.key$/, '') || 'certificate'}.pem`;
-    }
-  } else if (spec.area === 'ha') {
-    base = base.slice(0, 58) || 'credential';
-    if (!base.endsWith('.cred')) base += '.cred';
-  } else base = (base.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
-  return { area: spec.area, name: base, path: `${dir}/${base}` };
+  if (keep && rule.re.test(keep) && rule.keepOk(keep)) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
+  const base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
+  const name = rule.fix(base);
+  return { area: spec.area, name, path: `${dir}/${name}` };
 }
 
 // What to say under a certificate field: until when it is valid, in words, and how worrying that is.
@@ -792,8 +830,52 @@ const KIND_FIELDS = {
   'interfaces[].bond_mode': 'bond',
 };
 
-// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode).
+// The fields of ha.fence each method uses, in the order the form shows them. A field the schema does not have yet is simply never asked.
+const FENCE_FIELDS = {
+  ipmi: ['address', 'user', 'credentials_file', 'system_guid'],
+  redfish: ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file'],
+  proxmox: ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid'],
+};
+export const FENCE_METHODS = Object.keys(FENCE_FIELDS);
+const FENCE_ALL = new Set(Object.values(FENCE_FIELDS).flat());
+
+// The fields a fence method asks for (null for a method this page does not know).
+export function fenceKeys(method) {
+  return Object.hasOwn(FENCE_FIELDS, method) ? [...FENCE_FIELDS[method]] : null;
+}
+
+// The fence without the fields its method does not use (what is left behind when the method is changed); other fields stay.
+export function pruneFence(fence) {
+  if (!fence || typeof fence !== 'object') return fence ?? null;
+  const keys = fenceKeys(fence.method);
+  if (!keys) return fence;
+  const out = {};
+  for (const [k, v] of Object.entries(fence)) if (!FENCE_ALL.has(k) || keys.includes(k)) out[k] = v;
+  return out;
+}
+
+// What a node reads of itself to give to the other one, by the method of the fence: the system GUID of its BMC (ipmi), or the SMBIOS system UUID (redfish, proxmox).
+export function hostIdentity(method) {
+  if (method === undefined || method === null || method === '' || method === 'ipmi') {
+    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node. A virtual machine has no BMC: use the redfish or the proxmox method.' };
+  }
+  if (method === 'redfish') {
+    return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). It is the UUID the Redfish service reports for this node; on a virtual machine it is the one the hypervisor gives the machine.' };
+  }
+  if (method === 'proxmox') {
+    return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). On a Proxmox virtual machine it equals the smbios1 uuid of the VM.' };
+  }
+  return null;
+}
+
+// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode; a fence has the fields of its method).
 export function fieldVisible(key, obj) {
+  if (key.startsWith('ha.fence.')) {
+    const f = key.slice('ha.fence.'.length);
+    if (!FENCE_ALL.has(f)) return true;
+    const keys = fenceKeys(obj && obj.method ? obj.method : 'ipmi');
+    return !keys || keys.includes(f);
+  }
   const kind = KIND_FIELDS[key];
   return !kind || (obj && obj.kind === kind);
 }

@@ -13,8 +13,10 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,23 +37,26 @@ func certPEM(t *testing.T, cn string, notAfter time.Time) (cert, key []byte) {
 }
 
 type rig struct {
-	spool, tls, ha, ch string
-	restarts           int
-	env                Env
-	guid               string
-	guidErr            error
+	spool, tls, ha, ch, cap, sso string
+	restarts                     int
+	env                          Env
+	guid                         string
+	guidErr                      error
+	sysUUID                      string
+	sysUUIDErr                   error
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{spool: filepath.Join(t.TempDir(), "spool"), tls: filepath.Join(t.TempDir(), "tls"), ha: filepath.Join(t.TempDir(), "ha"), ch: filepath.Join(t.TempDir(), "api")}
-	for _, d := range []string{r.spool, r.tls, r.ha, r.ch} {
+	r := &rig{spool: filepath.Join(t.TempDir(), "spool"), tls: filepath.Join(t.TempDir(), "tls"), ha: filepath.Join(t.TempDir(), "ha"), ch: filepath.Join(t.TempDir(), "api"), cap: filepath.Join(t.TempDir(), "capture"), sso: filepath.Join(t.TempDir(), "sso")}
+	for _, d := range []string{r.spool, r.tls, r.ha, r.ch, r.cap, r.sso} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	r.sysUUID = "4c4c4544-0042-3510-8052-b9c04f4d3033"
 	r.guid = "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"
-	r.env = Env{Owner: os.Geteuid(), Areas: map[string]string{AreaTLS: r.tls, AreaHA: r.ha, AreaChannels: r.ch}, Restart: func() error { r.restarts++; return nil }, GUID: func() (string, error) { return r.guid, r.guidErr }, Now: time.Now}
+	r.env = Env{Owner: os.Geteuid(), Areas: map[string]string{AreaTLS: r.tls, AreaHA: r.ha, AreaChannels: r.ch, AreaCapture: r.cap, AreaSSO: r.sso}, SystemUUID: func() (string, error) { return r.sysUUID, r.sysUUIDErr }, Restart: func() error { r.restarts++; return nil }, GUID: func() (string, error) { return r.guid, r.guidErr }, Now: time.Now}
 	return r
 }
 
@@ -372,5 +377,178 @@ func TestStaleTemporaryFilesAreRemoved(t *testing.T) {
 func TestNameOKIsExportedForTheAPI(t *testing.T) {
 	if !NameOK(AreaTLS, "a.pem") || NameOK(AreaTLS, "../a.pem") || NameOK(AreaHA, "key") || !NameOK(AreaHA, "fence.cred") || NameOK("x", "a.pem") {
 		t.Error("NameOK")
+	}
+}
+
+func TestSystemUUIDOfThisNode(t *testing.T) {
+	r := newRig(t)
+	if res := r.do(t, Request{Op: OpSystemUUID}); !res.OK || res.UUID != r.sysUUID || res.GUID != "" {
+		t.Fatalf("%+v", res)
+	}
+	r.sysUUIDErr = errors.New("cannot read")
+	if res := r.do(t, Request{Op: OpSystemUUID}); res.OK || res.UUID != "" || !strings.Contains(res.Error, "cannot read") {
+		t.Fatalf("%+v", res)
+	}
+	r.env.SystemUUID = nil
+	if res := r.do(t, Request{Op: OpSystemUUID}); res.OK {
+		t.Fatalf("a helper without a reader: %+v", res)
+	}
+}
+
+func TestParseSystemUUID(t *testing.T) {
+	for in, want := range map[string]string{
+		"4C4C4544-0042-3510-8052-B9C04F4D3033\n":  "4c4c4544-0042-3510-8052-b9c04f4d3033",
+		"  4c4c4544-0042-3510-8052-b9c04f4d3033 ": "4c4c4544-0042-3510-8052-b9c04f4d3033",
+	} {
+		if g, err := ParseSystemUUID(in); err != nil || g != want {
+			t.Errorf("%q: %q %v", in, g, err)
+		}
+	}
+	for _, bad := range []string{"", "\n", "not-a-uuid", "00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+		"4c4c45440042351080520b9c04f4d3033", "{4c4c4544-0042-3510-8052-b9c04f4d3033}", "urn:uuid:4c4c4544-0042-3510-8052-b9c04f4d3033",
+		"4c4c4544-0042-3510-8052-b9c04f4d3033 extra", "4c4c4544-0042-3510-8052-b9c04f4d303", "4c4c4544-0042-3510-8052-b9c04f4d3033\n4c4c4544-0042-3510-8052-b9c04f4d3033",
+		"4c4c4544-0042-3510-8052-b9c04f4d303g", strings.Repeat("a", 5000)} {
+		if g, err := ParseSystemUUID(bad); err == nil {
+			t.Errorf("%q accepted as %q", bad, g)
+		}
+	}
+}
+
+func TestCaptureSecretIsPrivateAndTheFoldersOwn(t *testing.T) {
+	r := newRig(t)
+	if res := r.do(t, Request{Op: OpPut, Area: AreaCapture, Name: "ops.secret", Content: []byte("hunter2\n")}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	fi, err := os.Stat(filepath.Join(r.cap, "ops.secret"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	dfi, _ := os.Stat(r.cap)
+	dst := dfi.Sys().(*syscall.Stat_t)
+	if st.Uid != dst.Uid || st.Gid != dst.Gid {
+		t.Errorf("owner %d:%d, folder %d:%d", st.Uid, st.Gid, dst.Uid, dst.Gid)
+	}
+	var found bool
+	for _, f := range r.do(t, Request{Op: OpList}).Files {
+		if f.Area == AreaCapture {
+			found = true
+			if f.Name != "ops.secret" || f.Kind != KindSecret || f.Subject != "" || f.Fingerprint != "" {
+				t.Errorf("%+v", f)
+			}
+		}
+	}
+	if !found {
+		t.Error("the capture area is not listed")
+	}
+	if res := r.do(t, Request{Op: OpDelete, Area: AreaCapture, Name: "ops.secret"}); !res.OK {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestCaptureSecretIsChecked(t *testing.T) {
+	r := newRig(t)
+	cases := map[string]Request{
+		"not .secret":     {Op: OpPut, Area: AreaCapture, Name: "ops.cred", Content: []byte("x")},
+		"no extension":    {Op: OpPut, Area: AreaCapture, Name: "ops", Content: []byte("x")},
+		"hidden":          {Op: OpPut, Area: AreaCapture, Name: ".secret", Content: []byte("x")},
+		"hidden 2":        {Op: OpPut, Area: AreaCapture, Name: ".ops.secret", Content: []byte("x")},
+		"path":            {Op: OpPut, Area: AreaCapture, Name: "../ops.secret", Content: []byte("x")},
+		"sub folder":      {Op: OpPut, Area: AreaCapture, Name: "a/ops.secret", Content: []byte("x")},
+		"too long a name": {Op: OpPut, Area: AreaCapture, Name: strings.Repeat("a", 70) + ".secret", Content: []byte("x")},
+		"NUL":             {Op: OpPut, Area: AreaCapture, Name: "ops.secret", Content: []byte("pa\x00ss")},
+		"not UTF-8":       {Op: OpPut, Area: AreaCapture, Name: "ops.secret", Content: []byte{0xff, 0xfe}},
+		"too big":         {Op: OpPut, Area: AreaCapture, Name: "ops.secret", Content: []byte(strings.Repeat("a", 4097))},
+		"empty":           {Op: OpPut, Area: AreaCapture, Name: "ops.secret", Content: nil},
+	}
+	for name, q := range cases {
+		if res := r.do(t, q); res.OK || res.Error == "" {
+			t.Errorf("%s: %+v", name, res)
+		} else if strings.Contains(res.Error, "pa") && name == "NUL" {
+			t.Errorf("the error repeats the content: %q", res.Error)
+		}
+	}
+	if ents, _ := os.ReadDir(r.cap); len(ents) != 0 {
+		t.Errorf("nothing is left behind: %v", ents)
+	}
+	if !NameOK(AreaCapture, "ops.secret") || !NameOK(AreaCapture, "a.b-c_d.secret") || NameOK(AreaCapture, "ops.cred") {
+		t.Error("NameOK")
+	}
+}
+
+func TestCaptureFileCountIsCapped(t *testing.T) {
+	r := newRig(t)
+	for i := 0; i < MaxFilesPerArea; i++ {
+		if err := os.WriteFile(filepath.Join(r.cap, "f"+strconv.Itoa(i)+".secret"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := r.do(t, Request{Op: OpPut, Area: AreaCapture, Name: "new.secret", Content: []byte("x")}); res.OK {
+		t.Errorf("over the cap: %+v", res)
+	}
+	if res := r.do(t, Request{Op: OpPut, Area: AreaCapture, Name: "f1.secret", Content: []byte("y")}); !res.OK {
+		t.Errorf("a replacement is not a new file: %+v", res)
+	}
+}
+
+func TestHAAreaTakesACAFileAsACertificate(t *testing.T) {
+	r := newRig(t)
+	cert, key := certPEM(t, "redfish-ca", time.Now().Add(48*time.Hour))
+	if res := r.do(t, Request{Op: OpPut, Area: AreaHA, Name: "redfish-ca.pem", Content: cert}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	for name, body := range map[string][]byte{"not a certificate": []byte("hello"), "a private key": key} {
+		if res := r.do(t, Request{Op: OpPut, Area: AreaHA, Name: "bad.pem", Content: body}); res.OK {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	var got *FileInfo
+	for _, f := range r.do(t, Request{Op: OpList}).Files {
+		if f.Area == AreaHA && f.Name == "redfish-ca.pem" {
+			f := f
+			got = &f
+		}
+	}
+	if got == nil || got.Kind != KindCertificate || got.NotAfter == nil {
+		t.Fatalf("%+v", got)
+	}
+	if NameOK(AreaHA, "key.pem") != true || NameOK(AreaHA, "a.key") || NameOK(AreaHA, "key") {
+		t.Error("NameOK")
+	}
+}
+
+func TestSSOFilesAreTheFoldersOwnAndReadableByItsGroup(t *testing.T) {
+	r := newRig(t)
+	cert, key := certPEM(t, "idp-ca", time.Now().Add(48*time.Hour))
+	if res := r.do(t, Request{Op: OpPut, Area: AreaSSO, Name: "oidc-client-secret", Content: []byte("s3cret\n")}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	if res := r.do(t, Request{Op: OpPut, Area: AreaSSO, Name: "idp-ca.pem", Content: cert}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	for _, f := range []string{"oidc-client-secret", "idp-ca.pem"} {
+		fi, err := os.Stat(filepath.Join(r.sso, f))
+		if err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v", f, fi, err)
+		}
+	}
+	for name, q := range map[string]Request{
+		"a CA that is a key":  {Op: OpPut, Area: AreaSSO, Name: "x.pem", Content: key},
+		"a secret with a NUL": {Op: OpPut, Area: AreaSSO, Name: "pw", Content: []byte("a\x00b")},
+		"a hidden name":       {Op: OpPut, Area: AreaSSO, Name: ".pw", Content: []byte("a")},
+		"a path":              {Op: OpPut, Area: AreaSSO, Name: "../pw", Content: []byte("a")},
+	} {
+		if res := r.do(t, q); res.OK {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	kinds := map[string]string{}
+	for _, f := range r.do(t, Request{Op: OpList}).Files {
+		if f.Area == AreaSSO {
+			kinds[f.Name] = f.Kind
+		}
+	}
+	if kinds["oidc-client-secret"] != KindSecret || kinds["idp-ca.pem"] != KindCertificate {
+		t.Errorf("%v", kinds)
 	}
 }

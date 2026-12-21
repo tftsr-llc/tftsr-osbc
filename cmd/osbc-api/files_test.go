@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sso"
 )
 
 func TestFileRoutesExistOnlyWhereTheHelperHasASpool(t *testing.T) {
@@ -25,5 +26,17 @@ func TestNamesPathFindsAFileAConfigurationUses(t *testing.T) {
 	}
 	if namesPath("/etc/osbc/tls/other.pem", c) || namesPath("/etc/osbc/tls/sbc", c) {
 		t.Error("a path that is only a prefix or is not named")
+	}
+}
+
+func TestNamesPathFindsAFileTheSingleSignOnSettingsUse(t *testing.T) {
+	s := sso.Settings{OIDC: sso.OIDCSettings{ClientSecretFile: "/etc/osbc-api/sso/oidc-client"}, LDAP: sso.LDAPSettings{CAFile: "/etc/osbc-api/sso/ca.pem"}} //nolint:gosec // a path in a test
+	in := inUseAny(func() []any { return []any{s} })
+	if !in("/etc/osbc-api/sso/oidc-client") || !in("/etc/osbc-api/sso/ca.pem") || in("/etc/osbc-api/sso/other") {
+		t.Error("the files of the settings")
+	}
+	c := config.Config{Capture: &config.Capture{Feeds: []config.CaptureFeed{{Name: "a", AuthKeyFile: "/etc/osbc-capture/ops.secret"}}}}
+	if !namesPath("/etc/osbc-capture/ops.secret", c) || namesPath("/etc/osbc-capture/x.secret", c) {
+		t.Error("the file of a capture feed")
 	}
 }
