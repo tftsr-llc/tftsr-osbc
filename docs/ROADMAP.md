@@ -101,10 +101,10 @@ LoST/ECRF, HELD, PIDF-LO multipart preservation, NENA headers, Call-Info/ADR, SI
 `nena`, see the gap analysis queue), mutual TLS on the listener and the trunks, and SDP in a nested multipart (M1). LoST routing by location by value (see [LOST.md](LOST.md)). Location by reference over HTTPS is done for allow-listed hosts (2026-12-18). Open: SIP and PRES SUBSCRIBE dereference, the i3 logging service, HELD, the PIDF-LO and NENA header
 guarantees, SIPREC, the MSRP relay.
 
-## M3 GUI [ ]
+## M3 GUI [~]
 
-Modern TFTSR-themed UI with logo; config, status, SIP/RTP trace, CDR/KPI, RBAC. No GUI exists yet; the management plane under it (the REST API with roles, the
-transactional configuration, status and alarms) is built.
+Modern TFTSR-themed UI with logo; config, status, SIP/RTP trace, CDR/KPI, RBAC. The management plane under it (the REST API with roles, the
+transactional configuration, status and alarms) is built. **Slice 1 built (2026-12-21):** the shell (`internal/gui`: static files built into `osbc-api`, served at `/` behind the same access list, no build step and no framework), the TFTSR theme (tokens of BRANDING.md, light, dark and auto), login with the forced password change, the dashboard (version, time, license with its notice, alarm counts, the offer of the source) and the alarms page (active and cleared, acknowledge). See [GUI.md](GUI.md). Open: configuration (candidate, diff, commit with confirm, versions, export and import), users, tokens and audit, maintenance, switchover and recordings, the upgrade, SIP/RTP trace and CDR/KPI (those need a backend first).
 
 ## M4 HA and licensing [~]
 

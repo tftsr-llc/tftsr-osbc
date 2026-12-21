@@ -153,6 +153,8 @@ type Deps struct {
 	// must not be empty.
 	Allow   []netip.Prefix
 	Version string
+	// GUI, when set, serves the web interface at "/" and "/ui/" (GET and HEAD), behind the same access list; nil serves none.
+	GUI http.Handler
 	// SourceURL is where the source of this build is offered (AGPL-3.0-only, section 13); empty means buildinfo.SourceURL.
 	SourceURL string
 	Logf      func(format string, args ...any)
@@ -690,6 +692,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, pattern := s.mux.Handler(r)
+	if pattern == "" && s.deps.GUI != nil && (r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/ui/")) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.deps.GUI.ServeHTTP(w, r) // sets its own headers, which replace the API's
+		return
+	}
 	if pattern == "" {
 		probe := &probeWriter{header: http.Header{}}
 		h.ServeHTTP(probe, r)
