@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // fenceChecks is how many times the power status is read after the power off before the fence is called failed, and fencePause the time between the reads.
@@ -49,21 +51,14 @@ type Fencer struct {
 	TotalTime   time.Duration
 }
 
-func (f *Fencer) check() error {
-	a := f.Address
-	switch {
-	case !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.Is4In6():
+// fenceAddrCheck says an address may be the peer's BMC or Redfish endpoint: a unicast address that is not an address of this node.
+func fenceAddrCheck(a netip.Addr, allowLoopback bool) error {
+	if !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.IsLoopback() && !allowLoopback || a.IsMulticast() || a.IsLinkLocalUnicast() || a.Is4In6() {
 		return errors.New("ha: the BMC address of the fence is not usable")
-	case !fenceUser.MatchString(f.User):
-		return errors.New("ha: the BMC user of the fence is not usable")
-	case !guidRe.MatchString(f.SystemGUID) || strings.EqualFold(f.SystemGUID, "00000000-0000-0000-0000-000000000000") || strings.EqualFold(f.SystemGUID, "ffffffff-ffff-ffff-ffff-ffffffffffff"):
-		return errors.New("ha: the system GUID of the peer is needed to fence it, and is not usable")
-	case !filepath.IsAbs(f.CredentialsFile) || filepath.Clean(f.CredentialsFile) != f.CredentialsFile:
-		return errors.New("ha: the credentials file of the fence is not an absolute, clean path")
 	}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, x := range addrs {
-			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
+			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a && !allowLoopback {
 				return errors.New("ha: the BMC address of the fence is an address of this node")
 			}
 		}
@@ -71,9 +66,37 @@ func (f *Fencer) check() error {
 	return nil
 }
 
+// FenceFor is the fence of a runtime's fence section: the IPMI one, or the Redfish one by its method.
+func FenceFor(r *RuntimeFence) func(ctx context.Context) error {
+	if r.Method == config.FenceRedfish {
+		f := &RedfishFencer{Address: r.Address, Port: r.Port, User: r.User, CredentialsFile: r.CredentialsFile, CAFile: r.CAFile, SystemID: r.SystemID, SystemUUID: r.SystemUUID}
+		return f.Fence
+	}
+	f := &Fencer{Address: r.Address, User: r.User, CredentialsFile: r.CredentialsFile, SystemGUID: r.SystemGUID}
+	return f.Fence
+}
+
+func (f *Fencer) check() error {
+	if err := fenceAddrCheck(f.Address, false); err != nil {
+		return err
+	}
+	switch {
+	case !fenceUser.MatchString(f.User):
+		return errors.New("ha: the BMC user of the fence is not usable")
+	case !guidRe.MatchString(f.SystemGUID) || strings.EqualFold(f.SystemGUID, "00000000-0000-0000-0000-000000000000") || strings.EqualFold(f.SystemGUID, "ffffffff-ffff-ffff-ffff-ffffffffffff"):
+		return errors.New("ha: the system GUID of the peer is needed to fence it, and is not usable")
+	case !filepath.IsAbs(f.CredentialsFile) || filepath.Clean(f.CredentialsFile) != f.CredentialsFile:
+		return errors.New("ha: the credentials file of the fence is not an absolute, clean path")
+	}
+	return nil
+}
+
 // openPassword opens the credentials file through its directory: the directory and the file are checked as opened, and the contents must be what ipmitool reads
 // as a password (one line of 1 to 20 bytes with no white space: it would cut anything else short without a word).
-func openPassword(path string) (*os.File, error) {
+func openPassword(path string) (*os.File, error) { return openPasswordMax(path, 20) }
+
+// openPasswordMax is openPassword with the longest password the tool reads (ipmitool: 20 bytes; a Redfish service: more).
+func openPasswordMax(path string, limit int) (*os.File, error) {
 	r, err := openDir(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -94,9 +117,9 @@ func openPassword(path string) (*os.File, error) {
 		return nil, err
 	}
 	pw := strings.TrimSuffix(string(b), "\n")
-	if len(pw) < 1 || len(pw) > 20 || strings.ContainsAny(pw, " \t\r\n\x00") {
+	if len(pw) < 1 || len(pw) > limit || strings.ContainsAny(pw, " \t\r\n\x00") {
 		_ = f.Close()
-		return nil, errors.New("ha: the BMC password in the credentials file must be 1 to 20 bytes on one line with no white space (ipmitool reads no more)")
+		return nil, fmt.Errorf("ha: the BMC password in the credentials file must be 1 to %d bytes on one line with no white space", limit)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		_ = f.Close()
