@@ -934,7 +934,9 @@ func TestTheStandbyAppliesAnOfferWithTheManagementAddressWithoutATimeToConfirm(t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if _, err := commitCfg(t, s, pairNode(), 0); err != nil {
+	base := pairNode()
+	base.Interfaces[0].Gateway = "10.0.0.1" // a management link with a gateway: the management address renders routing on it
+	if _, err := commitCfg(t, s, base, 0); err != nil {
 		t.Fatal(err)
 	}
 	s.SetStandby(func() bool { return true })
@@ -943,7 +945,7 @@ func TestTheStandbyAppliesAnOfferWithTheManagementAddressWithoutATimeToConfirm(t
 	s.mu.Lock()
 	s.st.NetRender = "rendered by an older build"
 	s.mu.Unlock()
-	c := pairNode()
+	c := base
 	c.HA.ManagementVIP = "10.0.0.20/24"
 	b, d := offerOf(t, c)
 	h := ReplicaHandler(s, "replica", nil)
