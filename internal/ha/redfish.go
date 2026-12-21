@@ -138,6 +138,12 @@ func readCAPool(path string) (*x509.CertPool, error) {
 
 // client is the HTTP client of the fence: HTTPS with the certificate verified, no proxy, no redirect, no kept connection.
 func (f *RedfishFencer) client(pool *x509.CertPool, reqTime time.Duration) *http.Client {
+	return fenceHTTPClient(pool, reqTime)
+}
+
+// fenceHTTPClient is the HTTP client of an API fence (Redfish, Proxmox VE): HTTPS with the certificate verified (TLS 1.2 or later), no proxy, no redirect, no
+// kept connection.
+func fenceHTTPClient(pool *x509.CertPool, reqTime time.Duration) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:                  nil,

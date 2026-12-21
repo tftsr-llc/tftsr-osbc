@@ -66,8 +66,12 @@ func fenceAddrCheck(a netip.Addr, allowLoopback bool) error {
 	return nil
 }
 
-// FenceFor is the fence of a runtime's fence section: the IPMI one, or the Redfish one by its method.
+// FenceFor is the fence of a runtime's fence section: the IPMI one, or the Redfish or Proxmox one by its method.
 func FenceFor(r *RuntimeFence) func(ctx context.Context) error {
+	if r.Method == config.FenceProxmox {
+		f := &ProxmoxFencer{Address: r.Address, Port: r.Port, Node: r.Node, VMID: r.VMID, User: r.User, CredentialsFile: r.CredentialsFile, CAFile: r.CAFile, SystemUUID: r.SystemUUID}
+		return f.Fence
+	}
 	if r.Method == config.FenceRedfish {
 		f := &RedfishFencer{Address: r.Address, Port: r.Port, User: r.User, CredentialsFile: r.CredentialsFile, CAFile: r.CAFile, SystemID: r.SystemID, SystemUUID: r.SystemUUID}
 		return f.Fence
