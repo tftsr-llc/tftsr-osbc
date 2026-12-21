@@ -7,7 +7,7 @@ import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, second
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
 // The state of the page lives here between redraws; a visit to another page ends it.
-const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, dirty: false, invalid: new Set(), uid: 0, raw: false };
+const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false };
 
 const can = (state, p) => listOf(state.me.permissions).includes(p);
 
@@ -107,8 +107,9 @@ async function loadSchemaAndCandidate(ctx) {
   if (page.present && c.body.config) page.draft = c.body.config;
   else {
     const r = await ctx.api('GET', '/v1/config', {});
-    if (r.status !== 200 || !r.body || !r.body.config) return errorText(r.status, r.body);
-    page.draft = r.body.config;
+    if (r.status === 404) { page.draft = blankFor(page.schema); page.fresh = true; } // nothing committed yet: a new configuration starts blank
+    else if (r.status !== 200 || !r.body || !r.body.config) return errorText(r.status, r.body);
+    else { page.draft = r.body.config; page.fresh = false; }
   }
   page.dirty = false;
   page.invalid = new Set();
@@ -167,7 +168,7 @@ async function editTab(ctx, box, banner) {
   const mode = h('button', { type: 'button', class: 'secondary', on: { click: () => { page.raw = !page.raw; redraw(); } } }, page.raw ? 'Form' : 'JSON');
   box.append(
     banner,
-    h('p', null, page.present ? `The candidate is revision ${page.revision}.` : 'There is no candidate yet: what is shown is the running configuration. Saving makes a candidate.'),
+    h('p', null, page.present ? `The candidate is revision ${page.revision}.` : page.fresh ? 'Nothing has been committed on this SBC yet: this is a new, blank configuration. Fill it in and save it as the candidate, then review and commit it.' : 'There is no candidate yet: what is shown is the running configuration. Saving makes a candidate.'),
     editable ? h('div', { class: 'toolbar' }, save, reload, page.present ? discard : null, mode) : h('p', { class: 'notice' }, 'You may read the configuration but not change it.'),
     msg,
     form,

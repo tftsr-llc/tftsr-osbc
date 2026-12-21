@@ -124,8 +124,11 @@ export async function recordingsView(ctx) {
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
   const body = [h('h1', null, 'Recordings'), msg];
-  const manage = has(ctx, 'recordings.manage');
-  if (r.status !== 200 || !r.body) {
+  const manage = has(ctx, 'recordings.manage') && r.status !== 404; // no form to record a call on an SBC that cannot
+  if (r.status === 404) {
+    // not an error: this SBC has no recording client until the configuration has a SIPREC section
+    body.push(h('p', { class: 'notice', role: 'status' }, `${errorText(r.status, r.body)} Recording is set up in the configuration (the SIPREC section).`));
+  } else if (r.status !== 200 || !r.body) {
     body.push(notice('error', errorText(r.status, r.body)));
   } else {
     const rows = listOf(r.body.recordings).filter(x => x && typeof x === 'object' && typeof x.call_id === 'string' && x.call_id !== '').map(x => {
