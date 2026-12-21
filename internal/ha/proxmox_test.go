@@ -32,6 +32,7 @@ type fakePVE struct {
 	states   []string // the status of each GET status/current in turn; the last repeats; "running" when empty
 	stopCode int      // the status of the stop; 200 when zero
 	redirect bool
+	pending  string // a UUID in the pending configuration, which the API answers unless current=1 is asked
 	bigBody  bool
 	getCode  int // the status of every GET; 200 when zero
 	stops    int
@@ -70,6 +71,9 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if len(f.uuids) > 1 {
 				f.uuids = f.uuids[1:]
 			}
+		}
+		if f.pending != "" && r.URL.Query().Get("current") != "1" {
+			sm = "uuid=" + f.pending
 		}
 		if !f.noConfig {
 			cfg["smbios1"] = sm
@@ -183,6 +187,8 @@ func TestProxmoxFenceRefusesAConfigWithNoUUID(t *testing.T) {
 		"an empty uuid":   {smbios: strPtr("uuid="), states: []string{"stopped"}},
 		"a uuid of zeros": {smbios: strPtr("uuid=00000000-0000-0000-0000-000000000000"), states: []string{"stopped"}},
 		"two uuids":       {smbios: strPtr("uuid=" + testUUID + ",uuid=1111aaaa-bbbb-cccc-dddd-eeeeffff0000"), states: []string{"stopped"}},
+		"a spaced key":    {smbios: strPtr("uuid=" + testUUID + ", uuid=1111aaaa-bbbb-cccc-dddd-eeeeffff0000"), states: []string{"stopped"}},
+		"junk then good":  {smbios: strPtr("uuid=junk,uuid=" + testUUID), states: []string{"stopped"}},
 		"a prefix match":  {smbios: strPtr("xuuid=" + testUUID), states: []string{"stopped"}},
 	} {
 		fe, _ := newPVEFencer(t, f)
@@ -442,5 +448,13 @@ func TestTheSecretIsNeverInAnyError(t *testing.T) {
 		if strings.Contains(err.Error(), pveSecret) || strings.Contains(err.Error(), "PVEAPIToken") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestProxmoxReadsTheRunningConfigurationNotThePendingOne(t *testing.T) {
+	f := &fakePVE{pending: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000", states: []string{"stopped"}}
+	fe, _ := newPVEFencer(t, f)
+	if err := fe.Fence(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

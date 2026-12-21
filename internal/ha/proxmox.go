@@ -22,7 +22,6 @@ import (
 
 const (
 	proxmoxDefaultPort = 8006
-	proxmoxMaxSecret   = 127
 	proxmoxMaxBody     = 64 * 1024
 	proxmoxRequestTime = 10 * time.Second
 	proxmoxMinVMID     = 100
@@ -113,7 +112,7 @@ type pveTask struct {
 func smbiosUUID(v string) string {
 	got := ""
 	for _, kv := range strings.Split(v, ",") {
-		if k, val, ok := strings.Cut(kv, "="); ok && k == "uuid" {
+		if k, val, ok := strings.Cut(kv, "="); ok && strings.EqualFold(strings.TrimSpace(k), "uuid") {
 			if got != "" || !guidRe.MatchString(val) {
 				return ""
 			}
@@ -153,7 +152,14 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 	defer cl.CloseIdleConnections()
 	auth := "PVEAPIToken=" + f.User + "=" + secret
 	base := url.URL{Scheme: "https", Host: net.JoinHostPort(f.Address.String(), strconv.Itoa(f.port())), Path: "/api2/json/nodes/" + f.Node + "/qemu/" + strconv.Itoa(f.VMID) + "/"}
-	at := func(p string) string { u := base; u.Path += p; return u.String() }
+	at := func(p string) string {
+		u := base
+		u.Path += strings.TrimSuffix(p, "?current=1")
+		if strings.HasSuffix(p, "?current=1") {
+			u.RawQuery = "current=1" // the running configuration, not the pending one that a restart would apply
+		}
+		return u.String()
+	}
 	do := func(method, target string) ([]byte, error) {
 		c, cc := context.WithTimeout(ctx, reqTime)
 		defer cc()
@@ -186,7 +192,7 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 	}
 	// the VM is the peer's: on every read, not only the first
 	identity := func() error {
-		b, err := do(http.MethodGet, at("config"))
+		b, err := do(http.MethodGet, at("config?current=1"))
 		if err != nil {
 			return err
 		}
