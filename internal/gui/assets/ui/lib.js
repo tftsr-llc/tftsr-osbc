@@ -4,6 +4,7 @@
 const PAGES = [
   { id: 'dashboard', title: 'Dashboard', needs: 'status.read' },
   { id: 'alarms', title: 'Alarms', needs: 'status.read' },
+  { id: 'config', title: 'Configuration', needs: 'config.read' },
   { id: 'account', title: 'Account', needs: null },
 ];
 
@@ -65,4 +66,114 @@ export function safePath(template, params) {
     if (!params || params[k] === undefined || params[k] === null) throw new Error('a part of the path is missing');
     return encodeURIComponent(String(params[k]));
   });
+}
+
+// ---- the editor of the configuration: plain functions on a document and on the schema the service gives (GET /v1/config/schema)
+
+// The zero value of a schema node: what a new item of a list starts as. Fields that may be left out are left out.
+export function blankFor(node) {
+  if (!node || typeof node !== 'object') return null;
+  switch (node.kind) {
+    case 'object': return Object.fromEntries((node.fields || []).filter(f => !f.optional).map(f => [f.name, blankFor(f.schema)]));
+    case 'array': return [];
+    case 'string': return '';
+    case 'integer': case 'number': return 0;
+    case 'boolean': return false;
+    default: return null;
+  }
+}
+
+const FORBIDDEN = ['__proto__', 'constructor', 'prototype'];
+
+export function getAt(doc, path) {
+  let v = doc;
+  for (const k of path) {
+    if (v === null || typeof v !== 'object' || !Object.hasOwn(v, k)) return undefined;
+    v = v[k];
+  }
+  return v;
+}
+
+function checkPath(path) {
+  if (!Array.isArray(path) || path.some(k => FORBIDDEN.includes(k) || !(typeof k === 'string' || Number.isInteger(k)))) throw new Error('not a path of the document');
+}
+
+// A copy of doc with the value at path set (the parts of the path that are not there are made).
+export function setAt(doc, path, value) {
+  checkPath(path);
+  const out = structuredClone(doc);
+  let v = out;
+  path.forEach((k, i) => {
+    if (i === path.length - 1) { v[k] = value; return; }
+    if (v[k] === null || typeof v[k] !== 'object') v[k] = Number.isInteger(path[i + 1]) ? [] : {};
+    v = v[k];
+  });
+  return out;
+}
+
+// A copy of doc without the item or the key at path.
+export function removeAt(doc, path) {
+  checkPath(path);
+  const out = structuredClone(doc);
+  const parent = getAt(out, path.slice(0, -1));
+  const last = path[path.length - 1];
+  if (Array.isArray(parent) && Number.isInteger(last)) parent.splice(last, 1);
+  else if (parent && typeof parent === 'object') delete parent[last];
+  return out;
+}
+
+// The document as the service takes it: what may be left out is left out when it is empty (a section that is off is not there at all).
+export function prune(value, node) {
+  if (!node) return value;
+  if (node.kind === 'object' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const out = {};
+    const fields = new Map((node.fields || []).map(f => [f.name, f]));
+    for (const [k, v] of Object.entries(value)) {
+      const f = fields.get(k);
+      if (!f) { out[k] = v; continue; }
+      if (f.optional && (v === null || v === '' || (Array.isArray(v) && v.length === 0))) continue;
+      out[k] = prune(v, f.schema);
+    }
+    return out;
+  }
+  if (node.kind === 'array' && Array.isArray(value)) return value.map(v => prune(v, node.item));
+  return value;
+}
+
+// What was typed into a field, as a value of the field's kind, or an error: never a guess.
+export function parseScalar(node, text) {
+  const t = String(text);
+  switch (node && node.kind) {
+    case 'integer': {
+      const n = Number(t.trim());
+      return /^-?\d+$/.test(t.trim()) && Number.isSafeInteger(n) ? { ok: true, value: n } : { ok: false };
+    }
+    case 'number': {
+      const n = Number(t.trim());
+      return t.trim() !== '' && Number.isFinite(n) ? { ok: true, value: n } : { ok: false };
+    }
+    case 'any':
+      try { return { ok: true, value: JSON.parse(t) }; } catch { return { ok: false }; }
+    default:
+      return { ok: true, value: t };
+  }
+}
+
+export function diffClass(line) {
+  if (typeof line !== 'string') return '';
+  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+')) return 'add';
+  if (line.startsWith('-')) return 'del';
+  return '';
+}
+
+export function secondsLeft(by, nowMs) {
+  const ms = typeof by === 'string' ? Date.parse(by) : NaN;
+  return Number.isFinite(ms) ? Math.max(0, Math.ceil((ms - nowMs) / 1000)) : 0;
+}
+
+export function titleOf(name) {
+  if (typeof name !== 'string' || name === '') return '';
+  const t = name.replace(/_/g, ' ');
+  return t[0].toUpperCase() + t.slice(1);
 }

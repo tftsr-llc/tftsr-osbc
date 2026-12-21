@@ -135,6 +135,8 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/config", OperationID: "config.get", Summary: "The running configuration", Auth: AuthPermission, Permission: auth.PermConfigRead,
 			Response: ConfigResponse{}, Handler: h.running},
+		{Method: http.MethodGet, Path: "/v1/config/schema", OperationID: "config.schema", Summary: "The shape of the configuration document (fields, kinds, which may be left out), for editors",
+			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: config.SchemaNode{}, Handler: func(*Call) (any, error) { return config.Schema(), nil }},
 		{Method: http.MethodGet, Path: "/v1/config/candidate", OperationID: "config.candidate.get", Summary: "The candidate configuration and its revision",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: CandidateResponse{}, Handler: h.candidate},
 		{Method: http.MethodPut, Path: "/v1/config/candidate", OperationID: "config.candidate.set", Summary: "Replace the candidate configuration (it must be valid and based on the current revision)",

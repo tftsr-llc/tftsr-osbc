@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -509,5 +510,26 @@ func TestTheAuditRecordNamesAChangeOfTheLogRetention(t *testing.T) {
 	rec := h.records(1)[0]
 	if rec.Action != "config.rollback" || rec.Detail["retention_days_before"] != "7" || rec.Detail["retention_days_after"] != "90" || rec.Detail["retention_lowered"] != "" {
 		t.Errorf("a rollback: %+v", rec)
+	}
+}
+
+func TestTheSchemaOfTheConfigurationIsServedToThoseWhoMayReadIt(t *testing.T) {
+	h, _, _ := newConfigHarness(t)
+	viewer := h.login("vera")
+	r := h.do("GET", "/v1/config/schema", viewer, nil)
+	if r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	var s struct {
+		Kind   string `json:"kind"`
+		Fields []struct {
+			Name string `json:"name"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal(r.body, &s); err != nil || s.Kind != "object" || len(s.Fields) < 10 {
+		t.Errorf("%v %s", err, r.body)
+	}
+	if r := h.do("GET", "/v1/config/schema", "", nil); r.status != 401 {
+		t.Errorf("without a token: %d", r.status)
 	}
 }

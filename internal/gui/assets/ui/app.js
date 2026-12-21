@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The web interface of the SBC. Every piece of text from the service goes into the page as a text node (never as markup), and the only thing that leaves
 // the page is a request to this same service with the bearer token in its header.
+import { h, safeLink, table } from './dom.js';
+import { configView, leaveConfig } from './config.js';
 import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
@@ -11,43 +13,11 @@ const state = { token: '', expires: '', me: null, timer: 0, epoch: 0 };
 
 // ---- small helpers
 
-// h builds an element. Attributes are a short list of known names; text is a text node; nothing is parsed as markup.
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === undefined || v === null || v === false) continue;
-    if ((k === 'href' && !/^#\/[a-z]+$/.test(v) && !(v.startsWith('https://') && tag === 'a')) || (k === 'src' && !/^\/ui\/[a-z-]+\.svg$/.test(v))) throw new Error(`${k} is not one the page links to`);
-    if (k === 'class') el.className = v;
-    else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
-    else if (/^(type|name|value|id|for|autocomplete|placeholder|disabled|href|rel|target|role|aria-[a-z]+|data-[a-z]+|src|alt|title|colspan|scope|required|minlength|autofocus)$/.test(k)) el.setAttribute(k, v === true ? '' : String(v));
-    else throw new Error(`attribute ${k} is not one the page uses`);
-  }
-  for (const kid of kids.flat()) {
-    if (kid === null || kid === undefined || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  }
-  return el;
-}
-
 function mount(...nodes) {
   clearTimeout(state.timer);
   state.epoch++; // a view that was still loading is out of date
   const root = document.getElementById('app');
   root.replaceChildren(...nodes);
-}
-
-function safeLink(url, text) {
-  try {
-    const u = new URL(url);
-    if (u.protocol === 'https:') return h('a', { href: u.href, rel: 'noopener noreferrer', target: '_blank' }, text);
-  } catch { /* not a link */ }
-  return document.createTextNode(text);
-}
-
-// go moves to a page once: by the hash (whose change routes) or, when it is the page already shown, by routing.
-function go(hash) {
-  if (location.hash === hash) route();
-  else location.hash = hash;
 }
 
 // ---- the session
@@ -77,7 +47,7 @@ function endSession() {
   sessionStorage.removeItem(SESSION_KEY);
 }
 
-async function api(method, template, params, body) {
+async function api(method, template, params, body, query) {
   const headers = { Accept: 'application/json', ...authHeader(state.token) };
   const init = { method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
   if (body !== undefined) {
@@ -86,7 +56,8 @@ async function api(method, template, params, body) {
   }
   let res;
   try {
-    res = await fetch(safePath(template, params), init);
+    const qs = query && Object.keys(query).length ? `?${new URLSearchParams(query)}` : '';
+    res = await fetch(safePath(template, params) + qs, init);
   } catch {
     return { status: 0, body: null };
   }
@@ -170,8 +141,8 @@ function shell(current, content) {
   );
 }
 
-function refreshLater(fn) {
-  state.timer = setTimeout(fn, REFRESH_MS);
+function refreshLater(fn, ms) {
+  state.timer = setTimeout(fn, ms || REFRESH_MS);
 }
 
 async function dashboardView() {
@@ -231,11 +202,6 @@ function alarmRow(a, canAck, reload) {
 function alert_(text) {
   const main = document.querySelector('main');
   if (main) main.prepend(h('p', { class: 'error', role: 'alert' }, text));
-}
-
-function table(head, rows, empty) {
-  if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty' }, empty));
-  return h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, head.map(t => h('th', { scope: 'col' }, t)))), h('tbody', null, rows)));
 }
 
 async function alarmsView() {
@@ -307,7 +273,8 @@ function accountView() {
 
 // ---- routing
 
-const views = { dashboard: dashboardView, alarms: alarmsView, account: accountView };
+const ctx = { api, shell, state, refreshLater, redraw: () => route() };
+const views = { dashboard: dashboardView, alarms: alarmsView, config: () => configView(ctx), account: accountView };
 
 async function route() {
   clearTimeout(state.timer);
@@ -332,6 +299,7 @@ async function route() {
     const allowed = (state.me.must_change_password ? pagesFor([]) : pagesFor(state.me.permissions)).map(p => p.id);
     const id = allowed.includes(want) ? want : allowed[0];
     if (location.hash !== `#/${id}`) history.replaceState(null, '', `#/${id}`); // no event: this call goes on
+    if (id !== 'config') leaveConfig();
     await views[id]();
   } catch {
     // a view that could not be built: say so, and keep the way out (log out) and a way to try again
