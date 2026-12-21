@@ -818,7 +818,7 @@ var fieldDocs = map[string]fieldDoc{
 	"ha.fence.method": {
 		Help:    "How the peer is powered off. ipmi: the peer's BMC over IPMI (address, user, credentials_file, system_guid). redfish: the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine (address, port, user, credentials_file, system_id, system_uuid, ca_file; the certificate is always verified). proxmox: the Proxmox VE API for a virtual machine (address, port, node, vmid, user, credentials_file, ca_file, system_uuid; the certificate is always verified). The form shows only the fields of the method chosen.",
 		Example: `"redfish"`,
-		Choices: []string{"ipmi", "redfish"},
+		Choices: []string{"ipmi", "redfish", "proxmox"},
 	},
 	"ha.fence.address": {
 		Help:    "The address of the peer's BMC (ipmi), Redfish endpoint (redfish) or Proxmox VE API (proxmox), in the management network, not an address of this node or the peer's own. For redfish and proxmox the endpoint's certificate must name this address.",
@@ -851,6 +851,14 @@ var fieldDocs = map[string]fieldDoc{
 	"ha.fence.ca_file": {
 		Help:    "redfish and proxmox: a PEM file, directly in /etc/osbc-ha/, with the certificate authority that signed the endpoint's certificate (or the endpoint's own certificate); upload it with the button. Left out, the system's trusted roots are used. The certificate is always verified; there is no way to switch that off.",
 		Example: `"/etc/osbc-ha/redfish-ca.pem"`,
+	},
+	"ha.fence.node": {
+		Help:    "proxmox only: the name of the Proxmox node the peer's VM runs on, as the Proxmox web interface lists it (letters, digits and dashes).",
+		Example: `"pve1"`,
+	},
+	"ha.fence.vmid": {
+		Help:    "proxmox only: the id of the peer's VM in Proxmox (100 or more). The fence stops this VM only if its SMBIOS UUID is system_uuid, so a wrong or re-used id cannot stop another machine. The API token needs the VM.PowerMgmt and VM.Audit privileges on /vms/<vmid> and nothing else.",
+		Example: `101`,
 	},
 	"ha.on_fence_failure": {
 		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it waits and raises an alarm, so it never takes over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself). promote: it takes over anyway, with the risk of two nodes active at once after a one-way partition. There is no default; it is a decision for each site.",

@@ -675,8 +675,8 @@ func TestTheFullSampleSetsEveryField(t *testing.T) {
 		}
 	}
 	walk(reflect.ValueOf(full()), "Config")
-	// the fence has two methods, and a configuration has one: full() is the ipmi one, the fields of redfish are covered by TestARedfishFenceRoundTrips
-	for _, f := range []string{"SystemID", "SystemUUID", "Port", "CAFile"} {
+	// the fence has three methods, and a configuration has one: full() is the ipmi one, the fields of redfish and proxmox are covered by TestARedfishFenceRoundTrips and TestAProxmoxFenceRoundTrips
+	for _, f := range []string{"SystemID", "SystemUUID", "Port", "CAFile", "Node", "VMID"} {
 		delete(seen, "Config.HA.Fence."+f)
 	}
 	for p := range seen {
@@ -1068,5 +1068,18 @@ func TestAnExportMadeBeforeTheManagementVIPStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.HA == nil || res.Config.HA.ManagementVIP != "" {
 		t.Fatalf("%v %+v", err, res.Config.HA)
+	}
+}
+
+func TestAProxmoxFenceRoundTrips(t *testing.T) {
+	c := full()
+	c.HA.Fence = &config.HAFence{Method: "proxmox", Address: c.HA.Fence.Address, Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	doc := mustExport(t, c, nil)
+	res, err := Import(doc, full(), ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Config.HA.Fence, c.HA.Fence) {
+		t.Errorf("%+v", res.Config.HA.Fence)
 	}
 }

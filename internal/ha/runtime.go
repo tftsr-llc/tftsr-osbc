@@ -24,12 +24,14 @@ import (
 const maxRuntimeBytes = 64 * 1024
 
 var (
-	runtimeGUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	runtimeRFUser = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
-	runtimeSysID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	runtimeUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
-	runtimeCredRe = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
-	runtimeIfRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
+	runtimeGUIDRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	runtimeRFUser   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
+	runtimePVEToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z][A-Za-z0-9._-]{0,31}![A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	runtimePVENode  = regexp.MustCompile(`^[A-Za-z0-9-]{1,63}$`)
+	runtimeSysID    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	runtimeUserRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	runtimeCredRe   = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
+	runtimeIfRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
 )
 
 // RuntimePath is the end of a heartbeat path as the HA program uses it: addresses, not text.
@@ -55,6 +57,8 @@ type RuntimeFence struct {
 	SystemID        string     `json:"system_id,omitempty"`
 	SystemUUID      string     `json:"system_uuid,omitempty"`
 	CAFile          string     `json:"ca_file,omitempty"`
+	Node            string     `json:"node,omitempty"`
+	VMID            int        `json:"vmid,omitempty"`
 }
 
 // Runtime is what the HA program needs of the configuration, with the interfaces of the virtual addresses worked out: the program reads this file (made by
@@ -159,7 +163,7 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 	}
 	if f := h.Fence; f != nil {
 		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID,
-			Port: f.Port, SystemID: f.SystemID, SystemUUID: f.SystemUUID, CAFile: f.CAFile}
+			Port: f.Port, SystemID: f.SystemID, SystemUUID: f.SystemUUID, CAFile: f.CAFile, Node: f.Node, VMID: f.VMID}
 	}
 	if err := r.check(); err != nil {
 		return Runtime{}, err
@@ -244,8 +248,8 @@ func (r *Runtime) check() error {
 			if !runtimeGUIDRe.MatchString(f.SystemGUID) || zero(f.SystemGUID) {
 				return errors.New("fence.system_guid is the system GUID of the peer's BMC, in lower case")
 			}
-			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" {
-				return errors.New("fence: port, system_id, system_uuid and ca_file are for the redfish method")
+			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" || f.Node != "" || f.VMID != 0 {
+				return errors.New("fence: port, system_id, system_uuid, ca_file, node and vmid are for the redfish and proxmox methods")
 			}
 		case config.FenceRedfish:
 			if !runtimeRFUser.MatchString(f.User) {
@@ -253,6 +257,9 @@ func (r *Runtime) check() error {
 			}
 			if f.SystemGUID != "" {
 				return errors.New("fence.system_guid is for the ipmi method")
+			}
+			if f.Node != "" || f.VMID != 0 {
+				return errors.New("fence: node and vmid are for the proxmox method")
 			}
 			if !runtimeGUIDRe.MatchString(f.SystemUUID) || zero(f.SystemUUID) {
 				return errors.New("fence.system_uuid is the UUID of the peer's system, in lower case")
@@ -266,8 +273,30 @@ func (r *Runtime) check() error {
 			if f.CAFile != "" && (!runtimeCredRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
 				return fmt.Errorf("fence.ca_file is a file directly in %s", config.HACredentialsFolder)
 			}
+		case config.FenceProxmox:
+			if !runtimePVEToken.MatchString(f.User) || len(f.User) > 128 {
+				return errors.New("fence.user is not a Proxmox API token id")
+			}
+			if f.SystemGUID != "" || f.SystemID != "" {
+				return errors.New("fence: system_guid and system_id are not for the proxmox method")
+			}
+			if !runtimeGUIDRe.MatchString(f.SystemUUID) || zero(f.SystemUUID) {
+				return errors.New("fence.system_uuid is the SMBIOS UUID of the peer's VM, in lower case")
+			}
+			if !runtimePVENode.MatchString(f.Node) {
+				return errors.New("fence.node is not a Proxmox node name")
+			}
+			if f.VMID < config.MinProxmoxVMID || f.VMID > config.MaxProxmoxVMID {
+				return errors.New("fence.vmid is not a Proxmox VM id")
+			}
+			if f.Port < 0 || f.Port > 65535 {
+				return errors.New("fence.port is 1 to 65535")
+			}
+			if f.CAFile != "" && (!runtimeCredRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
+				return fmt.Errorf("fence.ca_file is a file directly in %s", config.HACredentialsFolder)
+			}
 		default:
-			return errors.New("fence.method is ipmi or redfish")
+			return errors.New("fence.method is ipmi, redfish or proxmox")
 		}
 		if !runtimeCredRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
 			return fmt.Errorf("fence.credentials_file is a file directly in %s", config.HACredentialsFolder)
