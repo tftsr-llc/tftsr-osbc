@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -81,7 +82,7 @@ func Call(path string, timeout time.Duration, method string, args ...any) ([]any
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", path)
+	conn, err := d.DialContext(ctx, "unix", strings.TrimPrefix(path, "unix:")) // kamcmd's way of naming the socket is the one the programs of the SBC keep
 	if err != nil {
 		return nil, fmt.Errorf("binrpc: %w", err)
 	}
