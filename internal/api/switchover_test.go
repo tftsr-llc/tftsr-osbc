@@ -56,3 +56,17 @@ func TestASwitchoverThatCannotBeAskedIsSaidSo(t *testing.T) {
 		t.Errorf("no pair: %d %s", res.status, res.body)
 	}
 }
+
+func TestASwitchoverAskedOnTheStandbyIsAuditedAsForwarded(t *testing.T) {
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Switchover = func(context.Context) error { return nil }
+		d.Role = func() (string, bool, error) { return "standby", true, nil }
+	})
+	if res := h.do("POST", "/v1/ha/switchover", h.login("alice"), nil); res.status != 200 || res.json(t)["state"] != "asked" {
+		t.Fatalf("%d %s", res.status, res.body)
+	}
+	a := h.auditText()
+	if !strings.Contains(a, "forwarded") || !strings.Contains(a, "standby") || !strings.Contains(a, "alice") {
+		t.Errorf("%s", a)
+	}
+}

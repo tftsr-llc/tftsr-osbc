@@ -201,7 +201,7 @@ export const ROLES = ['viewer', 'operator', 'auditor', 'admin'];
 // Text from outside, as a person may read it: control, direction and invisible characters become a space (they can reorder or hide what is shown), capped in length.
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]+/gu;
 export function plain(s, max = 300) {
-  if (s === undefined || s === null) return '';
+  if (typeof s !== 'string' && typeof s !== 'number' && typeof s !== 'boolean') return ''; // an object or a list is not text (and may not convert)
   const t = String(s).replace(HIDDEN, ' ').trim();
   return t.length <= max ? t : Array.from(t.slice(0, max * 2)).slice(0, max).join('');
 }
@@ -412,6 +412,236 @@ export function overviewDiagram(o) {
   };
 }
 
+// ---- the pair: the strip in the header, the panel of the dashboard and what changed between two polls
+// Drawn only from what /v1/overview says in `ha`: a field that is not there is "not known", never a guess.
+
+const LEVEL_RANK = { ok: 0, unknown: 1, info: 1, warn: 2, bad: 3 };
+const worseOf = (a, b) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// The level of the state of the peer: online is ok, degraded is a warning, offline is bad, anything else is not known.
+export function peerStateLevel(state) {
+  return state === 'online' ? 'ok' : state === 'degraded' ? 'warn' : state === 'offline' ? 'bad' : 'unknown';
+}
+
+// How long ago a heartbeat was heard, in plain units.
+export function ageText(ms) {
+  if (!Number.isInteger(ms) || ms < 0) return 'age not known';
+  if (ms < 1000) return `${ms} ms ago`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s ago`;
+  return `${Math.round(ms / 60000)} min ago`;
+}
+
+// A role word as the page shows it: the two roles of a pair, any other short word in capitals, and anything else (markup, long text) as unknown.
+function roleWord(role) {
+  if (role === 'active' || role === 'standby') return role.toUpperCase();
+  return typeof role === 'string' && role !== 'unknown' && /^[a-z][a-z0-9 _-]{0,23}$/i.test(role) ? role.toUpperCase() : 'UNKNOWN';
+}
+const lowerRole = role => (roleWord(role) === 'UNKNOWN' ? 'unknown' : roleWord(role).toLowerCase());
+const yesNo = v => (v === true || v === 'yes' ? 'yes' : v === false || v === 'no' ? 'no' : 'not known');
+const termOf = ha => (Number.isInteger(ha.term) && ha.term >= 0 ? ha.term : null);
+const nodeName = ha => (Number.isInteger(ha.node_id) && ha.node_id > 0 ? `Node ${ha.node_id}` : 'This node');
+const peerOf = ha => (isObj(ha.peer) ? ha.peer : {});
+const thisOf = ha => (isObj(ha.this_node) ? ha.this_node : {});
+
+// The strip of the page header: the place of this node in its pair, in one line, and the reasons for a warning.
+export function pairStrip(ha, origin) {
+  const where = typeof origin === 'string' && origin !== '' ? `connected to ${origin.replace(/[^A-Za-z0-9.:[\]%_-]/g, '')}` : '';
+  if (!isObj(ha)) return { mode: 'unknown', level: 'unknown', text: 'Pair state not known', where, flags: [] };
+  if (ha.configured !== true) return { mode: 'single', level: 'ok', text: 'Single node', where, flags: [] };
+  const peer = peerOf(ha);
+  const mine = thisOf(ha);
+  const flags = [];
+  const flag = (level, text) => flags.push({ level, text });
+  const role = roleWord(ha.role);
+  if (role === 'UNKNOWN') flag('warn', 'role not known');
+  const pstate = peer.state === 'online' || peer.state === 'degraded' || peer.state === 'offline' ? peer.state : 'unknown';
+  if (pstate === 'offline') flag('bad', 'peer offline');
+  else if (pstate === 'degraded') flag('warn', 'peer degraded');
+  if (role === 'ACTIVE' && peer.role === 'active') flag('bad', 'both nodes claim to be active');
+  if (mine.quiesced === true) flag('warn', 'this node is quiesced: it refuses new calls');
+  else if (mine.taking_calls === 'no' && role !== 'STANDBY') flag('warn', 'this node is not taking new calls');
+  if (peer.quiesced === true) flag('warn', 'peer quiesced');
+  const sw = isObj(ha.switchover) ? ha.switchover.state : '';
+  if (sw === 'in_progress') flag('warn', 'switchover in progress');
+  else if (sw === 'failed') flag('bad', 'switchover failed');
+  if (isObj(ha.fence) && ha.fence.configured === false) flag('warn', 'no fence');
+  const t = termOf(ha);
+  const text = `${nodeName(ha)}${nodeName(ha) === 'This node' ? '' : ' of 2'} · ${role === 'UNKNOWN' ? 'ROLE UNKNOWN' : role}${t === null ? '' : ` (term ${t})`} · peer: ${lowerRole(peer.role)}, ${pstate}`;
+  return { mode: 'pair', level: flags.reduce((l, f) => worseOf(l, f.level), 'ok'), text, where, flags };
+}
+
+// The two nodes of the pair side by side, for the panel of the dashboard. `calls` is the number of calls up on this node: the service gives none for the peer.
+export function nodeLines(ha, calls) {
+  const h0 = isObj(ha) ? ha : {};
+  const peer = peerOf(h0);
+  const mine = thisOf(h0);
+  const callsText = Number.isInteger(calls) && calls >= 0 ? String(calls) : 'not known';
+  const lvl = v => (v === 'yes' ? 'ok' : v === 'no' ? 'warn' : 'unknown');
+  const roleLevel = r => (r === 'ACTIVE' ? 'ok' : r === 'STANDBY' ? 'info' : 'warn');
+  const quiet = q => ({ label: 'Quiesced', value: yesNo(q), level: q === true ? 'warn' : q === false ? 'ok' : 'unknown' });
+  const takes = (v, role) => ({ label: 'Takes new calls', value: yesNo(v), level: yesNo(v) === 'no' && role === 'STANDBY' ? 'none' : lvl(yesNo(v)) }); // a standby takes none, and that is right
+  const holds = h0.holds_vips === true ? 'yes' : h0.holds_vips === false ? 'no' : null;
+  const allPaths = Array.isArray(peer.paths) ? peer.paths.filter(isObj) : [];
+  const paths = allPaths.slice(0, 8);
+  const pathRows = paths.length ? paths.map(p => {
+    const age = ageText(p.last_heard_ms);
+    const up = p.up === true ? 'up' : p.up === false ? 'down' : 'not known';
+    return { label: `Heartbeat ${plain(p.name, 24) || 'path'}`, value: age === 'age not known' ? `${up}, age not known` : `${up}, last heard ${age}`, level: p.up === true ? 'ok' : p.up === false ? 'bad' : 'unknown' };
+  }) : [{ label: 'Heartbeat', value: 'not reported', level: 'unknown' }];
+  if (allPaths.length > paths.length) pathRows.push({ label: 'Heartbeat', value: `and ${allPaths.length - paths.length} more`, level: 'none' });
+  const rw = roleWord(h0.role);
+  const pw = roleWord(peer.role);
+  const pstate = ['online', 'degraded', 'offline'].includes(peer.state) ? peer.state : 'not known';
+  const sw = isObj(h0.switchover) ? h0.switchover : {};
+  let banner = null;
+  if (sw.state === 'in_progress') banner = { level: 'warn', text: `Switchover in progress${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` since ${formatTime(sw.since)}` : ''}: the active role is moving to the other node.` };
+  else if (sw.state === 'failed') banner = { level: 'bad', text: `Switchover failed${typeof sw.since === 'string' && formatTime(sw.since) !== '—' ? ` (started ${formatTime(sw.since)})` : ''}: look at the alarms.` };
+  const f = isObj(h0.fence) ? h0.fence : null;
+  let fence = 'fence: not reported';
+  if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
+  else if (f && f.configured === false) {
+    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until an operator acts).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
+  }
+  const lc = isObj(h0.last_change) ? h0.last_change : null;
+  const lcTime = lc && typeof lc.time === 'string' && formatTime(lc.time) !== '—' ? formatTime(lc.time) : '';
+  const lastChange = lc && (lcTime || lc.reason) ? `${lcTime}${lcTime && lc.reason ? ': ' : ''}${plain(lc.reason, 200)}` : 'no role change reported';
+  const vipList = (Array.isArray(h0.vips) ? h0.vips.slice(0, 9) : []).filter(v => typeof v === 'string').map(v => plain(v, 64)).filter(Boolean);
+  return {
+    banner,
+    mine: { title: 'This node', rows: [
+      { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
+      { label: 'Calls up', value: callsText, level: 'none' },
+      { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
+    ] },
+    peer: { title: 'Peer', rows: [
+      { label: 'Role', value: pw, level: roleLevel(pw) }, { label: 'State', value: pstate, level: peerStateLevel(peer.state) },
+      { label: 'Address', value: plain(peer.address, 64) || 'not known', level: 'none' }, takes(peer.taking_calls, pw), quiet(peer.quiesced),
+      { label: 'Calls up', value: 'not shown for the peer', level: 'none' }, ...pathRows,
+      { label: 'Holds the service address', value: holds === 'yes' ? 'no' : 'not shown for the peer', level: 'none' },
+    ] },
+    vips: { service: vipList, management: typeof h0.management_vip === 'string' && h0.management_vip !== '' ? plain(h0.management_vip, 64) : null },
+    term: termOf(h0) === null ? 'not known' : String(termOf(h0)),
+    fence, lastChange,
+  };
+}
+
+// ---- the operator's actions on a pair, said for the node the page is on
+
+const otherName = ha => (Number.isInteger(ha.node_id) && (ha.node_id === 1 || ha.node_id === 2) ? `Node ${3 - ha.node_id}` : 'the other node');
+const hostOnly = a => {
+  const x = typeof a === 'string' ? a.replace(/\/\d{1,3}$/, '') : '';
+  return /^[A-Za-z0-9.:[\]%_-]{1,80}$/.test(x) ? x : null;
+};
+
+// What the Maintenance page offers for a switchover on this node: it works from either node. On the active node the role goes to the standby; on the standby
+// the pair is asked to hand the role to this node. `target` is the role this node has when it is done.
+export function switchoverPlan(ha) {
+  if (!isObj(ha) || ha.configured !== true) return { available: false, intro: 'This node is not part of a pair: there is nothing to switch over.' };
+  const me = nodeName(ha), other = otherName(ha);
+  const role = roleWord(ha.role);
+  if (role === 'ACTIVE') {
+    return { available: true, target: 'standby', me, other,
+      intro: `You are on ${me}, the active node. A switchover hands the active role to ${other}, the standby; ${me} becomes the standby. Calls and media are not kept yet (docs/MAINTENANCE.md).`,
+      button: 'Switch over to the standby…', confirm: `Hand the active role to ${other} (the standby) now? ${me} becomes the standby. Calls that are up are not kept.` };
+  }
+  if (role === 'STANDBY') {
+    return { available: true, target: 'active', me, other,
+      intro: `You are on ${me}, the standby. This asks the pair to hand the active role to this node: ${other}, the active node, becomes the standby. The pair checks that this node is ready first. Calls and media are not kept yet (docs/MAINTENANCE.md).`,
+      button: 'Switch over: hand the active role to this node…', confirm: `Make ${me} the active node? ${other}, now active, becomes the standby. Calls that are up are not kept.` };
+  }
+  return { available: false, intro: `The role of ${me} is not known now (${role === 'UNKNOWN' ? 'the HA service has not said' : role.toLowerCase()}): a switchover is not offered until it is.` };
+}
+
+// How a switchover that was asked ends, read from the answers of /v1/overview. `plan` is switchoverPlan of the node when it was asked. Not done: still waiting.
+export function switchoverProgress(plan, o) {
+  const ha = isObj(o) && isObj(o.ha) && o.ha.configured === true ? o.ha : null;
+  if (!ha || !plan || !plan.target) return { done: false, level: 'info', text: 'Waiting for the pair to switch over…' };
+  const now = roleWord(ha.role).toLowerCase();
+  const sw = isObj(ha.switchover) ? ha.switchover.state : '';
+  if (now === plan.target) return { done: true, level: 'good', text: `The pair switched over: ${plan.me} is now the ${plan.target === 'active' ? 'active node' : 'standby'}${plan.target === 'active' ? `, ${plan.other} the standby` : `, ${plan.other} the active node`}.` };
+  if (sw === 'failed') return { done: true, level: 'error', text: 'The switchover did not happen: the standby did not take the role in time. The pair is as it was; look at the alarms.' };
+  return { done: false, level: 'info', text: sw === 'in_progress' ? 'The switchover is in progress…' : 'Asked. Waiting for the pair to switch over…' };
+}
+
+// What Maintenance says about a quiesce on this node: the active node of a pair is not quiesced (it carries the calls), a standby is.
+export function quiesceHelp(ha) {
+  if (!isObj(ha) || ha.configured !== true) return { kind: 'none', text: '' };
+  const me = nodeName(ha), other = otherName(ha);
+  const role = roleWord(ha.role);
+  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. Switch over, then quiesce the standby (${other}) from its own Maintenance page: below, Switch over to the standby.` };
+  if (role === 'STANDBY') return { kind: 'standby', text: `${me} is the standby. You can quiesce this standby (it refuses new calls and does not take over); calls stay on ${other}, the active node. Or hand the active role to this node: Switch over, below.` };
+  return { kind: 'none', text: '' };
+}
+
+// What the Recordings page says on a standby: calls and recordings are held by the active node. `address` is where that node is (the pair's management address,
+// else the peer's), null when none that is safe to show. Null on any node that is not a standby.
+export function recordingsPlace(ha) {
+  if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'STANDBY') return null;
+  const other = otherName(ha);
+  const address = hostOnly(ha.management_vip) || hostOnly(peerOf(ha).address);
+  return { address, text: `This node is the standby; calls and recordings are on ${other}${address ? ` (${address})` : ''}.` };
+}
+
+// The state of a quiesce, from the overview (the live one) and, when there is one, the report of /v1/maintenance. Calls that are up drain; they are not cut.
+export function quiesceStatus(o, m) {
+  if (!isObj(o)) return { kind: 'unknown', code: null, calls: null, text: '' };
+  const calls = Number.isInteger(o.calls) && o.calls >= 0 ? o.calls : null;
+  const rep = isObj(m) ? m : {};
+  const code = Number.isInteger(o.refusing_code) ? o.refusing_code : Number.isInteger(rep.code) ? rep.code : null;
+  const quiesced = rep.state === 'quiescing' || rep.state === 'drained' || (isObj(o.ha) && thisOf(o.ha).quiesced === true) || (o.taking_calls === 'no' && Number.isInteger(o.refusing_code));
+  if (!quiesced) return { kind: o.taking_calls === 'yes' || o.taking_calls === 'no' ? 'off' : 'unknown', code: null, calls, text: '' };
+  const refuse = code === null ? 'refusing new calls' : `refusing new calls with ${code}`;
+  if (calls === null) return { kind: 'quiesced', code, calls, text: `QUIESCED: ${refuse}. How many calls are up is not known.` };
+  if (calls === 0) return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+  return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. ${calls} ${calls === 1 ? 'call is still up and drains; it is' : 'calls are still up and drain; they are'} not cut.` };
+}
+
+// What changed between two answers of /v1/overview, in words. The first answer (prev null) has nothing to compare to.
+export function pairEvents(prev, next) {
+  if (!isObj(prev) || !isObj(next)) return [];
+  const ev = [];
+  const say = (level, text) => ev.push({ level, text });
+  const a = isObj(prev.ha) && prev.ha.configured === true ? prev.ha : null;
+  const b = isObj(next.ha) && next.ha.configured === true ? next.ha : null;
+  if (a && b) {
+    const t = termOf(b) === null ? '' : ` (term ${termOf(b)})`;
+    if (a.role !== b.role) {
+      if (b.role === 'active') say('ok', `${nodeName(b)} became active${t}`);
+      else if (b.role === 'standby') say('info', `${nodeName(b)} became standby${t}`);
+      else say('warn', `${nodeName(b)} has no known role`);
+    }
+    const pa = peerOf(a), pb = peerOf(b);
+    if (pa.state !== pb.state) {
+      if (pb.state === 'offline') say('bad', 'Peer went offline');
+      else if (pb.state === 'degraded') say('warn', 'Peer is degraded');
+      else if (pb.state === 'online') say('ok', 'Peer is back online');
+    }
+    if (pa.role !== pb.role && (pb.role === 'active' || pb.role === 'standby')) say(pb.role === 'active' ? 'warn' : 'info', `Peer became ${pb.role}`);
+    if (pa.quiesced !== true && pb.quiesced === true) say('warn', 'Peer is quiesced: it refuses new calls');
+    else if (pa.quiesced === true && pb.quiesced === false) say('ok', 'Peer takes new calls again');
+    const was = new Map((Array.isArray(pa.paths) ? pa.paths : []).filter(isObj).map(p => [p.name, p.up]));
+    for (const p of (Array.isArray(pb.paths) ? pb.paths.slice(0, 8) : []).filter(isObj)) {
+      if (was.get(p.name) === true && p.up === false) say('bad', `Heartbeat path ${plain(p.name, 24)} is down`);
+      else if (was.get(p.name) === false && p.up === true) say('ok', `Heartbeat path ${plain(p.name, 24)} is up again`);
+    }
+    const sa = isObj(a.switchover) ? a.switchover.state : '', sb = isObj(b.switchover) ? b.switchover.state : '';
+    if (sa !== sb) {
+      if (sb === 'in_progress') say('warn', 'Switchover in progress');
+      else if (sb === 'failed') say('bad', 'Switchover failed');
+      else if (sb === 'idle' && sa === 'in_progress') say('ok', 'Switchover finished');
+    }
+  }
+  const qa = quiesceStatus(prev, null), qb = quiesceStatus(next, null);
+  const on = k => k === 'quiesced' || k === 'draining' || k === 'drained';
+  if (!on(qa.kind) && on(qb.kind)) {
+    const cnt = qb.calls === null ? '' : qb.calls === 0 ? ', no calls are up' : `, ${qb.calls} ${qb.calls === 1 ? 'call' : 'calls'} still up`;
+    say('warn', `This node is quiesced: it refuses new calls${qb.code === null ? '' : ` with ${qb.code}`}${cnt}`);
+  } else if (on(qa.kind) && qb.kind === 'off') say('ok', 'This node takes new calls again');
+  else if (qa.kind === 'draining' && qb.kind === 'drained') say('ok', 'Draining finished: no calls are up');
+  return ev;
+}
+
 // ---- the upgrade from the web interface
 
 // Bytes as base64, in steps: a string made of a whole piece at once would not fit the call stack.
@@ -561,34 +791,72 @@ const FILE_FIELDS = {
   'i3_logging.signing.key': { area: 'tls', kind: 'key' },
   'i3_logging.signing.cert': { area: 'tls', kind: 'certificate' },
   'ha.fence.credentials_file': { area: 'ha', kind: 'secret' },
+  'ha.fence.ca_file': { area: 'ha', kind: 'certificate' },
+  'capture.feeds[].auth_key_file': { area: 'capture', kind: 'secret' },
+  // the single sign-on page (not the configuration form) uses these keys
+  'sso.oidc.client_secret_file': { area: 'sso', kind: 'secret' },
+  'sso.oidc.ca_file': { area: 'sso', kind: 'certificate' },
+  'sso.ldap.ca_file': { area: 'sso', kind: 'certificate' },
+  'sso.ldap.bind_password_file': { area: 'sso', kind: 'secret' },
 };
-const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api' };
+export const AREA_DIRS = { tls: '/etc/osbc/tls', ha: '/etc/osbc-ha', channels: '/etc/osbc-api', capture: '/etc/osbc-capture', sso: '/etc/osbc-api/sso' };
 
 // Whether a field names a file on the host that the page can upload, and where such a file goes (null when it is not one).
 export function fileField(key) {
   return Object.hasOwn(FILE_FIELDS, key) ? { ...FILE_FIELDS[key] } : null;
 }
 
+// The path on the host of a file the listing names (null for an area this page does not know).
+export function listedPath(info) {
+  return info && typeof info === 'object' && Object.hasOwn(AREA_DIRS, info.area) && typeof info.name === 'string' ? `${AREA_DIRS[info.area]}/${info.name}` : null;
+}
+
+const CERT_END = /\.(pem|crt)$/;
+
+// What the host's helper takes as a name in an area, and how to make a chosen file's name into one: the same rules as the helper (internal/filesweb), so that the
+// helper never has to refuse a name this page made.
+function nameRule(spec) {
+  const key = spec.kind === 'key';
+  const cert = spec.kind === 'certificate';
+  switch (spec.area) {
+    case 'tls':
+      return {
+        re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/,
+        keepOk: n => key === n.endsWith('.key'),
+        fix: b => { b = b.slice(0, 90); return key ? `${b.replace(/\.(pem|crt|key)$/, '') || 'private'}.key` : CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'certificate'}.pem`; },
+      };
+    case 'ha':
+      if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.pem$/, keepOk: () => true, fix: b => `${b.slice(0, 58).replace(/\.(pem|crt|key)$/, '') || 'ca'}.pem` };
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/, keepOk: () => true, fix: b => { b = b.slice(0, 58) || 'credential'; return b.endsWith('.cred') ? b : `${b}.cred`; } };
+    case 'capture':
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.secret$/, keepOk: () => true, fix: b => `${b.replace(/\.secret$/, '').slice(0, 64).replace(/^[._-]+/, '') || 'receiver'}.secret` };
+    case 'sso':
+      if (cert) return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\.(pem|crt)$/, keepOk: () => true, fix: b => { b = b.slice(0, 58); return CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'ca'}.pem`; } };
+      return { re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, keepOk: n => !/\.(pem|crt|key)$/.test(n), fix: b => b.slice(0, 64).replace(/\.(pem|crt|key)$/, '') || 'secret' }; // a secret never has a certificate's name
+    default: { // channels
+      const ends = key || cert;
+      return {
+        re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+        keepOk: n => n !== 'alarms.json' && (!ends || key === n.endsWith('.key')),
+        fix: b => {
+          if (!ends) return (b.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
+          b = b.slice(0, 90);
+          return key ? `${b.replace(/\.(pem|crt|key)$/, '') || 'private'}.key` : CERT_END.test(b) ? b : `${b.replace(/\.key$/, '') || 'certificate'}.pem`;
+        },
+      };
+    }
+  }
+}
+
 // Where an uploaded file goes: under the name the field already has when it is in the folder, else the name of the chosen file made safe (and ending as its kind needs).
 export function uploadTarget(spec, current, chosen, suggested) {
   const dir = AREA_DIRS[spec.area];
-  const nameRe = spec.area === 'tls' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$/ : spec.area === 'ha' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$/ : /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-  const kindEnds = spec.area === 'channels' ? ['key', 'certificate'].includes(spec.kind) : spec.area === 'tls';
+  const rule = nameRule(spec);
   const keep = typeof current === 'string' && current.startsWith(`${dir}/`) ? current.slice(dir.length + 1) : '';
-  const keepOk = keep && keep !== 'alarms.json' && nameRe.test(keep) && (!kindEnds || (spec.kind === 'key') === keep.endsWith('.key'));
-  if (keepOk) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
-  let base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
-  if (spec.area === 'tls' || (spec.area === 'channels' && kindEnds)) {
-    base = base.slice(0, 90);
-    if (spec.kind === 'key') base = `${base.replace(/\.(pem|crt|key)$/, '') || 'private'}.key`;
-    else {
-      if (!/\.(pem|crt)$/.test(base)) base = `${base.replace(/\.key$/, '') || 'certificate'}.pem`;
-    }
-  } else if (spec.area === 'ha') {
-    base = base.slice(0, 58) || 'credential';
-    if (!base.endsWith('.cred')) base += '.cred';
-  } else base = (base.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
-  return { area: spec.area, name: base, path: `${dir}/${base}` };
+  if (keep && rule.re.test(keep) && rule.keepOk(keep)) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
+  const base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
+  const name = rule.fix(base);
+  return { area: spec.area, name, path: `${dir}/${name}` };
 }
 
 // What to say under a certificate field: until when it is valid, in words, and how worrying that is.
@@ -619,8 +887,52 @@ const KIND_FIELDS = {
   'interfaces[].bond_mode': 'bond',
 };
 
-// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode).
+// The fields of ha.fence each method uses, in the order the form shows them. A field the schema does not have yet is simply never asked.
+const FENCE_FIELDS = {
+  ipmi: ['address', 'user', 'credentials_file', 'system_guid', 'cipher_suite'],
+  redfish: ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file'],
+  proxmox: ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid'],
+};
+export const FENCE_METHODS = Object.keys(FENCE_FIELDS);
+const FENCE_ALL = new Set(Object.values(FENCE_FIELDS).flat());
+
+// The fields a fence method asks for (null for a method this page does not know).
+export function fenceKeys(method) {
+  return Object.hasOwn(FENCE_FIELDS, method) ? [...FENCE_FIELDS[method]] : null;
+}
+
+// The fence without the fields its method does not use (what is left behind when the method is changed); other fields stay.
+export function pruneFence(fence) {
+  if (!fence || typeof fence !== 'object') return fence ?? null;
+  const keys = fenceKeys(fence.method);
+  if (!keys) return fence;
+  const out = {};
+  for (const [k, v] of Object.entries(fence)) if (!FENCE_ALL.has(k) || keys.includes(k)) out[k] = v;
+  return out;
+}
+
+// What a node reads of itself to give to the other one, by the method of the fence: the system GUID of its BMC (ipmi), or the SMBIOS system UUID (redfish, proxmox).
+export function hostIdentity(method) {
+  if (method === undefined || method === null || method === '' || method === 'ipmi') {
+    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node. A virtual machine has no BMC: use the redfish or the proxmox method.' };
+  }
+  if (method === 'redfish') {
+    return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). It is the UUID the Redfish service reports for this node; on a virtual machine it is the one the hypervisor gives the machine.' };
+  }
+  if (method === 'proxmox') {
+    return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). On a Proxmox virtual machine it equals the smbios1 uuid of the VM.' };
+  }
+  return null;
+}
+
+// Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode; a fence has the fields of its method).
 export function fieldVisible(key, obj) {
+  if (key.startsWith('ha.fence.')) {
+    const f = key.slice('ha.fence.'.length);
+    if (!FENCE_ALL.has(f)) return true;
+    const keys = fenceKeys(obj && obj.method ? obj.method : 'ipmi');
+    return !keys || keys.includes(f);
+  }
   const kind = KIND_FIELDS[key];
   return !kind || (obj && obj.kind === kind);
 }
@@ -723,4 +1035,256 @@ export function channelFileState(path, kind, files) {
   if (!info) return { level: 'warn', text: 'no file of that name is on this host yet' };
   if (kind === 'certificate') return certStatus(info, Date.now());
   return { level: 'ok', text: `a file is on this host (${info.size} bytes; its content is never shown)` };
+}
+
+// ---- the search of the whole interface
+// The index is made from what the page already knows after the login: its pages (by role), their sections and actions (a list kept here), and the schema of the
+// configuration. A query is matched by words (prefix, a letter or two wrong, letters in order, synonyms): plain loops over capped lists, no regular expression
+// that can backtrack, so no query can make it slow.
+
+export const SEARCH_MAX = 4000; // entries in the index
+const QUERY_MAX = 100; // characters of a query that count
+const WORD_MAX = 32; // characters of a word that count
+const WORDS_MAX = 64; // words of a text that count
+const SCHEMA_DEPTH = 8;
+
+// tokenise: the words of a text, lower case, split at every mark (a dot, an underscore, a bracket, a dash).
+export function tokenise(text, maxWords = WORDS_MAX) {
+  if (typeof text !== 'string') return [];
+  const out = [];
+  for (const m of text.slice(0, 2000).toLowerCase().matchAll(/[a-z0-9]+/g)) {
+    out.push(m[0].slice(0, WORD_MAX));
+    if (out.length >= maxWords) break;
+  }
+  return out;
+}
+
+// the distance between two words: a change, an insertion, a removal, or two letters swapped, each 1 (the words are short and capped)
+function distance(a, b) {
+  const n = a.length;
+  const m = b.length;
+  if (Math.abs(n - m) > 2) return 3;
+  let prev2 = [];
+  let prev = Array.from({ length: m + 1 }, (_, j) => j);
+  for (let i = 1; i <= n; i++) {
+    const cur = [i];
+    for (let j = 1; j <= m; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+      cur.push(v);
+    }
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[m];
+}
+
+function inOrder(q, t) {
+  if (q.length > t.length || q[0] !== t[0]) return false;
+  let i = 0;
+  for (let j = 0; j < t.length && i < q.length; j++) if (t[j] === q[i]) i++;
+  return i === q.length;
+}
+
+// how well one word of the query is found in one word of the text: 0 (not), up to 1 (the same)
+function wordScore(q, t) {
+  if (q === t) return 1;
+  if (t.startsWith(q)) return q.length === 1 ? 0.6 : 0.9;
+  if (q.length >= 3 && t.includes(q)) return 0.7;
+  if (q.length < 3) return 0;
+  const k = q.length >= 8 ? 2 : q.length >= 4 ? 1 : 0;
+  if (k > 0) {
+    const d = Math.min(distance(q, t), distance(q, t.slice(0, q.length)));
+    if (d <= k) return 0.8 - 0.15 * d;
+  }
+  if (inOrder(q, t)) return 0.35 + 0.1 * (q.length / t.length);
+  return 0;
+}
+
+// Words that mean the same to the person who types: asked for one, the others are looked for too (a little lower).
+const SYNONYM_GROUPS = [
+  ['failover', 'switchover', 'takeover', 'standby'], ['password', 'credentials', 'secret', 'passphrase'], ['cert', 'certificate', 'tls'], ['ip', 'address', 'addr'],
+  ['sso', 'single', 'oidc', 'ldap', 'openid'], ['user', 'users', 'account', 'login'], ['log', 'logs', 'audit'], ['shutdown', 'quiesce', 'drain'], ['vip', 'virtual'],
+  ['mgmt', 'management'], ['carrier', 'trunk', 'trunks'], ['alert', 'alarm', 'alarms', 'notification'], ['record', 'recording', 'recordings', 'capture'], ['update', 'upgrade'],
+  ['time', 'clock', 'ntp'], ['backup', 'export', 'import'], ['rollback', 'history', 'revert'], ['token', 'tokens', 'api'], ['stat', 'stats', 'metric', 'metrics', 'statistics'],
+];
+const SYNONYMS = new Map();
+for (const g of SYNONYM_GROUPS) for (const w of g) SYNONYMS.set(w, [...(SYNONYMS.get(w) || []), ...g.filter(x => x !== w)]);
+
+// the best score of a query word against a list of text words, with the synonyms of the query word (at 0.85)
+function bestWord(q, words) {
+  let best = 0;
+  for (const t of words) { const s = wordScore(q, t); if (s > best) best = s; if (best === 1) return 1; }
+  for (const alt of SYNONYMS.get(q) || []) {
+    for (const t of words) { const s = 0.85 * wordScore(alt, t); if (s > best) best = s; }
+  }
+  return best;
+}
+
+// fuzzyScore: 0 when a word of the query is not found in the text, else the mean of the words' scores (1 is the same text).
+export function fuzzyScore(query, text) {
+  const qs = tokenise(typeof query === 'string' ? query.slice(0, QUERY_MAX) : '', 8);
+  if (!qs.length) return 0;
+  const words = tokenise(text);
+  let sum = 0;
+  for (const q of qs) {
+    const s = bestWord(q, words);
+    if (s === 0) return 0;
+    sum += s;
+  }
+  return sum / qs.length;
+}
+
+// The sections and actions of the pages that are not in the schema. `heading` is the text of the heading on the page that the result goes to; `act` says the
+// result is the button under it.
+const SECTIONS = [
+  { page: 'dashboard', title: 'Version', help: 'The version of the software that runs on this node.', heading: 'Version' },
+  { page: 'dashboard', title: 'License', help: 'The license state, edition and the number of sessions it allows.', heading: 'License' },
+  { page: 'dashboard', title: 'Alarms summary', help: 'How many alarms are raised and how many are not acknowledged.', heading: 'Alarms' },
+  { page: 'dashboard', title: 'Pair', help: 'The two nodes of the pair: which one is active, the standby, the peer link and the replication.', heading: 'Pair', needs: 'status.read' },
+  { page: 'alarms', title: 'Active alarms', help: 'Alarms that are raised now. Acknowledge one when it has been seen.', heading: 'Active' },
+  { page: 'alarms', title: 'Recently cleared alarms', help: 'Alarms that have cleared lately.', heading: 'Recently cleared' },
+  { page: 'maintenance', title: 'Quiesce', help: 'Refuse new calls while the calls that are up go on, before maintenance. Emergency calls are refused too.', heading: 'Quiesce', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Take calls again', help: 'End a quiesce and accept new calls again.', heading: 'Take calls again', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
+  { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
+  { page: 'upgrade', title: 'How an upgrade is made', help: 'The steps of an upgrade of this node, and what stands in its way.', heading: 'How an upgrade is made' },
+  { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
+  { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
+  { page: 'users', title: 'Add a user', help: 'Create an account with a role and a first password.', heading: 'Add a user', act: true },
+  { page: 'users', title: 'API tokens', help: 'Tokens for programs that call the API.', heading: 'API tokens' },
+  { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
+  { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },
+  { page: 'sso', title: 'LDAP and Active Directory', help: 'Sign in with a directory account: server, bind user, password file, search base and group to role mapping.', heading: 'LDAP and Active Directory' },
+  { page: 'account', title: 'Change the password', help: 'Change the password of the account you are signed in with.', heading: 'Password', act: true },
+];
+const TAB_ENTRIES = [
+  ['edit', 'Edit', 'Change the candidate configuration with a form made from the schema.'],
+  ['review', 'Review and commit', 'See the difference between the candidate and the running configuration, and commit it with a confirmation window.'],
+  ['history', 'History', 'Earlier committed versions of the configuration. Roll back to one.'],
+  ['transfer', 'Export and import', 'Download the configuration as a file or load one from a file.'],
+];
+const PAGE_HELP = {
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services.',
+  config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
+  upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
+  sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
+};
+
+// buildIndex: the entries a person with these permissions can reach. `pages` is what pagesFor gives; `schema` is the answer of GET /v1/config/schema (or null).
+export function buildIndex(pages, schema, permissions) {
+  const held = Array.isArray(permissions) ? permissions : [];
+  const out = [];
+  const add = e => { if (out.length < SEARCH_MAX) out.push({ ...e, id: `e${out.length}`, key: e.key || '', help: plain(e.help || '', 300) }); };
+  const shown = new Set();
+  for (const p of Array.isArray(pages) ? pages : []) {
+    if (!p || typeof p.id !== 'string') continue;
+    shown.add(p.id);
+    add({ kind: 'page', title: plain(p.title, 80), crumbs: [], help: PAGE_HELP[p.id] || '', key: p.id, page: p.id });
+  }
+  for (const s of SECTIONS) {
+    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act) });
+  }
+  if (shown.has('config')) {
+    for (const [tab, title, help] of TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Configuration'], help, key: '', page: 'config', tab });
+    if (schema && typeof schema === 'object') walkSchema(schema, [], ['Configuration'], 0, add);
+  }
+  return out;
+}
+
+const CRUMB_WORDS = { ha: 'High availability' };
+
+function walkSchema(node, path, crumbs, depth, add) {
+  if (!node || typeof node !== 'object' || depth > SCHEMA_DEPTH) return;
+  if (node.kind === 'array') {
+    if (node.item && node.item.kind === 'object') walkSchema(node.item, [...path, 0], crumbs, depth + 1, add);
+    return;
+  }
+  if (node.kind !== 'object' || !Array.isArray(node.fields)) return;
+  for (const f of node.fields) {
+    if (!f || typeof f !== 'object' || typeof f.name !== 'string' || f.name === '' || !f.schema || typeof f.schema !== 'object') continue;
+    const p = [...path, f.name];
+    const key = schemaKey(p);
+    if (hiddenField(key)) continue;
+    const title = titleOf(f.name);
+    const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
+    const alias = CRUMB_WORDS[f.name] && path.length === 0 ? ` ${CRUMB_WORDS[f.name]}` : '';
+    add({ kind: complex ? 'section' : 'field', title, crumbs, help: `${typeof f.help === 'string' ? f.help : ''}${alias}`, key, page: 'config', tab: 'edit' });
+    if (complex) walkSchema(f.schema, p, [...crumbs, title], depth + 1, add);
+  }
+}
+
+const KIND_RANK = { page: 0, action: 0, tab: 0, section: 1, field: 2 };
+const FIELD_WEIGHTS = [['t', 1], ['k', 0.9], ['c', 0.6], ['h', 0.45]];
+const SHOWN_MAX = 20;
+const cache = new WeakMap(); // the words of each entry, made once
+
+function wordsOf(e) {
+  let w = cache.get(e);
+  if (!w) {
+    w = { t: tokenise(e.title), k: tokenise(e.key), c: tokenise(e.crumbs.join(' ')), h: tokenise(e.help) };
+    cache.set(e, w);
+  }
+  return w;
+}
+
+// search: the entries that match, the best first, at most `limit` (never more than 20). Every word of the query has to be found in the title, the key, the
+// breadcrumb or the help.
+export function search(index, query, limit = 10) {
+  if (!Array.isArray(index) || typeof query !== 'string') return [];
+  const qs = tokenise(query.slice(0, QUERY_MAX), 8);
+  if (!qs.length) return [];
+  const max = Math.max(0, Math.min(SHOWN_MAX, Number.isInteger(limit) ? limit : 10));
+  const scored = [];
+  for (const e of index) {
+    const w = wordsOf(e);
+    let sum = 0;
+    let inTitle = 0;
+    for (const q of qs) {
+      let best = 0;
+      for (const [f, weight] of FIELD_WEIGHTS) {
+        const s = bestWord(q, w[f]) * weight;
+        if (s > best) best = s;
+        if (f === 't' && s >= 0.7) inTitle++;
+      }
+      if (best < 0.2) { sum = -1; break; }
+      sum += best;
+    }
+    if (sum < 0) continue;
+    scored.push({ e, score: sum / qs.length + (inTitle === qs.length ? 0.05 : 0) });
+  }
+  scored.sort((a, b) => b.score - a.score || KIND_RANK[a.e.kind] - KIND_RANK[b.e.kind] || a.e.crumbs.length - b.e.crumbs.length || (a.e.title < b.e.title ? -1 : a.e.title > b.e.title ? 1 : 0));
+  return scored.slice(0, max).map(s => s.e);
+}
+
+// pathToTarget: where a result goes. A field is found on the form by the chain of keys from its section to itself (an item of a list is the key with []).
+export function pathToTarget(entry) {
+  if (!entry || typeof entry.page !== 'string' || !PAGES.some(p => p.id === entry.page)) return null;
+  if (entry.page === 'config' && entry.key && entry.tab === 'edit') {
+    const chain = [];
+    let key = '';
+    for (const seg of entry.key.split('.')) {
+      const m = seg.match(/^([^[\]]*)((?:\[\])*)$/);
+      if (!m) return null;
+      key += (key ? '.' : '') + m[1];
+      chain.push(key);
+      for (let i = 0; i < m[2].length / 2; i++) { key += '[]'; chain.push(key); }
+    }
+    return { hash: '#/config', tab: 'edit', heading: '', action: false, chain };
+  }
+  if (entry.page === 'config' && !entry.tab && !entry.heading) return null; // a configuration key without its form
+  return { hash: `#/${entry.page}`, tab: entry.tab || null, heading: entry.heading || '', action: Boolean(entry.act), chain: [] };
+}
+
+// deepestPresent: of a chain of keys (from the outside in), the last one the page has, every one before it present too.
+export function deepestPresent(chain, exists) {
+  let found = null;
+  for (const k of Array.isArray(chain) ? chain : []) {
+    if (!exists(k)) break;
+    found = k;
+  }
+  return found;
 }

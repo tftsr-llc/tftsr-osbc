@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestFencePowersTheNodeOffAndConfirmsItIsOff(t *testing.T) {
 	if err := fe.Fence(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	base := []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", "192.0.2.50", "-U", "fence", "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
+	base := []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", "192.0.2.50", "-U", "fence", "-E", "-N", "2", "-R", "2"}
 	if !reflect.DeepEqual(f.calls[0], append(append([]string{}, base...), "mc", "guid")) {
 		t.Errorf("%q", f.calls[0])
 	}
@@ -358,12 +359,18 @@ func TestGuidOfReadsTheSystemGUIDLineOnly(t *testing.T) {
 	}
 }
 
-// Every call of a fence reads the password from the start, through the real /dev/fd/3.
-func TestEachCallReadsThePasswordThroughDevFd3(t *testing.T) {
+// ipmitool refuses /dev/fd/N as a password file (it looks at the link, not the file), so the password reaches it in its environment (-E), never on the command
+// line, and every call reads it from the start of the checked file.
+func TestEachCallPassesThePasswordInTheEnvironmentOfIpmitool(t *testing.T) {
 	var seen []string
 	fe := newFencer(t, &fakeIPMI{})
 	fe.Run = func(ctx context.Context, argv []string, pw *os.File) (string, error) {
-		out, err := runStdout(ctx, []string{"/bin/sh", "-c", "cat /dev/fd/3"}, pw)
+		for _, a := range argv {
+			if strings.Contains(a, "s3cret") || a == "-f" || a == "-P" {
+				t.Errorf("the password or a password option is on the command line: %q", argv)
+			}
+		}
+		out, err := runIPMI(ctx, []string{"/bin/sh", "-c", "printf %s \"$IPMI_PASSWORD\""}, pw)
 		seen = append(seen, out)
 		if err != nil {
 			return "", err
@@ -377,14 +384,69 @@ func TestEachCallReadsThePasswordThroughDevFd3(t *testing.T) {
 		return "", nil
 	}
 	if err := fe.Fence(context.Background()); err != nil {
-		t.Skipf("/dev/fd/3 is not readable here: %v", err)
+		t.Fatal(err)
 	}
 	if len(seen) != 3 {
 		t.Fatalf("%d calls", len(seen))
 	}
 	for i, s := range seen {
-		if s != "s3cret\n" {
+		if s != "s3cret" {
 			t.Errorf("call %d read %q", i, s)
 		}
+	}
+}
+
+// ipmitool gets nothing but a fixed PATH, LC_ALL and the password: no variable of the service (and no IPMITOOL_PASSWORD from outside, which it reads first).
+func TestIpmitoolRunsWithAnEnvironmentOfThreeVariables(t *testing.T) {
+	t.Setenv("IPMITOOL_PASSWORD", "from-outside")
+	fe := newFencer(t, &fakeIPMI{})
+	pw, err := openPassword(fe.CredentialsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pw.Close() }()
+	out, err := runIPMI(context.Background(), []string{"/usr/bin/env"}, pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		got = append(got, strings.SplitN(l, "=", 2)[0])
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, []string{"IPMI_PASSWORD", "LC_ALL", "PATH"}) {
+		t.Errorf("environment: %q", got)
+	}
+}
+
+// The file is checked when it is opened; a file rewritten in place afterwards must not reach ipmitool unchecked.
+func TestAPasswordRewrittenAfterTheCheckIsRefused(t *testing.T) {
+	fe := newFencer(t, &fakeIPMI{})
+	pw, err := openPassword(fe.CredentialsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pw.Close() }()
+	for _, bad := range []string{"this password is far too long for ipmitool\n", "has space\n", "nul\x00byte\n", "\n"} {
+		if err := os.WriteFile(fe.CredentialsFile, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runIPMI(context.Background(), []string{"/usr/bin/env"}, pw); err == nil {
+			t.Errorf("%q reached ipmitool", bad)
+		}
+	}
+}
+
+func TestTheFenceUsesTheCipherSuiteOfTheConfiguration(t *testing.T) {
+	for cs, want := range map[int]string{0: "17", 17: "17", 3: "3"} {
+		fe := &Fencer{Address: netip.MustParseAddr("192.0.2.50"), User: "fence", CipherSuite: cs}
+		argv := fe.base()
+		if argv[3] != "-C" || argv[4] != want {
+			t.Errorf("cipher suite %d: %q", cs, argv)
+		}
+	}
+	r := &RuntimeFence{Method: "ipmi", Address: netip.MustParseAddr("192.0.2.50"), User: "fence", CipherSuite: 3}
+	if got := ipmiFencerFor(r).CipherSuite; got != 3 {
+		t.Errorf("FenceFor dropped the cipher suite: %d", got)
 	}
 }

@@ -61,7 +61,11 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 			_, _ = fmt.Fprintln(stderr, "osbc-sigstatus: the dialogs were not listed:", err)
 		} else {
 			dlg = &d
-			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: len(d.CallIDs)}
+			n := len(d.CallIDs)
+			if d.Up != nil { // the dialogs that were ended and are not yet removed are listed, and are no calls
+				n = *d.Up
+			}
+			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs)}
 		}
 	}
 	if err := sigstatus.Publish(*outFile, st); err != nil {

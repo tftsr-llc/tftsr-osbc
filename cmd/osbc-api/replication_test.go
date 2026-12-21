@@ -14,6 +14,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
@@ -285,5 +286,31 @@ func TestOverviewRoleOnlyForAHostWithAPair(t *testing.T) {
 	bad := func() (string, error) { return "", errors.New("stale") }
 	if _, conf, err := overviewRoleOf(pair, bad)(); !conf || err == nil {
 		t.Errorf("a role that cannot be read: %v %v", conf, err)
+	}
+}
+
+func TestTheOverviewInfoOfThePairIsMadeFromTheConfigurationAndTheStatus(t *testing.T) {
+	cfg := config.Config{HA: &config.HA{NodeID: 2, Link: config.HAPath{Local: "172.16.0.2", Peer: "172.16.0.1"}, VIPs: []string{"192.0.2.20/24"}, ManagementVIP: "10.0.0.20/24",
+		Fence: &config.HAFence{Method: "redfish"}, OnFenceFailure: "promote"}}
+	pair := &ha.PairStatus{Peer: ha.PairPeer{Role: "active", Quiesced: "no"}, Switchover: ha.PairSwitch{State: "idle"}}
+	read := func() (ha.NodeStatus, error) { return ha.NodeStatus{Role: "standby", Term: 9, Pair: pair}, nil }
+	f := haInfoOf(func() (config.Config, bool) { return cfg, true }, read)
+	got := f()
+	if !got.Configured || got.NodeID != 2 || got.Role != "standby" || got.Term != 9 || got.Pair != pair || got.PeerAddress != "172.16.0.1" ||
+		len(got.VIPs) != 1 || got.ManagementVIP != "10.0.0.20/24" || !got.FenceConfigured || got.FenceMethod != "redfish" || got.OnFenceFailure != "promote" {
+		t.Errorf("%+v", got)
+	}
+	// a status that cannot be read: the configuration's values, and the rest unknown
+	bad := haInfoOf(func() (config.Config, bool) { return cfg, true }, func() (ha.NodeStatus, error) { return ha.NodeStatus{}, ha.ErrStatusStale })()
+	if !bad.Configured || bad.Role != "unknown" || bad.Pair != nil || bad.Term != 0 || bad.PeerAddress != "172.16.0.1" {
+		t.Errorf("%+v", bad)
+	}
+	// no pair, or no running configuration: nothing is read
+	called := false
+	spy := func() (ha.NodeStatus, error) { called = true; return ha.NodeStatus{}, nil }
+	for _, c := range []func() (config.Config, bool){func() (config.Config, bool) { return config.Config{}, true }, func() (config.Config, bool) { return cfg, false }} {
+		if i := haInfoOf(c, spy)(); i.Configured || called {
+			t.Errorf("%+v %v", i, called)
+		}
 	}
 }

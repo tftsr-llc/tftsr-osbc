@@ -3,7 +3,8 @@
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
+import { refreshNow } from './pair.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -34,14 +35,35 @@ function askFirst(text, label, action, msg) {
   return h('div', { class: 'notice warn' }, h('p', null, text), go, ' ', cancel);
 }
 
+// After a switchover was asked: look at the overview every 2 seconds (the poll of the page header feeds it too) until the role changed, the request failed, or 60 s
+// have passed, and say it in the panel.
+async function followSwitchover(ctx, plan, box, here) {
+  const t0 = Date.now();
+  box.replaceChildren(notice('good', 'The switchover was asked. Waiting for the pair to switch over…'));
+  for (;;) {
+    await new Promise(r => setTimeout(r, 2000));
+    if (!here()) return;
+    const r = await refreshNow(ctx);
+    if (!here()) return;
+    const p = switchoverProgress(plan, r && r.body);
+    if (p.done) { box.replaceChildren(notice(p.level, p.text)); return; }
+    if (Date.now() - t0 > 60000) { box.replaceChildren(notice('error', 'The pair has not switched over after a minute. It is as it was, or still moving: look at the pair panel above and at the alarms.')); return; }
+    box.replaceChildren(notice('good', p.text));
+  }
+}
+
 export async function maintenanceView(ctx) {
   const my = ctx.state.epoch;
   const r = await ctx.api('GET', '/v1/maintenance', {});
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
-  const node = has(ctx, 'status.read') ? await overviewBox(ctx) : null; // the overview needs status.read; an auditor has maintenance.read only
+  const node = has(ctx, 'status.read') ? await overviewBox(ctx, { onQuiesceChange: () => ctx.redraw() }) : null; // the overview needs status.read; an auditor has maintenance.read only
   if (my !== ctx.state.epoch) return;
   const body = [h('h1', null, 'Maintenance'), node, msg];
+  const ov = node ? await refreshNow(ctx) : null; // the pair as this node sees it: what the actions below say and do depends on its role
+  if (my !== ctx.state.epoch) return;
+  const ha = ov && ov.body && typeof ov.body === 'object' ? ov.body.ha : undefined;
+  const help = quiesceHelp(ha);
   const manage = has(ctx, 'maintenance.manage');
   if (r.status !== 200 || !r.body) {
     body.push(notice('error', errorText(r.status, r.body)));
@@ -57,9 +79,11 @@ export async function maintenanceView(ctx) {
         if (okStatus(a)) { ctx.redraw(); return ''; }
         return errorText(a.status, a.body);
       };
-      if (!quiet) {
+      if (!quiet && help.kind === 'active') {
+        body.push(h('h2', null, 'Quiesce'), h('p', { class: 'notice', role: 'status' }, help.text));
+      } else if (!quiet) {
         const code = h('select', { id: 'qc', 'aria-label': 'The answer to a new call' }, QUIESCE_CODES.map(c => h('option', { value: String(c) }, String(c))));
-        body.push(h('h2', null, 'Quiesce'), h('p', null, 'Refuse new calls. Calls that are up go on. EMERGENCY CALLS ARE REFUSED TOO.'), h('div', { class: 'toolbar' }, h('label', { for: 'qc' }, 'Answer with'), code,
+        body.push(h('h2', null, 'Quiesce'), help.kind === 'standby' ? h('p', null, help.text) : null, h('p', null, 'Refuse new calls. Calls that are up go on. EMERGENCY CALLS ARE REFUSED TOO.'), h('div', { class: 'toolbar' }, h('label', { for: 'qc' }, 'Answer with'), code,
           h('button', {
             type: 'button', class: 'secondary', on: {
               click: () => {
@@ -91,18 +115,24 @@ export async function maintenanceView(ctx) {
     }
   }
   if (manage) {
+    // from either node: on the active node the role goes to the standby, on the standby the pair is asked to hand it to this node
+    const plan = ov && ov.body && typeof ov.body === 'object' ? switchoverPlan(ha) : { available: true, target: null, intro: 'Ask the pair to switch over: the active node hands the role to its standby (from the standby, the pair hands it to this node). Calls and media are not kept yet (docs/MAINTENANCE.md).', button: 'Switch over…', confirm: 'Switch the pair over now? Calls that are up are not kept.' };
     const sw = h('div');
-    body.push(h('h2', null, 'Pair switchover'), h('p', null, 'Ask the active node of a pair to hand the role to its standby. Calls and media are not kept yet (docs/MAINTENANCE.md).'), h('button', {
-      type: 'button', class: 'secondary', on: {
-        click: () => sw.replaceChildren(askFirst('Hand the active role to the standby now? Calls that are up are not kept.', 'Switch over', async () => {
-          const here = stillHere(ctx);
-          const a = await ctx.api('POST', '/v1/ha/switchover', {});
-          if (!here()) return '';
-          if (okStatus(a)) { sw.replaceChildren(notice('good', 'The switchover was asked of the HA service. Look at the alarms for the result.')); return ''; }
-          return errorText(a.status, a.body);
-        }, sw)),
-      },
-    }, 'Switch over…'), sw);
+    body.push(h('h2', null, 'Pair switchover'), h('p', null, plan.intro));
+    if (plan.available) {
+      body.push(h('button', {
+        type: 'button', class: 'secondary', on: {
+          click: () => sw.replaceChildren(askFirst(plan.confirm, 'Switch over', async () => {
+            const here = stillHere(ctx);
+            const a = await ctx.api('POST', '/v1/ha/switchover', {});
+            if (!here()) return '';
+            if (!okStatus(a)) return errorText(a.status, a.body);
+            await followSwitchover(ctx, plan, sw, here);
+            return '';
+          }, sw)),
+        },
+      }, plan.button), sw);
+    }
   }
   if (has(ctx, 'license.manage')) {
     const ck = h('div');
@@ -127,6 +157,13 @@ export async function recordingsView(ctx) {
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
   const body = [h('h1', null, 'Recordings'), msg];
+  const ovr = await refreshNow(ctx); // a standby holds no calls: the page says where they are
+  if (my !== ctx.state.epoch) return;
+  const place = recordingsPlace(ovr && ovr.body && typeof ovr.body === 'object' ? ovr.body.ha : undefined);
+  if (place) {
+    const link = place.address ? h('a', { href: `${location.protocol}//${place.address.includes(':') && !place.address.startsWith('[') ? `[${place.address}]` : place.address}/#/recordings` }, 'Open the recordings of the active node') : null;
+    body.push(h('div', { class: 'notice warn', role: 'status' }, h('p', null, place.text), link ? h('p', null, link) : null));
+  }
   const manage = has(ctx, 'recordings.manage') && r.status !== 404; // no form to record a call on an SBC that cannot
   if (r.status === 404) {
     // not an error: this SBC has no recording client until the configuration has a SIPREC section
@@ -148,7 +185,7 @@ export async function recordingsView(ctx) {
       }, 'End…');
       return h('tr', null, h('td', null, plain(x.call_id)), h('td', null, x.recording ? 'recording' : 'not recording'), h('td', null, listOf(x.servers).map(s => plain(s)).join(', ')), h('td', null, formatTime(x.since)), h('td', null, x.emergency ? 'emergency' : ''), manage ? h('td', null, stop) : h('td'));
     });
-    body.push(table(['Call-ID', 'State', 'Recording servers', 'Since', '', ''], rows, 'No calls are being recorded.'));
+    body.push(table(['Call-ID', 'State', 'Recording servers', 'Since', '', ''], rows, place ? 'None here: this node is the standby.' : 'No calls are being recorded.'));
   }
   if (manage) {
     const id = h('input', { type: 'text', id: 'ci', autocomplete: 'off', required: true });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -636,4 +636,468 @@ test('what the page can say about the files of a channel', () => {
   assert.equal(channelFileState('/etc/osbc-api/g-bearer', 'secret', new Map()).level, 'warn');
   assert.equal(channelFileState('', 'secret', new Map()), null);
   assert.equal(channelFileState('/etc/x', 'secret', null), null);
+});
+
+// ---- the pair: strip, panel, events
+
+const HA = (over = {}) => ({ configured: true, role: 'active', node_id: 2, term: 3, this_node: { taking_calls: 'yes', quiesced: false }, peer: { address: '10.0.0.2', state: 'online', paths: [{ name: 'link', up: true, last_heard_ms: 120 }, { name: 'second', up: true, last_heard_ms: 300 }], role: 'standby', taking_calls: 'yes', quiesced: false }, vips: ['10.0.0.10'], management_vip: '10.0.0.11', holds_vips: true, fence: { configured: true, method: 'redfish' }, on_fence_failure: 'hold', switchover: { state: 'idle' }, last_change: { time: '2026-12-21T07:05:09Z', reason: 'switchover asked by alice' }, ...over });
+
+test('the state of the peer is a level, and an unknown state is never ok', () => {
+  assert.equal(peerStateLevel('online'), 'ok');
+  assert.equal(peerStateLevel('degraded'), 'warn');
+  assert.equal(peerStateLevel('offline'), 'bad');
+  for (const x of ['unknown', '', undefined, null, 5, 'x<b>']) assert.equal(peerStateLevel(x), 'unknown');
+});
+
+test('an age is said in plain units, and one that is not known is said so', () => {
+  assert.equal(ageText(120), '120 ms ago');
+  assert.equal(ageText(4200), '4.2 s ago');
+  assert.equal(ageText(125000), '2 min ago');
+  for (const x of [undefined, null, -1, 1.5, 'x', NaN]) assert.equal(ageText(x), 'age not known');
+});
+
+test('the strip of the header says the place in the pair, and a single node says so', () => {
+  const s = pairStrip(HA(), '10.0.0.1:8443');
+  assert.equal(s.mode, 'pair');
+  assert.equal(s.text, 'Node 2 of 2 · ACTIVE (term 3) · peer: standby, online');
+  assert.equal(s.where, 'connected to 10.0.0.1:8443');
+  assert.equal(s.level, 'ok');
+  assert.deepEqual(s.flags, []);
+  assert.equal(pairStrip({ configured: false }, 'h').text, 'Single node');
+  assert.equal(pairStrip({ configured: false }, 'h').mode, 'single');
+  assert.equal(pairStrip(null, 'h').mode, 'unknown');
+  assert.equal(pairStrip(undefined, 'h').level, 'unknown');
+  assert.equal(pairStrip(undefined, 'h').text, 'Pair state not known');
+});
+
+test('the strip turns amber or red, and says why in words', () => {
+  const lv = (over, o) => pairStrip(HA(over), 'h', o);
+  assert.equal(lv({ peer: { ...HA().peer, state: 'offline' } }).level, 'bad');
+  assert.ok(lv({ peer: { ...HA().peer, state: 'offline' } }).flags.some(f => /peer offline/i.test(f.text)));
+  assert.equal(lv({ peer: { ...HA().peer, state: 'degraded' } }).level, 'warn');
+  assert.ok(lv({ this_node: { taking_calls: 'no', quiesced: true } }).flags.some(f => /quiesced/i.test(f.text)));
+  assert.equal(lv({ this_node: { taking_calls: 'no', quiesced: true } }).level, 'warn');
+  assert.ok(lv({ switchover: { state: 'in_progress' } }).flags.some(f => /switchover in progress/i.test(f.text)));
+  assert.equal(lv({ switchover: { state: 'failed' } }).level, 'bad');
+  assert.ok(lv({ fence: { configured: false } }).flags.some(f => /no fence/i.test(f.text)));
+  assert.equal(lv({ fence: { configured: false } }).level, 'warn');
+  assert.deepEqual(lv({ fence: undefined }).flags, [], 'a fence that is not reported is not said to be missing');
+  assert.equal(lv({ peer: { ...HA().peer, role: 'active' } }).level, 'bad', 'two active nodes');
+  assert.ok(lv({ peer: { ...HA().peer, role: 'active' } }).flags.some(f => /both/i.test(f.text)));
+  assert.equal(lv({ role: 'standby', peer: { ...HA().peer, role: 'active' } }).text, 'Node 2 of 2 · STANDBY (term 3) · peer: active, online');
+});
+
+test('what the service did not say is not invented in the strip', () => {
+  const s = pairStrip({ configured: true }, 'h');
+  assert.equal(s.text, 'This node · ROLE UNKNOWN · peer: unknown, unknown');
+  assert.equal(s.level, 'warn');
+  const e = pairStrip({ configured: true, role: '<img onerror=x>', node_id: 'x', term: -1 }, 'a<b>');
+  assert.ok(!/[<>]/.test(e.text + e.where), 'no markup characters survive');
+  assert.equal(pairStrip(HA(), '').where, '');
+});
+
+test('the lines of the pair panel give both nodes side by side, and say when a number is not shown', () => {
+  const n = nodeLines(HA(), 7);
+  assert.equal(n.mine.title, 'This node');
+  assert.equal(n.peer.title, 'Peer');
+  const row = (side, label) => n[side].rows.find(r => r.label === label);
+  assert.equal(row('mine', 'Role').value, 'ACTIVE');
+  assert.equal(row('mine', 'Takes new calls').value, 'yes');
+  assert.equal(row('mine', 'Calls up').value, '7');
+  assert.equal(row('peer', 'Calls up').value, 'not shown for the peer');
+  assert.equal(row('peer', 'Role').value, 'STANDBY');
+  assert.equal(row('peer', 'State').value, 'online');
+  assert.equal(row('peer', 'Address').value, '10.0.0.2');
+  assert.equal(row('mine', 'Quiesced').value, 'no');
+  assert.equal(row('peer', 'Heartbeat link').value, 'up, last heard 120 ms ago');
+  assert.equal(row('peer', 'Heartbeat second').value, 'up, last heard 300 ms ago');
+  assert.equal(row('mine', 'Holds the service address').value, 'yes');
+  assert.equal(row('peer', 'Holds the service address').value, 'no');
+  assert.deepEqual(n.vips, { service: ['10.0.0.10'], management: '10.0.0.11' });
+  assert.equal(n.term, '3');
+  assert.match(n.lastChange, /2026-12-21 07:05:09 UTC.*switchover asked by alice/);
+  assert.match(n.fence, /redfish/);
+  assert.equal(n.banner, null);
+});
+
+test('the pair panel says in plain words what happens without a fence', () => {
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: 'hold' }), 0).fence, /no fence.*standby will hold/i);
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: 'promote' }), 0).fence, /no fence.*standby will promote/i);
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: undefined }), 0).fence, /no fence/i);
+  assert.equal(nodeLines(HA({ fence: undefined }), 0).fence, 'fence: not reported');
+});
+
+test('a switchover in progress or failed is a banner, and a peer that was not heard from is shown', () => {
+  assert.equal(nodeLines(HA({ switchover: { state: 'in_progress', since: '2026-12-21T07:06:00Z' } }), 1).banner.level, 'warn');
+  assert.match(nodeLines(HA({ switchover: { state: 'in_progress' } }), 1).banner.text, /switchover in progress/i);
+  assert.equal(nodeLines(HA({ switchover: { state: 'failed' } }), 1).banner.level, 'bad');
+  const off = nodeLines(HA({ peer: { address: '10.0.0.2', state: 'offline', paths: [{ name: 'link', up: false, last_heard_ms: 65000 }] } }), 1);
+  assert.equal(off.peer.rows.find(r => r.label === 'Heartbeat link').value, 'down, last heard 1 min ago');
+  assert.equal(off.peer.rows.find(r => r.label === 'Heartbeat link').level, 'bad');
+  assert.equal(off.peer.rows.find(r => r.label === 'Role').value, 'UNKNOWN');
+  const nul = nodeLines(null, null);
+  assert.equal(nul.mine.rows.find(r => r.label === 'Calls up').value, 'not known');
+});
+
+test('the holder of the addresses is not guessed for the peer', () => {
+  const n = nodeLines(HA({ holds_vips: false }), 0);
+  assert.equal(n.mine.rows.find(r => r.label === 'Holds the service address').value, 'no');
+  assert.equal(n.peer.rows.find(r => r.label === 'Holds the service address').value, 'not shown for the peer');
+  assert.equal(nodeLines(HA({ holds_vips: undefined }), 0).mine.rows.find(r => r.label === 'Holds the service address').value, 'not known');
+});
+
+test('events between two polls are said in words', () => {
+  const t = (a, b) => pairEvents(a, b).map(e => e.text);
+  const o = (ha, x = {}) => ({ ha, calls: 3, taking_calls: 'yes', ...x });
+  assert.deepEqual(t(null, o(HA())), [], 'the first poll has nothing to compare to');
+  assert.deepEqual(t(o(HA()), o(HA())), []);
+  assert.deepEqual(t(o(HA({ role: 'standby', term: 3 })), o(HA({ role: 'active', term: 4 }))), ['Node 2 became active (term 4)']);
+  assert.deepEqual(t(o(HA({ role: 'active' })), o(HA({ role: 'standby', term: 4 }))), ['Node 2 became standby (term 4)']);
+  const peerOff = o(HA({ peer: { ...HA().peer, state: 'offline' } }));
+  assert.deepEqual(t(o(HA()), peerOff), ['Peer went offline']);
+  assert.deepEqual(t(peerOff, o(HA())), ['Peer is back online']);
+  assert.ok(pairEvents(o(HA()), peerOff)[0].level === 'bad');
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, role: 'standby' } })), o(HA({ peer: { ...HA().peer, role: 'active' } }))), ['Peer became active']);
+  assert.deepEqual(t(o(HA()), o(HA({ switchover: { state: 'in_progress' } }))), ['Switchover in progress']);
+  assert.deepEqual(t(o(HA({ switchover: { state: 'in_progress' } })), o(HA({ switchover: { state: 'idle' } }))), ['Switchover finished']);
+  assert.deepEqual(t(o(HA({ switchover: { state: 'in_progress' } })), o(HA({ switchover: { state: 'failed' } }))), ['Switchover failed']);
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, paths: [{ name: 'link', up: true }] } })), o(HA({ peer: { ...HA().peer, paths: [{ name: 'link', up: false }] } }))), ['Heartbeat path link is down']);
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, quiesced: false } })), o(HA({ peer: { ...HA().peer, quiesced: true } }))), ['Peer is quiesced: it refuses new calls']);
+});
+
+test('a quiesce is told when it starts, drains and ends', () => {
+  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined });
+  const t = (a, b) => pairEvents(a, b).map(e => e.text);
+  assert.deepEqual(t(q(3, false), q(3)), ['This node is quiesced: it refuses new calls with 503, 3 calls still up']);
+  assert.deepEqual(t(q(3), q(0)), ['Draining finished: no calls are up']);
+  assert.deepEqual(t(q(0), q(0, false)), ['This node takes new calls again']);
+  assert.deepEqual(t(q(3), q(2)), [], 'a count that moves is not an event');
+  assert.deepEqual(pairEvents({ calls: 1, taking_calls: 'yes' }, { calls: 1, taking_calls: 'no', refusing_code: 503 }).map(e => e.text), ['This node is quiesced: it refuses new calls with 503, 1 call still up'], 'no pair needed');
+});
+
+test('the quiesce status is read from the overview and the maintenance report', () => {
+  assert.deepEqual(quiesceStatus({ calls: 4, taking_calls: 'no', refusing_code: 503 }, null), { kind: 'draining', code: 503, calls: 4, text: 'QUIESCED: refusing new calls with 503. 4 calls are still up and drain; they are not cut.' });
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).kind, 'drained');
+  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).text, /Drained.*no calls are up/);
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, null).kind, 'off');
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, { state: 'quiescing', code: 503 }).kind, 'draining', 'the maintenance report counts');
+  assert.equal(quiesceStatus({ taking_calls: 'no', refusing_code: 503 }, null).kind, 'quiesced', 'calls not known');
+  assert.equal(quiesceStatus({ taking_calls: 'no' }, null).kind, 'off', 'refusing for another reason is not a quiesce');
+  assert.equal(quiesceStatus(null, null).kind, 'unknown');
+  assert.equal(quiesceStatus({ ha: { this_node: { quiesced: true } }, calls: 2 }, null).kind, 'draining');
+});
+
+test('a standby that takes no calls is as it should be, and an active node that takes none is not', () => {
+  const sb = HA({ role: 'standby', this_node: { taking_calls: 'no', quiesced: false }, peer: { ...HA().peer, role: 'active' } });
+  assert.equal(pairStrip(sb, 'h').level, 'ok');
+  assert.deepEqual(pairStrip(sb, 'h').flags, []);
+  assert.equal(nodeLines(sb, 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'none');
+  assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
+  assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
+});
+
+test('hostile values from the service do not throw or flood', () => {
+  const bad = JSON.parse('{"toString":1}');
+  assert.equal(plain(bad), '');
+  assert.doesNotThrow(() => nodeLines(HA({ fence: { configured: true, method: bad }, last_change: { time: 'x', reason: bad }, peer: { ...HA().peer, address: bad, paths: [{ name: bad, up: true }] } }), 1));
+  const many = Array.from({ length: 10000 }, (_, i) => ({ name: `p${i}`, up: true, last_heard_ms: 1 }));
+  const n = nodeLines(HA({ vips: many.map(p => p.name), peer: { ...HA().peer, paths: many } }), 1);
+  assert.ok(n.peer.rows.length <= 20);
+  assert.ok(n.vips.service.length <= 9);
+  const down = many.map(p => ({ ...p, up: false }));
+  assert.ok(pairEvents({ ha: HA({ peer: { ...HA().peer, paths: many } }) }, { ha: HA({ peer: { ...HA().peer, paths: down } }) }).length <= 8); // and the page says at most 4 of them
+});
+
+test('the fence form shows per method only the fields that apply', () => {
+  const shown = m => ['address', 'port', 'user', 'credentials_file', 'system_guid', 'cipher_suite', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'].filter(f => fieldVisible(`ha.fence.${f}`, { method: m }));
+  assert.deepEqual(shown('ipmi'), ['address', 'user', 'credentials_file', 'system_guid', 'cipher_suite']);
+  assert.deepEqual(shown('redfish'), ['address', 'port', 'user', 'credentials_file', 'system_id', 'system_uuid', 'ca_file']);
+  assert.deepEqual(shown('proxmox'), ['address', 'port', 'user', 'credentials_file', 'system_uuid', 'ca_file', 'node', 'vmid']);
+  assert.deepEqual(shown(undefined), shown('ipmi'), 'no method yet is the first one, ipmi');
+  assert.deepEqual(shown(''), shown('ipmi'));
+  assert.equal(fieldVisible('ha.fence.method', { method: 'redfish' }), true, 'the method itself is always asked');
+  assert.equal(fieldVisible('ha.fence.future_field', { method: 'redfish' }), true, 'a field this table does not know is not hidden');
+  assert.deepEqual(shown('something-new'), ['address', 'port', 'user', 'credentials_file', 'system_guid', 'cipher_suite', 'system_id', 'system_uuid', 'ca_file', 'node', 'vmid'], 'an unknown method hides nothing');
+  assert.equal(fieldVisible('ha.on_fence_failure', { method: 'ipmi' }), true);
+  assert.deepEqual(FENCE_METHODS, ['ipmi', 'redfish', 'proxmox']);
+  assert.deepEqual(fenceKeys('proxmox'), ['address', 'port', 'node', 'vmid', 'user', 'credentials_file', 'ca_file', 'system_uuid']);
+  assert.equal(fenceKeys('nope'), null);
+});
+
+test('changing the method drops the fields of the old one, and keeps the ones both use', () => {
+  const f = { method: 'redfish', address: '10.0.0.5', port: 8443, user: 'fence', credentials_file: '/etc/osbc-ha/f.cred', system_id: '1', system_uuid: 'u', ca_file: '/etc/osbc-ha/ca.pem' };
+  assert.deepEqual(pruneFence({ ...f, method: 'ipmi' }), { method: 'ipmi', address: '10.0.0.5', user: 'fence', credentials_file: '/etc/osbc-ha/f.cred' });
+  assert.deepEqual(pruneFence({ method: 'redfish', system_guid: 'g', cipher_suite: 3, address: 'a' }), { method: 'redfish', address: 'a' });
+  assert.deepEqual(pruneFence({ method: 'weird', x: 1 }), { method: 'weird', x: 1 });
+  assert.equal(pruneFence(null), null);
+});
+
+test('this node\'s own identity: the BMC GUID for ipmi, the system UUID for redfish and proxmox', () => {
+  assert.equal(hostIdentity('ipmi').path, '/v1/host/bmc-guid');
+  assert.equal(hostIdentity('ipmi').field, 'guid');
+  assert.equal(hostIdentity(undefined).path, '/v1/host/bmc-guid');
+  assert.equal(hostIdentity('redfish').path, '/v1/host/system-uuid');
+  assert.equal(hostIdentity('redfish').field, 'uuid');
+  assert.equal(hostIdentity('proxmox').path, '/v1/host/system-uuid');
+  assert.match(hostIdentity('redfish').button, /system UUID/);
+  assert.match(hostIdentity('proxmox').help, /OTHER node/);
+  assert.match(hostIdentity('proxmox').help, /smbios1/);
+  assert.match(hostIdentity('redfish').help, /system_uuid/);
+  assert.match(hostIdentity('ipmi').button, /BMC GUID/);
+  assert.equal(hostIdentity('nope'), null);
+});
+
+test('every configuration field that names a file has an upload target', () => {
+  assert.deepEqual(fileField('capture.feeds[].auth_key_file'), { area: 'capture', kind: 'secret' });
+  assert.deepEqual(fileField('ha.fence.ca_file'), { area: 'ha', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.oidc.client_secret_file'), { area: 'sso', kind: 'secret' });
+  assert.deepEqual(fileField('sso.oidc.ca_file'), { area: 'sso', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.ldap.ca_file'), { area: 'sso', kind: 'certificate' });
+  assert.deepEqual(fileField('sso.ldap.bind_password_file'), { area: 'sso', kind: 'secret' });
+});
+
+test('the name of a capture password, a CA of the fence and a single sign-on file', () => {
+  const cap = { area: 'capture', kind: 'secret' }, ca = { area: 'ha', kind: 'certificate' }, ssoSec = { area: 'sso', kind: 'secret' }, ssoCa = { area: 'sso', kind: 'certificate' };
+  assert.deepEqual(uploadTarget(cap, '', 'homer.txt'), { area: 'capture', name: 'homer.txt.secret', path: '/etc/osbc-capture/homer.txt.secret' });
+  assert.equal(uploadTarget(cap, '', 'ops.secret').name, 'ops.secret');
+  assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.secret', 'other').path, '/etc/osbc-capture/ops.secret');
+  assert.equal(uploadTarget(cap, '/etc/osbc-capture/ops.txt', 'other').name, 'other.secret', 'a name the helper would refuse is not kept');
+  assert.equal(uploadTarget(cap, '', '../../x y').name, 'x_y.secret');
+  assert.equal(uploadTarget(cap, '', '').name, 'receiver.secret');
+  assert.ok(uploadTarget(cap, '', 'a'.repeat(200)).name.length <= 71);
+  assert.equal(uploadTarget(ssoSec, '', 'client.pem').name, 'client', 'a secret is not named like a certificate');
+  assert.equal(uploadTarget(ssoSec, '/etc/osbc-api/sso/old.crt', 'pw').name, 'pw');
+  assert.equal(uploadTarget(ca, '', 'redfish ca.crt').name, 'redfish_ca.pem');
+  assert.equal(uploadTarget(ca, '/etc/osbc-ha/ca.pem', 'x.pem').path, '/etc/osbc-ha/ca.pem');
+  assert.equal(uploadTarget(ca, '/etc/osbc-ha/fence.cred', 'x.pem').name, 'x.pem', 'a credential is not kept as a CA');
+  assert.equal(uploadTarget({ area: 'ha', kind: 'secret' }, '/etc/osbc-ha/ca.pem', 'f').name, 'f.cred');
+  assert.equal(uploadTarget(ssoSec, '', 'client secret').path, '/etc/osbc-api/sso/client_secret');
+  assert.equal(uploadTarget(ssoCa, '', 'idp').path, '/etc/osbc-api/sso/idp.pem');
+  assert.equal(uploadTarget(ssoCa, '/etc/osbc-api/sso/idp-ca.crt', 'x').name, 'idp-ca.crt');
+});
+
+test('the path of a listed file is the folder of its area, whatever the area', () => {
+  assert.equal(listedPath({ area: 'tls', name: 'a.pem' }), '/etc/osbc/tls/a.pem');
+  assert.equal(listedPath({ area: 'ha', name: 'f.cred' }), '/etc/osbc-ha/f.cred');
+  assert.equal(listedPath({ area: 'capture', name: 'ops.secret' }), '/etc/osbc-capture/ops.secret');
+  assert.equal(listedPath({ area: 'sso', name: 'ca.pem' }), '/etc/osbc-api/sso/ca.pem');
+  assert.equal(listedPath({ area: 'channels', name: 'tok' }), '/etc/osbc-api/tok');
+  assert.equal(listedPath({ area: 'etc', name: 'x' }), null);
+  assert.equal(listedPath({ area: 'toString', name: 'x' }), null);
+  assert.equal(listedPath(null), null);
+});
+
+test('the switchover says which node it acts on and what will happen, from either node', () => {
+  const act = switchoverPlan(HA({ role: 'active', node_id: 1 }));
+  assert.equal(act.available, true);
+  assert.equal(act.target, 'standby');
+  assert.match(act.button, /Switch over to the standby/);
+  assert.match(act.intro, /Node 1.*active/);
+  assert.match(act.confirm, /Node 2/);
+  const sb = switchoverPlan(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(sb.available, true);
+  assert.equal(sb.target, 'active');
+  assert.match(sb.button, /hand the active role to this node/i);
+  assert.match(sb.confirm, /Make Node 1 the active node/);
+  assert.match(sb.confirm, /Node 2.*standby/);
+  assert.equal(switchoverPlan({ configured: false }).available, false);
+  assert.equal(switchoverPlan(undefined).available, false);
+  for (const role of ['promoting', 'unknown']) assert.equal(switchoverPlan(HA({ role })).available, false, role);
+});
+
+test('the result of a switchover is read from the overview, not from the alarms', () => {
+  const o = ha => ({ ha });
+  const sb = switchoverPlan(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(switchoverProgress(sb, o(HA({ role: 'standby', node_id: 1 }))).done, false);
+  const done = switchoverProgress(sb, o(HA({ role: 'active', node_id: 1 })));
+  assert.equal(done.done, true);
+  assert.equal(done.level, 'good');
+  assert.match(done.text, /Node 1 is now the active node/);
+  const act = switchoverPlan(HA({ role: 'active', node_id: 1 }));
+  assert.match(switchoverProgress(act, o(HA({ role: 'standby', node_id: 1 }))).text, /Node 1 is now the standby/);
+  const failed = switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'failed' } })));
+  assert.equal(failed.done, true);
+  assert.equal(failed.level, 'error');
+  assert.equal(switchoverProgress(act, null).done, false);
+  assert.equal(switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'in_progress' } }))).done, false);
+});
+
+test('maintenance says what a quiesce can do on each node of a pair', () => {
+  assert.equal(quiesceHelp(undefined).kind, 'none');
+  assert.equal(quiesceHelp({ configured: false }).kind, 'none');
+  const a = quiesceHelp(HA({ role: 'active', node_id: 1 }));
+  assert.equal(a.kind, 'active');
+  assert.match(a.text, /Switch over, then quiesce the standby/);
+  const s = quiesceHelp(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(s.kind, 'standby');
+  assert.match(s.text, /this standby/);
+  assert.match(s.text, /Node 2/);
+});
+
+test('the recordings page of a standby says where the calls are, and an active node says nothing extra', () => {
+  const p = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: '10.0.0.11/24' }));
+  assert.match(p.text, /This node is the standby; calls and recordings are on Node 2 \(10\.0\.0\.11\)/);
+  assert.equal(p.address, '10.0.0.11');
+  const q = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: undefined }));
+  assert.equal(q.address, '10.0.0.2');
+  const bad = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: '<script>', peer: { address: '' } }));
+  assert.equal(bad.address, null);
+  assert.match(bad.text, /standby/);
+  assert.equal(recordingsPlace(HA({ role: 'active' })), null);
+  assert.equal(recordingsPlace({ configured: false }), null);
+  assert.equal(recordingsPlace(undefined), null);
+});
+
+// ---- the search of the whole interface
+
+const SEARCH_SCHEMA = { kind: 'object', fields: [
+  { name: 'ha', help: 'The pair of two SBCs.', optional: true, schema: { kind: 'object', fields: [
+    { name: 'management_vip', help: 'The virtual IP address of the management interface, held by the active node.', schema: { kind: 'string' } },
+    { name: 'switchover_timeout', help: 'Seconds to wait for a planned switchover.', schema: { kind: 'integer' } },
+    { name: 'fence', optional: true, help: 'How the peer is powered off.', schema: { kind: 'object', fields: [{ name: 'credentials_file', help: 'The file with the password of the BMC.', schema: { kind: 'string' } }] } },
+  ] } },
+  { name: 'trunks', help: 'The carriers.', schema: { kind: 'array', item: { kind: 'object', fields: [
+    { name: 'name', help: 'The name of the trunk.', schema: { kind: 'string' } },
+    { name: 'media_address', help: 'The address the media leaves from.', schema: { kind: 'string' } },
+  ] } } },
+  { name: 'interfaces', schema: { kind: 'array', item: { kind: 'object', fields: [{ name: 'mac', help: 'hidden', schema: { kind: 'string' } }, { name: 'name', schema: { kind: 'string' } }] } } },
+  { name: 'tls_contexts', schema: { kind: 'array', item: { kind: 'object', fields: [{ name: 'certificate_file', help: 'The certificate chain.', schema: { kind: 'string' } }] } } },
+] };
+const ALL_PERMS = ['status.read', 'config.read', 'config.edit', 'maintenance.read', 'maintenance.manage', 'recordings.read', 'users.manage', 'license.manage', 'audit.read', 'files.manage', 'sso.manage', 'upgrade.manage'];
+const sidx = (perms = ALL_PERMS, schema = SEARCH_SCHEMA) => buildIndex(pagesFor(perms), schema, perms);
+const top = (index, q) => search(index, q, 10)[0];
+
+test('the words of a text are lower case, split at every mark, and capped', () => {
+  assert.deepEqual(tokenise('ha.management_vip'), ['ha', 'management', 'vip']);
+  assert.deepEqual(tokenise('Pair  Switch-over!'), ['pair', 'switch', 'over']);
+  assert.deepEqual(tokenise('trunks[].media_address'), ['trunks', 'media', 'address']);
+  assert.deepEqual(tokenise(null), []);
+  assert.deepEqual(tokenise({}), []);
+  assert.ok(tokenise('a '.repeat(500)).length <= 64);
+  assert.ok(tokenise('x'.repeat(5000)).every(t => t.length <= 32));
+  assert.ok(tokenise('word '.repeat(10000)).length <= 64);
+});
+
+test('a fuzzy score is 0 for no match and rises with the closeness', () => {
+  const exact = fuzzyScore('recordings', 'Recordings');
+  const prefix = fuzzyScore('record', 'Recordings');
+  const typo = fuzzyScore('reording', 'Recordings');
+  const swap = fuzzyScore('recrodings', 'Recordings');
+  const sub = fuzzyScore('mgmt', 'management');
+  assert.equal(exact, 1);
+  assert.ok(exact > prefix && prefix > typo && typo > 0, `${exact} ${prefix} ${typo}`);
+  assert.ok(swap > 0);
+  assert.ok(sub > 0 && sub < prefix);
+  assert.equal(fuzzyScore('zebra', 'Recordings'), 0);
+  assert.equal(fuzzyScore('', 'Recordings'), 0);
+  assert.equal(fuzzyScore('record zebra', 'Recordings'), 0); // every word has to be found
+  assert.ok(fuzzyScore('RECORD', 'recordings') > 0);
+  assert.ok(fuzzyScore('manag vip', 'management vip') > 0.8);
+});
+
+test('the matcher is quick on hostile input', () => {
+  const t0 = Date.now();
+  for (let i = 0; i < 200; i++) fuzzyScore('a'.repeat(5000) + '!', 'a'.repeat(5000) + 'b '.repeat(3000));
+  fuzzyScore('(a+)+$ '.repeat(500), 'aaaa '.repeat(500));
+  search(sidx(), 'x'.repeat(100000), 10);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test('the index holds the pages the role may see, with their sections and actions', () => {
+  const full = sidx();
+  const titles = full.map(e => e.title);
+  for (const t of ['Dashboard', 'Alarms', 'Metrics', 'Configuration', 'Maintenance', 'Recordings', 'Upgrade', 'Alerts and metrics', 'Users and tokens', 'Single sign-on', 'Audit log', 'Account', 'Pair switchover', 'Quiesce', 'System clock', 'Review and commit', 'History', 'Export and import', 'Edit']) assert.ok(titles.includes(t), t);
+  const viewer = sidx(['status.read']).map(e => e.title);
+  assert.ok(viewer.includes('Alarms') && viewer.includes('Account'));
+  for (const t of ['Pair switchover', 'Users and tokens', 'Recordings', 'Configuration', 'Management VIP', 'Review and commit']) assert.ok(!viewer.includes(t), t);
+  assert.ok(!sidx(['maintenance.read']).some(e => e.title === 'Pair switchover')); // read, not manage
+  assert.ok(sidx(['maintenance.read']).some(e => e.title === 'Maintenance'));
+  assert.ok(!sidx(ALL_PERMS, null).some(e => e.title === 'Management VIP')); // no schema yet
+  assert.ok(sidx(ALL_PERMS, null).some(e => e.title === 'Alarms'));
+  assert.ok(!sidx(ALL_PERMS, 'junk').some(e => e.kind === 'field'));
+});
+
+test('every field and section of the schema is in the index with its path and its help', () => {
+  const full = sidx();
+  const vip = full.find(e => e.key === 'ha.management_vip');
+  assert.equal(vip.title, 'Management VIP');
+  assert.equal(vip.kind, 'field');
+  assert.deepEqual(vip.crumbs, ['Configuration', 'HA']);
+  assert.match(vip.help, /virtual IP/);
+  assert.equal(full.find(e => e.key === 'ha').kind, 'section');
+  assert.ok(full.some(e => e.key === 'ha.fence.credentials_file'));
+  const media = full.find(e => e.key === 'trunks[].media_address');
+  assert.deepEqual(media.crumbs, ['Configuration', 'Trunks']);
+  assert.ok(!full.some(e => e.key === 'interfaces[].mac')); // the form does not show it
+  assert.ok(full.some(e => e.key === 'interfaces[].name'));
+  assert.ok(full.every(e => typeof e.title === 'string' && Array.isArray(e.crumbs) && typeof e.help === 'string'));
+});
+
+test('a hostile schema cannot make the index large or deepSchema', () => {
+  const deepSchema = { kind: 'object', fields: [] };
+  let cur = deepSchema;
+  for (let i = 0; i < 100; i++) { const n = { kind: 'object', fields: [] }; cur.fields.push({ name: `f${i}`, schema: n }); cur = n; }
+  const wide = { kind: 'object', fields: Array.from({ length: 20000 }, (_, i) => ({ name: `w${i}`, schema: { kind: 'string' } })) };
+  assert.ok(sidx(ALL_PERMS, deepSchema).length < 200);
+  assert.ok(sidx(ALL_PERMS, wide).length <= SEARCH_MAX);
+  const odd = { kind: 'object', fields: [null, 5, { name: 7 }, { name: 'ok', help: { x: 1 }, schema: null }, { name: '<img src=x onerror=1>', schema: { kind: 'string' } }] };
+  assert.doesNotThrow(() => sidx(ALL_PERMS, odd));
+});
+
+test('the searches of the owner land where they should', () => {
+  const index = sidx();
+  assert.equal(top(index, 'manag vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'management_vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'ha.management_vip').key, 'ha.management_vip');
+  assert.equal(top(index, 'switch').title, 'Pair switchover');
+  assert.equal(top(index, 'failover').title, 'Pair switchover'); // a synonym
+  assert.equal(top(index, 'reording').title, 'Recordings'); // a typo
+  assert.equal(top(index, 'recrodings').title, 'Recordings');
+  assert.equal(top(index, 'audit').title, 'Audit log');
+  assert.equal(top(index, 'sso').title, 'Single sign-on');
+  assert.equal(top(index, 'cert').key, 'tls_contexts[].certificate_file');
+  assert.equal(top(index, 'password').title, 'Change the password');
+  assert.ok(search(index, 'password', 10).some(e => e.key === 'ha.fence.credentials_file')); // credentials is a synonym and the help says password
+  assert.equal(top(index, 'media address').key, 'trunks[].media_address');
+});
+
+test('a search answers a short ranked list, and nothing for nothing', () => {
+  const index = sidx();
+  assert.deepEqual(search(index, '', 10), []);
+  assert.deepEqual(search(index, '   ', 10), []);
+  assert.deepEqual(search(index, null, 10), []);
+  assert.deepEqual(search(index, 'qqqqzzzz', 10), []);
+  assert.deepEqual(search(null, 'alarm', 10), []);
+  const r = search(index, 'a', 10);
+  assert.ok(r.length <= 10);
+  assert.ok(search(index, 'address', 3).length <= 3);
+  assert.ok(search(index, 'address', 1000).length <= 20); // a cap that holds whatever is asked
+  assert.equal(new Set(r.map(e => e.id)).size, r.length);
+  assert.deepEqual(search(index, 'alarm', 10), search(index, 'alarm', 10));
+});
+
+test('a result says where to go: a page, a tab, a heading, or the chain of the field', () => {
+  const index = sidx();
+  const sw = pathToTarget(index.find(e => e.title === 'Pair switchover'));
+  assert.deepEqual(sw, { hash: '#/maintenance', tab: null, heading: 'Pair switchover', action: true, chain: [] });
+  const rev = pathToTarget(index.find(e => e.title === 'Review and commit'));
+  assert.equal(rev.hash, '#/config');
+  assert.equal(rev.tab, 'review');
+  const f = pathToTarget(index.find(e => e.key === 'trunks[].media_address'));
+  assert.equal(f.hash, '#/config');
+  assert.equal(f.tab, 'edit');
+  assert.deepEqual(f.chain, ['trunks', 'trunks[]', 'trunks[].media_address']);
+  assert.deepEqual(pathToTarget(index.find(e => e.key === 'ha.management_vip')).chain, ['ha', 'ha.management_vip']);
+  assert.equal(pathToTarget(index.find(e => e.title === 'Audit log')).hash, '#/audit');
+  assert.equal(pathToTarget(null), null);
+  assert.equal(pathToTarget({ kind: 'field' }), null);
+});
+
+test('the deepest key of a chain the page has is the one to go to', () => {
+  const chain = ['trunks', 'trunks[]', 'trunks[].media_address'];
+  assert.equal(deepestPresent(chain, k => true), 'trunks[].media_address');
+  assert.equal(deepestPresent(chain, k => k === 'trunks'), 'trunks'); // no item yet: the list, to add one
+  assert.equal(deepestPresent(chain, k => k === 'trunks[]'), null); // a child without its parent is not on the path
+  assert.equal(deepestPresent(chain, () => false), null);
+  assert.equal(deepestPresent([], () => true), null);
 });

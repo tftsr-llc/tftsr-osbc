@@ -24,12 +24,14 @@ import (
 const maxRuntimeBytes = 64 * 1024
 
 var (
-	runtimeGUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	runtimeRFUser = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
-	runtimeSysID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	runtimeUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
-	runtimeCredRe = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
-	runtimeIfRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
+	runtimeGUIDRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	runtimeRFUser   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
+	runtimePVEToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z][A-Za-z0-9._-]{0,31}![A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	runtimePVENode  = regexp.MustCompile(`^[A-Za-z0-9-]{1,63}$`)
+	runtimeSysID    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	runtimeUserRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`)
+	runtimeCredRe   = regexp.MustCompile(`^/etc/osbc-ha/[A-Za-z0-9._-]{1,64}$`)
+	runtimeIfRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`)
 )
 
 // RuntimePath is the end of a heartbeat path as the HA program uses it: addresses, not text.
@@ -51,24 +53,29 @@ type RuntimeFence struct {
 	User            string     `json:"user"`
 	CredentialsFile string     `json:"credentials_file"`
 	SystemGUID      string     `json:"system_guid,omitempty"`
+	CipherSuite     int        `json:"cipher_suite,omitempty"`
 	Port            int        `json:"port,omitempty"`
 	SystemID        string     `json:"system_id,omitempty"`
 	SystemUUID      string     `json:"system_uuid,omitempty"`
 	CAFile          string     `json:"ca_file,omitempty"`
+	Node            string     `json:"node,omitempty"`
+	VMID            int        `json:"vmid,omitempty"`
 }
 
 // Runtime is what the HA program needs of the configuration, with the interfaces of the virtual addresses worked out: the program reads this file (made by
 // the management service from the validated configuration) and nothing else, so that it needs no parser of the whole configuration.
 type Runtime struct {
-	NodeID      int           `json:"node_id"`
-	Link        RuntimePath   `json:"link"`
-	Second      RuntimePath   `json:"second"`
-	Gateway     netip.Addr    `json:"gateway"`
-	VIPs        []RuntimeVIP  `json:"vips"`
-	Fence       *RuntimeFence `json:"fence,omitempty"`
-	PolicyName  string        `json:"policy"`
-	HeartbeatMS int           `json:"heartbeat_ms"`
-	DeadMS      int           `json:"dead_ms"`
+	NodeID  int          `json:"node_id"`
+	Link    RuntimePath  `json:"link"`
+	Second  RuntimePath  `json:"second"`
+	Gateway netip.Addr   `json:"gateway"`
+	VIPs    []RuntimeVIP `json:"vips"`
+	// ManagementVIP is the management address of the pair with the management link that carries it (absent: the pair has none, or the file is of an older version).
+	ManagementVIP *RuntimeVIP   `json:"management_vip,omitempty"`
+	Fence         *RuntimeFence `json:"fence,omitempty"`
+	PolicyName    string        `json:"policy"`
+	HeartbeatMS   int           `json:"heartbeat_ms"`
+	DeadMS        int           `json:"dead_ms"`
 
 	// Policy is PolicyName as the arbiter takes it.
 	Policy FencePolicy `json:"-"`
@@ -80,11 +87,15 @@ func (r Runtime) Heartbeat() time.Duration { return time.Duration(r.HeartbeatMS)
 // Dead is how long a path may be silent before it is lost.
 func (r Runtime) Dead() time.Duration { return time.Duration(r.DeadMS) * time.Millisecond }
 
-// HolderVIPs is the virtual addresses as the holder takes them.
+// HolderVIPs is the virtual addresses as the holder takes them: the service addresses, then the management address when the pair has one, so that it is
+// taken, announced, checked and released with them, and a standby never holds it.
 func (r Runtime) HolderVIPs() []VIP {
-	out := make([]VIP, len(r.VIPs))
+	out := make([]VIP, len(r.VIPs), len(r.VIPs)+1)
 	for i, v := range r.VIPs {
 		out[i] = VIP(v)
+	}
+	if r.ManagementVIP != nil {
+		out = append(out, VIP(*r.ManagementVIP))
 	}
 	return out
 }
@@ -130,9 +141,30 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 		}
 		r.VIPs = append(r.VIPs, RuntimeVIP{Iface: iface, Prefix: p})
 	}
+	if h.ManagementVIP != "" {
+		p, err := netip.ParsePrefix(h.ManagementVIP)
+		if err != nil {
+			return Runtime{}, fmt.Errorf("ha.management_vip: %w", err)
+		}
+		iface := ""
+		for _, n := range c.Interfaces {
+			if n.Role != config.RoleManagement {
+				continue
+			}
+			for _, a := range n.Addresses {
+				if mp, err := netip.ParsePrefix(a); err == nil && mp.Bits() == p.Bits() && mp.Masked() == p.Masked() {
+					iface = n.Name
+				}
+			}
+		}
+		if iface == "" {
+			return Runtime{}, fmt.Errorf("ha.management_vip: %s is on no management link", h.ManagementVIP)
+		}
+		r.ManagementVIP = &RuntimeVIP{Iface: iface, Prefix: p}
+	}
 	if f := h.Fence; f != nil {
-		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID,
-			Port: f.Port, SystemID: f.SystemID, SystemUUID: f.SystemUUID, CAFile: f.CAFile}
+		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID, CipherSuite: f.CipherSuite,
+			Port: f.Port, SystemID: f.SystemID, SystemUUID: f.SystemUUID, CAFile: f.CAFile, Node: f.Node, VMID: f.VMID}
 	}
 	if err := r.check(); err != nil {
 		return Runtime{}, err
@@ -179,7 +211,11 @@ func (r *Runtime) check() error {
 	if len(r.VIPs) == 0 || len(r.VIPs) > config.MaxVIPs {
 		return fmt.Errorf("vips: 1 to %d", config.MaxVIPs)
 	}
-	for _, v := range r.VIPs {
+	vips := r.VIPs
+	if r.ManagementVIP != nil {
+		vips = append(append([]RuntimeVIP(nil), r.VIPs...), *r.ManagementVIP) // the same rules: a unicast address with its prefix on a link, no edge address, no duplicate
+	}
+	for _, v := range vips {
 		a := v.Prefix.Addr()
 		if !runtimeIfRe.MatchString(v.Iface) || v.Iface == "lo" || !v.Prefix.IsValid() || !unicastAddr(a) {
 			return errors.New("a virtual address is not a unicast address with its prefix on a link")
@@ -213,15 +249,24 @@ func (r *Runtime) check() error {
 			if !runtimeGUIDRe.MatchString(f.SystemGUID) || zero(f.SystemGUID) {
 				return errors.New("fence.system_guid is the system GUID of the peer's BMC, in lower case")
 			}
-			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" {
-				return errors.New("fence: port, system_id, system_uuid and ca_file are for the redfish method")
+			if f.CipherSuite != 0 && f.CipherSuite != 3 && f.CipherSuite != 17 {
+				return errors.New("fence.cipher_suite is 3 or 17")
+			}
+			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" || f.Node != "" || f.VMID != 0 {
+				return errors.New("fence: port, system_id, system_uuid, ca_file, node and vmid are for the redfish and proxmox methods")
 			}
 		case config.FenceRedfish:
 			if !runtimeRFUser.MatchString(f.User) {
 				return errors.New("fence.user is not a Redfish user name")
 			}
+			if f.CipherSuite != 0 {
+				return errors.New("fence.cipher_suite is for the ipmi method")
+			}
 			if f.SystemGUID != "" {
 				return errors.New("fence.system_guid is for the ipmi method")
+			}
+			if f.Node != "" || f.VMID != 0 {
+				return errors.New("fence: node and vmid are for the proxmox method")
 			}
 			if !runtimeGUIDRe.MatchString(f.SystemUUID) || zero(f.SystemUUID) {
 				return errors.New("fence.system_uuid is the UUID of the peer's system, in lower case")
@@ -235,8 +280,33 @@ func (r *Runtime) check() error {
 			if f.CAFile != "" && (!runtimeCredRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
 				return fmt.Errorf("fence.ca_file is a file directly in %s", config.HACredentialsFolder)
 			}
+		case config.FenceProxmox:
+			if !runtimePVEToken.MatchString(f.User) || len(f.User) > 128 {
+				return errors.New("fence.user is not a Proxmox API token id")
+			}
+			if f.CipherSuite != 0 {
+				return errors.New("fence.cipher_suite is for the ipmi method")
+			}
+			if f.SystemGUID != "" || f.SystemID != "" {
+				return errors.New("fence: system_guid and system_id are not for the proxmox method")
+			}
+			if !runtimeGUIDRe.MatchString(f.SystemUUID) || zero(f.SystemUUID) {
+				return errors.New("fence.system_uuid is the SMBIOS UUID of the peer's VM, in lower case")
+			}
+			if !runtimePVENode.MatchString(f.Node) {
+				return errors.New("fence.node is not a Proxmox node name")
+			}
+			if f.VMID < config.MinProxmoxVMID || f.VMID > config.MaxProxmoxVMID {
+				return errors.New("fence.vmid is not a Proxmox VM id")
+			}
+			if f.Port < 0 || f.Port > 65535 {
+				return errors.New("fence.port is 1 to 65535")
+			}
+			if f.CAFile != "" && (!runtimeCredRe.MatchString(f.CAFile) || path.Clean(f.CAFile) != f.CAFile || strings.Contains(f.CAFile, "..")) {
+				return fmt.Errorf("fence.ca_file is a file directly in %s", config.HACredentialsFolder)
+			}
 		default:
-			return errors.New("fence.method is ipmi or redfish")
+			return errors.New("fence.method is ipmi, redfish or proxmox")
 		}
 		if !runtimeCredRe.MatchString(f.CredentialsFile) || path.Clean(f.CredentialsFile) != f.CredentialsFile || strings.Contains(f.CredentialsFile, "..") {
 			return fmt.Errorf("fence.credentials_file is a file directly in %s", config.HACredentialsFolder)

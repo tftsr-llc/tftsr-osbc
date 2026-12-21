@@ -235,3 +235,14 @@ func TestTheFenceOfARedfishRuntimeIsTheRedfishOne(t *testing.T) {
 		t.Error("an unusable redfish fence ran")
 	}
 }
+
+func TestTheFenceOfAProxmoxRuntimeIsTheProxmoxOne(t *testing.T) {
+	fn := FenceFor(&RuntimeFence{Method: "proxmox", Address: netip.MustParseAddr("10.0.0.60")})
+	if fn == nil {
+		t.Fatal("no fence")
+	}
+	// a runtime that names proxmox with nothing else is refused when it acts, before any request
+	if err := fn(context.Background()); err == nil {
+		t.Error("an unusable proxmox fence ran")
+	}
+}

@@ -3,6 +3,7 @@
 package ha
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,6 +43,29 @@ type Relay struct {
 	// APIUID is the user of the management service: the only one that may call OutSocket, and the one that must be serving InSocket.
 	APIUID int
 	Logf   func(format string, args ...any)
+	// OnSwitchRequest is what the node does with the request of its peer's standby to be handed the role (Node.RequestSwitchoverFromPeer). It is answered here, by
+	// the HA service, and never goes to the management service. Nil: the request is refused.
+	OnSwitchRequest func() error
+}
+
+// switchRequestMsg is the request of a standby to the active node to hand over the role. It carries nothing: who sends it is proved by the key of the pair (the
+// handshake binds the ids and a nonce of the receiver, so a recording of it cannot be played again), and whether that node is a standby is what the receiver
+// sees of it in the heartbeats. The management service never sees it.
+var switchRequestMsg = []byte("osbc-ha/switchover-request/v1")
+
+// AskPeerSwitch asks the peer, which should be the active node, to hand the role to this node. A refusal is a *SyncRefused with its reason.
+func (r *Relay) AskPeerSwitch(ctx context.Context) error {
+	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: forwardWait - time.Second}
+	_, err := client.Call(ctx, switchRequestMsg)
+	var re *SyncRefused
+	switch {
+	case err == nil, errors.As(err, &re):
+		return err
+	}
+	if r.Logf != nil {
+		r.Logf("osbc-ha: the peer could not be asked for a switchover: %v", err)
+	}
+	return &SyncRefused{Reason: "timed out: the other node did not answer, so the outcome is not known: look at the status of the pair"}
 }
 
 func (r *Relay) check() error {
@@ -90,6 +114,9 @@ func (r *Relay) Run(ctx context.Context) error {
 	client := &SyncClient{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer, Local: r.Local, Timeout: defaultClientTime}
 	out := &LocalServer{UID: r.APIUID, HandleTimeout: forwardHandler, Logf: r.Logf,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			if bytes.Equal(req, switchRequestMsg) {
+				return nil, errors.New("this request is the HA service's own") // the management service does not send it through here
+			}
 			ans, err := client.Call(ctx, req)
 			var re *SyncRefused
 			switch {
@@ -103,6 +130,17 @@ func (r *Relay) Run(ctx context.Context) error {
 		}}
 	in := &SyncServer{Key: r.Key, Self: r.Self, PeerID: r.PeerID, Peer: r.Peer.Addr(), Logf: r.Logf, HandleTimeout: defaultHandleTime,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			if bytes.Equal(req, switchRequestMsg) {
+				if r.OnSwitchRequest == nil {
+					return nil, errors.New("this node does not take a request for a switchover")
+				}
+				if err := r.OnSwitchRequest(); err != nil {
+					rl.err(fmt.Errorf("node %d asked for a switchover and was refused: %w", r.PeerID, err))
+					return nil, err
+				}
+				r.Logf("osbc-ha: node %d, the standby, asked for a switchover over the pair link: taken", r.PeerID)
+				return []byte("asked"), nil
+			}
 			out, err := LocalCall(ctx, r.InSocket, r.APIUID, req, peerHandlerWait)
 			var re *SyncRefused
 			if errors.As(err, &re) {

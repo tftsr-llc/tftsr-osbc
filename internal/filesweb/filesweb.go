@@ -37,6 +37,10 @@ const (
 	AreaHA  = "ha"  // /etc/osbc-ha: the credentials of the peer's BMC
 	// AreaChannels is /etc/osbc-api: the tokens, passwords, CAs and keys the alarm and metric channels read (the service's own, mode 0600).
 	AreaChannels = "channels"
+	// AreaCapture is /etc/osbc-capture: the passwords of the capture receivers (the .secret files auth_key_file names), root's, read by the apply program.
+	AreaCapture = "capture"
+	// AreaSSO is /etc/osbc-api/sso: the client secret, the service account password and the CA certificates the single sign-on settings name (root:osbc, mode 0640).
+	AreaSSO = "sso"
 )
 
 // The operations of a request.
@@ -45,6 +49,8 @@ const (
 	OpDelete = "delete"
 	OpList   = "list"
 	OpGUID   = "guid"
+	// OpSystemUUID reads the SMBIOS system UUID of this host (what a Redfish service reports as the UUID of the system; on a virtual machine, the VM's).
+	OpSystemUUID = "system-uuid"
 	// OpPutChannels writes the channels file (alarms.json) from a checked document; OpRestartAPI restarts the management service so that it reads it.
 	OpPutChannels = "put-channels"
 	OpRestartAPI  = "restart-api"
@@ -77,7 +83,9 @@ const (
 var (
 	idRE     = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	tlsName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$`)
-	haName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$`) // a credential only: never the key of the pair or the other files of the HA service
+	capName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.secret$`) // the form config accepts for auth_key_file (config.captureKeyRe)
+	uuidRE   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	haName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.(cred|pem)$`) // a credential, or the CA certificate of the fence's endpoint (.pem): never the key of the pair or the other files of the HA service
 	chName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	guidRE   = regexp.MustCompile(`(?i)system guid\s*:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
 	zeroGUID = "00000000-0000-0000-0000-000000000000"
@@ -121,6 +129,7 @@ type Result struct {
 	Error string     `json:"error,omitempty"`
 	Files []FileInfo `json:"files,omitempty"`
 	GUID  string     `json:"guid,omitempty"`
+	UUID  string     `json:"uuid,omitempty"`
 }
 
 func newID() (string, error) {
@@ -140,6 +149,22 @@ func ParseGUID(out string) (string, error) {
 	g := strings.ToLower(m[1])
 	if g == zeroGUID || g == fullGUID {
 		return "", errors.New("the BMC says a GUID that is not an identity")
+	}
+	return g, nil
+}
+
+// ParseSystemUUID checks what /sys/class/dmi/id/product_uuid holds: one canonical UUID (any case, one trailing newline), made lower case. The all-zero and
+// all-one values (what a firmware without an identity says) are not an identity.
+func ParseSystemUUID(in string) (string, error) {
+	if len(in) > 64 {
+		return "", errors.New("the system UUID of this host is not a UUID")
+	}
+	g := strings.ToLower(strings.TrimSpace(in))
+	if !uuidRE.MatchString(g) {
+		return "", errors.New("the system UUID of this host is not a UUID")
+	}
+	if g == zeroGUID || g == fullGUID {
+		return "", errors.New("the system UUID of this host is not an identity")
 	}
 	return g, nil
 }
@@ -257,6 +282,8 @@ type Env struct {
 	Areas map[string]string
 	// GUID reads the system GUID of this node's BMC.
 	GUID func() (string, error)
+	// SystemUUID reads the SMBIOS system UUID of this host.
+	SystemUUID func() (string, error)
 	// Restart restarts the management service (asynchronously: the helper's answer is written first).
 	Restart func() error
 	Now     func() time.Time
@@ -314,6 +341,12 @@ func Handle(dir string, env Env) error {
 		} else {
 			rerr = env.Restart()
 		}
+	case OpSystemUUID:
+		if env.SystemUUID == nil {
+			rerr = errors.New("this host cannot read its system UUID")
+		} else {
+			res.UUID, rerr = env.SystemUUID()
+		}
 	case OpGUID:
 		if env.GUID == nil {
 			rerr = errors.New("this host cannot read a BMC")
@@ -324,7 +357,7 @@ func Handle(dir string, env Env) error {
 	res.OK = rerr == nil
 	if rerr != nil {
 		res.Error = clip(rerr.Error())
-		res.GUID = ""
+		res.GUID, res.UUID = "", ""
 	}
 	b, err := json.Marshal(res)
 	if err != nil {
@@ -379,7 +412,7 @@ func readRequest(root *os.Root, name string, owner int) (Request, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("filesweb: the request has data after its document")
 	}
-	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID && r.Op != OpPutChannels && r.Op != OpRestartAPI) {
+	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID && r.Op != OpSystemUUID && r.Op != OpPutChannels && r.Op != OpRestartAPI) {
 		return Request{}, errors.New("filesweb: the request is not one this helper takes")
 	}
 	return r, nil
@@ -411,6 +444,10 @@ func nameOK(area, name string) bool {
 		return tlsName.MatchString(name)
 	case AreaHA:
 		return haName.MatchString(name)
+	case AreaCapture:
+		return capName.MatchString(name)
+	case AreaSSO:
+		return chName.MatchString(name) && !strings.HasPrefix(name, ".tmp-")
 	case AreaChannels:
 		return chName.MatchString(name) && name != alarm.ChannelsFileName
 	}
@@ -419,9 +456,11 @@ func nameOK(area, name string) bool {
 
 func kindOf(area, name string) string {
 	switch {
-	case area == AreaHA:
+	case area == AreaHA && strings.HasSuffix(name, ".pem"):
+		return KindCertificate
+	case area == AreaHA, area == AreaCapture:
 		return KindSecret
-	case area == AreaChannels:
+	case area == AreaChannels, area == AreaSSO:
 		switch {
 		case strings.HasSuffix(name, ".key"):
 			return KindKey
@@ -554,7 +593,7 @@ func put(env Env, req Request) error {
 		return fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
 	}
 	mode := os.FileMode(0o640)
-	if req.Area != AreaTLS {
+	if req.Area != AreaTLS && req.Area != AreaSSO {
 		mode = 0o600
 	}
 	if req.Area == AreaChannels {
@@ -639,7 +678,7 @@ func remove(env Env, req Request) error {
 
 func list(env Env) ([]FileInfo, error) {
 	var out []FileInfo
-	for _, area := range []string{AreaTLS, AreaHA, AreaChannels} {
+	for _, area := range []string{AreaTLS, AreaHA, AreaChannels, AreaCapture, AreaSSO} {
 		dir, _, _, err := areaDir(env, area)
 		if err != nil {
 			continue // an area that this host does not have is empty

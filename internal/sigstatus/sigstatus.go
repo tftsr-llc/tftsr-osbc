@@ -77,6 +77,9 @@ type Status struct {
 type DialogsInfo struct {
 	Time  time.Time `json:"time"`
 	Count int       `json:"count"`
+	// Listed is how many dialogs the service lists: the calls up, those being set up that are in no count, and those ended and not yet removed.
+	// A drain waits for it; the dashboard shows Count.
+	Listed int `json:"listed,omitempty"`
 }
 
 // MemUsage is the use of the signalling service's shared memory, in bytes.
@@ -116,6 +119,9 @@ type Dialogs struct {
 	Version int       `json:"version"`
 	Time    time.Time `json:"time"`
 	CallIDs []string  `json:"call_ids"`
+	// Up is how many of them are calls that are up (active and early dialogs, the service's own count). The list also holds the dialogs that were
+	// ended and are not yet removed, which keep their relay sessions a moment and are no calls. Nil in a file of an older version.
+	Up *int `json:"up,omitempty"`
 }
 
 // Run runs a command and returns its standard output.
@@ -383,7 +389,8 @@ func CollectDialogs(rpc binrpc.RPC, now time.Time) (Dialogs, error) {
 		}
 		ids[i] = d.CallID
 	}
-	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids}, nil
+	up := after
+	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids, Up: &up}, nil
 }
 
 // RunningMaintenance asks the signalling service whether it is quiesced: the refusal it gives, or 0 (docs/MAINTENANCE.md).

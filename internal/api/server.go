@@ -189,6 +189,8 @@ type Deps struct {
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
+	// HAInfo, when set, gives the overview the pair's state (the peer, the paths, the switchover); a node that is not in a pair answers with Configured false.
+	HAInfo func() HAInfo
 	// Replica, when set, gives the alarms of the replication of the configuration (the active node's pushes to the standby).
 	Replica func() []alarm.Condition
 	// I3, when set, gives the status of the i3 logging service and whether the running configuration has i3 logging at all: the i3log.* alarms.
@@ -558,6 +560,8 @@ func (s *Server) statusOf(err error) *Error {
 		return errf(http.StatusConflict, "exists", "that user exists")
 	case errors.Is(err, auth.ErrLastAdmin):
 		return errf(http.StatusConflict, "last_admin", "the last administrator cannot be removed or demoted")
+	case errors.Is(err, auth.ErrStandby):
+		return errf(http.StatusConflict, "standby", "this node is the standby of a pair: change users, passwords and API tokens on the active node (the management address reaches it)")
 	}
 	s.deps.Logf("api: internal error: %v", err)
 	return errf(http.StatusInternalServerError, "internal", "the request failed")

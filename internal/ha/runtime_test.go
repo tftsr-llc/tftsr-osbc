@@ -32,6 +32,7 @@ func fullConfig(t *testing.T) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.HA.ManagementVIP = "" // the tests of the management address set it
 	return c
 }
 
@@ -315,6 +316,7 @@ func TestTheRuntimeOfARedfishFenceCarriesItsFields(t *testing.T) {
 		"bad ca":       func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
 		"a guid":       func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
 		"unknown kind": func(f *RuntimeFence) { f.Method = "ssh" },
+		"a cipher":     func(f *RuntimeFence) { f.CipherSuite = 3 },
 	} {
 		r := rt
 		ff := *rt.Fence
@@ -331,5 +333,150 @@ func TestAnOlderRuntimeWithNoMethodIsIPMI(t *testing.T) {
 	rt.Fence.Method = ""
 	if err := rt.check(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func withManagementVIP(t *testing.T) config.Config {
+	t.Helper()
+	c := fullConfig(t)
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	return c
+}
+
+func TestTheRuntimeCarriesTheManagementVIPOnTheManagementLink(t *testing.T) {
+	c := withManagementVIP(t)
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.ManagementVIP == nil || rt.ManagementVIP.Prefix != netip.MustParsePrefix("10.0.0.20/24") {
+		t.Fatalf("%+v", rt.ManagementVIP)
+	}
+	name := ""
+	for _, n := range c.Interfaces {
+		if n.Role == config.RoleManagement {
+			name = n.Name
+		}
+	}
+	if rt.ManagementVIP.Iface != name || name == "" {
+		t.Errorf("the management address is on %q, the management link is %q", rt.ManagementVIP.Iface, name)
+	}
+	// the holder holds it with the service addresses: it moves with them
+	got := rt.HolderVIPs()
+	if len(got) != 3 || got[2] != (VIP{Iface: name, Prefix: netip.MustParsePrefix("10.0.0.20/24")}) {
+		t.Errorf("holder addresses: %+v", got)
+	}
+	// none: as it was
+	rt, _ = RuntimeFrom(fullConfig(t))
+	if rt.ManagementVIP != nil || len(rt.HolderVIPs()) != 2 {
+		t.Errorf("%+v %v", rt.ManagementVIP, rt.HolderVIPs())
+	}
+	// it round trips through the file, and a file without it is the file of an older version
+	rt, _ = RuntimeFrom(c)
+	b, err := rt.Marshal()
+	if err != nil || !strings.Contains(string(b), `"management_vip"`) {
+		t.Fatalf("%v %s", err, b)
+	}
+	back, err := ParseRuntime(bytes.NewReader(b))
+	if err != nil || back.ManagementVIP == nil {
+		t.Fatalf("%v %+v", err, back.ManagementVIP)
+	}
+	old, _ := RuntimeFrom(fullConfig(t))
+	ob, _ := old.Marshal()
+	if strings.Contains(string(ob), "management_vip") {
+		t.Errorf("an older file has the field: %s", ob)
+	}
+	if _, err := ParseRuntime(bytes.NewReader(ob)); err != nil {
+		t.Errorf("a file without it: %v", err)
+	}
+}
+
+func TestARuntimeWithABadManagementVIPIsRefused(t *testing.T) {
+	rt, err := RuntimeFrom(withManagementVIP(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*Runtime){
+		"loopback":            func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("127.0.0.1/8") },
+		"the network address": func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.0/24") },
+		"the broadcast":       func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.255/24") },
+		"a service address":   func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("192.0.2.20/24") },
+		"the second local":    func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.5/24") },
+		"no interface":        func(r *Runtime) { r.ManagementVIP.Iface = "" },
+		"lo":                  func(r *Runtime) { r.ManagementVIP.Iface = "lo" },
+		"a name with a colon": func(r *Runtime) { r.ManagementVIP.Iface = "a:b" },
+		"a short prefix":      func(r *Runtime) { r.ManagementVIP.Prefix = netip.MustParsePrefix("10.0.0.20/4") },
+	} {
+		c := rt
+		v := *rt.ManagementVIP
+		c.ManagementVIP = &v
+		mut(&c)
+		if _, err := c.Marshal(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTheRuntimeOfAProxmoxFenceCarriesItsFields(t *testing.T) {
+	c := fullConfig(t)
+	c.HA.Fence = &config.HAFence{Method: "proxmox", Address: c.HA.Fence.Address, Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := rt.Fence
+	if f == nil || f.Method != "proxmox" || f.Node != "pve1" || f.VMID != 101 || f.Port != 8006 || f.SystemUUID != "4c4c4544-0042-5710-8052-b4c04f4d3332" || f.SystemGUID != "" || f.SystemID != "" {
+		t.Fatalf("%+v", f)
+	}
+	b, _ := rt.Marshal()
+	if _, err := ParseRuntime(strings.NewReader(string(b))); err != nil {
+		t.Fatal(err)
+	}
+	for name, mut := range map[string]func(*RuntimeFence){
+		"no uuid":             func(f *RuntimeFence) { f.SystemUUID = "" },
+		"bad node":            func(f *RuntimeFence) { f.Node = "a/b" },
+		"no node":             func(f *RuntimeFence) { f.Node = "" },
+		"bad vmid":            func(f *RuntimeFence) { f.VMID = 5 },
+		"bad port":            func(f *RuntimeFence) { f.Port = 99999 },
+		"bad ca":              func(f *RuntimeFence) { f.CAFile = "/etc/passwd" },
+		"a guid":              func(f *RuntimeFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" },
+		"a system id":         func(f *RuntimeFence) { f.SystemID = "vm1" },
+		"a cipher":            func(f *RuntimeFence) { f.CipherSuite = 3 },
+		"a bare user":         func(f *RuntimeFence) { f.User = "fence" },
+		"redfish with a vmid": func(f *RuntimeFence) { f.Method, f.SystemID, f.User = "redfish", "vm1", "fence" },
+	} {
+		r := rt
+		ff := *rt.Fence
+		mut(&ff)
+		r.Fence = &ff
+		if err := r.check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTheCipherSuiteOfAnIPMIFenceIsCarriedAndChecked(t *testing.T) {
+	c := fullConfig(t)
+	c.HA.Fence.CipherSuite = 3
+	rt, err := RuntimeFrom(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Fence.CipherSuite != 3 {
+		t.Fatalf("%+v", rt.Fence)
+	}
+	b, _ := rt.Marshal()
+	back, err := ParseRuntime(strings.NewReader(string(b)))
+	if err != nil || back.Fence.CipherSuite != 3 {
+		t.Fatalf("%v %+v", err, back.Fence)
+	}
+	for _, bad := range []int{1, 5, 18, -3} {
+		r := rt
+		ff := *rt.Fence
+		ff.CipherSuite = bad
+		r.Fence = &ff
+		if r.check() == nil {
+			t.Errorf("cipher suite %d accepted", bad)
+		}
 	}
 }

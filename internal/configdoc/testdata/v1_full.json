@@ -100,13 +100,15 @@
         "192.0.2.20/24",
         "2001:db8::20/64"
       ],
+      "management_vip": "10.0.0.20/24",
       "gateway": "192.0.2.1",
       "fence": {
         "method": "ipmi",
         "address": "10.0.0.60",
         "user": "fence",
         "credentials_file": "/etc/osbc-ha/bmc-peer.cred",
-        "system_guid": "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"
+        "system_guid": "1111aaaa-bbbb-cccc-dddd-eeeeffff0000",
+        "cipher_suite": 3
       },
       "on_fence_failure": "hold",
       "heartbeat_ms": 500,

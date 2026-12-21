@@ -2,7 +2,8 @@
 // The node at a glance: its place in its pair, whether it takes calls and how many are up, what runs, how full it is and what is alarming. Drawn from what
 // /v1/overview says; a part that was not reported is shown as unknown, never as well.
 import { h } from './dom.js';
-import { overviewDiagram, errorText } from './lib.js';
+import { overviewDiagram, errorText, nodeLines, quiesceStatus } from './lib.js';
+import { refreshNow, subscribe } from './pair.js';
 
 const ROLE_TEXT = { active: 'ACTIVE', standby: 'STANDBY', promoting: 'TAKING OVER', single: 'SINGLE NODE', unknown: 'ROLE UNKNOWN' };
 const TONE_TEXT = { ok: 'running', bad: 'not running', unknown: 'not known' };
@@ -18,10 +19,10 @@ function bar(label, pct) {
 // The picture of one node. `o` is the answer of /v1/overview (or null).
 export function nodeCard(o) {
   const d = overviewDiagram(o);
-  const calls = h('div', { class: `calls ${d.takingCalls === false ? 'bad' : d.takingCalls === true ? 'ok' : 'unknown'}` },
+  const calls = h('div', { class: `calls ${d.takingCalls === false ? (d.role === 'standby' ? 'unknown' : 'bad') : d.takingCalls === true ? 'ok' : 'unknown'}` },
     h('div', { class: 'big' }, d.calls === null ? '—' : String(d.calls)),
     h('div', null, d.calls === 1 ? 'call up' : 'calls up'),
-    h('div', { class: 'sub' }, d.takingCalls === true ? 'taking new calls' : d.takingCalls === false ? `refusing new calls with ${d.refusingCode}` : 'whether it takes calls is not known'));
+    h('div', { class: 'sub' }, d.takingCalls === true ? 'taking new calls' : d.takingCalls === false ? (d.refusingCode === null ? (d.role === 'standby' ? 'standby: not taking new calls' : 'refusing new calls') : `refusing new calls with ${d.refusingCode}`) : 'whether it takes calls is not known'));
   const flow = h('div', { class: 'flow', 'aria-label': 'Path of a call through this node' },
     h('div', { class: 'tile edge' }, 'Callers and trunks'), h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→'),
     ...d.parts.flatMap((p, i) => [h('div', { class: `tile ${p.tone}` }, h('strong', null, p.title), h('span', null, TONE_TEXT[p.tone])), i < d.parts.length - 1 ? h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→') : null]));
@@ -31,11 +32,52 @@ export function nodeCard(o) {
     h('div', { class: 'nodebody' }, calls, h('div', { class: 'nodemid' }, flow, h('div', { class: 'meters' }, bar('Signalling memory', d.memory), bar('Media ports in use', d.ports)))));
 }
 
-// Fetch and draw. Returns an element; an unreadable overview is said so.
-export async function overviewBox(ctx) {
+const GLYPH = { ok: '✓', info: 'ℹ', warn: '▲', bad: '✕', unknown: '?' };
+
+// A quiesce, said in the page: refusing, draining (calls still up) or drained. Null when the node takes calls.
+export function quiesceBanner(o) {
+  const q = quiesceStatus(o, null);
+  if (q.kind === 'off' || q.kind === 'unknown') return null;
+  return h('div', { class: `notice warn quiesce ${q.kind}` }, h('p', null, h('span', { class: 'glyph', 'aria-hidden': 'true' }, '▲'), h('strong', null, q.text)), h('p', { class: 'sub' }, q.kind === 'drained' ? 'No call is left on this node. Emergency calls are refused too. Take calls again from the Maintenance page.' : 'Emergency calls are refused too. Take calls again from the Maintenance page.'));
+}
+
+function side(n) {
+  return h('section', { class: 'pairnode', 'aria-label': n.title }, h('h3', null, n.title),
+    h('dl', { class: 'pairrows' }, n.rows.flatMap(r => [h('dt', null, r.label), h('dd', { class: `lv ${r.level}` }, h('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPH[r.level] || ''), r.value)])));
+}
+
+// The two nodes of a pair side by side: role, calls, quiesce, heartbeat, the service addresses, the fence and the last change. Null for a single node.
+export function pairPanel(o) {
+  if (!o || !o.ha || o.ha.configured !== true) return null;
+  const n = nodeLines(o.ha, Number.isInteger(o.calls) ? o.calls : null);
+  const vips = n.vips.service.length || n.vips.management ? h('p', null, h('strong', null, 'Service address: '), n.vips.service.join(', ') || 'none reported', n.vips.management ? h('span', null, h('strong', null, ' · Management address: '), n.vips.management) : null) : h('p', null, h('strong', null, 'Service address: '), 'not reported');
+  return h('section', { class: 'pairpanel', 'aria-label': 'Pair' }, h('h2', null, 'Pair'),
+    n.banner ? h('div', { class: `notice ${n.banner.level === 'bad' ? 'bad' : 'warn'} switchover`, role: 'status' }, h('span', { class: 'glyph', 'aria-hidden': 'true' }, GLYPH[n.banner.level]), h('strong', null, n.banner.text)) : null,
+    h('div', { class: 'pairsides' }, side(n.mine), side(n.peer)),
+    h('div', { class: 'pairfoot' }, vips, h('p', null, h('strong', null, 'Term: '), n.term, h('strong', null, ' · Last role change: '), n.lastChange), h('p', null, n.fence)));
+}
+
+// Fetch, draw, and keep drawing at every answer of the poll (every 2 seconds). Returns an element; an unreadable overview is said so.
+// opts.onQuiesceChange is called once when the node starts or stops refusing calls (a page whose buttons depend on it draws itself again).
+export async function overviewBox(ctx, opts = {}) {
   const my = ctx.state.epoch;
-  const r = await ctx.api('GET', '/v1/overview', {});
+  const r = await refreshNow(ctx);
   if (my !== ctx.state.epoch) return null;
-  if (r.status !== 200 || !r.body) return h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body));
-  return nodeCard(r.body);
+  const box = h('div', { class: 'overviewbox' });
+  let was = null;
+  let fired = false;
+  const draw = resp => {
+    if (!resp || resp.body === null) {
+      box.replaceChildren(h('p', { class: 'error', role: 'alert' }, errorText(resp ? resp.status : 0, resp ? resp.failure : null)));
+      return;
+    }
+    const refusing = quiesceStatus(resp.body, null).kind;
+    const on = refusing !== 'off' && refusing !== 'unknown';
+    if (was !== null && on !== was && !fired && opts.onQuiesceChange) { fired = true; opts.onQuiesceChange(); }
+    was = on;
+    box.replaceChildren(...[quiesceBanner(resp.body), nodeCard(resp.body), pairPanel(resp.body)].filter(Boolean));
+  };
+  draw(r);
+  subscribe(box, draw);
+  return box;
 }

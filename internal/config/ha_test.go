@@ -113,6 +113,9 @@ func TestAnHASectionIsRefused(t *testing.T) {
 		"system guid with a newline":                   func(c *Config) { c.HA.Fence.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000\n" },
 		"system guid all zero":                         func(c *Config) { c.HA.Fence.SystemGUID = "00000000-0000-0000-0000-000000000000" },
 		"system guid all f":                            func(c *Config) { c.HA.Fence.SystemGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff" },
+		"cipher suite 5":                               func(c *Config) { c.HA.Fence.CipherSuite = 5 },
+		"cipher suite 1":                               func(c *Config) { c.HA.Fence.CipherSuite = 1 },
+		"cipher suite negative":                        func(c *Config) { c.HA.Fence.CipherSuite = -3 },
 		"credentials file relative":                    func(c *Config) { c.HA.Fence.CredentialsFile = "bmc.cred" },
 		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/../shadow" },
 		"credentials file outside /etc/osbc-ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },
@@ -419,6 +422,7 @@ func TestARedfishFenceIsRefusedForTheRightReason(t *testing.T) {
 		{"uuid in capitals", func(f *HAFence) { f.SystemUUID = "4C4C4544-0042-5710-8052-B4C04F4D3332" }, "system_uuid"},
 		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
 		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
+		{"a cipher suite of the ipmi kind", func(f *HAFence) { f.CipherSuite = 3 }, "cipher_suite"},
 		{"no system id", func(f *HAFence) { f.SystemID = "" }, "system_id"},
 		{"system id with a slash", func(f *HAFence) { f.SystemID = "a/b" }, "system_id"},
 		{"system id with dots", func(f *HAFence) { f.SystemID = ".." }, "system_id"},
@@ -454,6 +458,190 @@ func TestIPMIFenceRefusesTheRedfishFields(t *testing.T) {
 		mut(cfg.HA.Fence)
 		if err := cfg.Validate(); err == nil {
 			t.Errorf("%s: accepted with ipmi", name)
+		}
+	}
+}
+
+// The management virtual address (ha.management_vip): an address of the management link's network that the active node holds, so that one address always
+// reaches the active node's GUI, API and SSH.
+func TestAManagementVIPThatFollowsTheRulesIsAccepted(t *testing.T) {
+	c := withHA()
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Interfaces[2].Role; got != RoleManagement {
+		t.Fatalf("the fixture changed: %s", got)
+	}
+	// the link of the network holds it as a virtual address: the firewall and the routing of the link know it
+	if v := c.VirtualAddresses(c.Interfaces[2]); len(v) != 1 || v[0] != "10.0.0.20" {
+		t.Errorf("virtual addresses of the management link = %v", v)
+	}
+	if v := c.VirtualAddresses(c.Interfaces[4]); len(v) != 2 { // the service link is unchanged
+		t.Errorf("virtual addresses of the service link = %v", v)
+	}
+	// none: as it was
+	c.HA.ManagementVIP = ""
+	if v := c.VirtualAddresses(c.Interfaces[2]); len(v) != 0 {
+		t.Errorf("a pair without a management address has %v on the management link", v)
+	}
+}
+
+func TestAManagementVIPIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		vip  string
+		mut  func(*Config)
+		why  string
+	}{
+		{"not an address", "mgmt.example.com", nil, "ha.management_vip"},
+		{"no prefix length", "10.0.0.20", nil, "ha.management_vip"},
+		{"not canonical", "10.00.0.20/24", nil, "ha.management_vip"},
+		{"in no management network", "10.9.0.20/24", nil, "management"},
+		{"the prefix length of the link is not the link's", "10.0.0.20/16", nil, "management"},
+		{"an address of the service network", "192.0.2.50/24", nil, "management"},
+		{"this node's own management address", "10.0.0.5/24", nil, "of a link of this node"},
+		{"the peer's management address", "10.0.0.6/24", nil, "the peer"},
+		{"the network address", "10.0.0.0/24", nil, "network or the broadcast"},
+		{"the broadcast address", "10.0.0.255/24", nil, "network or the broadcast"},
+		{"the router", "10.0.0.1/24", nil, "router"},
+		{"the same as a service vip", "192.0.2.20/24", nil, "service virtual address"},
+		{"the peer's BMC", "10.0.0.60/24", nil, "BMC"},
+		{"the address of the HA link", "172.16.0.1/30", nil, "of a link of this node"},
+		{"loopback", "127.0.0.1/8", nil, "ha.management_vip"},
+		{"the gateway of the pair", "10.0.0.20/24", func(c *Config) { c.HA.Gateway = "10.0.0.20" }, "ha.gateway"},
+	} {
+		cfg := withHA()
+		cfg.HA.ManagementVIP = c.vip
+		if c.mut != nil {
+			c.mut(&cfg)
+		}
+		err := cfg.Validate()
+		if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v (want %q)", c.name, err, c.why)
+		}
+	}
+}
+
+func TestAManagementVIPIsSharedByTheTwoNodes(t *testing.T) {
+	c := withHA()
+	c.HA.ManagementVIP = "10.0.0.20/24"
+	s, l, err := Split(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.HA == nil || s.HA.ManagementVIP != "10.0.0.20/24" {
+		t.Fatalf("the shared part lost the management address: %+v", s.HA)
+	}
+	j, err := Join(s, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.HA.ManagementVIP != "10.0.0.20/24" {
+		t.Errorf("the joined configuration has %q", j.HA.ManagementVIP)
+	}
+	// node 2 takes the same address (its own management address is another one)
+	n2 := node2()
+	_, l2, err := Split(n2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := Join(s, l2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range j2.Interfaces {
+		if j2.Interfaces[i].Role == RoleService {
+			j2.Interfaces[i].Addresses = []string{"192.0.2.12/24", "192.0.2.13/24", "2001:db8::12/64"}
+		}
+	}
+	if err := j2.Validate(); err != nil {
+		t.Fatalf("node 1's shared part with a management address on node 2: %v", err)
+	}
+}
+
+func proxmoxFence() *HAFence {
+	return &HAFence{Method: "proxmox", Address: "10.0.0.60", Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/pve-ca.pem"} //nolint:gosec // a test value
+}
+
+func TestAProxmoxFenceIsAccepted(t *testing.T) {
+	c := withHA()
+	c.HA.Fence = proxmoxFence()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.HA.Fence.Port, c.HA.Fence.CAFile = 0, ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("default port, system roots: %v", err)
+	}
+}
+
+func TestAProxmoxFenceIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mut  func(*HAFence)
+		why  string
+	}{
+		{"no uuid", func(f *HAFence) { f.SystemUUID = "" }, "system_uuid"},
+		{"uuid in capitals", func(f *HAFence) { f.SystemUUID = "4C4C4544-0042-5710-8052-B4C04F4D3332" }, "system_uuid"},
+		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
+		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
+		{"a system id of the redfish kind", func(f *HAFence) { f.SystemID = "vm1" }, "system_id"},
+		{"a cipher suite of the ipmi kind", func(f *HAFence) { f.CipherSuite = 17 }, "cipher_suite"},
+		{"no node", func(f *HAFence) { f.Node = "" }, "node"},
+		{"node with a slash", func(f *HAFence) { f.Node = "a/b" }, "node"},
+		{"node with dots", func(f *HAFence) { f.Node = ".." }, "node"},
+		{"node too long", func(f *HAFence) { f.Node = strings.Repeat("a", 64) }, "node"},
+		{"no vmid", func(f *HAFence) { f.VMID = 0 }, "vmid"},
+		{"vmid below 100", func(f *HAFence) { f.VMID = 99 }, "vmid"},
+		{"vmid too big", func(f *HAFence) { f.VMID = 1000000000 }, "vmid"},
+		{"port too big", func(f *HAFence) { f.Port = 70000 }, "port"},
+		{"port negative", func(f *HAFence) { f.Port = -1 }, "port"},
+		{"ca outside the folder", func(f *HAFence) { f.CAFile = "/etc/ssl/ca.pem" }, "ca_file"},
+		{"user without a realm", func(f *HAFence) { f.User = "fence!osbc" }, "user"},
+		{"user without a token name", func(f *HAFence) { f.User = "fence@pve" }, "user"},
+		{"user with a space", func(f *HAFence) { f.User = "fence@pve!os bc" }, "user"},
+		{"user with an equal sign", func(f *HAFence) { f.User = "fence@pve!os=bc" }, "user"},
+		{"no user", func(f *HAFence) { f.User = "" }, "user"},
+		{"credentials outside the folder", func(f *HAFence) { f.CredentialsFile = "/tmp/x" }, "credentials_file"},
+		{"address on the service link", func(f *HAFence) { f.Address = "192.0.2.60" }, "management network"},
+		{"address of this node", func(f *HAFence) { f.Address = "10.0.0.5" }, "not an address of this node"},
+	} {
+		cfg := withHAOwn()
+		cfg.HA.Fence = proxmoxFence()
+		c.mut(cfg.HA.Fence)
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestOtherMethodsRefuseTheProxmoxFields(t *testing.T) {
+	for name, mut := range map[string]func(*HAFence){
+		"node": func(f *HAFence) { f.Node = "pve1" },
+		"vmid": func(f *HAFence) { f.VMID = 101 },
+	} {
+		cfg := withHAOwn()
+		mut(cfg.HA.Fence)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted with ipmi", name)
+		}
+		cfg = withHAOwn()
+		cfg.HA.Fence = redfishFence()
+		mut(cfg.HA.Fence)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted with redfish", name)
+		}
+	}
+}
+
+func TestAnIPMIFenceTakesCipherSuite3Or17(t *testing.T) {
+	for _, cs := range []int{0, 3, 17} {
+		c := withHA()
+		c.HA.Fence.CipherSuite = cs
+		if err := c.Validate(); err != nil {
+			t.Errorf("cipher suite %d: %v", cs, err)
 		}
 	}
 }

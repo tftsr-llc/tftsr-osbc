@@ -105,6 +105,10 @@ type user struct {
 	MustChange bool      `json:"must_change"`
 	Created    time.Time `json:"created"`
 	Changed    time.Time `json:"changed"`
+	// Rev is the revision of the store at the last change of this user; Epoch changes whenever the user's sessions must end (a new password, a new
+	// user of the same name): a session holds the epoch it was made under and is good only while it is the user's. Both are replicated (sync.go).
+	Rev   uint64 `json:"rev,omitempty"`
+	Epoch string `json:"epoch,omitempty"`
 }
 
 type apiToken struct {
@@ -118,9 +122,11 @@ type apiToken struct {
 }
 
 type document struct {
-	Version int        `json:"version"`
-	Users   []user     `json:"users"`
-	Tokens  []apiToken `json:"tokens"`
+	Version   int        `json:"version"`
+	Revision  uint64     `json:"revision,omitempty"`
+	Users     []user     `json:"users"`
+	Tokens    []apiToken `json:"tokens"`
+	Tombstone []tomb     `json:"tombstones,omitempty"`
 }
 
 type session struct {
@@ -128,6 +134,8 @@ type session struct {
 	seq     uint64 // the order sessions were started in
 	expires time.Time
 	ext     *External // set for a user of single sign-on, who is not in the user store
+	epoch   string    // the epoch of the user's record when the session was made (local users)
+	pending bool      // made here and not yet told to the other node of the pair (sync.go)
 }
 
 // tracker counts the attempts of one key inside the window and holds its lock.
@@ -159,6 +167,15 @@ type Store struct {
 	checks   atomic.Int64
 	external map[string]*ExternalInfo // the users of single sign-on seen since the service started, by name
 
+	// replication of the users, tokens and sessions to the other node of a pair (sync.go)
+	rev     uint64          // revision of the users and tokens: every change takes the next number
+	tombs   map[string]tomb // users that were deleted, by name
+	standby func() bool     // says whether this node is the standby: changes of users and tokens are the active node's
+	incarn  string          // names this run of the store in what it sends
+	lastInc string          // the incarnation of the last document taken and its revision
+	lastRev uint64
+	revoked map[string]time.Time // sessions ended here that the active node may still list, until they would have expired
+
 	// beforeVerified runs between the password check and the final step of a login (tests change the password there).
 	beforeVerified func()
 }
@@ -183,7 +200,7 @@ func open(path string, iter int) (*Store, error) {
 	s := &Store{path: path, iter: iter, now: time.Now,
 		users: map[string]*user{}, tokens: map[string]*apiToken{}, sessions: map[string]*session{},
 		byPair: map[string]*tracker{}, bySource: map[string]*tracker{}, byName: map[string]*tracker{},
-		external: map[string]*ExternalInfo{}, running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash), extSem: make(chan struct{}, 4)}
+		external: map[string]*ExternalInfo{}, tombs: map[string]tomb{}, revoked: map[string]time.Time{}, running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash), extSem: make(chan struct{}, 4)}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
@@ -275,7 +292,29 @@ func (s *Store) load(b []byte) error {
 		if _, dup := s.users[u.Name]; dup {
 			return fmt.Errorf("auth: user %q is in the store twice", u.Name)
 		}
+		if u.Epoch == "" { // a store of before the replication: its users get a revision and an epoch now
+			e, err := newEpoch()
+			if err != nil {
+				return err
+			}
+			u.Epoch = e
+		} else if !epochRe.MatchString(u.Epoch) {
+			return fmt.Errorf("auth: the epoch of user %q in the store is not valid", u.Name)
+		}
 		s.users[u.Name] = &u
+	}
+	s.rev = doc.Revision
+	for i := range doc.Users {
+		if u := s.users[doc.Users[i].Name]; u.Rev == 0 {
+			s.rev++
+			u.Rev = s.rev
+		}
+	}
+	for _, tb := range doc.Tombstone {
+		if err := checkName(tb.Name); err != nil || tb.Rev == 0 {
+			return fmt.Errorf("auth: a tombstone in the store is not valid")
+		}
+		s.tombs[tb.Name] = tb
 	}
 	ids := map[string]bool{}
 	for i := range doc.Tokens {
@@ -301,10 +340,15 @@ func (s *Store) load(b []byte) error {
 type snapshot struct {
 	users  map[string]user
 	tokens map[string]apiToken
+	tombs  map[string]tomb
+	rev    uint64
 }
 
 func (s *Store) snap() snapshot {
-	sn := snapshot{users: map[string]user{}, tokens: map[string]apiToken{}}
+	sn := snapshot{users: map[string]user{}, tokens: map[string]apiToken{}, tombs: map[string]tomb{}, rev: s.rev}
+	for k, tb := range s.tombs {
+		sn.tombs[k] = tb
+	}
 	for k, u := range s.users {
 		sn.users[k] = *u
 	}
@@ -315,7 +359,7 @@ func (s *Store) snap() snapshot {
 }
 
 func (s *Store) restore(sn snapshot) {
-	s.users, s.tokens = map[string]*user{}, map[string]*apiToken{}
+	s.users, s.tokens, s.tombs, s.rev = map[string]*user{}, map[string]*apiToken{}, sn.tombs, sn.rev
 	for k, u := range sn.users {
 		s.users[k] = &u
 	}
@@ -326,11 +370,15 @@ func (s *Store) restore(sn snapshot) {
 
 // change runs fn on the state and saves it; if fn fails or the save fails the state is put back. The caller holds s.mu.
 func (s *Store) change(fn func() error) error {
+	if s.standbyNowLocked() {
+		return ErrStandby // the gate again, under the lock: a change made while the node turned into the standby would be overwritten
+	}
 	sn := s.snap()
 	if err := fn(); err != nil {
 		s.restore(sn)
 		return err
 	}
+	s.stamp(sn)
 	if err := s.save(); err != nil {
 		s.restore(sn)
 		return err
@@ -338,17 +386,26 @@ func (s *Store) change(fn func() error) error {
 	return nil
 }
 
-func (s *Store) save() error {
-	doc := document{Version: storeVersion, Users: []user{}, Tokens: []apiToken{}}
+// document is what the store keeps in its file. The caller holds s.mu.
+func (s *Store) document() document {
+	doc := document{Version: storeVersion, Revision: s.rev, Users: []user{}, Tokens: []apiToken{}}
 	for _, u := range s.users {
 		doc.Users = append(doc.Users, *u)
 	}
 	for _, t := range s.tokens {
 		doc.Tokens = append(doc.Tokens, *t)
 	}
+	for _, tb := range s.tombs {
+		doc.Tombstone = append(doc.Tombstone, tb)
+	}
 	sort.Slice(doc.Users, func(i, j int) bool { return doc.Users[i].Name < doc.Users[j].Name })
 	sort.Slice(doc.Tokens, func(i, j int) bool { return doc.Tokens[i].ID < doc.Tokens[j].ID })
-	b, err := json.MarshalIndent(doc, "", "  ")
+	sort.Slice(doc.Tombstone, func(i, j int) bool { return doc.Tombstone[i].Name < doc.Tombstone[j].Name })
+	return doc
+}
+
+func (s *Store) save() error {
+	b, err := json.MarshalIndent(s.document(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
@@ -649,7 +706,7 @@ func (s *Store) login(name, password, source string, wantSession bool) (Principa
 		return Principal{}, "", ErrInvalidCredentials
 	}
 	s.succeed(res)
-	if upgraded.Hash != "" {
+	if upgraded.Hash != "" && !s.standbyNowLocked() { // the standby's users are the active node's: a hash is remade there
 		_ = s.change(func() error { // a failed save leaves the old hash, which still works
 			cur.Salt, cur.Hash, cur.Iter = upgraded.Salt, upgraded.Hash, upgraded.Iter
 			return nil
@@ -683,6 +740,9 @@ func requireManage(actor Principal) error {
 
 // CreateUser adds a user who must change the password at the first login. The actor must manage users and hold the role it hands out.
 func (s *Store) CreateUser(actor Principal, name string, role Role, password string) error {
+	if err := s.refuseOnStandby(); err != nil {
+		return err
+	}
 	if err := requireManage(actor); err != nil {
 		return err
 	}
@@ -702,11 +762,17 @@ func (s *Store) CreateUser(actor Principal, name string, role Role, password str
 	if err != nil {
 		return err
 	}
+	if h.Epoch, err = newEpoch(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.change(func() error {
 		if _, ok := s.users[name]; ok {
 			return ErrExists
+		}
+		if len(s.users) >= MaxSyncUsers {
+			return invalid("there are at most %d users", MaxSyncUsers)
 		}
 		now := s.wall()
 		h.Name, h.Role, h.MustChange, h.Created, h.Changed = name, role, true, now, now
@@ -728,6 +794,9 @@ func (s *Store) dropAPITokens(name string) {
 // ChangePassword sets a new password after checking the old one from a source address (a wrong old password counts toward the
 // lockout like a failed login), clears the must-change flag, and ends the user's sessions and API tokens.
 func (s *Store) ChangePassword(name, oldPassword, newPassword, source string) (UserInfo, error) {
+	if err := s.refuseOnStandby(); err != nil {
+		return UserInfo{}, err
+	}
 	s.mu.Lock()
 	end, err := s.begin(source)
 	if err != nil {
@@ -749,6 +818,10 @@ func (s *Store) ChangePassword(name, oldPassword, newPassword, source string) (U
 
 	good := s.derive(cand, oldPassword) && ok
 	var h user
+	epoch, err := newEpoch()
+	if err != nil {
+		return UserInfo{}, err
+	}
 	if good {
 		// the old password was right: a new one that is refused is not a failed login, so it does not count toward a lock
 		refuse := func(err error) (UserInfo, error) {
@@ -776,7 +849,7 @@ func (s *Store) ChangePassword(name, oldPassword, newPassword, source string) (U
 	}
 	var info UserInfo
 	err = s.change(func() error {
-		cur.Salt, cur.Hash, cur.Iter, cur.MustChange, cur.Changed = h.Salt, h.Hash, h.Iter, false, s.wall()
+		cur.Salt, cur.Hash, cur.Iter, cur.MustChange, cur.Changed, cur.Epoch = h.Salt, h.Hash, h.Iter, false, s.wall(), epoch
 		s.dropAPITokens(name)
 		info = infoOf(cur)
 		return nil
@@ -807,6 +880,9 @@ func (s *Store) manageTarget(actor Principal, name string) (*user, error) {
 // ResetPassword sets a password for a user who forgot theirs: they must change it at the next login, their sessions and API tokens end
 // and the locks on the name are lifted.
 func (s *Store) ResetPassword(actor Principal, name, newPassword string) error {
+	if err := s.refuseOnStandby(); err != nil {
+		return err
+	}
 	if err := requireManage(actor); err != nil {
 		return err
 	}
@@ -817,6 +893,10 @@ func (s *Store) ResetPassword(actor Principal, name, newPassword string) error {
 	if err != nil {
 		return err
 	}
+	epoch, err := newEpoch()
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = s.change(func() error {
@@ -824,7 +904,7 @@ func (s *Store) ResetPassword(actor Principal, name, newPassword string) error {
 		if err != nil {
 			return err
 		}
-		cur.Salt, cur.Hash, cur.Iter, cur.MustChange, cur.Changed = h.Salt, h.Hash, h.Iter, true, s.wall()
+		cur.Salt, cur.Hash, cur.Iter, cur.MustChange, cur.Changed, cur.Epoch = h.Salt, h.Hash, h.Iter, true, s.wall(), epoch
 		s.dropAPITokens(name)
 		return nil
 	})
@@ -855,6 +935,9 @@ func (s *Store) admins() int {
 // SetRole changes a user's role. The actor must hold both the user's present role and the new one; the last administrator cannot be
 // demoted; the API tokens the new role no longer includes end.
 func (s *Store) SetRole(actor Principal, name string, role Role) error {
+	if err := s.refuseOnStandby(); err != nil {
+		return err
+	}
 	if !role.Valid() {
 		return invalid("unknown role %q", role)
 	}
@@ -883,6 +966,9 @@ func (s *Store) SetRole(actor Principal, name string, role Role) error {
 
 // DeleteUser removes a user with their tokens and sessions. The actor must hold the user's role; the last administrator stays.
 func (s *Store) DeleteUser(actor Principal, name string) error {
+	if err := s.refuseOnStandby(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.change(func() error {
@@ -957,8 +1043,13 @@ func (s *Store) startSession(name string, ext *External) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, ok := s.users[name]; !ok && ext == nil {
+	u, ok := s.users[name]
+	if !ok && ext == nil {
 		return "", ErrNotFound
+	}
+	epoch := ""
+	if u != nil && ext == nil {
+		epoch = u.Epoch
 	}
 	now := s.now()
 	for k, se := range s.sessions {
@@ -994,7 +1085,7 @@ func (s *Store) startSession(name string, ext *External) (string, error) {
 		dropOldest(func(*session) bool { return true })
 	}
 	s.nextSeq++
-	s.sessions[h] = &session{user: name, seq: s.nextSeq, expires: s.wall().Add(SessionTTL), ext: ext}
+	s.sessions[h] = &session{user: name, seq: s.nextSeq, expires: s.wall().Add(SessionTTL), ext: ext, epoch: epoch, pending: true}
 	return tok, nil
 }
 
@@ -1002,13 +1093,21 @@ func (s *Store) startSession(name string, ext *External) (string, error) {
 func (s *Store) Logout(token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.sessions, hashToken(token))
+	h := hashToken(token)
+	if se, ok := s.sessions[h]; ok {
+		s.revoked[h] = se.expires // a session of the active node that ends here must not come back with its next document
+		s.pruneRevoked()
+	}
+	delete(s.sessions, h)
 	return nil
 }
 
 // IssueAPIToken makes a long-lived token for automation, owned by a user, with a role no higher than the actor's or the owner's and a
 // lifetime of at most MaxAPITokenTTL. The token is returned once; only its hash is kept. Expired tokens are dropped first.
 func (s *Store) IssueAPIToken(actor Principal, owner, name string, role Role, ttl time.Duration) (string, TokenInfo, error) {
+	if err := s.refuseOnStandby(); err != nil {
+		return "", TokenInfo{}, err
+	}
 	if err := requireManage(actor); err != nil {
 		return "", TokenInfo{}, err
 	}
@@ -1056,6 +1155,9 @@ func (s *Store) IssueAPIToken(actor Principal, owner, name string, role Role, tt
 		if n >= MaxTokensPerUser {
 			return invalid("a user has at most %d API tokens", MaxTokensPerUser)
 		}
+		if len(s.tokens) >= MaxSyncTokens {
+			return invalid("there are at most %d API tokens", MaxSyncTokens)
+		}
 		t := &apiToken{ID: hex.EncodeToString(idRaw), Name: name, Owner: owner, Role: role, Hash: h, Created: now, Expires: now.Add(ttl)}
 		s.tokens[h] = t
 		info = tokenInfo(t)
@@ -1091,6 +1193,9 @@ func (s *Store) Tokens(actor Principal, owner string) ([]TokenInfo, error) {
 
 // RevokeToken ends an API token by its id (every token that has it).
 func (s *Store) RevokeToken(actor Principal, id string) error {
+	if err := s.refuseOnStandby(); err != nil {
+		return err
+	}
 	if err := requireManage(actor); err != nil {
 		return err
 	}
@@ -1135,7 +1240,7 @@ func (s *Store) Authenticate(token string) (Principal, error) {
 			return Principal{Name: se.ext.Name, Role: se.ext.Role, Kind: "session", Realm: se.ext.Realm}, nil
 		}
 		u, ok := s.users[se.user]
-		if !ok {
+		if !ok || u.Epoch != se.epoch { // the user is gone, or has another password or is another user of the same name
 			delete(s.sessions, h)
 			return Principal{}, ErrInvalidToken
 		}

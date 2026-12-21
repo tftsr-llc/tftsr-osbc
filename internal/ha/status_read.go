@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 )
@@ -55,6 +57,9 @@ func ManagedIDs() []string { return append(append([]string(nil), haAlarmIDs...),
 type NodeStatus struct {
 	Role string
 	Term uint64
+	// Pair is the pair as the node saw it, when the file says (a service of an older version does not) and is fresh enough for the role to be believed: nil
+	// otherwise.
+	Pair *PairStatus
 }
 
 // ReadStatus reads the conditions the HA service published: a plain file that only its owner can write (a link is not followed, a pipe is not waited for), one
@@ -118,7 +123,7 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 	if len(b) > maxStatusBytes {
 		return NodeStatus{}, nil, errors.New("ha: the status file is too big")
 	}
-	if err := exactKeys(b, "time", "conditions", "role", "term"); err != nil {
+	if err := exactKeys(b, "time", "conditions", "role", "term", "pair"); err != nil {
 		return NodeStatus{}, nil, err
 	}
 	var st struct {
@@ -126,6 +131,7 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 		Conditions *[]alarm.Condition `json:"conditions"`
 		Role       *string            `json:"role"`
 		Term       *uint64            `json:"term"`
+		Pair       *PairStatus        `json:"pair"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -168,6 +174,21 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 			ns = NodeStatus{Role: "unknown"} // a role that is not fresh is not one
 		}
 	}
+	if st.Pair != nil {
+		if err := checkPair(st.Pair); err != nil {
+			return NodeStatus{}, nil, err
+		}
+		if ns.Role != "unknown" { // the pair is believed as long as the role is
+			age := max(0, now.Sub(*st.Time)).Milliseconds()
+			for i := range st.Pair.Peer.Paths {
+				if ms := st.Pair.Peer.Paths[i].HeardAgoMS; ms != nil {
+					v := *ms + age // the file was written a moment ago: what it says is that much older now
+					st.Pair.Peer.Paths[i].HeardAgoMS = &v
+				}
+			}
+			ns.Pair = st.Pair
+		}
+	}
 	return ns, *st.Conditions, nil
 }
 
@@ -201,6 +222,54 @@ func exactKeys(b []byte, allowed ...string) error {
 		if err := dec.Decode(&skip); err != nil {
 			return errors.New("ha: the status file is damaged")
 		}
+	}
+	return nil
+}
+
+const (
+	maxPairAgoMS  = int64(1) << 40 // about 35 years: a bound, not an age anyone sees
+	maxPairReason = 300
+)
+
+// checkPair refuses a pair status that the service does not write: each word is one of its words, the paths are the two it has, the times and the reason are
+// bounded, so that a file that was tampered with cannot put anything else on the screen of an operator.
+func checkPair(p *PairStatus) error {
+	bad := func(what string) error {
+		return errors.New("ha: the status file has a pair status that is not right: " + what)
+	}
+	if !slices.Contains([]string{"active", "standby", "unknown"}, p.Peer.Role) {
+		return bad("the role of the peer")
+	}
+	if !slices.Contains([]string{"yes", "no", "unknown"}, p.Peer.Quiesced) {
+		return bad("the quiesce state of the peer")
+	}
+	if len(p.Peer.Paths) > 2 {
+		return bad("too many paths")
+	}
+	seen := map[string]bool{}
+	for _, pp := range p.Peer.Paths {
+		if (pp.Name != "link" && pp.Name != "second") || seen[pp.Name] {
+			return bad("a path")
+		}
+		seen[pp.Name] = true
+		if pp.HeardAgoMS != nil && (*pp.HeardAgoMS < 0 || *pp.HeardAgoMS > maxPairAgoMS) {
+			return bad("the age of a heartbeat")
+		}
+	}
+	switch p.Switchover.State {
+	case "idle":
+		if p.Switchover.Since != nil {
+			return bad("an idle switchover has no time")
+		}
+	case "in_progress", "failed":
+		if p.Switchover.Since == nil {
+			return bad("a switchover with no time")
+		}
+	default:
+		return bad("the switchover")
+	}
+	if c := p.LastChange; c != nil && (c.Time.IsZero() || len(c.Reason) > maxPairReason || strings.ContainsFunc(c.Reason, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })) {
+		return bad("the last change")
 	}
 	return nil
 }

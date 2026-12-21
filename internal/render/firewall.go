@@ -49,7 +49,7 @@ func Firewall(c config.Config) string {
 	// before the established rule: a session that was open when the sources changed is not kept by it
 	for _, l := range c.Interfaces {
 		if l.Role == config.RoleManagement {
-			for _, r := range managementGuards(l) {
+			for _, r := range managementGuards(c, l) {
 				b.WriteString("\t\t" + r + "\n")
 			}
 		}
@@ -109,7 +109,7 @@ func Firewall(c config.Config) string {
 }
 
 // managementGuards drop, without looking at the connection's state, what reaches the management ports of the link from a source that is not allowed.
-func managementGuards(l config.Interface) []string {
+func managementGuards(c config.Config, l config.Interface) []string {
 	ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
 	var own4, own6, s4, s6 []string
 	for _, a := range l.Addresses {
@@ -119,6 +119,13 @@ func managementGuards(l config.Interface) []string {
 			} else {
 				own6 = append(own6, p.Addr().String())
 			}
+		}
+	}
+	for _, s := range c.VirtualAddresses(l) { // the management address of the pair is the link's own on the active node: the same sources, no others
+		if a, err := netip.ParseAddr(s); err == nil && a.Is4() {
+			own4 = append(own4, s)
+		} else if err == nil {
+			own6 = append(own6, s)
 		}
 	}
 	for _, p := range l.ManagementSources() {

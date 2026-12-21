@@ -159,6 +159,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if sf, ok := w.Alarms.(*StatusFile); ok && sf.State == nil {
 		sf.State = n.State // the status file says what the node is, not only what is wrong with it
 	}
+	if sf, ok := w.Alarms.(*StatusFile); ok && sf.Pair == nil {
+		sf.Pair = func() *PairStatus { p := n.Pair(); return &p } // and how it sees its peer
+	}
 	svc := &Service{Node: n, Runner: r, Tick: rt.Heartbeat(), Logf: w.Logf}
 	if pw, err := SessionPassword(w.Key); err == nil { // the key was checked by the tracker, so this holds
 		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw}
@@ -167,10 +170,13 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if w.Relay != nil {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),
 			Peer: netip.AddrPortFrom(rt.Link.Peer, config.HASyncPort), Local: rt.Link.Local, OutSocket: w.Relay.OutSocket, InSocket: w.Relay.InSocket,
-			APIUID: w.Relay.APIUID, Logf: w.Logf}
+			APIUID: w.Relay.APIUID, Logf: w.Logf, OnSwitchRequest: n.RequestSwitchoverFromPeer}
 	}
 	if w.Control != nil {
 		svc.Control = &Control{Socket: w.Control.Socket, UID: w.Control.UID, Node: n, Logf: w.Logf}
+		if svc.Relay != nil {
+			svc.Control.Forward = svc.Relay.AskPeerSwitch
+		}
 	}
 	return svc, cs, nil
 }

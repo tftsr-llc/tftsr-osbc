@@ -24,12 +24,21 @@ type ControlSetup struct {
 // SwitchNode is the part of a node the control socket uses.
 type SwitchNode interface{ RequestSwitchover() error }
 
+// roleReader is what a node can also say of itself: its role and whether it is quiesced.
+type roleReader interface{ State() State }
+
+// forwardWait is how long a standby waits for the active node's answer to the request it forwards (less than the time the socket gives a request).
+const forwardWait = 8 * time.Second
+
 // Control serves the socket.
 type Control struct {
 	Socket string
 	UID    int
 	Node   SwitchNode
-	Logf   func(format string, args ...any)
+	// Forward, when set, is what a standby does with the request: it asks the active node, over the link of the pair, to hand the role to it. Without it a
+	// standby answers as the node itself does (it is not the active node).
+	Forward func(ctx context.Context) error
+	Logf    func(format string, args ...any)
 }
 
 // Run serves until ctx is done. The socket is removed when it ends.
@@ -43,9 +52,22 @@ func (c *Control) Run(ctx context.Context) error {
 	}
 	defer func() { _ = os.Remove(c.Socket) }()
 	s := &LocalServer{UID: c.UID, Logf: c.Logf, HandleTimeout: 10 * time.Second,
-		Handle: func(_ context.Context, req []byte) ([]byte, error) {
+		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
 			if string(req) != ctlSwitchover {
 				return nil, errors.New("the request is not one this socket takes")
+			}
+			if rr, ok := c.Node.(roleReader); ok && c.Forward != nil {
+				if st := rr.State(); st.Role == Standby {
+					if st.Quiesced {
+						return nil, errors.New("this standby is quiesced: resume it first, then ask the pair to switch over to it")
+					}
+					fctx, cancel := context.WithTimeout(ctx, forwardWait)
+					defer cancel()
+					if err := c.Forward(fctx); err != nil {
+						return nil, err
+					}
+					return []byte("asked"), nil
+				}
 			}
 			if err := c.Node.RequestSwitchover(); err != nil {
 				return nil, err

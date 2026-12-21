@@ -4,6 +4,9 @@ package api
 
 import (
 	"net/http"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 
@@ -15,10 +18,92 @@ type ServiceView struct {
 	State string `json:"state"`
 }
 
-// HAView is the node's place in its pair. Role is "active", "standby", another role the HA service gave, or "unknown" when it cannot be read now.
+// HAView is the node's place in its pair and the pair's state as this node sees it. A node that is not in a pair has only Configured (false). Role is "active",
+// "standby", another role the HA service gave, or "unknown" when it cannot be read now. Whatever the node cannot say now (the status of the HA service is old or
+// cannot be read) is "unknown" or empty here, and never made up: the configuration's own values (the addresses, the policy) are always given.
 type HAView struct {
 	Configured bool   `json:"configured"`
 	Role       string `json:"role,omitempty"`
+	// NodeID is this node's id in the pair (1 or 2), Term the term it has (0 when unknown).
+	NodeID *int    `json:"node_id,omitempty"`
+	Term   *uint64 `json:"term,omitempty"`
+	// ThisNode is what this node takes: whether it takes calls and whether an operator quiesced it.
+	ThisNode *HAThisNode `json:"this_node,omitempty"`
+	// Peer is the other node as this node hears it.
+	Peer *HAPeer `json:"peer,omitempty"`
+	// VIPs are the pair's service virtual addresses, ManagementVIP its management address (absent when it has none). HoldsVIPs says this node holds them: it is
+	// the active node (as the HA service decided; it is false when that is not known).
+	VIPs          []string `json:"vips,omitempty"`
+	ManagementVIP string   `json:"management_vip,omitempty"`
+	HoldsVIPs     *bool    `json:"holds_vips,omitempty"`
+	// Fence is how the peer is powered off before this node takes over; OnFenceFailure ("hold" or "promote") what it does when it cannot.
+	Fence          *HAFence `json:"fence,omitempty"`
+	OnFenceFailure string   `json:"on_fence_failure,omitempty"`
+	// Switchover is the operator's request to hand the role over: idle, in_progress or failed (idle too when the status is not known). Since is when it was
+	// asked, or when it ended without a hand-over.
+	Switchover *HASwitchover `json:"switchover,omitempty"`
+	// LastChange is the last change of role this node saw since its HA service started; absent when there was none.
+	LastChange *HAChange `json:"last_change,omitempty"`
+}
+
+// HAThisNode is what this node takes: TakingCalls is yes, no or unknown (as the overview's own), Quiesced whether an operator quiesced it.
+type HAThisNode struct {
+	TakingCalls string `json:"taking_calls"`
+	Quiesced    bool   `json:"quiesced"`
+}
+
+// HAPeer is the other node of the pair. State is online (both heartbeat paths are alive), degraded (one is), offline (none is) or unknown (the status is not
+// known). Role is active, standby or unknown (a peer that is not heard, or is only taking over). TakingCalls is "no" for a peer that is quiesced, "yes" for one
+// that is heard and is not, and "unknown" when that is not known (it is the quiesce state that is meant, not the state of its signalling service).
+type HAPeer struct {
+	Address     string       `json:"address"`
+	State       string       `json:"state"`
+	Paths       []HAPathView `json:"paths"`
+	Role        string       `json:"role"`
+	TakingCalls string       `json:"taking_calls"`
+	Quiesced    bool         `json:"quiesced"`
+}
+
+// HAPathView is one heartbeat path: "link" (the HA link) or "second" (the management network), whether it is alive, and how long ago a heartbeat last arrived on
+// it (absent when none has since the peer's process began).
+type HAPathView struct {
+	Name        string `json:"name"`
+	Up          bool   `json:"up"`
+	LastHeardMS *int64 `json:"last_heard_ms,omitempty"`
+}
+
+// HAFence says whether a way to power the peer off is configured, and which.
+type HAFence struct {
+	Configured bool   `json:"configured"`
+	Method     string `json:"method,omitempty"`
+}
+
+// HASwitchover is the state of the operator's request for a switchover.
+type HASwitchover struct {
+	State string     `json:"state"`
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// HAChange is the last change of role.
+type HAChange struct {
+	Time   time.Time `json:"time"`
+	Reason string    `json:"reason"`
+}
+
+// HAInfo is what the host gives the overview of the pair: the configuration's values and the status of the HA service. Configured false is a node that is not in
+// a pair. Role is "unknown" and Pair nil when the status cannot be read or is old.
+type HAInfo struct {
+	Configured      bool
+	NodeID          int
+	Role            string
+	Term            uint64
+	PeerAddress     string
+	VIPs            []string
+	ManagementVIP   string
+	FenceConfigured bool
+	FenceMethod     string
+	OnFenceFailure  string
+	Pair            *ha.PairStatus
 }
 
 // OverviewResponse is the state of this node at a glance, for the dashboard: what is running, whether it takes calls, how many are up, how full it is, and its
@@ -97,8 +182,64 @@ func (s *Server) overview(*Call) (any, error) {
 			}
 		}
 	}
+	if s.deps.HAInfo != nil {
+		if info := s.deps.HAInfo(); info.Configured {
+			fillHA(&out, info)
+		}
+	}
 	if s.deps.Alarms != nil {
 		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
 	return out, nil
+}
+
+// fillHA puts the pair into the overview: the configuration's values as they are, the status as the HA service published it, and "unknown" where there is none.
+func fillHA(out *OverviewResponse, in HAInfo) {
+	h := &out.HA
+	h.Configured = true
+	h.Role = in.Role
+	if h.Role == "" {
+		h.Role = "unknown"
+	}
+	id, term := in.NodeID, in.Term
+	h.NodeID, h.Term = &id, &term
+	holds := h.Role == "active"
+	h.HoldsVIPs = &holds
+	h.VIPs, h.ManagementVIP = append([]string(nil), in.VIPs...), in.ManagementVIP
+	h.Fence = &HAFence{Configured: in.FenceConfigured, Method: in.FenceMethod}
+	h.OnFenceFailure = in.OnFenceFailure
+	h.ThisNode = &HAThisNode{TakingCalls: out.TakingCalls, Quiesced: out.RefusingCode != nil}
+	peer := &HAPeer{Address: in.PeerAddress, State: "unknown", Paths: []HAPathView{}, Role: "unknown", TakingCalls: "unknown"}
+	h.Peer = peer
+	h.Switchover = &HASwitchover{State: "idle"}
+	if p := in.Pair; p != nil {
+		h.ThisNode.Quiesced = h.ThisNode.Quiesced || p.Quiesced
+		peer.Role = p.Peer.Role
+		switch p.Peer.Quiesced {
+		case "yes":
+			peer.Quiesced, peer.TakingCalls = true, "no"
+		case "no":
+			peer.TakingCalls = "yes"
+		}
+		up := 0
+		for _, pp := range p.Peer.Paths {
+			peer.Paths = append(peer.Paths, HAPathView{Name: pp.Name, Up: pp.Up, LastHeardMS: pp.HeardAgoMS})
+			if pp.Up {
+				up++
+			}
+		}
+		switch {
+		case len(p.Peer.Paths) == 0:
+		case up == len(p.Peer.Paths):
+			peer.State = "online"
+		case up == 0:
+			peer.State = "offline"
+		default:
+			peer.State = "degraded"
+		}
+		h.Switchover = &HASwitchover{State: p.Switchover.State, Since: p.Switchover.Since}
+		if c := p.LastChange; c != nil {
+			h.LastChange = &HAChange{Time: c.Time, Reason: c.Reason}
+		}
+	}
 }

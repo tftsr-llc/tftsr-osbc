@@ -168,7 +168,7 @@ Permissions: reading is `config.read` (viewer), editing `config.edit` (operator)
 ## Resources
 
 Errors are `{"error": {"code": "...", "message": "..."}}` with the status that fits (400 invalid, 401 unauthorized, 403 forbidden,
-404 not_found, 409 exists or last_admin, 413 too_large, 415 unsupported_media_type, 429 locked, too_soon or rate_limited, 503 audit_unavailable). A request
+404 not_found, 409 exists, last_admin or standby, 413 too_large, 415 unsupported_media_type, 429 locked, too_soon or rate_limited, 503 audit_unavailable). A request
 body must be `application/json`, at most 1 MiB, one value, with no unknown field. Every response is `no-store`, `nosniff`, `Strict-Transport-Security` (one year, subdomains too), with a
 `default-src 'none'` content security policy. **Changes are limited per credential**: each session (of an account) and each API token may make 30 changes (every request that is not a read, except a logout, the revocation of a token and the login, which has its own limits) at once and then one more every second; the next is refused with 429 `rate_limited` and `Retry-After`, and the refusal is audited (within the budget of refusals). Reads are not counted, and one credential's changes do not use up another's (a leaked API token cannot starve its owner's session or its own revocation). The routes are in one table in `internal/api/routes.go`; the OpenAPI document served at
 `/v1/openapi.json` is generated from it, and tests walk the table: every route that needs a token refuses an anonymous request, every route
@@ -186,16 +186,17 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/sso/ldap/login` | nothing | `{username, password}` as `login`, checked at the directory: 401 `invalid_credentials`, 403 `no_role`, 429 `locked` (counted like local logins), 503 `sso_unavailable`, 404 when LDAP is off; audited |
 | `GET /v1/sso/settings`, `PUT /v1/sso/settings`, `POST /v1/sso/test` | `sso.manage` (admin) | the settings (`oidc`, `ldap`, `secret_dir`; secrets are file names only, a field that is not a setting is refused), replaced as a whole (ends the sessions of single sign-on; 400 `invalid` names the mistake); `test` with `{provider: oidc or ldap}` gives `{ok, message}` without logging anyone in; all audited. See [SSO.md](SSO.md) |
 | `POST /v1/password` | a session token (also while the password must be changed) | `{old_password, new_password}` gives a new session; ends the user's other sessions and API tokens |
+| `GET /v1/overview` | `status.read` | the state of this node at a glance: `signalling`, `media_relay`, `calls`, `taking_calls`, `refusing_code`, `memory_percent`, `ports_percent`, `alarms` and `ha`. `ha` is `{"configured": false}` on a node that is not in a pair; in a pair it is the whole pair as this node sees it (see below). |
 | `GET /v1/status` | `status.read` | version and time, the host license (`license`, when known: `state` free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked, `edition`, `max_sessions` or `unlimited`, dates, `updates_until` and a `notice` for the states that need one, and `time_sources` (`state` unexpected, missing or not_checked, and `offending`, the directives of the chrony configuration that name a source that is not allowed; present only for a license that depends on the clock, and only when something is wrong), `clock` (`mode` ok, rollback or locked, `behind_seconds`, `grace_used_seconds`, `since`, `grace_ends`, `tampered`, `no_lock` (the clock decides no licensed feature on this host, because the license is perpetual or there is nothing licensed to take: nothing is switched off, and there is no `grace_ends`), `acked_at`, `acked_by`; present while the clock is not fine or was acknowledged; see [LICENSING.md](LICENSING.md#clock-rollback))), audit forwarding and rotation, and `source` (`source.license` `AGPL-3.0-only` and `source.url`, as `GET /v1/source` gives it) |
 | `POST /v1/license/clock/ack` | `license.manage` (admin) | asks for a clock rollback (or a lock, or a grace that was used) to be acknowledged (202); 409 `nothing_to_acknowledge` when the clock is fine and no grace is used, 404 when the host has no guard, 503 `license_state_unknown` while the published license state is stale or missing, 429 within 30 s of the last request; audited with the mode and `behind_seconds`; carried out within a minute by the root publisher |
-| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | the list has `users` and `external` (users of single sign-on seen since the service started, with `realm`, `role` and `role_source`); a name with a colon is an external user: 409 `external_user` |
+| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{name}`, `POST /v1/users/{name}/reset`, `DELETE /v1/users/{name}` | `users.manage` | the list has `users` and `external` (users of single sign-on seen since the service started, with `realm`, `role` and `role_source`); a name with a colon is an external user: 409 `external_user`; on the standby of a pair every change here, the token routes and `POST /v1/password` answer 409 `standby` (users, passwords and tokens are the active node's and are replicated to the standby with the login sessions, so a token works on both nodes: see [HA-REPLICATION.md](HA-REPLICATION.md)) |
 | `GET /v1/tokens`, `POST /v1/tokens`, `DELETE /v1/tokens/{id}` | `users.manage` | a token is shown once, at creation |
 | `GET /v1/metrics` | `status.read` | the state of the SBC as Prometheus metrics (text, not JSON); see [MONITORING.md](MONITORING.md) |
 | `GET /v1/maintenance` | `maintenance.read` (every role) | whether the SBC is quiesced: `state` (`in-service`, `quiescing`, `drained`, `not-in-effect`), `code`, `since`, `calls` (absent when not known), `checked_at`, `detail`; 404 on a host without maintenance (with a helper that cannot be asked, the state is still shown and quiesce and cancel answer 404); see [MAINTENANCE.md](MAINTENANCE.md) |
 | `POST /v1/maintenance/quiesce` | `maintenance.manage` (admin) | refuses new calls, **emergency calls included**, with `code` (480, 486, 488, 500, 502, 503, 504; default 503; 422 otherwise); calls that are up go on; 409 `refused` on a node of a pair, 409 `busy` while another maintenance request is handled, 500 when the signalling service does not confirm (the quiesce is then not made); audited |
 | `POST /v1/maintenance/force` | `maintenance.manage` (admin) | ends the calls that are left of a quiesce, **emergency calls included**; `confirm` must be `END ALL CALLS` (422 otherwise); 409 `refused` unless the SBC is quiesced; 500 `failed` when calls are still there at the end of the run (run it again) or cannot be listed; audited with the number of calls last counted |
 | `POST /v1/maintenance/cancel` | `maintenance.manage` (admin) | takes calls again; audited, and never held up by the write limit or by an audit log that cannot take records (so a full disk cannot keep the SBC refusing calls); 504 `timeout` when the helper does not answer, saying whether the request may still be carried out |
-| `POST /v1/ha/switchover` | `maintenance.manage` (admin) | asks the active node of a pair to hand the role to its standby: the standby must be seen on both heartbeat paths, say it is ready and reach the gateway; 200 `{"state":"asked"}` (the hand-over follows within a few heartbeats: look at the status of the pair), 409 `refused` with the node's reason, 404 `not_available` on a host that is not a node of a pair, 503 `unavailable` when the HA service cannot be reached; audited. Calls up at that moment are not kept (calls are not replicated yet) |
+| `POST /v1/ha/switchover` | `maintenance.manage` (admin) | makes the pair switch over, from either node. On the active node it hands the role to its standby; on the standby the node's HA service asks the active node (over the authenticated link of the pair) to hand the role to this node, and the active node checks the preconditions. The standby must be seen on both heartbeat paths, say it is ready and reach the gateway; 200 `{"state":"asked"}` (the hand-over follows within a few heartbeats: look at the status of the pair), 409 `refused` with the node's reason, 404 `not_available` on a host that is not a node of a pair, 503 `unavailable` when the HA service cannot be reached (also when the other node does not answer); audited with the caller, the node's role and, on a standby, that it was forwarded. Poll `/v1/overview` (`ha.role`, `ha.switchover.state`) for the outcome. Calls up at that moment are not kept (calls are not replicated yet) |
 | `GET /v1/recordings` | `recordings.read` (operator, admin) | the calls held by the recording client (`call_id`, `recording`, `servers`, `since`, `emergency`); 404 `not_available` without a `siprec` section; see [SIPREC.md](SIPREC.md) |
 | `POST /v1/recordings` | `recordings.manage` (admin) | records an answered call by its Call-ID (`call_id`); a call that is already recorded is not recorded again; an emergency call goes on, unrecorded, when no server answers (`recording: false`, alarm `siprec.unrecorded`); 404 `no_call`, 502 `no_server`, 429 `limit`, 503 `unavailable`, 422 for a Call-ID that is not usable; audited |
 | `DELETE /v1/recordings/{call_id}` | `recordings.manage` (admin) | ends the recording; the call goes on; 404 `not_recorded`; audited |
@@ -248,3 +249,40 @@ Each is an audit record (`cli.users.*`, by `host:<user>`), and the user must cha
 3. `internal/api`, `cmd/osbc-api`: the route table, OpenAPI generation, the HTTPS server, login, users, tokens, audit, status (done).
 4. The configuration transactions (candidate, diff, commit with rollback, commit-confirm) as routes of the same table (done).
 5. The CLI (`osbc-cli`) and the GUI are clients of this API; each is its own milestone.
+
+
+## The pair in `GET /v1/overview`
+
+`ha` of a node in a pair (every field is there unless noted; a value the node cannot say is `"unknown"`, never made up, and a status of the HA service that is old or cannot be read gives unknown values with the configuration's own values still in place; it never fails the overview):
+
+```json
+"ha": {
+  "configured": true,
+  "role": "active",
+  "node_id": 1,
+  "term": 7,
+  "this_node": {"taking_calls": "yes", "quiesced": false},
+  "peer": {
+    "address": "172.16.0.2",
+    "state": "online",
+    "paths": [{"name": "link", "up": true, "last_heard_ms": 120}, {"name": "second", "up": true, "last_heard_ms": 480}],
+    "role": "standby",
+    "taking_calls": "yes",
+    "quiesced": false
+  },
+  "vips": ["192.0.2.20/24"],
+  "management_vip": "10.0.0.20/24",
+  "holds_vips": true,
+  "fence": {"configured": true, "method": "redfish"},
+  "on_fence_failure": "hold",
+  "switchover": {"state": "idle"},
+  "last_change": {"time": "2026-12-20T10:00:00Z", "reason": "this node became active: the peer is silent and was fenced"}
+}
+```
+
+- `role`: `active`, `standby`, `promoting` (fencing the peer before it takes over), or `unknown` (the status is old or cannot be read). `term` is 0 when unknown.
+- `this_node.taking_calls` is the overview's own `taking_calls`; `quiesced` is true when an operator quiesced this node (the signalling service refuses new calls, or the HA service says so).
+- `peer.state`: `online` (both heartbeat paths are alive), `degraded` (one is), `offline` (none is), `unknown` (the status is not known). `paths` are the HA link (`link`) and the second path on the management network (`second`): `up` is a round trip proved within the dead time, `last_heard_ms` how long ago a heartbeat last arrived (absent when none has since the peer's process began). `peer.role` is `active`, `standby` or `unknown` (a peer that is not heard, or is only taking over). `peer.quiesced` comes in the peer's heartbeat (authenticated with the pair's key); `peer.taking_calls` is `no` for a quiesced peer, `yes` for one that is heard and is not, and `unknown` when that is not known (a peer of an older version does not say; it is the quiesce state that is meant, not the state of its signalling service). `peer.quiesced` is false when `taking_calls` is `unknown`.
+- `holds_vips` is true when this node is the active node (the node holds the service addresses and the management address then); false when it is not or that is not known. `management_vip` is absent when the pair has none.
+- `switchover.state`: `idle` (also when not known), `in_progress` (asked: the standby has not taken over yet; at most 30 s) or `failed` (the request ended with no hand-over; said for ten minutes), with `since`.
+- `last_change` is the last change of role this node made since its HA service started; absent when there was none (a node that has not changed role has nothing to say).

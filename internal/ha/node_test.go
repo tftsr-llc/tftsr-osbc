@@ -18,7 +18,10 @@ import (
 type fakePeers struct {
 	p           Peer
 	gatewayLost int
+	paths       [2]PathView
 }
+
+func (f *fakePeers) Paths(time.Time) [2]PathView { return f.paths }
 
 func (f *fakePeers) Peer(time.Time) Peer { return f.p }
 func (f *fakePeers) GatewayLost()        { f.gatewayLost++ }
@@ -1525,5 +1528,68 @@ func TestTheStatusIsWrittenBeforeAFenceStarts(t *testing.T) {
 	}
 	if before <= synced {
 		t.Errorf("no status was written before the fence: %d %d", before, synced)
+	}
+}
+
+func TestAPeersSwitchoverRequestIsHonouredByTheActiveNodeWithTheSamePreconditions(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	if err := r.n.RequestSwitchoverFromPeer(); err == nil {
+		t.Fatal("a node that has just become active took the request of its peer")
+	}
+	_ = r.step(switchCooldown + time.Second)
+	not := seenStandby()
+	not.Ready = false
+	r.peers.p = not
+	if err := r.n.RequestSwitchoverFromPeer(); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("a standby that is not ready: %v", err)
+	}
+	r.now = r.now.Add(switchPeerEvery)
+	r.peers.p = seenStandby()
+	if err := r.n.RequestSwitchoverFromPeer(); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.step(6 * time.Second)
+	if st := r.n.State(); st.Role != Standby || !st.HandedOver {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestAPeersSwitchoverRequestIsRefusedByAStandbyAndByAPeerThatClaimsTheRole(t *testing.T) {
+	r2 := newRig(t, 2)
+	r2.peers.p = seenStandby()
+	_ = r2.step(time.Second)
+	if err := r2.n.RequestSwitchoverFromPeer(); err == nil || !strings.Contains(err.Error(), "not the active") {
+		t.Errorf("standby asked by a standby: %v", err)
+	}
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	_ = r.step(switchCooldown + time.Second)
+	both := seenStandby()
+	both.Role = Active
+	r.peers.p = both
+	if err := r.n.RequestSwitchoverFromPeer(); err == nil || !strings.Contains(err.Error(), "not a standby") {
+		t.Errorf("a peer that says it is active: %v", err)
+	}
+}
+
+func TestPeerSwitchoverRequestsAreRateLimited(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	_ = r.step(switchCooldown + time.Second)
+	r.peers.p = Peer{} // refused for another reason, still counted
+	if err := r.n.RequestSwitchoverFromPeer(); err == nil {
+		t.Fatal("silent peer")
+	}
+	r.peers.p = seenStandby()
+	if err := r.n.RequestSwitchoverFromPeer(); err == nil || !strings.Contains(err.Error(), "a moment ago") {
+		t.Fatalf("a second request at once: %v", err)
+	}
+	r.now = r.now.Add(switchPeerEvery)
+	if err := r.n.RequestSwitchoverFromPeer(); err != nil {
+		t.Fatal(err)
 	}
 }

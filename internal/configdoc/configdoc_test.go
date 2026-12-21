@@ -66,8 +66,8 @@ func full() config.Config {
 		{Name: "eno4", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/30"}},
 	}
 	c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"},
-		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
-		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000"}} //nolint:gosec // a test value
+		VIPs: []string{"192.0.2.20/24", "2001:db8::20/64"}, ManagementVIP: "10.0.0.20/24", Gateway: "192.0.2.1", OnFenceFailure: "hold", HeartbeatMS: 500, DeadMS: 3000,
+		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000", CipherSuite: 3}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
@@ -474,6 +474,8 @@ var reviewedFileFields = map[string]bool{
 	"Config.Security.AllowClearSRTPKeys": true,
 	// public addresses of revocation lists: the validator refuses credentials, a query and a fragment, so nothing secret fits
 	"Config.TLSContexts.CRLURLs": true,
+	// the IPMI cipher suite number (3 or 17) of the fence, never key material
+	"Config.HA.Fence.CipherSuite": true,
 	// the OCSP responder's public address (the validator refuses credentials, a query and a fragment) and the file names of the peers' public certificates (the validator refuses a .key)
 	"Config.TLSContexts.OCSPURL":       true,
 	"Config.TLSContexts.OCSPCertFiles": true,
@@ -675,8 +677,8 @@ func TestTheFullSampleSetsEveryField(t *testing.T) {
 		}
 	}
 	walk(reflect.ValueOf(full()), "Config")
-	// the fence has two methods, and a configuration has one: full() is the ipmi one, the fields of redfish are covered by TestARedfishFenceRoundTrips
-	for _, f := range []string{"SystemID", "SystemUUID", "Port", "CAFile"} {
+	// the fence has three methods, and a configuration has one: full() is the ipmi one, the fields of redfish and proxmox are covered by TestARedfishFenceRoundTrips and TestAProxmoxFenceRoundTrips
+	for _, f := range []string{"SystemID", "SystemUUID", "Port", "CAFile", "Node", "VMID"} {
 		delete(seen, "Config.HA.Fence."+f)
 	}
 	for p := range seen {
@@ -1056,5 +1058,42 @@ func TestARedfishFenceRoundTrips(t *testing.T) {
 	}
 	if !reflect.DeepEqual(res.Config.HA.Fence, c.HA.Fence) {
 		t.Errorf("%+v", res.Config.HA.Fence)
+	}
+}
+
+// The golden document of the format before the management address of a pair existed still imports, and leaves it empty.
+func TestAnExportMadeBeforeTheManagementVIPStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_mgmtvip.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.HA == nil || res.Config.HA.ManagementVIP != "" {
+		t.Fatalf("%v %+v", err, res.Config.HA)
+	}
+}
+
+func TestAProxmoxFenceRoundTrips(t *testing.T) {
+	c := full()
+	c.HA.Fence = &config.HAFence{Method: "proxmox", Address: c.HA.Fence.Address, Port: 8006, Node: "pve1", VMID: 101, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/pve.cred", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/ca.pem"} //nolint:gosec // a test value
+	doc := mustExport(t, c, nil)
+	res, err := Import(doc, full(), ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Config.HA.Fence, c.HA.Fence) {
+		t.Errorf("%+v", res.Config.HA.Fence)
+	}
+}
+
+// The golden document of the format before the IPMI cipher suite of the fence existed still imports, and leaves it at the default.
+func TestAnExportMadeBeforeTheCipherSuiteStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_cipher.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.HA == nil || res.Config.HA.Fence == nil || res.Config.HA.Fence.CipherSuite != 0 {
+		t.Fatalf("%v %+v", err, res.Config.HA)
 	}
 }

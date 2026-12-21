@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -40,6 +41,11 @@ type BMCGUIDResponse struct {
 	GUID string `json:"guid"`
 }
 
+// SystemUUIDResponse is the SMBIOS system UUID of this host, to be given to the other node of a pair (ha.fence.system_uuid, methods redfish and proxmox).
+type SystemUUIDResponse struct {
+	UUID string `json:"uuid"`
+}
+
 // HostInterface is a network link of this host, for the choice of a name in the configuration.
 type HostInterface struct {
 	Name      string   `json:"name"`
@@ -55,7 +61,7 @@ type HostInterfacesResponse struct {
 }
 
 // fileAreaDirs is the folder of each area on the host, for the check that a file is named by the configuration.
-var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha", filesweb.AreaChannels: "/etc/osbc-api"}
+var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha", filesweb.AreaChannels: "/etc/osbc-api", filesweb.AreaCapture: "/etc/osbc-capture", filesweb.AreaSSO: "/etc/osbc-api/sso"}
 
 func (s *Server) filesRoutes() []Route {
 	perm := auth.PermFiles
@@ -68,6 +74,8 @@ func (s *Server) filesRoutes() []Route {
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.filesDelete},
 		{Method: http.MethodGet, Path: "/v1/host/bmc-guid", OperationID: "hostinfo.bmcguid", Summary: "The system GUID of this node's BMC (what the other node of a pair needs in ha.fence.system_guid)",
 			Auth: AuthPermission, Permission: perm, Response: BMCGUIDResponse{}, Handler: s.bmcGUID},
+		{Method: http.MethodGet, Path: "/v1/host/system-uuid", OperationID: "hostinfo.systemuuid", Summary: "The SMBIOS system UUID of this host (what the other node of a pair needs in ha.fence.system_uuid with the redfish or proxmox method)",
+			Auth: AuthPermission, Permission: perm, Response: SystemUUIDResponse{}, Handler: s.systemUUID},
 		{Method: http.MethodGet, Path: "/v1/channels", OperationID: "channels.get", Summary: "Where alarms and metrics are sent (syslog, webhook, InfluxDB, OpenTelemetry, SNMPv3): the channels file",
 			Auth: AuthPermission, Permission: perm, Response: alarm.ChannelsFile{}, Handler: s.channelsGet},
 		{Method: http.MethodPut, Path: "/v1/channels", OperationID: "channels.put", Summary: "Replace the channels file; it is checked and built as the service builds it at its start, and takes effect when the service is restarted",
@@ -108,7 +116,7 @@ func (s *Server) askHelper(req filesweb.Request) (filesweb.Result, error) {
 }
 
 func validArea(a string) bool {
-	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels
+	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels || a == filesweb.AreaCapture || a == filesweb.AreaSSO
 }
 
 func (s *Server) filesList(*Call) (any, error) {
@@ -125,7 +133,7 @@ func (s *Server) filesList(*Call) (any, error) {
 func (s *Server) filesPut(c *Call) (any, error) {
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
-		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls or ha")
+		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
 	}
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
@@ -136,14 +144,15 @@ func (s *Server) filesPut(c *Call) (any, error) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the content is not base64")
 	}
 	c.Target(area + "/" + name)
+	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpPut, Area: area, Name: name, Content: raw}); err != nil {
+		return nil, err
+	}
 	if isCertificateName(area, name) {
-		// a hash says which certificate it was; it is not kept for a password (one that is guessed can be checked against it) or for a key
+		// a hash says which certificate it was; it is noted only once the helper has proved the file is one (a refused file may be a password, which a hash
+		// would let someone check a guess against), and never for a key
 		sum := sha256.Sum256(raw)
 		c.Note("sha256", hex.EncodeToString(sum[:]))
 		c.Note("size", itoa(len(raw)))
-	}
-	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpPut, Area: area, Name: name, Content: raw}); err != nil {
-		return nil, err
 	}
 	return nil, nil
 }
@@ -151,7 +160,7 @@ func (s *Server) filesPut(c *Call) (any, error) {
 func (s *Server) filesDelete(c *Call) (any, error) {
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
-		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls or ha")
+		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
 	}
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
@@ -172,6 +181,19 @@ func (s *Server) bmcGUID(*Call) (any, error) {
 		return nil, err
 	}
 	return BMCGUIDResponse{GUID: res.GUID}, nil
+}
+
+var systemUUIDRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func (s *Server) systemUUID(*Call) (any, error) {
+	res, err := s.askHelper(filesweb.Request{Op: filesweb.OpSystemUUID})
+	if err != nil {
+		return nil, err
+	}
+	if !systemUUIDRE.MatchString(res.UUID) { // the helper checks it; what is shown in the page is canonical whatever the helper says
+		return nil, errf(http.StatusInternalServerError, "failed", "the file helper did not say a system UUID")
+	}
+	return SystemUUIDResponse{UUID: res.UUID}, nil
 }
 
 func (s *Server) hostInterfaces(*Call) (any, error) {
@@ -331,8 +353,8 @@ func clipError(err error) string {
 }
 
 func isCertificateName(area, name string) bool {
-	if area == filesweb.AreaHA || strings.HasSuffix(name, ".key") {
+	if strings.HasSuffix(name, ".key") || area == filesweb.AreaCapture || (area == filesweb.AreaHA && !strings.HasSuffix(name, ".pem")) {
 		return false
 	}
-	return area == filesweb.AreaTLS || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".crt")
+	return area == filesweb.AreaTLS || area == filesweb.AreaHA || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".crt")
 }

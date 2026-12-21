@@ -3,12 +3,14 @@
 // the page is a request to this same service with the bearer token in its header.
 import { h, safeLink, table } from './dom.js';
 import { overviewBox } from './overview.js';
+import { startPairPoll, stopPairPoll, pairStripEl } from './pair.js';
 import { configView, leaveConfig } from './config.js';
 import { metricsView, forgetMetrics } from './metrics.js';
 import { maintenanceView, recordingsView, upgradeView } from './ops.js';
 import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
 import { ssoView } from './sso.js';
+import { searchBox, searchHadFocus, restoreSearchFocus, forgetSearch } from './search.js';
 import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine, parseSsoHash, ssoReasonText, loginProviders } from './lib.js';
 
 const SESSION_KEY = 'osbc.session';
@@ -52,8 +54,10 @@ function saveSession(token, expires) {
 
 function endSession() {
   state.epoch++;
+  stopPairPoll();
   forgetAdmin();
   forgetMetrics();
+  forgetSearch();
   leaveConfig();
   clearTimeout(state.timer);
   state.token = '';
@@ -171,10 +175,14 @@ function shell(current, content) {
       },
     },
   }, 'Log out');
+  const strip = pairStripEl(ctx); // null for a role that may not read the overview
+  if (strip) startPairPoll(ctx); else stopPairPoll();
+  const hadFocus = searchHadFocus(); // the header is drawn again: the box keeps its place and its text
   mount(
-    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR' }), nav, h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out)),
+    h('header', { class: 'top' }, h('img', { src: '/ui/logo-horizontal-light.svg', alt: 'TFTSR' }), nav, searchBox(ctx), h('div', { class: 'who' }, `${state.me.name} (${state.me.role})`, themeButton(), out), strip),
     h('main', null, content),
   );
+  restoreSearchFocus(hadFocus);
 }
 
 function refreshLater(fn, ms) {

@@ -156,6 +156,9 @@ func TestTheActiveNodeOfAPairIsNotQuiescedButCanResume(t *testing.T) {
 	if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), "active") {
 		t.Fatalf("%v", err)
 	}
+	if !strings.Contains(err.Error(), "Switch over, then quiesce the standby") || !strings.Contains(err.Error(), "Maintenance") {
+		t.Errorf("the refusal does not offer the action: %v", err)
+	}
 	if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
 		t.Errorf("%d %v", r.saved(t), r.svc.cmds)
 	}
@@ -504,3 +507,24 @@ func TestWhatTheHelperWritesIsWhatTheHAServiceReadsAsQuiesced(t *testing.T) {
 		t.Error("the HA service still sees a quiesce after the resume")
 	}
 }
+
+// A call that was forwarded and has no provisional answer yet is listed, and is in neither count of the service (active, early): the drain does not
+// call the node drained while the list has dialogs, as it did before the count of calls up was the service's own. (The ended dialogs that are not
+// yet removed only hold the drain for those few seconds.)
+func TestADrainWaitsForTheListedDialogsToo(t *testing.T) {
+	since := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	later := since.Add(time.Minute)
+	zero := 0
+	st := &sigstatus.Status{Time: later, Maintenance: ptr(503), Kamailio: sigstatus.Service{Present: true, Active: true},
+		Relay: sigstatus.Service{Present: false}, Dialogs: &sigstatus.DialogsInfo{Time: later, Count: zero, Listed: 1}}
+	r := Evaluate(Record{Code: 503, Since: since}, st)
+	if r.State == Drained {
+		t.Fatalf("drained with a dialog listed that is in no count: %+v", r)
+	}
+	st.Dialogs.Listed = 0
+	if r := Evaluate(Record{Code: 503, Since: since}, st); r.State != Drained {
+		t.Errorf("nothing listed, nothing counted: %+v", r)
+	}
+}
+
+func ptr(n int) *int { return &n }

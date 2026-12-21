@@ -248,6 +248,14 @@ func (s *SyncServer) serveOne(ctx context.Context, c net.Conn, k []byte, to, hto
 	if err != nil {
 		return err
 	}
+	sealed := isSealed(req)
+	if sealed {
+		plain, err := openPayload(ks, 0, ids(s.PeerID, s.Self), req)
+		if err != nil {
+			return err // the frame was authentic but is not what a peer makes: nothing is answered, nothing is handled
+		}
+		req = append([]byte{SealedClass}, plain...)
+	}
 	if !s.busy.CompareAndSwap(false, true) {
 		return writeFrame(c, ks, 1, append([]byte{answerRefused}, "busy: an earlier request is still running"...))
 	}
@@ -281,6 +289,16 @@ func (s *SyncServer) serveOne(ctx context.Context, c net.Conn, k []byte, to, hto
 			reason = reason[:maxReason]
 		}
 		return writeFrame(c, ks, 1, append([]byte{answerRefused}, reason...))
+	}
+	if sealed {
+		body, err := sealPayload(ks, 1, ids(s.PeerID, s.Self), out)
+		if err != nil {
+			return err
+		}
+		if len(body) > MaxSyncFrame {
+			return writeFrame(c, ks, 1, append([]byte{answerRefused}, "the answer is too long"...))
+		}
+		return writeFrame(c, ks, 1, append([]byte{answerOK}, body...))
 	}
 	return writeFrame(c, ks, 1, append([]byte{answerOK}, out...))
 }
@@ -351,7 +369,18 @@ func (c *SyncClient) Call(ctx context.Context, req []byte) ([]byte, error) {
 		return nil, errors.New("ha: the peer did not prove that it holds the key")
 	}
 	ks := sessionKey(k, c.Self, c.PeerID, ns, nc)
-	if err := writeFrame(conn, ks, 0, req); err != nil {
+	sealed := isSealed(req)
+	wire := req
+	if sealed {
+		var err error
+		if wire, err = sealPayload(ks, 0, ids(c.Self, c.PeerID), req[1:]); err != nil {
+			return nil, err
+		}
+		if len(wire) > MaxSyncFrame {
+			return nil, errors.New("ha: the request is over the limit")
+		}
+	}
+	if err := writeFrame(conn, ks, 0, wire); err != nil {
 		return nil, err
 	}
 	ans, err := readFrame(conn, ks, 1, MaxSyncFrame+1)
@@ -363,6 +392,9 @@ func (c *SyncClient) Call(ctx context.Context, req []byte) ([]byte, error) {
 	}
 	switch ans[0] {
 	case answerOK:
+		if sealed { // an answer to a sealed request that is not sealed is a downgrade
+			return openPayload(ks, 1, ids(c.Self, c.PeerID), ans[1:])
+		}
 		return ans[1:], nil
 	case answerRefused:
 		return nil, &SyncRefused{Reason: cleanReason(ans[1:])}

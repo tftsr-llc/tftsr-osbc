@@ -301,3 +301,58 @@ func TestTheRelayListensForItsPeerBeforeItOffersItsSocket(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestASwitchoverRequestOfThePeerIsAnsweredByTheHASideAndNeverReachesTheManagementService(t *testing.T) {
+	k := syncKey(1)
+	reached := make(chan struct{}, 1)
+	a, b := twoRelays(t, k, k, func(context.Context, []byte) ([]byte, error) { reached <- struct{}{}; return nil, nil })
+	asked := 0
+	b.relay.OnSwitchRequest = func() error { asked++; return nil }
+	if err := a.relay.AskPeerSwitch(context.Background()); err != nil || asked != 1 {
+		t.Fatalf("%v %d", err, asked)
+	}
+	b.relay.OnSwitchRequest = func() error { return errors.New("the standby says it is not ready to take over") }
+	err := a.relay.AskPeerSwitch(context.Background())
+	var re *SyncRefused
+	if !errors.As(err, &re) || !strings.Contains(re.Reason, "not ready") {
+		t.Fatalf("%v", err)
+	}
+	b.relay.OnSwitchRequest = nil
+	if err := a.relay.AskPeerSwitch(context.Background()); err == nil {
+		t.Fatal("a node with no one to take the request accepted it")
+	}
+	select {
+	case <-reached:
+		t.Fatal("the request went to the management service")
+	default:
+	}
+}
+
+func TestASwitchoverRequestWithAnotherKeyIsNotHonoured(t *testing.T) {
+	a, b := twoRelays(t, syncKey(1), syncKey(2), func(context.Context, []byte) ([]byte, error) { return nil, nil })
+	asked := 0
+	b.relay.OnSwitchRequest = func() error { asked++; return nil }
+	if err := a.relay.AskPeerSwitch(context.Background()); err == nil || asked != 0 {
+		t.Fatalf("%v %d", err, asked)
+	}
+}
+
+func TestTheManagementServiceCannotSendTheSwitchoverRequestThroughTheRelay(t *testing.T) {
+	k := syncKey(1)
+	a, b := twoRelays(t, k, k, func(context.Context, []byte) ([]byte, error) { return nil, nil })
+	asked := 0
+	b.relay.OnSwitchRequest = func() error { asked++; return nil }
+	if _, err := LocalCall(context.Background(), a.out, 1234, switchRequestMsg, 5*time.Second); err == nil || asked != 0 {
+		t.Fatalf("%v %d", err, asked)
+	}
+}
+
+func TestAnUnansweredSwitchoverRequestIsAnUnknownOutcomeNotARefusal(t *testing.T) {
+	k := syncKey(1)
+	a, _ := twoRelays(t, k, syncKey(2), func(context.Context, []byte) ([]byte, error) { return nil, nil })
+	err := a.relay.AskPeerSwitch(context.Background())
+	var re *SyncRefused
+	if !errors.As(err, &re) || !strings.HasPrefix(re.Reason, "timed out") {
+		t.Fatalf("%v", err)
+	}
+}
