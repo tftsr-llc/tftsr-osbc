@@ -90,6 +90,7 @@ type Node struct {
 	handoverFail bool      // the last hand-over failed to release the addresses
 	changedAt    time.Time // when the node last changed role (under mu; RequestSwitchover reads it)
 	q            bool      // whether the node is quiesced, read once at the start of a step (only the goroutine of Step uses it)
+	peerAskAt    time.Time // when the peer last asked for a switchover (under mu): the requests of the peer are rate limited
 	switchUntil  time.Time // a switchover was asked for and stands until then (set by RequestSwitchover, under mu)
 	failoverAt   time.Time
 	failoverText string
@@ -184,6 +185,29 @@ func (n *Node) RequestSwitchover() error {
 	}
 	n.switchUntil, n.switchSince, n.switchFailed = now.Add(switchoverWait), now, time.Time{}
 	return nil
+}
+
+// switchPeerEvery is the least time between two switchover requests of the peer, whatever came of the first: a standby that asks in a loop does not make the active
+// node check, and then hand over, at the rate it asks.
+const switchPeerEvery = 10 * time.Second
+
+// RequestSwitchoverFromPeer is the request of the peer's standby, which an operator asked to take the role: it comes over the authenticated link of the pair (a
+// request of the peer is the only one that is ever taken from it) and gets the same answer as RequestSwitchover gives an operator on this node, with the words
+// turned to the one who asks. The peer must be seen as a standby by this node's own heartbeats, not only say so in the request.
+func (n *Node) RequestSwitchoverFromPeer() error {
+	now := n.Now()
+	n.mu.Lock()
+	if !n.peerAskAt.IsZero() && now.Sub(n.peerAskAt) < switchPeerEvery && !now.Before(n.peerAskAt) {
+		n.mu.Unlock()
+		return errors.New("a switchover was asked a moment ago: wait a few seconds")
+	}
+	n.peerAskAt = now
+	active := n.pub.Ready && n.pub.Role == Active
+	n.mu.Unlock()
+	if !active {
+		return errors.New("this node is not the active node of the pair: a switchover is asked of the active node")
+	}
+	return n.RequestSwitchover()
 }
 
 func (n *Node) quiesced() bool { return n.Quiesced != nil && n.Quiesced() }

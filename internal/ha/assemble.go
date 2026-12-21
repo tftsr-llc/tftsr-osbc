@@ -170,10 +170,13 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if w.Relay != nil {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),
 			Peer: netip.AddrPortFrom(rt.Link.Peer, config.HASyncPort), Local: rt.Link.Local, OutSocket: w.Relay.OutSocket, InSocket: w.Relay.InSocket,
-			APIUID: w.Relay.APIUID, Logf: w.Logf}
+			APIUID: w.Relay.APIUID, Logf: w.Logf, OnSwitchRequest: n.RequestSwitchoverFromPeer}
 	}
 	if w.Control != nil {
 		svc.Control = &Control{Socket: w.Control.Socket, UID: w.Control.UID, Node: n, Logf: w.Logf}
+		if svc.Relay != nil {
+			svc.Control.Forward = svc.Relay.AskPeerSwitch
+		}
 	}
 	return svc, cs, nil
 }

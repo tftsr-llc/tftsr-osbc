@@ -165,7 +165,7 @@ func (h *Helper) standbyOnly() error {
 	case err != nil || st.Role == "":
 		return refusal{"this SBC is a node of a pair and its role is not known (the HA service has published nothing fresh): it is not quiesced"}
 	case st.Role == "active":
-		return refusal{"this SBC is the active node of a pair: it is not quiesced (it fails over with its calls; switch over first, then quiesce the standby)"}
+		return refusal{"this SBC is the active node of a pair: it is not quiesced (it fails over with its calls. Switch over, then quiesce the standby: Maintenance, Pair switchover, from this node or from the standby)"}
 	case st.Role != "standby":
 		return refusal{"this SBC is a node of a pair and is not a standby (it is " + st.Role + "): it is not quiesced"}
 	}

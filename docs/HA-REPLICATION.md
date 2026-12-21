@@ -29,6 +29,10 @@ The payload is not encrypted, only authenticated. `config.Shared` must carry no 
 
 `k = HMAC(pair key, "osbc-ha-sync-v1")`, so the heartbeat key and this one never stand for each other.
 
+## The switchover request (standby to active node)
+
+An operator on the standby may ask the pair to hand the role to it. The management service of the standby calls the control socket of its `osbc-ha`; `osbc-ha` (not the management service, which never holds the key) sends one request over the channel above whose payload is the fixed string `osbc-ha/switchover-request/v1`. It carries no term or role: who sent it is proved by the handshake (the ids and the fresh nonce of the receiver are in every proof, so a recording cannot be played again, and a node cannot be made to answer its own request), and whether the sender is a standby is what the receiver sees in its own heartbeats from the peer (both paths, role standby, ready, reaching the gateway). The receiving `osbc-ha` answers it itself (`Node.RequestSwitchoverFromPeer`) and never passes it to the management service. It is refused, with the reason, by a node that is not the active node, one that changed role in the last 2 minutes, a peer that is not seen as a standby (two nodes that both claim the role never switch over), a standby that is not ready or does not reach the gateway, and any request within 10 seconds of the previous one of the peer. An accepted request is the same request an operator makes on the active node (it stands 30 s and is spent by the hand-over). A quiesced standby does not send it. The answer is `asked` or a refusal with the reason, which the API gives to the caller (409 `refused`); an unreachable peer is 503.
+
 ## Push (active node)
 
 After a commit is applied and confirmed, the management service sends `offer` = `{digest, revision, shared JSON}` and waits for the answer; then `apply` with

@@ -156,6 +156,9 @@ func TestTheActiveNodeOfAPairIsNotQuiescedButCanResume(t *testing.T) {
 	if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), "active") {
 		t.Fatalf("%v", err)
 	}
+	if !strings.Contains(err.Error(), "Switch over, then quiesce the standby") || !strings.Contains(err.Error(), "Maintenance") {
+		t.Errorf("the refusal does not offer the action: %v", err)
+	}
 	if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
 		t.Errorf("%d %v", r.saved(t), r.svc.cmds)
 	}

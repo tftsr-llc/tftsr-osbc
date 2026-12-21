@@ -526,6 +526,63 @@ export function nodeLines(ha, calls) {
   };
 }
 
+// ---- the operator's actions on a pair, said for the node the page is on
+
+const otherName = ha => (Number.isInteger(ha.node_id) && (ha.node_id === 1 || ha.node_id === 2) ? `Node ${3 - ha.node_id}` : 'the other node');
+const hostOnly = a => {
+  const x = typeof a === 'string' ? a.replace(/\/\d{1,3}$/, '') : '';
+  return /^[A-Za-z0-9.:[\]%_-]{1,80}$/.test(x) ? x : null;
+};
+
+// What the Maintenance page offers for a switchover on this node: it works from either node. On the active node the role goes to the standby; on the standby
+// the pair is asked to hand the role to this node. `target` is the role this node has when it is done.
+export function switchoverPlan(ha) {
+  if (!isObj(ha) || ha.configured !== true) return { available: false, intro: 'This node is not part of a pair: there is nothing to switch over.' };
+  const me = nodeName(ha), other = otherName(ha);
+  const role = roleWord(ha.role);
+  if (role === 'ACTIVE') {
+    return { available: true, target: 'standby', me, other,
+      intro: `You are on ${me}, the active node. A switchover hands the active role to ${other}, the standby; ${me} becomes the standby. Calls and media are not kept yet (docs/MAINTENANCE.md).`,
+      button: 'Switch over to the standby…', confirm: `Hand the active role to ${other} (the standby) now? ${me} becomes the standby. Calls that are up are not kept.` };
+  }
+  if (role === 'STANDBY') {
+    return { available: true, target: 'active', me, other,
+      intro: `You are on ${me}, the standby. This asks the pair to hand the active role to this node: ${other}, the active node, becomes the standby. The pair checks that this node is ready first. Calls and media are not kept yet (docs/MAINTENANCE.md).`,
+      button: 'Switch over: hand the active role to this node…', confirm: `Make ${me} the active node? ${other}, now active, becomes the standby. Calls that are up are not kept.` };
+  }
+  return { available: false, intro: `The role of ${me} is not known now (${role === 'UNKNOWN' ? 'the HA service has not said' : role.toLowerCase()}): a switchover is not offered until it is.` };
+}
+
+// How a switchover that was asked ends, read from the answers of /v1/overview. `plan` is switchoverPlan of the node when it was asked. Not done: still waiting.
+export function switchoverProgress(plan, o) {
+  const ha = isObj(o) && isObj(o.ha) && o.ha.configured === true ? o.ha : null;
+  if (!ha || !plan || !plan.target) return { done: false, level: 'info', text: 'Waiting for the pair to switch over…' };
+  const now = roleWord(ha.role).toLowerCase();
+  const sw = isObj(ha.switchover) ? ha.switchover.state : '';
+  if (now === plan.target) return { done: true, level: 'good', text: `The pair switched over: ${plan.me} is now the ${plan.target === 'active' ? 'active node' : 'standby'}${plan.target === 'active' ? `, ${plan.other} the standby` : `, ${plan.other} the active node`}.` };
+  if (sw === 'failed') return { done: true, level: 'error', text: 'The switchover did not happen: the standby did not take the role in time. The pair is as it was; look at the alarms.' };
+  return { done: false, level: 'info', text: sw === 'in_progress' ? 'The switchover is in progress…' : 'Asked. Waiting for the pair to switch over…' };
+}
+
+// What Maintenance says about a quiesce on this node: the active node of a pair is not quiesced (it carries the calls), a standby is.
+export function quiesceHelp(ha) {
+  if (!isObj(ha) || ha.configured !== true) return { kind: 'none', text: '' };
+  const me = nodeName(ha), other = otherName(ha);
+  const role = roleWord(ha.role);
+  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. Switch over, then quiesce the standby (${other}) from its own Maintenance page: below, Switch over to the standby.` };
+  if (role === 'STANDBY') return { kind: 'standby', text: `${me} is the standby. You can quiesce this standby (it refuses new calls and does not take over); calls stay on ${other}, the active node. Or hand the active role to this node: Switch over, below.` };
+  return { kind: 'none', text: '' };
+}
+
+// What the Recordings page says on a standby: calls and recordings are held by the active node. `address` is where that node is (the pair's management address,
+// else the peer's), null when none that is safe to show. Null on any node that is not a standby.
+export function recordingsPlace(ha) {
+  if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'STANDBY') return null;
+  const other = otherName(ha);
+  const address = hostOnly(ha.management_vip) || hostOnly(peerOf(ha).address);
+  return { address, text: `This node is the standby; calls and recordings are on ${other}${address ? ` (${address})` : ''}.` };
+}
+
 // The state of a quiesce, from the overview (the live one) and, when there is one, the report of /v1/maintenance. Calls that are up drain; they are not cut.
 export function quiesceStatus(o, m) {
   if (!isObj(o)) return { kind: 'unknown', code: null, calls: null, text: '' };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -885,4 +885,65 @@ test('the path of a listed file is the folder of its area, whatever the area', (
   assert.equal(listedPath({ area: 'etc', name: 'x' }), null);
   assert.equal(listedPath({ area: 'toString', name: 'x' }), null);
   assert.equal(listedPath(null), null);
+});
+
+test('the switchover says which node it acts on and what will happen, from either node', () => {
+  const act = switchoverPlan(HA({ role: 'active', node_id: 1 }));
+  assert.equal(act.available, true);
+  assert.equal(act.target, 'standby');
+  assert.match(act.button, /Switch over to the standby/);
+  assert.match(act.intro, /Node 1.*active/);
+  assert.match(act.confirm, /Node 2/);
+  const sb = switchoverPlan(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(sb.available, true);
+  assert.equal(sb.target, 'active');
+  assert.match(sb.button, /hand the active role to this node/i);
+  assert.match(sb.confirm, /Make Node 1 the active node/);
+  assert.match(sb.confirm, /Node 2.*standby/);
+  assert.equal(switchoverPlan({ configured: false }).available, false);
+  assert.equal(switchoverPlan(undefined).available, false);
+  for (const role of ['promoting', 'unknown']) assert.equal(switchoverPlan(HA({ role })).available, false, role);
+});
+
+test('the result of a switchover is read from the overview, not from the alarms', () => {
+  const o = ha => ({ ha });
+  const sb = switchoverPlan(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(switchoverProgress(sb, o(HA({ role: 'standby', node_id: 1 }))).done, false);
+  const done = switchoverProgress(sb, o(HA({ role: 'active', node_id: 1 })));
+  assert.equal(done.done, true);
+  assert.equal(done.level, 'good');
+  assert.match(done.text, /Node 1 is now the active node/);
+  const act = switchoverPlan(HA({ role: 'active', node_id: 1 }));
+  assert.match(switchoverProgress(act, o(HA({ role: 'standby', node_id: 1 }))).text, /Node 1 is now the standby/);
+  const failed = switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'failed' } })));
+  assert.equal(failed.done, true);
+  assert.equal(failed.level, 'error');
+  assert.equal(switchoverProgress(act, null).done, false);
+  assert.equal(switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'in_progress' } }))).done, false);
+});
+
+test('maintenance says what a quiesce can do on each node of a pair', () => {
+  assert.equal(quiesceHelp(undefined).kind, 'none');
+  assert.equal(quiesceHelp({ configured: false }).kind, 'none');
+  const a = quiesceHelp(HA({ role: 'active', node_id: 1 }));
+  assert.equal(a.kind, 'active');
+  assert.match(a.text, /Switch over, then quiesce the standby/);
+  const s = quiesceHelp(HA({ role: 'standby', node_id: 1 }));
+  assert.equal(s.kind, 'standby');
+  assert.match(s.text, /this standby/);
+  assert.match(s.text, /Node 2/);
+});
+
+test('the recordings page of a standby says where the calls are, and an active node says nothing extra', () => {
+  const p = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: '10.0.0.11/24' }));
+  assert.match(p.text, /This node is the standby; calls and recordings are on Node 2 \(10\.0\.0\.11\)/);
+  assert.equal(p.address, '10.0.0.11');
+  const q = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: undefined }));
+  assert.equal(q.address, '10.0.0.2');
+  const bad = recordingsPlace(HA({ role: 'standby', node_id: 1, management_vip: '<script>', peer: { address: '' } }));
+  assert.equal(bad.address, null);
+  assert.match(bad.text, /standby/);
+  assert.equal(recordingsPlace(HA({ role: 'active' })), null);
+  assert.equal(recordingsPlace({ configured: false }), null);
+  assert.equal(recordingsPlace(undefined), null);
 });
