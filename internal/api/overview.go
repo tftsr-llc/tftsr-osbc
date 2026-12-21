@@ -5,6 +5,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 )
 
@@ -26,6 +28,8 @@ type OverviewResponse struct {
 	MediaRelay ServiceView `json:"media_relay"`
 	// Calls is how many calls are up, when the dialogs were listed lately.
 	Calls *int `json:"calls,omitempty"`
+	// TakingCalls is yes, no, or unknown (the state of the quiesce is not published, or the signalling service is not known to run).
+	TakingCalls string `json:"taking_calls"`
 	// RefusingCode is the answer new calls get while the node is quiesced; absent when it takes calls (or that is not known).
 	RefusingCode  *int          `json:"refusing_code,omitempty"`
 	MemoryPercent *int          `json:"memory_percent,omitempty"`
@@ -54,18 +58,24 @@ func serviceState(known, present, active bool) string {
 }
 
 func (s *Server) overview(*Call) (any, error) {
-	out := OverviewResponse{Signalling: ServiceView{State: "unknown"}, MediaRelay: ServiceView{State: "unknown"}}
+	out := OverviewResponse{Signalling: ServiceView{State: "unknown"}, MediaRelay: ServiceView{State: "unknown"}, TakingCalls: "unknown"}
 	if s.deps.Signalling != nil {
 		if st, err := s.deps.Signalling(); err == nil {
 			out.Signalling.State = serviceState(true, st.Kamailio.Present, st.Kamailio.Active)
 			out.MediaRelay.State = serviceState(true, st.Relay.Present, st.Relay.Active)
-			if st.Dialogs != nil && st.Dialogs.Count >= 0 {
+			if st.Dialogs != nil && st.Dialogs.Count >= 0 && s.deps.Now().Sub(st.Dialogs.Time) <= sigstatus.MaxDialogsAge {
 				n := st.Dialogs.Count
 				out.Calls = &n
 			}
-			if st.Maintenance != nil && *st.Maintenance != 0 {
+			switch {
+			case st.Maintenance != nil && *st.Maintenance != 0:
 				c := *st.Maintenance
 				out.RefusingCode = &c
+				out.TakingCalls = "no"
+			case st.Maintenance != nil && st.Kamailio.Present && st.Kamailio.Active:
+				out.TakingCalls = "yes"
+			case st.Maintenance != nil:
+				out.TakingCalls = "no"
 			}
 			if st.Shmem != nil {
 				p := st.Shmem.Percent

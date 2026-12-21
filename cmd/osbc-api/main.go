@@ -47,6 +47,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
 // version is the version of this build: buildinfo.Version, set at link time.
@@ -209,6 +210,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	root := fs.String("root", "", "single-process mode: install the generated configuration under this directory from this process (it must then run as root; for tests and development)")
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
+	upgradeSpool := fs.String("upgrade-spool", "/var/spool/osbc-upgrade", "the directory in which release images are staged and requests are left for the root helper (osbc-upgrade-web); a host without it has no upgrade from the web")
 	maintSpool := fs.String("maint-spool", "/var/spool/osbc-maint", "the directory in which quiesce and resume requests are left for the root helper (osbc-maint)")
 	maintRecord := fs.String("maint-record", filepath.Join(maint.DefaultStateDir, maint.RecordFile), "what the maintenance helper last recorded")
 	spoolDir := fs.String("apply-spool", defaultSpoolDir, "the directory in which requests to apply a configuration are left for the root helper (osbc-apply)")
@@ -385,7 +387,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		}
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -654,6 +656,17 @@ func clockAcker(dir string) func(by string) error {
 
 // maintenanceOf is how this host quiesces: through the spool of its root helper. Without a usable spool nothing can be asked, and the
 // state is still watched, so that an SBC left quiesced goes on alarming.
+// upgradeStagerOf is the staging of release images for the web upgrade: nil (no routes) when the host has no spool for the helper.
+func upgradeStagerOf(spool string) *upgradeweb.Stager {
+	if spool == "" {
+		return nil
+	}
+	if fi, err := os.Stat(spool); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return &upgradeweb.Stager{Dir: spool}
+}
+
 func maintenanceOf(spool, record string, log io.Writer) *api.Maintenance {
 	if spool == "" {
 		return nil

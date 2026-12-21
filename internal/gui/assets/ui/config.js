@@ -58,7 +58,7 @@ function helpLine(f) {
 // A field that takes one of a fixed set of values.
 function choiceInput(path, value, editable, f, id, setValue) {
   const cur = typeof value === 'string' ? value : '';
-  const sel = h('select', { id, disabled: !editable }, [h('option', { value: '' }, cur === '' ? '(not set)' : '(none)'), ...f.choices.map(c => h('option', { value: c }, c)), cur !== '' && !f.choices.includes(cur) ? h('option', { value: cur }, `${cur} (not a listed value)`) : null]);
+  const sel = h('select', { id, disabled: !editable }, [h('option', { value: '' }, cur === '' ? '(not set)' : '(none)'), ...f.choices.map(c => h('option', { value: c }, c)), cur !== '' && !f.choices.includes(cur) ? h('option', { value: cur }, `${plain(cur, 60)} (not a listed value)`) : null]);
   sel.value = cur;
   sel.addEventListener('change', () => setValue(sel.value));
   return h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(f), sel);
@@ -66,7 +66,7 @@ function choiceInput(path, value, editable, f, id, setValue) {
 
 // A list whose entries are picked from a fixed set (the allowed codecs): one box for each, ticked when it is in the list. What the list holds that is not a choice stays, ticked.
 function multiChoice(path, value, editable, f, redraw) {
-  const have = listOf(value).filter(v => typeof v === 'string');
+  const have = [...new Set(listOf(value).filter(v => typeof v === 'string'))];
   const all = [...f.choices, ...have.filter(v => !f.choices.includes(v))];
   const boxes = all.map(c => {
     const id = `f${++page.uid}`;
@@ -79,7 +79,7 @@ function multiChoice(path, value, editable, f, redraw) {
           page.dirty = true;
         },
       },
-    }), label(c, id));
+    }), label(plain(c, 60), id));
   });
   return h('div', { class: 'picks' }, helpLine(f), h('div', { class: 'pickgrid' }, boxes), h('p', { class: 'help' }, have.length ? '' : 'Nothing ticked: no limit, every codec the caller offers is allowed.'));
 }

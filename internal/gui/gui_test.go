@@ -179,13 +179,45 @@ func TestTheLogicOfThePageRunsItsOwnTests(t *testing.T) {
 	}
 }
 
-// The example data in the editor is for a visual review: a release never starts a section from it.
+// The example data in the editor is for a visual review: a release never starts a section from it. The switch is one line of one file, false; nothing else
+// names it but the editor, which hands it only to the two functions that read it.
 func TestShippedFormDoesNotPrefillExamples(t *testing.T) {
 	b, err := assets.ReadFile("assets/ui/preview.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "export const PREFILL_EXAMPLES = false;") {
-		t.Fatal("PREFILL_EXAMPLES must be false in what is shipped")
+	lines := regexp.MustCompile(`(?m)^export const PREFILL_EXAMPLES = false;$`).FindAllString(string(b), -1)
+	if len(lines) != 1 || strings.Count(string(b), "PREFILL_EXAMPLES") != 1 {
+		t.Fatalf("preview.js must hold exactly one PREFILL_EXAMPLES, false:\n%s", b)
+	}
+	err = fs.WalkDir(assets, "assets", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") || strings.HasSuffix(p, "preview.js") {
+			return err
+		}
+		src, err := assets.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(src), "PREFILL_EXAMPLES") {
+			return nil
+		}
+		if !strings.HasSuffix(p, "config.js") {
+			t.Errorf("%s names the review switch", p)
+			return nil
+		}
+		for _, l := range strings.Split(string(src), "\n") {
+			if strings.Contains(l, "PREFILL_EXAMPLES") && !strings.Contains(l, "from './preview.js'") && !strings.Contains(l, "startValue(") && !strings.Contains(l, "newItem(") {
+				t.Errorf("%s uses the switch in a way the test does not know: %s", p, l)
+			}
+		}
+		for _, l := range strings.Split(string(src), "\n") {
+			if (strings.Contains(l, "startValue(") || strings.Contains(l, "newItem(")) && !strings.Contains(l, "PREFILL_EXAMPLES") && !strings.HasPrefix(strings.TrimSpace(l), "import") {
+				t.Errorf("%s: a start value that is not governed by the switch: %s", p, l)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

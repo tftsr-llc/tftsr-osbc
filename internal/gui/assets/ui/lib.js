@@ -252,8 +252,8 @@ export function maintenanceText(r) {
 // ---- the upgrade page: what is read and said here; the upgrade itself is made on the host (a package upgrade as root is not started from the web)
 
 export const UPGRADE_STEPS = [
-  'Mount the release ISO on the node, read-only, and check it: osbc-upgrade verify -iso <folder>.',
-  'In a pair, start with the standby: osbc-upgrade apply -iso <folder>. The standby is quiesced, installed, checked, restarted and taken back into service.',
+  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or on the host: mount the release ISO read-only and check it with osbc-upgrade verify -iso <folder>.',
+  'In a pair, start with the standby (this page refuses the active node; on the host: osbc-upgrade apply -iso <folder>). The standby is quiesced, installed, checked, restarted and taken back into service.',
   'On the active node, hand over the role (Maintenance, Pair switchover, or osbc-cli). The upgraded node takes it. There is no switch back, so the pair has one glitch only.',
   'On the node that is now standby: osbc-upgrade apply -iso <folder>.',
   'Look at the alarms and at this page: both nodes must show the new release.',
@@ -400,7 +400,7 @@ export function overviewDiagram(o) {
   return {
     role,
     calls: Number.isInteger(v.calls) && v.calls >= 0 ? v.calls : null,
-    takingCalls: Number.isInteger(v.refusing_code) ? false : v.signalling && v.signalling.state === 'up' ? true : null,
+    takingCalls: v.taking_calls === 'yes' ? true : v.taking_calls === 'no' ? false : null,
     refusingCode: Number.isInteger(v.refusing_code) ? v.refusing_code : null,
     memory: Number.isInteger(v.memory_percent) ? v.memory_percent : null,
     ports: Number.isInteger(v.ports_percent) ? v.ports_percent : null,
@@ -409,3 +409,49 @@ export function overviewDiagram(o) {
     worst,
   };
 }
+
+// ---- the upgrade from the web interface
+
+// Bytes as base64, in steps: a string made of a whole piece at once would not fit the call stack.
+export function bytesToBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// The [start, end) of each piece of a file of `size` bytes cut into pieces of at most `piece`.
+export function chunkRanges(size, piece) {
+  if (!Number.isFinite(size) || !Number.isFinite(piece) || size <= 0 || piece <= 0) return [];
+  const out = [];
+  for (let at = 0; at < size; at += piece) out.push([at, Math.min(at + piece, size)]);
+  return out;
+}
+
+// What an administrator types to start an upgrade: the service wants exactly these words.
+export const APPLY_PHRASE = 'UPGRADE THIS NODE';
+export const APPLY_DROP_PHRASE = 'UPGRADE THIS NODE AND END CALLS';
+export const applyPhrase = dropCalls => (dropCalls ? APPLY_DROP_PHRASE : APPLY_PHRASE);
+
+// What the helper last did, in words.
+export function upgradeStatusText(st) {
+  if (!st || typeof st !== 'object') return 'The state of the upgrade is not known.';
+  switch (st.state) {
+    case 'none': return 'Nothing has been checked or installed from here yet.';
+    case 'running': return st.op === 'apply' ? 'The upgrade is running. The services restart during it; this page waits for the node to come back.' : 'The image is being checked.';
+    case 'verified': return 'The image is good: it is a release this node may install.';
+    case 'done': return 'The upgrade is done and the node takes calls again.';
+    case 'failed': return `It did not succeed: ${plain(st.detail, 300)}`;
+    default: return 'The state of the upgrade is not known.';
+  }
+}
+
+export function formatBytes(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let v = n / 1024, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+export const validSha256 = s => typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s);

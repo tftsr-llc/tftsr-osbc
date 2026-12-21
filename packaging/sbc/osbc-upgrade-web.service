@@ -1,0 +1,26 @@
+# Installed as /usr/lib/systemd/system/osbc-upgrade-web.service. The root helper of the upgrade from the web interface (docs/UPGRADE.md): it copies the release
+# image the management service staged to a directory only root writes, mounts the copy read-only (nodev, nosuid, noexec) and runs osbc-upgrade verify or
+# apply on it. osbc-upgrade is the judge of the image: it checks the release's signature against the keys installed on the host. Started by
+# osbc-upgrade-web.path; never enabled by itself.
+#
+# It is not sandboxed like the other helpers: an upgrade installs packages, restarts services and mounts an image, which is what root with a full set of
+# capabilities is for. What limits it is what it is willing to do (nothing but this one request, for the one image it names) and the signature check.
+# It must not be stopped by the restart of the services an upgrade makes: a run that is cut off is finished or undone by osbc-upgrade-recover at the next boot.
+[Unit]
+Description=OSBC upgrade helper (verify or install a staged release image)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-upgrade-web run -spool /var/spool/osbc-upgrade -owner osbc
+# the wait for calls to end is at most a day; the install itself takes minutes
+TimeoutStartSec=26h
+# the mount point of the medium: a directory of root's under /run
+RuntimeDirectory=osbc-upgrade
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+RestrictRealtime=yes
+LockPersonality=yes

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256 } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -396,7 +396,7 @@ test('a section the person opened stays open after the form is drawn again, what
 });
 
 test('the overview is drawn as a list of nodes, parts and states, with only what is known', () => {
-  const d = overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'down' }, calls: 7, ha: { configured: true, role: 'active' }, refusing_code: 503, memory_percent: 12, alarms: { critical: 1, major: 0, minor: 2, warning: 0, info: 0, unacknowledged: 3 } });
+  const d = overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'down' }, calls: 7, ha: { configured: true, role: 'active' }, taking_calls: 'no', refusing_code: 503, memory_percent: 12, alarms: { critical: 1, major: 0, minor: 2, warning: 0, info: 0, unacknowledged: 3 } });
   assert.equal(d.role, 'active');
   assert.equal(d.takingCalls, false);
   assert.equal(d.calls, 7);
@@ -407,7 +407,60 @@ test('the overview is drawn as a list of nodes, parts and states, with only what
   assert.equal(u.role, 'single');
   assert.equal(u.calls, null);
   assert.equal(u.takingCalls, null);
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'yes', ha: {} }).takingCalls, true);
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, taking_calls: 'unknown', ha: {} }).takingCalls, null, 'up is not the same as taking calls');
+  assert.equal(overviewDiagram({ signalling: { state: 'up' }, media_relay: { state: 'up' }, ha: {} }).takingCalls, null, 'an answer without it says nothing');
   assert.deepEqual(u.parts.map(p => p.tone), ['unknown', 'unknown']);
   assert.equal(overviewDiagram(null).role, 'unknown');
   assert.equal(overviewDiagram({ ha: { configured: true, role: 'evil<script>' }, signalling: {}, media_relay: {} }).role, 'unknown');
+});
+
+test('bytes go over the wire as base64, in any size', () => {
+  assert.equal(bytesToBase64(new Uint8Array([])), '');
+  assert.equal(bytesToBase64(new Uint8Array([104, 105])), 'aGk=');
+  const big = new Uint8Array(200000).map((_, i) => i % 251);
+  assert.equal(Buffer.from(bytesToBase64(big), 'base64').equals(Buffer.from(big)), true);
+});
+
+test('an image is cut into pieces that follow one another and add up to the file', () => {
+  assert.deepEqual(chunkRanges(0, 10), []);
+  assert.deepEqual(chunkRanges(10, 4), [[0, 4], [4, 8], [8, 10]]);
+  assert.deepEqual(chunkRanges(8, 4), [[0, 4], [4, 8]]);
+  const r = chunkRanges(1000003, 4096);
+  assert.equal(r[0][0], 0);
+  assert.equal(r.at(-1)[1], 1000003);
+  assert.ok(r.every((c, i) => i === 0 || c[0] === r[i - 1][1]));
+  assert.deepEqual(chunkRanges(5, 0), [], 'no piece size, no pieces');
+  assert.deepEqual(chunkRanges(-1, 4), []);
+  assert.deepEqual(chunkRanges(Number.NaN, 4), []);
+});
+
+test('the words to type to upgrade are the ones the service wants, and different when calls are to be ended', () => {
+  assert.equal(applyPhrase(false), 'UPGRADE THIS NODE');
+  assert.equal(applyPhrase(true), 'UPGRADE THIS NODE AND END CALLS');
+});
+
+test('what the helper did is said in words, and what it printed is plain text', () => {
+  assert.match(upgradeStatusText({ state: 'none' }), /nothing/i);
+  assert.match(upgradeStatusText({ state: 'running', op: 'apply' }), /upgrad/i);
+  assert.match(upgradeStatusText({ state: 'running', op: 'verify' }), /check/i);
+  assert.match(upgradeStatusText({ state: 'verified' }), /may install/i);
+  assert.match(upgradeStatusText({ state: 'done' }), /done/i);
+  assert.match(upgradeStatusText({ state: 'failed', detail: 'the signature does not verify' }), /signature/);
+  assert.equal(upgradeStatusText(null), 'The state of the upgrade is not known.');
+  assert.ok(!/‮/.test(upgradeStatusText({ state: 'failed', detail: 'a‮b' })));
+  assert.match(upgradeStatusText({ state: 'bogus' }), /not known/);
+});
+
+test('sizes and hashes are shown and checked', () => {
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(1536), '1.5 KiB');
+  assert.equal(formatBytes(5 * 1024 ** 3), '5.0 GiB');
+  assert.equal(formatBytes(-1), '—');
+  assert.equal(formatBytes('x'), '—');
+  assert.equal(validSha256('a'.repeat(64)), true);
+  assert.equal(validSha256('A'.repeat(64)), true, 'a hash is written in either case');
+  assert.equal(validSha256('a'.repeat(63)), false);
+  assert.equal(validSha256('g'.repeat(64)), false);
+  assert.equal(validSha256(5), false);
 });

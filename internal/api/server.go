@@ -27,6 +27,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
 const (
@@ -171,6 +172,8 @@ type Deps struct {
 	// HA, when set, gives the conditions the HA service published, and whether the running configuration has an HA pair at all; an error says there is no
 	// current status. The alarms of the service are raised from it (ha.*), and a status that is not current is itself an alarm.
 	HA func() (conds []alarm.Condition, configured bool, err error)
+	// Upgrade, when set, stages release images and leaves requests for the root helper that upgrades the host (internal/upgradeweb); nil serves no upgrade routes.
+	Upgrade *upgradeweb.Stager
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
@@ -406,7 +409,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

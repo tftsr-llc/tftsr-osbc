@@ -3,7 +3,7 @@
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
-import { upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
+import { bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -39,7 +39,7 @@ export async function maintenanceView(ctx) {
   const r = await ctx.api('GET', '/v1/maintenance', {});
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
-  const node = await overviewBox(ctx);
+  const node = has(ctx, 'status.read') ? await overviewBox(ctx) : null; // the overview needs status.read; an auditor has maintenance.read only
   if (my !== ctx.state.epoch) return;
   const body = [h('h1', null, 'Maintenance'), node, msg];
   const manage = has(ctx, 'maintenance.manage');
@@ -173,21 +173,185 @@ export async function recordingsView(ctx) {
   ctx.shell('recordings', body);
 }
 
-// The upgrade page only reads and says. The upgrade is made on the host with the tool from a mounted release ISO: starting a package upgrade as root from the web would give
-// anyone who gets a token the means to replace the software of a 911 SBC, so this page does not.
+// The upgrade page. An administrator may stage a release image here and have the root helper check it and install it; everyone else reads and is told how it is made on the
+// host. The helper, not this page, judges the image: osbc-upgrade checks the release's signature against the keys installed on the host. The active node of a pair is refused by the
+// service; the page says so before it is asked.
+let busyUpload = false;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 export async function upgradeView(ctx) {
   const my = ctx.state.epoch;
-  const [st, mt, al] = await Promise.all([ctx.api('GET', '/v1/status', {}), ctx.api('GET', '/v1/maintenance', {}), ctx.api('GET', '/v1/alarms', {}, undefined, { history: '0' })]);
+  const manage = has(ctx, 'upgrade.manage');
+  const [st, mt, al, up] = await Promise.all([ctx.api('GET', '/v1/status', {}), ctx.api('GET', '/v1/maintenance', {}), ctx.api('GET', '/v1/alarms', {}, undefined, { history: '0' }), manage ? ctx.api('GET', '/v1/upgrade', {}) : Promise.resolve(null)]);
   if (my !== ctx.state.epoch) return;
   const body = [h('h1', null, 'Upgrade')];
+  let rd = { ready: false, problems: [] };
   if (st.status !== 200 || !st.body) {
     body.push(notice('error', errorText(st.status, st.body)));
   } else {
     const version = String(st.body.version || '');
-    const rd = upgradeReadiness(version, mt.status === 200 ? mt.body : null, al.status === 200 && al.body && Array.isArray(al.body.active) ? al.body.active : null);
+    rd = upgradeReadiness(version, mt.status === 200 ? mt.body : null, al.status === 200 && al.body && Array.isArray(al.body.active) ? al.body.active : null);
     body.push(h('dl', { class: 'kv' }, h('dt', null, 'Release running'), h('dd', null, plain(version) || '—')),
       rd.ready ? notice('good', 'Nothing stands in the way of an upgrade of this node.') : h('div', { class: 'notice warn' }, h('p', null, 'Before an upgrade of this node:'), h('ul', null, rd.problems.map(p => h('li', null, p)))));
   }
-  body.push(h('h2', null, 'How an upgrade is made'), h('p', null, 'The upgrade is made on the host, as root, from a release ISO that an operator mounts there. It is not started from the web: that would let a token replace the software of an emergency call system.'), h('ol', null, UPGRADE_STEPS.map(s => h('li', null, s))));
+  let startPolling = () => {};
+  if (manage && up && up.status === 200 && up.body) { const sec = installSection(ctx, up.body, rd); body.push(sec.el); startPolling = sec.start; }
+  else if (manage && up && up.status === 404) body.push(notice('notice', 'This host has no upgrade helper, so an upgrade cannot be started from here. Use the steps below, on the host.'));
+  else if (manage && up) body.push(notice('error', errorText(up.status, up.body)));
+  else body.push(h('p', null, 'An administrator can start an upgrade from this page. The steps below are made on the host.'));
+  body.push(h('h2', null, 'How an upgrade is made'), h('p', null, 'A release ISO is checked against the keys installed on this host before anything is installed. The SBC never fetches software.'), h('ol', null, UPGRADE_STEPS.map(s => h('li', null, s))));
   ctx.shell('upgrade', body);
+  startPolling(); // after the page is on the screen: the polling stops when the section is not
+}
+
+function installSection(ctx, initial, rd) {
+  let cur = initial;
+  const here = stillHere(ctx);
+  const box = h('div', { class: 'upgradebox' });
+  const msg = h('div');
+  const progress = h('div');
+  let waiting = false; // an upgrade was started: the node restarts, and the page waits for it
+  let timer = null;
+
+  const refresh = async () => {
+    const r = await ctx.api('GET', '/v1/upgrade', {});
+    if (!here() || !box.isConnected) return false;
+    if (r.status === 200 && r.body) { cur = r.body; if (waiting && cur.status && ['done', 'failed', 'verified'].includes(cur.status.state)) waiting = false; draw(); return true; }
+    if (waiting && (r.status === 0 || r.status >= 500)) { msg.replaceChildren(notice('notice', 'The node is restarting: waiting for it to answer again.')); return false; }
+    if (r.status !== 401) msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+    return false;
+  };
+  const poll = () => {
+    clearTimeout(timer);
+    if (!here() || !box.isConnected) return;
+    const running = (cur.status && cur.status.state === 'running') || waiting;
+    if (!running) return;
+    timer = setTimeout(async () => { await refresh(); poll(); }, 3000);
+  };
+  const call = async (path, bodyObj) => {
+    const r = await ctx.api('POST', path, {}, bodyObj);
+    return r;
+  };
+
+  const upload = async (file, expected) => {
+    if (busyUpload) return;
+    if (!file) { msg.replaceChildren(notice('error', 'Choose the release ISO first.')); return; }
+    if (expected && !validSha256(expected.trim())) { msg.replaceChildren(notice('error', 'The checksum is 64 hexadecimal characters, or leave it empty.')); return; }
+    if (file.size > cur.max_size) { msg.replaceChildren(notice('error', `That file is ${formatBytes(file.size)}: this node takes at most ${formatBytes(cur.max_size)}.`)); return; }
+    busyUpload = true;
+    msg.replaceChildren();
+    try {
+      let r = await call('/v1/upgrade/upload/begin');
+      if (r.status !== 200) { msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+      const piece = Math.max(1, Math.min(4 * 1024 * 1024, Math.floor((cur.chunk_size || 8 * 1024 * 1024) / 2)));
+      const ranges = chunkRanges(file.size, piece);
+      let done = 0;
+      for (const [a, b] of ranges) {
+        const bytes = new Uint8Array(await file.slice(a, b).arrayBuffer());
+        const data = bytesToBase64(bytes);
+        let tries = 0;
+        for (;;) {
+          if (!here() || !box.isConnected) return;
+          r = await ctx.api('POST', '/v1/upgrade/upload/chunk', {}, { offset: a, data });
+          if (r.status === 200) break;
+          if ((r.status === 429 || r.status === 0 || r.status === 503) && ++tries <= 8) { await sleep(2000 * tries); continue; } // the allowance of changes, or a moment's trouble
+          msg.replaceChildren(notice('error', `The upload stopped at ${formatBytes(a)}: ${errorText(r.status, r.body)}`));
+          return;
+        }
+        done += b - a;
+        progress.replaceChildren(h('progress', { max: file.size, value: done, 'aria-label': 'Upload' }), ` ${formatBytes(done)} of ${formatBytes(file.size)}`);
+      }
+      r = await call('/v1/upgrade/upload/finish');
+      if (r.status !== 200 || !r.body) { msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+      progress.replaceChildren();
+      if (expected && r.body.sha256 !== expected.trim().toLowerCase()) {
+        await ctx.api('DELETE', '/v1/upgrade/medium', {});
+        msg.replaceChildren(notice('error', `The checksum of what arrived (${r.body.sha256}) is not the one you gave. The image was thrown away.`));
+        await refresh();
+        return;
+      }
+      msg.replaceChildren(notice('good', 'The image is staged. Check it next: the check changes nothing on this node.'));
+      await refresh();
+    } finally { busyUpload = false; progress.replaceChildren(); }
+  };
+
+  const verifyBtn = () => h('button', {
+    type: 'button', on: {
+      click: async ev => {
+        ev.target.disabled = true;
+        const r = await call('/v1/upgrade/verify', { sha256: cur.medium.sha256 });
+        if (r.status !== 200) { ev.target.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+        msg.replaceChildren(notice('notice', 'The check was asked for.'));
+        cur = { ...cur, status: { ...cur.status, state: 'running', op: 'verify' } };
+        draw(); poll();
+      },
+    },
+  }, 'Check the image');
+
+  const discardBtn = () => h('button', {
+    type: 'button', class: 'secondary', on: {
+      click: async () => {
+        const r = await ctx.api('DELETE', '/v1/upgrade/medium', {});
+        if (r.status !== 204 && r.status !== 200) { msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+        msg.replaceChildren(); await refresh();
+      },
+    },
+  }, 'Throw the image away');
+
+  const applyPanel = () => {
+    const wait = h('input', { type: 'text', id: 'dw', inputmode: 'numeric', autocomplete: 'off', value: '10' });
+    const drop = h('input', { type: 'checkbox', id: 'dc' });
+    const phrase = h('input', { type: 'text', id: 'ph', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Type the words to confirm' });
+    const go = h('button', { type: 'button', class: 'danger', disabled: true }, 'Upgrade this node');
+    const want = () => applyPhrase(drop.checked);
+    const sync = () => { go.disabled = busyUpload || phrase.value !== want(); };
+    phrase.addEventListener('input', sync);
+    drop.addEventListener('change', sync);
+    const hint = h('code', null, want());
+    drop.addEventListener('change', () => { hint.textContent = want(); });
+    go.addEventListener('click', async () => {
+      const minutes = Number(wait.value.trim());
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) { msg.replaceChildren(notice('error', 'The wait for calls is a whole number of minutes, 0 to 1440.')); return; }
+      go.disabled = true;
+      const r = await call('/v1/upgrade/apply', { sha256: cur.medium.sha256, confirm: phrase.value, drain_wait_seconds: minutes * 60, drop_calls: drop.checked });
+      if (r.status !== 200) { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+      waiting = true;
+      msg.replaceChildren(notice('notice', 'The upgrade was asked for. New calls are refused while the calls that are up end; then the software is installed and the services restart. This page waits.'));
+      cur = { ...cur, status: { state: 'running', op: 'apply' } };
+      draw(); poll();
+    });
+    return h('div', { class: 'notice warn' },
+      h('p', null, h('strong', null, 'This upgrades this node now. '), 'New calls are refused (emergency calls too) while the calls that are up end; then the new release is installed and the services restart. In a pair, only the node that is standby is upgraded: hand the role over first.'),
+      rd.ready ? null : h('p', null, 'What stands in the way (above) is not checked again here: read it before you go on.'),
+      h('div', { class: 'field' }, h('label', { for: 'dw' }, 'Wait this many minutes for calls to end (0 to 1440)'), wait),
+      h('div', { class: 'field check' }, drop, h('label', { for: 'dc' }, 'End the calls that are left when the wait is over (EMERGENCY CALLS TOO)')),
+      h('div', { class: 'field' }, h('label', { for: 'ph' }, 'Type ', hint, ' to confirm'), phrase), go);
+  };
+
+  const draw = () => {
+    const state = cur.status && cur.status.state;
+    const kids = [h('h2', null, 'Install from this page')];
+    const sd = cur.status || { state: 'none' };
+    kids.push(h('div', { class: state === 'failed' ? 'notice warn' : 'notice' }, h('p', null, upgradeStatusText(sd)),
+      Array.isArray(sd.output) && sd.output.length ? h('pre', { class: 'diff', tabindex: '0' }, sd.output.map(l => plain(l, 400)).join('\n')) : null));
+    if (state === 'running' || waiting) { box.replaceChildren(...kids, progress, msg); return; }
+    if (cur.medium) {
+      kids.push(h('dl', { class: 'kv' }, h('dt', null, 'Image staged'), h('dd', null, `${formatBytes(cur.medium.size)}`), h('dt', null, 'SHA-256'), h('dd', null, h('code', null, plain(cur.medium.sha256, 64)))),
+        h('p', { class: 'help' }, 'Compare this checksum with the one published with the release. The check below is what decides: it verifies the release\'s signature with the keys installed on this host.'),
+        h('div', { class: 'toolbar' }, verifyBtn(), discardBtn()));
+      if (state === 'verified') kids.push(applyPanel());
+    } else if (typeof cur.uploaded_bytes === 'number') {
+      kids.push(h('p', null, `An upload stopped at ${formatBytes(cur.uploaded_bytes)}. Choose the file again to start over.`));
+    }
+    if (!cur.medium || state !== 'verified') {
+      const file = h('input', { type: 'file', id: 'iso', accept: '.iso', 'aria-label': 'The release ISO' });
+      const sum = h('input', { type: 'text', id: 'sum', autocomplete: 'off', spellcheck: 'false', placeholder: 'optional: the published SHA-256 of the ISO' });
+      const go = h('button', { type: 'button', on: { click: () => upload(file.files[0], sum.value) } }, cur.medium ? 'Upload another image' : 'Upload the image');
+      kids.push(h('h3', null, 'Stage a release image'), h('p', { class: 'help' }, `A release ISO of at most ${formatBytes(cur.max_size)}. It is sent in pieces and checked on the node; nothing is installed until you ask.`), file, h('div', { class: 'field' }, sum), go);
+    }
+    box.replaceChildren(...kids, progress, msg);
+  };
+  draw();
+  return { el: box, start: poll };
 }

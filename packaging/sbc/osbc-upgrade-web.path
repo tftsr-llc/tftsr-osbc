@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-upgrade-web.path and enabled in the image: starts osbc-upgrade-web.service whenever the management service has left
+# a verify or apply request for a release image it staged (docs/UPGRADE.md, "From the web interface"). The helper takes the request out of this name before it acts.
+[Unit]
+Description=OSBC upgrade helper: a request from the management service is waiting
+
+[Path]
+PathExists=/var/spool/osbc-upgrade/request.json
+Unit=osbc-upgrade-web.service
+
+[Install]
+WantedBy=multi-user.target
