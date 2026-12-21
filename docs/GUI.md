@@ -22,6 +22,8 @@ Tabs: **Edit** (the candidate, saved with its revision; a stale revision is refu
 
 ## Built (slices 3 and 4): users, tokens, audit, maintenance, recordings
 
+**Users and tokens** (`users.manage`) are the pair's, not a node's: on the standby of a pair the list and the account page work, and a change answers "this node is the standby of a pair: change users, passwords and API tokens on the active node" (the management address reaches the active node); a session made on one node is good on the other after a switchover.
+
 **Users and tokens** (`users.manage`): add a user (who must change the password at the first login), change a role (asks first, and says when it is your own account, whose permissions are then read again), reset a password, delete a user (asks first). API tokens: issue one (name, role, lifetime in hours) and revoke one (asks first). A new token is shown once, in a read-only box, and is forgotten when you press "I have copied it", leave the page or log out; an answer that arrives after the page or the session changed is not shown at all (the token is on the service and can be revoked from the list).
 
 **Audit log** (`audit.read`): the newest 100 to 1000 records, a filter on what is shown (who, what, on what, result, address, detail), and "Verify the chain". Text in the log can come from outside (a user name tried at the login), so it is shown without control, direction or invisible characters and cut to 300 characters; the filter and the limit are forgotten at logout.

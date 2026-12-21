@@ -16,6 +16,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
 // The standby's side of the replication of the configuration (docs/HA-REPLICATION.md). While a node is the standby of its pair, the shared part of its
@@ -53,6 +54,29 @@ func (s *Store) SetAlarmAdopter(f func(doc []byte) error) {
 func (s *Store) adoptAlarms(doc []byte) error {
 	s.mu.Lock()
 	f := s.adopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(doc)
+}
+
+// SetAuthAdopter sets what takes the users, API tokens and sessions of the active node ("auth" requests, which are accepted only in the sealed class): it is
+// given the document as the active node sent it and refuses what is not right with an error whose text begins "auth: ". With none set the request is not known.
+func (s *Store) SetAuthAdopter(f func(doc []byte) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authAdopter = f
+}
+
+// adoptAuth hands the document of users to the adopter if this node is the standby.
+func (s *Store) adoptAuth(doc []byte) error {
+	s.mu.Lock()
+	f := s.authAdopter
 	standby := s.isStandbyLocked()
 	s.mu.Unlock()
 	switch {
@@ -298,6 +322,8 @@ type replicaMsg struct {
 	Digest string          `json:"digest"`
 	Shared json.RawMessage `json:"shared,omitempty"`
 	Alarms json.RawMessage `json:"alarms,omitempty"`
+	// Auth is the document of users, API tokens and sessions ("auth"); it is secret and comes only in the sealed class.
+	Auth json.RawMessage `json:"auth,omitempty"`
 	// Release is the release the active node runs ("offer"); empty from a node of before this field.
 	Release string `json:"release,omitempty"`
 	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
@@ -312,6 +338,11 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		logf = func(string, ...any) {}
 	}
 	return func(_ context.Context, req []byte) ([]byte, error) {
+		// the first byte tells how the request came: the sealed class is put there by osbc-ha alone, for a frame it decrypted (internal/ha/sealed.go)
+		sealed := len(req) > 0 && req[0] == ha.SealedClass
+		if sealed {
+			req = req[1:]
+		}
 		var m replicaMsg
 		dec := json.NewDecoder(bytes.NewReader(req))
 		dec.DisallowUnknownFields()
@@ -321,9 +352,27 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return nil, errors.New("the request has data after its document")
 		}
+		if sealed != (m.Op == "auth") {
+			if m.Op == "auth" {
+				return nil, errors.New("auth: user data is accepted only in an encrypted frame")
+			}
+			return nil, errors.New("the request is not in the form it should be")
+		}
 		var status string
 		var err error
 		switch m.Op {
+		case "auth":
+			if len(m.Auth) == 0 {
+				return nil, errors.New("an auth request holds the document of users")
+			}
+			if err := s.adoptAuth(m.Auth); err != nil {
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "auth: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the users: %v", err)
+				return nil, errors.New("the users were not taken (see the standby's log)")
+			}
+			return json.Marshal(map[string]string{"status": "adopted"})
 		case "offer":
 			s.mu.Lock()
 			own := s.release

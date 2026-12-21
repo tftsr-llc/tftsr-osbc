@@ -6,6 +6,7 @@ package replica
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -66,8 +67,11 @@ type Sender struct {
 	Alarms func() alarm.ReplicaState
 	// Calls gives the count of dialogs this node holds, as published, and whether it is known; the active node tells it to the standby (CallWatch). Nil: not told.
 	Calls func() (int, bool)
-	Now   func() time.Time
-	Logf  func(format string, args ...any)
+	// Auth gives the document of the users, API tokens and sessions to tell the standby (secret: it is sent only in the sealed class) and what to call once the
+	// standby has taken it; nil sends none.
+	Auth func() (doc []byte, sent func(), err error)
+	Now  func() time.Time
+	Logf func(format string, args ...any)
 
 	noRelease bool      // the standby refused an offer with a release (it is of the release before the field): offers go without it while this node stays active
 	acked     string    // the shared digest the standby has taken
@@ -80,11 +84,16 @@ type Sender struct {
 	lastFail  string
 	state     stateBox
 
-	unknownSince time.Time // since when the role has been unknown
-	alarmSent    string    // the alarm state the standby was last told (as sent)
-	alarmAt      time.Time // when
-	alarmNext    time.Time // not before, after a failure
-	alarmFail    bool      // a failure was logged and no send has worked since
+	unknownSince time.Time         // since when the role has been unknown
+	alarmSent    string            // the alarm state the standby was last told (as sent)
+	alarmAt      time.Time         // when
+	alarmNext    time.Time         // not before, after a failure
+	alarmFail    bool              // a failure was logged and no send has worked since
+	authSent     [sha256.Size]byte // the digest of the document of users the standby was last told (the document itself is not kept)
+	authHave     bool
+	authAt       time.Time
+	authNext     time.Time // not before, after a failure
+	authFail     bool
 	callsNext    time.Time // the count of dialogs is told again not before
 	callsFail    bool      // a failure was logged and no send has worked since
 }
@@ -107,11 +116,13 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
+		defer s.pushAuth(ctx)
 		defer s.pushAlarms(ctx)
 		defer s.pushCalls(ctx)
 	} else {
 		s.callsNext, s.callsFail = time.Time{}, false
 		s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = "", time.Time{}, time.Time{}, false
+		s.authSent, s.authHave, s.authAt, s.authNext, s.authFail = [sha256.Size]byte{}, false, time.Time{}, time.Time{}, false
 	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
@@ -208,6 +219,54 @@ func (s *Sender) pushAlarms(ctx context.Context) {
 		return
 	}
 	s.alarmSent, s.alarmAt, s.alarmNext, s.alarmFail = string(doc), now, time.Time{}, false
+}
+
+// authRetry is how long after a failed send of the users the next try is made.
+const authRetry = 15 * time.Second
+
+// pushAuth tells the standby the users, API tokens and sessions when they changed, or after ReofferEvery. The document is secret: it goes only in the sealed
+// class (encrypted by osbc-ha), and neither it nor anything from it is logged. A failure raises no alarm of its own (the push of the configuration alarms for a
+// standby that cannot be reached) and is logged once, with the reason the standby gave.
+func (s *Sender) pushAuth(ctx context.Context) {
+	if s.Auth == nil {
+		return
+	}
+	now := s.Now()
+	if now.Before(s.authNext) {
+		return
+	}
+	doc, sent, err := s.Auth()
+	if err != nil {
+		s.authNext = now.Add(authRetry)
+		if !s.authFail {
+			s.Logf("replica: the users could not be made ready to tell the standby: %s", clean(err.Error()))
+		}
+		s.authFail = true
+		return
+	}
+	sum := sha256.Sum256(doc)
+	if s.authHave && sum == s.authSent && now.Sub(s.authAt) < ReofferEvery {
+		return
+	}
+	if role, err := s.Role(); err != nil || role != "active" {
+		return
+	}
+	b, err := json.Marshal(map[string]any{"op": "auth", "auth": json.RawMessage(doc)})
+	if err == nil {
+		_, err = s.Call(ctx, append([]byte{ha.SealedClass}, b...))
+	}
+	if err != nil {
+		s.authNext = now.Add(authRetry)
+		if !s.authFail {
+			s.Logf("replica: the users could not be told to the standby: %s", clean(err.Error()))
+		}
+		s.authFail = true
+		return
+	}
+	s.authSent, s.authHave, s.authAt, s.authNext, s.authFail = sum, true, now, time.Time{}, false
+	if sent != nil {
+		sent()
+	}
 }
 
 // pushCalls tells the standby how many dialogs this node holds, every CallsEvery. A failure raises no alarm of its own (the push of the configuration alarms for a

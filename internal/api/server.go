@@ -560,6 +560,8 @@ func (s *Server) statusOf(err error) *Error {
 		return errf(http.StatusConflict, "exists", "that user exists")
 	case errors.Is(err, auth.ErrLastAdmin):
 		return errf(http.StatusConflict, "last_admin", "the last administrator cannot be removed or demoted")
+	case errors.Is(err, auth.ErrStandby):
+		return errf(http.StatusConflict, "standby", "this node is the standby of a pair: change users, passwords and API tokens on the active node (the management address reaches it)")
 	}
 	s.deps.Logf("api: internal error: %v", err)
 	return errf(http.StatusInternalServerError, "internal", "the request failed")
