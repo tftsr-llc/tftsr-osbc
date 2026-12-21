@@ -896,7 +896,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	case confirm > 0 && s.run == nil:
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a commit with a confirmation needs a running configuration to go back to", ErrInvalid)
-	case confirm == 0 && s.run != nil && s.managesNetwork() && (!sameInterfaces(*s.cand, *s.run) || (!(s.stagingRev != 0 && baseRev == s.stagingRev) && netRenderDigest(*s.cand) != s.st.NetRender)):
+	case confirm == 0 && s.run != nil && s.managesNetwork() && (!sameInterfaces(*s.cand, *s.run) || ((s.stagingRev == 0 || baseRev != s.stagingRev) && netRenderDigest(*s.cand) != s.st.NetRender)):
 		// (the apply of an offer from the active node of the pair is exempt from the second test: it keeps the node's own interfaces, and what it
 		// changes in the rendered network is the shared addresses of the pair, which cannot cut the node off)
 		s.mu.Unlock()
