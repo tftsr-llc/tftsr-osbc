@@ -131,10 +131,13 @@ function fileWidget(ctx, spec, path, input, setValue) {
       if (file.size > 65536) { finish('error', 'The file is larger than 64 KiB: a certificate chain, key or credential is smaller than that.'); return; }
       const t = uploadTarget(spec, input.value, file.name);
       const existing = page.files && page.files.get(t.path);
-      if (existing && t.path !== input.value) {
+      if (existing || (!page.files && t.path === input.value)) {
         page.fileMsg.delete(key);
         const yes = h('button', { type: 'button', on: { click: () => send(t, file) } }, 'Replace it');
-        out.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `A file named ${t.path} is already on this host and may be used by something else. Uploading replaces it.`), yes), ...note());
+        const same = t.path === input.value;
+        out.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, same
+          ? `${t.path} is the file this configuration already names, and it may be in use now. Uploading replaces it at once; the services that read it take the new one at their next restart or reload. Upload a certificate and its key together, or the pair will not match.`
+          : `A file named ${t.path} is already on this host and may be used by something else. Uploading replaces it.`), yes), ...note());
         return;
       }
       await send(t, file);

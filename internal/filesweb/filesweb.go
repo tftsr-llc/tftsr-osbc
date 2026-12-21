@@ -27,12 +27,16 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 )
 
 // The folders a file may be put in.
 const (
 	AreaTLS = "tls" // /etc/osbc/tls: certificates, CA bundles and keys of the TLS contexts
 	AreaHA  = "ha"  // /etc/osbc-ha: the credentials of the peer's BMC
+	// AreaChannels is /etc/osbc-api: the tokens, passwords, CAs and keys the alarm and metric channels read (the service's own, mode 0600).
+	AreaChannels = "channels"
 )
 
 // The operations of a request.
@@ -41,6 +45,9 @@ const (
 	OpDelete = "delete"
 	OpList   = "list"
 	OpGUID   = "guid"
+	// OpPutChannels writes the channels file (alarms.json) from a checked document; OpRestartAPI restarts the management service so that it reads it.
+	OpPutChannels = "put-channels"
+	OpRestartAPI  = "restart-api"
 )
 
 // The kinds of file a listing tells apart.
@@ -62,12 +69,16 @@ const (
 	maxList    = 500
 	maxCerts   = 20
 	maxCred    = 4096
+	// MaxFilesPerArea is how many files a folder may hold through this helper: a new name over it is refused.
+	MaxFilesPerArea = 200
+	staleTemp       = 5 * time.Minute
 )
 
 var (
 	idRE     = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	tlsName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(pem|crt|key)$`)
-	haName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	haName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.cred$`) // a credential only: never the key of the pair or the other files of the HA service
+	chName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	guidRE   = regexp.MustCompile(`(?i)system guid\s*:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
 	zeroGUID = "00000000-0000-0000-0000-000000000000"
 	fullGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
@@ -138,7 +149,7 @@ func ParseGUID(out string) (string, error) {
 // Client is the service's side: one request at a time, and its answer.
 type Client struct {
 	Dir  string
-	Wait time.Duration // how long to wait for the answer (10 s when zero)
+	Wait time.Duration // how long to wait for the answer (20 s when zero: longer than the helper's slowest request)
 	Poll time.Duration
 	mu   sync.Mutex
 }
@@ -149,7 +160,7 @@ func (c *Client) Do(req Request) (Result, error) {
 	defer c.mu.Unlock()
 	wait, poll := c.Wait, c.Poll
 	if wait <= 0 {
-		wait = 10 * time.Second
+		wait = 20 * time.Second
 	}
 	if poll <= 0 {
 		poll = 50 * time.Millisecond
@@ -246,7 +257,9 @@ type Env struct {
 	Areas map[string]string
 	// GUID reads the system GUID of this node's BMC.
 	GUID func() (string, error)
-	Now  func() time.Time
+	// Restart restarts the management service (asynchronously: the helper's answer is written first).
+	Restart func() error
+	Now     func() time.Time
 }
 
 func ownedBy(fi os.FileInfo, uid int) bool {
@@ -293,6 +306,14 @@ func Handle(dir string, env Env) error {
 		rerr = remove(env, req)
 	case OpList:
 		res.Files, rerr = list(env)
+	case OpPutChannels:
+		rerr = putChannels(env, req.Content)
+	case OpRestartAPI:
+		if env.Restart == nil {
+			rerr = errors.New("this helper cannot restart the service")
+		} else {
+			rerr = env.Restart()
+		}
 	case OpGUID:
 		if env.GUID == nil {
 			rerr = errors.New("this host cannot read a BMC")
@@ -358,7 +379,7 @@ func readRequest(root *os.Root, name string, owner int) (Request, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("filesweb: the request has data after its document")
 	}
-	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID) {
+	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID && r.Op != OpPutChannels && r.Op != OpRestartAPI) {
 		return Request{}, errors.New("filesweb: the request is not one this helper takes")
 	}
 	return r, nil
@@ -381,12 +402,17 @@ func areaDir(env Env, area string) (dir string, uid, gid int, err error) {
 	return dir, int(st.Uid), int(st.Gid), nil
 }
 
+// NameOK says whether a name is one a folder of the area takes.
+func NameOK(area, name string) bool { return nameOK(area, name) }
+
 func nameOK(area, name string) bool {
 	switch area {
 	case AreaTLS:
 		return tlsName.MatchString(name)
 	case AreaHA:
 		return haName.MatchString(name)
+	case AreaChannels:
+		return chName.MatchString(name) && name != alarm.ChannelsFileName
 	}
 	return false
 }
@@ -394,6 +420,14 @@ func nameOK(area, name string) bool {
 func kindOf(area, name string) string {
 	switch {
 	case area == AreaHA:
+		return KindSecret
+	case area == AreaChannels:
+		switch {
+		case strings.HasSuffix(name, ".key"):
+			return KindKey
+		case strings.HasSuffix(name, ".pem"), strings.HasSuffix(name, ".crt"):
+			return KindCertificate
+		}
 		return KindSecret
 	case strings.HasSuffix(name, ".key"):
 		return KindKey
@@ -423,15 +457,39 @@ func check(kind string, content []byte) error {
 	return nil
 }
 
-func parseCerts(content []byte) ([]*x509.Certificate, error) {
-	var out []*x509.Certificate
+// pemOnly walks the PEM blocks of a file and refuses anything between them that is not white space: the parser skips text before a block, and a certificate
+// file or a key file is exactly its blocks.
+func pemOnly(content []byte) ([]*pem.Block, error) {
+	var out []*pem.Block
 	rest := content
 	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
+		trimmed := bytes.TrimLeft(rest, " \t\r\n")
+		if len(trimmed) == 0 {
+			return out, nil
 		}
+		if !bytes.HasPrefix(trimmed, []byte("-----BEGIN ")) {
+			return nil, errors.New("the file holds something that is not a PEM block")
+		}
+		var b *pem.Block
+		b, rest = pem.Decode(trimmed)
+		// the block found must be the one the text starts with: the parser skips what lies before the first block it can read
+		if b == nil || !bytes.HasPrefix(trimmed, []byte("-----BEGIN "+b.Type+"-----")) {
+			return nil, errors.New("the file holds a PEM block that cannot be read")
+		}
+		out = append(out, b)
+		if len(out) > maxCerts {
+			return nil, fmt.Errorf("more than %d PEM blocks", maxCerts)
+		}
+	}
+}
+
+func parseCerts(content []byte) ([]*x509.Certificate, error) {
+	blocks, err := pemOnly(content)
+	if err != nil {
+		return nil, err
+	}
+	var out []*x509.Certificate
+	for _, b := range blocks {
 		if b.Type != "CERTIFICATE" || len(b.Headers) != 0 {
 			return nil, fmt.Errorf("a certificate file holds only certificates (found %q)", b.Type)
 		}
@@ -440,12 +498,6 @@ func parseCerts(content []byte) ([]*x509.Certificate, error) {
 			return nil, errors.New("a certificate in the file cannot be read")
 		}
 		out = append(out, c)
-		if len(out) > maxCerts {
-			return nil, fmt.Errorf("more than %d certificates", maxCerts)
-		}
-	}
-	if len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("the file holds something that is not a PEM certificate")
 	}
 	if len(out) == 0 {
 		return nil, errors.New("the file holds no PEM certificate")
@@ -454,14 +506,14 @@ func parseCerts(content []byte) ([]*x509.Certificate, error) {
 }
 
 func checkKey(content []byte) error {
-	b, rest := pem.Decode(content)
-	if b == nil || len(bytes.TrimSpace(rest)) != 0 {
+	blocks, err := pemOnly(content)
+	if err != nil || len(blocks) != 1 {
 		return errors.New("a key file holds exactly one PEM private key")
 	}
+	b := blocks[0]
 	if len(b.Headers) != 0 || b.Type == "ENCRYPTED PRIVATE KEY" {
 		return errors.New("the private key is encrypted: a service cannot ask for its password, so it must be unencrypted")
 	}
-	var err error
 	switch b.Type {
 	case "PRIVATE KEY":
 		_, err = x509.ParsePKCS8PrivateKey(b.Bytes)
@@ -495,13 +547,24 @@ func put(env Env, req Request) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	sweepTemp(root, env.Now)
 	if fi, err := root.Lstat(req.Name); err == nil && !fi.Mode().IsRegular() {
 		return errors.New("that name is not a plain file in the folder: it is not replaced")
+	} else if err != nil && countFiles(root) >= MaxFilesPerArea {
+		return fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
 	}
 	mode := os.FileMode(0o640)
-	if req.Area == AreaHA {
+	if req.Area != AreaTLS {
 		mode = 0o600
 	}
+	if req.Area == AreaChannels {
+		uid = env.Owner // the service reads these files, and refuses ones that are not its own or that others can read
+	}
+	return writeIn(root, req.Name, req.Content, uid, gid, mode)
+}
+
+// writeIn writes a file in a folder: a temporary file with the owner and mode, then a rename over the name, so that a reader sees the old file or the new one.
+func writeIn(root *os.Root, name string, content []byte, uid, gid int, mode os.FileMode) error {
 	id, err := newID()
 	if err != nil {
 		return err
@@ -511,7 +574,7 @@ func put(env Env, req Request) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(req.Content)
+	_, err = f.Write(content)
 	if err == nil {
 		err = f.Chown(uid, gid)
 	}
@@ -525,13 +588,33 @@ func put(env Env, req Request) error {
 		err = cerr
 	}
 	if err == nil {
-		err = root.Rename(tmp, req.Name)
+		err = root.Rename(tmp, name)
 	}
 	if err != nil {
 		_ = root.Remove(tmp)
 		return errors.New("the file could not be written")
 	}
 	return nil
+}
+
+// putChannels writes the channels file after the same check the service makes of a file it is about to read: every file it names is in the folder of the area.
+func putChannels(env Env, content []byte) error {
+	dir, uid, gid, err := areaDir(env, AreaChannels)
+	if err != nil {
+		return err
+	}
+	if _, err := alarm.CheckChannelsDocument(content, dir); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if fi, err := root.Lstat(alarm.ChannelsFileName); err == nil && !fi.Mode().IsRegular() {
+		return errors.New("the channels file is not a plain file: it is not replaced")
+	}
+	return writeIn(root, alarm.ChannelsFileName, content, uid, gid, 0o640)
 }
 
 func remove(env Env, req Request) error {
@@ -556,7 +639,7 @@ func remove(env Env, req Request) error {
 
 func list(env Env) ([]FileInfo, error) {
 	var out []FileInfo
-	for _, area := range []string{AreaTLS, AreaHA} {
+	for _, area := range []string{AreaTLS, AreaHA, AreaChannels} {
 		dir, _, _, err := areaDir(env, area)
 		if err != nil {
 			continue // an area that this host does not have is empty
@@ -570,8 +653,12 @@ func list(env Env) ([]FileInfo, error) {
 			_ = root.Close()
 			continue
 		}
-		ents, _ := d.ReadDir(maxList)
+		ents, _ := d.ReadDir(-1)
 		_ = d.Close()
+		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+		if len(ents) > maxList {
+			ents = ents[:maxList]
+		}
 		for _, e := range ents {
 			if !nameOK(area, e.Name()) {
 				continue
@@ -610,4 +697,35 @@ func subjectOf(cn, full string) string {
 		return clip(cn)
 	}
 	return clip(full)
+}
+
+func countFiles(root *os.Root) int {
+	d, err := root.Open(".")
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = d.Close() }()
+	ents, _ := d.ReadDir(-1)
+	return len(ents)
+}
+
+// sweepTemp removes the temporary files an earlier run left (a helper that was stopped while it wrote): they can hold key material.
+func sweepTemp(root *os.Root, now func() time.Time) {
+	if now == nil {
+		now = time.Now
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	ents, _ := d.ReadDir(-1)
+	_ = d.Close()
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		if fi, err := root.Lstat(e.Name()); err == nil && fi.Mode().IsRegular() && now().Sub(fi.ModTime()) > staleTemp {
+			_ = root.Remove(e.Name())
+		}
+	}
 }

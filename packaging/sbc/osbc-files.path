@@ -4,6 +4,8 @@
 Description=OSBC file helper: a request from the management service is waiting
 
 [Path]
+TriggerLimitIntervalSec=10
+TriggerLimitBurst=30
 PathExists=/var/spool/osbc-files/request.json
 Unit=osbc-files.service
 

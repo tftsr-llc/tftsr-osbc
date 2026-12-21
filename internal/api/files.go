@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 )
@@ -53,7 +55,7 @@ type HostInterfacesResponse struct {
 }
 
 // fileAreaDirs is the folder of each area on the host, for the check that a file is named by the configuration.
-var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha"}
+var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha", filesweb.AreaChannels: "/etc/osbc-api"}
 
 func (s *Server) filesRoutes() []Route {
 	perm := auth.PermFiles
@@ -66,6 +68,12 @@ func (s *Server) filesRoutes() []Route {
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.filesDelete},
 		{Method: http.MethodGet, Path: "/v1/host/bmc-guid", OperationID: "hostinfo.bmcguid", Summary: "The system GUID of this node's BMC (what the other node of a pair needs in ha.fence.system_guid)",
 			Auth: AuthPermission, Permission: perm, Response: BMCGUIDResponse{}, Handler: s.bmcGUID},
+		{Method: http.MethodGet, Path: "/v1/channels", OperationID: "channels.get", Summary: "Where alarms and metrics are sent (syslog, webhook, InfluxDB, OpenTelemetry, SNMPv3): the channels file",
+			Auth: AuthPermission, Permission: perm, Response: alarm.ChannelsFile{}, Handler: s.channelsGet},
+		{Method: http.MethodPut, Path: "/v1/channels", OperationID: "channels.put", Summary: "Replace the channels file; it is checked and built as the service builds it at its start, and takes effect when the service is restarted",
+			Auth: AuthPermission, Permission: perm, Request: alarm.ChannelsFile{}, Status: http.StatusNoContent, Audited: true, Handler: s.channelsPut},
+		{Method: http.MethodPost, Path: "/v1/channels/restart", OperationID: "channels.restart", Summary: "Restart the management service so that it reads the channels file; it is away for a few seconds",
+			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.channelsRestart},
 		{Method: http.MethodGet, Path: "/v1/host/interfaces", OperationID: "hostinfo.interfaces", Summary: "The network links of this host",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: HostInterfacesResponse{}, Handler: s.hostInterfaces},
 	}
@@ -99,7 +107,9 @@ func (s *Server) askHelper(req filesweb.Request) (filesweb.Result, error) {
 	return res, nil
 }
 
-func validArea(a string) bool { return a == filesweb.AreaTLS || a == filesweb.AreaHA }
+func validArea(a string) bool {
+	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels
+}
 
 func (s *Server) filesList(*Call) (any, error) {
 	res, err := s.askHelper(filesweb.Request{Op: filesweb.OpList})
@@ -117,15 +127,21 @@ func (s *Server) filesPut(c *Call) (any, error) {
 	if !validArea(area) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls or ha")
 	}
+	if !filesweb.NameOK(area, name) {
+		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
+	}
 	body := c.Body.(*FilePut)
 	raw, err := base64.StdEncoding.DecodeString(body.Content)
 	if err != nil {
 		return nil, errf(http.StatusBadRequest, "invalid", "the content is not base64")
 	}
 	c.Target(area + "/" + name)
-	sum := sha256.Sum256(raw)
-	c.Note("sha256", hex.EncodeToString(sum[:]))
-	c.Note("size", itoa(len(raw)))
+	if isCertificateName(area, name) {
+		// a hash says which certificate it was; it is not kept for a password (one that is guessed can be checked against it) or for a key
+		sum := sha256.Sum256(raw)
+		c.Note("sha256", hex.EncodeToString(sum[:]))
+		c.Note("size", itoa(len(raw)))
+	}
 	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpPut, Area: area, Name: name, Content: raw}); err != nil {
 		return nil, err
 	}
@@ -136,6 +152,9 @@ func (s *Server) filesDelete(c *Call) (any, error) {
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls or ha")
+	}
+	if !filesweb.NameOK(area, name) {
+		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
 	}
 	c.Target(area + "/" + name)
 	if s.deps.FileInUse != nil && s.deps.FileInUse(fileAreaDirs[area]+"/"+name) {
@@ -230,4 +249,90 @@ func linkKind(name string) string {
 		return "ethernet"
 	}
 	return ""
+}
+
+func (s *Server) channelsDir() string {
+	if s.deps.ChannelsDir != "" {
+		return s.deps.ChannelsDir
+	}
+	return fileAreaDirs[filesweb.AreaChannels]
+}
+
+func (s *Server) channelsGet(*Call) (any, error) {
+	if s.deps.Files == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this host has no file helper")
+	}
+	path := s.deps.ChannelsFile
+	if path == "" {
+		path = filepath.Join(s.channelsDir(), alarm.ChannelsFileName)
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // the channels file the service itself reads at its start
+	if errors.Is(err, os.ErrNotExist) {
+		return alarm.ChannelsFile{Channels: []alarm.ChannelConfig{}}, nil
+	}
+	if err != nil || len(b) > alarm.MaxChannelsDocument {
+		s.deps.Logf("api: channels file: %v", err)
+		return nil, errf(http.StatusInternalServerError, "failed", "the channels file cannot be read")
+	}
+	var cf alarm.ChannelsFile
+	if err := json.Unmarshal(b, &cf); err != nil {
+		return nil, errf(http.StatusInternalServerError, "failed", "the channels file is not in the form this service reads")
+	}
+	if cf.Channels == nil {
+		cf.Channels = []alarm.ChannelConfig{}
+	}
+	return cf, nil
+}
+
+func (s *Server) channelsPut(c *Call) (any, error) {
+	if s.deps.Files == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this host has no file helper")
+	}
+	cf := c.Body.(*alarm.ChannelsFile)
+	if cf.Channels == nil {
+		cf.Channels = []alarm.ChannelConfig{}
+	}
+	doc, err := json.Marshal(cf)
+	if err != nil {
+		return nil, errf(http.StatusBadRequest, "invalid", "the channels cannot be written")
+	}
+	host, _ := os.Hostname()
+	// the check the service makes when it starts: a document that would stop it from starting never reaches the host
+	if err := alarm.ValidateChannels(doc, s.channelsDir(), host, s.deps.Version); err != nil {
+		return nil, errf(http.StatusUnprocessableEntity, "rejected", "%s", clipError(err))
+	}
+	names := make([]string, 0, len(cf.Channels))
+	for _, ch := range cf.Channels {
+		names = append(names, ch.Name)
+	}
+	c.Target("alarms.json")
+	c.Note("channels", strings.Join(names, ","))
+	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpPutChannels, Content: doc}); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (s *Server) channelsRestart(c *Call) (any, error) {
+	c.Target("osbc-api")
+	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpRestartAPI}); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// clipError is what a check said, short and on one line: it names the channel and the setting, never a secret (secrets are files, only their names are read).
+func clipError(err error) string {
+	m := strings.Join(strings.Fields(err.Error()), " ")
+	if len(m) > 300 {
+		m = m[:300]
+	}
+	return m
+}
+
+func isCertificateName(area, name string) bool {
+	if area == filesweb.AreaHA || strings.HasSuffix(name, ".key") {
+		return false
+	}
+	return area == filesweb.AreaTLS || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".crt")
 }

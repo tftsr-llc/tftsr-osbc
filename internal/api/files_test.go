@@ -3,8 +3,11 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +86,12 @@ func TestPutSendsTheContentAndAuditsOnlyAHash(t *testing.T) {
 	if g.Op != filesweb.OpPut || g.Area != "tls" || g.Name != "sbc.pem" || string(g.Content) != pem {
 		t.Errorf("%+v", g)
 	}
+	h.do("PUT", "/v1/files/ha/fence.cred", h.login("alice"), map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("hunter2hunter2"))})
 	a := h.auditText()
+	sum := sha256.Sum256([]byte("hunter2hunter2"))
+	if strings.Contains(a, hex.EncodeToString(sum[:])) {
+		t.Error("a hash of a credential is in the audit log: a password that is guessed can be checked against it")
+	}
 	if !strings.Contains(a, "filestore.put") || strings.Contains(a, "AAAA") || strings.Contains(a, base64.StdEncoding.EncodeToString([]byte(pem))) {
 		t.Errorf("the audit log: %s", a)
 	}
@@ -156,5 +164,108 @@ func TestHostInterfacesForThoseWhoEditTheConfiguration(t *testing.T) {
 	r := h.do("GET", "/v1/host/interfaces", h.login("alice"), nil)
 	if !strings.Contains(string(r.body), `"eth0"`) || !strings.Contains(string(r.body), "192.0.2.10/24") {
 		t.Errorf("%s", r.body)
+	}
+}
+
+func channelsHarness(t *testing.T, existing string) (*harness, *fakeHelper, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := dir + "/alarms.json"
+	if existing != "" {
+		if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(dir+"/otel.token", []byte("t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeHelper{res: filesweb.Result{OK: true}}
+	h := newHarnessWith(t, func(d *Deps) {
+		d.Files = f
+		d.ChannelsFile = path
+		d.ChannelsDir = dir
+	})
+	return h, f, dir
+}
+
+func TestChannelsAreReadAndOnlyAnAdministratorReachesThem(t *testing.T) {
+	h, f, _ := channelsHarness(t, `{"channels":[{"name":"g","type":"syslog","addr":"logs.example.org:6514"}]}`)
+	r := h.do("GET", "/v1/channels", h.login("alice"), nil)
+	if r.status != 200 || !strings.Contains(string(r.body), `"logs.example.org:6514"`) {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	for _, rt := range [][2]string{{"GET", "/v1/channels"}, {"PUT", "/v1/channels"}, {"POST", "/v1/channels/restart"}} {
+		for _, who := range []string{"oscar", "vera", "ada"} {
+			if r := h.do(rt[0], rt[1], h.login(who), map[string]any{"channels": []any{}}); r.status != 403 {
+				t.Errorf("%s %s as %s: %d", rt[0], rt[1], who, r.status)
+			}
+		}
+	}
+	if len(f.got) != 0 {
+		t.Errorf("%v", f.got)
+	}
+}
+
+func TestChannelsOfAHostWithoutAFileAreEmpty(t *testing.T) {
+	h, _, _ := channelsHarness(t, "")
+	r := h.do("GET", "/v1/channels", h.login("alice"), nil)
+	if r.status != 200 || !strings.Contains(string(r.body), `"channels":[]`) {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestPutChannelsChecksBuildsAndHandsTheDocumentToTheHelper(t *testing.T) {
+	h, f, dir := channelsHarness(t, "")
+	tok := h.login("alice")
+	doc := map[string]any{"channels": []any{map[string]any{"name": "grafana", "type": "otlp", "url": "https://otel.example.org:4318", "bearer_file": dir + "/otel.token", "metrics_every_seconds": 60}}}
+	if r := h.do("PUT", "/v1/channels", tok, doc); r.status != 204 && r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	g := f.got[0]
+	if g.Op != filesweb.OpPutChannels || !strings.Contains(string(g.Content), `"grafana"`) {
+		t.Errorf("%+v", g)
+	}
+	if !strings.Contains(h.auditText(), "channels.put") {
+		t.Error("not audited")
+	}
+	n := len(f.got)
+	bad := map[string]any{"channels": []any{map[string]any{"name": "x", "type": "otlp", "url": "http://plain.example.org", "bearer_file": dir + "/otel.token"}}}
+	if r := h.do("PUT", "/v1/channels", tok, bad); r.status != 422 || len(f.got) != n {
+		t.Errorf("plain http: %d %s (helper asked: %d)", r.status, r.body, len(f.got)-n)
+	}
+	outside := map[string]any{"channels": []any{map[string]any{"name": "x", "type": "otlp", "url": "https://o.example.org", "bearer_file": "/etc/shadow"}}}
+	if r := h.do("PUT", "/v1/channels", tok, outside); r.status != 422 || len(f.got) != n {
+		t.Errorf("outside: %d", r.status)
+	}
+	missing := map[string]any{"channels": []any{map[string]any{"name": "x", "type": "otlp", "url": "https://o.example.org", "bearer_file": dir + "/absent.token"}}}
+	if r := h.do("PUT", "/v1/channels", tok, missing); r.status != 422 || len(f.got) != n {
+		t.Errorf("missing file: %d", r.status)
+	}
+}
+
+func TestRestartAsksTheHelper(t *testing.T) {
+	h, f, _ := channelsHarness(t, "")
+	if r := h.do("POST", "/v1/channels/restart", h.login("alice"), nil); r.status != 204 && r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if f.got[0].Op != filesweb.OpRestartAPI || !strings.Contains(h.auditText(), "channels.restart") {
+		t.Errorf("%+v", f.got)
+	}
+}
+
+func TestAFileNameThatIsNotOneIsRefusedBeforeTheHelperIsAsked(t *testing.T) {
+	h, f := filesHarness(t)
+	tok := h.login("alice")
+	ok := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("x"))}
+	for _, p := range []string{"/v1/files/tls/a.sh", "/v1/files/ha/key", "/v1/files/tls/%2e%2e%2fa.pem"} {
+		if r := h.do("PUT", p, tok, ok); r.status != 400 {
+			t.Errorf("%s: %d", p, r.status)
+		}
+		if r := h.do("DELETE", p, tok, nil); r.status != 400 {
+			t.Errorf("delete %s: %d", p, r.status)
+		}
+	}
+	if len(f.got) != 0 {
+		t.Errorf("the helper was asked: %v", f.got)
 	}
 }

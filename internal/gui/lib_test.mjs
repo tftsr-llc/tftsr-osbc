@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms , schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices } from "./assets/ui/lib.js";
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms , schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState } from "./assets/ui/lib.js";
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -501,6 +501,8 @@ test('the name a file is put under: the one the field already has, else the chos
   assert.equal(uploadTarget(key, '/etc/osbc/tls/x.key', 'y.key').path, '/etc/osbc/tls/x.key');
   assert.equal(uploadTarget(key, '/elsewhere/x.key', 'y.key').path, '/etc/osbc/tls/y.key', 'a value outside the folder is not kept');
   assert.equal(uploadTarget(sec, '', 'fence.cred').path, '/etc/osbc-ha/fence.cred');
+  assert.equal(uploadTarget(sec, '', 'bmc password.txt').name, 'bmc_password.txt.cred');
+  assert.equal(uploadTarget(sec, '/etc/osbc-ha/key', 'key').name, 'key.cred', 'the key of the pair is never a credential');
   assert.equal(uploadTarget(cert, '', '../../etc/passwd').name, 'passwd.pem');
   assert.equal(uploadTarget(cert, '', '.hidden').name, 'hidden.pem');
   assert.equal(uploadTarget(cert, '', '').name, 'certificate.pem');
@@ -542,4 +544,41 @@ test('the names of NICs to choose from', () => {
   assert.deepEqual(nicChoices(host, 'eth7'), ['eth0', 'eth1', 'eth7'], 'a name already in the configuration stays');
   assert.deepEqual(nicChoices(host, 'eth0'), ['eth0', 'eth1']);
   assert.deepEqual(nicChoices(null, 'eth0'), ['eth0']);
+});
+
+test('the channel types and what each takes', () => {
+  assert.deepEqual(CHANNEL_TYPES.map(t => t.id), ['otlp', 'influxdb', 'syslog', 'webhook', 'snmpv3']);
+  const keys = id => channelFields(id).map(f => f.key);
+  assert.deepEqual(keys('otlp'), ['url', 'bearer_file', 'server_name', 'ca_file', 'cert_file', 'key_file', 'metrics_every_seconds']);
+  assert.ok(keys('snmpv3').includes('auth_password_file') && !keys('snmpv3').includes('url'));
+  assert.deepEqual(channelFields('nope'), []);
+  for (const t of CHANNEL_TYPES) for (const f of channelFields(t.id)) assert.ok(f.help && f.help.length > 20, `${t.id}.${f.key} has help`);
+});
+
+test('a new channel is named so that it is unique, and a channel is cleaned of what its type does not take', () => {
+  assert.equal(newChannel('otlp', []).name, 'otlp');
+  assert.equal(newChannel('otlp', [{ name: 'otlp' }, { name: 'otlp2' }]).name, 'otlp3');
+  assert.deepEqual(newChannel('syslog', []), { name: 'syslog', type: 'syslog' });
+  const dirty = { name: 'g', type: 'otlp', url: ' https://o.example.org ', bearer_file: '', addr: 'x:1', metrics_every_seconds: '60', min_severity: '', heartbeat_seconds: null };
+  assert.deepEqual(cleanChannel(dirty), { name: 'g', type: 'otlp', url: 'https://o.example.org', metrics_every_seconds: 60 });
+  assert.deepEqual(cleanChannel({ name: 'g', type: 'snmpv3', addr: 'a:162', priv: 'none', min_severity: 'major' }), { name: 'g', type: 'snmpv3', addr: 'a:162', priv: 'none', min_severity: 'major' });
+});
+
+test('the file a channel field uploads goes under a name made from the channel and the field', () => {
+  assert.equal(channelFileName('grafana', 'bearer_file'), 'grafana-bearer');
+  assert.equal(channelFileName('grafana', 'ca_file'), 'grafana-ca.pem');
+  assert.equal(channelFileName('grafana', 'cert_file'), 'grafana-cert.pem');
+  assert.equal(channelFileName('grafana', 'key_file'), 'grafana-key.key');
+  assert.equal(channelFileName('a-b_c', 'auth_password_file'), 'a-b_c-auth_password');
+  const t = uploadTarget({ area: 'channels', kind: 'secret' }, '', 'whatever.txt', 'grafana-bearer');
+  assert.deepEqual(t, { area: 'channels', name: 'grafana-bearer', path: '/etc/osbc-api/grafana-bearer' });
+  assert.equal(uploadTarget({ area: 'channels', kind: 'secret' }, '/etc/osbc-api/old', 'x', 'grafana-bearer').path, '/etc/osbc-api/old');
+  assert.equal(uploadTarget({ area: 'channels', kind: 'certificate' }, '', 'x.crt', 'g-ca.pem').name, 'g-ca.pem');
+});
+
+test('what the page can say about the files of a channel', () => {
+  assert.equal(channelFileState('/etc/osbc-api/g-bearer', 'secret', new Map([['/etc/osbc-api/g-bearer', { size: 12 }]])).level, 'ok');
+  assert.equal(channelFileState('/etc/osbc-api/g-bearer', 'secret', new Map()).level, 'warn');
+  assert.equal(channelFileState('', 'secret', new Map()), null);
+  assert.equal(channelFileState('/etc/x', 'secret', null), null);
 });

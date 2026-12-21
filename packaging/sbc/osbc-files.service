@@ -1,11 +1,12 @@
 # Installed as /usr/lib/systemd/system/osbc-files.service. The root helper of the file upload in the web interface (docs/GUI.md, "Files"): it writes a
 # certificate, key or credential into /etc/osbc/tls or /etc/osbc-ha after checking that it is what its name says, lists those folders, and reads the GUID of
-# this node's BMC. Started by osbc-files.path; never enabled by itself. It can write only those two folders and its answer in the spool.
+# this node's BMC, writes the alarm channels file and the files the channels read in /etc/osbc-api, and restarts the management service when asked to. Started by osbc-files.path; never enabled by itself. It can write only those two folders and its answer in the spool.
 [Unit]
 Description=OSBC file helper (certificates, keys and credentials uploaded in the web interface)
 After=local-fs.target
 # a page makes several requests in a few seconds (the list, an upload, the list again): systemd must not stop starting the helper for that
-StartLimitIntervalSec=0
+StartLimitIntervalSec=60
+StartLimitBurst=60
 
 [Service]
 Type=oneshot
@@ -14,7 +15,7 @@ TimeoutStartSec=60
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/spool/osbc-files -/etc/osbc/tls -/etc/osbc-ha
+ReadWritePaths=/var/spool/osbc-files -/etc/osbc/tls -/etc/osbc-ha -/etc/osbc-api
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes
@@ -29,6 +30,15 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX
-# ipmitool talks to /dev/ipmi0, so the devices are not hidden
+# ipmitool talks to /dev/ipmi0 and nothing else of the devices is reachable
 PrivateDevices=no
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_RAWIO
+DevicePolicy=closed
+DeviceAllow=char-ipmidev rw
+DeviceAllow=/dev/null rw
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+PrivateIPC=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
