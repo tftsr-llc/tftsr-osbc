@@ -218,3 +218,31 @@ func TestTheQuiesceIsReadBeforeTheDialogsAreListed(t *testing.T) {
 		t.Errorf("%v", asked)
 	}
 }
+
+// Ended dialogs that the service still lists are no calls up: the published count is the service's own, the file for the reaper has them all.
+func TestThePublishedCountOfCallsDoesNotHoldTheEndedDialogs(t *testing.T) {
+	dir := t.TempDir()
+	status, dlg := filepath.Join(dir, "status.json"), filepath.Join(dir, "dialogs.json")
+	now := func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }
+	rpc := func(method string, _ ...any) ([]any, error) {
+		if method == "stats.get_statistics" {
+			return []any{"dialog:active_dialogs = 1", "dialog:early_dialogs = 1"}, nil
+		}
+		var out []any
+		for i, id := range []string{"a@h", "b@h", "c@h", "d@h"} { // two up, two ended
+			out = append(out, binrpc.Struct{{Name: "h_entry", Value: int64(1)}, {Name: "h_id", Value: int64(i + 1)}, {Name: "call-id", Value: id}})
+		}
+		return out, nil
+	}
+	var so, se bytes.Buffer
+	if code := run([]string{"publish", "-out", status, "-dialogs-out", dlg}, &so, &se, fake, rpc, now, 1000); code != 0 {
+		t.Fatalf("%d %s", code, se.String())
+	}
+	st, err := sigstatus.Read(status, now())
+	if err != nil || st.Dialogs == nil || st.Dialogs.Count != 2 {
+		t.Fatalf("%v %+v", err, st.Dialogs)
+	}
+	if d, err := sigstatus.ReadDialogs(dlg, now()); err != nil || len(d.CallIDs) != 4 {
+		t.Errorf("the reaper's listing has the ended dialogs: %v %+v", err, d)
+	}
+}

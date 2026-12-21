@@ -3,6 +3,7 @@
 package sigstatus
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -437,3 +438,25 @@ func TestAStatusWithAFieldThisVersionDoesNotKnowIsReadAndNonsenseUsesAreNot(t *t
 
 // Kamailio 6.1 answers the brief listing of no dialogs with an error instead of an empty list (seen on the lab pair, 2026-12-06): that is an empty listing
 // when the service's own count says none before and after, and still a refusal when it says some.
+
+// The dialog list holds the dialogs that were ended and are not yet removed (about 10 seconds with a few calls a second): they are no calls
+// that are up, and the count the dashboard and the quiesce show is the service's own count of active and early dialogs.
+func TestTheCallsUpAreTheServicesOwnCountAndNotTheListedEndedDialogs(t *testing.T) {
+	five := []string{"a@x", "b@x", "c@x", "d@x", "e@x"}
+	d, err := CollectDialogs(fakeRPC(five, 2), time.Now()) // 2 up, 3 ended and listed
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.CallIDs) != 5 {
+		t.Errorf("the ended dialogs still keep their relay sessions until they are gone: %d listed", len(d.CallIDs))
+	}
+	if d.Up == nil || *d.Up != 2 {
+		t.Fatalf("calls up = %v, the service says 2", d.Up)
+	}
+	// a file of an older version has no count: the reader then has none (the reader counts the list)
+	b := []byte(`{"version":1,"time":"2026-12-03T12:00:00Z","call_ids":["a@x"]}`)
+	var old Dialogs
+	if err := json.Unmarshal(b, &old); err != nil || old.Up != nil {
+		t.Errorf("%v %v", err, old.Up)
+	}
+}
