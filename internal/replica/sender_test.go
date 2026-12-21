@@ -36,6 +36,7 @@ type rig struct {
 	role    string
 	roleErr error
 	calls   []map[string]json.RawMessage
+	sealed  []int // the indexes of the calls that were sent in the sealed class
 	answer  func(op string) ([]byte, error)
 	now     time.Time
 }
@@ -55,6 +56,10 @@ func newRig(t *testing.T) *rig {
 		Role: func() (string, error) { return r.role, r.roleErr },
 		Call: func(_ context.Context, req []byte) ([]byte, error) {
 			var m map[string]json.RawMessage
+			if len(req) > 0 && req[0] == ha.SealedClass {
+				r.sealed = append(r.sealed, len(r.calls))
+				req = req[1:]
+			}
 			if err := json.Unmarshal(req, &m); err != nil {
 				t.Fatalf("a request that is not json: %v", err)
 			}

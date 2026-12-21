@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
 // standbyStore is a store that runs pairNode and is the standby of its pair.
@@ -960,5 +961,68 @@ func TestTheStandbyAppliesAnOfferWithTheManagementAddressWithoutATimeToConfirm(t
 	l.HA.ManagementVIP = c.HA.ManagementVIP
 	if _, err := commitCfg(t, s, l, 0); err == nil || !strings.Contains(err.Error(), "time to confirm") {
 		t.Error("a change of the node's own addresses was committed with no time to confirm")
+	}
+}
+
+func sealedCall(t *testing.T, h func(context.Context, []byte) ([]byte, error), m any) (map[string]string, error) {
+	t.Helper()
+	raw, _ := json.Marshal(m)
+	out, err := h(context.Background(), append([]byte{ha.SealedClass}, raw...))
+	if err != nil {
+		return nil, err
+	}
+	var r map[string]string
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r, nil
+}
+
+func TestTheUsersAreTakenOnlyWhenTheyCameSealedAndOnlyByTheStandby(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	var got [][]byte
+	var adoptErr error
+	s.SetAuthAdopter(func(b []byte) error { got = append(got, append([]byte(nil), b...)); return adoptErr })
+	h := ReplicaHandler(s, "replica", nil)
+	doc := json.RawMessage(`{"inc":"0123456789abcdef","rev":3}`)
+	r, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": doc})
+	if err != nil || r["status"] != "adopted" || len(got) != 1 || string(got[0]) != string(doc) {
+		t.Fatalf("%v %v %q", r, err, got)
+	}
+	// in the clear: refused, and the adopter is not asked (a downgrade)
+	if _, err := replicaCall(t, h, map[string]any{"op": "auth", "auth": doc}); err == nil || !strings.Contains(err.Error(), "encrypted") {
+		t.Fatalf("user data in the clear was taken: %v", err)
+	}
+	// the other ops are not sealed ones
+	b, d := offerOf(t, sharedChanged())
+	if _, err := sealedCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err == nil {
+		t.Fatal("an offer in the sealed class was taken")
+	}
+	if _, err := sealedCall(t, h, map[string]any{"op": "auth"}); err == nil {
+		t.Fatal("a request with no document was taken")
+	}
+	adoptErr = errors.New("auth: the document has no administrator")
+	if _, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": doc}); err == nil || !strings.Contains(err.Error(), "no administrator") {
+		t.Fatalf("a refusal was not told: %v", err)
+	}
+	adoptErr = errors.New("/var/lib/osbc/auth/auth.json: disk full")
+	if _, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": doc}); err == nil || strings.Contains(err.Error(), "/var/lib") {
+		t.Fatalf("the host's words went to the active node: %v", err)
+	}
+	n := len(got)
+	*on = false
+	if _, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": doc}); err == nil || !strings.Contains(err.Error(), "not the standby") {
+		t.Errorf("an active node took the users: %v", err)
+	}
+	if len(got) != n {
+		t.Error("an active node adopted users")
+	}
+}
+
+func TestWithNoAdopterTheAuthOpIsUnknown(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	if _, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": json.RawMessage(`{}`)}); err == nil {
+		t.Fatal("taken")
 	}
 }

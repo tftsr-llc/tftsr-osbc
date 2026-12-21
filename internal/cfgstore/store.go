@@ -154,6 +154,7 @@ type Store struct {
 	release         string                 // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
 	callsAdopter    func(n int) error      // takes the count of dialogs of the active node (replica.go)
 	adopter         func(doc []byte) error // takes the alarm state of the active node (replica.go)
+	authAdopter     func(doc []byte) error // takes the users, tokens and sessions of the active node, sealed (replica.go)
 	stagingRev      int                    // the revision of the candidate that ApplyStaged commits (0: none)
 
 	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)

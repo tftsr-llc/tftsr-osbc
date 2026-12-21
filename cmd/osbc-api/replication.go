@@ -11,11 +11,14 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -33,6 +36,8 @@ type replicationOpts struct {
 	running     func() (config.Config, bool)  // the running configuration for the alarm of a node that does not replicate; nil is the store's
 	alarms      *alarm.Engine                 // the alarm engine of this node; nil keeps the alarm state out of the replication
 	dialogs     func() (int, time.Time, bool) // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
+	auth        *auth.Store                   // the users, API tokens and sessions of this node; nil keeps them out of the replication
+	record      func(audit.Event) error       // the audit log, for what the standby takes from the active node
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -74,6 +79,71 @@ func adoptAlarmState(eng *alarm.Engine) func(doc []byte) error {
 			return errors.New("alarm: the alarm state has data after its document")
 		}
 		return eng.Adopt(r)
+	}
+}
+
+// adoptAuthState is what the standby does with the users, tokens and sessions the active node tells it (they arrived encrypted: the handler checked). The document
+// is read strictly and the store checks what it says; a refusal that is the document's fault begins "auth: " and is told to the active node as it is, anything else
+// (a disk, a path) stays in this node's log. A change of the users or tokens is recorded in the audit log with the names of the users it set aside, never a hash.
+func adoptAuthState(st *auth.Store, record func(audit.Event) error, logf func(string, ...any)) func(doc []byte) error {
+	return func(doc []byte) error {
+		x, err := auth.ParseSync(doc)
+		if err != nil {
+			return err
+		}
+		res, err := st.Adopt(x)
+		var inv *auth.InvalidError
+		switch {
+		case errors.As(err, &inv) || errors.Is(err, auth.ErrStaleSync) || errors.Is(err, auth.ErrNotStandby):
+			return err
+		case err != nil:
+			logf("osbc-api: replication: the users could not be taken: %v", err)
+			return errors.New("the users could not be stored")
+		}
+		if !res.Changed {
+			return nil
+		}
+		d := map[string]string{"users": strconv.Itoa(res.Users), "tokens": strconv.Itoa(res.Tokens)}
+		if len(res.Dropped) > 0 {
+			names := res.Dropped
+			if len(names) > 10 {
+				names = append(append([]string(nil), names[:10]...), "and "+strconv.Itoa(len(res.Dropped)-10)+" more")
+			}
+			d["dropped"] = strings.Join(names, ",")
+			d["note"] = "users this node had that the active node has not were set aside (a copy of the store is kept beside it as auth.json.dropped)"
+		}
+		if record != nil {
+			if err := record(audit.Event{Actor: "replication", Action: "auth.sync", Target: "users", Result: audit.ResultOK, Detail: d}); err != nil {
+				logf("osbc-api: replication: the audit record of the users taken could not be written: %v", err)
+			}
+		}
+		return nil
+	}
+}
+
+// authSource is what the active node tells the standby of its users: the document, and what to call once the standby has taken it. A store with no administrator
+// has nothing a standby could take (it would refuse it), and one that holds more than a pair replicates, or more than a frame holds, is an error.
+func authSource(st *auth.Store) func() ([]byte, func(), error) {
+	return func() ([]byte, func(), error) {
+		x, err := st.Export()
+		if err != nil {
+			return nil, nil, err
+		}
+		admin := false
+		for _, u := range x.Users {
+			admin = admin || u.Role == auth.RoleAdmin
+		}
+		if !admin {
+			return nil, nil, errors.New("there is no administrator to replicate")
+		}
+		doc, err := json.Marshal(x)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(doc) > ha.MaxSyncFrame-1024 {
+			return nil, nil, errors.New("the users, tokens and sessions do not fit one frame")
+		}
+		return doc, func() { st.MarkSent(x) }, nil
 	}
 }
 
@@ -149,6 +219,11 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		},
 	}
 	cs.SetRelease(buildinfo.Version)
+	if o.auth != nil {
+		snd.Auth = authSource(o.auth)
+		o.auth.SetStandby(newStandbyGate(role))
+		cs.SetAuthAdopter(adoptAuthState(o.auth, o.record, o.logf))
+	}
 	if o.alarms != nil {
 		snd.Alarms = o.alarms.Replica
 		o.alarms.SetHeldGate(newStandbyGate(role))

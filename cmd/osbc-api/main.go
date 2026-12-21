@@ -293,7 +293,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {
 		var stopRepl func()
-		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
+		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, auth: st.auth, record: func(e audit.Event) error { _, err := st.log.Append(e); return err }, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
 			return ownDialogs(func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) })
 		},
 			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})

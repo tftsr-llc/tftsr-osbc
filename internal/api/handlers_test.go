@@ -665,3 +665,31 @@ func TestAnErrorTheServerCannotRecoverFromStopsItOrdinarilyToo(t *testing.T) {
 		t.Errorf("the server was left running after the error: %v", err)
 	}
 }
+
+func TestTheStandbyAnswers409ForChangesOfUsersAndTokensAndStillServesTheSession(t *testing.T) {
+	h := newHarness(t)
+	tok := h.login("alice")
+	h.store.SetStandby(func() bool { return true })
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/v1/users", UserCreateRequest{Name: "bob", Role: auth.RoleViewer, Password: newPW}},
+		{"PATCH", "/v1/users/oscar", UserPatchRequest{Role: auth.RoleViewer}},
+		{"POST", "/v1/users/oscar/reset", UserResetRequest{Password: secondPW}},
+		{"DELETE", "/v1/users/oscar", nil},
+		{"POST", "/v1/tokens", TokenCreateRequest{Name: "t", Role: auth.RoleViewer, TTLHours: 1}},
+		{"POST", "/v1/password", PasswordRequest{OldPassword: newPW, NewPassword: secondPW}},
+	} {
+		r := h.do(c.method, c.path, tok, c.body)
+		if r.status != 409 || r.errCode(t) != "standby" || !strings.Contains(string(r.body), "active node") {
+			t.Errorf("%s %s: %d %s", c.method, c.path, r.status, r.body)
+		}
+	}
+	if r := h.do("GET", "/v1/me", tok, nil); r.status != 200 {
+		t.Errorf("the session on the standby: %d", r.status)
+	}
+	if r := h.do("GET", "/v1/users", tok, nil); r.status != 200 {
+		t.Errorf("the list on the standby: %d", r.status)
+	}
+}
