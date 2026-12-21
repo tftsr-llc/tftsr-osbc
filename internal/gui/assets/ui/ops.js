@@ -39,7 +39,7 @@ export async function maintenanceView(ctx) {
   const r = await ctx.api('GET', '/v1/maintenance', {});
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
-  const node = has(ctx, 'status.read') ? await overviewBox(ctx) : null; // the overview needs status.read; an auditor has maintenance.read only
+  const node = has(ctx, 'status.read') ? await overviewBox(ctx, { onQuiesceChange: () => ctx.redraw() }) : null; // the overview needs status.read; an auditor has maintenance.read only
   if (my !== ctx.state.epoch) return;
   const body = [h('h1', null, 'Maintenance'), node, msg];
   const manage = has(ctx, 'maintenance.manage');

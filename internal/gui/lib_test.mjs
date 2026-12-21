@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -636,4 +636,174 @@ test('what the page can say about the files of a channel', () => {
   assert.equal(channelFileState('/etc/osbc-api/g-bearer', 'secret', new Map()).level, 'warn');
   assert.equal(channelFileState('', 'secret', new Map()), null);
   assert.equal(channelFileState('/etc/x', 'secret', null), null);
+});
+
+// ---- the pair: strip, panel, events
+
+const HA = (over = {}) => ({ configured: true, role: 'active', node_id: 2, term: 3, this_node: { taking_calls: 'yes', quiesced: false }, peer: { address: '10.0.0.2', state: 'online', paths: [{ name: 'link', up: true, last_heard_ms: 120 }, { name: 'second', up: true, last_heard_ms: 300 }], role: 'standby', taking_calls: 'yes', quiesced: false }, vips: ['10.0.0.10'], management_vip: '10.0.0.11', holds_vips: true, fence: { configured: true, method: 'redfish' }, on_fence_failure: 'hold', switchover: { state: 'idle' }, last_change: { time: '2026-12-21T07:05:09Z', reason: 'switchover asked by alice' }, ...over });
+
+test('the state of the peer is a level, and an unknown state is never ok', () => {
+  assert.equal(peerStateLevel('online'), 'ok');
+  assert.equal(peerStateLevel('degraded'), 'warn');
+  assert.equal(peerStateLevel('offline'), 'bad');
+  for (const x of ['unknown', '', undefined, null, 5, 'x<b>']) assert.equal(peerStateLevel(x), 'unknown');
+});
+
+test('an age is said in plain units, and one that is not known is said so', () => {
+  assert.equal(ageText(120), '120 ms ago');
+  assert.equal(ageText(4200), '4.2 s ago');
+  assert.equal(ageText(125000), '2 min ago');
+  for (const x of [undefined, null, -1, 1.5, 'x', NaN]) assert.equal(ageText(x), 'age not known');
+});
+
+test('the strip of the header says the place in the pair, and a single node says so', () => {
+  const s = pairStrip(HA(), '10.0.0.1:8443');
+  assert.equal(s.mode, 'pair');
+  assert.equal(s.text, 'Node 2 of 2 · ACTIVE (term 3) · peer: standby, online');
+  assert.equal(s.where, 'connected to 10.0.0.1:8443');
+  assert.equal(s.level, 'ok');
+  assert.deepEqual(s.flags, []);
+  assert.equal(pairStrip({ configured: false }, 'h').text, 'Single node');
+  assert.equal(pairStrip({ configured: false }, 'h').mode, 'single');
+  assert.equal(pairStrip(null, 'h').mode, 'unknown');
+  assert.equal(pairStrip(undefined, 'h').level, 'unknown');
+  assert.equal(pairStrip(undefined, 'h').text, 'Pair state not known');
+});
+
+test('the strip turns amber or red, and says why in words', () => {
+  const lv = (over, o) => pairStrip(HA(over), 'h', o);
+  assert.equal(lv({ peer: { ...HA().peer, state: 'offline' } }).level, 'bad');
+  assert.ok(lv({ peer: { ...HA().peer, state: 'offline' } }).flags.some(f => /peer offline/i.test(f.text)));
+  assert.equal(lv({ peer: { ...HA().peer, state: 'degraded' } }).level, 'warn');
+  assert.ok(lv({ this_node: { taking_calls: 'no', quiesced: true } }).flags.some(f => /quiesced/i.test(f.text)));
+  assert.equal(lv({ this_node: { taking_calls: 'no', quiesced: true } }).level, 'warn');
+  assert.ok(lv({ switchover: { state: 'in_progress' } }).flags.some(f => /switchover in progress/i.test(f.text)));
+  assert.equal(lv({ switchover: { state: 'failed' } }).level, 'bad');
+  assert.ok(lv({ fence: { configured: false } }).flags.some(f => /no fence/i.test(f.text)));
+  assert.equal(lv({ fence: { configured: false } }).level, 'warn');
+  assert.deepEqual(lv({ fence: undefined }).flags, [], 'a fence that is not reported is not said to be missing');
+  assert.equal(lv({ peer: { ...HA().peer, role: 'active' } }).level, 'bad', 'two active nodes');
+  assert.ok(lv({ peer: { ...HA().peer, role: 'active' } }).flags.some(f => /both/i.test(f.text)));
+  assert.equal(lv({ role: 'standby', peer: { ...HA().peer, role: 'active' } }).text, 'Node 2 of 2 · STANDBY (term 3) · peer: active, online');
+});
+
+test('what the service did not say is not invented in the strip', () => {
+  const s = pairStrip({ configured: true }, 'h');
+  assert.equal(s.text, 'This node · ROLE UNKNOWN · peer: unknown, unknown');
+  assert.equal(s.level, 'warn');
+  const e = pairStrip({ configured: true, role: '<img onerror=x>', node_id: 'x', term: -1 }, 'a<b>');
+  assert.ok(!/[<>]/.test(e.text + e.where), 'no markup characters survive');
+  assert.equal(pairStrip(HA(), '').where, '');
+});
+
+test('the lines of the pair panel give both nodes side by side, and say when a number is not shown', () => {
+  const n = nodeLines(HA(), 7);
+  assert.equal(n.mine.title, 'This node');
+  assert.equal(n.peer.title, 'Peer');
+  const row = (side, label) => n[side].rows.find(r => r.label === label);
+  assert.equal(row('mine', 'Role').value, 'ACTIVE');
+  assert.equal(row('mine', 'Takes new calls').value, 'yes');
+  assert.equal(row('mine', 'Calls up').value, '7');
+  assert.equal(row('peer', 'Calls up').value, 'not shown for the peer');
+  assert.equal(row('peer', 'Role').value, 'STANDBY');
+  assert.equal(row('peer', 'State').value, 'online');
+  assert.equal(row('peer', 'Address').value, '10.0.0.2');
+  assert.equal(row('mine', 'Quiesced').value, 'no');
+  assert.equal(row('peer', 'Heartbeat link').value, 'up, last heard 120 ms ago');
+  assert.equal(row('peer', 'Heartbeat second').value, 'up, last heard 300 ms ago');
+  assert.equal(row('mine', 'Holds the service address').value, 'yes');
+  assert.equal(row('peer', 'Holds the service address').value, 'no');
+  assert.deepEqual(n.vips, { service: ['10.0.0.10'], management: '10.0.0.11' });
+  assert.equal(n.term, '3');
+  assert.match(n.lastChange, /2026-12-21 07:05:09 UTC.*switchover asked by alice/);
+  assert.match(n.fence, /redfish/);
+  assert.equal(n.banner, null);
+});
+
+test('the pair panel says in plain words what happens without a fence', () => {
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: 'hold' }), 0).fence, /no fence.*standby will hold/i);
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: 'promote' }), 0).fence, /no fence.*standby will promote/i);
+  assert.match(nodeLines(HA({ fence: { configured: false }, on_fence_failure: undefined }), 0).fence, /no fence/i);
+  assert.equal(nodeLines(HA({ fence: undefined }), 0).fence, 'fence: not reported');
+});
+
+test('a switchover in progress or failed is a banner, and a peer that was not heard from is shown', () => {
+  assert.equal(nodeLines(HA({ switchover: { state: 'in_progress', since: '2026-12-21T07:06:00Z' } }), 1).banner.level, 'warn');
+  assert.match(nodeLines(HA({ switchover: { state: 'in_progress' } }), 1).banner.text, /switchover in progress/i);
+  assert.equal(nodeLines(HA({ switchover: { state: 'failed' } }), 1).banner.level, 'bad');
+  const off = nodeLines(HA({ peer: { address: '10.0.0.2', state: 'offline', paths: [{ name: 'link', up: false, last_heard_ms: 65000 }] } }), 1);
+  assert.equal(off.peer.rows.find(r => r.label === 'Heartbeat link').value, 'down, last heard 1 min ago');
+  assert.equal(off.peer.rows.find(r => r.label === 'Heartbeat link').level, 'bad');
+  assert.equal(off.peer.rows.find(r => r.label === 'Role').value, 'UNKNOWN');
+  const nul = nodeLines(null, null);
+  assert.equal(nul.mine.rows.find(r => r.label === 'Calls up').value, 'not known');
+});
+
+test('the holder of the addresses is not guessed for the peer', () => {
+  const n = nodeLines(HA({ holds_vips: false }), 0);
+  assert.equal(n.mine.rows.find(r => r.label === 'Holds the service address').value, 'no');
+  assert.equal(n.peer.rows.find(r => r.label === 'Holds the service address').value, 'not shown for the peer');
+  assert.equal(nodeLines(HA({ holds_vips: undefined }), 0).mine.rows.find(r => r.label === 'Holds the service address').value, 'not known');
+});
+
+test('events between two polls are said in words', () => {
+  const t = (a, b) => pairEvents(a, b).map(e => e.text);
+  const o = (ha, x = {}) => ({ ha, calls: 3, taking_calls: 'yes', ...x });
+  assert.deepEqual(t(null, o(HA())), [], 'the first poll has nothing to compare to');
+  assert.deepEqual(t(o(HA()), o(HA())), []);
+  assert.deepEqual(t(o(HA({ role: 'standby', term: 3 })), o(HA({ role: 'active', term: 4 }))), ['Node 2 became active (term 4)']);
+  assert.deepEqual(t(o(HA({ role: 'active' })), o(HA({ role: 'standby', term: 4 }))), ['Node 2 became standby (term 4)']);
+  const peerOff = o(HA({ peer: { ...HA().peer, state: 'offline' } }));
+  assert.deepEqual(t(o(HA()), peerOff), ['Peer went offline']);
+  assert.deepEqual(t(peerOff, o(HA())), ['Peer is back online']);
+  assert.ok(pairEvents(o(HA()), peerOff)[0].level === 'bad');
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, role: 'standby' } })), o(HA({ peer: { ...HA().peer, role: 'active' } }))), ['Peer became active']);
+  assert.deepEqual(t(o(HA()), o(HA({ switchover: { state: 'in_progress' } }))), ['Switchover in progress']);
+  assert.deepEqual(t(o(HA({ switchover: { state: 'in_progress' } })), o(HA({ switchover: { state: 'idle' } }))), ['Switchover finished']);
+  assert.deepEqual(t(o(HA({ switchover: { state: 'in_progress' } })), o(HA({ switchover: { state: 'failed' } }))), ['Switchover failed']);
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, paths: [{ name: 'link', up: true }] } })), o(HA({ peer: { ...HA().peer, paths: [{ name: 'link', up: false }] } }))), ['Heartbeat path link is down']);
+  assert.deepEqual(t(o(HA({ peer: { ...HA().peer, quiesced: false } })), o(HA({ peer: { ...HA().peer, quiesced: true } }))), ['Peer is quiesced: it refuses new calls']);
+});
+
+test('a quiesce is told when it starts, drains and ends', () => {
+  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined });
+  const t = (a, b) => pairEvents(a, b).map(e => e.text);
+  assert.deepEqual(t(q(3, false), q(3)), ['This node is quiesced: it refuses new calls with 503, 3 calls still up']);
+  assert.deepEqual(t(q(3), q(0)), ['Draining finished: no calls are up']);
+  assert.deepEqual(t(q(0), q(0, false)), ['This node takes new calls again']);
+  assert.deepEqual(t(q(3), q(2)), [], 'a count that moves is not an event');
+  assert.deepEqual(pairEvents({ calls: 1, taking_calls: 'yes' }, { calls: 1, taking_calls: 'no', refusing_code: 503 }).map(e => e.text), ['This node is quiesced: it refuses new calls with 503, 1 call still up'], 'no pair needed');
+});
+
+test('the quiesce status is read from the overview and the maintenance report', () => {
+  assert.deepEqual(quiesceStatus({ calls: 4, taking_calls: 'no', refusing_code: 503 }, null), { kind: 'draining', code: 503, calls: 4, text: 'QUIESCED: refusing new calls with 503. 4 calls are still up and drain; they are not cut.' });
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).kind, 'drained');
+  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).text, /Drained.*no calls are up/);
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, null).kind, 'off');
+  assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, { state: 'quiescing', code: 503 }).kind, 'draining', 'the maintenance report counts');
+  assert.equal(quiesceStatus({ taking_calls: 'no', refusing_code: 503 }, null).kind, 'quiesced', 'calls not known');
+  assert.equal(quiesceStatus({ taking_calls: 'no' }, null).kind, 'off', 'refusing for another reason is not a quiesce');
+  assert.equal(quiesceStatus(null, null).kind, 'unknown');
+  assert.equal(quiesceStatus({ ha: { this_node: { quiesced: true } }, calls: 2 }, null).kind, 'draining');
+});
+
+test('a standby that takes no calls is as it should be, and an active node that takes none is not', () => {
+  const sb = HA({ role: 'standby', this_node: { taking_calls: 'no', quiesced: false }, peer: { ...HA().peer, role: 'active' } });
+  assert.equal(pairStrip(sb, 'h').level, 'ok');
+  assert.deepEqual(pairStrip(sb, 'h').flags, []);
+  assert.equal(nodeLines(sb, 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'none');
+  assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
+  assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
+});
+
+test('hostile values from the service do not throw or flood', () => {
+  const bad = JSON.parse('{"toString":1}');
+  assert.equal(plain(bad), '');
+  assert.doesNotThrow(() => nodeLines(HA({ fence: { configured: true, method: bad }, last_change: { time: 'x', reason: bad }, peer: { ...HA().peer, address: bad, paths: [{ name: bad, up: true }] } }), 1));
+  const many = Array.from({ length: 10000 }, (_, i) => ({ name: `p${i}`, up: true, last_heard_ms: 1 }));
+  const n = nodeLines(HA({ vips: many.map(p => p.name), peer: { ...HA().peer, paths: many } }), 1);
+  assert.ok(n.peer.rows.length <= 20);
+  assert.ok(n.vips.service.length <= 9);
+  const down = many.map(p => ({ ...p, up: false }));
+  assert.ok(pairEvents({ ha: HA({ peer: { ...HA().peer, paths: many } }) }, { ha: HA({ peer: { ...HA().peer, paths: down } }) }).length <= 8); // and the page says at most 4 of them
 });
