@@ -64,5 +64,17 @@ Every refusal and stop is on record (`upgrade-refused reason=...`, with the mani
 - The self-test calls: the health check is the services up, none failed, and the control socket answering about the dialogs. A self-test OPTIONS needs the listen address of the SBC, and a self-test INVITE cannot pass while the node is quiesced (it refuses new calls): both belong to the lab test, and the INVITE is made after the resume by the operator's own check.
 - The hardening a package upgrade undoes (the signalling service's configuration folder is service-owned again, its unit restored): a `%posttrans` of the package and a check before the service starts, in the spec (not in this repository yet). The license check. The configuration save should freeze configuration writes while the node is quiesced. The mount flags should also be taken from `fstatvfs` of the opened medium and its device number, not from the path alone.
 - RPM signing: then `gpgcheck=1` with a key file that is already on the host (never a key from the medium or the staged copy; `-y` would import it), and the repository metadata must be checked to point only inside the tree.
-- On a pair: the standby first (quiesce, upgrade, resume), then a switchover, then the former active node (MAINTENANCE.md, M4.8g).
+- The freeze of configuration edits during a roll (a flag that root writes and the service user can read; the save should hold it too). Not built yet.
 - Reaching it from the CLI, the API and the GUI.
+
+## Built: the rolling upgrade of a pair (M4.8g)
+
+Each node is upgraded from **its own** mounted ISO (a node never installs from its peer), one after the other, with no switch back:
+
+1. On the **standby**: `osbc-upgrade apply -iso <dir>`. It quiesces the standby (the active node of a pair is refused, MAINTENANCE.md decision 5), installs, checks, restarts, tests health, and resumes it.
+2. On the active node: `POST /v1/ha/switchover` (or `osbc-cli`): the upgraded node takes the role. There is no switch back, so the pair has one glitch only.
+3. On the **former active node**, now the standby: `osbc-upgrade apply -iso <dir>`.
+
+The pair is on two releases between steps 1 and 3, and no more than that. The active node tells its standby its release with every offer of the shared configuration (`release` in the offer), and the standby **refuses an offer from a release more than one release away** (the same major number and minor numbers at most one apart; an offer without a release is from before this check, and a development build says none). The refusal is the existing replication alarm `replica.refused`, with the reason "release: ... upgrade the nodes one after the other", so a pair left half way for long shows it. A predecessor that does not know the field refuses the offer outright ("not a replication request"): the active node then offers again without the release and goes on doing so while it is active, so the first roll to the first release with the field works (that one roll is not checked, because the older standby cannot check it); from then on every roll is checked. The version of a release build is three numbers (`X.Y.Z`; the image build refuses another).
+
+The second node is not upgraded by the first: finishing step 1 and then waiting is safe (the pair works on two releases), and a failed step 1 rolls itself back and leaves that node quiesced (STOPPED, with the journal), so the active node keeps the calls.

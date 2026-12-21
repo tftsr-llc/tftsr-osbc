@@ -77,7 +77,7 @@ The audit log has who asked, the number of calls last counted and whether it fai
 
 ## Not built yet
 
-- The rolling upgrade.
+- The freeze of configuration edits during a roll (UPGRADE.md).
 
 ## Built: manual switchover (M4.8e)
 

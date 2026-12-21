@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
@@ -141,11 +142,12 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	cs.SetStandby(newStandbyGate(role))
 	var wg sync.WaitGroup
 	snd := &replica.Sender{
-		Running: cs.Running, Role: role, Now: time.Now, Logf: o.logf,
+		Running: cs.Running, Role: role, Now: time.Now, Logf: o.logf, Release: buildinfo.Version,
 		Call: func(ctx context.Context, req []byte) ([]byte, error) {
 			return ha.LocalCall(ctx, o.syncSock, uid, req, ha.ForwardWait)
 		},
 	}
+	cs.SetRelease(buildinfo.Version)
 	if o.alarms != nil {
 		snd.Alarms = o.alarms.Replica
 		o.alarms.SetHeldGate(newStandbyGate(role))

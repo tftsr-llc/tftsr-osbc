@@ -29,6 +29,50 @@ const SPDX = "AGPL-3.0-only"
 // Version is the version of this build, set at link time (-X ...buildinfo.Version=1.2.3); a build from the source tree says dev.
 var Version = "dev"
 
+// CompatiblePeer says nil when two nodes of a pair may run these releases together: the same major number, and minor numbers at most one apart (the rolling
+// upgrade leaves a pair on two releases for a while, and no more than that). A release that is empty or "dev" is a development build, or a peer from before
+// this check, and is taken; anything else must be three numbers.
+// ErrFarRelease says that two releases are too far apart (and not that one of them is no release).
+var ErrFarRelease = errors.New("buildinfo: the peer runs a release more than one release away from this one")
+
+func CompatiblePeer(own, peer string) error {
+	if own == "" || own == "dev" || peer == "" || peer == "dev" {
+		return nil
+	}
+	a, err1 := releaseOf(own)
+	b, err2 := releaseOf(peer)
+	if err1 != nil || err2 != nil {
+		return errors.New("buildinfo: a release is not three numbers")
+	}
+	if a[0] != b[0] || a[1]-b[1] > 1 || b[1]-a[1] > 1 {
+		return ErrFarRelease
+	}
+	return nil
+}
+
+func releaseOf(s string) (v [3]int, err error) {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return v, errors.New("not three numbers")
+	}
+	for i, p := range parts {
+		if p == "" || len(p) > 6 {
+			return v, errors.New("not a number")
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return v, errors.New("not a number")
+			}
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return v, err
+		}
+		v[i] = n
+	}
+	return v, nil
+}
+
 // ReleaseDate is the day this build was released (YYYY-MM-DD), set at link time together with Version by the release pipeline
 // (-X ...buildinfo.ReleaseDate=2026-12-01). A perpetual license covers the builds released up to its updates_until date
 // (internal/license), so a release build must carry it; a build from the source tree says nothing and is not judged.

@@ -52,6 +52,7 @@ ARG OSBC_RELEASE_DATE=
 ARG OSBC_RELEASE=
 RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_RELEASE" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "OSBC_RELEASE is 1 for a release build, or not set" >&2; exit 1; fi; \
+    if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" = 1 ] && ! printf '%s' "$OSBC_VERSION" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; then echo "OSBC_VERSION of a release is three numbers (X.Y.Z): the nodes of a pair check each other's release" >&2; exit 1; fi; \
     if [ "$OSBC_RELEASE" = 1 ] && { [ -z "$OSBC_VERSION" ] || [ -z "$OSBC_RELEASE_DATE" ]; }; then echo "a release build needs OSBC_VERSION and OSBC_RELEASE_DATE" >&2; exit 1; fi; \
     if [ -n "$OSBC_SOURCE_URL" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.SourceURL=$OSBC_SOURCE_URL"; fi; \
     if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \

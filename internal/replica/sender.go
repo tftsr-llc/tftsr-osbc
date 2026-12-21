@@ -60,6 +60,8 @@ type Sender struct {
 	Role func() (string, error)
 	// Call sends a request to the standby through the relay and returns the answer.
 	Call func(ctx context.Context, req []byte) ([]byte, error)
+	// Release is the release this node runs, told to the standby with every offer (it refuses a peer more than one release away); empty: not told.
+	Release string
 	// Alarms is the alarm state to tell the standby (the acknowledgements and the next number); nil sends none.
 	Alarms func() alarm.ReplicaState
 	// Calls gives the count of dialogs this node holds, as published, and whether it is known; the active node tells it to the standby (CallWatch). Nil: not told.
@@ -67,15 +69,16 @@ type Sender struct {
 	Now   func() time.Time
 	Logf  func(format string, args ...any)
 
-	acked    string    // the shared digest the standby has taken
-	ackedAt  time.Time // when
-	tried    string    // the digest of the last attempt
-	dirty    time.Time // since when what runs differs from what the standby has taken
-	next     time.Time // not before
-	tries    int
-	refused  string
-	lastFail string
-	state    stateBox
+	noRelease bool      // the standby refused an offer with a release (it is of the release before the field): offers go without it while this node stays active
+	acked     string    // the shared digest the standby has taken
+	ackedAt   time.Time // when
+	tried     string    // the digest of the last attempt
+	dirty     time.Time // since when what runs differs from what the standby has taken
+	next      time.Time // not before
+	tries     int
+	refused   string
+	lastFail  string
+	state     stateBox
 
 	unknownSince time.Time // since when the role has been unknown
 	alarmSent    string    // the alarm state the standby was last told (as sent)
@@ -112,7 +115,7 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
-		s.acked, s.tried, s.dirty, s.next, s.tries, s.refused, s.lastFail = "", "", time.Time{}, time.Time{}, 0, "", ""
+		s.acked, s.tried, s.dirty, s.next, s.tries, s.refused, s.lastFail, s.noRelease = "", "", time.Time{}, time.Time{}, 0, "", "", false
 		s.publish(now)
 		return
 	}
@@ -143,7 +146,19 @@ func (s *Sender) Step(ctx context.Context) {
 		s.fail(now, "the shared part could not be made", false)
 		return
 	}
-	if err := s.send(ctx, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(doc)}); err != nil {
+	offer := map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(doc)}
+	if s.Release != "" && !s.noRelease {
+		offer["release"] = s.Release
+	}
+	err = s.send(ctx, offer)
+	var re *ha.SyncRefused
+	if _, sent := offer["release"]; err != nil && sent && errors.As(err, &re) && re.Reason == PeerPrefix+"the request is not a replication request" {
+		// a standby of the release before this field refuses a document with a field it does not know: it cannot check the release, and takes the offer without it
+		s.noRelease = true
+		delete(offer, "release")
+		err = s.send(ctx, offer)
+	}
+	if err != nil {
 		s.failWith(now, err)
 		return
 	}

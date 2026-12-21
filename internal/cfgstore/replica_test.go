@@ -886,3 +886,40 @@ func TestWithNoCallsAdopterTheCallsOpIsUnknown(t *testing.T) {
 		t.Fatal("taken")
 	}
 }
+
+// The rolling upgrade: a standby takes the offer of an active node one release away, and refuses one that is further (it would be handed a document it may not
+// understand). An offer that does not say its release is of an older release than this check, and is taken.
+func TestTheStandbyRefusesAnOfferFromAPeerMoreThanOneReleaseAway(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	s.SetRelease("1.5.0")
+	h := ReplicaHandler(s, "replica", nil)
+	b, d := offerOf(t, sharedChanged())
+	for _, rel := range []string{"1.5.0", "1.4.7", "1.6.0"} {
+		r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": rel})
+		if err != nil || r["status"] != "staged" {
+			t.Errorf("release %s: %v %v", rel, r, err)
+		}
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": "v1.5.0"}); err == nil || strings.Contains(err.Error(), "one after the other") {
+		t.Errorf("a release that is not three numbers is not a release that is far away: %v", err)
+	}
+	for _, rel := range []string{"1.3.0", "1.7.0", "2.5.0", "garbage"} {
+		_, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": rel})
+		if err == nil || !strings.Contains(err.Error(), "release") {
+			t.Errorf("release %s: %v", rel, err)
+		}
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err != nil {
+		t.Errorf("an offer that does not say its release was refused: %v", err)
+	}
+	// what the apply names is what was staged: a refused offer staged nothing
+	s2, _, _, _ := standbyStore(t)
+	s2.SetRelease("1.5.0")
+	h2 := ReplicaHandler(s2, "replica", nil)
+	if _, err := replicaCall(t, h2, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": "1.9.0"}); err == nil {
+		t.Fatal("taken")
+	}
+	if _, err := replicaCall(t, h2, map[string]any{"op": "apply", "digest": d}); err == nil {
+		t.Error("a refused offer was applied")
+	}
+}

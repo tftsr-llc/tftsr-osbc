@@ -333,3 +333,62 @@ func TestARefusalThatOnlyHasAWordOfAPassingConditionIsStillARefusal(t *testing.T
 		t.Fatalf("%+v", cs)
 	}
 }
+
+// The active node says which release it runs with every offer: a standby more than one release away refuses it.
+func TestTheOfferSaysTheRelease(t *testing.T) {
+	r := newRig(t)
+	r.s.Release = "1.5.0"
+	r.step()
+	var rel string
+	if err := json.Unmarshal(r.calls[0]["release"], &rel); err != nil || rel != "1.5.0" {
+		t.Fatalf("%q %v", rel, err)
+	}
+	if _, ok := r.calls[1]["release"]; ok {
+		t.Error("the apply carries a release too")
+	}
+	r = newRig(t) // without one (a development build), nothing is said
+	r.step()
+	if _, ok := r.calls[0]["release"]; ok {
+		t.Error("an empty release was sent")
+	}
+}
+
+// A standby of the release before this field refuses an offer with a field it does not know: the active node then offers without it, and keeps doing so.
+func TestAnOfferIsMadeAgainWithoutTheReleaseToAStandbyThatDoesNotKnowIt(t *testing.T) {
+	r := newRig(t)
+	r.s.Release = "1.5.0"
+	r.answer = func(op string) ([]byte, error) {
+		if _, ok := r.calls[len(r.calls)-1]["release"]; ok {
+			return nil, &ha.SyncRefused{Reason: PeerPrefix + "the request is not a replication request"}
+		}
+		return []byte(`{"status":"ok"}`), nil
+	}
+	r.step()
+	if r.ops() != "offer,offer,apply" {
+		t.Fatalf("%s", r.ops())
+	}
+	if _, ok := r.calls[1]["release"]; ok {
+		t.Error("the second offer still has the release")
+	}
+	if cs := r.s.Conditions(); len(cs) != 0 {
+		t.Errorf("an alarm for it: %v", cs)
+	}
+	// a later change is offered without the release at once
+	c := *r.cfg
+	c.Routes = append(c.Routes, config.Route{Name: "us2", Prefix: "2", Trunk: "carrier-a"})
+	r.cfg = &c
+	n := len(r.calls)
+	r.now = r.now.Add(time.Minute)
+	r.step()
+	if _, ok := r.calls[n]["release"]; ok {
+		t.Error("the release was sent again to a standby that cannot take it")
+	}
+	// any other refusal is not retried
+	r = newRig(t)
+	r.s.Release = "1.5.0"
+	r.answer = func(op string) ([]byte, error) { return nil, &ha.SyncRefused{Reason: PeerPrefix + "release: too far"} }
+	r.step()
+	if r.ops() != "offer" || len(r.s.Conditions()) == 0 {
+		t.Errorf("%s %v", r.ops(), r.s.Conditions())
+	}
+}
