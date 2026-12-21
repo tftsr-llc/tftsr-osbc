@@ -469,3 +469,24 @@ func TestTheOpenAPIDocumentHasTheSSORoutesWithoutQueryParameters(t *testing.T) {
 		t.Fatal()
 	}
 }
+
+func TestSpacesInALDAPNameDoNotMakeAnotherCounter(t *testing.T) {
+	h, st := ssoHarness(t)
+	for i := 0; i < auth.MaxFailures; i++ {
+		h.do("POST", "/v1/sso/ldap/login", "", map[string]string{"username": strings.Repeat(" ", i) + "mal" + strings.Repeat(" ", i), "password": "wrong"})
+	}
+	asked := st.ldapAsked
+	r := h.do("POST", "/v1/sso/ldap/login", "", map[string]string{"username": "  mal  ", "password": "right"})
+	if r.status != 429 || st.ldapAsked != asked {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestTheSettingsRecordNamesTheGroupsThatMapToAdmin(t *testing.T) {
+	h, _ := ssoHarness(t)
+	h.do("PUT", "/v1/sso/settings", h.login("alice"), map[string]any{"oidc": map[string]any{"role_map": map[string]string{"osbc-admins": "admin", "v": "viewer"}}, "ldap": map[string]any{}})
+	txt := h.auditText()
+	if !strings.Contains(txt, "osbc-admins") || !strings.Contains(txt, "digest") {
+		t.Error("the record of the settings change does not say what it grants")
+	}
+}

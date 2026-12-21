@@ -42,7 +42,7 @@ func (e External) check() error {
 	if (e.Realm != "oidc" && e.Realm != "ldap") || !strings.HasPrefix(e.Name, e.Realm+":") || !externalUserRe.MatchString(strings.TrimPrefix(e.Name, e.Realm+":")) || !e.Role.Valid() {
 		return invalid("not a user of single sign-on")
 	}
-	if len(e.RoleSource) > 200 || strings.ContainsFunc(e.RoleSource, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+	if len(e.RoleSource) > 700 || strings.ContainsFunc(e.RoleSource, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		return invalid("the role source is not text")
 	}
 	return nil
@@ -94,9 +94,17 @@ func (s *Store) LoginExternal(name, source string, verify func() (External, erro
 	if err != nil {
 		return Principal{}, "", err
 	}
-	s.sem <- struct{}{} // as many provider checks at once as password derivations: a flood does not open a connection each
+	// provider checks have slots of their own, so a slow directory cannot hold up local (break-glass) logins; no slot free is a refusal, not a queue
+	select {
+	case s.extSem <- struct{}{}:
+	default:
+		s.mu.Lock()
+		s.succeed(res)
+		s.mu.Unlock()
+		return Principal{}, "", ErrBusy
+	}
 	e, err := verify()
-	<-s.sem
+	<-s.extSem
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {

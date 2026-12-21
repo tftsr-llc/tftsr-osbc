@@ -29,4 +29,7 @@ The login page asks `GET /v1/sso/providers` (no login) and adds "Sign in with <n
 
 ## Not done, and limits
 
+Known and accepted (from the security review): a code in the address fragment can be planted in another browser by someone who holds a valid sign-in (login CSRF; 60 s, one use); in-flight sign-ins that finish during a change of settings keep the old role for their session (an hour); at most 1000 OIDC logins wait at once, so a flood from allowed addresses can push others out; a directory answers an unknown name a little faster than a known one. The OIDC identity is `oidc:<name>.<7 hex of a hash of issuer and subject>`, because a display name is not unique; an LDAP name is the user's name with spaces collapsed (one lockout count per name); provider checks have 4 slots of their own and a fifth at once is refused (429 `busy`) so a slow directory cannot hold up local logins.
+
+
 No MFA step of its own (the provider's own MFA applies), no SAML, no group sync into the user store, no refresh or back-channel logout (a session lasts an hour at most; saving the settings ends them all), no per-provider API tokens, no RSA-PSS or EdDSA ID tokens, the list of external users is kept in memory only, and the settings are not copied to the other node of a pair.

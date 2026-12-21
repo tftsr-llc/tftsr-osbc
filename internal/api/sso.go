@@ -4,10 +4,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -224,11 +228,13 @@ func (s *Server) ldapLogin(c *Call) (any, error) {
 	// whoever fails to log in is named by a stand-in, never as typed: a name may be a password in the wrong box
 	c.Actor(s.deps.Audit.Unknown("ldap|" + req.Username))
 	c.Note("realm", "ldap")
-	if req.Username == "" || len(req.Username) > 256 {
+	// a directory ignores spaces around and between words: one name, one count (and one filter value)
+	user := strings.Join(strings.Fields(req.Username), " ")
+	if user == "" || len(user) > 256 {
 		return nil, auth.ErrInvalidCredentials
 	}
-	p, tok, err := s.deps.Auth.LoginExternal("ldap:"+req.Username, c.Source, func() (auth.External, error) {
-		id, err := s.deps.SSO.LDAPLogin(c.R.Context(), req.Username, req.Password)
+	p, tok, err := s.deps.Auth.LoginExternal("ldap:"+user, c.Source, func() (auth.External, error) {
+		id, err := s.deps.SSO.LDAPLogin(c.R.Context(), user, req.Password)
 		switch {
 		case err == nil:
 			return auth.External{Name: id.Name, Realm: id.Realm, Role: id.Role, RoleSource: id.RoleSource}, nil
@@ -283,6 +289,23 @@ func (s *Server) ssoSettingsSet(c *Call) (any, error) {
 	c.Target("sso")
 	c.Note("oidc", onOff(req.OIDC.Enabled))
 	c.Note("ldap", onOff(req.LDAP.Enabled))
+	// what grants access is in the record: a digest of the whole settings, and the groups that map to admin
+	if b, err := json.Marshal(req); err == nil {
+		sum := sha256.Sum256(b)
+		c.Note("digest", hex.EncodeToString(sum[:6]))
+	}
+	var admins []string
+	for _, m := range []map[string]string{req.OIDC.RoleMap, req.LDAP.RoleMap} {
+		for k, v := range m {
+			if v == string(auth.RoleAdmin) {
+				admins = append(admins, k)
+			}
+		}
+	}
+	sort.Strings(admins)
+	c.Note("admin_groups", audit.SafeText(strings.Join(admins, "; "), 200))
+	c.Note("issuer", audit.SafeText(req.OIDC.Issuer, 100))
+	c.Note("ldap_url", audit.SafeText(req.LDAP.URL, 100))
 	if err := s.deps.SSO.SetSettings(sso.Settings{OIDC: req.OIDC, LDAP: req.LDAP}); err != nil {
 		var se *sso.SettingsError
 		if errors.As(err, &se) {

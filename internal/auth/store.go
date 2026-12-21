@@ -155,6 +155,7 @@ type Store struct {
 	rate     map[string][]time.Time
 	dummy    user
 	sem      chan struct{}
+	extSem   chan struct{} // slots for checks made by a provider (LDAP)
 	checks   atomic.Int64
 	external map[string]*ExternalInfo // the users of single sign-on seen since the service started, by name
 
@@ -182,7 +183,7 @@ func open(path string, iter int) (*Store, error) {
 	s := &Store{path: path, iter: iter, now: time.Now,
 		users: map[string]*user{}, tokens: map[string]*apiToken{}, sessions: map[string]*session{},
 		byPair: map[string]*tracker{}, bySource: map[string]*tracker{}, byName: map[string]*tracker{},
-		external: map[string]*ExternalInfo{}, running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash)}
+		external: map[string]*ExternalInfo{}, running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash), extSem: make(chan struct{}, 4)}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("auth: %w", err)

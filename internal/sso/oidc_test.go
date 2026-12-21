@@ -67,7 +67,7 @@ func TestOIDCLoginMapsTheClaimToARole(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", alg, err)
 		}
-		if id.Realm != "oidc" || id.Name != "oidc:alice" || id.Role != auth.RoleAdmin || !strings.Contains(id.RoleSource, "osbc-admins") {
+		if id.Realm != "oidc" || !strings.HasPrefix(id.Name, "oidc:alice.") || len(id.Name) != len("oidc:alice.")+7 || id.Role != auth.RoleAdmin || !strings.Contains(id.RoleSource, "osbc-admins") {
 			t.Errorf("%s: %+v", alg, id)
 		}
 		if got := e.idp.lastAuth; !strings.HasPrefix(got, "Basic ") {

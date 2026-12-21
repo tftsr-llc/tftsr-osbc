@@ -4,6 +4,7 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -165,4 +166,27 @@ func TestExternalSessionsAreBoundedPerUser(t *testing.T) {
 	if _, err := s.Authenticate(first); !errors.Is(err, ErrInvalidToken) {
 		t.Error("the oldest session was kept past the limit")
 	}
+}
+
+func TestAProviderThatIsSlowCannotUseTheSlotsOfLocalLogins(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	hold := make(chan struct{})
+	started := make(chan struct{}, 8)
+	for i := 0; i < cap(s.extSem); i++ {
+		go func() {
+			_, _, _ = s.LoginExternal(fmt.Sprintf("ldap:u%d", i), fmt.Sprintf("192.0.2.%d", i+1), func() (External, error) {
+				started <- struct{}{}
+				<-hold
+				return External{}, ErrExternalUnavailable
+			})
+		}()
+		<-started
+	}
+	if _, _, err := s.LoginExternal("ldap:late", "192.0.2.99", okExternal("ldap:late", RoleViewer)); !errors.Is(err, ErrBusy) {
+		t.Errorf("a fifth check was queued: %v", err)
+	}
+	if len(s.sem) != 0 {
+		t.Error("a provider check holds a slot of the local ones")
+	}
+	close(hold)
 }

@@ -546,9 +546,12 @@ func (o *oidcClient) identity(c map[string]any) (Identity, error) {
 		name, _ = c["sub"].(string)
 	}
 	name = strings.ToLower(name)
-	if !externalNameRe.MatchString(name) {
+	sub, _ := c["sub"].(string)
+	if !externalNameRe.MatchString(name) || len(name) > 50 {
 		return Identity{}, ErrDenied
 	}
+	// a display name can be changed by its owner and is not unique: the subject (a hash of it) is part of the identity
+	name += "." + sha(o.s.Issuer + "|" + sub)[:7]
 	role, src, ok := bestRole(claimStrings(c, o.s.RolesClaim), o.s.RoleMap, func(s string) string { return s })
 	if !ok {
 		return Identity{}, ErrNoRole
