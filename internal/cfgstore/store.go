@@ -862,6 +862,16 @@ func (s *Store) beginLocked(kind, digest, actor string) error {
 	return nil
 }
 
+// networkChangeNeedsConfirm says whether the candidate changes the host's network in a way that has to be confirmed. The apply of an offer from the
+// active node of the pair (the candidate is the staged one) keeps the node's own interfaces, and what it changes in the rendered network is the shared
+// addresses of the pair (the virtual addresses, the management address): that cannot cut the node off. Anything else compares the network as rendered.
+func (s *Store) networkChangeNeedsConfirm(baseRev int) bool {
+	if s.stagingRev != 0 && baseRev == s.stagingRev {
+		return !reflect.DeepEqual(s.cand.Interfaces, s.run.Interfaces)
+	}
+	return !sameInterfaces(*s.cand, *s.run) || netRenderDigest(*s.cand) != s.st.NetRender
+}
+
 // managesNetwork says whether the applier manages the host's network: only then is a change of the interfaces one that has to be confirmed.
 func (s *Store) managesNetwork() bool {
 	_, ok := s.applier.(networkConfirmer)
@@ -896,9 +906,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	case confirm > 0 && s.run == nil:
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a commit with a confirmation needs a running configuration to go back to", ErrInvalid)
-	case confirm == 0 && s.run != nil && s.managesNetwork() && (!sameInterfaces(*s.cand, *s.run) || ((s.stagingRev == 0 || baseRev != s.stagingRev) && netRenderDigest(*s.cand) != s.st.NetRender)):
-		// (the apply of an offer from the active node of the pair is exempt from the second test: it keeps the node's own interfaces, and what it
-		// changes in the rendered network is the shared addresses of the pair, which cannot cut the node off)
+	case confirm == 0 && s.run != nil && s.managesNetwork() && s.networkChangeNeedsConfirm(baseRev):
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
 	}
