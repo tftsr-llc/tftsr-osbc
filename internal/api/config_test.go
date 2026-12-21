@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -534,5 +535,14 @@ func TestTheSchemaOfTheConfigurationIsServedToThoseWhoMayReadIt(t *testing.T) {
 	}
 	if r := h.do("GET", "/v1/config/schema", "", nil); r.status != 401 {
 		t.Errorf("without a token: %d", r.status)
+	}
+}
+
+// A standby of a pair refuses a change of the shared part of the configuration; the answer says so, so that the operator goes to the active node (it was a
+// bare 500 "the request failed").
+func TestAStandbyRefusingASharedChangeIsAnAnswerNotAnInternalError(t *testing.T) {
+	got, ok := configError(fmt.Errorf("%w; change the shared part on the active node", cfgstore.ErrStandby))
+	if !ok || got.Status != 409 || got.Code != "standby" || !strings.Contains(got.Message, "active node") {
+		t.Errorf("%+v %v", got, ok)
 	}
 }

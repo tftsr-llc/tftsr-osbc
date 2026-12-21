@@ -435,6 +435,8 @@ func configError(err error) (*Error, bool) {
 		return errf(http.StatusConflict, "pending", "a commit is waiting for its confirmation: confirm it or wait for it to revert"), true
 	case errors.Is(err, cfgstore.ErrBusy):
 		return errf(http.StatusConflict, "busy", "a configuration change is being applied: look at the history in a moment"), true
+	case errors.Is(err, cfgstore.ErrStandby):
+		return errf(http.StatusConflict, "standby", "this node is the standby of a pair: change the shared part of the configuration (trunks, routes, TLS, listen, relay, virtual addresses, HA policy) on the active node"), true
 	case errors.Is(err, cfgstore.ErrNoPending):
 		return errf(http.StatusConflict, "no_pending", "no commit is waiting for confirmation"), true
 	case errors.Is(err, cfgstore.ErrNotFound):
