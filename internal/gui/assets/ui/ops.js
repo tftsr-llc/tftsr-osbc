@@ -2,6 +2,7 @@
 // Maintenance (quiesce, force, take calls again), the switchover of a pair, the clock acknowledgement and the recordings of calls.
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
+import { overviewBox } from './overview.js';
 import { upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
@@ -38,7 +39,9 @@ export async function maintenanceView(ctx) {
   const r = await ctx.api('GET', '/v1/maintenance', {});
   if (my !== ctx.state.epoch) return;
   const msg = h('div');
-  const body = [h('h1', null, 'Maintenance'), msg];
+  const node = await overviewBox(ctx);
+  if (my !== ctx.state.epoch) return;
+  const body = [h('h1', null, 'Maintenance'), node, msg];
   const manage = has(ctx, 'maintenance.manage');
   if (r.status !== 200 || !r.body) {
     body.push(notice('error', errorText(r.status, r.body)));
