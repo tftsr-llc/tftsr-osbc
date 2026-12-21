@@ -191,6 +191,10 @@ RUN chown -R root:root /usr/share/licenses/osbc && chmod 0755 /usr/share/license
 # Drops the unit's CAP_CHOWN and makes the file system read-only for the service (see the file).
 COPY packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf
 COPY packaging/sbc/osbc-hardening-instance.conf /usr/lib/systemd/system/kamailio@.service.d/osbc-hardening.conf
+# Boot order of the signalling service and the media relay, which the applier enables once a node has a configuration (the image enables neither).
+COPY packaging/sbc/osbc-boot-kamailio.conf /usr/lib/systemd/system/kamailio.service.d/osbc-boot.conf
+COPY packaging/sbc/osbc-boot-rtpengine.conf /usr/lib/systemd/system/rtpengine.service.d/osbc-boot.conf
+RUN mkdir -p /usr/lib/systemd/system/rtpengine.service.d && chown root:root /usr/lib/systemd/system/kamailio.service.d/osbc-boot.conf /usr/lib/systemd/system/rtpengine.service.d/osbc-boot.conf && chmod 0644 /usr/lib/systemd/system/kamailio.service.d/osbc-boot.conf /usr/lib/systemd/system/rtpengine.service.d/osbc-boot.conf
 # The session database of the relay of a pair: not enabled here (the applier enables it with the HA service); the drop-in confines it and ties it to a pair.
 COPY packaging/sbc/valkey-osbc.conf /usr/lib/systemd/system/valkey.service.d/10-osbc.conf
 RUN chown root:root /usr/lib/systemd/system/valkey.service.d/10-osbc.conf && chmod 0644 /usr/lib/systemd/system/valkey.service.d/10-osbc.conf

@@ -113,6 +113,9 @@ func TestAnHASectionIsRefused(t *testing.T) {
 		"system guid with a newline":                   func(c *Config) { c.HA.Fence.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000\n" },
 		"system guid all zero":                         func(c *Config) { c.HA.Fence.SystemGUID = "00000000-0000-0000-0000-000000000000" },
 		"system guid all f":                            func(c *Config) { c.HA.Fence.SystemGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff" },
+		"cipher suite 5":                               func(c *Config) { c.HA.Fence.CipherSuite = 5 },
+		"cipher suite 1":                               func(c *Config) { c.HA.Fence.CipherSuite = 1 },
+		"cipher suite negative":                        func(c *Config) { c.HA.Fence.CipherSuite = -3 },
 		"credentials file relative":                    func(c *Config) { c.HA.Fence.CredentialsFile = "bmc.cred" },
 		"credentials file with dots":                   func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/osbc-ha/../shadow" },
 		"credentials file outside /etc/osbc-ha":        func(c *Config) { c.HA.Fence.CredentialsFile = "/etc/shadow" },
@@ -419,6 +422,7 @@ func TestARedfishFenceIsRefusedForTheRightReason(t *testing.T) {
 		{"uuid in capitals", func(f *HAFence) { f.SystemUUID = "4C4C4544-0042-5710-8052-B4C04F4D3332" }, "system_uuid"},
 		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
 		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
+		{"a cipher suite of the ipmi kind", func(f *HAFence) { f.CipherSuite = 3 }, "cipher_suite"},
 		{"no system id", func(f *HAFence) { f.SystemID = "" }, "system_id"},
 		{"system id with a slash", func(f *HAFence) { f.SystemID = "a/b" }, "system_id"},
 		{"system id with dots", func(f *HAFence) { f.SystemID = ".." }, "system_id"},
@@ -583,6 +587,7 @@ func TestAProxmoxFenceIsRefusedForTheRightReason(t *testing.T) {
 		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
 		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
 		{"a system id of the redfish kind", func(f *HAFence) { f.SystemID = "vm1" }, "system_id"},
+		{"a cipher suite of the ipmi kind", func(f *HAFence) { f.CipherSuite = 17 }, "cipher_suite"},
 		{"no node", func(f *HAFence) { f.Node = "" }, "node"},
 		{"node with a slash", func(f *HAFence) { f.Node = "a/b" }, "node"},
 		{"node with dots", func(f *HAFence) { f.Node = ".." }, "node"},
@@ -627,6 +632,16 @@ func TestOtherMethodsRefuseTheProxmoxFields(t *testing.T) {
 		mut(cfg.HA.Fence)
 		if err := cfg.Validate(); err == nil {
 			t.Errorf("%s: accepted with redfish", name)
+		}
+	}
+}
+
+func TestAnIPMIFenceTakesCipherSuite3Or17(t *testing.T) {
+	for _, cs := range []int{0, 3, 17} {
+		c := withHA()
+		c.HA.Fence.CipherSuite = cs
+		if err := c.Validate(); err != nil {
+			t.Errorf("cipher suite %d: %v", cs, err)
 		}
 	}
 }

@@ -2,6 +2,11 @@
 # the virtual addresses while it is, the fence of the peer before a take-over. It is enabled only on a pair (the management service enables it when the
 # configuration has an ha section: the applier writes the runtime file into /etc/osbc-ha-runtime; the key and the BMC credentials are in /etc/osbc-ha).
 #
+# The image does not enable it (a node with no ha section must not run it). The [Install] section is what makes `systemctl enable` link it into
+# multi-user.target: without one the unit is static, the enable does nothing and a node that restarted (a power cycle by the fence too) never rejoined the pair.
+# The applier enables it with an ha section and disables it without one. The unit starts after the host's addresses (osbc-hostnet-boot, which the heartbeat
+# addresses need) and the firewall (which lets the heartbeats through); on start the node is a standby and takes the role only by the rules of the pair.
+#
 # It does not run as root: its user owns /etc/osbc-ha (the key and the BMC credentials) and /var/lib/osbc-ha (the epoch) and holds two
 # capabilities: CAP_NET_ADMIN (to add and remove the virtual addresses with ip) and CAP_NET_RAW (the gateway probe and the announcements of an address). The
 # programs it starts (ip, ipmitool) are looked for in a fixed path and must be owned by root; they get the capabilities as ambient ones.
@@ -12,11 +17,13 @@
 
 [Unit]
 Description=OSBC high availability (heartbeats, active node, virtual addresses, fencing)
-After=network-online.target osbc-hostnet-boot.service
+After=network-online.target osbc-hostnet-boot.service osbc-firewall.service
 Wants=network-online.target
 ConditionPathExists=/etc/osbc-ha-runtime/runtime.json
 
 [Service]
+# not when the firewall failed to load (After= alone does not depend on it; a skipped firewall is not a failed one)
+ExecCondition=+/bin/sh -c '! /usr/bin/systemctl -q is-failed osbc-firewall.service'
 Type=simple
 User=osbc-ha
 Group=osbc-ha
@@ -52,3 +59,6 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

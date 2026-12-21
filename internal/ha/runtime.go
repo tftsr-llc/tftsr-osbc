@@ -53,6 +53,7 @@ type RuntimeFence struct {
 	User            string     `json:"user"`
 	CredentialsFile string     `json:"credentials_file"`
 	SystemGUID      string     `json:"system_guid,omitempty"`
+	CipherSuite     int        `json:"cipher_suite,omitempty"`
 	Port            int        `json:"port,omitempty"`
 	SystemID        string     `json:"system_id,omitempty"`
 	SystemUUID      string     `json:"system_uuid,omitempty"`
@@ -162,7 +163,7 @@ func RuntimeFrom(c config.Config) (Runtime, error) {
 		r.ManagementVIP = &RuntimeVIP{Iface: iface, Prefix: p}
 	}
 	if f := h.Fence; f != nil {
-		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID,
+		r.Fence = &RuntimeFence{Method: f.Method, Address: addr(f.Address), User: f.User, CredentialsFile: f.CredentialsFile, SystemGUID: f.SystemGUID, CipherSuite: f.CipherSuite,
 			Port: f.Port, SystemID: f.SystemID, SystemUUID: f.SystemUUID, CAFile: f.CAFile, Node: f.Node, VMID: f.VMID}
 	}
 	if err := r.check(); err != nil {
@@ -248,12 +249,18 @@ func (r *Runtime) check() error {
 			if !runtimeGUIDRe.MatchString(f.SystemGUID) || zero(f.SystemGUID) {
 				return errors.New("fence.system_guid is the system GUID of the peer's BMC, in lower case")
 			}
+			if f.CipherSuite != 0 && f.CipherSuite != 3 && f.CipherSuite != 17 {
+				return errors.New("fence.cipher_suite is 3 or 17")
+			}
 			if f.Port != 0 || f.SystemID != "" || f.SystemUUID != "" || f.CAFile != "" || f.Node != "" || f.VMID != 0 {
 				return errors.New("fence: port, system_id, system_uuid, ca_file, node and vmid are for the redfish and proxmox methods")
 			}
 		case config.FenceRedfish:
 			if !runtimeRFUser.MatchString(f.User) {
 				return errors.New("fence.user is not a Redfish user name")
+			}
+			if f.CipherSuite != 0 {
+				return errors.New("fence.cipher_suite is for the ipmi method")
 			}
 			if f.SystemGUID != "" {
 				return errors.New("fence.system_guid is for the ipmi method")
@@ -276,6 +283,9 @@ func (r *Runtime) check() error {
 		case config.FenceProxmox:
 			if !runtimePVEToken.MatchString(f.User) || len(f.User) > 128 {
 				return errors.New("fence.user is not a Proxmox API token id")
+			}
+			if f.CipherSuite != 0 {
+				return errors.New("fence.cipher_suite is for the ipmi method")
 			}
 			if f.SystemGUID != "" || f.SystemID != "" {
 				return errors.New("fence: system_guid and system_id are not for the proxmox method")

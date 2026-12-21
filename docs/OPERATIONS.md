@@ -39,6 +39,15 @@ Kamailio configuration nor restart a service. Stopping the service waits for a c
 
 For development and tests `osbc-api serve -root DIR` applies in the service's own process (it must then run as root).
 
+## Boot behaviour
+
+What starts when a node boots, and who decides it:
+
+- The image enables the units every node needs (the firewall, `osbc-hostnet-boot`, the management and logging helpers). It does **not** enable `kamailio`, `rtpengine`, `osbc-ha` or the session database `valkey`: a node with no configuration (a new image) starts none of them.
+- Once a configuration is live, the applier enables `kamailio` (and `rtpengine` when the relay is this host's own, not one on another host) with `systemctl enable`, on every successful apply, an identical one too, so a node whose enable failed gets it with the next apply. A reboot, including a node that the fence power-cycled, then brings the signalling and the media relay back by themselves. They start after `osbc-hostnet-boot` and the firewall (drop-ins `osbc-boot.conf`); the virtual addresses of a pair need not exist yet, because the image sets `ip_nonlocal_bind`. The signalling service runs on both nodes of a pair, the standby too. None of `kamailio`, `rtpengine` and `osbc-ha` starts at boot when `osbc-firewall.service` failed (an `ExecCondition` guard: a node never carries signalling, media or the virtual addresses with no rules; a skipped firewall is not a failed one). When a configuration moves the relay to another host, the applier disables the local `rtpengine`.
+- For a configuration with an `ha` section the applier enables `osbc-ha` and `valkey` the same way, and disables them when the section goes. `osbc-ha.service` has an `[Install]` section (`WantedBy=multi-user.target`): without it the unit is static and `systemctl enable` would link nothing. It starts after the network, `osbc-hostnet-boot` and the firewall, and only when `/etc/osbc-ha-runtime/runtime.json` exists.
+- A node that boots always starts as a standby, with no virtual address and with no memory of having been active: it listens for the dead interval before it judges anything, and it never takes the active role while its peer says it is active (the active node keeps the addresses; a returning node never takes them back). It takes the role only by the rules of the pair: its peer is silent on both paths and the gateway answers (the peer is fenced first), or neither is active and it is the one that reaches the gateway, the lower id when both do.
+
 ## The audit log: segments, retention, pruning
 
 The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB; `osbc-audit verify` checks

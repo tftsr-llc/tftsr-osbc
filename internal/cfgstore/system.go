@@ -51,6 +51,13 @@ var reloadCommand = []string{"/usr/bin/systemctl", "reload-or-restart", "kamaili
 // are lost: calls in progress lose their audio (a Kamailio restart alone leaves the audio running, and loses only the signalling).
 var restartMediaCommand = []string{"/usr/bin/systemctl", "restart", "rtpengine"}
 
+// enableCommand makes a unit start at boot (the applier does it for the signalling service and, with a local relay, the media relay: the image enables neither,
+// so a node that restarted would have no signalling and no media until some later apply restarted them).
+func enableCommand(unit string) []string { return []string{"/usr/bin/systemctl", "enable", unit} }
+
+// disableCommand is the other way: a unit that is no longer this node's to start at boot.
+func disableCommand(unit string) []string { return []string{"/usr/bin/systemctl", "disable", unit} }
+
 // restartJournalCommand starts the unit that checks the number the apply installed, makes the drop-in of journald from it and restarts journald (journald does
 // not read its drop-ins again on SIGHUP, which only rotates the files). Lowering the retention deletes the older entries at that restart. The helper does not
 // write the drop-in itself: what it writes is a number.
@@ -113,6 +120,11 @@ type SystemApplier struct {
 	// RestartMedia restarts the media relay; it runs, before Restart, when the relay's configuration changed or the relay is not running
 	// (MediaDown). Nil does nothing.
 	RestartMedia func(context.Context) error
+	// Enable makes a unit start at boot (nil: nothing is enabled). It is called, once a configuration is live, for kamailio and, when the relay is this host's own,
+	// for rtpengine.
+	Enable func(ctx context.Context, unit string) error
+	// Disable stops a unit from starting at boot (nil: nothing is disabled): the media relay, when the configuration moves it to another host.
+	Disable func(ctx context.Context, unit string) error
 	// MediaDown says whether the media relay is not running. Nil means it is running.
 	MediaDown func(context.Context) bool
 	// FirewallHostCheck says whether the host can take the model of the interfaces (each link exists and has its addresses): rules written for a
@@ -162,6 +174,8 @@ func NewSystemApplier(root string) *SystemApplier {
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },
+		Enable:       func(ctx context.Context, unit string) error { return run(ctx, enableCommand(unit)) },
+		Disable:      func(ctx context.Context, unit string) error { return run(ctx, disableCommand(unit)) },
 		MediaDown:    func(ctx context.Context) bool { return run(ctx, mediaActiveCommand) != nil },
 
 		FirewallHostCheck: hostHasLinks,
@@ -282,6 +296,9 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 	var journal bool
 	a.journalFailed.Store(false)
 	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
+	if err == nil {
+		a.enableForBoot(c)
+	}
 	if err != nil || a.RestartJournal == nil {
 		return err
 	}
@@ -298,6 +315,34 @@ func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending
 		log.Printf("cfgstore: the log retention was not taken by journald (osbc-journal-retention.service): %v", rerr)
 	}
 	return nil
+}
+
+// enableForBoot makes the services of a configuration that is live start at boot: kamailio, and rtpengine when its relay is this host's own. It runs on every
+// successful apply, an identical one too (enable is idempotent), so a node whose enable failed gets it with the next apply. A failure is logged and is no reason
+// to undo a configuration that is live. A node with no configuration never gets here, so it starts neither.
+func (a *SystemApplier) enableForBoot(c config.Config) {
+	if a.Disable != nil && a.RestartMedia != nil && !render.LocalRelay(c) {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		if err := a.Disable(ctx, "rtpengine"); err != nil {
+			log.Printf("cfgstore: rtpengine was not disabled for the next boot: %v", err)
+		}
+		cancel()
+	}
+	if a.Enable == nil {
+		return
+	}
+	units := []string{"kamailio"}
+	if a.RestartMedia != nil && render.LocalRelay(c) {
+		units = append(units, "rtpengine")
+	}
+	for _, u := range units {
+		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+		err := a.Enable(ctx, u)
+		cancel()
+		if err != nil {
+			log.Printf("cfgstore: %s was not enabled for the next boot: %v", u, err)
+		}
+	}
 }
 
 func fileExists(p string) bool {

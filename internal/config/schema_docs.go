@@ -816,7 +816,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `{"method": "ipmi", "address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/fence.cred", "system_guid": "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}`,
 	},
 	"ha.fence.method": {
-		Help:    "How the peer is powered off. ipmi: the peer's BMC over IPMI (address, user, credentials_file, system_guid). redfish: the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine (address, port, user, credentials_file, system_id, system_uuid, ca_file; the certificate is always verified). proxmox: the Proxmox VE API for a virtual machine (address, port, node, vmid, user, credentials_file, ca_file, system_uuid; the certificate is always verified). The form shows only the fields of the method chosen.",
+		Help:    "How the peer is powered off. ipmi: the peer's BMC over IPMI (address, user, credentials_file, system_guid, cipher_suite). redfish: the standard Redfish API of a server's BMC such as iDRAC or iLO, or of a Redfish emulator in front of a virtual machine (address, port, user, credentials_file, system_id, system_uuid, ca_file; the certificate is always verified). proxmox: the Proxmox VE API for a virtual machine (address, port, node, vmid, user, credentials_file, ca_file, system_uuid; the certificate is always verified). The form shows only the fields of the method chosen.",
 		Example: `"redfish"`,
 		Choices: []string{"ipmi", "redfish", "proxmox"},
 	},
@@ -835,6 +835,10 @@ var fieldDocs = map[string]fieldDoc{
 	"ha.fence.system_guid": {
 		Help:    "ipmi only: the identity of the peer's BMC (ipmitool mc guid), lower case. The fence refuses to act on a BMC that reports another, so a typo or reassigned address cannot power off the wrong machine. Not a secret. Read it on the peer itself with 'Read this node's BMC GUID' in the form; a virtual machine has no BMC, so use redfish or proxmox there.",
 		Example: `"6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"`,
+	},
+	"ha.fence.cipher_suite": {
+		Help:    "ipmi only: the IPMI cipher suite of the session with the peer's BMC. 17 (the default when left out) is SHA256 and AES; 3 is SHA1 and AES. Use 3 only for a BMC that cannot do 17 (it answers 'invalid authentication algorithm'; many older BMCs and virtual BMCs such as OpenIPMI ipmi_sim): it is weaker. Only 3 and 17 are accepted.",
+		Example: `3`,
 	},
 	"ha.fence.port": {
 		Help:    "redfish and proxmox: the HTTPS port of the endpoint (443 for redfish when left out; the Proxmox API listens on 8006). Plain HTTP is never used.",

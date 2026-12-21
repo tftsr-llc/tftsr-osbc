@@ -558,3 +558,114 @@ func TestTheDefaultReloadStartsAServiceThatIsNotRunning(t *testing.T) {
 		t.Error("no reload")
 	}
 }
+
+// A rebooted SBC must have its signalling and its media relay (found on the lab pair: both were disabled, so a node that restarted had neither until a later
+// apply): once a configuration is installed, the units are enabled, kamailio always and rtpengine when its relay is this host's own.
+func TestAnAppliedConfigurationEnablesTheServicesForTheNextBoot(t *testing.T) {
+	a, _, _ := newApplier(t)
+	var enabled []string
+	a.Enable = func(_ context.Context, unit string) error { enabled = append(enabled, unit); return nil }
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(enabled, ","); got != "kamailio,rtpengine" {
+		t.Fatalf("enabled %q", got)
+	}
+	// the same configuration again: enable is idempotent and is made sure of, so a node whose first enable failed gets it with the next apply
+	enabled = nil
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(enabled, ","); got != "kamailio,rtpengine" {
+		t.Errorf("an identical apply enabled %q", got)
+	}
+}
+
+func TestARelayOnAnotherHostIsNotEnabledHere(t *testing.T) {
+	a, _, _ := newApplier(t)
+	var enabled []string
+	a.Enable = func(_ context.Context, unit string) error { enabled = append(enabled, unit); return nil }
+	a.RestartMedia = func(context.Context) error { return nil }
+	c := cfg(5060)
+	c.RTPEngine.Socket = "udp:media.example.com:22222"
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(enabled, ","); got != "kamailio" {
+		t.Errorf("enabled %q", got)
+	}
+}
+
+func TestNothingIsEnabledWhenTheConfigurationDoesNotApply(t *testing.T) {
+	a, st, _ := newApplier(t)
+	var enabled []string
+	a.Enable = func(_ context.Context, unit string) error { enabled = append(enabled, unit); return nil }
+	st.checkErr = errors.New("syntax error")
+	if err := a.Apply(cfg(5060)); err == nil {
+		t.Fatal("applied")
+	}
+	if len(enabled) != 0 {
+		t.Errorf("enabled %q for a configuration that was refused", enabled)
+	}
+}
+
+// A unit that will not enable does not undo a configuration that is live: it is logged, and the next apply tries again.
+func TestAFailedEnableDoesNotFailTheApply(t *testing.T) {
+	a, _, _ := newApplier(t)
+	a.Enable = func(context.Context, string) error { return errors.New("no bus") }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheEnableOfTheServicesIsAFixedArgumentList(t *testing.T) {
+	if got := strings.Join(enableCommand("kamailio"), " "); got != "/usr/bin/systemctl enable kamailio" {
+		t.Errorf("%s", got)
+	}
+	if got := strings.Join(enableCommand("rtpengine"), " "); got != "/usr/bin/systemctl enable rtpengine" {
+		t.Errorf("%s", got)
+	}
+}
+
+// The HA service is enabled by the applier alone (the image does not): the commands are the ones that make the link, and the disable removes it.
+func TestTheHAServiceCommandsEnableAndDisableTheUnit(t *testing.T) {
+	for cmd, want := range map[*[]string]string{
+		&haEnableCommand:   "/usr/bin/systemctl enable --now osbc-ha.service",
+		&haEnableOnly:      "/usr/bin/systemctl enable osbc-ha.service",
+		&haDisableCommands: "/usr/bin/systemctl disable --now osbc-ha.service",
+	} {
+		if got := strings.Join(*cmd, " "); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
+}
+
+// A relay that moved to another host is not started at boot here any more: the local one stays installed, but is no longer enabled.
+func TestARelayThatMovedToAnotherHostIsDisabledHere(t *testing.T) {
+	a, _, _ := newApplier(t)
+	var disabled []string
+	a.Enable = func(context.Context, string) error { return nil }
+	a.Disable = func(_ context.Context, unit string) error { disabled = append(disabled, unit); return nil }
+	a.RestartMedia = func(context.Context) error { return nil }
+	if err := a.Apply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if len(disabled) != 0 {
+		t.Fatalf("a local relay was disabled: %q", disabled)
+	}
+	c := cfg(5060)
+	c.RTPEngine.Socket = "udp:media.example.com:22222"
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(disabled, ","); got != "rtpengine" {
+		t.Errorf("disabled %q", got)
+	}
+}
+
+func TestTheDisableOfTheRelayIsAFixedArgumentList(t *testing.T) {
+	if got := strings.Join(disableCommand("rtpengine"), " "); got != "/usr/bin/systemctl disable rtpengine" {
+		t.Errorf("%s", got)
+	}
+}

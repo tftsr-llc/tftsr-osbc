@@ -388,3 +388,17 @@ func TestEachCallReadsThePasswordThroughDevFd3(t *testing.T) {
 		}
 	}
 }
+
+func TestTheFenceUsesTheCipherSuiteOfTheConfiguration(t *testing.T) {
+	for cs, want := range map[int]string{0: "17", 17: "17", 3: "3"} {
+		fe := &Fencer{Address: netip.MustParseAddr("192.0.2.50"), User: "fence", CipherSuite: cs}
+		argv := fe.base()
+		if argv[3] != "-C" || argv[4] != want {
+			t.Errorf("cipher suite %d: %q", cs, argv)
+		}
+	}
+	r := &RuntimeFence{Method: "ipmi", Address: netip.MustParseAddr("192.0.2.50"), User: "fence", CipherSuite: 3}
+	if got := ipmiFencerFor(r).CipherSuite; got != 3 {
+		t.Errorf("FenceFor dropped the cipher suite: %d", got)
+	}
+}
