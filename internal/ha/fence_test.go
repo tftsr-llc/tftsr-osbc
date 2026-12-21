@@ -84,7 +84,7 @@ func TestFencePowersTheNodeOffAndConfirmsItIsOff(t *testing.T) {
 	if err := fe.Fence(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	base := []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", "192.0.2.50", "-U", "fence", "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
+	base := []string{"ipmitool", "-I", "lanplus", "-C", "17", "-L", "OPERATOR", "-H", "192.0.2.50", "-U", "fence", "-E", "-N", "2", "-R", "2"}
 	if !reflect.DeepEqual(f.calls[0], append(append([]string{}, base...), "mc", "guid")) {
 		t.Errorf("%q", f.calls[0])
 	}
@@ -358,12 +358,18 @@ func TestGuidOfReadsTheSystemGUIDLineOnly(t *testing.T) {
 	}
 }
 
-// Every call of a fence reads the password from the start, through the real /dev/fd/3.
-func TestEachCallReadsThePasswordThroughDevFd3(t *testing.T) {
+// ipmitool refuses /dev/fd/N as a password file (it looks at the link, not the file), so the password reaches it in its environment (-E), never on the command
+// line, and every call reads it from the start of the checked file.
+func TestEachCallPassesThePasswordInTheEnvironmentOfIpmitool(t *testing.T) {
 	var seen []string
 	fe := newFencer(t, &fakeIPMI{})
 	fe.Run = func(ctx context.Context, argv []string, pw *os.File) (string, error) {
-		out, err := runStdout(ctx, []string{"/bin/sh", "-c", "cat /dev/fd/3"}, pw)
+		for _, a := range argv {
+			if strings.Contains(a, "s3cret") || a == "-f" || a == "-P" {
+				t.Errorf("the password or a password option is on the command line: %q", argv)
+			}
+		}
+		out, err := runIPMI(ctx, []string{"/bin/sh", "-c", "printf %s \"$IPMI_PASSWORD\""}, pw)
 		seen = append(seen, out)
 		if err != nil {
 			return "", err
@@ -377,13 +383,13 @@ func TestEachCallReadsThePasswordThroughDevFd3(t *testing.T) {
 		return "", nil
 	}
 	if err := fe.Fence(context.Background()); err != nil {
-		t.Skipf("/dev/fd/3 is not readable here: %v", err)
+		t.Fatal(err)
 	}
 	if len(seen) != 3 {
 		t.Fatalf("%d calls", len(seen))
 	}
 	for i, s := range seen {
-		if s != "s3cret\n" {
+		if s != "s3cret" {
 			t.Errorf("call %d read %q", i, s)
 		}
 	}

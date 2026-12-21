@@ -36,8 +36,9 @@ var (
 // it reports must be the one pinned in the configuration, because a BMC that is not the peer's (a typo, a spare server, a reassigned address) that says "off" would
 // put two nodes in charge. The fence then succeeds only when the power status read back says the chassis is off: a power off that the BMC accepted is not enough.
 // The session uses cipher suite 17 (or 3 when the configuration says so, for a BMC that cannot do 17) (the BMC proves it knows the password and every reply is checked) and the operator privilege. The password is in a file that only
-// the service can read; the file is opened once, checked as the open file, and handed to ipmitool as an open descriptor (/dev/fd/3), so it is never on a command
-// line and cannot be swapped after the check.
+// the service can read; the file is opened once and checked as the open file, so it cannot be swapped after the check, and its content reaches ipmitool in the
+// environment of that one process (IPMI_PASSWORD, option -E), so it is never on a command line. (ipmitool refuses /dev/fd/N as its password file: it looks at the
+// link, not at the file it points to.)
 type Fencer struct {
 	Address         netip.Addr
 	User            string
@@ -45,7 +46,7 @@ type Fencer struct {
 	SystemGUID      string
 	// CipherSuite is the IPMI cipher suite: 17 (SHA256 and AES) when 0 or 17, or 3 (SHA1 and AES) for a BMC that cannot do 17.
 	CipherSuite int
-	// Run runs a command with the password file as its descriptor 3 and returns its standard output (the process runner by default); Pause waits between two reads of
+	// Run runs a command with the password file open (runIPMI, the default, gives the content to the program in its environment) and returns its standard output; Pause waits between two reads of
 	// the status (a second, by default) and ends with the context. CommandTime and TotalTime are the time of one command and of the whole fence.
 	Run         func(ctx context.Context, argv []string, passwd *os.File) (string, error)
 	Pause       func(ctx context.Context) error
@@ -145,12 +146,33 @@ func (f *Fencer) base() []string {
 	if f.CipherSuite == 3 {
 		cs = "3"
 	}
-	return []string{"ipmitool", "-I", "lanplus", "-C", cs, "-L", "OPERATOR", "-H", f.Address.String(), "-U", f.User, "-f", "/dev/fd/3", "-N", "2", "-R", "2"}
+	return []string{"ipmitool", "-I", "lanplus", "-C", cs, "-L", "OPERATOR", "-H", f.Address.String(), "-U", f.User, "-E", "-N", "2", "-R", "2"}
+}
+
+// runIPMI is runStdout for ipmitool: the password (the first line of the open file) goes to the program as IPMI_PASSWORD, read with -E, and no descriptor is
+// passed. It is in the environment of that process only: the same user and root can read it, as they can the file.
+func runIPMI(ctx context.Context, argv []string, passwd *os.File) (string, error) {
+	var env []string
+	if passwd != nil {
+		if _, err := passwd.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		b, err := io.ReadAll(io.LimitReader(passwd, 4097))
+		if err != nil {
+			return "", err
+		}
+		env = []string{"IPMI_PASSWORD=" + strings.TrimSuffix(string(b), "\n")}
+	}
+	return runProgram(ctx, argv, nil, env)
 }
 
 // runStdout runs a program (found in the fixed directories, owned by root) with the password file as descriptor 3, and returns what it wrote on its standard
 // output; its standard error is kept for the error. A program that exits with a failure gives no output.
 func runStdout(ctx context.Context, argv []string, passwd *os.File) (string, error) {
+	return runProgram(ctx, argv, passwd, nil)
+}
+
+func runProgram(ctx context.Context, argv []string, passwd *os.File, env []string) (string, error) {
 	path := argv[0]
 	if !filepath.IsAbs(path) {
 		p, err := lookTool(path)
@@ -160,7 +182,7 @@ func runStdout(ctx context.Context, argv []string, passwd *os.File) (string, err
 		path = p
 	}
 	cmd := exec.CommandContext(ctx, path, argv[1:]...) //nolint:gosec // an absolute path of a root-owned program; the arguments are made here
-	cmd.Env = childEnv()
+	cmd.Env = append(childEnv(), env...)
 	cmd.WaitDelay = time.Second
 	if passwd != nil {
 		cmd.ExtraFiles = []*os.File{passwd}
@@ -204,7 +226,7 @@ func (f *Fencer) Fence(ctx context.Context) error {
 	defer func() { _ = pw.Close() }()
 	run := f.Run
 	if run == nil {
-		run = runStdout
+		run = runIPMI
 	}
 	cmdTime, total := f.CommandTime, f.TotalTime
 	if cmdTime <= 0 {
