@@ -56,7 +56,7 @@ func openAPI(routes []Route, version, sourceURL string) ([]byte, error) {
 				return nil, err
 			}
 			success["content"] = map[string]any{"application/json": map[string]any{"schema": respSchema}}
-		} else if rt.OperationID != "openapi" {
+		} else if rt.OperationID != "openapi" && rt.Status == 0 {
 			ok = http.StatusNoContent
 			success["description"] = "Success, no content"
 		}

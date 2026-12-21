@@ -70,6 +70,7 @@ type Principal struct {
 	Kind       string // "session", "api" or "system"
 	TokenID    string // the API token's id, empty for a session
 	MustChange bool   // the user has to change the password before anything else
+	Realm      string // "" for a local user, "oidc" or "ldap" for a user who signed in through single sign-on (docs/SSO.md)
 }
 
 // System is the principal of the installer and of the commands run on the host by its operator (the first administrator, a reset of a
@@ -126,6 +127,7 @@ type session struct {
 	user    string
 	seq     uint64 // the order sessions were started in
 	expires time.Time
+	ext     *External // set for a user of single sign-on, who is not in the user store
 }
 
 // tracker counts the attempts of one key inside the window and holds its lock.
@@ -154,6 +156,7 @@ type Store struct {
 	dummy    user
 	sem      chan struct{}
 	checks   atomic.Int64
+	external map[string]*ExternalInfo // the users of single sign-on seen since the service started, by name
 
 	// beforeVerified runs between the password check and the final step of a login (tests change the password there).
 	beforeVerified func()
@@ -179,7 +182,7 @@ func open(path string, iter int) (*Store, error) {
 	s := &Store{path: path, iter: iter, now: time.Now,
 		users: map[string]*user{}, tokens: map[string]*apiToken{}, sessions: map[string]*session{},
 		byPair: map[string]*tracker{}, bySource: map[string]*tracker{}, byName: map[string]*tracker{},
-		running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash)}
+		external: map[string]*ExternalInfo{}, running: map[string]int{}, rate: map[string][]time.Time{}, maxTrack: maxTrackers, sem: make(chan struct{}, maxConcurrentHash)}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
@@ -655,7 +658,7 @@ func (s *Store) login(name, password, source string, wantSession bool) (Principa
 	if !wantSession {
 		return p, "", nil
 	}
-	tok, err := s.startSession(cur.Name)
+	tok, err := s.startSession(cur.Name, nil)
 	if err != nil {
 		return Principal{}, "", err
 	}
@@ -945,15 +948,15 @@ func (s *Store) endSessions(name string) {
 func (s *Store) IssueSession(name string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startSession(name)
+	return s.startSession(name, nil)
 }
 
-func (s *Store) startSession(name string) (string, error) {
+func (s *Store) startSession(name string, ext *External) (string, error) {
 	tok, h, err := newToken(sessionPrefix)
 	if err != nil {
 		return "", err
 	}
-	if _, ok := s.users[name]; !ok {
+	if _, ok := s.users[name]; !ok && ext == nil {
 		return "", ErrNotFound
 	}
 	now := s.now()
@@ -990,7 +993,7 @@ func (s *Store) startSession(name string) (string, error) {
 		dropOldest(func(*session) bool { return true })
 	}
 	s.nextSeq++
-	s.sessions[h] = &session{user: name, seq: s.nextSeq, expires: s.wall().Add(SessionTTL)}
+	s.sessions[h] = &session{user: name, seq: s.nextSeq, expires: s.wall().Add(SessionTTL), ext: ext}
 	return tok, nil
 }
 
@@ -1126,6 +1129,9 @@ func (s *Store) Authenticate(token string) (Principal, error) {
 		if !se.expires.After(now) {
 			delete(s.sessions, h)
 			return Principal{}, ErrInvalidToken
+		}
+		if se.ext != nil {
+			return Principal{Name: se.ext.Name, Role: se.ext.Role, Kind: "session", Realm: se.ext.Realm}, nil
 		}
 		u, ok := s.users[se.user]
 		if !ok {
