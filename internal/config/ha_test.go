@@ -392,3 +392,68 @@ func TestAServicePortOfThePairsReplicationIsRefused(t *testing.T) {
 		t.Errorf("a single SBC may use the port: %v", err)
 	}
 }
+
+func redfishFence() *HAFence {
+	return &HAFence{Method: "redfish", Address: "10.0.0.60", Port: 8443, User: "fence", CredentialsFile: "/etc/osbc-ha/rf.cred", SystemID: "vm1", SystemUUID: "4c4c4544-0042-5710-8052-b4c04f4d3332", CAFile: "/etc/osbc-ha/rf-ca.pem"} //nolint:gosec // a test value
+}
+
+func TestARedfishFenceIsAccepted(t *testing.T) {
+	c := withHA()
+	c.HA.Fence = redfishFence()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.HA.Fence.Port, c.HA.Fence.CAFile = 0, ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("default port, system roots: %v", err)
+	}
+}
+
+func TestARedfishFenceIsRefusedForTheRightReason(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mut  func(*HAFence)
+		why  string
+	}{
+		{"no uuid", func(f *HAFence) { f.SystemUUID = "" }, "system_uuid"},
+		{"uuid in capitals", func(f *HAFence) { f.SystemUUID = "4C4C4544-0042-5710-8052-B4C04F4D3332" }, "system_uuid"},
+		{"uuid all zero", func(f *HAFence) { f.SystemUUID = "00000000-0000-0000-0000-000000000000" }, "system_uuid"},
+		{"a guid of the ipmi kind", func(f *HAFence) { f.SystemGUID = "1111aaaa-bbbb-cccc-dddd-eeeeffff0000" }, "system_guid"},
+		{"no system id", func(f *HAFence) { f.SystemID = "" }, "system_id"},
+		{"system id with a slash", func(f *HAFence) { f.SystemID = "a/b" }, "system_id"},
+		{"system id with dots", func(f *HAFence) { f.SystemID = ".." }, "system_id"},
+		{"system id with a query", func(f *HAFence) { f.SystemID = "a?b" }, "system_id"},
+		{"port too big", func(f *HAFence) { f.Port = 70000 }, "port"},
+		{"port negative", func(f *HAFence) { f.Port = -1 }, "port"},
+		{"ca outside the folder", func(f *HAFence) { f.CAFile = "/etc/ssl/ca.pem" }, "ca_file"},
+		{"ca with dots", func(f *HAFence) { f.CAFile = "/etc/osbc-ha/../x" }, "ca_file"},
+		{"user with a colon", func(f *HAFence) { f.User = "a:b" }, "user"},
+		{"no user", func(f *HAFence) { f.User = "" }, "user"},
+		{"credentials outside the folder", func(f *HAFence) { f.CredentialsFile = "/tmp/x" }, "credentials_file"},
+		{"address on the service link", func(f *HAFence) { f.Address = "192.0.2.60" }, "management network"},
+		{"address of this node", func(f *HAFence) { f.Address = "10.0.0.5" }, "not an address of this node"},
+	} {
+		cfg := withHAOwn()
+		cfg.HA.Fence = redfishFence()
+		c.mut(cfg.HA.Fence)
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestIPMIFenceRefusesTheRedfishFields(t *testing.T) {
+	for name, mut := range map[string]func(*HAFence){
+		"port":        func(f *HAFence) { f.Port = 443 },
+		"system id":   func(f *HAFence) { f.SystemID = "vm1" },
+		"system uuid": func(f *HAFence) { f.SystemUUID = "4c4c4544-0042-5710-8052-b4c04f4d3332" },
+		"ca file":     func(f *HAFence) { f.CAFile = "/etc/osbc-ha/ca.pem" },
+	} {
+		cfg := withHAOwn()
+		mut(cfg.HA.Fence)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted with ipmi", name)
+		}
+	}
+}
