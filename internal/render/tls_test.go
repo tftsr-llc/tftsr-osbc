@@ -330,7 +330,7 @@ func TestATLSTrunkIsGatedOnAVerifiedCertificateName(t *testing.T) {
 		}
 	}
 	// the gate sits inside the route's block, before the call is handed on
-	block := between(r, `$var(trunkid) = "pbx"`, "return;")
+	block := between(r, `$var(trunkid) = "pbx"`, "\n\t\treturn;\n\t}\n")
 	if !strings.Contains(block, `tlsok=>pbx`) {
 		t.Errorf("the route to pbx does not test the gate: %q", block)
 	}
@@ -450,7 +450,7 @@ func TestTheEndOfARefusedCallIsOnlyForTheCallersACKAndComesFirst(t *testing.T) {
 // shows in the stats table instead of only in a log line.
 func TestAGateRefusalIsCounted(t *testing.T) {
 	f := mustRender(t, withTLS())
-	block := between(f["routes.cfg"], `$var(trunkid) = "pbx"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "pbx"`, "\n\t\treturn;\n\t}\n")
 	for _, want := range []string{`$var(sk) = "tls_gate_refused";`, `$var(sk) = "tls_gate_refused_emergency";`, "route(STAT_INC);", "isflagset(2)"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the gate lacks %q:\n%s", want, block)

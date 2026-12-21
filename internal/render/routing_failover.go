@@ -22,6 +22,17 @@ import (
 //
 // The destinations of a rule are offered the same media (the configuration is refused otherwise), so the call keeps its media session.
 
+// routeSlots is how many destinations after the first a call keeps ($var(rn1) to $var(rn7), and the same in the dialog): an emergency call is tried on up to
+// config.MaxEmergencyChain trunks.
+const routeSlots = config.MaxEmergencyChain - 1
+
+// lastDestination is the condition, in a trunk's setup of route[DISPATCH] and route[NEXT_TRUNK], that no destination is left after this one; the setup
+// of a trunk in a failure route (where the destinations left are the call's own) says it with lastDestinationInCall.
+const (
+	lastDestination       = `!($var(rn1) =~ ".")`
+	lastDestinationInCall = `$dlg_var(rn1) == $null`
+)
+
 // leads says whether a rule names the trunk with another after it, and follows whether one names it after another.
 func leads(c config.Config, name string) bool {
 	return slices.ContainsFunc(c.Routing, func(r config.RoutingRule) bool {
@@ -95,7 +106,11 @@ func nextRoutes(c config.Config) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n# route[NEXT_TRUNK]: the next destination of the call's routing rule, when one cannot take the call before anything is sent.\n")
-	b.WriteString("route[NEXT_TRUNK] {\n\t$var(rt) = $var(rn1);\n\t$var(rn1) = $var(rn2);\n\t$var(rn2) = $var(rn3);\n\t$var(rn3) = \"\";\n")
+	b.WriteString("route[NEXT_TRUNK] {\n\t$var(rt) = $var(rn1);\n")
+	for i := 1; i < routeSlots; i++ {
+		fmt.Fprintf(&b, "\t$var(rn%d) = $var(rn%d);\n", i, i+1)
+	}
+	fmt.Fprintf(&b, "\t$var(rn%d) = \"\";\n", routeSlots)
 	b.WriteString(dispatchInit(c))
 	for _, t := range sortedTrunks(c) {
 		if follows(c, t.Name) {
@@ -119,6 +134,8 @@ func nextRoutes(c config.Config) string {
 				at := dynLine.FindStringIndex(block)
 				block = block[:at[1]] + gate + block[at[1]:]
 			}
+			// a call to an emergency number goes on over a trunk's cap only where no destination is left after this one
+			block = strings.ReplaceAll(block, "if (isflagset(5)) {", "if (isflagset(5) && "+lastDestinationInCall+") {")
 			b.WriteString(passOver.Replace(overflowBlock(block)))
 		}
 	}

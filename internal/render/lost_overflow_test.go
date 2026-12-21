@@ -188,7 +188,8 @@ func TestAnEmergencyCallPreemptsOnTheChosenTrunkBeforeItOverflows(t *testing.T) 
 // Nothing of this is in a configuration without LoST.
 func TestWithoutLoSTThereIsNoOverflow(t *testing.T) {
 	cfg := renderPlain(t)
-	for _, s := range []string{"lovf", "DISPATCH_OVF", "lost_overflow", "$var(ovf)", "$var(oru)"} {
+	// ($var(oru) is the call as the caller sent it, which every routing list keeps too: the 911 safety net is one)
+	for _, s := range []string{"lovf", "DISPATCH_OVF", "lost_overflow", "$var(ovf)"} {
 		if strings.Contains(cfg, s) {
 			t.Errorf("a configuration without lost has %q", s)
 		}
@@ -290,7 +291,7 @@ func TestTheReplyRouteIsUnchangedWithoutLoST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIn(t, "kamailio.cfg", f["kamailio.cfg"], `status != 100 && $dlg_var(failover) == "1") {`)
+	wantIn(t, "kamailio.cfg", f["kamailio.cfg"], `status != 100 && ($dlg_var(failover) == "1" || $dlg_var(rn1) != $null)) {`)
 }
 
 // At the gate a call that finds nobody to end on the chosen trunk goes to the default trunk, and when that one is at its limit too it ends a regular call there (the

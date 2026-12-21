@@ -68,7 +68,7 @@ func TestNothingOfTheDispatcherWithoutAlternates(t *testing.T) {
 func TestACallToATrunkWithAlternatesIsSentToTheFirstAddressThatIsUp(t *testing.T) {
 	f := mustRender(t, withAlternates())
 	r := f["routes.cfg"]
-	block := between(r, `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(r, `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	for _, want := range []string{`ds_select_dst("1", "8")`, "$var(failover) = 1;", `sl_send_reply("503"`} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the route to carrier-a lacks %q:\n%s", want, block)
@@ -180,7 +180,7 @@ func TestAnEmergencyCallKeepsToTheFirstAddressThatIsUp(t *testing.T) {
 	c.Trunks[0].Weight = 3
 	c.Trunks[0].Alternates[0].Weight = 1
 	c.Trunks[0].Alternates[1].Weight = 1
-	blk := between(mustRender(t, c)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "return;")
+	blk := between(mustRender(t, c)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "\n\t\treturn;\n\t}\n")
 	for _, want := range []string{"if (isflagset(2) || $var(retx) == 1) {", `ds_select_dst("1", "8")`, `ds_select_dst("1", "11")`} {
 		if !strings.Contains(blk, want) {
 			t.Errorf("the trunk's block lacks %q:\n%s", want, blk)
@@ -191,7 +191,7 @@ func TestAnEmergencyCallKeepsToTheFirstAddressThatIsUp(t *testing.T) {
 	}
 	// a trunk that already fails over has nothing to add
 	d := withAlternates()
-	if strings.Contains(between(mustRender(t, d)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "return;"), "$var(dsok)") {
+	if strings.Contains(between(mustRender(t, d)["routes.cfg"], `if ($var(rt) =~ "^carrier-a$") {`, "\n\t\treturn;\n\t}\n"), "$var(dsok)") {
 		t.Error("a trunk in failover mode selects twice for nothing")
 	}
 }

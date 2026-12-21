@@ -108,7 +108,7 @@ func TestOnlyAnAcceptedProvisionalReplyRestoresTheRingTime(t *testing.T) {
 // Every move starts the ring time again, so the early dialog and the call slot must outlast the most the moves can add: the destinations of a rule, each
 // with the limit, and each of the alternates of a trunk with its 3 s.
 func TestTheEarlyDialogAndTheSlotOutlastTheMoves(t *testing.T) {
-	const extra = config.MaxRoutingDestinations * (20 + config.MaxAlternates*3) // seconds, at the most the setting allows
+	const extra = config.MaxEmergencyChain * (20 + config.MaxAlternates*3) // seconds, at the most the setting allows
 	kam := mustRender(t, withNoProgress(failingOver(), 20))["kamailio.cfg"]
 	for _, want := range []string{
 		`modparam("dialog", "early_timeout", ` + strconv.Itoa(300+60+extra) + `)`,

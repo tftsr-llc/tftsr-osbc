@@ -88,9 +88,19 @@ func capCheck(c config.Config, t config.Trunk) string {
 	var b strings.Builder
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
 	fmt.Fprintf(&b, "\t\tif (get_profile_size(\"%s\", \"$var(capn)\")) {\n", capProfile(c, t))
+	// A call to an emergency number (flag 5) that has nowhere else to go exceeds the cap (where it has somewhere, overflowSnippet moved it on and left the
+	// route): a regular call may have to wait, a call to 911 never does.
+	waive := "isflagset(5)"
+	if listFailover(c) {
+		waive += " && " + lastDestination
+	}
 	refuse := func(indent, counter string) string {
-		return overflowSnippet(c, t, indent) + fmt.Sprintf("%s$var(sk) = \"%s\";\n%sroute(STAT_INC);\n%sroute(LOG_OK_T);\n%sif ($var(logok) == 1) {\n%s\txlog(\"L_WARN\", \"trunk %s: call refused, $var(capn) calls are held (cap %d)\\n\");\n%s}\n%ssl_send_reply(\"503\", \"Service Unavailable\");\n%sexit;\n",
-			indent, counter, indent, indent, indent, indent, t.Name, t.MaxCalls, indent, indent, indent)
+		return overflowSnippet(c, t, indent) + fmt.Sprintf("%[1]sif (%[5]s) {\n%[1]s\t$var(sk) = \"cac_exceeded_emergency\";\n%[1]s\troute(STAT_INC);\n%[1]s\troute(LOG_OK_G);\n"+
+			"%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"trunk %[3]s: call to an emergency number goes on over the cap, $var(capn) calls are held (cap %[4]d)\\n\");\n%[1]s\t}\n"+
+			"%[1]s} else {\n%[1]s\t$var(sk) = \"%[2]s\";\n%[1]s\troute(STAT_INC);\n%[1]s\troute(LOG_OK_T);\n"+
+			"%[1]s\tif ($var(logok) == 1) {\n%[1]s\t\txlog(\"L_WARN\", \"trunk %[3]s: call refused, $var(capn) calls are held (cap %[4]d)\\n\");\n%[1]s\t}\n"+
+			"%[1]s\tsl_send_reply(\"503\", \"Service Unavailable\");\n%[1]s\texit;\n%[1]s}\n",
+			indent, counter, t.Name, t.MaxCalls, waive)
 	}
 	if c.Emergency != nil {
 		// An emergency call may use the whole cap; a regular call the cap less the reserve.
@@ -116,7 +126,7 @@ func capCheck(c config.Config, t config.Trunk) string {
 // entry's lock, and the second they were last counted in the cpsts table, read and written only while that lock is held. It is refilled by the seconds that went by (the clock of the host is
 // read in whole seconds, so a run of calls across a second boundary can take up to the burst plus one second's refill) and holds at most the
 // burst; a call takes one token, and is refused with 503, counted as cps_refused, when there is none. A call refused by the cap does not take a
-// token (the cap is checked first); a retransmission is not judged again; an emergency call is not judged at all. The bucket starts full.
+// token (the cap is checked first); a retransmission is not judged again; an emergency call (one the emergency class recognises, or a call to an emergency number from a trusted source) is not judged at all. The bucket starts full.
 
 // cpsTrunks returns the trunks with max_cps, in name order.
 func cpsTrunks(c config.Config) []config.Trunk {
@@ -149,10 +159,11 @@ func cpsCheck(c config.Config, t config.Trunk) string {
 	tok, ts := fmt.Sprintf("cps=>tok_%d", n), fmt.Sprintf("cpsts=>ts_%d", n)
 	var b strings.Builder
 	b.WriteString("\t\tif ($var(retx) != 1) {\n")
-	in := "\t\t\t"
+	in := "\t\t\t\t"
 	if c.Emergency != nil {
-		b.WriteString("\t\t\tif (!isflagset(2)) {\n")
-		in = "\t\t\t\t"
+		b.WriteString("\t\t\tif (!isflagset(2) && !isflagset(5)) {\n")
+	} else {
+		b.WriteString("\t\t\tif (!isflagset(5)) {\n") // a call to an emergency number takes no token
 	}
 	w := func(format string, args ...any) { fmt.Fprintf(&b, in+format+"\n", args...) }
 	w(`sht_lock("%s");`, tok)
@@ -195,9 +206,7 @@ func cpsCheck(c config.Config, t config.Trunk) string {
 	w("\tsl_send_reply(\"503\", \"Service Unavailable\");")
 	w("\texit;")
 	w("}")
-	if c.Emergency != nil {
-		b.WriteString("\t\t\t}\n")
-	}
+	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t}\n")
 	return b.String()
 }

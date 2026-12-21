@@ -17,7 +17,7 @@ func withPreemption() config.Config {
 
 func TestTheCapCheckOnlyNotesThatAnEmergencyCallNeedsRoom(t *testing.T) {
 	f := renderEmergency(t, withPreemption())
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
 	if !strings.Contains(block, "$var(pvneed) = 1;") {
 		t.Errorf("the cap check does not note the need:\n%s", block)
 	}
@@ -105,10 +105,10 @@ func TestAStrongMarkerFromAnIneligibleSourceIsLastResort(t *testing.T) {
 		t.Fatal("no registration")
 	}
 	reg := k[max(0, i-200):i]
-	if !strings.Contains(reg, "if (!isflagset(2)) {") || !strings.Contains(reg, "$var(pvinit) = 1;") || !strings.Contains(reg, "if (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;") {
+	if !strings.Contains(reg, "if (!isflagset(2) && !isflagset(5)) {") || !strings.Contains(reg, "$var(pvinit) = 1;") || !strings.Contains(reg, "if (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;") {
 		t.Errorf("the tier of the call is not chosen at the registration:\n%s", reg)
 	}
-	if strings.Contains(reg, "isflagset(2) &&") || strings.Contains(reg, "isflagset(2) ||") {
+	if strings.Contains(reg, "isflagset(2) ||") || strings.Contains(strings.ReplaceAll(reg, "!isflagset(2) && !isflagset(5)", ""), "isflagset(2) &&") {
 		t.Errorf("an eligible emergency call may be registered:\n%s", reg)
 	}
 	add := between(k, "route[PV_ADD_1] {", "\n}\n")
@@ -192,6 +192,13 @@ func TestTheSequenceStartsFromTheHighestNumberOfTheRegistry(t *testing.T) {
 func TestWithoutPreemptionTheCapIsAsItWas(t *testing.T) {
 	f := renderEmergency(t, withCap())
 	all := f["kamailio.cfg"] + f["routes.cfg"]
+	var code []string
+	for _, l := range strings.Split(all, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") { // a comment of the 911 safety net's routing list names the gate
+			code = append(code, l)
+		}
+	}
+	all = strings.Join(code, "\n")
 	for _, s := range []string{"PREEMPT", "Emergency Call Failed", "preempt_", "pv_1", "pvd", "preemption"} {
 		if strings.Contains(all, s) {
 			t.Errorf("%q appears without preemption", s)
@@ -290,8 +297,10 @@ func TestOnlyAStrongMarkerPreempts(t *testing.T) {
 	if !strings.Contains(k, "if ($var(strong) == 1) {\n\t\t\tsetflag(3);") {
 		t.Errorf("the strong mark is not kept for the cap check")
 	}
-	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "return;")
-	if !strings.Contains(block, "if (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = 1;") || !strings.Contains(block, "} else {") {
+	block := between(f["routes.cfg"], `$var(trunkid) = "carrier-a"`, "\n\t\treturn;\n\t}\n")
+	// (a trunk the 911 safety net's list moves a call on from looks at the registry first: preemptOrOverflow)
+	plain, elsewhere := strings.Contains(block, "if (isflagset(3)) {\n\t\t\t\t\t\t$var(pvneed) = 1;"), strings.Contains(block, "if (isflagset(3) && $var(pvany) == 1) {\n\t\t\t\t\t\t$var(pvneed) = 1;")
+	if (!plain && !elsewhere) || !strings.Contains(block, "} else {") {
 		t.Errorf("the cap check does not tell strong from weak:\n%s", block)
 	}
 	// the weak branch refuses as without preemption

@@ -69,8 +69,8 @@ func preemptSet(c config.Config, t config.Trunk, n int) string {
 	if !t.Preemption || c.Emergency == nil {
 		return ""
 	}
-	// An emergency call from an eligible source is never registered; a call with a strong marker from a source that may not mark goes in the last-resort tier (3).
-	return fmt.Sprintf("\t\tif (!isflagset(2)) {\n\t\t\t$var(pvinit) = 1;\n\t\t\tif (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;\n\t\t\t}\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
+	// An emergency call from an eligible source, and a call to an emergency number from a trusted one (flag 5), is never registered; a call with a strong marker from a source that may not mark goes in the last-resort tier (3).
+	return fmt.Sprintf("\t\tif (!isflagset(2) && !isflagset(5)) {\n\t\t\t$var(pvinit) = 1;\n\t\t\tif (isflagset(4)) {\n\t\t\t\t$var(pvinit) = 3;\n\t\t\t}\n\t\t\troute(PV_ADD_%d);\n\t\t}\n", n)
 }
 
 // preemptCheck is the statements, in an emergency call's branch of the cap check: a call with a strong marker notes that it needs room (route[PREEMPT_GATE] makes it, once the call is accepted); one with only a weak marker is refused as without preemption (weak).
@@ -404,6 +404,8 @@ func preemptGate(c config.Config, ns []int) string {
 		// the same for a call with destinations left in its rule's list: one after another, until one serves it
 		b.WriteString(gateMove(c, ns, "while ($dlg_var(rn1) != $null"+noMSRP+") {", "ROUTE_MOVE", "route_failover", "$var(sockok) = 1;\n\t\t\t\t"))
 	}
+	// A call to an emergency number from a trusted source (flag 5) that nobody could make room for goes on over the cap: it is never refused.
+	b.WriteString("\t\tif (isflagset(5)) {\n\t\t\t$var(sk) = \"cac_exceeded_emergency\";\n\t\t\troute(STAT_INC);\n\t\t\treturn;\n\t\t}\n")
 	b.WriteString("\t\tif (isflagset(1)) {\n\t\t\trtpengine_delete();\n\t\t}\n" + endMSRP)
 	b.WriteString("\t\t$var(sk) = \"cac_refused_emergency\";\n\t\troute(STAT_INC);\n\t\t$var(sk) = \"preempt_failed\";\n\t\troute(STAT_INC);\n")
 	b.WriteString("\t\troute(LOG_OK_T);\n\t\tif ($var(logok) == 1) {\n\t\t\txlog(\"L_CRIT\", \"trunk $var(trunkid): emergency call refused, the cap is reached and none could be preempted\\n\");\n\t\t}\n")
