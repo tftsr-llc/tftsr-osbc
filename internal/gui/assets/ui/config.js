@@ -226,15 +226,21 @@ function editNode(ctx, node, path, value, editable, redraw, meta, parent) {
     const rows = items.map((it, i) => {
       const itemMeta = { example: meta && Array.isArray(meta.example) ? meta.example[0] : undefined, choices: undefined };
       const remove = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = removeAt(page.draft, [...path, i]); page.dirty = true; redraw(); } } }, 'Remove') : null;
-      if (scalarItem) return h('div', { class: 'row' }, scalarInput(ctx, node.item, [...path, i], it, editable, itemMeta), remove);
+      if (scalarItem) return h('div', { class: 'row', 'data-key': schemaKey([...path, i]) }, scalarInput(ctx, node.item, [...path, i], it, editable, itemMeta), remove);
       const name = it && typeof it === 'object' && typeof it.name === 'string' && it.name ? ` – ${plain(it.name, 60)}` : '';
       const key = [...path, i].join('.');
-      return h('details', { class: 'item', open: isOpen(page.open, key, items.length <= 3), on: { toggle: ev => toggleOpen(page.open, key, ev.target.open) } }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw, itemMeta), remove);
+      return h('details', { class: 'item', 'data-key': schemaKey([...path, i]), open: isOpen(page.open, key, items.length <= 3), on: { toggle: ev => toggleOpen(page.open, key, ev.target.open) } }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw, itemMeta), remove);
     });
     const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { toggleOpen(page.open, [...path, items.length].join('.'), true); set([...items, newItem({ schema: node, example: meta && meta.example }, PREFILL_EXAMPLES)]); } } }, 'Add') : null;
     return h('div', { class: 'list' }, rows, add);
   }
   return scalarInput(ctx, node, path, value, editable, meta, parent);
+}
+
+// keyed marks a part of the form with its key in the schema, which is how the search of the page finds it.
+function keyed(el, skey) {
+  if (el && typeof el.setAttribute === 'function') el.setAttribute('data-key', skey);
+  return el;
 }
 
 function fieldRow(ctx, f, path, value, editable, redraw, parent) {
@@ -244,7 +250,7 @@ function fieldRow(ctx, f, path, value, editable, redraw, parent) {
   const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
   const key = path.join('.');
   const keepOpen = ev => toggleOpen(page.open, key, ev.target.open);
-  if (f.multi && Array.isArray(f.choices) && f.schema.kind === 'array') return h('details', { class: 'section', open: isOpen(page.open, key, true), on: { toggle: keepOpen } }, h('summary', null, title), multiChoice(path, value, editable, f, redraw));
+  if (f.multi && Array.isArray(f.choices) && f.schema.kind === 'array') return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, true), on: { toggle: keepOpen } }, h('summary', null, title), multiChoice(path, value, editable, f, redraw));
   if (f.optional && f.schema.kind === 'object') {
     const on = value !== undefined && value !== null;
     const id = `f${++page.uid}`;
@@ -258,12 +264,12 @@ function fieldRow(ctx, f, path, value, editable, redraw, parent) {
         },
       },
     }), label(`${title} (off when not ticked)`, id));
-    return h('details', { class: 'section', open: isOpen(page.open, key, on), on: { toggle: keepOpen } }, h('summary', null, title), helpLine(f), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw, f) : null);
+    return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, on), on: { toggle: keepOpen } }, h('summary', null, title), helpLine(f), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw, f) : null);
   }
   if (complex) {
-    return h('details', { class: 'section', open: isOpen(page.open, key, false), on: { toggle: keepOpen } }, h('summary', null, title, f.optional ? ' (optional)' : ''), helpLine(f), editNode(ctx, f.schema, path, value, editable, redraw, f));
+    return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, false), on: { toggle: keepOpen } }, h('summary', null, title, f.optional ? ' (optional)' : ''), helpLine(f), editNode(ctx, f.schema, path, value, editable, redraw, f));
   }
-  return editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw, f, parent);
+  return keyed(editNode(ctx, f.schema, path, value === undefined ? blankFor(f.schema) : value, editable, redraw, f, parent), skey);
 }
 
 // ---- the tabs
@@ -536,6 +542,13 @@ export async function configView(ctx) {
   else if (page.tab === 'review') await reviewTab(ctx, box, banner);
   else if (page.tab === 'history') await historyTab(ctx, box, banner, versions);
   else await transferTab(ctx, box, banner);
+}
+
+// showConfigTab: the tab the next drawing of the configuration page shows (the search goes to one).
+export function showConfigTab(id) {
+  if (!TABS.some(t => t[0] === id)) return;
+  page.tab = id;
+  if (id === 'edit') page.raw = false;
 }
 
 // Leaving the pages forgets the draft: another visit starts from the service.
