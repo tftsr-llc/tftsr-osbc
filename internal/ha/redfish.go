@@ -31,6 +31,9 @@ const (
 	redfishResetPayload = `{"ResetType":"ForceOff"}`
 )
 
+// errNotThePeer is a system that reports another UUID than the peer's.
+var errNotThePeer = errors.New("not the peer's")
+
 var (
 	redfishUser  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
 	redfishSysID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -228,7 +231,7 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 			return "", errors.New("ha: the Redfish system is not JSON")
 		}
 		if !strings.EqualFold(s.UUID, f.SystemUUID) {
-			return "", fmt.Errorf("ha: the Redfish endpoint at %s is not the peer's (its system UUID is %q): not fenced", f.Address, clip(s.UUID))
+			return "", fmt.Errorf("ha: the Redfish endpoint at %s is %w (its system UUID is %q): not fenced", f.Address, errNotThePeer, clip(s.UUID))
 		}
 		return s.PowerState, nil
 	}
@@ -254,7 +257,7 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 	for i := 0; i < fenceChecks; i++ {
 		st, err := read()
 		switch {
-		case err != nil && strings.Contains(err.Error(), "not the peer's"):
+		case errors.Is(err, errNotThePeer):
 			return err
 		case err != nil:
 			last = err

@@ -428,7 +428,7 @@ One active node and one standby on one site; the peers reach the pair on virtual
 
 What the fence does, in order: `GET /redfish/v1/Systems/<id>` and compare `UUID`; `POST /redfish/v1/Systems/<id>/Actions/ComputerSystem.Reset` with exactly `{"ResetType":"ForceOff"}`; then read the system once a second, up to 10 times, until `PowerState` is `Off`. The whole fence has 45 seconds, each request 10. A refused or failed reset is not final by itself: the power state decides, as with IPMI (a peer that was already off is a success).
 
-The connection is always verified: TLS 1.2 or later, the certificate must be trusted (the `ca_file` or the system roots) **and name the address** of the endpoint (an IP address in its subject alternative names), and there is no option to skip that. Redirects are refused, the proxy variables of the environment are ignored, an answer is read up to 64 KiB, and the text of an error holds a status code and its standard name, never the body of an answer.
+The connection is always verified: TLS 1.2 or later, the certificate must be trusted (the `ca_file` or the system roots) **and name the address** of the endpoint (an IP address in its subject alternative names), and there is no option to skip that. Use a `ca_file` that signs only the peer's endpoint (or the endpoint's own certificate): the first request carries the password before the UUID is confirmed, so a CA that signs many BMCs would let a wrong one at that address receive it (it would still not be fenced). Redirects are refused, the proxy variables of the environment are ignored, an answer is read up to 64 KiB, and the text of an error holds a status code and its standard name, never the body of an answer.
 
 #### Setting it up for a Proxmox VM through a Redfish emulator
 
