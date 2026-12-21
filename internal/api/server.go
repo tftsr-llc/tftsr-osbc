@@ -189,6 +189,8 @@ type Deps struct {
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
+	// HAInfo, when set, gives the overview the pair's state (the peer, the paths, the switchover); a node that is not in a pair answers with Configured false.
+	HAInfo func() HAInfo
 	// Replica, when set, gives the alarms of the replication of the configuration (the active node's pushes to the standby).
 	Replica func() []alarm.Condition
 	// I3, when set, gives the status of the i3 logging service and whether the running configuration has i3 logging at all: the i3log.* alarms.

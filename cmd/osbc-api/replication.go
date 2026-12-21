@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -235,5 +236,42 @@ func overviewRoleOf(running func() (config.Config, bool), role func() (string, e
 		}
 		r, err := role()
 		return r, true, err
+	}
+}
+
+// haInfoOf is what the overview shows of the pair: the configuration's values (the addresses, the policy) and the status the HA service published. A host whose
+// running configuration has no pair is not in one, and the status is not read; a status that cannot be read or is old gives the role "unknown" and no pair, never a
+// calm one.
+func haInfoOf(running func() (config.Config, bool), read func() (ha.NodeStatus, error)) func() api.HAInfo {
+	return func() api.HAInfo {
+		c, ok := running()
+		if !ok || c.HA == nil {
+			return api.HAInfo{}
+		}
+		h := c.HA
+		info := api.HAInfo{Configured: true, NodeID: h.NodeID, Role: "unknown", PeerAddress: h.Link.Peer, VIPs: append([]string(nil), h.VIPs...), ManagementVIP: h.ManagementVIP,
+			OnFenceFailure: h.OnFenceFailure}
+		if h.Fence != nil {
+			info.FenceConfigured, info.FenceMethod = true, h.Fence.Method
+		}
+		if ns, err := read(); err == nil {
+			if ns.Role != "" {
+				info.Role = ns.Role
+			}
+			info.Term, info.Pair = ns.Term, ns.Pair
+		}
+		return info
+	}
+}
+
+// nodeStatusReader reads the status file of the HA service as its user's (the file must be that user's).
+func nodeStatusReader(o replicationOpts) func() (ha.NodeStatus, error) {
+	return func() (ha.NodeStatus, error) {
+		uid, err := o.uidOf(o.haUser)
+		if err != nil {
+			return ha.NodeStatus{}, err
+		}
+		ns, _, err := ha.ReadNode(o.statusFile, time.Now(), uid)
+		return ns, err
 	}
 }
