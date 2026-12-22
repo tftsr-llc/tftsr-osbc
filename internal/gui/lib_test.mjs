@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan } from './assets/ui/lib.js';
+import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -927,11 +928,38 @@ test('maintenance says what a quiesce can do on each node of a pair', () => {
   assert.equal(quiesceHelp({ configured: false }).kind, 'none');
   const a = quiesceHelp(HA({ role: 'active', node_id: 1 }));
   assert.equal(a.kind, 'active');
-  assert.match(a.text, /Switch over, then quiesce the standby/);
+  assert.match(a.text, /quiesce the standby \(Node 2\) from here/);
+  assert.doesNotMatch(a.text, /Switch over, then/);
   const s = quiesceHelp(HA({ role: 'standby', node_id: 1 }));
   assert.equal(s.kind, 'standby');
   assert.match(s.text, /this standby/);
   assert.match(s.text, /Node 2/);
+});
+
+test('the active node of a pair can ask for its standby to be quiesced or resumed, and says why when it cannot', () => {
+  assert.equal(peerQuiescePlan(undefined).available, false);
+  assert.equal(peerQuiescePlan({ configured: false }).available, false);
+  assert.equal(peerQuiescePlan(HA({ role: 'standby' })).available, false); // only the active node asks
+  assert.equal(peerQuiescePlan(HA({ role: 'unknown' })).available, false);
+  const ok = peerQuiescePlan(HA({ role: 'active', node_id: 2 }));
+  assert.equal(ok.available, true);
+  assert.equal(ok.canQuiesce, true);
+  assert.equal(ok.quiesced, false);
+  assert.match(ok.text, /Node 1/);
+  const q = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, quiesced: true, taking_calls: 'no' } }));
+  assert.equal(q.quiesced, true);
+  assert.equal(q.canQuiesce, false); // already quiesced: the answer code is changed by quiescing again
+  assert.match(q.text, /is quiesced/);
+  const off = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, state: 'offline' } }));
+  assert.equal(off.canQuiesce, false);
+  assert.equal(off.canResume, false);
+  assert.match(off.text, /not online/);
+  const notStandby = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, role: 'active' } }));
+  assert.equal(notStandby.canQuiesce, false);
+  assert.match(notStandby.text, /not the standby/);
+  const bad = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { state: '<script>', role: '<b>' } }));
+  assert.equal(bad.canQuiesce, false);
+  assert.doesNotMatch(bad.text, /[<>]/);
 });
 
 test('the recordings page of a standby says where the calls are, and an active node says nothing extra', () => {
@@ -1100,4 +1128,204 @@ test('the deepest key of a chain the page has is the one to go to', () => {
   assert.equal(deepestPresent(chain, k => k === 'trunks[]'), null); // a child without its parent is not on the path
   assert.equal(deepestPresent(chain, () => false), null);
   assert.equal(deepestPresent([], () => true), null);
+});
+
+test('recordingsWhy says why no call is recorded when the recording servers do not answer', () => {
+  const body = { active: [{ id: 'alarm.delivery.failing', detail: 'x' }, { id: 'siprec.no_server', detail: 'a recording was asked for and no recording server answered' }] };
+  const w = recordingsWhy(body, 33);
+  assert.match(w, /no recording server/i);
+  assert.match(w, /33 calls/);
+  assert.equal(recordingsWhy({ active: [{ id: 'alarm.delivery.failing' }] }, 33), '');
+  assert.equal(recordingsWhy({ active: [{ id: 'siprec.no_server' }] }, 0), '');
+  assert.equal(recordingsWhy(null, 5), '');
+  assert.equal(recordingsWhy({ active: 'x' }, 5), '');
+});
+
+// ---- the fields that name a trunk or a classification rule
+
+test('the fields that name a trunk or a rule are known by their key in the schema', () => {
+  assert.deepEqual(referenceField('lost.default_trunk'), { source: 'trunks', multi: false });
+  for (const k of ['routing[].from_trunks', 'number_rules[].from_trunks', 'number_rules[].to_trunks']) assert.deepEqual(referenceField(k), { source: 'trunks', multi: true });
+  for (const k of ['routing[].from_rules', 'number_rules[].from_rules']) assert.deepEqual(referenceField(k), { source: 'rules', multi: true });
+  for (const k of ['trunks[].name', 'routing[].prefix', '', 'lost.servers', 'routing[].from_trunks[]', undefined, null, 'constructor', '__proto__']) assert.equal(referenceField(k), null);
+});
+
+test('the names of the trunks and rules are those of the draft now, in order, once each', () => {
+  const draft = { trunks: [{ name: 'carrier-a' }, { name: 'carrier-b' }, { name: 'carrier-a' }, { name: '' }, { host: 'x' }, null, 7], classification: [{ name: 'psap' }, { name: 'scanner' }] };
+  assert.deepEqual(referenceNames(draft, 'trunks'), ['carrier-a', 'carrier-b']);
+  assert.deepEqual(referenceNames(draft, 'rules'), ['psap', 'scanner']);
+  const added = { ...draft, trunks: [...draft.trunks, { name: 'carrier-c' }] };
+  assert.deepEqual(referenceNames(added, 'trunks'), ['carrier-a', 'carrier-b', 'carrier-c']); // a new trunk is there at once
+});
+
+test('names are read safely from a draft that is empty, odd or has other sources', () => {
+  for (const d of [null, undefined, {}, { trunks: 'x' }, { trunks: {} }, { trunks: [null] }, []]) assert.deepEqual(referenceNames(d, 'trunks'), []);
+  assert.deepEqual(referenceNames({ trunks: [{ name: 'a' }] }, 'nope'), []);
+  assert.deepEqual(referenceNames({ trunks: [{ name: 5 }, { name: ['x'] }] }, 'trunks'), []);
+});
+
+test('the options are the configured names, and a value that is not configured stays, flagged', () => {
+  assert.deepEqual(referenceOptions(['a', 'b'], ['b']), [{ value: 'a', known: true }, { value: 'b', known: true }]);
+  assert.deepEqual(referenceOptions(['a', 'b'], ['b', 'gone', 'gone', 'a']), [{ value: 'a', known: true }, { value: 'b', known: true }, { value: 'gone', known: false }]);
+  assert.deepEqual(referenceOptions(['a'], 'old'), [{ value: 'a', known: true }, { value: 'old', known: false }]); // a single value
+  assert.deepEqual(referenceOptions(['a'], ''), [{ value: 'a', known: true }]);
+  assert.deepEqual(referenceOptions(['a'], undefined), [{ value: 'a', known: true }]);
+  assert.deepEqual(referenceOptions([], ['x']), [{ value: 'x', known: false }]);
+  assert.deepEqual(referenceOptions(['a'], [5, null, {}, 'a']), [{ value: 'a', known: true }]); // what is not a string is not an option
+});
+
+test('a rename or a removal keeps the value in the options as not configured, and a new one is known', () => {
+  const before = referenceNames({ trunks: [{ name: 'carrier-a' }] }, 'trunks');
+  assert.equal(referenceOptions(before, ['carrier-a'])[0].known, true);
+  const renamed = referenceNames({ trunks: [{ name: 'carrier-z' }] }, 'trunks');
+  assert.deepEqual(referenceOptions(renamed, ['carrier-a']), [{ value: 'carrier-z', known: true }, { value: 'carrier-a', known: false }]);
+  const removed = referenceNames({ trunks: [] }, 'trunks');
+  assert.deepEqual(referenceOptions(removed, ['carrier-a']), [{ value: 'carrier-a', known: false }]);
+});
+
+// ---- the GUID of the peer's BMC
+
+test('the GUID can be read from the BMC address, with what the form holds', () => {
+  const fence = { method: 'ipmi', address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred', cipher_suite: 3 };
+  assert.deepEqual(bmcNetworkRead(fence), { ok: true, body: { address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred', cipher_suite: 3 } });
+  assert.deepEqual(bmcNetworkRead({ ...fence, cipher_suite: undefined }).body, { address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred' });
+  assert.deepEqual(bmcNetworkRead({ ...fence, address: ' 192.0.2.50 ' }).body.address, '192.0.2.50');
+});
+
+test('the network read says what the form lacks, and sends nothing then', () => {
+  const fence = { method: 'ipmi', address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred' };
+  for (const [drop, word] of [['address', 'address'], ['user', 'user'], ['credentials_file', 'credential']]) {
+    const f = { ...fence }; delete f[drop];
+    const r = bmcNetworkRead(f);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, new RegExp(word));
+  }
+  assert.equal(bmcNetworkRead(null).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, credentials_file: '/etc/passwd' }).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, credentials_file: '/etc/osbc-ha/' }).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, address: 7 }).ok, false);
+});
+
+// ---- Grafana: the address, the frame and the setup help
+
+test('the address of a Grafana is https, or http for this machine only, and plain', () => {
+  assert.equal(grafanaBase('https://grafana.example.com'), 'https://grafana.example.com');
+  assert.equal(grafanaBase('https://Grafana.example.com:3000/grafana/'), 'https://grafana.example.com:3000/grafana');
+  assert.equal(grafanaOrigin('https://grafana.example.com:3000/grafana'), 'https://grafana.example.com:3000');
+  assert.equal(grafanaOrigin('http://localhost:3000'), 'http://localhost:3000');
+  assert.equal(grafanaOrigin('http://127.0.0.1:3000/g'), 'http://127.0.0.1:3000');
+  assert.equal(grafanaOrigin('http://[::1]:3000'), 'http://[::1]:3000');
+  assert.equal(grafanaOrigin('https://[2001:db8::5]:3000'), 'https://[2001:db8::5]:3000');
+  for (const bad of [
+    undefined, null, 42, '', ' ', 'grafana.example.com', '//grafana.example.com', 'http://grafana.example.com', 'http://10.0.0.5:3000', 'ftp://grafana.example.com',
+    'javascript:alert(1)', 'data:text/html,x', 'https://', 'https://user@grafana.example.com', 'https://user:pw@grafana.example.com', 'https://grafana.example.com?x=1',
+    'https://grafana.example.com/#x', 'https://grafana.example.com/%2e%2e/x', 'https://grafana.example.com/../x', 'https://grafana.example.com//x', 'https://grafana.example.com\\x',
+    'https://*.example.com', 'https://grafana.example.com; script-src *', 'https://grafana.example.com\n', 'https://grafana.example.com:0', 'https://grafana.example.com:70000',
+    'https://grafana.example.com:', 'https://grafana.example.com:08443', 'https://grafana.example.com:0443', 'http://[::1]:0080', 'https://gra_fana.example.com', 'https://0.0.0.0:3000', 'HTTPS://grafana.example.com', 'https://' + 'a'.repeat(300) + '.example.com',
+    'https://grafana.example.com/' + 'a'.repeat(300), 'https://grafana.example.com/"', "https://grafana.example.com/'",
+  ]) {
+    assert.equal(grafanaOrigin(bad), '', String(bad));
+    assert.equal(grafanaBase(bad), '', String(bad));
+  }
+});
+
+test('the address of a dashboard in the frame is made from the base, a uid and a theme, or not at all', () => {
+  assert.equal(grafanaFrameUrl('https://grafana.example.com', 'osbc-overview', 'dark'), 'https://grafana.example.com/d/osbc-overview?kiosk&theme=dark');
+  assert.equal(grafanaFrameUrl('https://grafana.example.com:3000/g/', 'osbc-ha', 'light'), 'https://grafana.example.com:3000/g/d/osbc-ha?kiosk&theme=light');
+  assert.equal(grafanaFrameUrl('http://localhost:3000', 'osbc-calls', 'dark'), 'http://localhost:3000/d/osbc-calls?kiosk&theme=dark');
+  assert.equal(grafanaFrameUrl('https://grafana.example.com', 'osbc-overview', 'purple'), 'https://grafana.example.com/d/osbc-overview?kiosk&theme=dark'); // an unknown theme is the dark one
+  for (const uid of ['', 'a/b', '../x', 'OSBC', 'a b', 'a?b=c', 'a#b', 'a%2f', 'x'.repeat(41), undefined, null, 7, 'a&kiosk=0']) {
+    assert.equal(grafanaFrameUrl('https://grafana.example.com', uid, 'dark'), '', String(uid));
+  }
+  for (const base of ['', 'http://grafana.example.com', 'javascript:alert(1)', 'https://grafana.example.com?x', undefined]) {
+    assert.equal(grafanaFrameUrl(base, 'osbc-overview', 'dark'), '', String(base));
+  }
+});
+
+test('the frame follows the theme of the page: the one picked, else the one the system prefers', () => {
+  assert.equal(grafanaTheme('dark', false), 'dark');
+  assert.equal(grafanaTheme('light', true), 'light');
+  assert.equal(grafanaTheme(null, true), 'dark');
+  assert.equal(grafanaTheme(null, false), 'light');
+  assert.equal(grafanaTheme('whatever', false), 'light');
+});
+
+test('the list of dashboards that the service gives is read with care', () => {
+  const body = { grafana_url: 'https://grafana.example.com/g/', dashboards: [
+    { uid: 'osbc-overview', title: 'OSBC: overview', description: 'Is it working.', tags: ['osbc'] },
+    { uid: '../evil', title: 'x', description: 'y', tags: [] },
+    { uid: 'osbc-ha', title: 'A'.repeat(300), description: 7, tags: 'x' },
+    { uid: 'osbc-ha', title: 'again', description: '', tags: [] },
+    null, 'text', { title: 'no uid' },
+  ] };
+  const r = cleanDashboards(body);
+  assert.equal(r.grafana, 'https://grafana.example.com/g');
+  assert.deepEqual(r.dashboards.map(d => d.uid), ['osbc-overview', 'osbc-ha']);
+  assert.ok(r.dashboards[1].title.length <= 100);
+  assert.equal(r.dashboards[1].description, '');
+  assert.deepEqual(cleanDashboards({ grafana_url: 'http://remote.example.com', dashboards: [] }), { grafana: '', dashboards: [] }); // an address that is not plain is none
+  assert.deepEqual(cleanDashboards(null), { grafana: '', dashboards: [] });
+  assert.deepEqual(cleanDashboards({ dashboards: 'x' }), { grafana: '', dashboards: [] });
+  assert.equal(cleanDashboards({ dashboards: Array.from({ length: 500 }, (_, i) => ({ uid: `d${i}`, title: 't', description: '', tags: [] })) }).dashboards.length, 50);
+});
+
+test('the dashboard that was picked is remembered while it is still offered', () => {
+  const list = [{ uid: 'osbc-overview' }, { uid: 'osbc-calls' }];
+  assert.equal(pickDashboard(list, 'osbc-calls'), 'osbc-calls');
+  assert.equal(pickDashboard(list, 'osbc-gone'), 'osbc-overview');
+  assert.equal(pickDashboard(list, undefined), 'osbc-overview');
+  assert.equal(pickDashboard([], 'osbc-calls'), '');
+});
+
+test('the scrape job names this SBC, with the token and the CA in files and nothing secret in the text', () => {
+  const y = scrapeJob('sbc.example.com:8443');
+  for (const want of ['job_name: osbc', 'scheme: https', 'metrics_path: /v1/metrics', 'credentials_file: /etc/prometheus/osbc.token', 'ca_file: /etc/prometheus/osbc-ca.pem', 'server_name: sbc.example.com', 'targets: ["sbc.example.com:8443"]']) {
+    assert.ok(y.includes(want), want);
+  }
+  assert.ok(scrapeJob('[2001:db8::5]:8443').includes('targets: ["[2001:db8::5]:8443"]'));
+  assert.ok(scrapeJob('[2001:db8::5]:8443').includes('server_name: 2001:db8::5'));
+  assert.ok(scrapeJob('198.51.100.7').includes('targets: ["198.51.100.7"]'));
+  for (const bad of ['', undefined, 'a b', 'x"y', 'x\ny', 'a:b:c', 'host/path', 'host:99999x', '*', 'host;rm', 'a'.repeat(300)]) {
+    assert.equal(hostForScrape(bad), '', String(bad));
+    assert.ok(scrapeJob(bad).includes('targets: ["<this-sbc>:8443"]'), String(bad)); // nothing that was typed into an address bar reaches the text
+  }
+  assert.ok(!/password|bearer [a-z0-9]/i.test(y.replace('type: Bearer', '')));
+});
+
+test('the Metrics page has two tabs, and the setup help names what Grafana needs', () => {
+  assert.deepEqual(METRICS_TABS, [['metrics', 'Metrics'], ['dashboards', 'Dashboards']]);
+  const all = GRAFANA_SETUP.join(' ');
+  for (const word of ['allow_embedding', 'monitoring', 'grafana_url', 'import', 'Prometheus']) assert.ok(all.includes(word), word);
+});
+
+test('the search finds the dashboards and goes to their tab', () => {
+  const index = buildIndex(pagesFor(['status.read']), null, ['status.read']);
+  const hit = search(index, 'grafana dashboards', 5)[0];
+  assert.ok(hit && /Dashboards/.test(hit.title), JSON.stringify(hit));
+  assert.deepEqual(pathToTarget(hit), { hash: '#/metrics', tab: 'dashboards', heading: '', action: false, chain: [] });
+  assert.equal(pathToTarget(search(index, 'prometheus metrics table', 5).find(e => e.tab === 'metrics')).tab, 'metrics');
+  assert.ok(search(index, 'scrape prometheus job', 5).some(e => e.page === 'metrics'));
+  assert.ok(search(buildIndex(pagesFor([]), null, []), 'grafana dashboards', 5).every(e => e.page !== 'metrics')); // a role without the status does not see the page
+});
+
+// The frame is sandboxed with allow-scripts and allow-same-origin, which is safe only while the Grafana is another origin than this page: on the same origin the framed page could
+// take the sandbox off itself. So such an address is not framed.
+test('a Grafana on the origin of this page is not framed', () => {
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:8443/grafana', 'https://sbc.example.com:8443'), true);
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:8443', 'https://sbc.example.com:8443'), true);
+  assert.equal(grafanaSameOrigin('https://grafana.example.com', 'https://sbc.example.com:8443'), false);
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:3000', 'https://sbc.example.com:8443'), false);
+  assert.equal(grafanaSameOrigin('http://sbc.example.com', 'https://sbc.example.com'), true); // not a plain address: not framed
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:443', 'https://sbc.example.com'), true); // the default port is the same origin
+  assert.equal(grafanaSameOrigin('not an address', 'https://sbc.example.com'), true); // what is not plain is treated as unsafe
+  assert.equal(grafanaSameOrigin('https://grafana.example.com', ''), true); // an origin of the page that is not known is unsafe
+});
+
+test('only the address that the page makes is put in a frame', () => {
+  assert.equal(frameSrcOk('https://grafana.example.com/d/osbc-ha?kiosk&theme=dark'), true);
+  assert.equal(frameSrcOk('https://grafana.example.com:3000/g/d/osbc-ha?kiosk&theme=light'), true);
+  for (const bad of ['', 'javascript:alert(1)', 'https://grafana.example.com/d/osbc-ha?kiosk&theme=dark&x=1', 'https://grafana.example.com/d/OSBC?kiosk&theme=dark', 'http://grafana.example.com/d/osbc-ha?kiosk&theme=dark',
+    'https://grafana.example.com/d/osbc-ha', 'https://grafana.example.com/x?kiosk&theme=dark', '//grafana.example.com/d/osbc-ha?kiosk&theme=dark', 'https://u@grafana.example.com/d/osbc-ha?kiosk&theme=dark', undefined]) {
+    assert.equal(frameSrcOk(bad), false, String(bad));
+  }
 });

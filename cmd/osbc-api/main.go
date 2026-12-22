@@ -215,6 +215,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	ssoDir := fs.String("sso-dir", "/etc/osbc-api/sso", "the directory that holds the files the single sign-on settings name (client secret, service account password, CA certificates); the settings themselves are in the state directory (docs/SSO.md)")
+	filesNetSpool := fs.String("files-net-spool", "/var/spool/osbc-files-net", "the directory in which requests are left for the root helper that reads the peer's BMC over the network (osbc-files -net); a host without it cannot read a GUID that way")
 	filesSpool := fs.String("files-spool", "/var/spool/osbc-files", "the directory in which requests are left for the root helper that puts certificates, keys and credentials on the host (osbc-files); a host without it has no file upload")
 	upgradeSpool := fs.String("upgrade-spool", "/var/spool/osbc-upgrade", "the directory in which release images are staged and requests are left for the root helper (osbc-upgrade-web); a host without it has no upgrade from the web")
 	maintSpool := fs.String("maint-spool", "/var/spool/osbc-maint", "the directory in which quiesce and resume requests are left for the root helper (osbc-maint)")
@@ -290,10 +291,11 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
+	maintenance := maintenanceOf(*maintSpool, *maintRecord, stderr)
 	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {
 		var stopRepl func()
-		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, auth: st.auth, record: func(e audit.Event) error { _, err := st.log.Append(e); return err }, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
+		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, maint: maintenance, auth: st.auth, record: func(e audit.Event) error { _, err := st.log.Append(e); return err }, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
 			return ownDialogs(func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) })
 		},
 			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})
@@ -398,7 +400,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), ChannelsFile: *alarmFile, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -749,6 +751,28 @@ func crlContextNames(cs *cfgstore.Store) func() []string {
 }
 
 // tlsTrunkNames names the TLS trunks of the running configuration (none while there is no running configuration).
+// grafanaBaseOf and grafanaOriginOf give the Grafana of the running configuration's monitoring section (monitoring.grafana_url) at each call: its address as the
+// dashboards' links are made from it, and its origin, which the page's Content-Security-Policy lets the page frame. Empty when there is none.
+func grafanaBaseOf(running func() (config.Config, bool)) func() string {
+	return func() string {
+		c, ok := running()
+		if !ok {
+			return ""
+		}
+		return c.Monitoring.GrafanaBase()
+	}
+}
+
+func grafanaOriginOf(running func() (config.Config, bool)) func() string {
+	return func() string {
+		c, ok := running()
+		if !ok {
+			return ""
+		}
+		return c.Monitoring.GrafanaOrigin()
+	}
+}
+
 func tlsTrunkNames(cs *cfgstore.Store) func() []string {
 	return func() []string {
 		c, ok := cs.Running()

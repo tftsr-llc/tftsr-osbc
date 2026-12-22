@@ -277,6 +277,157 @@ export function upgradeReadiness(version, maintenance, alarms) {
   return { ready: problems.length === 0, problems };
 }
 
+// ---- Grafana (the Dashboards tab of the Metrics page)
+
+export const METRICS_TABS = [['metrics', 'Metrics'], ['dashboards', 'Dashboards']];
+
+const GRAFANA_CHARS = /^[A-Za-z0-9.:/[\]_~-]+$/;
+const GRAFANA_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const GRAFANA_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+const DASHBOARD_UID = /^[a-z0-9-]{1,40}$/;
+
+// The address of a Grafana as a base (with its path, no trailing slash) and an origin (scheme, host, port): the same rules as the configuration's (https, or http
+// for this machine only; no credentials, query, fragment, escape or wildcard), checked again here because the address ends up in a frame. null when it is not plain.
+function parseGrafana(url) {
+  if (typeof url !== 'string' || url.length > 255 || !GRAFANA_CHARS.test(url)) return null;
+  const m = /^(https|http):\/\/([^/]*)((?:\/.*)?)$/.exec(url);
+  if (!m) return null;
+  const [, scheme, authority, rawPath] = m;
+  let host = authority;
+  let port = '';
+  let v6 = false;
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end < 0) return null;
+    host = authority.slice(1, end);
+    const after = authority.slice(end + 1);
+    if (after !== '') {
+      if (!/^:[1-9][0-9]{0,4}$/.test(after)) return null;
+      port = after.slice(1);
+    }
+    if (!/^[0-9a-fA-F:]+$/.test(host) || !host.includes(':')) return null;
+    try { host = new URL(`http://[${host}]/`).hostname.slice(1, -1); } catch { return null; }
+    if (host === '::' || /^ff/i.test(host) || host.includes('.')) return null; // unspecified, multicast, v4-mapped
+    v6 = true;
+  } else {
+    const parts = authority.split(':');
+    if (parts.length > 2) return null;
+    host = parts[0];
+    if (parts.length === 2) {
+      if (!/^[1-9][0-9]{0,4}$/.test(parts[1])) return null;
+      port = parts[1];
+    }
+    host = host.toLowerCase();
+    if (/^[0-9]+(\.[0-9]+){3}$/.test(host)) {
+      const o = host.split('.').map(Number);
+      if (o.some(n => n > 255) || o.every(n => n === 0) || (o[0] >= 224 && o[0] <= 239)) return null;
+    } else {
+      if (host.length > 253 || !GRAFANA_NAME.test(host)) return null;
+      const last = host.split('.').pop();
+      if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) return null;
+    }
+  }
+  if (port !== '' && !(Number(port) >= 1 && Number(port) <= 65535)) return null;
+  if (scheme === 'http') {
+    const loopback = host === 'localhost' || /^127(\.[0-9]+){3}$/.test(host) || host === '::1';
+    if (!loopback) return null;
+  }
+  let path = rawPath === '/' ? '' : rawPath.replace(/\/$/, '');
+  if (path !== '' && path.slice(1).split('/').some(seg => seg === '.' || seg === '..' || !GRAFANA_SEGMENT.test(seg))) return null;
+  const origin = `${scheme}://${v6 ? `[${host}]` : host}${port ? `:${port}` : ''}`;
+  return { base: origin + path, origin };
+}
+
+export const grafanaBase = url => { const g = parseGrafana(url); return g ? g.base : ''; };
+export const grafanaOrigin = url => { const g = parseGrafana(url); return g ? g.origin : ''; };
+
+// Whether a Grafana is on the origin of this page. The frame is sandboxed with allow-scripts and allow-same-origin, which only holds while the Grafana is another origin:
+// a framed page of this origin could take the sandbox off itself. What is not plain, and a page origin that is not known, count as the same: not to be framed.
+export function grafanaSameOrigin(base, pageOrigin) {
+  const o = grafanaOrigin(base);
+  if (!o || typeof pageOrigin !== 'string' || !/^https?:\/\/[^/]+$/.test(pageOrigin)) return true;
+  const canon = x => x.replace(/^(https):\/\/(.*):443$/, '$1://$2').replace(/^(http):\/\/(.*):80$/, '$1://$2').toLowerCase();
+  return canon(o) === canon(pageOrigin);
+}
+
+// The only address that goes into the frame: what grafanaFrameUrl makes.
+export function frameSrcOk(src) {
+  const m = typeof src === 'string' ? /^(.*)\/d\/[a-z0-9-]{1,40}\?kiosk&theme=(?:light|dark)$/.exec(src) : null;
+  return Boolean(m) && grafanaBase(m[1]) === m[1];
+}
+
+// The theme of the frame follows the page: the one picked in the header (data-theme), else what the system prefers.
+export function grafanaTheme(attr, prefersDark) {
+  if (attr === 'light' || attr === 'dark') return attr;
+  return prefersDark ? 'dark' : 'light';
+}
+
+// The address of one dashboard in kiosk mode (Grafana's /d/<uid>), or '' for a base or a uid that is not plain. The uid is one of the shipped ones: lower-case letters,
+// digits and dashes, which need no escape.
+export function grafanaFrameUrl(base, uid, theme) {
+  const b = grafanaBase(base);
+  if (!b || typeof uid !== 'string' || !DASHBOARD_UID.test(uid)) return '';
+  return `${b}/d/${uid}?kiosk&theme=${theme === 'light' ? 'light' : 'dark'}`;
+}
+
+// The answer of GET /v1/dashboards, read with care: only a plain address, and only dashboards with a plain uid (once each), at most 50, with their texts as text.
+export function cleanDashboards(body) {
+  const out = { grafana: '', dashboards: [] };
+  if (!body || typeof body !== 'object') return out;
+  out.grafana = grafanaBase(body.grafana_url);
+  if (!Array.isArray(body.dashboards)) return out;
+  const seen = new Set();
+  for (const d of body.dashboards) {
+    if (out.dashboards.length >= 50) break;
+    if (!d || typeof d !== 'object' || typeof d.uid !== 'string' || !DASHBOARD_UID.test(d.uid) || seen.has(d.uid)) continue;
+    seen.add(d.uid);
+    out.dashboards.push({ uid: d.uid, title: (typeof d.title === 'string' && plain(d.title, 100)) || d.uid, description: typeof d.description === 'string' ? plain(d.description, 300) : '' });
+  }
+  return out;
+}
+
+// The dashboard to show: the one that was picked when it is still offered, else the first, else none.
+export function pickDashboard(list, saved) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list.some(d => d.uid === saved) ? saved : list[0].uid;
+}
+
+// This SBC as a scrape target, from the host the page was opened at (name, IPv4 or [IPv6], with an optional port); '' when it is not plain.
+export function hostForScrape(host) {
+  if (typeof host !== 'string' || host.length > 253) return '';
+  return /^(?:[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$/.test(host) ? host : '';
+}
+
+// The job that makes Prometheus scrape this SBC (GET /v1/metrics, over the management plane's TLS, with an API token of the viewer role kept in a file).
+// Nothing that was typed into an address bar reaches the text unless it is a plain host.
+export function scrapeJob(host) {
+  const good = hostForScrape(host);
+  const target = good || '<this-sbc>:8443';
+  const name = !good ? '<this-sbc>' : good.startsWith('[') ? good.slice(1, good.indexOf(']')) : good.replace(/:[0-9]+$/, '');
+  return [
+    'scrape_configs:',
+    '  - job_name: osbc',
+    '    scheme: https',
+    '    metrics_path: /v1/metrics',
+    '    authorization:',
+    '      type: Bearer',
+    '      credentials_file: /etc/prometheus/osbc.token',
+    '    tls_config:',
+    '      ca_file: /etc/prometheus/osbc-ca.pem',
+    `      server_name: ${name}`,
+    '    static_configs:',
+    `      - targets: ["${target}"]`,
+  ].join('\n');
+}
+
+// What it takes to see the dashboards in this page, in order.
+export const GRAFANA_SETUP = [
+  'Run a Grafana (version 10 or later) with a Prometheus data source, and add the scrape job below to the Prometheus that feeds it. Make the token for it on the Users and tokens page (the viewer role) and keep it in the file the job names.',
+  'Download the dashboards below and import each one in Grafana (Dashboards, New, Import, Upload JSON file). When it asks for DS_PROMETHEUS, pick your Prometheus data source. The uid of each stays as it is, so this page finds it.',
+  'In the configuration of Grafana set allow_embedding = true, so that it may be shown in a frame, and let this browser see it: sign in to Grafana in this browser, or allow anonymous viewing. A Grafana on another address needs cookie_samesite = none, which needs https.',
+  'Set monitoring.grafana_url in the Configuration (Edit, Monitoring) to the address of your Grafana and commit it. This tab then shows the dashboards here. This page may frame that one address and no other.',
+];
+
 // ---- metrics (the Prometheus text of GET /v1/metrics)
 
 const MAX_FAMILIES = 2000;
@@ -569,13 +720,47 @@ export function quiesceHelp(ha) {
   if (!isObj(ha) || ha.configured !== true) return { kind: 'none', text: '' };
   const me = nodeName(ha), other = otherName(ha);
   const role = roleWord(ha.role);
-  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. Switch over, then quiesce the standby (${other}) from its own Maintenance page: below, Switch over to the standby.` };
+  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. You can quiesce the standby (${other}) from here: it then refuses new calls and does not take over.` };
   if (role === 'STANDBY') return { kind: 'standby', text: `${me} is the standby. You can quiesce this standby (it refuses new calls and does not take over); calls stay on ${other}, the active node. Or hand the active role to this node: Switch over, below.` };
   return { kind: 'none', text: '' };
 }
 
+// What the active node of a pair can ask of its standby from Maintenance: quiesce it (with an answer code) or resume it. Only the active node asks (the address of the
+// pair is always its); the standby carries it out with its own rules, so a standby that is not ready refuses and says why. `canQuiesce` and `canResume` are whether
+// the buttons are shown: the standby is heard on a path and, for a quiesce, is seen as the standby and is not quiesced already.
+export function peerQuiescePlan(ha) {
+  const none = { available: false, canQuiesce: false, canResume: false, quiesced: false, text: '' };
+  if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'ACTIVE') return none;
+  const other = otherName(ha);
+  const p = peerOf(ha);
+  const heard = p.state === 'online' || p.state === 'degraded';
+  const quiesced = p.quiesced === true;
+  const isStandby = p.role === 'standby';
+  const out = { available: true, canQuiesce: false, canResume: false, quiesced, text: '' };
+  if (!heard) {
+    out.text = `The standby (${other}) is not online (no heartbeat is heard from it): it cannot be asked.`;
+  } else if (quiesced) {
+    out.canResume = true;
+    out.text = `The standby (${other}) is quiesced: it refuses new calls and does not take over. The pair has no failover until it is resumed.`;
+  } else if (!isStandby) {
+    out.text = `${other} is not the standby (it is ${lowerRole(p.role)}): it cannot be asked to quiesce.`;
+  } else {
+    out.canQuiesce = true;
+    out.canResume = true;
+    out.text = `Quiesce the standby (${other}): it refuses new calls, emergency calls included, and does not take over while it is quiesced, so the pair has no failover. Calls stay on this node. The standby checks that it is ready and may refuse.`;
+  }
+  return out;
+}
+
 // What the Recordings page says on a standby: calls and recordings are held by the active node. `address` is where that node is (the pair's management address,
 // else the peer's), null when none that is safe to show. Null on any node that is not a standby.
+// Why a node with calls up lists no recording: the alarm of a recording client that no server answers. '' when the alarms do not say so.
+export function recordingsWhy(alarms, calls) {
+  const active = isObj(alarms) && Array.isArray(alarms.active) ? alarms.active : [];
+  if (!(calls > 0) || !active.some(a => isObj(a) && a.id === 'siprec.no_server')) return '';
+  return `${calls} calls are up but none is recorded: no recording server answered (alarm siprec.no_server). Check that the recording servers in the SIPREC section are reachable from this node.`;
+}
+
 export function recordingsPlace(ha) {
   if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'STANDBY') return null;
   const other = otherName(ha);
@@ -914,7 +1099,7 @@ export function pruneFence(fence) {
 // What a node reads of itself to give to the other one, by the method of the fence: the system GUID of its BMC (ipmi), or the SMBIOS system UUID (redfish, proxmox).
 export function hostIdentity(method) {
   if (method === undefined || method === null || method === '' || method === 'ipmi') {
-    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node. A virtual machine has no BMC: use the redfish or the proxmox method.' };
+    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID: read it on that node, or here with \'Read the GUID from the BMC address\' (over the network, with the address and credential file above). A virtual machine whose guest cannot read its own BMC can use the network read, or the redfish or the proxmox method.' };
   }
   if (method === 'redfish') {
     return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). It is the UUID the Redfish service reports for this node; on a virtual machine it is the one the hypervisor gives the machine.' };
@@ -923,6 +1108,55 @@ export function hostIdentity(method) {
     return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). On a Proxmox virtual machine it equals the smbios1 uuid of the VM.' };
   }
   return null;
+}
+
+// The fields that name a trunk or a classification rule of the configuration: what they may name is what the draft holds now.
+const REFERENCE_FIELDS = {
+  'lost.default_trunk': { source: 'trunks', multi: false },
+  'routing[].from_trunks': { source: 'trunks', multi: true },
+  'routing[].from_rules': { source: 'rules', multi: true },
+  'number_rules[].from_trunks': { source: 'trunks', multi: true },
+  'number_rules[].from_rules': { source: 'rules', multi: true },
+  'number_rules[].to_trunks': { source: 'trunks', multi: true },
+};
+
+// What a field names (a trunk or a rule, one or several), or null for a field that names neither.
+export function referenceField(skey) {
+  return typeof skey === 'string' && Object.hasOwn(REFERENCE_FIELDS, skey) ? { ...REFERENCE_FIELDS[skey] } : null;
+}
+
+// The names the draft has now of a kind of thing: the trunks, or the classification rules. In the order of the draft, each once.
+export function referenceNames(draft, source) {
+  const list = !draft || typeof draft !== 'object' ? [] : source === 'trunks' ? draft.trunks : source === 'rules' ? draft.classification : [];
+  const out = [];
+  for (const it of listOf(list)) if (it && typeof it === 'object' && typeof it.name === 'string' && it.name !== '' && !out.includes(it.name)) out.push(it.name);
+  return out;
+}
+
+// The options of such a field: every configured name, then what the field holds that is not configured (a trunk that was renamed or removed), flagged so the
+// page can say so instead of dropping it. A value may be one string or a list.
+export function referenceOptions(names, current) {
+  const out = listOf(names).map(value => ({ value, known: true }));
+  const have = Array.isArray(current) ? current : [current];
+  for (const v of have) if (typeof v === 'string' && v !== '' && !out.some(o => o.value === v)) out.push({ value: v, known: false });
+  return out;
+}
+
+const HA_CRED_DIR = '/etc/osbc-ha/';
+
+// What the form needs to read the peer's BMC GUID over the network: the address, the user and the credential file (in /etc/osbc-ha) the operator gave; the cipher suite when set.
+export function bmcNetworkRead(fence) {
+  const f = fence && typeof fence === 'object' ? fence : {};
+  const address = typeof f.address === 'string' ? f.address.trim() : '';
+  const user = typeof f.user === 'string' ? f.user.trim() : '';
+  const file = typeof f.credentials_file === 'string' ? f.credentials_file.trim() : '';
+  if (address === '') return { ok: false, reason: 'Enter the BMC address first.' };
+  if (user === '') return { ok: false, reason: 'Enter the BMC user first.' };
+  if (file === '') return { ok: false, reason: 'Upload the credential file first.' };
+  if (!file.startsWith(HA_CRED_DIR) || file.length === HA_CRED_DIR.length) return { ok: false, reason: `The credential file must be one uploaded to ${HA_CRED_DIR}.` };
+  const body = { address, user, credentials_file: file };
+  if (f.cipher_suite === 3 || f.cipher_suite === 17) body.cipher_suite = f.cipher_suite;
+  return { ok: true, body };
 }
 
 // Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode; a fence has the fields of its method).
@@ -1159,6 +1393,8 @@ const SECTIONS = [
   { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
   { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },
   { page: 'sso', title: 'LDAP and Active Directory', help: 'Sign in with a directory account: server, bind user, password file, search base and group to role mapping.', heading: 'LDAP and Active Directory' },
+  { page: 'metrics', title: 'Prometheus scrape job', help: 'The job to add to Prometheus so that it scrapes this SBC, for the Grafana dashboards.', heading: 'Prometheus scrape job', tab: 'dashboards' },
+  { page: 'metrics', title: 'Download the Grafana dashboards', help: 'The prebuilt dashboards as JSON files to import into Grafana.', heading: 'Download the dashboards', tab: 'dashboards' },
   { page: 'account', title: 'Change the password', help: 'Change the password of the account you are signed in with.', heading: 'Password', act: true },
 ];
 const TAB_ENTRIES = [
@@ -1167,8 +1403,12 @@ const TAB_ENTRIES = [
   ['history', 'History', 'Earlier committed versions of the configuration. Roll back to one.'],
   ['transfer', 'Export and import', 'Download the configuration as a file or load one from a file.'],
 ];
+const METRICS_TAB_ENTRIES = [
+  ['metrics', 'Metrics table', 'The Prometheus metrics of the services as a table that can be filtered by name or label: counters and gauges.'],
+  ['dashboards', 'Dashboards (Grafana)', 'Prebuilt Grafana dashboards of the SBC: overview, calls and capacity, signalling and media relay, alarms and the pair. Shown here from your Grafana, or downloaded to import.'],
+];
 const PAGE_HELP = {
-  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services.',
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the Grafana dashboards.',
   config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
   upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
   sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
@@ -1186,7 +1426,10 @@ export function buildIndex(pages, schema, permissions) {
     add({ kind: 'page', title: plain(p.title, 80), crumbs: [], help: PAGE_HELP[p.id] || '', key: p.id, page: p.id });
   }
   for (const s of SECTIONS) {
-    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act) });
+    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act), tab: s.tab });
+  }
+  if (shown.has('metrics')) {
+    for (const [tab, title, help] of METRICS_TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Metrics'], help, key: '', page: 'metrics', tab });
   }
   if (shown.has('config')) {
     for (const [tab, title, help] of TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Configuration'], help, key: '', page: 'config', tab });

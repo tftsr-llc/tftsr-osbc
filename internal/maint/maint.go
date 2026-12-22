@@ -157,7 +157,10 @@ func (h *Helper) standbyOnly() error {
 	}
 	st, conds, err := ha.ReadNodeMaxAge(filepath.Join(h.Root, haStatusFile), h.Now(), uid, maxRoleAge)
 	for _, c := range conds {
-		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" { // what a pair in trouble says: the standby is then the node that may have to take over
+		// What a pair in trouble says: the standby is then the node that may have to take over. ha.failover is not trouble: it is the notice (ten minutes) that this
+		// node took the role, so on a node that is the standby now it only says that it handed the role over. The role is checked below, and a quiesced standby
+		// never takes over whatever the notice says (the HA service reads the record).
+		if !strings.HasSuffix(c.ID, ".quiesced") && c.ID != "ha.sessions.unwritable" && c.ID != "ha.failover" {
 			return refusal{"the pair is not healthy (" + c.ID + "): the standby is not quiesced"}
 		}
 	}
@@ -165,7 +168,7 @@ func (h *Helper) standbyOnly() error {
 	case err != nil || st.Role == "":
 		return refusal{"this SBC is a node of a pair and its role is not known (the HA service has published nothing fresh): it is not quiesced"}
 	case st.Role == "active":
-		return refusal{"this SBC is the active node of a pair: it is not quiesced (it fails over with its calls. Switch over, then quiesce the standby: Maintenance, Pair switchover, from this node or from the standby)"}
+		return refusal{"this SBC is the active node of a pair: it is not quiesced (it fails over with its calls. Quiesce the standby instead: Maintenance, Quiesce the standby, on this node; or switch over, then quiesce this one)"}
 	case st.Role != "standby":
 		return refusal{"this SBC is a node of a pair and is not a standby (it is " + st.Role + "): it is not quiesced"}
 	}

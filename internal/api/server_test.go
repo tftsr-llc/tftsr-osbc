@@ -255,7 +255,7 @@ func TestUnknownPathsAndMethodsAreJSONErrors(t *testing.T) {
 // ---- conformance: the table, the mux and the document agree ---------------------------------------
 
 func pathFor(p string) string {
-	for _, name := range []string{"{name}", "{id}"} {
+	for _, name := range []string{"{name}", "{id}", "{uid}"} {
 		p = strings.ReplaceAll(p, name, "someone")
 	}
 	return p

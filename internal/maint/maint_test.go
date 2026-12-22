@@ -156,7 +156,7 @@ func TestTheActiveNodeOfAPairIsNotQuiescedButCanResume(t *testing.T) {
 	if !errors.Is(err, applyspool.ErrRefused) || !strings.Contains(err.Error(), "active") {
 		t.Fatalf("%v", err)
 	}
-	if !strings.Contains(err.Error(), "Switch over, then quiesce the standby") || !strings.Contains(err.Error(), "Maintenance") {
+	if !strings.Contains(err.Error(), "Quiesce the standby") || !strings.Contains(err.Error(), "Maintenance") {
 		t.Errorf("the refusal does not offer the action: %v", err)
 	}
 	if r.saved(t) != 0 || len(r.svc.cmds) != 0 {
@@ -447,7 +447,7 @@ func TestAPairNodeWhoseRoleIsNotKnownForSureIsNotQuiesced(t *testing.T) {
 }
 
 func TestAStandbyOfAPairInTroubleIsNotQuiesced(t *testing.T) {
-	for _, id := range []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.fence.hold", "ha.fence.failed", "ha.split.brain", "ha.failover", "ha.release.failed"} {
+	for _, id := range []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.fence.hold", "ha.fence.failed", "ha.split.brain", "ha.release.failed"} {
 		r := newRig(t)
 		r.pair(t)
 		r.haStatusWith(t, "standby", time.Second, `{"id":"`+id+`","key":"ha","detail":"x"}`)
@@ -457,6 +457,33 @@ func TestAStandbyOfAPairInTroubleIsNotQuiesced(t *testing.T) {
 		if r.saved(t) != 0 {
 			t.Errorf("%s: it was saved", id)
 		}
+	}
+}
+
+// ha.failover is the notice, kept for ten minutes, that this node took the role: on a node that has since handed it over (it is the standby now) it is history, not
+// trouble, and an operator who switched over must be able to quiesce the node that handed over. It is the notice of the node that has the role that stays a refusal,
+// and a standby that is in trouble now says so with other alarms (peer lost, split brain, fence hold), which still refuse.
+func TestAStandbyThatHandedOverRecentlyCanBeQuiescedButTheActiveNodeStillCannot(t *testing.T) {
+	r := newRig(t)
+	r.pair(t)
+	r.haStatusWith(t, "standby", time.Second, `{"id":"ha.failover","key":"ha","detail":"node 1 is active (term 2): the peer is a standby and this node takes the role"}`)
+	if err := r.h.Quiesce(503); err != nil {
+		t.Fatalf("a standby that handed over was refused: %v", err)
+	}
+	if r.saved(t) != 503 {
+		t.Errorf("%d", r.saved(t))
+	}
+	r = newRig(t)
+	r.pair(t)
+	r.haStatusWith(t, "active", time.Second, `{"id":"ha.failover","key":"ha","detail":"x"}`)
+	if err := r.h.Quiesce(503); !errors.Is(err, applyspool.ErrRefused) {
+		t.Errorf("the active node was quiesced: %v", err)
+	}
+	r = newRig(t)
+	r.pair(t)
+	r.haStatusWith(t, "standby", time.Second, `{"id":"ha.failover","key":"ha","detail":"x"},{"id":"ha.peer.lost","key":"ha","detail":"x"}`)
+	if err := r.h.Quiesce(503); !errors.Is(err, applyspool.ErrRefused) {
+		t.Errorf("a standby that cannot hear its peer was quiesced: %v", err)
 	}
 }
 

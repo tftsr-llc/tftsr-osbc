@@ -4,6 +4,7 @@
 import { h } from './dom.js';
 import { pagesFor, listOf, buildIndex, search, pathToTarget, deepestPresent, plain } from './lib.js';
 import { showConfigTab } from './config.js';
+import { showMetricsTab } from './metrics.js';
 
 const LIMIT = 10;
 const WAIT_MS = 8000; // how long a page that is still loading is waited for
@@ -213,6 +214,7 @@ function choose(e) {
   st.input.blur();
   const same = location.hash === t.hash;
   if (t.hash === '#/config' && t.tab) showConfigTab(t.tab);
+  else if (t.hash === '#/metrics' && t.tab) showMetricsTab(t.tab);
   // on the page already: a field that is on the form needs no new drawing; another tab does
   const now = same && t.chain.length && t.tab === 'edit' ? locate(t) : null;
   const again = same && Boolean(t.tab) && !(now && now.whole);

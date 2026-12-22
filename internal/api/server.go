@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,6 +149,9 @@ type ErrorBody struct {
 	Error Error `json:"error"`
 }
 
+// safeFilename is what a download may be named: the service names its own files, and a name outside this is not offered.
+var safeFilename = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
 // Deps is what the server needs.
 type Deps struct {
 	Auth     *auth.Store
@@ -180,7 +184,9 @@ type Deps struct {
 	Upgrade *upgradeweb.Stager
 	// Files, when set, puts certificates, keys and credentials on the host and lists them (the root helper osbc-files); nil serves no file routes. FileInUse says whether a
 	// configuration (running or candidate) names the path, so that a file in use is not removed. HostInterfaces lists the host's links (the real ones when nil).
-	Files          FileHelper
+	Files FileHelper
+	// FilesNet is the helper that reads the peer's BMC over the network (osbc-files -net): the other one has no network.
+	FilesNet       FileHelper
 	FileInUse      func(path string) bool
 	HostInterfaces func() ([]HostInterface, error)
 	// ChannelsFile is the channels file the service reads at its start, and ChannelsDir the folder its files are in (/etc/osbc-api when empty).
@@ -198,6 +204,9 @@ type Deps struct {
 	// MSRP, when set, gives the status of the MSRP relay and whether the running configuration has one: the msrp.* alarms and metrics.
 	MSRP      func() (st msrp.Status, configured bool, err error)
 	TLSTrunks func() []string
+	// GrafanaURL, when set, gives monitoring.grafana_url of the running configuration (empty when there is none): the dashboards route says it, so that the page knows where the
+	// Grafana is. It is checked again before it is given on.
+	GrafanaURL func() string
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.
 	CRLContexts func() []string
@@ -220,6 +229,9 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
+	// "resume". Its refusal is a *replica.PeerRefused, and no answer from it replica.ErrPeerUnreachable. Only the active node's service asks it (maintpeer.go).
+	PeerMaintenance func(ctx context.Context, action string, code int) error
 	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
 	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
 	// SSO, when set, is single sign-on (internal/sso): the sign-in routes and the settings routes use it; nil serves a login page with no provider.
@@ -341,6 +353,8 @@ type Server struct {
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
 	disk     diskTracker
+
+	peerBusy sync.Mutex // one command at a time to the standby
 }
 
 // A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that
@@ -425,7 +439,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -894,6 +908,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 		}
 		if t, ok := res.(Text); ok {
 			w.Header().Set("Content-Type", t.ContentType)
+			if t.Filename != "" && safeFilename.MatchString(t.Filename) {
+				w.Header().Set("Content-Disposition", `attachment; filename="`+t.Filename+`"`)
+			}
 			w.WriteHeader(status)
 			_, _ = w.Write(t.Body)
 			return

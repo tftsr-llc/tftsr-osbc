@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Building the page: text goes in as text nodes, attributes are a short list of known names, nothing is parsed as markup.
 
+import { frameSrcOk } from './lib.js';
+
 // h builds an element. Attributes are a short list of known names; text is a text node; nothing is parsed as markup.
 export function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -42,4 +44,20 @@ export function download(name, text, type) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// frame makes the one frame of the page: a dashboard of the configured Grafana. The address is checked here once more (it must be exactly what grafanaFrameUrl makes), the frame is
+// sandboxed (scripts, the origin's own storage and forms: what a Grafana needs, and no pop-up, no top navigation, no download), sends no referrer, asks for no feature of
+// the browser, and loads when it is seen. The page's policy lets it frame only the configured origin.
+export function frame(src, title) {
+  if (!frameSrcOk(src)) throw new Error('that is not an address the page frames');
+  const el = document.createElement('iframe');
+  el.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  el.setAttribute('referrerpolicy', 'no-referrer');
+  el.setAttribute('loading', 'lazy');
+  el.setAttribute('allow', '');
+  el.setAttribute('title', String(title));
+  el.className = 'grafana-frame';
+  el.setAttribute('src', src);
+  return el;
 }

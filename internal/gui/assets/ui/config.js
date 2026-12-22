@@ -3,7 +3,7 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices } from './lib.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -22,10 +22,17 @@ function label(text, id) {
   return h('label', { for: id }, text);
 }
 
+// The fields that name a trunk or a rule are drawn again from the draft whenever something is edited, so a trunk or rule added, renamed or removed is there at once.
+const refRedraws = new Set();
+function refreshRefs() {
+  for (const f of [...refRedraws]) { if (!f.el.isConnected) refRedraws.delete(f); else f.draw(); }
+}
+
 function scalarInput(ctx, node, path, value, editable, meta, parent) {
   const id = `f${++page.uid}`;
   const skey = schemaKey(path);
-  const setValue = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; };
+  const setValue = v => { page.draft = setAt(page.draft, path, v); page.dirty = true; refreshRefs(); };
+  if (node.kind === 'string' && skey === 'lost.default_trunk') return referenceSelect(path, editable, meta, id, setValue, referenceField(skey));
   if (node.kind === 'boolean') {
     return h('div', { class: 'field check' }, h('input', { type: 'checkbox', id, checked: value === true, disabled: !editable, on: { change: ev => setValue(ev.target.checked) } }), label(titleOf(path[path.length - 1]), id), helpLine(meta));
   }
@@ -54,7 +61,7 @@ function scalarInput(ctx, node, path, value, editable, meta, parent) {
   else if (spec) extra.push(fileNote(spec, () => input.value));
   if (skey === 'ha.fence.system_guid' || skey === 'ha.fence.system_uuid') {
     const idn = hostIdentity(parent && parent.method);
-    if (idn && (skey === 'ha.fence.system_guid') === (idn.field === 'guid')) extra.push(guidWidget(ctx, idn));
+    if (idn && (skey === 'ha.fence.system_guid') === (idn.field === 'guid')) extra.push(guidWidget(ctx, idn, path, input));
   }
   input.addEventListener('input', () => {
     const r = parseScalar(node, input.value);
@@ -151,31 +158,100 @@ function fileWidget(ctx, spec, path, input, setValue) {
   return out;
 }
 
-// Under the peer's system GUID (ipmi) or system UUID (redfish, proxmox): this node's own, to be put in the other node's configuration.
-function guidWidget(ctx, idn) {
+// Under the peer's system GUID (ipmi) or system UUID (redfish, proxmox): this node's own, to be put in the other node's configuration. For ipmi a second button
+// reads the GUID of the BMC at the address of the form over the network, which is the peer's: the way that works on a virtual machine whose guest cannot read
+// its own BMC.
+function guidWidget(ctx, idn, path, input) {
   const out = h('div', { class: 'filewidget' });
   if (!can(ctx.state, 'files.manage')) return out;
+  const toolbar = h('div', { class: 'toolbar' });
+  const result = h('div');
+  const show = (r, lead, help, fill) => {
+    if (r.status !== 200 || !r.body) { result.replaceChildren(h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body))); return; }
+    const g = plain(String(r.body[idn.field]), 40);
+    const note = h('span');
+    const copy = h('button', { type: 'button', class: 'secondary', on: { click: async () => { try { await navigator.clipboard.writeText(g); note.textContent = ' Copied.'; } catch { note.textContent = ' Select it and copy it by hand.'; } } } }, 'Copy');
+    const use = fill ? h('button', { type: 'button', class: 'secondary', on: { click: () => { input.value = g; input.dispatchEvent(new Event('input')); note.textContent = ' Put in the field.'; } } }, 'Use it in the field') : null;
+    result.replaceChildren(h('p', { class: 'filestate ok' }, lead, h('code', null, g), ' ', copy, ' ', use, note), h('p', { class: 'help' }, help));
+  };
   const btn = h('button', {
     type: 'button', class: 'secondary', on: {
       click: async () => {
         btn.disabled = true;
         const r = await ctx.api('GET', idn.path, {});
         btn.disabled = false;
-        if (r.status !== 200 || !r.body) { out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'error', role: 'alert' }, errorText(r.status, r.body))); return; }
-        const g = plain(String(r.body[idn.field]), 40);
-        const note = h('span');
-        const copy = h('button', { type: 'button', class: 'secondary', on: { click: async () => { try { await navigator.clipboard.writeText(g); note.textContent = ' Copied.'; } catch { note.textContent = ' Select it and copy it by hand.'; } } } }, 'Copy');
-        out.replaceChildren(h('div', { class: 'toolbar' }, btn), h('p', { class: 'filestate ok' }, idn.shown, h('code', null, g), ' ', copy, note), h('p', { class: 'help' }, idn.help));
+        show(r, idn.shown, idn.help, false);
       },
     },
   }, idn.button);
-  out.append(h('div', { class: 'toolbar' }, btn));
+  toolbar.append(btn);
+  if (idn.field === 'guid') {
+    const net = h('button', {
+      type: 'button', class: 'secondary', on: {
+        click: async () => {
+          const want = bmcNetworkRead(getAt(page.draft, path.slice(0, -1)));
+          if (!want.ok) { result.replaceChildren(h('p', { class: 'error', role: 'alert' }, want.reason)); return; }
+          net.disabled = true;
+          const r = await ctx.api('POST', '/v1/host/bmc-guid-network', {}, want.body);
+          net.disabled = false;
+          show(r, `The system GUID of the BMC at ${plain(want.body.address, 64)}: `, 'Read over the network with the address, user, cipher suite and credential file of this form. Check it is the PEER\'s BMC, then put it in the field.', true);
+        },
+      },
+    }, 'Read the GUID from the BMC address');
+    toolbar.append(net);
+  }
+  out.append(toolbar, result);
   return out;
 }
 
 // What a field is for, in the words the service gives.
 function helpLine(f) {
   return f && typeof f.help === 'string' && f.help ? h('p', { class: 'help' }, plain(f.help, 700)) : null;
+}
+
+// A field that names one trunk or rule: a list of the ones configured in the draft now. A name that is not configured (renamed or removed) stays, marked so.
+function referenceSelect(path, editable, f, id, setValue, ref) {
+  const sel = h('select', { id, disabled: !editable });
+  const draw = () => {
+    const cur = getAt(page.draft, path);
+    const opts = referenceOptions(referenceNames(page.draft, ref.source), cur);
+    sel.replaceChildren(h('option', { value: '' }, '(not set)'), ...opts.map(o => h('option', { value: o.value }, o.known ? plain(o.value, 60) : `${plain(o.value, 60)} (not configured)`)));
+    sel.value = typeof cur === 'string' ? cur : '';
+  };
+  draw();
+  sel.addEventListener('change', () => setValue(sel.value));
+  const wrap = h('div', { class: 'field' }, label(titleOf(path[path.length - 1]), id), helpLine(f), sel);
+  refRedraws.add({ el: sel, draw });
+  return wrap;
+}
+
+// A list of trunks or rules: one box for each configured name, ticked when it is in the list; what the list holds that is not configured stays, ticked and marked.
+function referenceList(path, editable, f, ref) {
+  const grid = h('div', { class: 'pickgrid' });
+  const note = h('p', { class: 'help' });
+  const draw = () => {
+    const have = listOf(getAt(page.draft, path)).filter(v => typeof v === 'string');
+    const opts = referenceOptions(referenceNames(page.draft, ref.source), have);
+    grid.replaceChildren(...opts.map(o => {
+      const id = `f${++page.uid}`;
+      return h('div', { class: o.known ? 'field check pick' : 'field check pick unknown' }, h('input', {
+        type: 'checkbox', id, checked: have.includes(o.value), disabled: !editable, on: {
+          change: ev => {
+            const now = new Set(listOf(getAt(page.draft, path)).filter(v => typeof v === 'string'));
+            if (ev.target.checked) now.add(o.value); else now.delete(o.value);
+            const order = referenceOptions(referenceNames(page.draft, ref.source), [...now]).map(x => x.value);
+            page.draft = setAt(page.draft, path, order.filter(x => now.has(x)));
+            page.dirty = true;
+          },
+        },
+      }), label(o.known ? plain(o.value, 60) : `${plain(o.value, 60)} (not configured)`, id));
+    }));
+    const noun = ref.source === 'trunks' ? 'trunks' : 'rules';
+    note.textContent = opts.length === 0 ? `No ${noun} are configured yet: add one in its own section and it appears here.` : have.length ? '' : `Nothing ticked: no ${noun} are named.`;
+  };
+  draw();
+  refRedraws.add({ el: grid, draw });
+  return h('div', { class: 'picks' }, helpLine(f), grid, note);
 }
 
 // A field that takes one of a fixed set of values.
@@ -225,13 +301,13 @@ function editNode(ctx, node, path, value, editable, redraw, meta, parent) {
     const scalarItem = node.item && node.item.kind !== 'object' && node.item.kind !== 'array';
     const rows = items.map((it, i) => {
       const itemMeta = { example: meta && Array.isArray(meta.example) ? meta.example[0] : undefined, choices: undefined };
-      const remove = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = removeAt(page.draft, [...path, i]); page.dirty = true; redraw(); } } }, 'Remove') : null;
+      const remove = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { page.draft = removeAt(page.draft, [...path, i]); page.dirty = true; redraw(); refreshRefs(); } } }, 'Remove') : null;
       if (scalarItem) return h('div', { class: 'row', 'data-key': schemaKey([...path, i]) }, scalarInput(ctx, node.item, [...path, i], it, editable, itemMeta), remove);
       const name = it && typeof it === 'object' && typeof it.name === 'string' && it.name ? ` – ${plain(it.name, 60)}` : '';
       const key = [...path, i].join('.');
       return h('details', { class: 'item', 'data-key': schemaKey([...path, i]), open: isOpen(page.open, key, items.length <= 3), on: { toggle: ev => toggleOpen(page.open, key, ev.target.open) } }, h('summary', null, `${titleOf(path[path.length - 1])} ${i + 1}${name}`), editNode(ctx, node.item, [...path, i], it, editable, redraw, itemMeta), remove);
     });
-    const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { toggleOpen(page.open, [...path, items.length].join('.'), true); set([...items, newItem({ schema: node, example: meta && meta.example }, PREFILL_EXAMPLES)]); } } }, 'Add') : null;
+    const add = editable ? h('button', { type: 'button', class: 'secondary', on: { click: () => { toggleOpen(page.open, [...path, items.length].join('.'), true); set([...items, newItem({ schema: node, example: meta && meta.example }, PREFILL_EXAMPLES)]); refreshRefs(); } } }, 'Add') : null;
     return h('div', { class: 'list' }, rows, add);
   }
   return scalarInput(ctx, node, path, value, editable, meta, parent);
@@ -250,6 +326,8 @@ function fieldRow(ctx, f, path, value, editable, redraw, parent) {
   const complex = f.schema.kind === 'object' || f.schema.kind === 'array';
   const key = path.join('.');
   const keepOpen = ev => toggleOpen(page.open, key, ev.target.open);
+  const ref = f.schema.kind === 'array' ? referenceField(skey) : null;
+  if (ref && ref.multi) return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, true), on: { toggle: keepOpen } }, h('summary', null, title), referenceList(path, editable, f, ref));
   if (f.multi && Array.isArray(f.choices) && f.schema.kind === 'array') return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, true), on: { toggle: keepOpen } }, h('summary', null, title), multiChoice(path, value, editable, f, redraw));
   if (f.optional && f.schema.kind === 'object') {
     const on = value !== undefined && value !== null;
