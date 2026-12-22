@@ -13,12 +13,12 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 
 ## The web interface
 
-![A slideshow of the OSBC web interface, three seconds a slide: dashboard, alarms, metrics charts, configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on](docs/images/slideshow.gif)
+![A slideshow of the OSBC web interface, three seconds a slide: dashboard, alarms, three metrics dashboards, configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on](docs/images/slideshow.gif)
 
-*Slides, in order: dashboard, alarms, metrics charts, configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on.*
+*Slides, in order: dashboard, alarms, metrics (overview, calls and capacity, HA pair), configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on. The slideshow shows the top of each page; the full pages are below.*
 
 <details>
-<summary>Screenshots (click to open)</summary>
+<summary>Full-page screenshots (click to open)</summary>
 
 **Dashboard.** Version, time, license and its notice, alarm counts, and the HA state of the pair.
 
@@ -28,37 +28,45 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 
 ![Alarms](docs/images/02-alarms.png)
 
-**Metrics and charts.** The five prebuilt dashboards drawn by the page itself.
+**Metrics: overview and health.** Built-in charts and status tiles, drawn by the page itself.
 
-![Metrics charts](docs/images/03-metrics-charts.png)
+![Metrics, overview and health](docs/images/03-metrics-overview.png)
+
+**Metrics: calls and capacity.** Calls against the license, refused calls by reason, memory and media ports.
+
+![Metrics, calls and capacity](docs/images/04-metrics-calls.png)
+
+**Metrics: the HA pair.** Role, term, heartbeat paths and replication of the pair.
+
+![Metrics, the HA pair](docs/images/05-metrics-ha.png)
 
 **Configuration.** A form built from the configuration schema, with drop-downs of the configured trunks and rules, review, commit with confirm, history and export.
 
-![Configuration](docs/images/04-configuration.png)
+![Configuration](docs/images/06-configuration.png)
 
 **Maintenance.** Quiesce and resume either node of a pair, and switch the pair over.
 
-![Maintenance](docs/images/05-maintenance.png)
+![Maintenance](docs/images/07-maintenance.png)
 
 **Recordings.** The calls being recorded by SIPREC, with start and end of a recording.
 
-![Recordings](docs/images/06-recordings.png)
+![Recordings](docs/images/08-recordings.png)
 
 **Call history.** One record per call, with filters, a detail panel and CSV export.
 
-![Call history](docs/images/07-call-history.png)
+![Call history](docs/images/09-call-history.png)
 
 **Upgrade.** The release running, what stands in the way, and staging, checking and installing a release ISO.
 
-![Upgrade](docs/images/08-upgrade.png)
+![Upgrade](docs/images/10-upgrade.png)
 
 **Alerts and metrics channels.** Where alarms and metrics are sent (syslog, webhook, InfluxDB, OTLP, SNMPv3).
 
-![Alerts and metrics channels](docs/images/09-alerts-channels.png)
+![Alerts and metrics channels](docs/images/11-alerts-channels.png)
 
 **Single sign-on.** OpenID Connect and LDAP/Active Directory settings, with test buttons.
 
-![Single sign-on](docs/images/11-sso.png)
+![Single sign-on](docs/images/12-sso.png)
 
 </details>
 
