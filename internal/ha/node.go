@@ -565,7 +565,7 @@ const stopReleases = 5
 
 // Stop is the stop hook, called by the goroutine of Step after its last Step. An active node gives its addresses up and, once that has worked, says it is a standby
 // that handed over (HandedOver: its peer takes over at once, without a fence); one that cannot release them stays active and says so, and its peer will find it
-// silent and fence it. A standby gives up what it holds and says nothing of a hand-over. The heartbeats must go on for a moment after this for the peer to hear it
+// silent and fence it. A standby gives up what it holds, and goes on saying that it handed over if it did and the peer has not taken the role yet. The heartbeats must go on for a moment after this for the peer to hear it
 // (Service does that). An error is a release that failed: the caller reports it.
 func (n *Node) Stop(ctx context.Context) error {
 	if !n.started {
@@ -574,6 +574,9 @@ func (n *Node) Stop(ctx context.Context) error {
 	wasActive := n.role == Active
 	err := n.VIP.Release(ctx)
 	for try := 1; err != nil && try < stopReleases && ctx.Err() == nil; try++ { // a node that ends with its addresses on is powered off by its peer
+		if n.Logf != nil {
+			n.Logf("osbc-ha: the addresses could not be released at stop, trying again: %s", oneLine(err.Error()))
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(200 * time.Millisecond):
@@ -588,9 +591,8 @@ func (n *Node) Stop(ctx context.Context) error {
 		n.role, n.handedOver, n.handoverTerm = Standby, true, n.term
 		n.pendRelease, n.announcePend = false, false
 	default:
-		if !n.stopped { // a second Stop must not end the hand-over the first one made
-			n.handedOver = false
-		}
+		// a hand-over that a step or an earlier Stop made and the peer has not acted on yet goes on being said, unless an address may still be on
+		n.handedOver = n.handedOver && err == nil
 		n.pendRelease = err != nil
 	}
 	n.stopped = true

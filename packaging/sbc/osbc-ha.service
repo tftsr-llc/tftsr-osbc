@@ -38,6 +38,7 @@ SuccessExitStatus=75
 TimeoutStopSec=130s
 # the signal of a stop goes to the service alone: it takes the addresses off with ip, and a signal to that too leaves them on, so that the peer has to fence a node
 # that was only stopped. What is left when the service has ended is killed.
+# A fence that is running when the stop comes is finished too, as the time above allows for: the peer is then powered off and this node does not take the role.
 KillMode=mixed
 UMask=0077
 

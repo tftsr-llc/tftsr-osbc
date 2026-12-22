@@ -17,9 +17,14 @@ The live 911 scenarios of `docs/EMERGENCY.md` were run for the first time.
 
 - `packaging/sbc/osbc-ha.service`: `KillMode=mixed`.
 - `ha.Node.Stop` tries the release up to 5 times within the time it is given (10 s).
+- A stop that comes just after a hand-over goes on saying it, so the peer takes the role without a fence.
 - `docs/EMERGENCY.md`: the results of the live run and what it does not cover.
 
 ## Testing Needed
 
 - Unit tests: a stop whose first releases fail, one whose time is over, the unit file.
-- Live: stop and start the active node several times; the role moves each time, no address stays on, nobody is fenced.
+- Live: stop and start the active node several times; the role moves each time, no address stays on, nobody is fenced. **Done on 2026-12-22:** 10 stops, 10 clean hand-overs, no release error in the journal, no node restarted. That run was before the change for a stop just after a hand-over, which has unit tests only.
+
+## Security review
+
+Approved. Fixed after it: a stop just after a hand-over wiped the news of it (older than this change), a release that worked on a later try left no trace in the log, and two statements in `docs/EMERGENCY.md` on which trunks are probed. Known: a stop during a fence lets the fence finish.
