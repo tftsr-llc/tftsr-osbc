@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -927,11 +927,38 @@ test('maintenance says what a quiesce can do on each node of a pair', () => {
   assert.equal(quiesceHelp({ configured: false }).kind, 'none');
   const a = quiesceHelp(HA({ role: 'active', node_id: 1 }));
   assert.equal(a.kind, 'active');
-  assert.match(a.text, /Switch over, then quiesce the standby/);
+  assert.match(a.text, /quiesce the standby \(Node 2\) from here/);
+  assert.doesNotMatch(a.text, /Switch over, then/);
   const s = quiesceHelp(HA({ role: 'standby', node_id: 1 }));
   assert.equal(s.kind, 'standby');
   assert.match(s.text, /this standby/);
   assert.match(s.text, /Node 2/);
+});
+
+test('the active node of a pair can ask for its standby to be quiesced or resumed, and says why when it cannot', () => {
+  assert.equal(peerQuiescePlan(undefined).available, false);
+  assert.equal(peerQuiescePlan({ configured: false }).available, false);
+  assert.equal(peerQuiescePlan(HA({ role: 'standby' })).available, false); // only the active node asks
+  assert.equal(peerQuiescePlan(HA({ role: 'unknown' })).available, false);
+  const ok = peerQuiescePlan(HA({ role: 'active', node_id: 2 }));
+  assert.equal(ok.available, true);
+  assert.equal(ok.canQuiesce, true);
+  assert.equal(ok.quiesced, false);
+  assert.match(ok.text, /Node 1/);
+  const q = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, quiesced: true, taking_calls: 'no' } }));
+  assert.equal(q.quiesced, true);
+  assert.equal(q.canQuiesce, false); // already quiesced: the answer code is changed by quiescing again
+  assert.match(q.text, /is quiesced/);
+  const off = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, state: 'offline' } }));
+  assert.equal(off.canQuiesce, false);
+  assert.equal(off.canResume, false);
+  assert.match(off.text, /not online/);
+  const notStandby = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { ...HA().peer, role: 'active' } }));
+  assert.equal(notStandby.canQuiesce, false);
+  assert.match(notStandby.text, /not the standby/);
+  const bad = peerQuiescePlan(HA({ role: 'active', node_id: 2, peer: { state: '<script>', role: '<b>' } }));
+  assert.equal(bad.canQuiesce, false);
+  assert.doesNotMatch(bad.text, /[<>]/);
 });
 
 test('the recordings page of a standby says where the calls are, and an active node says nothing extra', () => {

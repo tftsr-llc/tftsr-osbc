@@ -222,6 +222,9 @@ type Deps struct {
 	Maintenance *Maintenance
 	// Switchover, when set, asks the HA service of this node to hand the role to the standby (a *SwitchRefused is its refusal with the reason).
 	Switchover func(ctx context.Context) error
+	// PeerMaintenance, when set, asks the standby of the pair, through the HA service's relay, to quiesce (with the answer code) or to resume: action is "quiesce" or
+	// "resume". Its refusal is a *replica.PeerRefused, and no answer from it replica.ErrPeerUnreachable. Only the active node's service asks it (maintpeer.go).
+	PeerMaintenance func(ctx context.Context, action string, code int) error
 	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
 	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
 	// SSO, when set, is single sign-on (internal/sso): the sign-in routes and the settings routes use it; nil serves a login page with no provider.
@@ -343,6 +346,8 @@ type Server struct {
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
 	disk     diskTracker
+
+	peerBusy sync.Mutex // one command at a time to the standby
 }
 
 // A caller may make writeBurst changes at once, then one more every writeRefill (60 a minute): far more than a person or a script that
@@ -427,7 +432,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

@@ -38,6 +38,7 @@ type replicationOpts struct {
 	dialogs     func() (int, time.Time, bool) // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
 	auth        *auth.Store                   // the users, API tokens and sessions of this node; nil keeps them out of the replication
 	record      func(audit.Event) error       // the audit log, for what the standby takes from the active node
+	maint       *api.Maintenance              // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -118,6 +119,49 @@ func adoptAuthState(st *auth.Store, record func(audit.Event) error, logf func(st
 			}
 		}
 		return nil
+	}
+}
+
+// adoptMaintCommand is what the standby does with a quiesce or a resume the active node asks for: its own maintenance helper does it, with every rule the helper
+// has (a node that is not a fresh standby, or a pair that is not healthy, is refused there), and the audit log says that it came from the other node. The record of it
+// failing is logged and never turns the outcome round.
+func adoptMaintCommand(m *api.Maintenance, record func(audit.Event) error, logf func(string, ...any)) func(action string, code int) error {
+	return func(action string, code int) error {
+		err := m.CarryOut(action, code, logf)
+		ev := audit.Event{Actor: "replication", Action: "maintenance.peer." + action, Target: "maintenance", Result: audit.ResultOK, Detail: map[string]string{"from": "the active node"}}
+		if action == replica.MaintQuiesce {
+			ev.Detail["code"] = strconv.Itoa(code)
+		}
+		if err != nil {
+			ev.Result = audit.ResultError
+			ev.Detail["reason"] = err.Error()
+		}
+		if record != nil {
+			if rerr := record(ev); rerr != nil {
+				logf("osbc-api: replication: the audit record of the maintenance command could not be written: %v", rerr)
+			}
+		}
+		return err
+	}
+}
+
+// localCaller is ha.LocalCall (a seam for the tests: the check of the other side's user is Linux's).
+type localCaller func(ctx context.Context, path string, uid int, req []byte, timeout time.Duration) ([]byte, error)
+
+// peerMaintenanceOf is how the active node asks its standby to quiesce or resume: through the socket of the HA service, whose user is the only one trusted (the HA service
+// alone holds the key of the pair and sends it over the link). Nil on a host with no HA user: there is no standby to ask.
+func peerMaintenanceOf(syncSock, haUser string, uidOf func(string) (int, error), localCall localCaller) func(ctx context.Context, action string, code int) error {
+	if haUser == "" {
+		return nil
+	}
+	return func(ctx context.Context, action string, code int) error {
+		uid, err := uidOf(haUser)
+		if err != nil || uid <= 0 || uid == 65534 {
+			return errors.New("the user of the HA service is not known, so the standby cannot be asked")
+		}
+		return replica.AskMaint(ctx, func(ctx context.Context, req []byte) ([]byte, error) {
+			return localCall(ctx, syncSock, uid, req, ha.ForwardWait)
+		}, action, code)
 	}
 }
 
@@ -223,6 +267,9 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		snd.Auth = authSource(o.auth)
 		o.auth.SetStandby(newStandbyGate(role))
 		cs.SetAuthAdopter(adoptAuthState(o.auth, o.record, o.logf))
+	}
+	if o.maint != nil {
+		cs.SetMaintAdopter(adoptMaintCommand(o.maint, o.record, o.logf))
 	}
 	if o.alarms != nil {
 		snd.Alarms = o.alarms.Replica

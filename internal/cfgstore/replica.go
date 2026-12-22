@@ -117,6 +117,36 @@ func (s *Store) adoptCalls(n int) error {
 	return f(n)
 }
 
+// The maintenance commands of the active node to its standby ("maint" requests).
+const (
+	MaintQuiesce = "quiesce"
+	MaintResume  = "resume"
+)
+
+// SetMaintAdopter sets what carries out a maintenance command of the active node (MaintQuiesce with the answer code, or MaintResume with code 0) on this node, which
+// must be the standby. It refuses with an error whose text begins "maint: " so that the reason is told to the active node as it is. With none set the request is not
+// known.
+func (s *Store) SetMaintAdopter(f func(action string, code int) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maintAdopter = f
+}
+
+// adoptMaint hands the command to the adopter if this node is the standby (checked now, and again by the helper, which reads the role of the HA service itself).
+func (s *Store) adoptMaint(action string, code int) error {
+	s.mu.Lock()
+	f := s.maintAdopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(action, code)
+}
+
 func (s *Store) isStandbyLocked() bool { return s.standby != nil && s.standby() }
 
 // standbyGateLocked refuses a configuration that changes the shared part of what this node holds (the running one; the staged one only for the commit that ApplyStaged makes of it, not for an operator) while the node is the standby. A node that has no configuration yet is free to make its first. The caller holds s.mu.
@@ -328,6 +358,9 @@ type replicaMsg struct {
 	Release string `json:"release,omitempty"`
 	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
 	Dialogs *int `json:"dialogs,omitempty"`
+	// Action and Code are a maintenance command of the active node ("maint"): MaintQuiesce with the SIP answer code, or MaintResume with none.
+	Action string `json:"action,omitempty"`
+	Code   *int   `json:"code,omitempty"`
 }
 
 // ReplicaHandler is what answers the active node's requests as they come from the HA program: an offer (the shared part and its digest) is staged, an apply
@@ -413,6 +446,26 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				return nil, errors.New("the count of dialogs was not taken (see the standby's log)")
 			}
 			return json.Marshal(map[string]string{"status": "adopted"})
+		case "maint":
+			code := 0
+			switch {
+			case m.Action == MaintQuiesce && m.Code != nil && *m.Code >= 100 && *m.Code <= 699:
+				code = *m.Code
+			case m.Action == MaintResume && m.Code == nil:
+			default:
+				return nil, errors.New("a maint request is a quiesce with the answer code, or a resume")
+			}
+			if err := s.adoptMaint(m.Action, code); err != nil {
+				if errors.Is(err, ErrNotStandby) {
+					logf("replication: the peer asked this node, which is not the standby, to %s: refused", m.Action)
+				}
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "maint: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the maintenance command: %v", err)
+				return nil, errors.New("maint: the command failed on the standby (see its log)")
+			}
+			return json.Marshal(map[string]string{"status": "done"})
 		default:
 			return nil, errors.New("the request is of a kind this node does not know")
 		}
