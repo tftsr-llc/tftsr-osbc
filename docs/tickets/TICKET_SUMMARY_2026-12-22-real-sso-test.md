@@ -11,7 +11,7 @@ Single sign-on was tested only against a provider and a directory written for th
 ## Work Implemented
 - `internal/sso/real_integration_test.go` (build tag `integration`) and the target `make integration-external`.
 - No change to the product was needed: every case passed.
-- `docs/SSO.md`: two limits that were not written down. Keycloak puts realm roles in the ID token only with a mapper; nested groups of a directory are not followed. `docs/TESTING.md`: the new target.
+- `docs/SSO.md`: two limits that were not written down. by default Keycloak does not put realm roles in the ID token; nested groups of a directory are not followed. `docs/TESTING.md`: the new target.
 
 ## Testing Needed
 - `make integration-external` (about half a minute once the images are there).

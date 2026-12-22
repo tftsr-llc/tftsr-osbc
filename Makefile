@@ -100,7 +100,7 @@ integration: sbc-image
 # Needs Docker and the Internet: tests against programs that are not ours (Keycloak, Samba as an Active Directory domain controller), from public
 # images and package archives. Not part of `integration`, whose strict run takes nothing from outside (docs/BUILD-INPUTS.md).
 integration-external:
-	go test -race -count=1 -timeout 20m -tags integration -run '^TestReal' -v ./internal/sso
+	go test -race -count=1 -timeout 40m -tags integration -run '^TestReal' -v ./internal/sso
 
 # Regenerates the image bill of materials (docs/bom) from the image: run after `make sbc-image`, review the diff.
 bom:

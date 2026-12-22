@@ -5,6 +5,7 @@
 package sso
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -71,7 +72,7 @@ func testSecret(t *testing.T) string {
 func container(t *testing.T, name string, files map[string]string, args ...string) string {
 	t.Helper()
 	name = fmt.Sprintf("osbc-sso-%s-%d", name, time.Now().UnixNano()%1e9)
-	mustDocker(t, 5*time.Minute, "", append([]string{"create", "--name", name}, args...)...)
+	mustDocker(t, 5*time.Minute, "", append([]string{"create", "--label", "osbc-test=sso", "--name", name}, args...)...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := docker(t, 30*time.Second, "", "logs", "--tail", "60", name)
@@ -171,8 +172,44 @@ func keycloakRealm(t *testing.T, secret, userPW string) string {
 
 var kcForm = regexp.MustCompile(`<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"`)
 
-// errStayed says that the provider kept the browser on its own pages.
-var errStayed = errors.New("the provider did not send the browser back")
+// What the login page of the provider says when it keeps the browser.
+var (
+	errWrongPassword   = errors.New("the provider says: wrong user name or password")
+	errAccountDisabled = errors.New("the provider says: the account is disabled")
+)
+
+// tokenTap keeps what the token endpoint answered: the status, and the algorithm in the header of the ID token.
+type tokenTap struct {
+	next   http.RoundTripper
+	status int
+	alg    string
+}
+
+func (p *tokenTap) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := p.next.RoundTrip(req)
+	if err != nil || req.Method != http.MethodPost {
+		return res, err
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxHTTPBody))
+	_ = res.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(b))
+	var tr struct {
+		IDToken string `json:"id_token"`
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+	}
+	_ = json.Unmarshal(b, &tr)
+	head, _, _ := strings.Cut(tr.IDToken, ".")
+	if h, err := b64dec(head); err == nil {
+		_ = json.Unmarshal(h, &hdr)
+	}
+	p.status, p.alg = res.StatusCode, hdr.Alg
+	return res, nil
+}
 
 // browserLogin does what a browser does with the address the login starts with: it opens the page, sends the form, and stops at the redirect
 // to the SBC, whose query it returns.
@@ -209,12 +246,17 @@ func browserLogin(ctx context.Context, pool *x509.CertPool, authURL, user, pw st
 		if f == nil {
 			return nil, errors.New("the login page has no form")
 		}
-		if status, loc, _, err = do(http.MethodPost, html.UnescapeString(f[1]), url.Values{"username": {user}, "password": {pw}}.Encode()); err != nil {
+		if status, loc, page, err = do(http.MethodPost, html.UnescapeString(f[1]), url.Values{"username": {user}, "password": {pw}}.Encode()); err != nil {
 			return nil, err
 		}
 	}
 	if !strings.HasPrefix(loc, callbackURL+"?") {
-		return nil, fmt.Errorf("%w: status %d", errStayed, status)
+		for text, why := range map[string]error{"Invalid username or password": errWrongPassword, "Account is disabled": errAccountDisabled} {
+			if strings.Contains(page, text) {
+				return nil, why
+			}
+		}
+		return nil, fmt.Errorf("the provider did not send the browser back: status %d", status)
 	}
 	u, err := url.Parse(loc)
 	if err != nil {
@@ -243,11 +285,18 @@ func TestRealKeycloak(t *testing.T) {
 		return OIDCSettings{Enabled: true, Name: "Keycloak", Issuer: issuer, ClientID: client, ClientSecretFile: secretFile, RedirectURL: callbackURL,
 			CAFile: pki.caFile, RolesClaim: "groups", RoleMap: map[string]string{"osbc-admins": "admin", "osbc-viewers": "viewer", "osbc-operator": "operator"}}
 	}
-	use := func(t *testing.T, s OIDCSettings) {
+	use := func(t *testing.T, s OIDCSettings) *tokenTap {
 		t.Helper()
 		if err := m.SetSettings(Settings{OIDC: s}); err != nil {
 			t.Fatal(err)
 		}
+		c, err := m.oidcClient() // the one the logins use until the settings change
+		if err != nil {
+			t.Fatal(err)
+		}
+		tap := &tokenTap{next: c.hc.Transport}
+		c.hc.Transport = tap
+		return tap
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -284,24 +333,28 @@ func TestRealKeycloak(t *testing.T) {
 		user, pw string
 		role     auth.Role
 		err      error
+		alg      string // of the ID token the provider sent; empty when it sent none
 	}{
-		{"the best of two groups", settings("sbc"), "alice", userPW, auth.RoleAdmin, nil},
-		{"one group", settings("sbc"), "bob", userPW, auth.RoleViewer, nil},
-		{"a group that is not mapped", settings("sbc"), "carol", userPW, "", ErrNoRole},
-		{"a disabled user", settings("sbc"), "dave", userPW, "", errStayed},
-		{"a wrong password", settings("sbc"), "alice", "wrong", "", errStayed},
-		{"an ES256 token", settings("sbc-es256"), "alice", userPW, auth.RoleAdmin, nil},
-		{"an HS256 token", settings("sbc-hs256"), "alice", userPW, "", ErrDenied},
-		{"a public client", publicClient, "alice", userPW, auth.RoleAdmin, nil},
-		{"realm roles with a mapper", rolesClient, "bob", userPW, auth.RoleOperator, nil},
-		// Keycloak puts the realm roles in the access token only: without a mapper the ID token does not have them (docs/SSO.md)
-		{"realm roles without a mapper", noMapper, "bob", userPW, "", ErrNoRole},
+		{"the best of two groups", settings("sbc"), "alice", userPW, auth.RoleAdmin, nil, "RS256"},
+		{"one group", settings("sbc"), "bob", userPW, auth.RoleViewer, nil, "RS256"},
+		{"a group that is not mapped", settings("sbc"), "carol", userPW, "", ErrNoRole, "RS256"},
+		{"a disabled user", settings("sbc"), "dave", userPW, "", errAccountDisabled, ""},
+		{"a wrong password", settings("sbc"), "alice", "wrong", "", errWrongPassword, ""},
+		{"an ES256 token", settings("sbc-es256"), "alice", userPW, auth.RoleAdmin, nil, "ES256"},
+		{"an HS256 token", settings("sbc-hs256"), "alice", userPW, "", ErrDenied, "HS256"},
+		{"a public client", publicClient, "alice", userPW, auth.RoleAdmin, nil, "RS256"},
+		{"realm roles with a mapper", rolesClient, "bob", userPW, auth.RoleOperator, nil, "RS256"},
+		// without a mapper Keycloak does not put the realm roles in the ID token (docs/SSO.md)
+		{"realm roles without a mapper", noMapper, "bob", userPW, "", ErrNoRole, "RS256"},
 	} {
 		t.Run(c.what, func(t *testing.T) {
-			use(t, c.s)
+			tap := use(t, c.s)
 			id, err := login(t, c.user, c.pw)
 			if !errors.Is(err, c.err) {
 				t.Fatalf("got %v, want %v", err, c.err)
+			}
+			if tap.alg != c.alg {
+				t.Fatalf("the provider sent an ID token with %q, want %q", tap.alg, c.alg)
 			}
 			if err == nil && (id.Role != c.role || !strings.HasPrefix(id.Name, "oidc:"+c.user+".")) {
 				t.Fatalf("got %+v, want the role %s", id, c.role)
@@ -309,12 +362,12 @@ func TestRealKeycloak(t *testing.T) {
 		})
 	}
 	t.Run("a wrong client secret", func(t *testing.T) {
-		use(t, wrongSecret)
-		if id, err := login(t, "alice", userPW); err == nil {
-			t.Fatalf("signed in as %+v", id)
+		tap := use(t, wrongSecret)
+		if id, err := login(t, "alice", userPW); !errors.Is(err, ErrUnavailable) || tap.status != http.StatusUnauthorized {
+			t.Fatalf("got %+v %v, and the token endpoint answered %d", id, err, tap.status)
 		}
 	})
-	t.Run("a code works once", func(t *testing.T) {
+	t.Run("another browser, and a login that was used up", func(t *testing.T) {
 		use(t, settings("sbc"))
 		authURL, binding, err := m.OIDCBegin(ctx)
 		if err != nil {
@@ -324,11 +377,11 @@ func TestRealKeycloak(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.OIDCComplete(ctx, q.Get("state"), q.Get("code"), "another browser"); err == nil {
-			t.Fatal("another browser finished the login")
+		if _, err := m.OIDCComplete(ctx, q.Get("state"), q.Get("code"), "another browser"); !errors.Is(err, ErrDenied) {
+			t.Fatalf("another browser: got %v, want a refusal", err)
 		}
-		if _, err := m.OIDCComplete(ctx, q.Get("state"), q.Get("code"), binding); err == nil {
-			t.Fatal("a state that was used up worked again")
+		if _, err := m.OIDCComplete(ctx, q.Get("state"), q.Get("code"), binding); !errors.Is(err, ErrDenied) {
+			t.Fatalf("a login that was used up: got %v, want a refusal", err)
 		}
 	})
 }
@@ -376,7 +429,7 @@ func TestRealActiveDirectory(t *testing.T) {
 	pki := newPKI(t, dir)
 	cert, key := pemPair(t, pki)
 	svcPW, userPW := testSecret(t), testSecret(t)
-	// SYS_ADMIN: Samba keeps the access lists of its files in the security.* attributes
+	// SYS_ADMIN: Samba keeps the access lists of its files in the security.* attributes, and does not make a domain without them
 	name := container(t, "ad", map[string]string{"/tls.crt": cert, "/tls.key": key, "/run.sh": sambaScript}, "--cap-add", "SYS_ADMIN", "--hostname", "dc1",
 		"-e", "ADMIN_PW="+testSecret(t), "-e", "SVC_PW="+svcPW, "-e", "USER_PW="+userPW, "-p", "127.0.0.1::636", "-p", "127.0.0.1::389", image,
 		"sh", "-c", "mkdir /tls && mv /tls.crt /tls.key /tls/ && exec sh /run.sh")
@@ -384,13 +437,14 @@ func TestRealActiveDirectory(t *testing.T) {
 	ldaps, ldap := "ldaps://localhost:"+hostPort(t, name, "636/tcp"), "ldap://localhost:"+hostPort(t, name, "389/tcp")
 
 	base := LDAPSettings{Enabled: true, Name: "AD", URL: ldaps, CAFile: pki.caFile, BindDN: "CN=svc-osbc,CN=Users," + adBase,
-		BindPasswordFile: writeFile(t, dir, "ldap.pw", svcPW+"\n", 0o600), UserBase: adBase, // the root of the domain: AD answers with references too
+		BindPasswordFile: writeFile(t, dir, "ldap.pw", svcPW+"\n", 0o600), UserBase: adBase, // the root of the domain
 		UserFilter: "(&(objectClass=user)(!(objectClass=computer))(sAMAccountName={username}))", UsernameAttribute: "sAMAccountName",
 		RoleMap: map[string]string{"CN=OSBC Admins,CN=Users," + adBase: "admin", "cn=osbc viewers,cn=users," + strings.ToLower(adBase): "viewer",
 			"CN=OSBC Operators,CN=Users," + adBase: "operator"}}
 	startTLS, plain, searched, badSvc := base, base, base, base
 	startTLS.URL, startTLS.StartTLS = ldap, true
 	searched.GroupBase, searched.GroupFilter = adBase, "(&(objectClass=group)(member={dn}))"
+	searched.GroupAttribute = "description" // so that only the search can give a role
 	badSvc.BindPasswordFile = writeFile(t, dir, "wrong.pw", "not-the-password", 0o600)
 	plain.URL = ldap
 
@@ -420,12 +474,14 @@ func TestRealActiveDirectory(t *testing.T) {
 		{"a wrong password", base, "alice", "wrong", "", ErrDenied},
 		{"no such user", base, "nobody", userPW, "", ErrDenied},
 		{"a star for a name", base, "*", userPW, "", ErrDenied},
+		{"a name with a star that fits one user only", base, "alic*", userPW, "", ErrDenied}, // it would sign alice in if it were not escaped
 		{"a disabled account", base, "frank", userPW, "", ErrDenied},
 		{"a DN with a comma and brackets", base, "eve", userPW, auth.RoleOperator, nil},
 		{"groups by a search", searched, "alice", userPW, auth.RoleAdmin, nil},
 		{"groups by a search for a DN with a comma and brackets", searched, "eve", userPW, auth.RoleOperator, nil},
 		// a member of a group inside the mapped group: neither memberOf nor the search says so (docs/SSO.md)
 		{"a nested group", base, "dave", userPW, "", ErrNoRole},
+		{"a nested group, by a search", searched, "dave", userPW, "", ErrNoRole},
 		{"a wrong service password", badSvc, "alice", userPW, "", ErrUnavailable},
 	} {
 		t.Run(c.what, func(t *testing.T) {
