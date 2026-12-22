@@ -1623,3 +1623,47 @@ func TestPeerSwitchoverRequestsAreRateLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// flakyVIP fails its first releases.
+type flakyVIP struct {
+	*fakeVIP
+	fails int
+}
+
+func (f *flakyVIP) Release(ctx context.Context) error {
+	if f.fails > 0 {
+		f.fails--
+		return errors.New("ip: signal: terminated")
+	}
+	return f.fakeVIP.Release(ctx)
+}
+
+// An active node that ends with its addresses on goes silent, and its peer powers it off: one failed command is not a reason for that.
+func TestAStopTriesTheReleaseAgain(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	if r.n.State().Role != Active {
+		t.Fatal("not active")
+	}
+	r.n.VIP = &flakyVIP{r.vip, 2}
+	if err := r.n.Stop(context.Background()); err != nil || r.vip.held {
+		t.Fatalf("%v, held %v", err, r.vip.held)
+	}
+	if s := r.n.State(); s.Role != Standby || !s.HandedOver {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestAStopDoesNotTryTheReleaseBeyondItsTime(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	f := &flakyVIP{r.vip, 1000}
+	r.n.VIP = f
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.n.Stop(ctx); err == nil || f.fails != 999 {
+		t.Fatalf("%v, %d left", err, f.fails)
+	}
+}

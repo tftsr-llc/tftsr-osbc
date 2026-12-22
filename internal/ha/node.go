@@ -560,6 +560,9 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	return n.Alarms.Sync(haAlarmIDs, c)
 }
 
+// stopReleases is how often a stop tries to take the addresses off, within the time it is given.
+const stopReleases = 5
+
 // Stop is the stop hook, called by the goroutine of Step after its last Step. An active node gives its addresses up and, once that has worked, says it is a standby
 // that handed over (HandedOver: its peer takes over at once, without a fence); one that cannot release them stays active and says so, and its peer will find it
 // silent and fence it. A standby gives up what it holds and says nothing of a hand-over. The heartbeats must go on for a moment after this for the peer to hear it
@@ -570,6 +573,13 @@ func (n *Node) Stop(ctx context.Context) error {
 	}
 	wasActive := n.role == Active
 	err := n.VIP.Release(ctx)
+	for try := 1; err != nil && try < stopReleases && ctx.Err() == nil; try++ { // a node that ends with its addresses on is powered off by its peer
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+			err = n.VIP.Release(ctx)
+		}
+	}
 	switch {
 	case wasActive && err != nil:
 		n.publish(Active, false)

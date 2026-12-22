@@ -36,7 +36,9 @@ RestartSec=2s
 RestartForceExitStatus=75
 SuccessExitStatus=75
 TimeoutStopSec=130s
-KillMode=control-group
+# the signal of a stop goes to the service alone: it takes the addresses off with ip, and a signal to that too leaves them on, so that the peer has to fence a node
+# that was only stopped. What is left when the service has ended is killed.
+KillMode=mixed
 UMask=0077
 
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
