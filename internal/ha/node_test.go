@@ -907,7 +907,8 @@ func TestAFenceThatSucceededIsNotReusedAfterThePeerWasSeenAlive(t *testing.T) {
 	}
 }
 
-func TestStopOfAStandbyReleasesAndClearsTheHandOverFlag(t *testing.T) {
+// The peer may not have heard of a hand-over that the last step made: a stop that says nothing of it leaves the peer waiting, and then fencing.
+func TestStopJustAfterAHandOverStillSaysIt(t *testing.T) {
 	r := newRig(t, 1)
 	r.peers.p = seenStandby()
 	r.settle()
@@ -917,8 +918,23 @@ func TestStopOfAStandbyReleasesAndClearsTheHandOverFlag(t *testing.T) {
 	if err := r.n.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.log) != 1 || r.log[0] != "release" || r.n.State().HandedOver || r.n.State().Role != Standby || r.n.State().Ready {
+	if len(r.log) != 1 || r.log[0] != "release" || !r.n.State().HandedOver || r.n.State().Role != Standby || r.n.State().Ready {
 		t.Errorf("%v %v", r.log, r.n.State())
+	}
+	// not when an address may still be on
+	r = newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	r.gw = false
+	_ = r.step(10 * time.Second)
+	r.vip.releaseErr = errors.New("busy")
+	if err := r.n.Stop(context.Background()); err == nil || r.n.State().HandedOver {
+		t.Errorf("%v %v", err, r.n.State())
+	}
+	// a standby that handed nothing over says nothing
+	r = newRig(t, 1)
+	if err := r.n.Stop(context.Background()); err != nil || r.n.State().HandedOver {
+		t.Errorf("%v %v", err, r.n.State())
 	}
 	// a node that did not start has nothing to give up
 	n := &Node{ID: 1, PeerID: 2, VIP: r.vip}
@@ -1621,5 +1637,54 @@ func TestPeerSwitchoverRequestsAreRateLimited(t *testing.T) {
 	r.now = r.now.Add(switchPeerEvery)
 	if err := r.n.RequestSwitchoverFromPeer(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// flakyVIP fails its first releases.
+type flakyVIP struct {
+	*fakeVIP
+	fails int
+}
+
+func (f *flakyVIP) Release(ctx context.Context) error {
+	if f.fails > 0 {
+		f.fails--
+		return errors.New("ip: signal: terminated")
+	}
+	return f.fakeVIP.Release(ctx)
+}
+
+// An active node that ends with its addresses on goes silent, and its peer powers it off: one failed command is not a reason for that.
+func TestAStopTriesTheReleaseAgain(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	if r.n.State().Role != Active {
+		t.Fatal("not active")
+	}
+	r.n.VIP = &flakyVIP{r.vip, 2}
+	var logged []string
+	r.n.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	if err := r.n.Stop(context.Background()); err != nil || r.vip.held {
+		t.Fatalf("%v, held %v", err, r.vip.held)
+	}
+	if len(logged) != 2 || !strings.Contains(logged[0], "signal: terminated") {
+		t.Errorf("what failed is not in the log: %q", logged)
+	}
+	if s := r.n.State(); s.Role != Standby || !s.HandedOver {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestAStopDoesNotTryTheReleaseBeyondItsTime(t *testing.T) {
+	r := newRig(t, 1)
+	r.peers.p = seenStandby()
+	r.settle()
+	f := &flakyVIP{r.vip, 1000}
+	r.n.VIP = f
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.n.Stop(ctx); err == nil || f.fails != 999 {
+		t.Fatalf("%v, %d left", err, f.fails)
 	}
 }
