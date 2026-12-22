@@ -20,8 +20,10 @@ import (
 )
 
 // fenceChecks is how many times the power status is read after the power off before the fence is called failed, and fencePause the time between the reads.
+// A server can take many seconds to go off after its controller took the order, and a failed fence is not tried again for the same loss of the peer: the
+// reads go on for most of the time of the fence.
 const (
-	fenceChecks      = 10
+	fenceChecks      = 30
 	fencePause       = time.Second
 	fenceCommandTime = 10 * time.Second
 	fenceTotalTime   = 45 * time.Second
