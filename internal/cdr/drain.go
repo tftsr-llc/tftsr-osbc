@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"time"
 
@@ -23,6 +24,33 @@ const MaxDrain = 2000
 
 // maxQueueBytes bounds what a step reads: the signalling service builds the whole reply in memory.
 const maxQueueBytes = 8 << 20
+
+// queueName is what an entry of the queue is called: the script names it by an identifier of 24 hexadecimal characters; whatever else is in the table has a plain name.
+var queueName = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+
+// ErrNotAllowed is the refusal of a command the service has no need of.
+var ErrNotAllowed = errors.New("cdr: that command of the control socket is not one the service makes")
+
+// Restrict gives an RPC that runs two commands of the control socket and no other: the dump of the queue (htable.dump cdrq) and the removal of one of its entries
+// by an identifier (htable.delete cdrq <a name of at most 64 letters, digits, _ and ->). The socket can do much more (the group that opens it is the signalling service's), so what
+// this service may ask is cut here, whatever a fault in it would ask.
+func Restrict(rpc binrpc.RPC) binrpc.RPC {
+	return func(method string, args ...any) ([]any, error) {
+		switch method {
+		case "htable.dump":
+			if len(args) == 1 && args[0] == any(Table) {
+				return rpc(method, args...)
+			}
+		case "htable.delete":
+			if len(args) == 2 && args[0] == any(Table) {
+				if id, ok := args[1].(string); ok && queueName.MatchString(id) {
+					return rpc(method, args...)
+				}
+			}
+		}
+		return nil, ErrNotAllowed
+	}
+}
 
 // Drainer moves finished calls from the signalling service's table into the store.
 type Drainer struct {

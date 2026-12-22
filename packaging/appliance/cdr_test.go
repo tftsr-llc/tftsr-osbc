@@ -71,3 +71,45 @@ func TestTheHelperCanGiveTheCDRServiceItsConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// The CDR service holds the signalling service's group for its control socket; the same group reads the private keys under /etc/osbc/tls and the capture secret
+// under /etc/kamailio. The places of those, and of the other services' secrets, are not in the service's view of the system. Directories only: systemd's
+// inaccessible node cannot be mounted over a file under SELinux (status 226/NAMESPACE, seen on the lab with osbc-files-net).
+func TestTheCDRServiceCannotSeeTheSecretsItsGroupCouldRead(t *testing.T) {
+	var line string
+	for l := range unitLines(readFile(t, "../sbc/osbc-cdr.service")) {
+		if strings.HasPrefix(l, "InaccessiblePaths=") {
+			line = strings.TrimPrefix(l, "InaccessiblePaths=")
+		}
+	}
+	if line == "" {
+		t.Fatal("the unit hides nothing")
+	}
+	got := map[string]bool{}
+	for _, p := range strings.Fields(line) {
+		if !strings.HasPrefix(p, "-") {
+			t.Errorf("%s: a path that is not there makes the unit fail to start: write it with a leading -", p)
+		}
+		got[strings.TrimPrefix(p, "-")] = true
+	}
+	for _, want := range []string{"/etc/osbc", "/etc/kamailio", "/etc/osbc-ha", "/etc/osbc-api", "/etc/osbc-capture", "/var/lib/osbc", "/var/lib/osbc-crl"} {
+		if !got[want] {
+			t.Errorf("%s is not hidden", want)
+		}
+	}
+	for p := range got {
+		// what the service needs: its configuration, its store, and the control socket of the signalling service
+		for _, need := range []string{"/etc/osbc-cdr", "/var/lib/osbc-cdr", "/run/kamailio", "/run", "/etc", "/var/lib", "/usr", "/"} {
+			if p == need {
+				t.Errorf("%s is hidden, and the service needs it", p)
+			}
+		}
+		// a file is not hidden by a path: a directory has no extension
+		if strings.Contains(p[strings.LastIndex(p, "/"):], ".") || strings.HasSuffix(p, ".cfg") {
+			t.Errorf("%s looks like a file", p)
+		}
+	}
+	if !strings.Contains(readFile(t, "../../internal/render/kamailio.go"), `"unix:/run/kamailio/kamailio_ctl"`) {
+		t.Error("the control socket is not where this test says the service needs it")
+	}
+}

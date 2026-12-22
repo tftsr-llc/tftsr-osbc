@@ -92,6 +92,7 @@ func Run(ctx context.Context, o ServiceOptions) error {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	o.RPC = Restrict(o.RPC)
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
