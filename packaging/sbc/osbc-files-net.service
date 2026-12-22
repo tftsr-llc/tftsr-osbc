@@ -43,5 +43,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 # nothing on the host itself or on the link, and the places of the secrets that this helper has no need of are not there. ipmitool runs as osbc-ha, not as
 # root: the helper (root) reads the password and gives it to the process in its environment; CAP_SETUID and CAP_SETGID are for that change of user.
 IPAddressDeny=localhost link-local multicast
-InaccessiblePaths=/var/lib/osbc /etc/osbc /etc/osbc-api /etc/osbc-capture /etc/shadow /etc/gshadow
+InaccessiblePaths=/var/lib/osbc /etc/osbc /etc/osbc-api /etc/osbc-capture
+# (not /etc/shadow and /etc/gshadow: systemd cannot mount its inaccessible node over a file under SELinux, status 226/NAMESPACE, seen on the lab; both are mode 0000
+# root files that nothing in this helper opens, and the helper is allowed no other operation than the read of the GUID)
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
