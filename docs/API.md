@@ -43,6 +43,11 @@ audited.
 - The users and tokens are one file (`/var/lib/osbc/auth/auth.json`, mode 0600, directory 0700, written by temporary file and rename)
   owned by one process at a time (a lock file); a link, a file others can use or a file with an invalid entry is refused.
 
+## Host routes of the fence form
+
+- `GET /v1/host/bmc-guid` (`files.manage`): the system GUID of this node's own BMC, read locally (`ipmitool mc guid`).
+- `POST /v1/host/bmc-guid-network` (`files.manage`, audited): the system GUID of the peer's BMC, read over the network with IPMI lanplus. Body: `address` (one unicast IP address), `user`, `credentials_file` (a `.cred` file uploaded to `/etc/osbc-ha/`), `cipher_suite` (3 or 17; 17 when left out). Answer: `{"guid": "..."}`. 400 for a value that is not allowed, 404 when the host has no network helper, 422 with the helper's reason (the file is not uploaded, the BMC did not answer, the BMC says no identity). The password is never in a request, an answer, an error or the audit record. See [GUI.md](GUI.md).
+
 ## Roles and permissions
 
 Fixed roles first (custom roles later), each a set of permissions; a route names the permission it needs.

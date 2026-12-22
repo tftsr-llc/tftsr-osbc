@@ -202,3 +202,4 @@ header.top .pairstrip.bad { background: #B3261E; color: #fff; border-color: #FF6
 .search-hit { outline: 3px solid var(--accent-light); outline-offset: 3px; border-radius: 6px; }
 @media (prefers-reduced-motion: no-preference) { .search-hit { animation: searchhit 1.2s ease-out 2; } }
 @keyframes searchhit { 0% { outline-color: var(--major); outline-offset: 8px; } 100% { outline-color: var(--accent-light); outline-offset: 3px; } }
+.field.pick.unknown label { color: var(--major); font-weight: 600; }

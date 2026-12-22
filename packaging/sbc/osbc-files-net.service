@@ -1,0 +1,47 @@
+# Installed as /usr/lib/systemd/system/osbc-files-net.service. The helper that reads the system GUID of the peer's BMC over the network (docs/GUI.md,
+# "Files"; the "Read the GUID from the BMC address" button of the fence form): it runs ipmitool lanplus against the address the operator typed, with the
+# password of a credential file the operator uploaded to /etc/osbc-ha (the file is owned by osbc-ha and closed to others, so the helper reads it as root).
+# It is a second unit, apart from osbc-files.service, because that one has no network at all and must keep none: this one can reach the network and can do
+# one thing, the read of a GUID (the program takes no other operation with -net), and it writes nothing but its answer in its spool. Started by
+# osbc-files-net.path; never enabled by itself.
+[Unit]
+Description=OSBC file helper: the GUID of the peer's BMC over the network
+After=local-fs.target network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=30
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/osbc-files run -net -spool /var/spool/osbc-files-net -owner osbc -ipmi-user osbc-ha
+TimeoutStartSec=30
+# the password is in the environment of ipmitool while it asks: no core file may hold it
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/spool/osbc-files-net
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+PrivateIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# the network, and nothing else of it: IP (the BMC) and the sockets of the system's own use
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# nothing on the host itself or on the link, and the places of the secrets that this helper has no need of are not there. ipmitool runs as osbc-ha, not as
+# root: the helper (root) reads the password and gives it to the process in its environment; CAP_SETUID and CAP_SETGID are for that change of user.
+IPAddressDeny=localhost link-local multicast
+InaccessiblePaths=/var/lib/osbc /etc/osbc /etc/osbc-api /etc/osbc-capture /etc/shadow /etc/gshadow
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID

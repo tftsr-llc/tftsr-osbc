@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -1111,4 +1111,69 @@ test('recordingsWhy says why no call is recorded when the recording servers do n
   assert.equal(recordingsWhy({ active: [{ id: 'siprec.no_server' }] }, 0), '');
   assert.equal(recordingsWhy(null, 5), '');
   assert.equal(recordingsWhy({ active: 'x' }, 5), '');
+});
+
+// ---- the fields that name a trunk or a classification rule
+
+test('the fields that name a trunk or a rule are known by their key in the schema', () => {
+  assert.deepEqual(referenceField('lost.default_trunk'), { source: 'trunks', multi: false });
+  for (const k of ['routing[].from_trunks', 'number_rules[].from_trunks', 'number_rules[].to_trunks']) assert.deepEqual(referenceField(k), { source: 'trunks', multi: true });
+  for (const k of ['routing[].from_rules', 'number_rules[].from_rules']) assert.deepEqual(referenceField(k), { source: 'rules', multi: true });
+  for (const k of ['trunks[].name', 'routing[].prefix', '', 'lost.servers', 'routing[].from_trunks[]', undefined, null, 'constructor', '__proto__']) assert.equal(referenceField(k), null);
+});
+
+test('the names of the trunks and rules are those of the draft now, in order, once each', () => {
+  const draft = { trunks: [{ name: 'carrier-a' }, { name: 'carrier-b' }, { name: 'carrier-a' }, { name: '' }, { host: 'x' }, null, 7], classification: [{ name: 'psap' }, { name: 'scanner' }] };
+  assert.deepEqual(referenceNames(draft, 'trunks'), ['carrier-a', 'carrier-b']);
+  assert.deepEqual(referenceNames(draft, 'rules'), ['psap', 'scanner']);
+  const added = { ...draft, trunks: [...draft.trunks, { name: 'carrier-c' }] };
+  assert.deepEqual(referenceNames(added, 'trunks'), ['carrier-a', 'carrier-b', 'carrier-c']); // a new trunk is there at once
+});
+
+test('names are read safely from a draft that is empty, odd or has other sources', () => {
+  for (const d of [null, undefined, {}, { trunks: 'x' }, { trunks: {} }, { trunks: [null] }, []]) assert.deepEqual(referenceNames(d, 'trunks'), []);
+  assert.deepEqual(referenceNames({ trunks: [{ name: 'a' }] }, 'nope'), []);
+  assert.deepEqual(referenceNames({ trunks: [{ name: 5 }, { name: ['x'] }] }, 'trunks'), []);
+});
+
+test('the options are the configured names, and a value that is not configured stays, flagged', () => {
+  assert.deepEqual(referenceOptions(['a', 'b'], ['b']), [{ value: 'a', known: true }, { value: 'b', known: true }]);
+  assert.deepEqual(referenceOptions(['a', 'b'], ['b', 'gone', 'gone', 'a']), [{ value: 'a', known: true }, { value: 'b', known: true }, { value: 'gone', known: false }]);
+  assert.deepEqual(referenceOptions(['a'], 'old'), [{ value: 'a', known: true }, { value: 'old', known: false }]); // a single value
+  assert.deepEqual(referenceOptions(['a'], ''), [{ value: 'a', known: true }]);
+  assert.deepEqual(referenceOptions(['a'], undefined), [{ value: 'a', known: true }]);
+  assert.deepEqual(referenceOptions([], ['x']), [{ value: 'x', known: false }]);
+  assert.deepEqual(referenceOptions(['a'], [5, null, {}, 'a']), [{ value: 'a', known: true }]); // what is not a string is not an option
+});
+
+test('a rename or a removal keeps the value in the options as not configured, and a new one is known', () => {
+  const before = referenceNames({ trunks: [{ name: 'carrier-a' }] }, 'trunks');
+  assert.equal(referenceOptions(before, ['carrier-a'])[0].known, true);
+  const renamed = referenceNames({ trunks: [{ name: 'carrier-z' }] }, 'trunks');
+  assert.deepEqual(referenceOptions(renamed, ['carrier-a']), [{ value: 'carrier-z', known: true }, { value: 'carrier-a', known: false }]);
+  const removed = referenceNames({ trunks: [] }, 'trunks');
+  assert.deepEqual(referenceOptions(removed, ['carrier-a']), [{ value: 'carrier-a', known: false }]);
+});
+
+// ---- the GUID of the peer's BMC
+
+test('the GUID can be read from the BMC address, with what the form holds', () => {
+  const fence = { method: 'ipmi', address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred', cipher_suite: 3 };
+  assert.deepEqual(bmcNetworkRead(fence), { ok: true, body: { address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred', cipher_suite: 3 } });
+  assert.deepEqual(bmcNetworkRead({ ...fence, cipher_suite: undefined }).body, { address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred' });
+  assert.deepEqual(bmcNetworkRead({ ...fence, address: ' 192.0.2.50 ' }).body.address, '192.0.2.50');
+});
+
+test('the network read says what the form lacks, and sends nothing then', () => {
+  const fence = { method: 'ipmi', address: '192.0.2.50', user: 'fence', credentials_file: '/etc/osbc-ha/bmc.cred' };
+  for (const [drop, word] of [['address', 'address'], ['user', 'user'], ['credentials_file', 'credential']]) {
+    const f = { ...fence }; delete f[drop];
+    const r = bmcNetworkRead(f);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, new RegExp(word));
+  }
+  assert.equal(bmcNetworkRead(null).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, credentials_file: '/etc/passwd' }).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, credentials_file: '/etc/osbc-ha/' }).ok, false);
+  assert.equal(bmcNetworkRead({ ...fence, address: 7 }).ok, false);
 });

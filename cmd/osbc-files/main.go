@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +29,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid())) }
 
 func run(args []string, stdout, stderr io.Writer, euid int) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-files run -spool DIR -owner USER [-tls DIR] [-ha DIR] [-channels DIR] [-capture DIR] [-sso DIR]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-files run -spool DIR -owner USER [-tls DIR] [-ha DIR] [-channels DIR] [-capture DIR] [-sso DIR] [-net]")
 		return 2
 	}
 	if len(args) == 0 || args[0] != "run" {
@@ -43,6 +44,8 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 	channels := fs.String("channels", "/etc/osbc-api", "the folder of the channels file and the files its channels read")
 	sso := fs.String("sso", "/etc/osbc-api/sso", "the folder of the files the single sign-on settings name")
 	capture := fs.String("capture", "/etc/osbc-capture", "the folder of the passwords of the capture receivers")
+	ipmiUser := fs.String("ipmi-user", "osbc-ha", "with -net: the unprivileged user ipmitool runs as")
+	netOnly := fs.Bool("net", false, "the helper that reads a BMC over the network (the one operation it takes; it has the network, the other has none)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *spool == "" || *owner == "" {
 		return usage()
 	}
@@ -60,7 +63,22 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 		_, _ = fmt.Fprintln(stderr, "osbc-files: the service user must not be root")
 		return 1
 	}
-	env := filesweb.Env{Owner: uid, Areas: map[string]string{filesweb.AreaTLS: *tls, filesweb.AreaHA: *ha, filesweb.AreaChannels: *channels, filesweb.AreaCapture: *capture, filesweb.AreaSSO: *sso}, GUID: bmcGUID, SystemUUID: func() (string, error) { return readSystemUUID(dmiProductUUID) }, Restart: restartAPI, Now: time.Now}
+	var cred *syscall.Credential
+	if *netOnly { // ipmitool talks to a host of the network: it runs as an unprivileged user, never as root (the helper reads the password as root)
+		cu, err := user.Lookup(*ipmiUser)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "osbc-files: no such user:", *ipmiUser)
+			return 1
+		}
+		cuid, e1 := strconv.Atoi(cu.Uid)
+		cgid, e2 := strconv.Atoi(cu.Gid)
+		if e1 != nil || e2 != nil || cuid == 0 {
+			_, _ = fmt.Fprintln(stderr, "osbc-files: the user of ipmitool must not be root")
+			return 1
+		}
+		cred = &syscall.Credential{Uid: uint32(cuid), Gid: uint32(cgid), NoSetGroups: false} //nolint:gosec // a user id read from the system
+	}
+	env := helperEnv(uid, *netOnly, dirs{tls: *tls, ha: *ha, channels: *channels, sso: *sso, capture: *capture}, cred)
 	err = filesweb.Handle(*spool, env)
 	switch {
 	case err == nil:
@@ -73,6 +91,19 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 		_, _ = fmt.Fprintln(stderr, "osbc-files:", err)
 		return 1
 	}
+}
+
+type dirs struct{ tls, ha, channels, sso, capture string }
+
+// helperEnv is what the helper uses of the host. The ordinary helper has no network (its unit says so) and writes the folders; the network one (-net) takes
+// one operation, the read of a BMC's GUID with a credential of the HA folder, and can reach nothing else.
+func helperEnv(owner int, netOnly bool, d dirs, ipmiCred *syscall.Credential) filesweb.Env {
+	if netOnly {
+		return filesweb.Env{Owner: owner, Areas: map[string]string{filesweb.AreaHA: d.ha}, Ops: map[string]bool{filesweb.OpGUIDNet: true},
+			GUIDNet: func(argv []string, pw string) (string, error) { return runIPMINet(ipmitoolPath, argv, pw, ipmiCred) }, Now: time.Now}
+	}
+	return filesweb.Env{Owner: owner, Areas: map[string]string{filesweb.AreaTLS: d.tls, filesweb.AreaHA: d.ha, filesweb.AreaChannels: d.channels, filesweb.AreaCapture: d.capture, filesweb.AreaSSO: d.sso},
+		GUID: bmcGUID, SystemUUID: func() (string, error) { return readSystemUUID(dmiProductUUID) }, Restart: restartAPI, Now: time.Now}
 }
 
 // dmiProductUUID is where the kernel shows the SMBIOS system UUID (readable by root only).
@@ -92,18 +123,57 @@ func readSystemUUID(path string) (string, error) {
 	return filesweb.ParseSystemUUID(string(b))
 }
 
-// errNoBMC is what the operator reads when the BMC does not answer: a virtual machine has none, and its fence is the redfish or the proxmox method.
-var errNoBMC = errors.New("this host has no BMC that answers (ipmitool mc guid failed): a virtual machine has no BMC: use the redfish method")
-
 // bmcGUID asks this node's BMC for its system GUID.
 func bmcGUID() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/ipmitool", "mc", "guid").CombinedOutput() //nolint:gosec // fixed program and arguments
 	if err != nil {
-		return "", errNoBMC
+		return "", filesweb.ErrNoLocalBMC
 	}
 	return filesweb.ParseGUID(string(out))
+}
+
+// ipmitoolPath is the program that reads a BMC; the arguments after its name are made by filesweb from checked values.
+const ipmitoolPath = "/usr/bin/ipmitool"
+
+// maxIPMIOut is the most of the standard output of ipmitool that is kept.
+const maxIPMIOut = 64 << 10
+
+// capBuf keeps the first max bytes written to it.
+type capBuf struct {
+	b   []byte
+	max int
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := c.max - len(c.b); room > 0 {
+		c.b = append(c.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+// runIPMINet runs prog with argv[1:], with the password in the environment of that one process (IPMI_PASSWORD, read with -E) and nothing else of the helper's
+// environment, for at most 15 seconds, and returns what it wrote on its standard output (capped). An error carries the first part of its standard error, never the password.
+func runIPMINet(prog string, argv []string, password string, cred *syscall.Credential) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, prog, argv[1:]...) //nolint:gosec // a fixed program; the arguments are made by filesweb from checked values
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "IPMI_PASSWORD=" + password}
+	cmd.WaitDelay = time.Second
+	if cred != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
+	}
+	out, errb := &capBuf{max: maxIPMIOut}, &capBuf{max: 4096}
+	cmd.Stdout, cmd.Stderr = out, errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.ReplaceAll(strings.TrimSpace(string(errb.b)), password, "***") // before the cut: a half of the password at the cut would stay
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return "", fmt.Errorf("ipmitool failed: %s", msg)
+	}
+	return string(out.b), nil
 }
 
 // restartAPI restarts the management service, without waiting for it: the helper has to write its answer, which the service reads when it is back.
