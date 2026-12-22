@@ -26,6 +26,7 @@ func TestTheHAUnitCanBeEnabledAndOrdersAfterTheAddresses(t *testing.T) {
 		"Restart=on-failure",
 		"RestartForceExitStatus=75", // cmd/osbc-ha exitSettings: a service that ended to take new settings comes back
 		"SuccessExitStatus=75",
+		"KillMode=mixed", // a stop signals the service alone: the ip command that takes the addresses off must not be ended with it
 		"NoNewPrivileges=yes",
 		"User=osbc-ha",
 		"LimitCORE=0", // the password of the BMC is in the environment of ipmitool while it runs: a core file would hold it
