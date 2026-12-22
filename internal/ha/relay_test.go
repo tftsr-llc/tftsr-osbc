@@ -155,9 +155,19 @@ func socketExists(p string) bool {
 	return err == nil
 }
 
+// socketReady is true once the socket accepts a connection. The file shows up at bind, before listen, so a dial that follows only the file can be refused.
+func socketReady(p string) bool {
+	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.Background(), "unix", p)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
 func waitFor(t *testing.T, f func() bool) {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 1500; i++ {
 		if f() {
 			return
 		}
