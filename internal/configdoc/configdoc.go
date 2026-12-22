@@ -44,7 +44,7 @@ const (
 
 // Sections are the top-level parts of the configuration that can be exported and imported on their own, in the order a document lists them.
 // A test keeps them equal to the fields of config.Config.
-var Sections = []string{"listen", "rtpengine", "trunks", "routes", "timers", "security", "classification", "routing", "number_rules", "tls_contexts", "interfaces", "emergency", "lost", "msrp", "siprec", "i3_logging", "capture", "topology_hiding", "ha", "logging", "monitoring"}
+var Sections = []string{"listen", "rtpengine", "trunks", "routes", "timers", "security", "classification", "routing", "number_rules", "tls_contexts", "interfaces", "emergency", "lost", "msrp", "siprec", "i3_logging", "capture", "topology_hiding", "ha", "logging", "monitoring", "cdr"}
 
 // HostBound are the sections whose values belong to one host (its addresses, ports and media relay socket). An import leaves them alone unless
 // asked, so a configuration cloned for another SBC does not take over the first one's addresses.
@@ -74,8 +74,8 @@ var migrations = map[int]migration{}
 // emptyValue is what a section holds when the configuration's encoding leaves it out, and nullable are the sections whose value may be null
 // (an absent block, or a list that was never set); the others are always objects.
 var (
-	emptyValue = map[string]string{"emergency": "null", "lost": "null", "msrp": "null", "siprec": "null", "i3_logging": "null", "capture": "null", "topology_hiding": "null", "ha": "null", "logging": "null", "monitoring": "null", "classification": "[]", "routing": "[]", "number_rules": "[]", "tls_contexts": "[]", "interfaces": "[]"}
-	nullable   = map[string]bool{"emergency": true, "lost": true, "msrp": true, "siprec": true, "i3_logging": true, "capture": true, "topology_hiding": true, "ha": true, "logging": true, "monitoring": true, "classification": true, "routing": true, "number_rules": true, "tls_contexts": true, "interfaces": true, "trunks": true, "routes": true}
+	emptyValue = map[string]string{"emergency": "null", "lost": "null", "msrp": "null", "siprec": "null", "i3_logging": "null", "capture": "null", "topology_hiding": "null", "ha": "null", "logging": "null", "monitoring": "null", "cdr": "null", "classification": "[]", "routing": "[]", "number_rules": "[]", "tls_contexts": "[]", "interfaces": "[]"}
+	nullable   = map[string]bool{"emergency": true, "lost": true, "msrp": true, "siprec": true, "i3_logging": true, "capture": true, "topology_hiding": true, "ha": true, "logging": true, "monitoring": true, "cdr": true, "classification": true, "routing": true, "number_rules": true, "tls_contexts": true, "interfaces": true, "trunks": true, "routes": true}
 )
 
 func contains(list []string, s string) bool {

@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
@@ -1096,6 +1097,55 @@ func TestWithNoAdopterTheMaintOpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
 	h := ReplicaHandler(s, "replica", nil)
 	if _, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "resume"}); err == nil {
+		t.Fatal("taken")
+	}
+}
+
+func TestCDRsAreTakenOnlyWhenSealedAndOnlyByTheStandby(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	var got [][]cdr.Record
+	var adoptErr error
+	s.SetCDRAdopter(func(r []cdr.Record) error { got = append(got, r); return adoptErr })
+	h := ReplicaHandler(s, "replica", nil)
+	doc := json.RawMessage(`[{"id":"000000000000000000000001","call_id":"c","start_time":"2026-12-05T11:00:00Z","end_time":"2026-12-05T11:00:01Z"}]`)
+	r, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": doc})
+	if err != nil || r["status"] != "adopted" || len(got) != 1 || got[0][0].CallID != "c" {
+		t.Fatalf("%v %v %v", r, err, got)
+	}
+	if _, err := replicaCall(t, h, map[string]any{"op": "cdr", "cdr": doc}); err == nil || !strings.Contains(err.Error(), "encrypted") {
+		t.Fatalf("records in the clear were taken: %v", err)
+	}
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr"}); err == nil {
+		t.Fatal("a request with no records was taken")
+	}
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": json.RawMessage(`[{"id":"a","surprise":1}]`)}); err == nil {
+		t.Fatal("a record with a field this node does not know was taken")
+	}
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": json.RawMessage(`{"not":"a list"}`)}); err == nil {
+		t.Fatal("a document that is not a list was taken")
+	}
+	adoptErr = errors.New("cdr: a record is not right")
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": doc}); err == nil || !strings.Contains(err.Error(), "not right") {
+		t.Fatalf("a refusal was not told: %v", err)
+	}
+	adoptErr = errors.New("/var/lib/osbc/cdr-peer: disk full")
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": doc}); err == nil || strings.Contains(err.Error(), "/var/lib") {
+		t.Fatalf("the host's words went to the active node: %v", err)
+	}
+	n := len(got)
+	*on = false
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": doc}); err == nil || !strings.Contains(err.Error(), "not the standby") {
+		t.Errorf("an active node took records: %v", err)
+	}
+	if len(got) != n {
+		t.Error("an active node adopted records")
+	}
+}
+
+func TestWithNoAdopterTheCDROpIsUnknown(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": json.RawMessage(`[]`)}); err == nil {
 		t.Fatal("taken")
 	}
 }

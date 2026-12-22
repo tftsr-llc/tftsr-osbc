@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, CDR_RANGES } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
@@ -179,6 +179,7 @@ test('the configuration pages are for those who may read it', () => {
   assert.deepEqual(pagesFor(['config.read']).map(p => p.id), ['config', 'account']);
   assert.deepEqual(pagesFor(['users.manage', 'audit.read']).map(p => p.id), ['users', 'audit', 'account']);
   assert.deepEqual(pagesFor(['maintenance.read', 'recordings.read']).map(p => p.id), ['maintenance', 'recordings', 'upgrade', 'account']);
+  assert.deepEqual(pagesFor(['cdr.read']).map(p => p.id), ['calls', 'account']);
   assert.deepEqual(pagesFor(['maintenance.read']).map(p => p.id), ['maintenance', 'upgrade', 'account']);
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
 });
@@ -1328,4 +1329,132 @@ test('only the address that the page makes is put in a frame', () => {
     'https://grafana.example.com/d/osbc-ha', 'https://grafana.example.com/x?kiosk&theme=dark', '//grafana.example.com/d/osbc-ha?kiosk&theme=dark', 'https://u@grafana.example.com/d/osbc-ha?kiosk&theme=dark', undefined]) {
     assert.equal(frameSrcOk(bad), false, String(bad));
   }
+});
+
+// ---- call history
+
+test('every end cause of the closed set has a label, a symbol and a class, and an unknown one is shown as plain text', () => {
+  const ids = ['caller_hangup', 'callee_hangup', 'cancelled', 'rejected', 'no_answer', 'busy', 'sbc_refused', 'preempted', 'forced', 'max_duration', 'no_ack', 'media_failed', 'error'];
+  assert.deepEqual(CDR_CAUSES.map(c => c.id), ids);
+  for (const id of ids) {
+    const c = cdrCause(id);
+    assert.ok(c.label && c.symbol && /^cause-[a-z]+$/.test(c.cls), id);
+  }
+  assert.equal(cdrCause('caller_hangup').label, 'Caller hung up');
+  assert.equal(cdrCause('no_ack').label, 'No ACK');
+  const odd = cdrCause('<b>new</b>');
+  assert.equal(odd.known, false);
+  assert.equal(odd.cls, 'cause-unknown');
+  assert.equal(odd.label, '<b>new</b>'); // text: the page never parses it
+  assert.equal(cdrCause(undefined).label, 'Unknown');
+  assert.equal(cdrCause({}).label, 'Unknown');
+  assert.notEqual(cdrCause('caller_hangup').symbol, cdrCause('error').symbol);
+});
+
+test('directions have their words and an unknown one is plain text', () => {
+  assert.equal(cdrDirection('inbound'), 'Inbound (from a trunk)');
+  assert.equal(cdrDirection('outbound'), 'Outbound (from an allowed source, to a trunk)');
+  assert.equal(cdrDirection('internal'), 'Internal');
+  assert.equal(cdrDirection('x\u0000y'), 'x y');
+  assert.equal(cdrDirection(null), '—');
+});
+
+test('a duration is hh:mm:ss, and a call that was not answered has none', () => {
+  assert.equal(cdrDuration(0, true), '00:00:00');
+  assert.equal(cdrDuration(75, true), '00:01:15');
+  assert.equal(cdrDuration(3661, true), '01:01:01');
+  assert.equal(cdrDuration(360000, true), '100:00:00');
+  assert.equal(cdrDuration(75, false), '-');
+  assert.equal(cdrDuration(-5, true), '-');
+  assert.equal(cdrDuration('7', true), '-');
+  assert.equal(cdrDuration(NaN, true), '-');
+  assert.equal(cdrDuration(Infinity, true), '-');
+  assert.equal(cdrDuration(undefined, true), '-');
+});
+
+test('the trunk column is the ingress trunk of an inbound call, else the egress one', () => {
+  assert.equal(cdrTrunkOf({ direction: 'inbound', ingress_trunk: 'a', egress_trunk: 'b' }), 'a');
+  assert.equal(cdrTrunkOf({ direction: 'outbound', ingress_trunk: 'a', egress_trunk: 'b' }), 'b');
+  assert.equal(cdrTrunkOf({ direction: 'outbound' }), '—');
+  assert.equal(cdrTrunkOf({ direction: 'inbound', egress_trunk: 'b' }), 'b');
+  assert.equal(cdrTrunkOf(null), '—');
+});
+
+const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
+test('the query is built from the filters, with presets from the clock, and junk is refused with a reason', () => {
+  assert.deepEqual(CDR_RANGES.map(r => r.id), ['1h', '24h', '7d', '30d', 'custom']);
+  const q = cdrQuery({ range: '1h' }, NOW);
+  assert.equal(q.ok, true);
+  assert.deepEqual(q.query, { from: '2026-12-22T11:00:00Z', to: '2026-12-22T12:00:00Z', limit: '50' });
+  assert.equal(cdrQuery({ range: '24h' }, NOW).query.from, '2026-12-21T12:00:00Z');
+  assert.equal(cdrQuery({ range: '7d' }, NOW).query.from, '2026-12-15T12:00:00Z');
+  assert.equal(cdrQuery({ range: '30d' }, NOW).query.from, '2026-11-22T12:00:00Z');
+  const all = cdrQuery({ range: '24h', number: '+1 (555) 01', match: 'prefix', direction: 'inbound', end_cause: 'busy', trunk: 'carrier-a', emergency: true, result: 'failed', call_id: 'abc@192.0.2.1', limit: 200 }, NOW);
+  assert.equal(all.ok, true);
+  assert.equal(all.query.number, '+155501');
+  assert.equal(all.query.match, 'prefix');
+  assert.equal(all.query.direction, 'inbound');
+  assert.equal(all.query.end_cause, 'busy');
+  assert.equal(all.query.trunk, 'carrier-a');
+  assert.equal(all.query.emergency, 'true');
+  assert.equal(all.query.result, 'failed');
+  assert.equal(all.query.call_id, 'abc@192.0.2.1');
+  assert.equal(all.query.limit, '200');
+  const c = cdrQuery({ range: 'custom', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z' }, NOW);
+  assert.deepEqual([c.query.from, c.query.to], ['2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z']);
+  assert.equal(cdrQuery({ range: 'custom', from: '2026-12-03T00:00:00Z', to: '2026-12-02T00:00:00Z' }, NOW).ok, false); // backwards
+  assert.equal(cdrQuery({ range: 'custom', from: 'yesterday' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: 'custom', from: '2026-12-01T00:00:00Z' }, NOW).ok, true); // an open end is fine
+  assert.equal(cdrQuery({ range: '1h', number: 'abc' }, NOW).ok, true); // letters are dropped from a number
+  assert.equal(cdrQuery({ range: '1h', number: 'abc' }, NOW).query.number, undefined);
+  assert.equal(cdrQuery({ range: '1h', number: '1'.repeat(33) }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', call_id: 'has space' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', call_id: 'x'.repeat(257) }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', direction: 'sideways' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', end_cause: 'nope' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', result: 'maybe' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', match: 'regex', number: '5' }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', limit: 5000 }, NOW).query.limit, '200');
+  assert.equal(cdrQuery({ range: '1h', limit: -3 }, NOW).query.limit, '50');
+  assert.equal(cdrQuery({ range: 'weird' }, NOW).ok, false);
+  for (const junk of [null, undefined, 5, 'x', [], {}]) assert.doesNotThrow(() => cdrQuery(junk, NOW));
+  assert.doesNotThrow(() => cdrQuery({ range: '1h' }, 'not a time'));
+  assert.equal(cdrQuery({ range: '1h' }, 'not a time').ok, false);
+});
+
+test('the export has the filters and no paging, and its file name is made from the clock', () => {
+  const q = cdrQuery({ range: '24h', number: '911' }, NOW);
+  assert.equal(q.exportQuery.number, '911');
+  assert.equal(q.exportQuery.limit, undefined);
+  assert.equal(q.exportQuery.cursor, undefined);
+  assert.equal(cdrExportName(NOW), 'osbc-calls-20261222-120000.csv');
+  assert.equal(cdrExportName('junk'), 'osbc-calls.csv');
+});
+
+test('the cursor stack keeps the pages that were left and never changes the list it is given', () => {
+  const s0 = [];
+  const s1 = cursorPush(s0, 'c1');
+  assert.deepEqual(s0, []);
+  assert.deepEqual(s1, ['c1']);
+  assert.deepEqual(cursorPush(s1, ''), ['c1', '']); // the newest page has the empty cursor
+  assert.deepEqual(cursorPop(['c1', 'c2']), { cursor: 'c2', stack: ['c1'] });
+  assert.deepEqual(cursorPop([]), { cursor: '', stack: [] });
+  assert.deepEqual(cursorPop(undefined), { cursor: '', stack: [] });
+  assert.equal(cursorPush(new Array(1000).fill('x'), 'y').length <= 200, true);
+  assert.deepEqual(cursorPush('junk', 'a'), ['a']);
+});
+
+test('the rows of a reply are the records that are objects with an id, and nothing else', () => {
+  assert.deepEqual(cdrRows({ cdrs: [{ id: 'a' }, null, 5, { x: 1 }, { id: 'b' }] }).map(r => r.id), ['a', 'b']);
+  assert.deepEqual(cdrRows(null), []);
+  assert.deepEqual(cdrRows({ cdrs: 'x' }), []);
+  assert.equal(cdrRows({ cdrs: new Array(1000).fill({ id: 'a' }) }).length, 200);
+});
+
+test('the search index has the call history page and its filters, only for those who may read it', () => {
+  const withCdr = sidx([...ALL_PERMS, 'cdr.read']);
+  assert.ok(search(withCdr, 'call history', 10).some(r => r.page === 'calls'));
+  assert.ok(search(withCdr, 'cdr', 10).some(r => r.page === 'calls'));
+  assert.ok(search(withCdr, 'end cause', 10).some(r => r.page === 'calls'));
+  assert.ok(!search(sidx(ALL_PERMS), 'call history', 10).some(r => r.page === 'calls'));
 });

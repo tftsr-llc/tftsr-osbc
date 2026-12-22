@@ -158,6 +158,19 @@ An optional section for the management interface only: it changes nothing about 
 ```json
 "monitoring": { "grafana_url": "https://grafana.example.com:3000" }
 ```
+## `cdr` (call detail records, [CDR.md](CDR.md))
+
+An optional section: without it records are made with the defaults.
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `enabled` | true | | `false` makes no records (the script has no CDR code, the service does nothing). The records already kept stay readable until they age out. |
+| `retention_days` | 90 | 1..3650 | Records older than this are removed (with their file). |
+| `max_total_mb` | 512 | 16..65536 | The most the store takes on disk; the oldest closed files go first. |
+| `file_mb` | 16 | 1..256, at most half of `max_total_mb` | The size at which a file is closed. |
+| `fsync` | `batch` | `batch`, `always`, `none` | When records are forced to disk: after each step (up to a second of records), after each record, or never (the system decides). |
+
+`osbc-render` writes the limits to `osbc-cdr.json` (installed as `/etc/osbc-cdr/osbc.json`), which `osbc-cdr` reads again every 30 seconds; a file that is not good is ignored whole and the defaults hold. The copy of the other node's records (a pair) takes its limits when `osbc-api` starts.
 
 ## `security` (source ACL and flood limits)
 

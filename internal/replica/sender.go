@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
@@ -70,6 +71,9 @@ type Sender struct {
 	// Auth gives the document of the users, API tokens and sessions to tell the standby (secret: it is sent only in the sealed class) and what to call once the
 	// standby has taken it; nil sends none.
 	Auth func() (doc []byte, sent func(), err error)
+	// CDR gives the records of calls that ended at or after the time (Unix seconds), oldest first, at most max, that this node made (not the ones it took from the
+	// other node); the active node tells them to the standby, one batch at a time, in the sealed class. Nil: not told.
+	CDR  func(afterEnd int64, max int) ([]cdr.Record, error)
 	Now  func() time.Time
 	Logf func(format string, args ...any)
 
@@ -96,6 +100,10 @@ type Sender struct {
 	authFail     bool
 	callsNext    time.Time // the count of dialogs is told again not before
 	callsFail    bool      // a failure was logged and no send has worked since
+	cdrAfter     int64     // the end time (Unix seconds) the next batch is asked from; 0: from the oldest
+	cdrNext      time.Time // not before, after a failure
+	cdrFail      bool
+	cdrTold      map[string]int64 // the identifiers told that ended inside the window of the next batch, with their end times
 }
 
 // Step makes one attempt, if there is something to push and it is time.
@@ -116,6 +124,7 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	run, ok := s.Running()
 	if err == nil && role == "active" && ok && run.HA != nil {
+		defer s.pushCDR(ctx)
 		defer s.pushAuth(ctx)
 		defer s.pushAlarms(ctx)
 		defer s.pushCalls(ctx)
@@ -397,4 +406,80 @@ func temporary(why string) bool {
 		}
 	}
 	return false
+}
+
+// cdrOverlap is how far back each batch starts from the last end time told: a record is written to the store a moment after it ended, and the standby drops
+// what it has by identifier. The identifiers told inside that window are kept, so nothing is told twice.
+const cdrOverlap = 2
+
+// pushCDR tells the standby one batch of the records of calls that ended since the last one told. The records are PII, so they go only in the sealed class. A failure
+// raises no alarm of its own (the push of the configuration alarms for a standby that cannot be reached) and is logged once; the cursor is kept only in memory: a
+// sender that restarts begins at the oldest record again, and the standby drops what it has.
+func (s *Sender) pushCDR(ctx context.Context) {
+	if s.CDR == nil {
+		return
+	}
+	now := s.Now()
+	if now.Before(s.cdrNext) {
+		return
+	}
+	recs, err := s.CDR(s.cdrAfter, cdr.MaxBatchRecords+len(s.cdrTold))
+	if err != nil {
+		s.cdrNext = now.Add(authRetry)
+		if !s.cdrFail {
+			s.Logf("replica: the records of calls could not be read to tell the standby: %s", clean(err.Error()))
+		}
+		s.cdrFail = true
+		return
+	}
+	var out []cdr.Record
+	for _, r := range recs {
+		if _, told := s.cdrTold[r.ID]; !told && r.SourceNode == "" { // what came from the other node goes back to nobody
+			out = append(out, r)
+		}
+	}
+	batch := cdr.Batch(out)
+	if len(batch) == 0 && len(out) > 0 {
+		batch = out[:1] // never happens for a record the store wrote (a line is shorter than a batch); it must not stop the rest
+		if _, err := json.Marshal(batch); err != nil {
+			batch = nil
+		}
+	}
+	if len(batch) == 0 {
+		return
+	}
+	if role, err := s.Role(); err != nil || role != "active" {
+		return
+	}
+	doc, err := json.Marshal(batch)
+	if err == nil {
+		var b []byte
+		b, err = json.Marshal(map[string]any{"op": "cdr", "cdr": json.RawMessage(doc)})
+		if err == nil {
+			_, err = s.Call(ctx, append([]byte{ha.SealedClass}, b...))
+		}
+	}
+	if err != nil {
+		s.cdrNext = now.Add(authRetry)
+		if !s.cdrFail {
+			s.Logf("replica: the records of calls could not be told to the standby: %s", clean(err.Error()))
+		}
+		s.cdrFail = true
+		return
+	}
+	s.cdrFail = false
+	if s.cdrTold == nil {
+		s.cdrTold = map[string]int64{}
+	}
+	for _, r := range batch {
+		s.cdrTold[r.ID] = r.EndTime.Unix()
+	}
+	if next := batch[len(batch)-1].EndTime.Unix() - cdrOverlap; next > s.cdrAfter {
+		s.cdrAfter = next
+	}
+	for id, e := range s.cdrTold { // what ended before the window is not asked for again
+		if e < s.cdrAfter {
+			delete(s.cdrTold, id)
+		}
+	}
 }

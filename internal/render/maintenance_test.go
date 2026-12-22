@@ -108,7 +108,10 @@ func TestOnlyAWholeTableIsAGoodState(t *testing.T) {
 
 // The refusal inside the lock must not go on to take the slot if the state was cleared between the two readings of it.
 func TestTheRefusalInsideTheSlotLockNeverFallsThrough(t *testing.T) {
-	cfg := mustRender(t, base())["kamailio.cfg"]
+	c := base()
+	off := false
+	c.CDR = &config.CDR{Enabled: &off} // the record of a refusal is put before each answer: this test is of the text without it
+	cfg := mustRender(t, c)["kamailio.cfg"]
 	if !strings.Contains(cfg, "sht_unlock(\"calls=>$var(ckey)\");\n\t\troute(MAINT);\n\t\tappend_to_reply(\"Retry-After: 1\\r\\n\");\n\t\tsl_send_reply(\"503\", \"Service Unavailable\");\n\t\texit;\n\t}") {
 		t.Error("a copy that a resume overtook is not answered")
 	}

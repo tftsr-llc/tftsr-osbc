@@ -47,6 +47,10 @@ const (
 	PermRecordingsManage Permission = "recordings.manage"
 	// PermRecordingsRead is seeing which calls are being recorded, and where.
 	PermRecordingsRead Permission = "recordings.read"
+	// PermCDRRead is seeing the call detail records (docs/CDR.md). A role that does not also have PermCDRExport sees the numbers masked, and cannot search by number.
+	PermCDRRead Permission = "cdr.read"
+	// PermCDRExport is taking the call detail records out as a file, with the numbers as they are: every export is an audit record.
+	PermCDRExport Permission = "cdr.export"
 	// PermUpgrade is staging a release image on the host and asking the root helper to verify or install it (docs/UPGRADE.md): it replaces the software of an
 	// emergency call system, so only an administrator has it.
 	PermUpgrade Permission = "upgrade.manage"
@@ -59,10 +63,10 @@ const (
 )
 
 var rolePermissions = map[Role]map[Permission]bool{
-	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true},
-	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true, PermRecordingsRead: true},
+	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true, PermCDRRead: true},
+	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermCDRRead: true, PermCDRExport: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermUpgrade: true, PermFiles: true, PermSSOManage: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermCDRRead: true, PermCDRExport: true, PermUpgrade: true, PermFiles: true, PermSSOManage: true},
 	RoleAuditor: {PermAuditRead: true, PermMaintenanceRead: true},
 }
 
