@@ -152,10 +152,10 @@ func TestRealRedfishServiceIsFenced(t *testing.T) {
 		"a wrong user":                 {func(f *RedfishFencer) { f.User = "other" }, "401"},
 		"a certificate not trusted": {func(f *RedfishFencer) {
 			f.CAFile = filepath.Join(filepath.Dir(f.CAFile), "other.pem")
-			if err := os.WriteFile(f.CAFile, otherCert(t), 0o600); err != nil {
+			if err := os.WriteFile(f.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: otherCert(t)}), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, "certificate"},
+		}, "unknown authority"},
 	} {
 		f := fencer()
 		c.change(f)

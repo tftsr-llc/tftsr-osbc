@@ -542,6 +542,34 @@ func TestAPeerThatComesBackDuringTheFenceIsNotTakenOverFrom(t *testing.T) {
 	}
 }
 
+// A fence can take most of a minute. When it fails, "promote" takes the peer for dead: not on the word of a gateway asked before the fence.
+func TestAGatewayLostDuringAFailedFenceIsSeenBeforeTheNodePromotes(t *testing.T) {
+	r := silentRig(t, func(r *rig) func(context.Context) error {
+		return func(context.Context) error {
+			r.gw = false
+			return errors.New("the peer stays on")
+		}
+	}, PromoteOnFenceFailure)
+	if s := r.n.State(); s.Role != Standby || s.Gateway {
+		t.Errorf("took over without a gateway: %v", s)
+	}
+	if !r.al.has("ha.gateway.lost") {
+		t.Error("no alarm for the gateway")
+	}
+	for _, e := range r.log {
+		if e == "take" {
+			t.Error("took the addresses")
+		}
+	}
+	r.gw = true
+	for range 10 {
+		_ = r.step(time.Second)
+	}
+	if r.n.State().Role != Active {
+		t.Errorf("does not take over with the gateway back: %v", r.n.State())
+	}
+}
+
 func TestTheNodeSaysItIsPromotingWhileItFences(t *testing.T) {
 	var during State
 	silentRig(t, func(r *rig) func(context.Context) error {
