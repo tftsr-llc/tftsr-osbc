@@ -15,7 +15,7 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 
 ![A slideshow of the OSBC web interface, three seconds a slide: dashboard, alarms, three metrics dashboards, configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on](docs/images/slideshow.gif)
 
-*Slides, in order: dashboard, alarms, metrics (overview, calls and capacity, HA pair), configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on. The slideshow shows the top of each page; the full pages are below.*
+*Slides, in order: dashboard, alarms, metrics (overview, calls and capacity, HA pair), configuration, maintenance, recordings, call history, upgrade, alerts and metrics channels, single sign-on. The slideshow shows the top of each page; the full pages are below. The metrics slides show labelled example data, which an operator can turn on with `monitoring.demo_history` (it is off by default).*
 
 <details>
 <summary>Full-page screenshots (click to open)</summary>
@@ -28,15 +28,15 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 
 ![Alarms](docs/images/02-alarms.png)
 
-**Metrics: overview and health.** Built-in charts and status tiles, drawn by the page itself.
+**Metrics: overview and health.** Built-in charts and status tiles, drawn by the page itself. The history before the dashed line is labelled example data (`monitoring.demo_history`); the lab turns it on so the charts are not empty.
 
 ![Metrics, overview and health](docs/images/03-metrics-overview.png)
 
-**Metrics: calls and capacity.** Calls against the license, refused calls by reason, memory and media ports.
+**Metrics: calls and capacity.** Calls against the license, refused calls by reason, memory and media ports. Example data before the dashed line.
 
 ![Metrics, calls and capacity](docs/images/04-metrics-calls.png)
 
-**Metrics: the HA pair.** Role, term, heartbeat paths and replication of the pair.
+**Metrics: the HA pair.** Role, term, heartbeat paths and replication of the pair. Example data before the dashed line.
 
 ![Metrics, the HA pair](docs/images/05-metrics-ha.png)
 
