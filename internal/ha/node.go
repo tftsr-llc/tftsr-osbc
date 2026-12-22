@@ -84,7 +84,6 @@ type Node struct {
 	announcePend bool // the addresses are held but an announcement failed: it is retried
 	lastHeld     time.Time
 	handoverTerm uint64
-	stopped      bool      // Stop has run: a second Stop must not end the hand-over it made
 	seenSince    time.Time // since when the peer has been seen without a gap
 	nextHandover time.Time // a hand-over that failed is not tried again before this
 	handoverFail bool      // the last hand-over failed to release the addresses
@@ -595,7 +594,6 @@ func (n *Node) Stop(ctx context.Context) error {
 		n.handedOver = n.handedOver && err == nil
 		n.pendRelease = err != nil
 	}
-	n.stopped = true
 	n.publish(Standby, false)
 	if n.lastConds != nil || n.Alarms != nil {
 		// the status file must not go on saying "active" after the node has let go: it says what the node is now
