@@ -361,3 +361,102 @@ func TestSSOAreaPutAndDelete(t *testing.T) {
 		t.Errorf("%d %s", r.status, r.body)
 	}
 }
+
+// ---- the GUID of the peer's BMC over the network
+
+func netHarness(t *testing.T) (*harness, *fakeHelper) {
+	t.Helper()
+	f := &fakeHelper{res: filesweb.Result{OK: true, GUID: "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab"}}
+	return newHarnessWith(t, func(d *Deps) { d.FilesNet = f }), f
+}
+
+func netBody() map[string]any {
+	return map[string]any{"address": "192.0.2.50", "user": "fence", "credentials_file": "/etc/osbc-ha/bmc.cred", "cipher_suite": 3} //nolint:gosec // a path, not a credential
+}
+
+func TestBMCGUIDOverTheNetworkAsksTheNetworkHelperAndAuditsNoSecret(t *testing.T) {
+	h, f := netHarness(t)
+	r := h.do("POST", "/v1/host/bmc-guid-network", h.login("alice"), netBody())
+	if r.status != 200 || r.json(t)["guid"] != "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab" {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	g := f.got[0]
+	if g.Op != filesweb.OpGUIDNet || g.Address != "192.0.2.50" || g.User != "fence" || g.Name != "bmc.cred" || g.Cipher != 3 || g.Area != filesweb.AreaHA || len(g.Content) != 0 {
+		t.Errorf("%+v", g)
+	}
+	a := h.auditText()
+	if !strings.Contains(a, "hostinfo.bmcguidnet") || !strings.Contains(a, "192.0.2.50") || !strings.Contains(a, "bmc.cred") {
+		t.Errorf("not audited: %s", a)
+	}
+	if strings.Contains(strings.ToLower(a), "password") || strings.Contains(a, "6d1c2b9a") {
+		t.Errorf("the audit record holds more than it should: %s", a)
+	}
+}
+
+func TestBMCGUIDOverTheNetworkOnlyForAnAdministratorAndNeedsTheHelper(t *testing.T) {
+	h, f := netHarness(t)
+	for _, who := range []string{"oscar", "vera", "ada"} {
+		if r := h.do("POST", "/v1/host/bmc-guid-network", h.login(who), netBody()); r.status != 403 {
+			t.Errorf("%s: %d", who, r.status)
+		}
+	}
+	if r := h.do("POST", "/v1/host/bmc-guid-network", "", netBody()); r.status != 401 {
+		t.Errorf("%d", r.status)
+	}
+	if len(f.got) != 0 {
+		t.Error("the helper was asked")
+	}
+	h2 := newHarness(t)
+	if r := h2.do("POST", "/v1/host/bmc-guid-network", h2.login("alice"), netBody()); r.status != 404 || r.errCode(t) != "not_available" {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+func TestBMCGUIDOverTheNetworkRefusesBadInputBeforeTheHelper(t *testing.T) {
+	for name, mut := range map[string]func(map[string]any){
+		"no address":     func(b map[string]any) { delete(b, "address") },
+		"name":           func(b map[string]any) { b["address"] = "bmc.example.com" },
+		"option":         func(b map[string]any) { b["address"] = "-oFoo=1" },
+		"loopback":       func(b map[string]any) { b["address"] = "127.0.0.1" },
+		"zone":           func(b map[string]any) { b["address"] = "fe80::1%eth0" },
+		"no user":        func(b map[string]any) { delete(b, "user") },
+		"user dash":      func(b map[string]any) { b["user"] = "-Ex" },
+		"user long":      func(b map[string]any) { b["user"] = strings.Repeat("a", 17) },
+		"cipher":         func(b map[string]any) { b["cipher_suite"] = 8 },
+		"file elsewhere": func(b map[string]any) { b["credentials_file"] = "/etc/passwd" },
+		"file dotdot":    func(b map[string]any) { b["credentials_file"] = "/etc/osbc-ha/../shadow" },
+		"file subdir":    func(b map[string]any) { b["credentials_file"] = "/etc/osbc-ha/a/b.cred" },
+		"file key":       func(b map[string]any) { b["credentials_file"] = "/etc/osbc-ha/ha.key" },
+		"file pem":       func(b map[string]any) { b["credentials_file"] = "/etc/osbc-ha/ca.pem" },
+		"file empty":     func(b map[string]any) { b["credentials_file"] = "" },
+		"file relative":  func(b map[string]any) { b["credentials_file"] = "bmc.cred" },
+	} {
+		h, f := netHarness(t)
+		b := netBody()
+		mut(b)
+		if r := h.do("POST", "/v1/host/bmc-guid-network", h.login("alice"), b); r.status != 400 || len(f.got) != 0 {
+			t.Errorf("%s: %d %s %d", name, r.status, r.body, len(f.got))
+		}
+	}
+}
+
+func TestBMCGUIDOverTheNetworkSaysWhatTheHelperRefused(t *testing.T) {
+	h, f := netHarness(t)
+	f.res = filesweb.Result{OK: false, Error: "that credential file has not been uploaded to the HA folder: upload it first"}
+	if r := h.do("POST", "/v1/host/bmc-guid-network", h.login("alice"), netBody()); r.status != 422 || !strings.Contains(string(r.body), "not been uploaded") {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+	f.res = filesweb.Result{OK: true, GUID: "not a guid"}
+	if r := h.do("POST", "/v1/host/bmc-guid-network", h.login("alice"), netBody()); r.status != 500 {
+		t.Errorf("an answer that is not a GUID is shown: %d %s", r.status, r.body)
+	}
+}
+
+func TestBMCGUIDOverTheNetworkCipherDefaultsTo17(t *testing.T) {
+	h, f := netHarness(t)
+	b := netBody()
+	delete(b, "cipher_suite")
+	if r := h.do("POST", "/v1/host/bmc-guid-network", h.login("alice"), b); r.status != 200 || f.got[0].Cipher != 0 {
+		t.Errorf("%d %+v", r.status, f.got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -550,5 +551,187 @@ func TestSSOFilesAreTheFoldersOwnAndReadableByItsGroup(t *testing.T) {
 	}
 	if kinds["oidc-client-secret"] != KindSecret || kinds["idp-ca.pem"] != KindCertificate {
 		t.Errorf("%v", kinds)
+	}
+}
+
+// ---- the GUID of the peer's BMC, read over the network
+
+type netCall struct {
+	argv []string
+	pw   string
+}
+
+func netRig(t *testing.T, out string, runErr error) (*rig, *[]netCall) {
+	t.Helper()
+	r := newRig(t)
+	var calls []netCall
+	r.env.GUIDNet = func(argv []string, pw string) (string, error) {
+		calls = append(calls, netCall{append([]string(nil), argv...), pw})
+		return out, runErr
+	}
+	if err := os.WriteFile(filepath.Join(r.ha, "bmc.cred"), []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return r, &calls
+}
+
+func netReq() Request {
+	return Request{Op: OpGUIDNet, Address: "192.0.2.50", User: "fence", Name: "bmc.cred", Cipher: 3}
+}
+
+func TestGUIDOverTheNetworkRunsIpmitoolLanplusWithTheFormsValues(t *testing.T) {
+	r, calls := netRig(t, "System GUID  : 6D1C2B9A-3F4E-4A5B-8C7D-0123456789AB\n", nil)
+	res := r.do(t, netReq())
+	if !res.OK || res.GUID != "6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab" {
+		t.Fatalf("%+v", res)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%d calls", len(*calls))
+	}
+	c := (*calls)[0]
+	want := []string{"ipmitool", "-I", "lanplus", "-C", "3", "-L", "OPERATOR", "-H", "192.0.2.50", "-U", "fence", "-E", "-N", "2", "-R", "2", "mc", "guid"}
+	if strings.Join(c.argv, " ") != strings.Join(want, " ") {
+		t.Errorf("argv %v", c.argv)
+	}
+	if c.pw != "s3cret" {
+		t.Errorf("the password is the first line of the file: %q", c.pw)
+	}
+	for _, a := range c.argv {
+		if strings.Contains(a, "s3cret") {
+			t.Error("the password is on the command line")
+		}
+	}
+}
+
+func TestGUIDOverTheNetworkCipherSuiteIs17WhenLeftOut(t *testing.T) {
+	r, calls := netRig(t, "System GUID  : 6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab\n", nil)
+	q := netReq()
+	q.Cipher = 0
+	if res := r.do(t, q); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	if got := strings.Join((*calls)[0].argv, " "); !strings.Contains(got, "-C 17 ") {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestGUIDOverTheNetworkRefusesWhatIsNotAnAddressOfABMC(t *testing.T) {
+	for _, a := range []string{"", "bmc.example.com", "-oProxyCommand=x", "192.0.2.50 -x", "0.0.0.0", "127.0.0.1", "::1", "224.0.0.1", "169.254.1.1", "fe80::1", "fe80::1%eth0", "::ffff:192.0.2.5", "192.0.2.50/24", "192.0.2.50\n"} {
+		r, calls := netRig(t, "", nil)
+		q := netReq()
+		q.Address = a
+		if res := r.do(t, q); res.OK || len(*calls) != 0 {
+			t.Errorf("address %q was taken: %+v", a, res)
+		}
+	}
+}
+
+func TestGUIDOverTheNetworkRefusesABadUserCipherOrName(t *testing.T) {
+	for name, mut := range map[string]func(*Request){
+		"user empty":       func(q *Request) { q.User = "" },
+		"user dash":        func(q *Request) { q.User = "-Ex" },
+		"user space":       func(q *Request) { q.User = "a b" },
+		"user long":        func(q *Request) { q.User = strings.Repeat("a", 17) },
+		"cipher":           func(q *Request) { q.Cipher = 8 },
+		"name empty":       func(q *Request) { q.Name = "" },
+		"name path":        func(q *Request) { q.Name = "../tls/x.cred" },
+		"name pem":         func(q *Request) { q.Name = "ca.pem" },
+		"name no suffix":   func(q *Request) { q.Name = "bmc" },
+		"area not ha only": func(q *Request) { q.Area = AreaTLS },
+	} {
+		r, calls := netRig(t, "System GUID  : 6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab\n", nil)
+		q := netReq()
+		mut(&q)
+		if res := r.do(t, q); res.OK || len(*calls) != 0 {
+			t.Errorf("%s: taken: %+v", name, res)
+		}
+	}
+}
+
+func TestGUIDOverTheNetworkNeedsTheCredentialFileUploaded(t *testing.T) {
+	r, calls := netRig(t, "", nil)
+	q := netReq()
+	q.Name = "other.cred"
+	res := r.do(t, q)
+	if res.OK || len(*calls) != 0 || !strings.Contains(res.Error, "not been uploaded") {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestGUIDOverTheNetworkChecksTheCredentialFile(t *testing.T) {
+	for name, set := range map[string]func(dir string){
+		"mode": func(d string) { _ = os.Chmod(filepath.Join(d, "bmc.cred"), 0o640) }, //nolint:gosec // a test file opened to its group on purpose
+		"link": func(d string) {
+			_ = os.Remove(filepath.Join(d, "bmc.cred"))
+			_ = os.Symlink("/etc/passwd", filepath.Join(d, "bmc.cred"))
+		},
+		"directory": func(d string) {
+			_ = os.Remove(filepath.Join(d, "bmc.cred"))
+			_ = os.Mkdir(filepath.Join(d, "bmc.cred"), 0o700)
+		},
+		"empty": func(d string) { _ = os.WriteFile(filepath.Join(d, "bmc.cred"), nil, 0o600) },
+		"white": func(d string) { _ = os.WriteFile(filepath.Join(d, "bmc.cred"), []byte("a b\n"), 0o600) },
+		"long": func(d string) {
+			_ = os.WriteFile(filepath.Join(d, "bmc.cred"), []byte(strings.Repeat("x", 21)+"\n"), 0o600)
+		},
+		"big": func(d string) {
+			_ = os.WriteFile(filepath.Join(d, "bmc.cred"), []byte(strings.Repeat("x\n", 4000)), 0o600)
+		},
+	} {
+		r, calls := netRig(t, "System GUID  : 6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab\n", nil)
+		set(r.ha)
+		if res := r.do(t, netReq()); res.OK || len(*calls) != 0 {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+}
+
+func TestGUIDOverTheNetworkNeverEchoesThePassword(t *testing.T) {
+	r, _ := netRig(t, "", errors.New("ipmitool: exit status 1: Error: password s3cret rejected"))
+	res := r.do(t, netReq())
+	b, _ := json.Marshal(res)
+	if res.OK || strings.Contains(string(b), "s3cret") || res.Error == "" {
+		t.Errorf("%s", b)
+	}
+}
+
+func TestGUIDOverTheNetworkChecksWhatTheBMCSaid(t *testing.T) {
+	for name, out := range map[string]string{
+		"nothing": "", "zero": "System GUID  : 00000000-0000-0000-0000-000000000000\n", "ones": "System GUID  : ffffffff-ffff-ffff-ffff-ffffffffffff\n",
+		"text": "Error: no session\n", "short": "System GUID  : 6d1c2b9a-3f4e-4a5b-8c7d\n",
+	} {
+		r, _ := netRig(t, out, nil)
+		if res := r.do(t, netReq()); res.OK || res.GUID != "" {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+}
+
+func TestGUIDOverTheNetworkWithoutARunner(t *testing.T) {
+	r := newRig(t)
+	if res := r.do(t, netReq()); res.OK {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestGUIDNetErrorsSayToUseTheNetworkRead(t *testing.T) {
+	if !strings.Contains(ErrNoLocalBMC.Error(), "network") {
+		t.Errorf("%v", ErrNoLocalBMC)
+	}
+}
+
+func TestAHelperWithAnOperationListTakesOnlyThoseOperations(t *testing.T) {
+	r, calls := netRig(t, "System GUID  : 6d1c2b9a-3f4e-4a5b-8c7d-0123456789ab\n", nil)
+	r.env.Ops = map[string]bool{OpGUIDNet: true}
+	for _, q := range []Request{{Op: OpList}, {Op: OpPut, Area: AreaHA, Name: "x.cred", Content: []byte("pw")}, {Op: OpDelete, Area: AreaHA, Name: "bmc.cred"}, {Op: OpGUID}, {Op: OpRestartAPI}, {Op: OpPutChannels, Content: []byte("{}")}} {
+		if res := r.do(t, q); res.OK || !strings.Contains(res.Error, "does not take") {
+			t.Errorf("%s: %+v", q.Op, res)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.ha, "x.cred")); err == nil {
+		t.Error("a file was written by a helper that takes no put")
+	}
+	if res := r.do(t, netReq()); !res.OK || len(*calls) != 1 {
+		t.Errorf("%+v", res)
 	}
 }

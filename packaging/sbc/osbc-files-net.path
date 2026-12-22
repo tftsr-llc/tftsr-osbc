@@ -1,0 +1,13 @@
+# Installed as /usr/lib/systemd/system/osbc-files-net.path and enabled in the image: starts osbc-files-net.service whenever the management service has left a
+# request to read the GUID of the peer's BMC over the network (docs/GUI.md, "Files"). The helper takes the request out of this name first.
+[Unit]
+Description=OSBC file helper (network): a request from the management service is waiting
+
+[Path]
+TriggerLimitIntervalSec=10
+TriggerLimitBurst=30
+PathExists=/var/spool/osbc-files-net/request.json
+Unit=osbc-files-net.service
+
+[Install]
+WantedBy=multi-user.target

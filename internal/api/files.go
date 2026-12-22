@@ -41,6 +41,15 @@ type BMCGUIDResponse struct {
 	GUID string `json:"guid"`
 }
 
+// BMCGUIDNetRequest is where to read the GUID of the peer's BMC over the network: the BMC address and user of the fence form, the credential file in /etc/osbc-ha
+// that was uploaded (its path as the form shows it) and the IPMI cipher suite (3 or 17; 17 when left out).
+type BMCGUIDNetRequest struct {
+	Address         string `json:"address"`
+	User            string `json:"user"`
+	CredentialsFile string `json:"credentials_file"`
+	CipherSuite     int    `json:"cipher_suite,omitempty"`
+}
+
 // SystemUUIDResponse is the SMBIOS system UUID of this host, to be given to the other node of a pair (ha.fence.system_uuid, methods redfish and proxmox).
 type SystemUUIDResponse struct {
 	UUID string `json:"uuid"`
@@ -74,6 +83,8 @@ func (s *Server) filesRoutes() []Route {
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.filesDelete},
 		{Method: http.MethodGet, Path: "/v1/host/bmc-guid", OperationID: "hostinfo.bmcguid", Summary: "The system GUID of this node's BMC (what the other node of a pair needs in ha.fence.system_guid)",
 			Auth: AuthPermission, Permission: perm, Response: BMCGUIDResponse{}, Handler: s.bmcGUID},
+		{Method: http.MethodPost, Path: "/v1/host/bmc-guid-network", OperationID: "hostinfo.bmcguidnet", Summary: "The system GUID of the peer's BMC, read over the network (IPMI lanplus) with an uploaded credential file: what ha.fence.system_guid needs when this node cannot read its own BMC locally",
+			Auth: AuthPermission, Permission: perm, Request: BMCGUIDNetRequest{}, Response: BMCGUIDResponse{}, Audited: true, MaxBody: 4096, Handler: s.bmcGUIDNet},
 		{Method: http.MethodGet, Path: "/v1/host/system-uuid", OperationID: "hostinfo.systemuuid", Summary: "The SMBIOS system UUID of this host (what the other node of a pair needs in ha.fence.system_uuid with the redfish or proxmox method)",
 			Auth: AuthPermission, Permission: perm, Response: SystemUUIDResponse{}, Handler: s.systemUUID},
 		{Method: http.MethodGet, Path: "/v1/channels", OperationID: "channels.get", Summary: "Where alarms and metrics are sent (syslog, webhook, InfluxDB, OpenTelemetry, SNMPv3): the channels file",
@@ -100,6 +111,11 @@ func (s *Server) askHelper(req filesweb.Request) (filesweb.Result, error) {
 	if err != nil {
 		return filesweb.Result{}, err
 	}
+	return s.askHelperOf(h, req)
+}
+
+// askHelperOf is askHelper for a given helper.
+func (s *Server) askHelperOf(h FileHelper, req filesweb.Request) (filesweb.Result, error) {
 	res, err := h.Do(req)
 	switch {
 	case errors.Is(err, filesweb.ErrBusy):
@@ -179,6 +195,38 @@ func (s *Server) bmcGUID(*Call) (any, error) {
 	res, err := s.askHelper(filesweb.Request{Op: filesweb.OpGUID})
 	if err != nil {
 		return nil, err
+	}
+	return BMCGUIDResponse{GUID: res.GUID}, nil
+}
+
+var guidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// haCredDir is the folder of the credential files a fence uses; the form names a file by its path.
+const haCredDir = "/etc/osbc-ha/" //nolint:gosec // a folder name, not a credential
+
+func (s *Server) bmcGUIDNet(c *Call) (any, error) {
+	h := s.deps.FilesNet
+	if h == nil {
+		return nil, errf(http.StatusNotFound, "not_available", "this host has no helper that reads a BMC over the network")
+	}
+	b := c.Body.(*BMCGUIDNetRequest)
+	name, ok := strings.CutPrefix(b.CredentialsFile, haCredDir)
+	if !ok || strings.ContainsAny(name, "/\\") {
+		return nil, errf(http.StatusBadRequest, "invalid", "the credentials file is one of the folder %s", haCredDir)
+	}
+	if err := filesweb.CheckBMCRequest(b.Address, b.User, b.CipherSuite, name); err != nil {
+		return nil, errf(http.StatusBadRequest, "invalid", "%s", err.Error())
+	}
+	c.Target(b.Address)
+	c.Note("user", b.User)
+	c.Note("file", name)
+	c.Note("cipher_suite", itoa(b.CipherSuite))
+	res, err := s.askHelperOf(h, filesweb.Request{Op: filesweb.OpGUIDNet, Area: filesweb.AreaHA, Name: name, Address: b.Address, User: b.User, Cipher: b.CipherSuite})
+	if err != nil {
+		return nil, err
+	}
+	if !guidRE.MatchString(res.GUID) { // the helper checks it; what is shown in the page is canonical whatever the helper says
+		return nil, errf(http.StatusInternalServerError, "failed", "the file helper did not say a system GUID")
 	}
 	return BMCGUIDResponse{GUID: res.GUID}, nil
 }

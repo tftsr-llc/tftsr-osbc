@@ -914,7 +914,7 @@ export function pruneFence(fence) {
 // What a node reads of itself to give to the other one, by the method of the fence: the system GUID of its BMC (ipmi), or the SMBIOS system UUID (redfish, proxmox).
 export function hostIdentity(method) {
   if (method === undefined || method === null || method === '' || method === 'ipmi') {
-    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID, read the same way on that node. A virtual machine has no BMC: use the redfish or the proxmox method.' };
+    return { path: '/v1/host/bmc-guid', field: 'guid', button: 'Read this node\'s BMC GUID', shown: 'The system GUID of THIS node\'s BMC: ', help: 'Enter it as the system GUID in the OTHER node\'s configuration. This node\'s own configuration needs the other node\'s GUID: read it on that node, or here with \'Read the GUID from the BMC address\' (over the network, with the address and credential file above). A virtual machine whose guest cannot read its own BMC can use the network read, or the redfish or the proxmox method.' };
   }
   if (method === 'redfish') {
     return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). It is the UUID the Redfish service reports for this node; on a virtual machine it is the one the hypervisor gives the machine.' };
@@ -923,6 +923,55 @@ export function hostIdentity(method) {
     return { path: '/v1/host/system-uuid', field: 'uuid', button: 'Read this node\'s system UUID', shown: 'The system UUID of THIS node: ', help: 'Enter it as system_uuid in the OTHER node\'s configuration (this node\'s own configuration needs the other node\'s UUID, read the same way on that node). On a Proxmox virtual machine it equals the smbios1 uuid of the VM.' };
   }
   return null;
+}
+
+// The fields that name a trunk or a classification rule of the configuration: what they may name is what the draft holds now.
+const REFERENCE_FIELDS = {
+  'lost.default_trunk': { source: 'trunks', multi: false },
+  'routing[].from_trunks': { source: 'trunks', multi: true },
+  'routing[].from_rules': { source: 'rules', multi: true },
+  'number_rules[].from_trunks': { source: 'trunks', multi: true },
+  'number_rules[].from_rules': { source: 'rules', multi: true },
+  'number_rules[].to_trunks': { source: 'trunks', multi: true },
+};
+
+// What a field names (a trunk or a rule, one or several), or null for a field that names neither.
+export function referenceField(skey) {
+  return typeof skey === 'string' && Object.hasOwn(REFERENCE_FIELDS, skey) ? { ...REFERENCE_FIELDS[skey] } : null;
+}
+
+// The names the draft has now of a kind of thing: the trunks, or the classification rules. In the order of the draft, each once.
+export function referenceNames(draft, source) {
+  const list = !draft || typeof draft !== 'object' ? [] : source === 'trunks' ? draft.trunks : source === 'rules' ? draft.classification : [];
+  const out = [];
+  for (const it of listOf(list)) if (it && typeof it === 'object' && typeof it.name === 'string' && it.name !== '' && !out.includes(it.name)) out.push(it.name);
+  return out;
+}
+
+// The options of such a field: every configured name, then what the field holds that is not configured (a trunk that was renamed or removed), flagged so the
+// page can say so instead of dropping it. A value may be one string or a list.
+export function referenceOptions(names, current) {
+  const out = listOf(names).map(value => ({ value, known: true }));
+  const have = Array.isArray(current) ? current : [current];
+  for (const v of have) if (typeof v === 'string' && v !== '' && !out.some(o => o.value === v)) out.push({ value: v, known: false });
+  return out;
+}
+
+const HA_CRED_DIR = '/etc/osbc-ha/';
+
+// What the form needs to read the peer's BMC GUID over the network: the address, the user and the credential file (in /etc/osbc-ha) the operator gave; the cipher suite when set.
+export function bmcNetworkRead(fence) {
+  const f = fence && typeof fence === 'object' ? fence : {};
+  const address = typeof f.address === 'string' ? f.address.trim() : '';
+  const user = typeof f.user === 'string' ? f.user.trim() : '';
+  const file = typeof f.credentials_file === 'string' ? f.credentials_file.trim() : '';
+  if (address === '') return { ok: false, reason: 'Enter the BMC address first.' };
+  if (user === '') return { ok: false, reason: 'Enter the BMC user first.' };
+  if (file === '') return { ok: false, reason: 'Upload the credential file first.' };
+  if (!file.startsWith(HA_CRED_DIR) || file.length === HA_CRED_DIR.length) return { ok: false, reason: `The credential file must be one uploaded to ${HA_CRED_DIR}.` };
+  const body = { address, user, credentials_file: file };
+  if (f.cipher_suite === 3 || f.cipher_suite === 17) body.cipher_suite = f.cipher_suite;
+  return { ok: true, body };
 }
 
 // Whether a field applies to the object it is in (a VLAN has a parent and a tag; a bond has members and a mode; a fence has the fields of its method).

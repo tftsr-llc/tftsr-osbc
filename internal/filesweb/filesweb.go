@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"sort"
@@ -49,6 +51,8 @@ const (
 	OpDelete = "delete"
 	OpList   = "list"
 	OpGUID   = "guid"
+	// OpGUIDNet reads the system GUID of a BMC over the network (IPMI lanplus), with a credential file of the HA area: the peer's, which is what the fence checks.
+	OpGUIDNet = "guid-net"
 	// OpSystemUUID reads the SMBIOS system UUID of this host (what a Redfish service reports as the UUID of the system; on a virtual machine, the VM's).
 	OpSystemUUID = "system-uuid"
 	// OpPutChannels writes the channels file (alarms.json) from a checked document; OpRestartAPI restarts the management service so that it reads it.
@@ -87,9 +91,12 @@ var (
 	uuidRE   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	haName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.(cred|pem)$`) // a credential, or the CA certificate of the fence's endpoint (.pem): never the key of the pair or the other files of the HA service
 	chName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	bmcUser  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$`) // the IPMI limit, as ha.fence.user
 	guidRE   = regexp.MustCompile(`(?i)system guid\s*:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
 	zeroGUID = "00000000-0000-0000-0000-000000000000"
 	fullGUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	// ErrNoLocalBMC is what the operator reads when this host's own BMC does not answer over the local interface.
+	ErrNoLocalBMC = errors.New("this host has no BMC that answers locally (ipmitool mc guid failed): a virtual machine often cannot read its own BMC; use \"Read the GUID from the BMC address\" to read it over the network, or the redfish method")
 	// ErrBusy says a request is waiting or being carried out.
 	ErrBusy = errors.New("filesweb: another request is being carried out")
 	// ErrNoAnswer says the helper did not answer in time.
@@ -105,6 +112,10 @@ type Request struct {
 	Area    string `json:"area,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Content []byte `json:"content,omitempty"`
+	// Address, User and Cipher are for OpGUIDNet (Name is the credential file in the HA area): the BMC address, the BMC user and the IPMI cipher suite (3 or 17; 17 when 0).
+	Address string `json:"address,omitempty"`
+	User    string `json:"user,omitempty"`
+	Cipher  int    `json:"cipher,omitempty"`
 }
 
 // FileInfo is what a listing says about one file. A key has only its name and size.
@@ -282,6 +293,11 @@ type Env struct {
 	Areas map[string]string
 	// GUID reads the system GUID of this node's BMC.
 	GUID func() (string, error)
+	// Ops, when not nil, is the only operations this helper takes (the one that reads a BMC over the network takes nothing else).
+	Ops map[string]bool
+	// GUIDNet runs ipmitool (argv[0]) with the arguments given and the password in the environment of that one process as IPMI_PASSWORD (never in the
+	// arguments), and returns its standard output, capped. Its error must not hold the password (the helper removes it anyway).
+	GUIDNet func(argv []string, password string) (string, error)
 	// SystemUUID reads the SMBIOS system UUID of this host.
 	SystemUUID func() (string, error)
 	// Restart restarts the management service (asynchronously: the helper's answer is written first).
@@ -326,6 +342,10 @@ func Handle(dir string, env Env) error {
 	}
 	res := Result{ID: req.ID}
 	var rerr error
+	if env.Ops != nil && !env.Ops[req.Op] {
+		req.Op = "" // answered below as refused
+		rerr = errors.New("this helper does not take that operation")
+	}
 	switch req.Op {
 	case OpPut:
 		rerr = put(env, req)
@@ -347,6 +367,8 @@ func Handle(dir string, env Env) error {
 		} else {
 			res.UUID, rerr = env.SystemUUID()
 		}
+	case OpGUIDNet:
+		res.GUID, rerr = guidNet(env, req)
 	case OpGUID:
 		if env.GUID == nil {
 			rerr = errors.New("this host cannot read a BMC")
@@ -412,7 +434,7 @@ func readRequest(root *os.Root, name string, owner int) (Request, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("filesweb: the request has data after its document")
 	}
-	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID && r.Op != OpSystemUUID && r.Op != OpPutChannels && r.Op != OpRestartAPI) {
+	if !idRE.MatchString(r.ID) || (r.Op != OpPut && r.Op != OpDelete && r.Op != OpList && r.Op != OpGUID && r.Op != OpGUIDNet && r.Op != OpSystemUUID && r.Op != OpPutChannels && r.Op != OpRestartAPI) {
 		return Request{}, errors.New("filesweb: the request is not one this helper takes")
 	}
 	return r, nil
@@ -767,4 +789,121 @@ func sweepTemp(root *os.Root, now func() time.Time) {
 			_ = root.Remove(e.Name())
 		}
 	}
+}
+
+// ---- the GUID of a BMC over the network
+
+// bmcAddrOK says an address may be the peer's BMC as the fence takes it (internal/ha, fenceAddrCheck): one unicast IP address, written as an address and nothing
+// else, that is not an address of this node.
+func bmcAddrOK(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.String() != s && a.StringExpanded() != s || a.Zone() != "" || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.Is4In6() {
+		return netip.Addr{}, errors.New("the BMC address must be one IP address of the peer's BMC (not a name, a loopback, multicast or link-local address)")
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return netip.Addr{}, errors.New("the addresses of this node cannot be read, so the BMC address cannot be checked")
+	}
+	for _, x := range addrs {
+		if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
+			return netip.Addr{}, errors.New("the BMC address is an address of this node: it must be the peer's BMC")
+		}
+	}
+	return a, nil
+}
+
+// credPassword reads the password out of a credential file of the HA area, with the checks of the fence (internal/ha, openPassword): a plain file (not a link),
+// the folder's owner's and closed to others, not empty, with one line of 1 to 20 bytes that has no white space (ipmitool cuts anything else short).
+func credPassword(env Env, name string) (string, error) {
+	dir, uid, _, err := areaDir(env, AreaHA)
+	if err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	li, err := root.Lstat(name)
+	if err != nil {
+		return "", errors.New("that credential file has not been uploaded to the HA folder: upload it first")
+	}
+	if !li.Mode().IsRegular() {
+		return "", errors.New("the credential file is not a plain file")
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", errors.New("the credential file cannot be opened")
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !os.SameFile(fi, li) || !fi.Mode().IsRegular() || !ownedBy(fi, uid) || fi.Mode().Perm()&0o077 != 0 || fi.Size() == 0 || fi.Size() > maxCred {
+		return "", errors.New("the credential file must be a plain, non-empty file of the folder's owner, closed to others (mode 0600)")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxCred+1))
+	if err != nil || len(b) > maxCred {
+		return "", errors.New("the credential file cannot be read")
+	}
+	pw := strings.TrimSuffix(string(b), "\n")
+	if len(pw) < 1 || len(pw) > 20 || strings.ContainsAny(pw, " \t\r\n\x00") {
+		return "", errors.New("the BMC password in the credential file must be 1 to 20 bytes on one line with no white space")
+	}
+	return pw, nil
+}
+
+// guidNet reads the system GUID of the BMC at the address of the request over the network, as the fence reads it: ipmitool lanplus, the cipher suite of the
+// form (3 or 17), the operator privilege, short timeouts, the password in the environment of the one process (-E).
+func guidNet(env Env, req Request) (string, error) {
+	if env.GUIDNet == nil {
+		return "", errors.New("this helper cannot read a BMC over the network")
+	}
+	if req.Area != "" && req.Area != AreaHA {
+		return "", errors.New("the credential file is in the HA area")
+	}
+	a, err := bmcAddrOK(req.Address)
+	if err != nil {
+		return "", err
+	}
+	if !bmcUser.MatchString(req.User) {
+		return "", errors.New("the BMC user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit")
+	}
+	cs := "17"
+	switch req.Cipher {
+	case 0, 17:
+	case 3:
+		cs = "3"
+	default:
+		return "", errors.New("the cipher suite is 3 or 17")
+	}
+	if !nameOK(AreaHA, req.Name) || strings.HasSuffix(req.Name, ".pem") {
+		return "", errors.New("the credential file name is not one the HA folder takes for a password")
+	}
+	pw, err := credPassword(env, req.Name)
+	if err != nil {
+		return "", err
+	}
+	argv := []string{"ipmitool", "-I", "lanplus", "-C", cs, "-L", "OPERATOR", "-H", a.String(), "-U", req.User, "-E", "-N", "2", "-R", "2", "mc", "guid"}
+	out, err := env.GUIDNet(argv, pw)
+	if err != nil {
+		return "", errors.New("the BMC did not answer over the network: " + strings.ReplaceAll(err.Error(), pw, "***"))
+	}
+	return ParseGUID(out)
+}
+
+// CheckBMCRequest checks, as the helper does, the values of a read of a BMC's GUID over the network, so that the service can refuse a bad one without asking the
+// helper: the address, the user, the cipher suite (3, 17, or 0 for 17) and the name of the credential file in the HA folder.
+func CheckBMCRequest(address, user string, cipher int, name string) error {
+	if _, err := bmcAddrOK(address); err != nil {
+		return err
+	}
+	if !bmcUser.MatchString(user) {
+		return errors.New("the BMC user is 1 to 16 letters, digits, dots, dashes and underscores, beginning with a letter or a digit")
+	}
+	if cipher != 0 && cipher != 3 && cipher != 17 {
+		return errors.New("the cipher suite is 3 or 17")
+	}
+	if !nameOK(AreaHA, name) || strings.HasSuffix(name, ".pem") {
+		return errors.New("the credential file name is not one the HA folder takes for a password")
+	}
+	return nil
 }
