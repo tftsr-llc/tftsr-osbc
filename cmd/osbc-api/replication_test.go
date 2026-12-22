@@ -335,8 +335,16 @@ func TestTheRecordsOfTheActiveNodeAreTakenStrictlyAndMarkedAsItsOwn(t *testing.T
 	}
 	bad := good
 	bad.ID, bad.EndCause = "000000000000000000000002", "angry"
-	if err := adopt([]cdr.Record{bad}); err == nil || !strings.HasPrefix(err.Error(), "cdr: ") {
-		t.Fatalf("a bad record was taken, or refused in words that do not reach the active node: %v", err)
+	// a record of a kind this version does not know is skipped (and counted), and the batch is not refused for it
+	if err := adopt([]cdr.Record{bad}); err != nil {
+		t.Fatalf("a bad record stopped the batch: %v", err)
+	}
+	if p, _ := st.Query(cdr.Filter{}, "", 10); len(p.Records) != 1 {
+		t.Fatalf("a bad record was taken: %+v", p.Records)
+	}
+	big := make([]cdr.Record, cdr.MaxBatchRecords+1)
+	if err := adopt(big); err == nil || !strings.HasPrefix(err.Error(), "cdr: ") {
+		t.Fatalf("a batch over the limit was taken, or refused in words that do not reach the active node: %v", err)
 	}
 }
 

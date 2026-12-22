@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +226,15 @@ func TestABusyReadIsToldToTryAgain(t *testing.T) {
 	var e *Error
 	if ok := errors.As(h.srv.cdrReadError(errors.New("disk"), "x"), &e); !ok || e.Status != 500 {
 		t.Errorf("a fault: %+v", e)
+	}
+}
+
+func TestAReadOfTheRecordsIsForTheLoginThatAsked(t *testing.T) {
+	r := httptest.NewRequestWithContext(context.Background(), "GET", "/v1/cdrs", nil)
+	if got := cdr.ActorOf(cdrReadContext(&Call{R: r, actor: "alice", Source: "192.0.2.1"})); got != "alice" {
+		t.Errorf("%q", got)
+	}
+	if got := cdr.ActorOf(cdrReadContext(&Call{R: r, Source: "192.0.2.1"})); got != "192.0.2.1" {
+		t.Errorf("%q", got)
 	}
 }

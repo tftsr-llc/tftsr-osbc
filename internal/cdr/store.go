@@ -37,7 +37,10 @@ const (
 	MaxPage = 200
 	// MaxReaders is how many reads of the stores (a page, a record, an export) go on at once in this process: a read can parse every file of the store, so a viewer
 	// cannot be let to start as many as it likes.
-	MaxReaders = 2
+	MaxReaders = 3
+	// MaxHeavy is how many of them are a page or an export (which read the files to the end for a filter that matches little): the others are kept for the lookup of
+	// one record, so that a viewer who asks for pages in a loop cannot keep everyone else out.
+	MaxHeavy = 2
 	// ReadDeadline is the longest a read of the stores takes before it is given up.
 	ReadDeadline = 20 * time.Second
 )
@@ -51,18 +54,60 @@ var readers = make(chan struct{}, MaxReaders)
 // scans counts the files that were opened to be read (the tests look at it to see that a read does not go over the files again and again).
 var scans atomic.Int64
 
+type actorKey struct{}
+
+// WithActor names who a read is for (a login or a source address): one actor has one heavy read at a time.
+func WithActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, actorKey{}, actor)
+}
+
+// ActorOf is the name WithActor gave, or "".
+func ActorOf(ctx context.Context) string { a, _ := ctx.Value(actorKey{}).(string); return a }
+
+var (
+	heavyMu    sync.Mutex
+	heavyN     int
+	heavyActor = map[string]bool{}
+)
+
 // acquire takes a place for a read, or says it is busy at once; the context it gives ends with the request and at the deadline. release gives the place back.
-func acquire(ctx context.Context) (context.Context, func(), error) {
+// A heavy read (a page, an export) takes one of MaxHeavy places and only one for each actor; any read takes one of MaxReaders.
+func acquire(ctx context.Context, heavy bool) (context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	actor := ActorOf(ctx)
+	if heavy {
+		heavyMu.Lock()
+		if heavyN >= MaxHeavy || actor != "" && heavyActor[actor] {
+			heavyMu.Unlock()
+			return nil, nil, ErrBusy
+		}
+		heavyN++
+		if actor != "" {
+			heavyActor[actor] = true
+		}
+		heavyMu.Unlock()
+	}
+	freeHeavy := func() {
+		if !heavy {
+			return
+		}
+		heavyMu.Lock()
+		heavyN--
+		if actor != "" {
+			delete(heavyActor, actor)
+		}
+		heavyMu.Unlock()
 	}
 	select {
 	case readers <- struct{}{}:
 	default:
+		freeHeavy()
 		return nil, nil, ErrBusy
 	}
 	ctx, cancel := context.WithTimeout(ctx, ReadDeadline)
-	return ctx, func() { cancel(); <-readers }, nil
+	return ctx, func() { cancel(); <-readers; freeHeavy() }, nil
 }
 
 // Fsync policies.
@@ -101,6 +146,8 @@ type Store struct {
 
 	// torn says that a write failed and the file could not be cut back to what it held: it ends in bytes that no record may follow.
 	torn bool
+	// peerSkipped counts the records of the other node that were not taken (AdoptPeer).
+	peerSkipped atomic.Uint64
 	// truncate cuts the open file back (a field so that a test can make it fail).
 	truncate func(*os.File, int64) error
 }
@@ -840,7 +887,7 @@ func merge(all []Record, want int) []Record {
 }
 
 // QueryAll is Query over several stores (this node's and the copy of the other node's): a record that is in more than one is given once, from the first. It is one
-// of at most MaxReaders reads at a time (ErrBusy for the others), ends with ctx and at ReadDeadline.
+// of at most MaxHeavy page or export reads at a time, one for each actor (ErrBusy for the others), ends with ctx and at ReadDeadline.
 func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, limit int) (Page, error) {
 	cs, cid, err := decodeCursor(cursor)
 	if err != nil {
@@ -849,7 +896,7 @@ func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, lim
 	if limit <= 0 || limit > MaxPage {
 		limit = MaxPage
 	}
-	ctx, release, err := acquire(ctx)
+	ctx, release, err := acquire(ctx, true)
 	if err != nil {
 		return Page{}, err
 	}
@@ -872,7 +919,7 @@ func GetAll(ctx context.Context, stores []*Store, id string) (Record, bool, erro
 	if !validID(id) {
 		return Record{}, false, nil
 	}
-	ctx, release, err := acquire(ctx)
+	ctx, release, err := acquire(ctx, false)
 	if err != nil {
 		return Record{}, false, err
 	}
@@ -895,7 +942,7 @@ func Export(ctx context.Context, stores []*Store, f Filter, max int, fn func(Rec
 	if max <= 0 {
 		return nil
 	}
-	ctx, release, err := acquire(ctx)
+	ctx, release, err := acquire(ctx, true)
 	if err != nil {
 		return err
 	}

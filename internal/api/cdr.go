@@ -70,6 +70,11 @@ func (s *Server) cdrFilter(c *Call, own ...string) (cdr.Filter, error) {
 	return f, nil
 }
 
+// cdrReadContext is the request's context with who it is for: one login (or source address) has one page or export read at a time.
+func cdrReadContext(c *Call) context.Context {
+	return cdr.WithActor(c.R.Context(), nonEmpty(c.actor, c.Source))
+}
+
 // cdrReadError is the answer to a read of the records that failed: too many reads at once, or one that ran out of time, is "busy" (503, try again), not a fault.
 func (s *Server) cdrReadError(err error, what string) error {
 	if errors.Is(err, cdr.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
@@ -106,7 +111,7 @@ func (s *Server) cdrList(c *Call) (any, error) {
 	if !cdr.ValidCursor(cursor) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the cursor is not one this service gave")
 	}
-	p, err := cdr.QueryAll(c.R.Context(), stores, f, cursor, limit)
+	p, err := cdr.QueryAll(cdrReadContext(c), stores, f, cursor, limit)
 	if err != nil {
 		return nil, s.cdrReadError(err, "the call detail records could not be read")
 	}
@@ -126,7 +131,7 @@ func (s *Server) cdrGet(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, ok, err := cdr.GetAll(c.R.Context(), stores, c.R.PathValue("id"))
+	r, ok, err := cdr.GetAll(cdrReadContext(c), stores, c.R.PathValue("id"))
 	if err != nil {
 		return nil, s.cdrReadError(err, "the call detail record could not be read")
 	}
@@ -159,7 +164,7 @@ func (s *Server) cdrExport(c *Call) (any, error) {
 		return nil, errf(http.StatusInternalServerError, "failed", "the export could not be made")
 	}
 	rows := 0
-	err = cdr.Export(c.R.Context(), stores, f, cdrExportMax, func(r cdr.Record) error {
+	err = cdr.Export(cdrReadContext(c), stores, f, cdrExportMax, func(r cdr.Record) error {
 		rows++
 		return w.Write(r)
 	})

@@ -102,7 +102,11 @@ func (c *cdrSet) source(afterEnd int64, max int) ([]cdr.Record, error) {
 
 // adopt takes the records the other node tells into the copy.
 func (c *cdrSet) adopt(recs []cdr.Record) error {
+	before := c.peer.PeerSkipped()
 	_, err := c.peer.AdoptPeer(recs, c.peerName)
+	if n := c.peer.PeerSkipped() - before; n > 0 && c.logf != nil {
+		c.logf("osbc-api: %d call records of the other node were skipped (a kind this version does not know: is it a newer version?)", n)
+	}
 	return err
 }
 

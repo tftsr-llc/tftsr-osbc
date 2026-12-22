@@ -4,6 +4,8 @@ package cdr
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,8 +63,8 @@ func TestAdoptPeerValidatesAndMarks(t *testing.T) {
 		rec(8, func(r *Record) { r.Src = "not an addr" }),
 	}
 	n, err := s.AdoptPeer(hostile, "node2")
-	if n != 0 || err == nil {
-		t.Fatalf("hostile batch taken: %d %v", n, err)
+	if n != 0 || err != nil || s.PeerSkipped() != uint64(len(hostile)) {
+		t.Fatalf("hostile batch taken: %d %v, %d skipped", n, err, s.PeerSkipped())
 	}
 	ok := rec(9, func(r *Record) {
 		r.CallerNumber = "1\x1b[31m5\n55" + strings.Repeat("9", 300)
@@ -93,4 +95,37 @@ func TestAdoptPeerValidatesAndMarks(t *testing.T) {
 		t.Fatal("a batch over the limit was taken")
 	}
 	_ = fmt.Sprint
+}
+
+// M1: a record the receiver does not know the direction or the cause of (a node that was upgraded first) is skipped and counted: the rest of the batch is taken,
+// and the sender is not held back by it.
+func TestARecordOfAnUnknownKindDoesNotStopTheBatch(t *testing.T) {
+	s := openT(t, Options{})
+	newer := rec(1, func(r *Record) { r.Direction = "sideways" })
+	n, err := s.AdoptPeer([]Record{newer, rec(2), rec(3, func(r *Record) { r.EndCause = "new_cause" }), rec(4)}, "node2")
+	if err != nil || n != 2 || s.PeerSkipped() != 2 {
+		t.Fatalf("%d %v %d", n, err, s.PeerSkipped())
+	}
+	if p, _ := s.Query(Filter{}, "", 10); len(p.Records) != 2 {
+		t.Fatalf("%d records", len(p.Records))
+	}
+}
+
+// L4: the same record twice in the files (a write that could not be cut back, then written again) is given once.
+func TestSinceGivesARecordOnceThoughItIsInTheFilesTwice(t *testing.T) {
+	s := openT(t, Options{})
+	if _, err := s.Append([]Record{rec(1), rec(2)}); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := rec(1).Line()
+	f, err := os.OpenFile(filepath.Join(s.o.Dir, currentName), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(line)
+	_ = f.Close()
+	got, err := s.Since(0, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%d %v", len(got), err)
+	}
 }

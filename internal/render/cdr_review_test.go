@@ -3,6 +3,7 @@
 package render
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -82,21 +83,64 @@ func TestTheReasonOfATrunkIsCutBeforeItIsKept(t *testing.T) {
 	}
 }
 
-// L1: the queue is Shards tables, and the longest dump of one of them, at the budget and for the whole life of an entry, is under half of what a reply carries.
-func TestNoTableOfTheQueueCanFillAReply(t *testing.T) {
+// L1 and H1: the budgets come from the shared memory the signalling service has. At the worst the queue (a value at its longest, for the life of an entry, at the
+// whole budget) and the table of the calls that have a record are a quarter of it, and one dump of one table is under half of what a reply carries.
+func TestTheBudgetsAreDerivedFromTheSharedMemory(t *testing.T) {
+	const early = 90
+	for _, mb := range []int{64, 96, 128, 256, 1024} {
+		p := cdrPlanFor(mb, early)
+		caps := map[string][2]int{"trusted": {p.Trust, cdrCapTrust}, "refusals before the dialog": {p.Pre, cdrCapPre}, "untrusted refusals": {p.Strang, cdrCapStrang}, "maintenance": {p.Maint, cdrCapMaint}}
+		sum := 0
+		for name, c := range caps {
+			if c[0] < 1 || c[0] > c[1] {
+				t.Errorf("%d MB: the budget of %s is %d (at most %d)", mb, name, c[0], c[1])
+			}
+			sum += c[0]
+		}
+		worst := sum*p.Life*(cdrMaxEntry+160) + sum*(early+120)*cdrDoneCell
+		if worst > mb<<20/4 {
+			t.Errorf("%d MB: the queue and the table of the records are %d bytes at the worst, over a quarter of the memory (%d)", mb, worst, mb<<20/4)
+		}
+		if shard := sum * p.Life * cdrMaxEntry / cdr.Shards; shard >= binrpc.MaxReply/2 {
+			t.Errorf("%d MB: a dump of one table is %d bytes", mb, shard)
+		}
+		if (mb < 128) != (p.Life == 60) || mb >= 128 && p.Life != cdrQueueLife {
+			t.Errorf("%d MB: the life of an entry is %d s", mb, p.Life)
+		}
+		t.Logf("%4d MB: %d + %d + %d + %d = %d a second, %d s", mb, p.Trust, p.Pre, p.Strang, p.Maint, sum, p.Life)
+	}
+	if p := cdrPlanFor(1024, early); p.Trust != cdrCapTrust || p.Pre != cdrCapPre || p.Strang != cdrCapStrang || p.Maint != cdrCapMaint {
+		t.Errorf("a large memory does not have the whole budget: %+v", p)
+	}
 	if cdrCapTrust != 250 || cdrCapPre != 25 || cdrCapStrang != 10 {
-		t.Fatalf("the budgets are %d, %d and %d", cdrCapTrust, cdrCapPre, cdrCapStrang)
+		t.Errorf("the budgets are %d, %d and %d", cdrCapTrust, cdrCapPre, cdrCapStrang)
 	}
-	rate := cdrCapTrust + cdrCapPre + cdrCapStrang
-	perShard := rate * cdrQueueLife * cdrMaxEntry / cdr.Shards
-	if perShard >= binrpc.MaxReply/2 {
-		t.Fatalf("%d records a second x %d s x %d bytes / %d tables = %d, not under %d", rate, cdrQueueLife, cdrMaxEntry, cdr.Shards, perShard, binrpc.MaxReply/2)
+	// the script says the same
+	c := base()
+	c.Security.Limits.SharedMemoryMB = 64
+	f := mustRender(t, c)
+	p := cdrPlanFor(64, 0)
+	_ = p
+	cfg := f["kamailio.cfg"]
+	m := regexp.MustCompile(`cdrdone=>size=12;autoexpire=([0-9]+);`).FindStringSubmatch(cfg)
+	if m == nil {
+		t.Fatal("no cdrdone")
 	}
-	// the whole queue is in shared memory too: at the worst a quarter of the default size, with what a table's cell costs
-	if whole := rate * cdrQueueLife * (cdrMaxEntry + 100); whole >= config.DefaultSharedMemory<<20/4 {
-		t.Fatalf("the whole queue is %d bytes of shared memory", whole)
+	done, _ := strconv.Atoi(m[1])
+	p = cdrPlanFor(64, done-120)
+	if !strings.Contains(cfg, fmt.Sprintf(`"cdrq0=>size=11;autoexpire=%d;"`, p.Life)) || p.Life != 60 {
+		t.Errorf("the life of an entry at 64 MB is not %d s", p.Life)
 	}
-	f := mustRender(t, base())
+	for _, want := range []string{fmt.Sprintf("$var(cdr_cap) = %d;", p.Trust), fmt.Sprintf("$var(cdr_cap) = %d;", p.Pre), fmt.Sprintf("$var(cdr_cap) = %d;", p.Strang), fmt.Sprintf("$var(cdr_cap) = %d;", p.Maint)} {
+		if !strings.Contains(cdrRoute(t, f, "CDR_PUT"), want) || !strings.Contains(cdrRoute(t, f, "CDR_OVER"), want) {
+			t.Errorf("%q is not in the budgets of the script", want)
+		}
+	}
+	f = mustRender(t, base())
+	if !strings.Contains(cdrRoute(t, f, "CDR_PUT"), fmt.Sprintf("$var(cdr_cap) = %d;", cdrPlanFor(config.DefaultSharedMemory, done-120).Trust)) {
+		t.Error("the default memory has another budget")
+	}
+	f = mustRender(t, base())
 	for _, n := range []string{"CDR_HEX64", "CDR_HEX96", "CDR_HEX128"} {
 		cdrRoute(t, f, n)
 	}
@@ -113,7 +157,7 @@ func TestTheQueueIsShardedByTheIdentifier(t *testing.T) {
 	f := mustRender(t, base())
 	cfg := f["kamailio.cfg"]
 	for _, name := range cdr.QueueTables() {
-		if !strings.Contains(cfg, `"`+name+`=>size=11;autoexpire=120;"`) {
+		if !strings.Contains(cfg, `"`+name+`=>size=11;autoexpire=`+strconv.Itoa(cdrQueueLife)+`;"`) {
 			t.Errorf("table %s is not defined as small and short lived", name)
 		}
 		if !strings.Contains(cdrRoute(t, f, "CDR_PUT"), "$sht("+name+"=>$var(cdr_id)) = $var(cdr_val);") {

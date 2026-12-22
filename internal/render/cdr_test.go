@@ -4,7 +4,9 @@ package render
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,7 +172,10 @@ func TestTheQueueIsBoundedAndRateLimited(t *testing.T) {
 		t.Error("the queue has no lifetime")
 	}
 	body := cdrRoute(t, f, "CDR_PUT")
-	for _, want := range []string{"$var(cdr_cap) = 250;", "$var(cdr_cap) = 25;", "$var(cdr_cap) = 10;", `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
+	pm := regexp.MustCompile(`cdrdone=>size=12;autoexpire=([0-9]+);`).FindStringSubmatch(f["kamailio.cfg"])
+	done, _ := strconv.Atoi(pm[1])
+	pl := cdrPlanFor(config.DefaultSharedMemory, done-120)
+	for _, want := range []string{fmt.Sprintf("$var(cdr_cap) = %d;", pl.Trust), fmt.Sprintf("$var(cdr_cap) = %d;", pl.Pre), fmt.Sprintf("$var(cdr_cap) = %d;", pl.Strang), `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no %q in route[CDR_PUT]", want)
 		}
@@ -230,7 +235,7 @@ func TestARecordOverItsBudgetLeavesNoMarkAndTheIDHasTheBranch(t *testing.T) {
 	if mark < 0 || over < 0 || mark < over {
 		t.Errorf("the mark is set at %d, before the budget is checked at %d", mark, over)
 	}
-	if !strings.Contains(cdrRoute(t, f, "CDR_HEAD"), `$cs + "|" + $via0(branch)`) {
+	if !strings.Contains(cdrRoute(t, f, "CDR_ID"), `$cs + "|" + $via0(branch)`) {
 		t.Error("the id does not hold the branch")
 	}
 }

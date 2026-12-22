@@ -805,6 +805,9 @@ route[MAINT] {
 	if ($var(mcode) == 503) {
 		append_to_reply("Retry-After: 60\r\n");
 	}
+{{- if .CDR}}
+	$var(cdr_maint) = 1;
+{{- end}}
 	sl_send_reply("$var(mcode)", "$var(mreason)");
 	exit;
 }
@@ -2880,7 +2883,7 @@ route[LATE_REPLY] {
 		$var(fkk) = $(ci{s.md5});
 		$var(fkw) = $sht(forkwin=>$var(fkk));
 		route(FORK_SRC);
-		if ($var(fkw) != $null && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+		if ($var(fkw) != $null && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
 			route(FORK_SRC);
 			if ($var(fksrc) == 1) {
 				$var(fkb2) = $var(fkk) + "|" + $tt;
@@ -3368,6 +3371,11 @@ route[FORK_LOSER] {
 	if ($var(fkv) =~ "[\"\\\r\n]") {
 		xlog("L_ERR", "fork: the answer of a branch that lost holds a character that cannot be sent back, so the call it made is not ended\n");
 		return;
+	}
+	# The BYE below has the call's Call-ID: event_route[tm:local-request] must know it is the loser's, whichever way the answer came here.
+	if ($ft != $tt) {
+		$var(fkb2) = $(ci{s.md5}) + "|" + $tt;
+		$sht(forkbye=>$var(fkb2)) = 1;
 	}
 	$var(fkh) = "From: <" + $fu + ">;tag=" + $ft + "\\r\\nTo: <" + $tu + ">;tag=" + $tt + "\\r\\nCall-ID: " + $ci + "\\r\\nMax-Forwards: 70\\r\\nCSeq: ";
 	$var(fkq) = $(cs{s.int}) + 1;
@@ -4061,8 +4069,9 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
 	if c.CDR.On() {
-		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter)
-		d.CDRRoutes = cdrRoutes(c, d.MaxCall, c.EmergencyDialed(), d.Preempt)
+		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)
+		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan)
+		d.CDRRoutes = cdrRoutes(c, d.MaxCall, c.EmergencyDialed(), d.Preempt, plan)
 	}
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {

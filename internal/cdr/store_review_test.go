@@ -36,7 +36,7 @@ func closedFiles(t *testing.T, dir string) int {
 }
 
 // M4: at most MaxReaders readers at once; the others are told the store is busy at once.
-func TestOnlyTwoReadersAtOnceAndTheOthersAreToldBusy(t *testing.T) {
+func TestOnlyMaxReadersAtOnceAndTheOthersAreToldBusy(t *testing.T) {
 	s := openT(t, Options{})
 	fill(t, s, 3)
 	for i := 0; i < MaxReaders; i++ {
@@ -269,4 +269,52 @@ func TestSetLimitsChangesWhatPruneKeeps(t *testing.T) {
 		t.Fatal("the new retention was not used")
 	}
 	_ = fmt.Sprint()
+}
+
+// L5: a page or an export (heavy) cannot take the place that a lookup keeps, and one actor has one heavy read at a time.
+func TestAHeavyReadCannotTakeTheLastPlaceAndAnActorHasOne(t *testing.T) {
+	s := openT(t, Options{})
+	fill(t, s, 3)
+	bg := context.Background()
+	_, r1, err := acquire(WithActor(bg, "a"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r1()
+	if _, _, err := acquire(WithActor(bg, "a"), true); !errors.Is(err, ErrBusy) {
+		t.Errorf("a second heavy read of one actor: %v", err)
+	}
+	if _, rel, err := acquire(WithActor(bg, "a"), false); err != nil {
+		t.Errorf("a lookup of the same actor: %v", err)
+	} else {
+		rel()
+	}
+	_, r2, err := acquire(WithActor(bg, "b"), true)
+	if err != nil {
+		t.Fatalf("another actor's heavy read: %v", err)
+	}
+	defer r2()
+	if _, _, err := acquire(WithActor(bg, "c"), true); !errors.Is(err, ErrBusy) {
+		t.Errorf("a heavy read over MaxHeavy: %v", err)
+	}
+	if _, found, err := GetAll(bg, []*Store{s}, rec(1).ID); err != nil || !found {
+		t.Errorf("a lookup while the heavy places are taken: %v %v", found, err)
+	}
+	if MaxHeavy >= MaxReaders {
+		t.Fatal("no place is kept for a lookup")
+	}
+}
+
+func TestTheActorOfAReadIsFreedWhenItEnds(t *testing.T) {
+	s := openT(t, Options{})
+	fill(t, s, 3)
+	ctx := WithActor(context.Background(), "alice")
+	for i := 0; i < 3; i++ {
+		if _, err := QueryAll(ctx, []*Store{s}, Filter{}, "", 10); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+	if ActorOf(ctx) != "alice" || ActorOf(context.Background()) != "" {
+		t.Fatal("the actor is not kept in the context")
+	}
 }

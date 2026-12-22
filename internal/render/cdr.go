@@ -25,6 +25,8 @@ const (
 	cdrCapTrust  = 250 // records a second of calls that were admitted (they reached a trunk or have a dialog)
 	cdrCapPre    = 25  // records a second of calls refused before their dialog to a source that is trusted
 	cdrCapStrang = 10  // records a second of refused calls from sources that are not trusted: a flood cannot fill the store
+	cdrCapMaint  = 50  // records a second of calls refused while the SBC is quiesced (from sources that are trusted): a planned quiesce is not a loss
+	cdrDoneCell  = 140 // bytes of shared memory for an entry of the table of the calls that have a record (the key, the cell and the allocator's header)
 
 	cdrCapText   = 64  // source bytes of a number, name or reason in a record (hexadecimal in the value: twice as many characters)
 	cdrCapDU     = 96  // source bytes of the URI a call was sent to
@@ -34,14 +36,39 @@ const (
 	cdrMaxEntry = 60 + 2*cdrCapText + 8 + 17 + 8 + 45 + 5 + 4 + 1 + 24 + 2*cdrCapDU + 2*cdrCapCallID + 2*cdrCapText*7 + 24 + 64
 )
 
+// cdrPlan is the budgets of the records and the life of a value in the queue for a size of shared memory.
+type cdrPlan struct {
+	Life                      int // seconds a value waits in the queue
+	Trust, Pre, Strang, Maint int // records a second of each class
+}
+
+// cdrPlanFor derives the budgets from the shared memory (shmMB) of the signalling service, which the queue and the table of the calls that have a record share with
+// everything else: at the worst (every value as long as it can be, the whole budget used, for the whole life of a value) they are a quarter of it. With 1 GB or more the
+// budgets are the whole of cdrCap*; with less they are cut in the same proportions, and below 128 MB a value waits 60 seconds and not 120.
+func cdrPlanFor(shmMB, earlySec int) cdrPlan {
+	p := cdrPlan{Life: cdrQueueLife, Trust: cdrCapTrust, Pre: cdrCapPre, Strang: cdrCapStrang, Maint: cdrCapMaint}
+	if shmMB < 128 {
+		p.Life = 60
+	}
+	perRecord := p.Life*(cdrMaxEntry+160) + (earlySec+120)*cdrDoneCell
+	rate := shmMB << 20 / 4 / perRecord
+	full := cdrCapTrust + cdrCapPre + cdrCapStrang + cdrCapMaint
+	if rate >= full {
+		return p
+	}
+	cut := func(c int) int { return max(1, c*rate/full) }
+	p.Trust, p.Pre, p.Strang, p.Maint = cut(cdrCapTrust), cut(cdrCapPre), cut(cdrCapStrang), cut(cdrCapMaint)
+	return p
+}
+
 // cdrHead is the tables of the records.
-func cdrHead(earlySec, slotAfter int) string {
+func cdrHead(earlySec, slotAfter int, plan cdrPlan) string {
 	var b strings.Builder
 	b.WriteString("# The call detail records (docs/CDR.md): the queue the CDR service reads, the calls that already have theirs, the rate of records, and what a call that is\n")
 	b.WriteString("# answered keeps for its record (not replicated: the dialog's variables are, and a node that takes a call over rebuilds it from them).\n")
 	// the queue is cdr.Shards small tables (a dump of the control socket must fit one reply); a table of 2048 slots costs a few tens of KB
 	for _, t := range cdr.QueueTables() {
-		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"%s=>size=11;autoexpire=%d;\")\n", t, cdrQueueLife)
+		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"%s=>size=11;autoexpire=%d;\")\n", t, plan.Life)
 	}
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrdone=>size=12;autoexpire=%d;\")\n", earlySec+120)
 	b.WriteString("modparam(\"htable\", \"htable\", \"cdrrate=>size=8;autoexpire=3;\")\n")
@@ -50,8 +77,8 @@ func cdrHead(earlySec, slotAfter int) string {
 }
 
 // cdrCapSet is the lines that set $var(cdr_cap), the budget of the class in $var(cdr_class), indented by ind.
-func cdrCapSet(ind string) string {
-	return fmt.Sprintf("%[1]s$var(cdr_cap) = %[2]d;\n%[1]sif ($var(cdr_class) == \"p\") {\n%[1]s\t$var(cdr_cap) = %[3]d;\n%[1]s}\n%[1]sif ($var(cdr_class) == \"u\") {\n%[1]s\t$var(cdr_cap) = %[4]d;\n%[1]s}\n", ind, cdrCapTrust, cdrCapPre, cdrCapStrang)
+func cdrCapSet(ind string, p cdrPlan) string {
+	return fmt.Sprintf("%[1]s$var(cdr_cap) = %[2]d;\n%[1]sif ($var(cdr_class) == \"p\") {\n%[1]s\t$var(cdr_cap) = %[3]d;\n%[1]s}\n%[1]sif ($var(cdr_class) == \"u\") {\n%[1]s\t$var(cdr_cap) = %[4]d;\n%[1]s}\n%[1]sif ($var(cdr_class) == \"m\") {\n%[1]s\t$var(cdr_cap) = %[5]d;\n%[1]s}\n", ind, p.Trust, p.Pre, p.Strang, p.Maint)
 }
 
 // cdrShardPut is the lines that put $var(cdr_val) into the table of the queue that the first character of the identifier names (an identifier is hexadecimal; any
@@ -84,7 +111,7 @@ func privateHost(h string) bool {
 }
 
 // cdrRoutes is the routes of the records. maxCall is the longest an answered call lasts (seconds); numbers are the numbers that are emergency numbers when dialled.
-func cdrRoutes(c config.Config, maxCall int, numbers []string, preempt bool) string {
+func cdrRoutes(c config.Config, maxCall int, numbers []string, preempt bool, plan cdrPlan) string {
 	var b strings.Builder
 	b.WriteString(`
 # ---- Call detail records (docs/CDR.md) ----
@@ -96,6 +123,8 @@ route[CDR_ENTRY] {
 	$var(cdr_emk) = "-";
 	$var(cdr_oru) = "";
 	$var(cdr_t0) = $Ts;
+	$var(cdr_maint) = 0;
+	$var(trunkid) = "";
 	if (is_method("INVITE") && !has_totag()) {
 		if ($rU != $null) {
 			$var(cdr_oru) = $rU;
@@ -197,6 +226,11 @@ route[CDR_HEAD] {
 	$var(cdr_s) = $var(cdr_ing);
 	route(CDR_HEX64);
 	$var(cdr_h) = $var(cdr_h) + "|" + $var(cdr_hx);
+	route(CDR_ID);
+}
+
+# route[CDR_ID]: the call's identifier in $var(cdr_id): the Call-ID, the From tag, the CSeq and the branch of the INVITE, as a digest.
+route[CDR_ID] {
 	$var(cdr_k) = $ci + "|" + $ft + "|" + $cs + "|" + $via0(branch);
 	$var(cdr_id) = $(var(cdr_k){s.md5}{s.substr,0,24});
 }
@@ -231,7 +265,7 @@ route[CDR_PUT] {
 	$var(cdr_n) = $shtinc(cdrrate=>$var(cdr_rk));
 	sht_unlock("cdrrate=>$var(cdr_rk)");
 `)
-	b.WriteString(cdrCapSet("\t"))
+	b.WriteString(cdrCapSet("\t", plan))
 	b.WriteString(`	if ($var(cdr_n) > $var(cdr_cap)) {
 		sht_unlock("cdrdone=>$var(cdr_id)");
 		$var(sk) = "cdr_dropped";
@@ -264,9 +298,14 @@ route[CDR_OVER] {
 	$var(cdr_rk) = $var(cdr_class) + ":" + $Ts;
 	$var(cdr_n) = $sht(cdrrate=>$var(cdr_rk));
 `)
-	b.WriteString(cdrCapSet("\t"))
+	b.WriteString(cdrCapSet("\t", plan))
 	b.WriteString(`	if ($var(cdr_n) != $null && $var(cdr_n) >= $var(cdr_cap)) {
 		$var(cdr_over) = 1;
+		# an INVITE sent again, of a refusal that has its record: nothing is lost, and nothing is counted
+		route(CDR_ID);
+		if ($sht(cdrdone=>$var(cdr_id)) != $null) {
+			$var(cdr_over) = 2;
+		}
 	}
 }
 
@@ -297,17 +336,22 @@ route[CDR_SL] {
 		route(SRC_TRUSTED);
 		if ($var(trusted) != 1) {
 			$var(cdr_class) = "u";
+		} else if ($var(cdr_maint) == 1) {
+			$var(cdr_class) = "m";
 		}
 		route(CDR_OVER);
-		if ($var(cdr_over) == 1) {
-			$var(sk) = "cdr_dropped";
-			route(STAT_INC);
+		if ($var(cdr_over) > 0) {
+			if ($var(cdr_over) == 1) {
+				$var(sk) = "cdr_dropped";
+				route(STAT_INC);
+			}
 			return;
 		}
+		$var(cdr_tid) = $var(trunkid);
 		route(CDR_HEAD);
 		$var(cdr_tr) = "-";
 		$var(cdr_du) = "";
-		$var(cdr_out) = "";
+		$var(cdr_out) = $var(trunkid);
 		$var(cdr_rec) = 0;
 	}
 	route(CDR_UNANSWERED);
@@ -485,6 +529,9 @@ route[CDR_LOCAL] {
 // slReply finds an answer the script gives itself, with its status and reason as text (they may name a variable).
 var slReply = regexp.MustCompile(`(?m)^([ \t]*)sl_send_reply\("([^"\n]*)", "([^"\n]*)"\);$`)
 
+// onePV is a pseudo-variable and nothing else: $var(name), $T_reply_code, $rs.
+var onePV = regexp.MustCompile(`^\$[A-Za-z_]+(\([A-Za-z0-9_]+\))?$`)
+
 // slError finds the answer the script lets Kamailio choose for an internal error.
 var slError = regexp.MustCompile(`(?m)^([ \t]*)sl_reply_error\(\);$`)
 
@@ -494,11 +541,11 @@ func cdrRefusals(script string) string {
 	return slReply.ReplaceAllStringFunc(script, func(m string) string {
 		p := slReply.FindStringSubmatch(m)
 		c, r := `"`+p[2]+`"`, `"`+p[3]+`"`
-		// a status or a reason that names a variable is read from it, not stored as the text of its name
-		if strings.HasPrefix(p[2], "$") {
+		// a status or a reason that is exactly one pseudo-variable is read from it; anything else (text, or text with variables in it) stays a string of the script
+		if onePV.MatchString(p[2]) {
 			c = `"" + ` + p[2]
 		}
-		if strings.HasPrefix(p[3], "$") {
+		if onePV.MatchString(p[3]) {
 			r = p[3]
 		}
 		return fmt.Sprintf("%[1]s$var(cdr_c) = %[2]s;\n%[1]s$var(cdr_r) = %[3]s;\n%[1]sroute(CDR_SL);\n%[4]s", p[1], c, r, m)

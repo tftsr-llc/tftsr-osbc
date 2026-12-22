@@ -35,6 +35,7 @@ history in the web interface. There were no records before. Design and operation
   or open pipes; a torn tail that cannot be cut is rotated; hourly pruning of the peer copy and closing of a stale open file; the export of records is never left
   out of the audit log and is refused when it cannot be recorded; the service asks the control socket for two commands only and does not see the secrets' directories.
 - The queue is 16 tables (`cdrq0` to `cdrqf`, by the id) drained one at a time, so the budgets are 250 / 25 / 10 a second with every dump under half of a reply.
+- Second review: the fork loser's BYE is marked in `FORK_LOSER` (both reply paths); budgets derived from `shared_memory_mb` (and 60 s life below 128 MB); a class for maintenance refusals; refusals after routing keep their trunk; a record of an unknown kind is skipped by the receiver and not the whole batch; `Since` tells a record once; one place kept for a lookup and one heavy read for each login.
 - Docs: `CDR.md`, `API.md`, `ALARMS.md`, `CONFIG.md`, `GUI.md`, `HA-REPLICATION.md`, `ROADMAP.md`, `PARITY-MATRIX.md`.
 
 ## Testing Needed

@@ -287,7 +287,7 @@ Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/sta
 missing or older than two minutes only `cdr.status.unknown` is decided. A call is never held up by any of them.
 
 - `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes; after that they are lost. Ends when a write works again.
-- `cdr.records.lost` (major): the signalling service dropped records because more calls were refused in a second than a record budget allows (`cdr_dropped`), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
+- `cdr.records.lost` (major): the signalling service dropped records because more calls ended or were refused in a second than a record budget allows (`cdr_dropped`; the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
 
 ## Logins and users
 

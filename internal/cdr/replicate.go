@@ -23,6 +23,7 @@ func (s *Store) Since(endUnix int64, max int) ([]Record, error) {
 		return nil, nil
 	}
 	var out []Record
+	held := map[string]bool{}      // a record twice in the files (a write that could not be cut back, then written again) is told once
 	for _, fi := range s.files() { // oldest first, the open file last
 		if !fi.open && fi.max < endUnix {
 			continue
@@ -33,7 +34,8 @@ func (s *Store) Since(endUnix int64, max int) ([]Record, error) {
 		}
 		var part []Record
 		if _, err := s.scan(fi, func(r Record) bool {
-			if r.EndTime.Unix() >= endUnix {
+			if r.EndTime.Unix() >= endUnix && !held[r.ID] {
+				held[r.ID] = true
 				part = append(part, r)
 			}
 			return true
@@ -118,8 +120,8 @@ func validPeer(r Record, peer string) (Record, error) {
 	return r, nil
 }
 
-// AdoptPeer takes a batch of records from the other node of the pair into this (the peer) store, marking each with the node it came from. A batch with one
-// record that is not right is refused whole: it was not made by this software.
+// AdoptPeer takes a batch of records from the other node of the pair into this (the peer) store, marking each with the node it came from. A record that is not right
+// (it was not made by this software, or by a newer one) is skipped and counted (PeerSkipped); the rest of the batch is taken.
 func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
 	if len(recs) > MaxBatchRecords {
 		return 0, errors.New("cdr: the batch of the peer is larger than a batch may be")
@@ -128,9 +130,14 @@ func (s *Store) AdoptPeer(recs []Record, peerNode string) (int, error) {
 	for _, r := range recs {
 		v, err := validPeer(r, peerNode)
 		if err != nil {
-			return 0, err
+			// a record this version does not understand (a direction or a cause a newer node knows): skipped and counted, so that it does not hold the others back
+			s.peerSkipped.Add(1)
+			continue
 		}
 		out = append(out, v)
 	}
 	return s.Append(out)
 }
+
+// PeerSkipped is how many records of the other node AdoptPeer has skipped since this store was opened.
+func (s *Store) PeerSkipped() uint64 { return s.peerSkipped.Load() }
