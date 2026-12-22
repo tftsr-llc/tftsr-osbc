@@ -70,6 +70,34 @@ func newStandbyGate(role func() (string, error)) func() bool {
 	}
 }
 
+// roleMemory is how long a node that said it is the standby is taken for one when its role is not known: its HA service starts again (to take new settings, after a
+// hand-over), and a change of the shared configuration made in those seconds would be lost to the active node's.
+const roleMemory = 30 * time.Second
+
+// rememberStandby gives the role as read says it, and the gate of the standby that also remembers it for roleMemory. The gate knows what either was last told.
+func rememberStandby(read func() (string, error), now func() time.Time) (role func() (string, error), gate func() bool) {
+	var mu sync.Mutex
+	var at time.Time // when it was last the standby; zero: what was last known is another role
+	role = func() (string, error) {
+		r, err := read()
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err == nil && r == "standby":
+			at = now()
+		case err == nil && r != "unknown" && r != "":
+			at = time.Time{}
+		}
+		return r, err
+	}
+	return role, func() bool {
+		_, _ = role()
+		mu.Lock()
+		defer mu.Unlock()
+		return !at.IsZero() && now().Sub(at) < roleMemory
+	}
+}
+
 // adoptAlarmState is what the standby does with the alarm state the active node tells it: the document is read strictly (no unknown field, nothing after it)
 // and the engine checks what it says. Every refusal begins "alarm: " so that it is told to the active node as it is.
 func adoptAlarmState(eng *alarm.Engine) func(doc []byte) error {
@@ -225,15 +253,14 @@ func adoptPeerCDRs(st *cdr.Store, peer string) func(recs []cdr.Record) error {
 func settingsTeller(whileSettled func(config.Config, func()) bool, role func() (string, error), ask func(ctx context.Context, sum string) (bool, error)) func(context.Context, config.Config, string) (bool, error) {
 	return func(ctx context.Context, run config.Config, sum string) (done bool, err error) {
 		ran := whileSettled(run, func() {
-			var re *ha.SyncRefused
-			if done, err = ask(ctx, sum); done || errors.As(err, &re) {
-				return // it runs on them, or it said no: the role stays
+			if done, err = ask(ctx, sum); done || (err != nil && !errors.Is(err, ha.ErrOutcomeUnknown)) {
+				return // it runs on them, or it said no, or it was never asked: the role stays
 			}
 			// asked, or asked with no answer
 			t := time.NewTicker(100 * time.Millisecond)
 			defer t.Stop()
 			for end := time.Now().Add(ha.SettingsHold); time.Now().Before(end); {
-				if r, rerr := role(); rerr == nil && r != "active" {
+				if r, rerr := role(); rerr == nil && r == "standby" { // "unknown" is a service that starts again
 					return
 				}
 				select {
@@ -297,8 +324,8 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	o.uidOf = func(string) (int, error) { return uid, nil } // the user that was checked is the one that is trusted from here on
-	role := newReplicationRole(o)
-	cs.SetStandby(newStandbyGate(role))
+	role, standby := rememberStandby(newReplicationRole(o), time.Now)
+	cs.SetStandby(standby)
 	var wg sync.WaitGroup
 	snd := &replica.Sender{
 		Running: cs.Running, Role: role, Now: time.Now, Logf: o.logf, Release: buildinfo.Version,
@@ -308,12 +335,30 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
+		cs.SetHASettingsCheck(func(run config.Config) error {
+			rt, err := ha.RuntimeFrom(run)
+			if err != nil {
+				return err
+			}
+			sum, err := rt.Sum()
+			if err != nil {
+				return err
+			}
+			runs, err := ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
+			if err != nil {
+				return errors.New("the HA service of this node did not say which settings it runs on")
+			}
+			if !runs {
+				return errors.New("the HA service of this node still runs on the settings of before: try again when the role has moved (the alarm ha.settings.pending gives the reason if it does not)")
+			}
+			return nil
+		})
 		snd.Settings = settingsTeller(cs.WhileSettled, role, func(ctx context.Context, sum string) (bool, error) { return ha.AskSettings(ctx, o.ctlSock, uid, sum) })
 	}
 	cs.SetRelease(buildinfo.Version)
 	if o.auth != nil {
 		snd.Auth = authSource(o.auth)
-		o.auth.SetStandby(newStandbyGate(role))
+		o.auth.SetStandby(standby)
 		cs.SetAuthAdopter(adoptAuthState(o.auth, o.record, o.logf))
 	}
 	if o.maint != nil {

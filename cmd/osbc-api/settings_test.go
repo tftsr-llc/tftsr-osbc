@@ -45,3 +45,55 @@ func TestNoCommitIsLetInUntilTheRoleHasMovedForNewSettings(t *testing.T) {
 		t.Errorf("%v %v", done, err)
 	}
 }
+
+func TestTheHoldEndsOnlyWhenTheNodeIsTheStandbyAndNotForACallThatWasNeverMade(t *testing.T) {
+	while := func(_ config.Config, f func()) bool { f(); return true }
+	n := 0
+	role := func() (string, error) { // the service ends and starts again: for a moment nobody knows the role
+		if n++; n < 4 {
+			return "unknown", nil
+		}
+		return "standby", nil
+	}
+	tell := settingsTeller(while, role, func(context.Context, string) (bool, error) { return false, ha.ErrOutcomeUnknown })
+	if _, err := tell(context.Background(), config.Config{}, "x"); !errors.Is(err, ha.ErrOutcomeUnknown) || n != 4 {
+		t.Errorf("%v after %d", err, n)
+	}
+	n = 0
+	tell = settingsTeller(while, role, func(context.Context, string) (bool, error) { return false, errors.New("no such socket") })
+	if _, err := tell(context.Background(), config.Config{}, "x"); err == nil || n != 0 {
+		t.Errorf("%v, waited %d", err, n)
+	}
+}
+
+// The HA service of a node that has just handed over starts again, and its role is unknown for some seconds: it is still the standby, or a commit made then is lost.
+func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
+	now := time.Unix(1000, 0)
+	r, rerr := "standby", error(nil)
+	role, gate := rememberStandby(func() (string, error) { return r, rerr }, func() time.Time { return now })
+	if !gate() {
+		t.Fatal("standby")
+	}
+	r = "unknown"
+	now = now.Add(5 * time.Second)
+	if !gate() {
+		t.Error("forgotten at once")
+	}
+	r, rerr = "", errors.New("no file")
+	if !gate() {
+		t.Error("forgotten at once with no file")
+	}
+	if got, err := role(); got != "" || err == nil {
+		t.Errorf("the role itself is not made up: %q %v", got, err)
+	}
+	now = now.Add(roleMemory)
+	if gate() {
+		t.Error("never forgotten: a node whose HA service is gone could not be configured")
+	}
+	r, rerr = "active", nil
+	_ = gate()
+	r = "unknown"
+	if gate() {
+		t.Error("an active node is not the standby")
+	}
+}

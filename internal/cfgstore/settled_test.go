@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 func TestTheStoreIsSettledOnlyWhenNoChangeIsBeingMadeOrWaits(t *testing.T) {
@@ -99,5 +101,52 @@ func TestATimingTheTwoNodesCouldNotRunSideBySideIsRefused(t *testing.T) {
 	}
 	if _, err := s.Rollback("a", 1); err != nil { // 500/3000 again, from 100/3000
 		t.Error(err)
+	}
+}
+
+// Two steps that are each small enough are one big one for a node that has not taken the first: the second waits for it.
+func TestATimingIsNotChangedAgainBeforeTheHAServiceRunsOnTheLastOne(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store"), &fakeApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := errors.New("the HA service still runs on the settings of before")
+	asked := 0
+	s.SetHASettingsCheck(func(run config.Config) error {
+		asked++
+		if !s.mu.TryLock() {
+			t.Error("asked with the store locked: it may take seconds")
+		} else {
+			s.mu.Unlock()
+		}
+		return taken
+	})
+	commit := func(hb, dead, port int) error {
+		c := pairNode()
+		c.HA.HeartbeatMS, c.HA.DeadMS = hb, dead
+		c.Trunks[0].Port = port
+		rev, err := s.SetCandidate("a", s.CandidateRevision(), c)
+		if err != nil {
+			return err
+		}
+		_, err = s.Commit("a", rev, 0)
+		return err
+	}
+	if err := commit(500, 3000, 5060); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(500, 3000, 5061); err != nil || asked != 0 {
+		t.Fatalf("a change of something else: %v, asked %d", err, asked)
+	}
+	if err := commit(100, 3000, 5061); !errors.Is(err, ErrInvalid) || !errors.Is(err, taken) {
+		t.Fatalf("%v", err)
+	}
+	taken = nil
+	if err := commit(100, 3000, 5061); err != nil {
+		t.Fatal(err)
+	}
+	taken = errors.New("not yet")
+	if _, err := s.Rollback("a", 1); !errors.Is(err, taken) {
+		t.Fatalf("%v", err)
 	}
 }

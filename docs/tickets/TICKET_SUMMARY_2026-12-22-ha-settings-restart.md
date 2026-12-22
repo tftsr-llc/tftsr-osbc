@@ -32,7 +32,10 @@ A commit on the active node that changed the `ha` section restarted `osbc-ha` in
 
 First round: six findings, all fixed with a test each: endless hand-overs to a peer that cannot take the addresses, "done" answered before the file was read, a lone active node that restarted into no active node, heartbeat timing that differs between the nodes (partly older than this change), a commit between the word and the hand-over, and logging under the lock the heartbeats use.
 
+Second round: eight findings, all fixed with a test each: two small steps of the timing that were one big one for a node still on the first, a role handed to a standby about to restart, new heartbeat addresses that were never taken, a commit accepted while the role was unknown, a hold shorter than a slow release, a "done" that outlived its settings, an alarm that blamed the wrong node, and commits held for a socket that did not answer.
+
 ## Known limits
 
 - A manual stop, an operator's switchover or a failover in the seconds between a commit and its acknowledgement still gives the role to a node with the earlier configuration.
+- After a restart by hand while the peer is away, a peer that comes back with a timing more than one step apart can be taken for dead, or take this node for dead.
 - With the peer gone for good, new settings need `systemctl restart osbc-ha`.

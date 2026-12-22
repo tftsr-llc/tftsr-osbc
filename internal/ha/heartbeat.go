@@ -295,6 +295,13 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 	return nil
 }
 
+// PeerEpoch is the epoch of the peer's process as this node holds it (0: none heard): another one means that the peer's service started again.
+func (t *Tracker) PeerEpoch() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peerEpoch
+}
+
 func (t *Tracker) anyLive(now time.Time) bool {
 	for _, s := range t.paths {
 		if s.live && now.Sub(s.at) <= t.dead {

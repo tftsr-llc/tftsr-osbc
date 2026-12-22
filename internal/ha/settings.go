@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -37,8 +39,8 @@ const (
 	// settingsStand is how long a request for a hand-over for settings stands: it is carried out by the next step (at most MaxHeartbeatMS away) or not at all.
 	// The management service holds commits back that long (SettingsHold), so that none is made on a node that is about to give the role away.
 	settingsStand = 8 * time.Second
-	// SettingsHold is how long after "asked" the role may still move for it.
-	SettingsHold = settingsStand + 2*time.Second
+	// SettingsHold is how long after "asked" the role may still move for it: the last step that takes the request may need all the time a release has.
+	SettingsHold = settingsStand + stopTime + 2*time.Second
 )
 
 // Sum identifies the settings: the SHA-256 of the file the service reads.
@@ -49,6 +51,21 @@ func (r Runtime) Sum() (string, error) {
 	}
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:]), nil
+}
+
+// samePaths says whether two settings reach the peer the same way.
+func samePaths(a, b Runtime) bool { return a.Link == b.Link && a.Second == b.Second }
+
+// sameShared says whether two settings agree in what is the same on both nodes of the pair (config.SharedHA; the interface of an address is the node's own).
+func sameShared(a, b Runtime) bool {
+	vips := func(r Runtime) (out []netip.Prefix) {
+		for _, v := range r.HolderVIPs() {
+			out = append(out, v.Prefix)
+		}
+		return out
+	}
+	return a.Gateway == b.Gateway && a.PolicyName == b.PolicyName && a.HeartbeatMS == b.HeartbeatMS && a.DeadMS == b.DeadMS &&
+		(a.ManagementVIP == nil) == (b.ManagementVIP == nil) && slices.Equal(vips(a), vips(b))
 }
 
 // Settings watches the file of the settings for a change. It is used by the goroutine of Step.
@@ -87,10 +104,10 @@ func (s *Settings) Look(n *Node) bool {
 	}
 	s.lastErr = ""
 	if sum == loaded {
-		n.settingsWaiting("", loaded, now)
+		n.settingsWaiting("", loaded, false, false, now)
 		return false
 	}
-	since := n.settingsWaiting(sum, loaded, now)
+	since := n.settingsWaiting(sum, loaded, !samePaths(rt, s.Loaded), !sameShared(rt, s.Loaded), now)
 	return n.restartForSettings(now, since)
 }
 
@@ -111,12 +128,14 @@ func (n *Node) dropSettingsAskLocked() {
 }
 
 // settingsWaiting keeps which settings wait in the file (none: empty) and which the service runs on, and returns since when some wait.
-func (n *Node) settingsWaiting(sum, loaded string, now time.Time) time.Time {
+func (n *Node) settingsWaiting(sum, loaded string, paths, shared bool, now time.Time) time.Time {
+	epoch := n.peerEpoch()
 	n.mu.Lock()
 	n.setBadSince, n.setLoaded = time.Time{}, loaded
 	if sum != n.setSum {
 		n.dropSettingsAskLocked()
-		n.setFailed, n.setWhy = "", ""
+		n.setFailed, n.setFailure, n.setWhy = "", nil, ""
+		n.setPaths, n.setShared, n.setEpoch = paths, shared, epoch
 	}
 	fresh := sum != "" && n.setSince.IsZero()
 	if sum == "" {
@@ -142,16 +161,31 @@ func (n *Node) restartForSettings(now, since time.Time) bool {
 	return ((p.OnLink || p.OnSecond) && p.Role == Active) || now.Sub(since) >= settingsWait
 }
 
-// settingsTakenBack notes that the hand-over for the settings did not end with an active peer: it is not made again for the same settings by itself, or a peer that
+// peerEpoch is the process of the peer, when what tracks it can say (0: it cannot, or none was heard).
+func (n *Node) peerEpoch() uint64 {
+	if e, ok := n.Peers.(interface{ PeerEpoch() uint64 }); ok {
+		return e.PeerEpoch()
+	}
+	return 0
+}
+
+// switchOnePath says whether the request that stands is for settings that change the heartbeat addresses.
+func (n *Node) switchOnePath() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.setAsk != "" && n.setPaths
+}
+
+// settingsFailed notes that the hand-over for the settings did not end with an active peer, and why: it is not made again for the same settings by itself, or a peer that
 // says it is ready and cannot take the addresses would make this node drop them every few minutes for ever.
-func (n *Node) settingsTakenBack(sum string) {
+func (n *Node) settingsFailed(sum string, why error) {
 	if sum == "" {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.setSum == sum {
-		n.setFailed = sum
+		n.setFailed, n.setFailure = sum, why
 	}
 }
 
@@ -159,7 +193,10 @@ var (
 	errSettingsUnread = errors.New("the settings in the file have not been read yet")
 	errSettingsBad    = errors.New("the file of the settings cannot be read")
 	errSettingsOther  = errors.New("the settings that wait are not the ones of that configuration")
-	errSettingsFailed = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer, then ask for a switchover")
+	errSettingsPeer   = errors.New("the standby has not started again on these settings yet")
+
+	errSettingsNotReleased = errors.New("this node could not release the virtual addresses to hand the role over for these settings: look at the log of osbc-ha, then ask for a switchover")
+	errSettingsNotTaken    = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer, then ask for a switchover")
 )
 
 // settingsAlarm is the detail of the alarm for settings that have waited too long; empty: none.
@@ -178,7 +215,7 @@ func (n *Node) settingsAlarm(now time.Time, seen bool) string {
 	case !seen:
 		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
 	case n.setFailed != "":
-		why = errSettingsFailed.Error()
+		why = n.setFailure.Error()
 	case why == "":
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
 	}
@@ -190,7 +227,7 @@ func (n *Node) settingsAlarm(now time.Time, seen bool) string {
 // settings. Any goroutine may call it.
 func (n *Node) ApplySettings(sum string) (done bool, err error) {
 	now := n.Now()
-	p := n.Peers.Peer(now)
+	p, epoch := n.Peers.Peer(now), n.peerEpoch()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	switch {
@@ -203,9 +240,13 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 	case n.setSum != sum:
 		return false, errSettingsOther
 	case n.setFailed == sum:
-		return false, errSettingsFailed
+		return false, n.setFailure
+	case n.setShared && epoch != 0 && epoch == n.setEpoch:
+		// it says it is ready, but is about to end, and nobody would have the role until it is back
+		n.setWhy = errSettingsPeer.Error()
+		return false, errSettingsPeer
 	}
-	if err := n.askSwitchoverLocked(now, p, settingsStand); err != nil {
+	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setPaths); err != nil {
 		n.setWhy = err.Error()
 		return false, err
 	}
@@ -213,8 +254,24 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 	return false, nil
 }
 
+// RunsOn says whether the service runs on the settings with this sum and no others wait. Any goroutine may call it.
+func (n *Node) RunsOn(sum string) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case !n.setBadSince.IsZero():
+		return false, errSettingsBad
+	case n.setLoaded == "":
+		return false, errSettingsUnread
+	}
+	return n.setSum == "" && n.setLoaded == sum, nil
+}
+
 // ctlSettings starts the request that says the standby holds the configuration whose settings have the sum that follows.
 const ctlSettings = "settings "
+
+// ctlRunsOn starts the question whether the node runs on the settings whose sum follows.
+const ctlRunsOn = "runs-on "
 
 var settingsSumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -222,17 +279,30 @@ var settingsSumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 const (
 	settingsNone  = "none"
 	settingsAsked = "asked"
+	settingsYes   = "yes"
+	settingsNo    = "no"
 )
 
 // settingsNode is a node that takes the word of the management service on its settings.
 type settingsNode interface {
 	ApplySettings(sum string) (done bool, err error)
+	RunsOn(sum string) (bool, error)
 }
 
 // settingsRequest answers a request for the settings; ok says whether it is one.
 func settingsRequest(n any, req string) (answer []byte, ok bool, err error) {
-	sum, is := strings.CutPrefix(req, ctlSettings)
 	sn, can := n.(settingsNode)
+	if sum, is := strings.CutPrefix(req, ctlRunsOn); is && can && settingsSumRe.MatchString(sum) {
+		runs, err := sn.RunsOn(sum)
+		switch {
+		case err != nil:
+			return nil, true, err
+		case runs:
+			return []byte(settingsYes), true, nil
+		}
+		return []byte(settingsNo), true, nil
+	}
+	sum, is := strings.CutPrefix(req, ctlSettings)
 	if !is || !can || !settingsSumRe.MatchString(sum) {
 		return nil, false, nil
 	}
@@ -260,6 +330,24 @@ func AskSettings(ctx context.Context, path string, uid int, sum string) (done bo
 	case settingsNone:
 		return true, nil
 	case settingsAsked:
+		return false, nil
+	}
+	return false, errors.New("ha: the HA service gave an answer that is not one")
+}
+
+// AskRunsOn asks the node whose control socket is at path (served by user uid) whether it runs on the settings with the sum.
+func AskRunsOn(ctx context.Context, path string, uid int, sum string) (bool, error) {
+	if !settingsSumRe.MatchString(sum) {
+		return false, errors.New("ha: that is not the sum of settings")
+	}
+	b, err := LocalCall(ctx, path, uid, []byte(ctlRunsOn+sum), 5*time.Second)
+	if err != nil {
+		return false, err
+	}
+	switch string(b) {
+	case settingsYes:
+		return true, nil
+	case settingsNo:
 		return false, nil
 	}
 	return false, errors.New("ha: the HA service gave an answer that is not one")

@@ -165,3 +165,70 @@ func TestAConfigurationThatIsNotConfirmedIsNotOffered(t *testing.T) {
 		t.Fatalf("%s %v", r.ops(), r.s.Conditions())
 	}
 }
+
+// An apply on the standby takes seconds: the time for it to start again begins when it has answered.
+func TestTheWaitForTheStandbyBeginsWhenItHasAnswered(t *testing.T) {
+	r, c, _ := settingsSender(t)
+	r.answer = func(op string) ([]byte, error) {
+		if op == "apply" {
+			r.now = r.now.Add(30 * time.Second)
+		}
+		return []byte(`{"status":"ok"}`), nil
+	}
+	r.step()
+	r.after(time.Second)
+	if len(c.sums) != 0 {
+		t.Fatal("told at once after a slow apply")
+	}
+	r.after(settingsAfter)
+	if len(c.sums) != 1 {
+		t.Fatal("not told")
+	}
+}
+
+func TestWhatWasDoneIsForgottenWhenTheSettingsChangeOrTheServiceStartsAgain(t *testing.T) {
+	r, c, _ := settingsSender(t)
+	c.done = true
+	x := *r.cfg
+	r.step()
+	r.after(settingsAfter)
+	// other settings while the standby cannot be reached, and then the first ones again
+	r.answer = func(string) ([]byte, error) { return nil, errors.New("no answer") }
+	y := pairConfig(5060)
+	y.HA.OnFenceFailure = "promote"
+	r.cfg = &y
+	r.after(Tick)
+	r.answer = func(string) ([]byte, error) { return []byte(`{"status":"ok"}`), nil }
+	r.cfg = &x
+	r.after(retryMax)
+	r.after(settingsAfter)
+	if len(c.sums) != 2 {
+		t.Fatalf("told %d times", len(c.sums))
+	}
+	r.role = "unknown"
+	r.after(Tick)
+	r.role = "active"
+	r.after(Tick)
+	if len(c.sums) != 3 {
+		t.Fatalf("not told after the service started again: %d", len(c.sums))
+	}
+}
+
+// The addresses of the link changed on both nodes: this node's service still uses the old ones, so the standby, which took the configuration, cannot be reached.
+func TestTheNodeIsToldWhenAStandbyThatHoldsTheConfigurationCannotBeReached(t *testing.T) {
+	r, c, _ := settingsSender(t)
+	c.done = true
+	r.step()
+	r.after(settingsAfter)
+	r.answer = func(string) ([]byte, error) { return nil, errors.New("no answer") }
+	r.after(ReofferEvery)
+	n := *r.cfg
+	h := *n.HA
+	h.Second.Peer = "10.0.0.7"
+	n.HA = &h
+	r.cfg = &n
+	r.after(retryMax)
+	if len(c.sums) != 2 {
+		t.Fatalf("told %d times", len(c.sums))
+	}
+}

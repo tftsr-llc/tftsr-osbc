@@ -134,10 +134,12 @@ type state struct {
 
 // Store is the configuration store. One process owns a directory at a time.
 type Store struct {
-	applier  Applier
-	dir      string
-	lock     *os.File
-	now      func() time.Time
+	applier    Applier
+	dir        string
+	lock       *os.File
+	now        func() time.Time
+	haSettings func(run config.Config) error // SetHASettingsCheck
+
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
 	mu              sync.Mutex // the state
@@ -566,6 +568,29 @@ func (s *Store) WhileSettled(c config.Config, f func()) bool {
 	return true
 }
 
+// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). It is
+// asked before a change of the timing of the heartbeats, without the store's lock.
+func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.haSettings = f
+}
+
+// timingReady refuses a change of the timing of the heartbeats while the HA service does not run on the last one: each step is small enough for two nodes that are
+// one step apart, and two steps are not. The caller holds commitMu, so what runs does not change, and not s.mu.
+func (s *Store) timingReady(c config.Config) error {
+	s.mu.Lock()
+	run, check := s.run, s.haSettings
+	s.mu.Unlock()
+	if check == nil || run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
+		return nil
+	}
+	if err := check(*run); err != nil {
+		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms are not changed before both nodes run on the last change of the ha section: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
 // timingGateLocked refuses a change of the heartbeats that the two nodes of the pair could not run side by side. The caller holds s.mu.
 func (s *Store) timingGateLocked(c config.Config) error {
 	if s.run == nil || s.run.HA == nil || c.HA == nil {
@@ -930,6 +955,14 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
+	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
+	s.mu.Unlock()
+	if cc != nil && own && baseRev == s.CandidateRevision() {
+		if err := s.timingReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
+			return Version{}, err
+		}
+	}
+	s.mu.Lock()
 	switch {
 	case s.cand == nil:
 		s.mu.Unlock()
@@ -1218,6 +1251,9 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	c, err := s.readDoc(digest)
 	if err != nil {
+		return Version{}, err
+	}
+	if err := s.timingReady(c); err != nil {
 		return Version{}, err
 	}
 	s.mu.Lock()

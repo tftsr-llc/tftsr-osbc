@@ -420,3 +420,127 @@ func TestTheControlSocketTellsThatTheStandbyHoldsTheConfiguration(t *testing.T) 
 		}
 	}
 }
+
+// epochPeers is a peer whose process can start again.
+type epochPeers struct {
+	*fakePeers
+	epoch uint64
+}
+
+func (e *epochPeers) PeerEpoch() uint64 { return e.epoch }
+
+// The standby takes the same change by starting again. Until it has, its last "ready" is the word of a process that is about to end.
+func TestTheRoleIsNotHandedToAStandbyThatHasNotStartedAgainOnTheSharedChange(t *testing.T) {
+	r, s, path := settingsRig(t)
+	ep := &epochPeers{r.peers, 7}
+	r.n.Peers = ep
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	sum := writeSettings(t, path, rt)
+	for i := 0; i < 130; i++ {
+		r.look(s, time.Second)
+	}
+	if _, err := r.n.ApplySettings(sum); err == nil || !strings.Contains(err.Error(), "started again") {
+		t.Fatalf("%v", err)
+	}
+	ep.epoch = 8
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	// a change of the node's own part alone does not make the standby start again
+	r2, s2, path2 := settingsRig(t)
+	r2.n.Peers = &epochPeers{r2.peers, 7}
+	r2.makeActive(t)
+	rt = settingsRuntime()
+	rt.Second.Peer = netip.MustParseAddr("10.0.0.7")
+	sum = writeSettings(t, path2, rt)
+	for i := 0; i < 130; i++ {
+		r2.look(s2, time.Second)
+	}
+	if _, err := r2.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// New addresses of a heartbeat path: the path is down until this node starts again on them, so the hand-over cannot wait for both.
+func TestAChangeOfAPathIsHandedOverOnTheOtherPath(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.Link = RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+	sum := writeSettings(t, path, rt)
+	for i := 0; i < 130; i++ {
+		r.look(s, time.Second)
+	}
+	r.peers.p.OnLink = false
+	if err := r.n.RequestSwitchover(); err == nil {
+		t.Fatal("an operator's switchover needs both paths")
+	}
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	if r.look(s, time.Second); r.n.State().Role != Standby {
+		t.Fatal("no hand-over")
+	}
+	// any other change waits for both paths
+	r, s, _, sum = activeWithNewSettings(t)
+	r.peers.p.OnLink = false
+	if _, err := r.n.ApplySettings(sum); err == nil {
+		t.Fatal("asked on one path")
+	}
+	r.look(s, time.Second)
+}
+
+func TestTheAlarmSaysThatTheReleaseFailedAndNotThatThePeerDidNotTakeTheRole(t *testing.T) {
+	r, s, _, sum := activeWithNewSettings(t)
+	r.vip.releaseErr = errors.New("busy")
+	_, _ = r.n.ApplySettings(sum)
+	r.look(s, time.Second)
+	r.vip.releaseErr = nil
+	for i := 0; i < 310; i++ {
+		r.look(s, time.Second)
+	}
+	if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "could not release") || strings.Contains(d, "did not take") {
+		t.Fatalf("%q", d)
+	}
+}
+
+func TestANodeSaysWhetherItRunsOnSettings(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	old, _ := settingsRuntime().Sum()
+	if ok, err := r.n.RunsOn(old); ok || err == nil {
+		t.Fatalf("before the file was read: %v %v", ok, err)
+	}
+	r.look(s, time.Second)
+	if ok, err := r.n.RunsOn(old); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	sum := writeSettings(t, path, rt)
+	if ok, _ := r.n.RunsOn(sum); ok {
+		t.Fatal("runs on settings it has not seen")
+	}
+	r.look(s, 2*time.Second)
+	if ok, _ := r.n.RunsOn(sum); ok {
+		t.Fatal("runs on settings that wait")
+	}
+}
+
+func (f *fakeSettings) RunsOn(sum string) (bool, error) { f.got = sum; return f.done, f.serr }
+
+func TestTheControlSocketSaysWhetherTheNodeRunsOnSettings(t *testing.T) {
+	asUID(t, 4242)
+	f := &fakeSettings{done: true}
+	p := startControl(t, 4242, f)
+	sum := strings.Repeat("cd", 32)
+	if ok, err := AskRunsOn(context.Background(), p, 4242, sum); !ok || err != nil || f.got != sum {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.done = false
+	if ok, err := AskRunsOn(context.Background(), p, 4242, sum); ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+}

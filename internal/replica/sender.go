@@ -109,6 +109,7 @@ type Sender struct {
 	cdrAfter     int64     // the end time (Unix seconds) the next batch is asked from; 0: from the oldest
 	cdrNext      time.Time // not before, after a failure
 	cdrFail      bool
+	setSum       string           // the settings of what runs
 	setDone      string           // the settings the HA service said it runs on
 	setNext      time.Time        // it is told again not before
 	setFail      string           // the last refusal that was logged
@@ -120,6 +121,7 @@ func (s *Sender) Step(ctx context.Context) {
 	now := s.Now()
 	role, err := s.Role()
 	if err != nil || role == "unknown" {
+		s.setDone = "" // the HA service may have started again, on other settings
 		// the status is not current (osbc-ha restarting, a slow disk): for a short while nothing is done and nothing is forgotten, so that what the standby holds, the
 		// time it has been behind and the back-off stay; only a role that stays unknown is forgotten as one that is not active
 		if s.unknownSince.IsZero() {
@@ -149,6 +151,7 @@ func (s *Sender) Step(ctx context.Context) {
 		s.publish(now)
 		return
 	}
+	s.noteSettings(run)
 	sh, _, err := config.Split(run)
 	if err != nil {
 		s.fail(now, "the shared part could not be made", false)
@@ -199,6 +202,10 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	if err != nil {
 		s.failWith(now, err)
+		if d == s.acked && s.refused == "" {
+			// the standby took this configuration and is only not reached now: new addresses of the link cut it off until this node's service has taken them
+			s.tellSettings(ctx, now, run)
+		}
 		return
 	}
 	// the role is read again: an apply is the active node's word, and a node that has lost the role since the offer says nothing
@@ -210,29 +217,39 @@ func (s *Sender) Step(ctx context.Context) {
 		s.failWith(now, err)
 		return
 	}
-	s.acked, s.ackedAt, s.dirty, s.refused, s.lastFail, s.tries = d, now, time.Time{}, "", "", 0
+	s.acked, s.ackedAt, s.dirty, s.refused, s.lastFail, s.tries = d, s.Now(), time.Time{}, "", "", 0 // the time it answered: an apply takes seconds
 	s.publish(now)
 }
 
 const (
 	// settingsAfter is how long after the standby took the configuration the HA service of this node is told: the standby starts again on the same change
 	// first, and says it is not ready while it does.
-	settingsAfter = 10 * time.Second
+	settingsAfter = 15 * time.Second
 	// settingsRetry is how long after an answer that was not "done" it is told again: a request for a switchover stands for 30 s.
 	settingsRetry = 35 * time.Second
 )
+
+// noteSettings works out the settings of what runs, and forgets that the HA service runs on them when they are others than the last ones it said that of.
+func (s *Sender) noteSettings(run config.Config) {
+	if s.Settings == nil {
+		return
+	}
+	s.setSum = ""
+	if rt, err := ha.RuntimeFrom(run); err == nil { // a configuration that runs always makes one
+		s.setSum, _ = rt.Sum()
+	}
+	if s.setDone != s.setSum {
+		s.setDone = ""
+	}
+}
 
 // tellSettings tells the HA service of this node that the standby holds what runs, until it says that it runs on the settings of it.
 func (s *Sender) tellSettings(ctx context.Context, now time.Time, run config.Config) {
 	if s.Settings == nil || now.Sub(s.ackedAt) < settingsAfter || (s.Settled != nil && !s.Settled()) {
 		return
 	}
-	rt, err := ha.RuntimeFrom(run)
-	if err != nil {
-		return // a configuration that runs always makes one
-	}
-	sum, err := rt.Sum()
-	if err != nil || sum == s.setDone {
+	sum := s.setSum
+	if sum == "" || sum == s.setDone {
 		return
 	}
 	if now.Before(s.setNext) {
