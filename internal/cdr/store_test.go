@@ -3,6 +3,7 @@
 package cdr
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -297,7 +298,7 @@ func TestMergeDedupesAcrossStores(t *testing.T) {
 	a, b := openT(t, Options{}), openT(t, Options{})
 	_, _ = a.Append([]Record{rec(1), rec(2), rec(3)})
 	_, _ = b.Append([]Record{rec(2), rec(3, func(r *Record) { r.SourceNode = "node2" }), rec(4)})
-	p, err := QueryAll([]*Store{a, b}, Filter{}, "", 50)
+	p, err := QueryAll(context.Background(), []*Store{a, b}, Filter{}, "", 50)
 	if err != nil || len(p.Records) != 4 {
 		t.Fatalf("%d records %v", len(p.Records), err)
 	}
@@ -306,7 +307,7 @@ func TestMergeDedupesAcrossStores(t *testing.T) {
 			t.Fatal("the first store's copy did not win")
 		}
 	}
-	p, _ = QueryAll([]*Store{a, b}, Filter{}, "", 2)
+	p, _ = QueryAll(context.Background(), []*Store{a, b}, Filter{}, "", 2)
 	if len(p.Records) != 2 || p.Next == "" {
 		t.Fatalf("paging over two stores: %d %q", len(p.Records), p.Next)
 	}

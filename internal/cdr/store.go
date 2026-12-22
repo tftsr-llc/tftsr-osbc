@@ -5,7 +5,9 @@ package cdr
 import (
 	"bufio"
 	"bytes"
+	"container/heap"
 	"container/list"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -31,7 +35,35 @@ const (
 	maxSlack = 72 * time.Hour
 	// MaxPage is the most records a page holds.
 	MaxPage = 200
+	// MaxReaders is how many reads of the stores (a page, a record, an export) go on at once in this process: a read can parse every file of the store, so a viewer
+	// cannot be let to start as many as it likes.
+	MaxReaders = 2
+	// ReadDeadline is the longest a read of the stores takes before it is given up.
+	ReadDeadline = 20 * time.Second
 )
+
+// ErrBusy says that MaxReaders reads are going on already.
+var ErrBusy = errors.New("cdr: the records are being read by other requests, try again in a moment")
+
+// readers holds a place for each read that is going on.
+var readers = make(chan struct{}, MaxReaders)
+
+// scans counts the files that were opened to be read (the tests look at it to see that a read does not go over the files again and again).
+var scans atomic.Int64
+
+// acquire takes a place for a read, or says it is busy at once; the context it gives ends with the request and at the deadline. release gives the place back.
+func acquire(ctx context.Context) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	select {
+	case readers <- struct{}{}:
+	default:
+		return nil, nil, ErrBusy
+	}
+	ctx, cancel := context.WithTimeout(ctx, ReadDeadline)
+	return ctx, func() { cancel(); <-readers }, nil
+}
 
 // Fsync policies.
 const (
@@ -66,6 +98,11 @@ type Store struct {
 
 	ids   map[string]*list.Element
 	order *list.List
+
+	// torn says that a write failed and the file could not be cut back to what it held: it ends in bytes that no record may follow.
+	torn bool
+	// truncate cuts the open file back (a field so that a test can make it fail).
+	truncate func(*os.File, int64) error
 }
 
 // Open opens (and, unless read only, makes) the store at o.Dir.
@@ -262,16 +299,34 @@ func (s *Store) diskBytes() int64 {
 // scan reads the records of one file, in order; fn returns false to stop. It returns how many lines were skipped (not a record). A last line with no newline
 // is a write in progress and is not read.
 func (s *Store) scan(f fileInfo, fn func(Record) bool) (skipped int, err error) {
-	fh, err := os.Open(f.path)
+	return s.scanCtx(context.Background(), f, fn)
+}
+
+// scanCtx is scan that stops, with the error of the context, when the context ends. The file is opened without following a link and without waiting for a
+// pipe, and is read only when it is a regular file: what was put in its place after the directory was listed is skipped (counted as a line skipped).
+func (s *Store) scanCtx(ctx context.Context, f fileInfo, fn func(Record) bool) (skipped int, err error) {
+	scans.Add(1)
+	fh, err := os.OpenFile(f.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the store's own file name in its own directory
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil // removed by the retention while we looked
 		}
+		if errors.Is(err, syscall.ELOOP) {
+			return 1, nil // a link where a file was
+		}
 		return 0, err
 	}
 	defer func() { _ = fh.Close() }()
+	if st, err := fh.Stat(); err != nil || !st.Mode().IsRegular() {
+		return 1, nil
+	}
 	br := bufio.NewReaderSize(fh, 64<<10)
-	for {
+	for lines := 0; ; lines++ {
+		if lines&0x1ff == 0 {
+			if err := ctx.Err(); err != nil {
+				return skipped, err
+			}
+		}
 		line, err := br.ReadSlice('\n')
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):
@@ -338,10 +393,15 @@ func (s *Store) Append(recs []Record) (int, error) {
 		err = s.cur.Sync()
 	}
 	if err != nil {
-		// cut the file back to what it held, whatever was written, and start again from the file next time
-		if terr := s.cur.Truncate(s.curSize); terr != nil {
-			_ = n
+		// cut the file back to what it held, whatever was written, and start again from the file next time; if that cannot be done the file is rotated first
+		cut := s.truncate
+		if cut == nil {
+			cut = func(f *os.File, size int64) error { return f.Truncate(size) }
 		}
+		if terr := cut(s.cur, s.curSize); terr != nil {
+			s.torn = true
+		}
+		_ = n
 		_ = s.cur.Close()
 		s.cur = nil
 		return 0, err
@@ -361,6 +421,12 @@ func (s *Store) Append(recs []Record) (int, error) {
 
 // open makes the open file ready for n more bytes: it closes a file that is full or a day old, and prunes.
 func (s *Store) open(n int) error {
+	if s.torn && s.cur == nil {
+		if err := s.rotateFile(); err != nil {
+			return err
+		}
+		s.torn = false
+	}
 	now := s.o.Now()
 	if s.cur != nil && (s.curSize+int64(n) > s.o.MaxFileBytes && s.curSize > 0 || now.Sub(s.curOpen) >= 24*time.Hour && s.curSize > 0) {
 		if err := s.closeCurrent(); err != nil {
@@ -418,6 +484,37 @@ func (s *Store) closeCurrent() error {
 		return err
 	}
 	s.cur = nil
+	return s.renameCurrent()
+}
+
+// rotateFile closes the open file when no handle is open on it (a file of an earlier run, or one whose write failed): its range is read, and it is renamed.
+func (s *Store) rotateFile() error {
+	st, err := os.Lstat(filepath.Join(s.o.Dir, currentName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("cdr: the open file is not a file")
+	}
+	s.curSize, s.curFirst, s.curLast = st.Size(), 0, 0
+	_, _ = s.scan(fileInfo{path: filepath.Join(s.o.Dir, currentName)}, func(r Record) bool {
+		e := r.EndTime.Unix()
+		if s.curFirst == 0 || e < s.curFirst {
+			s.curFirst = e
+		}
+		if e > s.curLast {
+			s.curLast = e
+		}
+		return true
+	})
+	return s.renameCurrent()
+}
+
+// renameCurrent gives the open file (no handle on it) its closed name, and prunes.
+func (s *Store) renameCurrent() error {
 	first, last := s.curFirst, s.curLast
 	if first == 0 {
 		first, last = s.o.Now().Unix(), s.o.Now().Unix()
@@ -447,7 +544,48 @@ func (s *Store) Prune() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pruneLocked()
+	err := s.rotateStale()
+	if perr := s.pruneLocked(); err == nil {
+		err = perr
+	}
+	return err
+}
+
+// SetLimits changes the retention, the size of the store, the size of a file and the fsync policy (a zero value keeps what there is): the limits are read again
+// from the configuration while the process runs.
+func (s *Store) SetLimits(o Options) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o.RetentionDays > 0 {
+		s.o.RetentionDays = o.RetentionDays
+	}
+	if o.MaxTotalBytes > 0 {
+		s.o.MaxTotalBytes = o.MaxTotalBytes
+	}
+	if o.MaxFileBytes > 0 {
+		s.o.MaxFileBytes = o.MaxFileBytes
+	}
+	switch o.Fsync {
+	case FsyncBatch, FsyncAlways, FsyncNone:
+		s.o.Fsync = o.Fsync
+	}
+}
+
+// rotateStale closes the open file when it holds records and is a day old, whether or not a record is coming: what it holds is then in a file that the retention
+// can remove (the open file is never removed).
+func (s *Store) rotateStale() error {
+	now := s.o.Now()
+	if s.cur != nil {
+		if s.curSize > 0 && now.Sub(s.curOpen) >= 24*time.Hour {
+			return s.closeCurrent()
+		}
+		return nil
+	}
+	st, err := os.Lstat(filepath.Join(s.o.Dir, currentName))
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || now.Sub(st.ModTime()) < 24*time.Hour {
+		return nil
+	}
+	return s.rotateFile()
 }
 
 func (s *Store) pruneLocked() error {
@@ -522,20 +660,62 @@ func newer(a, b Record) bool {
 	return a.ID > b.ID
 }
 
+// recHeap is a heap whose root is the record that comes last in the newest first order.
+type recHeap []Record
+
+func (h recHeap) Len() int           { return len(h) }
+func (h recHeap) Less(i, j int) bool { return newer(h[j], h[i]) }
+func (h recHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *recHeap) Push(x any)        { *h = append(*h, x.(Record)) }
+func (h *recHeap) Pop() any {
+	old := *h
+	r := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return r
+}
+
+// topK keeps the want newest records it is given, each identifier once: a heap, so that a long history costs a comparison for each record and not a shift of
+// what is kept.
+type topK struct {
+	want int
+	h    recHeap
+	ids  map[string]bool
+}
+
+func newTopK(want int) *topK { return &topK{want: want, ids: map[string]bool{}} }
+
+func (k *topK) add(r Record) {
+	if k.ids[r.ID] {
+		return
+	}
+	if len(k.h) >= k.want {
+		if !newer(r, k.h[0]) {
+			return
+		}
+		delete(k.ids, k.h[0].ID)
+		k.h[0] = r
+		heap.Fix(&k.h, 0)
+		k.ids[r.ID] = true
+		return
+	}
+	heap.Push(&k.h, r)
+	k.ids[r.ID] = true
+}
+
+func (k *topK) full() bool { return len(k.h) >= k.want }
+
+// oldest is the record that comes last in the newest first order (the root).
+func (k *topK) oldest() Record { return k.h[0] }
+
+func (k *topK) sorted() []Record {
+	out := append([]Record(nil), k.h...)
+	sort.Slice(out, func(i, j int) bool { return newer(out[i], out[j]) })
+	return out
+}
+
 // Query gives up to limit records (at most MaxPage) that match f, newest start first, after the cursor.
 func (s *Store) Query(f Filter, cursor string, limit int) (Page, error) {
-	cs, cid, err := decodeCursor(cursor)
-	if err != nil {
-		return Page{}, err
-	}
-	if limit <= 0 || limit > MaxPage {
-		limit = MaxPage
-	}
-	top, skipped, err := s.collect(f, cs, cid, cursor != "", limit+1)
-	if err != nil {
-		return Page{}, err
-	}
-	return finish(top, limit, skipped), nil
+	return QueryAll(context.Background(), []*Store{s}, f, cursor, limit)
 }
 
 func finish(top []Record, limit, skipped int) Page {
@@ -550,7 +730,7 @@ func finish(top []Record, limit, skipped int) Page {
 
 // collect gives the want newest records after the cursor that match, reading as few files as it can: files go newest first by the last end time they hold, and
 // the reading stops once the want-th record starts after anything an older file could hold (a call starts before it ends).
-func (s *Store) collect(f Filter, cs int64, cid string, haveCursor bool, want int) ([]Record, int, error) {
+func (s *Store) collect(ctx context.Context, f Filter, cs int64, cid string, haveCursor bool, want int) ([]Record, int, error) {
 	files := s.files()
 	sort.SliceStable(files, func(i, j int) bool {
 		if files[i].open != files[j].open {
@@ -558,11 +738,14 @@ func (s *Store) collect(f Filter, cs int64, cid string, haveCursor bool, want in
 		}
 		return files[i].max > files[j].max
 	})
-	var top []Record
+	top := newTopK(want)
 	skipped := 0
 	for _, fi := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, skipped, err
+		}
 		if !fi.open {
-			if len(top) >= want && top[len(top)-1].StartTime.Unix() > fi.max {
+			if top.full() && top.oldest().StartTime.Unix() > fi.max {
 				break
 			}
 			if !f.From.IsZero() && fi.max < f.From.Unix() {
@@ -572,23 +755,11 @@ func (s *Store) collect(f Filter, cs int64, cid string, haveCursor bool, want in
 				continue
 			}
 		}
-		n, err := s.scan(fi, func(r Record) bool {
+		n, err := s.scanCtx(ctx, fi, func(r Record) bool {
 			if haveCursor && !before(r, cs, cid) || !f.Match(r) {
 				return true
 			}
-			i := sort.Search(len(top), func(i int) bool { return !newer(top[i], r) })
-			if i < len(top) && top[i].ID == r.ID {
-				return true
-			}
-			if i >= want {
-				return true
-			}
-			top = append(top, Record{})
-			copy(top[i+1:], top[i:])
-			top[i] = r
-			if len(top) > want {
-				top = top[:want]
-			}
+			top.add(r)
 			return true
 		})
 		skipped += n
@@ -596,18 +767,30 @@ func (s *Store) collect(f Filter, cs int64, cid string, haveCursor bool, want in
 			return nil, skipped, err
 		}
 	}
-	return top, skipped, nil
+	return top.sorted(), skipped, nil
 }
 
 // Get gives the record with the identifier id.
 func (s *Store) Get(id string) (Record, bool, error) {
-	if !validID(id) {
-		return Record{}, false, nil
-	}
+	return GetAll(context.Background(), []*Store{s}, id)
+}
+
+// get looks for id in the files, the newest first, and stops at the first that has it (an identifier is in one record).
+func (s *Store) get(ctx context.Context, id string) (Record, bool, error) {
+	files := s.files()
+	sort.SliceStable(files, func(i, j int) bool {
+		if files[i].open != files[j].open {
+			return files[i].open
+		}
+		return files[i].max > files[j].max
+	})
 	var found Record
 	ok := false
-	for _, fi := range s.files() {
-		if _, err := s.scan(fi, func(r Record) bool {
+	for _, fi := range files {
+		if err := ctx.Err(); err != nil {
+			return Record{}, false, err
+		}
+		if _, err := s.scanCtx(ctx, fi, func(r Record) bool {
 			if r.ID == id {
 				found, ok = r, true
 				return false
@@ -623,25 +806,8 @@ func (s *Store) Get(id string) (Record, bool, error) {
 	return found, ok, nil
 }
 
-// QueryAll is Query over several stores (this node's and the copy of the other node's): a record that is in more than one is given once, from the first.
-func QueryAll(stores []*Store, f Filter, cursor string, limit int) (Page, error) {
-	cs, cid, err := decodeCursor(cursor)
-	if err != nil {
-		return Page{}, err
-	}
-	if limit <= 0 || limit > MaxPage {
-		limit = MaxPage
-	}
-	var all []Record
-	skipped := 0
-	for _, s := range stores {
-		top, sk, err := s.collect(f, cs, cid, cursor != "", limit+1)
-		if err != nil {
-			return Page{}, err
-		}
-		skipped += sk
-		all = append(all, top...)
-	}
+// merge gives the want newest records of what each store collected, a record that is in more than one once (from the first).
+func merge(all []Record, want int) []Record {
 	sort.SliceStable(all, func(i, j int) bool { return newer(all[i], all[j]) })
 	seen := map[string]bool{}
 	var out []Record
@@ -651,17 +817,53 @@ func QueryAll(stores []*Store, f Filter, cursor string, limit int) (Page, error)
 		}
 		seen[r.ID] = true
 		out = append(out, r)
-		if len(out) == limit+1 {
+		if len(out) == want {
 			break
 		}
 	}
-	return finish(out, limit, skipped), nil
+	return out
 }
 
-// GetAll is Get over several stores.
-func GetAll(stores []*Store, id string) (Record, bool, error) {
+// QueryAll is Query over several stores (this node's and the copy of the other node's): a record that is in more than one is given once, from the first. It is one
+// of at most MaxReaders reads at a time (ErrBusy for the others), ends with ctx and at ReadDeadline.
+func QueryAll(ctx context.Context, stores []*Store, f Filter, cursor string, limit int) (Page, error) {
+	cs, cid, err := decodeCursor(cursor)
+	if err != nil {
+		return Page{}, err
+	}
+	if limit <= 0 || limit > MaxPage {
+		limit = MaxPage
+	}
+	ctx, release, err := acquire(ctx)
+	if err != nil {
+		return Page{}, err
+	}
+	defer release()
+	var all []Record
+	skipped := 0
 	for _, s := range stores {
-		r, ok, err := s.Get(id)
+		top, sk, err := s.collect(ctx, f, cs, cid, cursor != "", limit+1)
+		if err != nil {
+			return Page{}, err
+		}
+		skipped += sk
+		all = append(all, top...)
+	}
+	return finish(merge(all, limit+1), limit, skipped), nil
+}
+
+// GetAll is Get over several stores (a read like QueryAll).
+func GetAll(ctx context.Context, stores []*Store, id string) (Record, bool, error) {
+	if !validID(id) {
+		return Record{}, false, nil
+	}
+	ctx, release, err := acquire(ctx)
+	if err != nil {
+		return Record{}, false, err
+	}
+	defer release()
+	for _, s := range stores {
+		r, ok, err := s.get(ctx, id)
 		if err != nil {
 			return Record{}, false, err
 		}
@@ -672,29 +874,29 @@ func GetAll(stores []*Store, id string) (Record, bool, error) {
 	return Record{}, false, nil
 }
 
-// Export streams the records that match f, newest first, to fn, at most max of them. It reads the stores one after the other and holds no more than a page.
-func Export(stores []*Store, f Filter, max int, fn func(Record) error) error {
-	cursor := ""
-	n := 0
-	for n < max {
-		page := MaxPage
-		if max-n < page {
-			page = max - n
-		}
-		p, err := QueryAll(stores, f, cursor, page)
+// Export gives the records that match f, newest first, to fn, at most max of them. Each store is read once, and what is held is the max newest records of each
+// (a bounded heap); a read like QueryAll.
+func Export(ctx context.Context, stores []*Store, f Filter, max int, fn func(Record) error) error {
+	if max <= 0 {
+		return nil
+	}
+	ctx, release, err := acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	var all []Record
+	for _, s := range stores {
+		top, _, err := s.collect(ctx, f, 0, "", false, max)
 		if err != nil {
 			return err
 		}
-		for _, r := range p.Records {
-			if err := fn(r); err != nil {
-				return err
-			}
-			n++
+		all = append(all, top...)
+	}
+	for _, r := range merge(all, max) {
+		if err := fn(r); err != nil {
+			return err
 		}
-		if p.Next == "" {
-			return nil
-		}
-		cursor = p.Next
 	}
 	return nil
 }

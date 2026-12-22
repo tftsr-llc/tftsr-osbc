@@ -27,6 +27,10 @@ func (s *Store) Since(endUnix int64, max int) ([]Record, error) {
 		if !fi.open && fi.max < endUnix {
 			continue
 		}
+		// enough is held and nothing in this file ends before what is held ends: it is not read (the open file's range is not known, so it is)
+		if len(out) >= max && !fi.open && fi.min > out[max-1].EndTime.Unix() {
+			continue
+		}
 		var part []Record
 		if _, err := s.scan(fi, func(r Record) bool {
 			if r.EndTime.Unix() >= endUnix {

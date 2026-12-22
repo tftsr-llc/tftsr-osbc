@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -15,7 +17,23 @@ type cdrSet struct {
 	local, peer *cdr.Store
 	peerName    string
 	running     func() (config.Config, bool)
+	logf        func(format string, args ...any)
+	stop        context.CancelFunc
+	done        chan struct{}
 }
+
+// start runs the maintenance every `every` until ctx ends or the set is closed.
+func (c *cdrSet) start(ctx context.Context, every time.Duration) {
+	ctx, c.stop = context.WithCancel(ctx)
+	c.done = make(chan struct{})
+	go func() { defer close(c.done); c.run(ctx, every) }()
+}
+
+// cdrNow is the clock of the copy of the other node's records (a variable so that a test can set it).
+var cdrNow = time.Now
+
+// cdrMaintainEvery is how often the copy of the other node's records is pruned, and the limits are read again from the configuration that is running.
+const cdrMaintainEvery = time.Hour
 
 // openCDR opens the two stores. The CDR service's own is opened read only: only that service writes it (and makes it).
 func openCDR(state, localDir, peerName string, running func() (config.Config, bool)) (*cdrSet, error) {
@@ -23,7 +41,7 @@ func openCDR(state, localDir, peerName string, running func() (config.Config, bo
 	if err != nil {
 		return nil, err
 	}
-	o := cdr.Options{Dir: filepath.Join(state, "cdr-peer")}
+	o := cdr.Options{Dir: filepath.Join(state, "cdr-peer"), Now: cdrNow}
 	if c, ok := running(); ok && c.CDR != nil {
 		o.RetentionDays, o.MaxTotalBytes, o.MaxFileBytes, o.Fsync = c.CDR.Retention(), int64(c.CDR.TotalMB())<<20, int64(c.CDR.FileSizeMB())<<20, c.CDR.FsyncMode()
 	}
@@ -35,7 +53,36 @@ func openCDR(state, localDir, peerName string, running func() (config.Config, bo
 	return &cdrSet{local: local, peer: peer, peerName: peerName, running: running}, nil
 }
 
+// maintain reads the limits of the running configuration again and prunes the copy of the other node's records: what is past the retention is removed, and an open
+// file a day old is closed, though no record comes. It does so whether or not records are kept (a section that switches them off does not keep what was).
+func (c *cdrSet) maintain() {
+	if cfg, ok := c.running(); ok {
+		c.peer.SetLimits(cdr.Options{RetentionDays: cfg.CDR.Retention(), MaxTotalBytes: int64(cfg.CDR.TotalMB()) << 20, MaxFileBytes: int64(cfg.CDR.FileSizeMB()) << 20, Fsync: cfg.CDR.FsyncMode()})
+	}
+	if err := c.peer.Prune(); err != nil && c.logf != nil {
+		c.logf("osbc-api: the copy of the call records was not pruned: %v", err)
+	}
+}
+
+// run maintains the copy now and every `every` until ctx ends.
+func (c *cdrSet) run(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		c.maintain()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 func (c *cdrSet) close() {
+	if c.stop != nil {
+		c.stop()
+		<-c.done
+	}
 	c.local.Close()
 	c.peer.Close()
 }

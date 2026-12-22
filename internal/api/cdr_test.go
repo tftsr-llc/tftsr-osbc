@@ -3,7 +3,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -207,5 +209,19 @@ func TestCDRExportIsRefusedWhenItCannotBeAudited(t *testing.T) {
 	got := h.do("GET", "/v1/cdrs/export", tok, nil)
 	if got.status != 503 || got.errCode(t) != "audit_unavailable" || strings.Contains(string(got.body), "id,") {
 		t.Fatalf("%d %s", got.status, got.body)
+	}
+}
+
+// M4: a read that finds the store busy, or that runs out of time, is told to try again (503), and an other failure is a fault.
+func TestABusyReadIsToldToTryAgain(t *testing.T) {
+	h := cdrRig(t, cdrRec(1))
+	for _, err := range []error{cdr.ErrBusy, context.DeadlineExceeded, fmt.Errorf("wrapped: %w", cdr.ErrBusy)} {
+		e, ok := h.srv.cdrReadError(err, "x").(*Error)
+		if !ok || e.Status != 503 || e.Code != "busy" || e.RetryAfter == 0 {
+			t.Errorf("%v: %+v", err, e)
+		}
+	}
+	if e, ok := h.srv.cdrReadError(errors.New("disk"), "x").(*Error); !ok || e.Status != 500 {
+		t.Errorf("a fault: %+v", e)
 	}
 }

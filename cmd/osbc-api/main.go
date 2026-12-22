@@ -302,6 +302,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	defer cdrs.close()
+	cdrs.logf = func(f string, a ...any) { _, _ = fmt.Fprintf(stderr, f+"\n", a...) }
+	cdrs.start(ctx, cdrMaintainEvery)
 	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {
 		var stopRepl func()

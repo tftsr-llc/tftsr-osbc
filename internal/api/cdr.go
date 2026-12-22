@@ -4,6 +4,8 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -68,6 +70,20 @@ func (s *Server) cdrFilter(c *Call, own ...string) (cdr.Filter, error) {
 	return f, nil
 }
 
+// cdrReadError is the answer to a read of the records that failed: too many reads at once, or one that ran out of time, is "busy" (503, try again), not a fault.
+func (s *Server) cdrReadError(err error, what string) error {
+	if errors.Is(err, cdr.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
+		e := errf(http.StatusServiceUnavailable, "busy", "the call detail records are being read by other requests, try again in a moment")
+		e.RetryAfter = 2
+		return e
+	}
+	if errors.Is(err, context.Canceled) {
+		return errf(http.StatusServiceUnavailable, "busy", "the request ended")
+	}
+	s.deps.Logf("api: cdrs: %v", err)
+	return errf(http.StatusInternalServerError, "failed", "%s", what)
+}
+
 func (s *Server) cdrList(c *Call) (any, error) {
 	stores, err := s.cdrStores()
 	if err != nil {
@@ -90,10 +106,9 @@ func (s *Server) cdrList(c *Call) (any, error) {
 	if !cdr.ValidCursor(cursor) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the cursor is not one this service gave")
 	}
-	p, err := cdr.QueryAll(stores, f, cursor, limit)
+	p, err := cdr.QueryAll(c.R.Context(), stores, f, cursor, limit)
 	if err != nil {
-		s.deps.Logf("api: cdrs: %v", err)
-		return nil, errf(http.StatusInternalServerError, "failed", "the call detail records could not be read")
+		return nil, s.cdrReadError(err, "the call detail records could not be read")
 	}
 	masked := cdrMasked(c)
 	out := CDRListResponse{Records: make([]cdr.Record, 0, len(p.Records)), NextCursor: p.Next, Peer: len(stores) > 1, Partial: p.Skipped > 0, Masked: masked}
@@ -111,10 +126,9 @@ func (s *Server) cdrGet(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, ok, err := cdr.GetAll(stores, c.R.PathValue("id"))
+	r, ok, err := cdr.GetAll(c.R.Context(), stores, c.R.PathValue("id"))
 	if err != nil {
-		s.deps.Logf("api: cdrs: %v", err)
-		return nil, errf(http.StatusInternalServerError, "failed", "the call detail record could not be read")
+		return nil, s.cdrReadError(err, "the call detail record could not be read")
 	}
 	if !ok {
 		return nil, errf(http.StatusNotFound, "not_found", "no call detail record has that identifier")
@@ -145,7 +159,7 @@ func (s *Server) cdrExport(c *Call) (any, error) {
 		return nil, errf(http.StatusInternalServerError, "failed", "the export could not be made")
 	}
 	rows := 0
-	err = cdr.Export(stores, f, cdrExportMax, func(r cdr.Record) error {
+	err = cdr.Export(c.R.Context(), stores, f, cdrExportMax, func(r cdr.Record) error {
 		rows++
 		return w.Write(r)
 	})
@@ -153,8 +167,7 @@ func (s *Server) cdrExport(c *Call) (any, error) {
 		err = w.Flush()
 	}
 	if err != nil {
-		s.deps.Logf("api: cdrs export: %v", err)
-		return nil, errf(http.StatusInternalServerError, "failed", "the export could not be made")
+		return nil, s.cdrReadError(err, "the export could not be made")
 	}
 	// the audit record names the filters that were used, and not what was searched for: a number is personal data, and the audit log is read by more people than
 	// the records are
