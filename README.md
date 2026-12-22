@@ -69,7 +69,7 @@ Nothing extra to install: the SBC measures itself and draws its own charts. **Me
 - **Embedded:** the service samples its own metrics every 15 seconds into a small bounded memory (about 1 MB), so the page works on a bare install with no Prometheus and no Grafana. The history starts when the service starts. In a pair, each node keeps its own.
 - **Pull:** `GET /v1/metrics` is a Prometheus endpoint, and the same five dashboards ship as Grafana JSON ([docs/grafana](docs/grafana)). If you run Grafana, set `monitoring.grafana_url` and the same tab can show it instead.
 - **Push:** the same metrics go to OpenTelemetry (OTLP over HTTPS), InfluxDB 2, and alarms go to TLS syslog, a signed webhook and SNMPv3 traps or informs, each channel with its own queue and heartbeat.
-- **What is measured:** calls up, refused calls by reason, signalling memory, media relay ports, trunk state and failover, TLS refusals, alarms by severity, license use, HA role and term, replication lag and call history health ([MONITORING.md](docs/MONITORING.md)).
+- **What is measured:** calls up, refused calls by reason, signalling memory, media relay ports, trunk state and failover, TLS refusals, alarms by severity, license use, HA role, term and heartbeat paths, and the audit forwarding lag ([MONITORING.md](docs/MONITORING.md)).
 
 ## Sign in with OpenID Connect or LDAP
 
