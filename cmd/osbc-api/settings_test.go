@@ -98,21 +98,28 @@ func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
 	}
 }
 
-func TestAChangeOfAPathWaitsForTheLastOneButNeverForAServiceThatDoesNotAnswer(t *testing.T) {
-	run, to := config.Config{Listen: config.Listen{Address: "run"}}, config.Config{Listen: config.Listen{Address: "to"}}
+func TestAChangeOfAPathIsAskedAgainWhileTheServiceStartsAndAllowedWhenItNeverAnswers(t *testing.T) {
+	silent := errors.New("no socket")
 	for name, x := range map[string]struct {
-		on  string // which one the service runs on
-		err error
-		ok  bool
+		answers []error // nil: an answer
+		may     bool
+		asked   int
+		ok      bool
+		logged  bool
 	}{
-		"it runs on the last one":                      {"run", nil, true},
-		"back to the addresses it runs on":             {"to", nil, true},
-		"it runs on others":                            {"", nil, false},
-		"it does not answer: a wrong address stops it": {"", errors.New("no socket"), true},
+		"yes":                    {[]error{nil}, true, 1, true, false},
+		"no":                     {[]error{nil}, false, 1, false, false},
+		"it starts, and then no": {[]error{silent, silent, nil}, false, 3, false, false},
+		"it never answers: a wrong address can be what stops it": {[]error{silent}, false, 11, true, true},
 	} {
-		err := pathsReady(func(c config.Config) (bool, error) { return c.Listen.Address == x.on, x.err }, run, to)
-		if (err == nil) != x.ok {
-			t.Errorf("%s: %v", name, err)
+		now, asked, logged := time.Unix(1000, 0), 0, false
+		err := pathsReady(func() (bool, error) {
+			e := x.answers[min(asked, len(x.answers)-1)]
+			asked++
+			return e == nil && x.may, e
+		}, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }, func(string, ...any) { logged = true })
+		if (err == nil) != x.ok || asked != x.asked || logged != x.logged {
+			t.Errorf("%s: %v, asked %d, logged %v", name, err, asked, logged)
 		}
 	}
 }

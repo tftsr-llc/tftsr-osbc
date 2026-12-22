@@ -138,8 +138,8 @@ type Store struct {
 	dir        string
 	lock       *os.File
 	now        func() time.Time
-	haSettings func(run config.Config) error     // SetHASettingsCheck
-	haPaths    func(run, to config.Config) error // SetHAPathCheck
+	haSettings func(run config.Config) error // SetHASettingsCheck
+	haPaths    func(to config.Config) error  // SetHAPathCheck
 
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
@@ -577,9 +577,9 @@ func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.haSettings = f
 }
 
-// SetHAPathCheck sets the question whether the addresses of a heartbeat path may change from the configuration that runs to another (nil: yes; else why not): not
-// while the HA service still has to take a change of the other path. It is asked without the store's lock.
-func (s *Store) SetHAPathCheck(f func(run, to config.Config) error) {
+// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not): not when the HA
+// service would then hear its peer on no path. It is asked without the store's lock.
+func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.haPaths = f
@@ -600,7 +600,7 @@ func (s *Store) haReady(c config.Config) error {
 	if link, second := run.HA.PathsChanged(*c.HA); link == second { // none, or both, which stepGateLocked refuses
 		return nil
 	}
-	if err := check(*run, c); err != nil {
+	if err := check(c); err != nil {
 		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, err)
 	}
 	return nil

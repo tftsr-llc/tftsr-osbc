@@ -160,7 +160,7 @@ func TestTheAddressesOfTheHeartbeatPathsAreChangedOneAtATime(t *testing.T) {
 	}
 	var waits error
 	asked := 0
-	s.SetHAPathCheck(func(_, _ config.Config) error {
+	s.SetHAPathCheck(func(config.Config) error {
 		asked++
 		if !s.mu.TryLock() {
 			t.Error("asked with the store locked: it may take seconds")

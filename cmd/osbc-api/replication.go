@@ -70,16 +70,26 @@ func newStandbyGate(role func() (string, error)) func() bool {
 	}
 }
 
-// pathsReady says why the addresses of a heartbeat path may not change yet from run to to: the HA service of this node still runs on others than run, so with this
-// change both paths could be other ones for it. Back to what it runs on is always allowed, and so is any change when it does not answer: a wrong address can be what
-// keeps it from starting.
-func pathsReady(runsOn func(config.Config) (bool, error), run, to config.Config) error {
-	for _, c := range []config.Config{run, to} {
-		if ok, err := runsOn(c); ok || err != nil {
-			return nil //nolint:nilerr // see above
+// pathsWait is how long a change of the heartbeat addresses waits for an HA service that does not answer: one that starts again answers within it.
+const pathsWait = 10 * time.Second
+
+// pathsReady says why the addresses of the heartbeat paths may not change: with them the HA service of this node would not hear its healthy peer after a restart. When it
+// does not answer for pathsWait the change is allowed, and logged: a wrong address can be what keeps it from starting.
+func pathsReady(may func() (bool, error), now func() time.Time, sleep func(time.Duration), logf func(string, ...any)) error {
+	for end := now().Add(pathsWait); ; sleep(time.Second) {
+		ok, err := may()
+		switch {
+		case ok:
+			return nil
+		case err == nil:
+			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and could power it off while it is healthy: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
+		case !now().Before(end):
+			if logf != nil {
+				logf("osbc-api: the addresses of a heartbeat path change without a check, because the HA service did not say whether it would still hear its peer: %v", err)
+			}
+			return nil
 		}
 	}
-	return errors.New("the HA service of this node has not taken the last change of the ha section yet: wait until it has, or go back to the configuration before that change first (the alarm ha.settings.pending gives the reason if it waits long)")
 }
 
 // roleMemory is how long a node that said it is the standby is taken for one when its role is not known: its HA service starts again (to take new settings, after a
@@ -358,7 +368,13 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 			}
 			return ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
 		}
-		cs.SetHAPathCheck(func(run, to config.Config) error { return pathsReady(runsOn, run, to) })
+		cs.SetHAPathCheck(func(to config.Config) error {
+			rt, err := ha.RuntimeFrom(to)
+			if err != nil {
+				return err
+			}
+			return pathsReady(func() (bool, error) { return ha.AskPaths(ctx, o.ctlSock, uid, rt.Link, rt.Second) }, time.Now, time.Sleep, o.logf)
+		})
 		cs.SetHASettingsCheck(func(run config.Config) error {
 			runs, err := runsOn(run)
 			if err != nil {
