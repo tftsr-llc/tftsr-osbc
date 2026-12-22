@@ -62,6 +62,25 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 
 </details>
 
+## Metrics, built in
+
+Nothing extra to install: the SBC measures itself and draws its own charts. **Metrics, then Dashboards** in the web interface shows five dashboards, **overview and health**, **calls and capacity**, **signalling and media relay**, **alarms** and **the HA pair**, as live charts with status tiles. Each chart has a legend, the lowest, highest and last value as text, a hover and keyboard cursor, a last-hour and a last-24-hour view, and light and dark themes.
+
+- **Embedded:** the service samples its own metrics every 15 seconds into a small bounded memory (about 1 MB), so the page works on a bare install with no Prometheus and no Grafana. The history starts when the service starts. In a pair, each node keeps its own.
+- **Pull:** `GET /v1/metrics` is a Prometheus endpoint, and the same five dashboards ship as Grafana JSON ([docs/grafana](docs/grafana)). If you run Grafana, set `monitoring.grafana_url` and the same tab can show it instead.
+- **Push:** the same metrics go to OpenTelemetry (OTLP over HTTPS), InfluxDB 2, and alarms go to TLS syslog, a signed webhook and SNMPv3 traps or informs, each channel with its own queue and heartbeat.
+- **What is measured:** calls up, refused calls by reason, signalling memory, media relay ports, trunk state and failover, TLS refusals, alarms by severity, license use, HA role and term, replication lag and call history health ([MONITORING.md](docs/MONITORING.md)).
+
+## Sign in with OpenID Connect or LDAP
+
+Two directory sign-ins are built in, side by side, and you can turn on either or both ([SSO.md](docs/SSO.md)):
+
+- **OpenID Connect** (Keycloak and other providers): authorization code flow with PKCE, `state` and `nonce`, ID tokens checked (RS256 or ES256 only).
+- **LDAP and Active Directory:** a service-account search, then a bind as the user, with LDAPS or StartTLS required so a password never crosses in clear.
+- **Roles from the directory's groups:** a group maps to admin, operator, viewer or auditor, and nobody gets a role by default.
+- **Safe by construction:** TLS is always verified (there is no switch to turn it off), secrets are named by file and never typed into the page or stored in the settings, the session token never appears in an address, failed sign-ins are audited without the typed name, and the local administrator always works, so a broken directory never locks you out.
+- **Test buttons** on the Single sign-on page check the provider before you save. Not built: SAML, and group sync into the local user store.
+
 ## Highlights
 
 - Prefix routing and ordered routing rules to UDP, TCP and TLS trunks, with failover, distribution, call admission control, parallel forking and number rules.
@@ -70,8 +89,8 @@ What is still open is listed under [Not built yet](#not-built-yet), and the road
 - LoST routing by location, NENA i3 logging, SIPREC recording to a recording server and an MSRP text relay for text-to-911 (all licensed).
 - An active/standby pair on a floating address, with fencing (IPMI, Redfish or Proxmox), and replication of configuration, alarms, users, dialogs, call slots, media sessions and call history.
 - A web GUI served by `osbc-api`, an AudioCodes-style CLI and a REST API with an OpenAPI document, over one transactional configuration with commit-confirm and rollback.
-- Single sign-on with OpenID Connect and LDAP/Active Directory, roles, tokens and a tamper-evident audit log.
-- An alarm engine with five kinds of delivery channel, Prometheus metrics and five prebuilt dashboards.
+- **Single sign-on with both OpenID Connect and LDAP/Active Directory** ([details](#sign-in-with-openid-connect-or-ldap)), roles from groups, API tokens and a tamper-evident audit log.
+- **Metrics built in** ([details](#metrics-built-in)): five live dashboards drawn by the SBC's own web interface with nothing else installed, a Prometheus endpoint, Grafana dashboards, and OTLP and InfluxDB push, plus an alarm engine with five kinds of delivery channel.
 - Maintenance without surprises: quiesce, drain, switchover and a rolling upgrade from a mounted, signed ISO, with no internet-based upgrade.
 
 ## What works today
