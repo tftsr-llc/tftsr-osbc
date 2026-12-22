@@ -139,6 +139,7 @@ type Store struct {
 	lock       *os.File
 	now        func() time.Time
 	haSettings func(run config.Config) error // SetHASettingsCheck
+	haPaths    func(to config.Config) error  // SetHAPathCheck
 
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
@@ -576,6 +577,35 @@ func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.haSettings = f
 }
 
+// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not): not when the HA
+// service would then hear its peer on no path. It is asked without the store's lock.
+func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.haPaths = f
+}
+
+// haReady refuses a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
+// commitMu and not s.mu.
+func (s *Store) haReady(c config.Config) error {
+	if err := s.timingReady(c); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	run, check := s.run, s.haPaths
+	s.mu.Unlock()
+	if check == nil || run == nil || run.HA == nil || c.HA == nil {
+		return nil
+	}
+	if link, second := run.HA.PathsChanged(*c.HA); link == second { // none, or both, which stepGateLocked refuses
+		return nil
+	}
+	if err := check(c); err != nil {
+		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, err)
+	}
+	return nil
+}
+
 // timingReady refuses a change of the timing of the heartbeats while the HA service does not run on the last one: each step is small enough for two nodes that are
 // one step apart, and two steps are not. The caller holds commitMu, so what runs does not change, and not s.mu.
 func (s *Store) timingReady(c config.Config) error {
@@ -591,12 +621,12 @@ func (s *Store) timingReady(c config.Config) error {
 	return nil
 }
 
-// timingGateLocked refuses a change of the heartbeats that the two nodes of the pair could not run side by side. The caller holds s.mu.
-func (s *Store) timingGateLocked(c config.Config) error {
+// stepGateLocked refuses a change of the heartbeats that is too big for one step: the two nodes could not run side by side, or not hear each other. The caller holds s.mu.
+func (s *Store) stepGateLocked(c config.Config) error {
 	if s.run == nil || s.run.HA == nil || c.HA == nil {
 		return nil
 	}
-	if err := s.run.HA.TimingStep(*c.HA); err != nil {
+	if err := errors.Join(s.run.HA.TimingStep(*c.HA), s.run.HA.PathStep(*c.HA)); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	return nil
@@ -958,7 +988,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
 	s.mu.Unlock()
 	if cc != nil && own && baseRev == s.CandidateRevision() {
-		if err := s.timingReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
+		if err := s.haReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
 			return Version{}, err
 		}
 	}
@@ -986,7 +1016,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 		return Version{}, err
 	}
 	if !replicated { // what comes from the active node was checked there, and a standby that is far behind must still be able to take it
-		if err := s.timingGateLocked(*s.cand); err != nil {
+		if err := s.stepGateLocked(*s.cand); err != nil {
 			s.mu.Unlock()
 			return Version{}, err
 		}
@@ -1253,7 +1283,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	if err != nil {
 		return Version{}, err
 	}
-	if err := s.timingReady(c); err != nil {
+	if err := s.haReady(c); err != nil {
 		return Version{}, err
 	}
 	s.mu.Lock()
@@ -1261,7 +1291,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 		s.mu.Unlock()
 		return Version{}, err
 	}
-	if err := s.timingGateLocked(c); err != nil {
+	if err := s.stepGateLocked(c); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
 	}

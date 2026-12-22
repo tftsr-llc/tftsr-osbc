@@ -70,6 +70,32 @@ func newStandbyGate(role func() (string, error)) func() bool {
 	}
 }
 
+// pathsWait is how long a change of the heartbeat addresses waits for an HA service that does not answer: one that starts again answers within it.
+const pathsWait = 10 * time.Second
+
+// pathsReady says why the addresses of the heartbeat paths may not change: with them the HA service of this node would not hear its healthy peer after a restart. When it
+// does not answer for pathsWait the change is allowed, and logged: a wrong address can be what keeps it from starting.
+func pathsReady(ctx context.Context, may func() (bool, error), now func() time.Time, sleep func(time.Duration), logf func(string, ...any)) error {
+	for end := now().Add(pathsWait); ; sleep(time.Second) {
+		ok, err := may()
+		switch {
+		case ok:
+			return nil
+		case err == nil:
+			return errors.New("with this change the HA service of this node would not hear its peer on any path that it hears it on now, and could power it off while it is healthy: change one path at a time, on both nodes, and only while the other path is up on the addresses the service uses. If the last change of a path still waits, wait until it is taken or take it back first")
+		case ctx.Err() != nil: // every question fails now, which says nothing of the service
+			return errors.New("the management service is ending: commit again when it is back")
+		case !now().Before(end) && errors.Is(err, ha.ErrStarting):
+			return errors.New("the HA service of this node has just started and has not had the time to hear its peer: try again in a moment")
+		case !now().Before(end):
+			if logf != nil {
+				logf("osbc-api: the addresses of a heartbeat path change without a check, because the HA service did not say whether it would still hear its peer: %v", err)
+			}
+			return nil
+		}
+	}
+}
+
 // roleMemory is how long a node that said it is the standby is taken for one when its role is not known: its HA service starts again (to take new settings, after a
 // hand-over), and a change of the shared configuration made in those seconds would be lost to the active node's.
 const roleMemory = 30 * time.Second
@@ -335,16 +361,31 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
-		cs.SetHASettingsCheck(func(run config.Config) error {
-			rt, err := ha.RuntimeFrom(run)
+		runsOn := func(c config.Config) (bool, error) {
+			rt, err := ha.RuntimeFrom(c)
 			if err != nil {
-				return err
+				return false, err
 			}
 			sum, err := rt.Sum()
 			if err != nil {
+				return false, err
+			}
+			return ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
+		}
+		cs.SetHAPathCheck(func(to config.Config) error {
+			rt, err := ha.RuntimeFrom(to)
+			if err != nil {
 				return err
 			}
-			runs, err := ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
+			return pathsReady(ctx, func() (bool, error) { return ha.AskPaths(ctx, o.ctlSock, uid, rt.Link, rt.Second) }, time.Now, func(d time.Duration) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(d):
+				}
+			}, o.logf)
+		})
+		cs.SetHASettingsCheck(func(run config.Config) error {
+			runs, err := runsOn(run)
 			if err != nil {
 				return errors.New("the HA service of this node did not say which settings it runs on")
 			}

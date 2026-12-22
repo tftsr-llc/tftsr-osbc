@@ -103,20 +103,21 @@ type Node struct {
 	changeWhy    string
 
 	// the settings that wait for the service to start again (settings.go; under mu)
-	setLoaded   string    // the ones the service runs on (empty: the file has not been read yet)
-	setSum      string    // the ones in the file, when they are others
-	setSince    time.Time // since when they wait
-	setBadSince time.Time // since when the file cannot be read
-	setAsk      string    // the settings the request for a switchover that stands was made for (empty: an operator's)
-	setLink     bool      // the ones in the file have other addresses of the HA link ...
-	setSecond   bool      // ... or of the second path
-	setShared   bool      // the ones in the file differ in what both nodes have, so the peer starts again for them too
-	setEpoch    uint64    // the process of the peer when they were first seen
-	setPeerAt   time.Time // when a hand-over was first refused because the peer is still that process
-	setFailed   string    // the settings a hand-over was made for that did not move the role ...
-	setFailure  error     // ... and what went wrong
-	setWhy      string    // why the last request for them was refused
-	setHanded   string    // the settings the last hand-over was made for (only the goroutine of Step uses it)
+	setRunLink, setRunSecond RuntimePath // the heartbeat addresses the service uses
+	setLoaded                string      // the ones the service runs on (empty: the file has not been read yet)
+	setSum                   string      // the ones in the file, when they are others
+	setSince                 time.Time   // since when they wait
+	setBadSince              time.Time   // since when the file cannot be read
+	setAsk                   string      // the settings the request for a switchover that stands was made for (empty: an operator's)
+	setLink                  bool        // the ones in the file have other addresses of the HA link ...
+	setSecond                bool        // ... or of the second path
+	setShared                bool        // the ones in the file differ in what both nodes have, so the peer starts again for them too
+	setEpoch                 uint64      // the process of the peer when they were first seen
+	setPeerAt                time.Time   // when a hand-over was first refused because the peer is still that process
+	setFailed                string      // the settings a hand-over was made for that did not move the role ...
+	setFailure               error       // ... and what went wrong
+	setWhy                   string      // why the last request for them was refused
+	setHanded                string      // the settings the last hand-over was made for (only the goroutine of Step uses it)
 
 	mu        sync.Mutex
 	pub       State

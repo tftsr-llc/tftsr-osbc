@@ -767,3 +767,92 @@ func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
 		}
 	}
 }
+
+// The addresses of a path may change when the node still hears its peer afterwards: on a path that it uses now, hears the peer on, and that stays. The node decides it
+// with what it runs on, not with what waits in the file.
+func TestANodeSaysWhetherTheAddressesOfThePathsMayChange(t *testing.T) {
+	is := settingsRuntime()
+	link := RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+	second := RuntimePath{Local: netip.MustParseAddr("10.0.1.5"), Peer: netip.MustParseAddr("10.0.1.6")}
+	r, s, path := settingsRig(t)
+	if _, err := r.n.PathsMayChange(is.Link, is.Second); err == nil {
+		t.Fatal("answered before the file was read")
+	}
+	r.makeActive(t)
+	wrong := is
+	wrong.Link = link
+	writeSettings(t, path, wrong) // a change of the link waits
+	r.look(s, 2*time.Second)
+	r.look(s, 2*time.Second)
+	for _, c := range []struct {
+		name             string
+		onLink, onSecond bool
+		link, second     RuntimePath
+		ok               bool
+	}{
+		{"back to what it runs on", true, true, is.Link, is.Second, true},
+		{"another address of the link", true, true, second, is.Second, true},
+		{"both", true, true, link, second, false},
+		{"the second, with the link back", true, true, is.Link, second, true},
+		{"the link, heard on the link alone", true, false, link, is.Second, false},
+		{"the second, with the link down", false, true, is.Link, second, false},
+		{"back, heard on the second alone", false, true, is.Link, is.Second, true},
+		{"both, nobody heard: nothing is lost", false, false, link, second, true},
+	} {
+		r.peers.p = seenStandby()
+		r.peers.p.OnLink, r.peers.p.OnSecond = c.onLink, c.onSecond
+		if ok, err := r.n.PathsMayChange(c.link, c.second); ok != c.ok || err != nil {
+			t.Errorf("%s: %v %v", c.name, ok, err)
+		}
+	}
+}
+
+// A service that has just started has not had the time to hear its peer: that it does not is no answer.
+func TestANodeThatHasJustStartedDoesNotSayThatNobodyIsHeard(t *testing.T) {
+	is := settingsRuntime()
+	r, s, _ := settingsRig(t)
+	r.peers.p = Peer{}
+	r.look(s, 100*time.Millisecond)
+	if ok, err := r.n.PathsMayChange(is.Second, is.Link); ok || !errors.Is(err, ErrStarting) {
+		t.Fatalf("%v %v", ok, err)
+	}
+	r.settle()
+	if ok, err := r.n.PathsMayChange(is.Second, is.Link); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+}
+
+func (f *fakeSettings) PathsMayChange(link, second RuntimePath) (bool, error) {
+	f.got = link.Local.String() + " " + second.Peer.String()
+	return f.done, f.serr
+}
+
+func TestTheControlSocketSaysWhetherThePathsMayChange(t *testing.T) {
+	asUID(t, 4242)
+	f := &fakeSettings{done: true}
+	p := startControl(t, 4242, f)
+	rt := settingsRuntime()
+	rt.Second.Peer = netip.MustParseAddr("fd00::6")
+	want := rt.Link.Local.String() + " fd00::6"
+	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); !ok || err != nil || f.got != want {
+		t.Fatalf("%v %v %q", ok, err, f.got)
+	}
+	f.done = false
+	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.serr = ErrStarting
+	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); ok || !errors.Is(err, ErrStarting) {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.serr = errors.New("not yet")
+	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); ok || err == nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.serr = nil
+	for _, bad := range []string{"paths ", "paths 1.2.3.4 1.2.3.4 1.2.3.4", "paths 1.2.3.4 1.2.3.4 1.2.3.4 x"} {
+		if _, err := LocalCall(context.Background(), p, 4242, []byte(bad), time.Second); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}

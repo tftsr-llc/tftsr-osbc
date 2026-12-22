@@ -150,3 +150,60 @@ func TestATimingIsNotChangedAgainBeforeTheHAServiceRunsOnTheLastOne(t *testing.T
 		t.Fatalf("%v", err)
 	}
 }
+
+// A node that starts again with new addresses on both heartbeat paths does not hear its healthy peer, and powers it off. Two commits, one for each path, are the same
+// for a node that has not taken the first.
+func TestTheAddressesOfTheHeartbeatPathsAreChangedOneAtATime(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store"), &fakeApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waits error
+	asked := 0
+	s.SetHAPathCheck(func(config.Config) error {
+		asked++
+		if !s.mu.TryLock() {
+			t.Error("asked with the store locked: it may take seconds")
+		} else {
+			s.mu.Unlock()
+		}
+		return waits
+	})
+	commit := func(link, second string) error {
+		c := pairNode()
+		c.HA.Link.Peer, c.HA.Second.Peer = link, second
+		rev, err := s.SetCandidate("a", s.CandidateRevision(), c)
+		if err != nil {
+			return err
+		}
+		_, err = s.Commit("a", rev, 0)
+		return err
+	}
+	if err := commit("172.16.0.2", "10.0.0.6"); err != nil || asked != 0 {
+		t.Fatalf("%v, asked %d", err, asked)
+	}
+	c := pairNode()
+	c.Interfaces[2].Addresses = []string{"172.16.0.1/29"}
+	c.HA.Link.Peer, c.HA.Second.Peer = "172.16.0.3", "10.0.0.7"
+	rev, err := s.SetCandidate("a", s.CandidateRevision(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit("a", rev, 0); !errors.Is(err, ErrInvalid) || asked != 0 {
+		t.Fatalf("both at once: %v, asked %d", err, asked)
+	}
+	if err := commit("172.16.0.2", "10.0.0.7"); err != nil || asked != 1 {
+		t.Fatalf("one path: %v, asked %d", err, asked)
+	}
+	waits = errors.New("the last change waits")
+	if err := commit("172.16.0.2", "10.0.0.8"); !errors.Is(err, ErrInvalid) || !errors.Is(err, waits) {
+		t.Fatalf("while one waits: %v", err)
+	}
+	if _, err := s.Rollback("a", 1); !errors.Is(err, waits) {
+		t.Fatalf("a rollback while one waits: %v", err)
+	}
+	waits = nil
+	if _, err := s.Rollback("a", 1); err != nil {
+		t.Fatal(err)
+	}
+}

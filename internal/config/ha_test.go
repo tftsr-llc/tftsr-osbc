@@ -645,3 +645,27 @@ func TestAnIPMIFenceTakesCipherSuite3Or17(t *testing.T) {
 		}
 	}
 }
+
+func TestTheAddressesOfOneHeartbeatPathAreChangedAtATime(t *testing.T) {
+	was := HA{Link: HAPath{Local: "172.16.0.1", Peer: "172.16.0.2"}, Second: HAPath{Local: "fd00::5", Peer: "fd00::6"}}
+	for name, x := range map[string]struct {
+		change       func(*HA)
+		link, second bool
+	}{
+		"nothing":            {func(*HA) {}, false, false},
+		"another spelling":   {func(h *HA) { h.Second.Peer = "FD00:0::6" }, false, false},
+		"the link":           {func(h *HA) { h.Link.Local = "172.16.1.1" }, true, false},
+		"the second":         {func(h *HA) { h.Second.Peer = "fd00::7" }, false, true},
+		"one end of each":    {func(h *HA) { h.Link.Peer = "172.16.0.3"; h.Second.Local = "fd00::7" }, true, true},
+		"something not here": {func(h *HA) { h.Gateway = "192.0.2.1" }, false, false},
+	} {
+		to := was
+		x.change(&to)
+		if l, s := was.PathsChanged(to); l != x.link || s != x.second {
+			t.Errorf("%s: %v %v", name, l, s)
+		}
+		if err := was.PathStep(to); (err != nil) != (x.link && x.second) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

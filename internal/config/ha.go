@@ -140,6 +140,26 @@ func (h HA) TimingStep(to HA) error {
 		h.Heartbeat(), h.Dead(), to.Heartbeat(), to.Dead(), need)
 }
 
+// PathsChanged says which heartbeat paths have other addresses in to.
+func (h HA) PathsChanged(to HA) (link, second bool) {
+	same := func(a, b string) bool { // one address can be written in several ways
+		x, errX := netip.ParseAddr(a)
+		y, errY := netip.ParseAddr(b)
+		return a == b || (errX == nil && errY == nil && x == y)
+	}
+	differ := func(a, b HAPath) bool { return !same(a.Local, b.Local) || !same(a.Peer, b.Peer) }
+	return differ(h.Link, to.Link), differ(h.Second, to.Second)
+}
+
+// PathStep refuses a change of the addresses of both heartbeat paths at once: a node that starts again on them does not hear its peer, which still uses the ones of
+// before, takes it for dead and powers it off.
+func (h HA) PathStep(to HA) error {
+	if link, second := h.PathsChanged(to); link && second {
+		return bad("ha.link and ha.second: the addresses of both heartbeat paths are not changed in one commit: this node would not hear its peer and could power it off while it is healthy. Change one path on both nodes, wait until it is up, and then the other")
+	}
+	return nil
+}
+
 // linkPrefixes are the addresses, with their prefixes, of the links of a role.
 func (c Config) linkPrefixes(role string) []netip.Prefix {
 	var out []netip.Prefix

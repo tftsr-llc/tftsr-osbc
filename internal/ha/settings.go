@@ -104,10 +104,10 @@ func (s *Settings) Look(n *Node) bool {
 	}
 	s.lastErr = ""
 	if sum == loaded {
-		n.settingsWaiting("", loaded, settingsChange{}, now)
+		n.settingsWaiting("", loaded, settingsChange{}, s.Loaded, now)
 		return false
 	}
-	since := n.settingsWaiting(sum, loaded, settingsChange{link: rt.Link != s.Loaded.Link, second: rt.Second != s.Loaded.Second, shared: !sameShared(rt, s.Loaded)}, now)
+	since := n.settingsWaiting(sum, loaded, settingsChange{link: rt.Link != s.Loaded.Link, second: rt.Second != s.Loaded.Second, shared: !sameShared(rt, s.Loaded)}, s.Loaded, now)
 	return n.restartForSettings(now, since)
 }
 
@@ -131,10 +131,11 @@ func (n *Node) dropSettingsAskLocked() {
 type settingsChange struct{ link, second, shared bool }
 
 // settingsWaiting keeps which settings wait in the file (none: empty) and which the service runs on, and returns since when some wait.
-func (n *Node) settingsWaiting(sum, loaded string, ch settingsChange, now time.Time) time.Time {
+func (n *Node) settingsWaiting(sum, loaded string, ch settingsChange, runs Runtime, now time.Time) time.Time {
 	epoch := n.peerEpoch()
 	n.mu.Lock()
 	n.setBadSince, n.setLoaded = time.Time{}, loaded
+	n.setRunLink, n.setRunSecond = runs.Link, runs.Second
 	if sum != n.setSum {
 		n.dropSettingsAskLocked()
 		n.setFailed, n.setFailure, n.setWhy = "", nil, ""
@@ -320,11 +321,40 @@ func (n *Node) RunsOn(sum string) (bool, error) {
 	return n.setSum == "" && n.setLoaded == sum, nil
 }
 
+// ErrStarting is the answer of a service that runs and has not had the time to hear its peer. It ends within a dead time.
+var ErrStarting = errors.New("ha: the HA service has just started and has not had the time to hear its peer")
+
+// PathsMayChange says whether the addresses of the heartbeat paths may become these: not when the node, once it started again on them, would hear its healthy peer on no
+// path that it hears it on now. It goes by the addresses the service uses, whatever waits in the file, so a way back is always open; and with no peer heard on any path
+// nothing is lost. An error means that it cannot be said yet. Any goroutine may call it.
+func (n *Node) PathsMayChange(link, second RuntimePath) (bool, error) {
+	now := n.Now()
+	p := n.Peers.Peer(now)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.setLoaded == "" {
+		return false, errSettingsUnread
+	}
+	sameLink, sameSecond := link == n.setRunLink, second == n.setRunSecond
+	switch {
+	case sameLink && sameSecond:
+		return true, nil
+	case p.OnLink || p.OnSecond:
+		return (sameLink && p.OnLink) || (sameSecond && p.OnSecond), nil
+	case now.Sub(n.start) < n.Dead:
+		return false, ErrStarting
+	}
+	return true, nil
+}
+
 // ctlSettings starts the request that says the standby holds the configuration whose settings have the sum that follows.
 const ctlSettings = "settings "
 
 // ctlRunsOn starts the question whether the node runs on the settings whose sum follows.
 const ctlRunsOn = "runs-on "
+
+// ctlPaths starts the question whether the addresses of the heartbeat paths may become the four that follow: the local one and the peer's of the link, and of the second.
+const ctlPaths = "paths "
 
 var settingsSumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -334,26 +364,39 @@ const (
 	settingsAsked = "asked"
 	settingsYes   = "yes"
 	settingsNo    = "no"
+	settingsWaits = "starting"
 )
 
 // settingsNode is a node that takes the word of the management service on its settings.
 type settingsNode interface {
 	ApplySettings(sum string) (done bool, err error)
 	RunsOn(sum string) (bool, error)
+	PathsMayChange(link, second RuntimePath) (bool, error)
 }
 
 // settingsRequest answers a request for the settings; ok says whether it is one.
 func settingsRequest(n any, req string) (answer []byte, ok bool, err error) {
 	sn, can := n.(settingsNode)
-	if sum, is := strings.CutPrefix(req, ctlRunsOn); is && can && settingsSumRe.MatchString(sum) {
-		runs, err := sn.RunsOn(sum)
+	yes := func(ok bool, err error) ([]byte, bool, error) {
 		switch {
+		case errors.Is(err, ErrStarting):
+			return []byte(settingsWaits), true, nil
 		case err != nil:
 			return nil, true, err
-		case runs:
+		case ok:
 			return []byte(settingsYes), true, nil
 		}
 		return []byte(settingsNo), true, nil
+	}
+	if sum, is := strings.CutPrefix(req, ctlRunsOn); is && can && settingsSumRe.MatchString(sum) {
+		return yes(sn.RunsOn(sum))
+	}
+	if list, is := strings.CutPrefix(req, ctlPaths); is && can {
+		link, second, err := parsePaths(list)
+		if err != nil {
+			return nil, true, err
+		}
+		return yes(sn.PathsMayChange(link, second))
 	}
 	sum, is := strings.CutPrefix(req, ctlSettings)
 	if !is || !can || !settingsSumRe.MatchString(sum) {
@@ -393,7 +436,31 @@ func AskRunsOn(ctx context.Context, path string, uid int, sum string) (bool, err
 	if !settingsSumRe.MatchString(sum) {
 		return false, errors.New("ha: that is not the sum of settings")
 	}
-	b, err := LocalCall(ctx, path, uid, []byte(ctlRunsOn+sum), 5*time.Second)
+	return askYes(ctx, path, uid, ctlRunsOn+sum)
+}
+
+// AskPaths asks the node whose control socket is at path (served by user uid) whether the addresses of its heartbeat paths may become these (Node.PathsMayChange).
+func AskPaths(ctx context.Context, path string, uid int, link, second RuntimePath) (bool, error) {
+	return askYes(ctx, path, uid, ctlPaths+strings.Join([]string{link.Local.String(), link.Peer.String(), second.Local.String(), second.Peer.String()}, " "))
+}
+
+// parsePaths reads the four addresses of ctlPaths.
+func parsePaths(s string) (link, second RuntimePath, err error) {
+	f := strings.Split(s, " ")
+	if len(f) != 4 {
+		return link, second, errors.New("ha: the paths are four addresses")
+	}
+	for i, to := range []*netip.Addr{&link.Local, &link.Peer, &second.Local, &second.Peer} {
+		if *to, err = netip.ParseAddr(f[i]); err != nil {
+			return link, second, errors.New("ha: the paths are four addresses")
+		}
+	}
+	return link, second, nil
+}
+
+// askYes makes a request that is answered with yes or no.
+func askYes(ctx context.Context, path string, uid int, req string) (bool, error) {
+	b, err := LocalCall(ctx, path, uid, []byte(req), 5*time.Second)
 	if err != nil {
 		return false, err
 	}
@@ -402,6 +469,8 @@ func AskRunsOn(ctx context.Context, path string, uid int, sum string) (bool, err
 		return true, nil
 	case settingsNo:
 		return false, nil
+	case settingsWaits:
+		return false, ErrStarting
 	}
 	return false, errors.New("ha: the HA service gave an answer that is not one")
 }
