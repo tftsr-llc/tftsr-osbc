@@ -4,7 +4,7 @@
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, peerQuiescePlan, recordingsPlace } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -52,6 +52,44 @@ async function followSwitchover(ctx, plan, box, here) {
   }
 }
 
+// The active node of a pair asks its standby to quiesce or resume (the address of the pair is always the active node's, which is never quiesced itself): the standby
+// carries it out with its own rules and may refuse, and the answer says why. The page is drawn again once the heartbeat has had time to carry the new state.
+function peerSection(ctx, ha, help, body, msg) {
+  const plan = peerQuiescePlan(ha);
+  if (!plan.available) return;
+  const ask = async (path, bodyObj) => {
+    const here = stillHere(ctx);
+    const a = await ctx.api('POST', path, {}, bodyObj);
+    if (!here()) return '';
+    if (!okStatus(a)) return errorText(a.status, a.body);
+    msg.replaceChildren(notice('good', 'Done. The standby answered; the pair panel shows its state in a moment.'));
+    await new Promise(r => setTimeout(r, 2500));
+    if (here()) ctx.redraw();
+    return '';
+  };
+  body.push(h('h2', null, 'Quiesce the standby'), h('p', null, help.text), h('p', { class: plan.canQuiesce || plan.canResume ? 'notice' : 'notice warn', role: 'status' }, plan.text));
+  if (plan.canQuiesce) {
+    const code = h('select', { id: 'pqc', 'aria-label': 'The answer to a new call, on the standby' }, QUIESCE_CODES.map(c => h('option', { value: String(c) }, String(c))));
+    body.push(h('div', { class: 'toolbar' }, h('label', { for: 'pqc' }, 'Answer with'), code,
+      h('button', {
+        type: 'button', class: 'secondary', on: {
+          click: () => {
+            const c = Number(code.value); // read once: what is asked and what is sent are the same
+            code.disabled = true;
+            msg.replaceChildren(askFirst(`Make the standby refuse every new call with ${c}, emergency calls included, and not take over until you resume it? The pair has no failover meanwhile.`, 'Quiesce the standby', async () => { const e = await ask('/v1/maintenance/peer/quiesce', { code: c }); if (e) code.disabled = false; return e; }, msg));
+          },
+        },
+      }, 'Quiesce the standby…')));
+  }
+  if (plan.canResume && plan.quiesced) {
+    body.push(h('h2', null, 'Resume the standby'), h('button', {
+      type: 'button', on: {
+        click: () => msg.replaceChildren(askFirst('Make the standby take new calls (and a failover) again?', 'Resume the standby', () => ask('/v1/maintenance/peer/cancel'), msg)),
+      },
+    }, 'Resume the standby…'));
+  }
+}
+
 export async function maintenanceView(ctx) {
   const my = ctx.state.epoch;
   const r = await ctx.api('GET', '/v1/maintenance', {});
@@ -79,9 +117,7 @@ export async function maintenanceView(ctx) {
         if (okStatus(a)) { ctx.redraw(); return ''; }
         return errorText(a.status, a.body);
       };
-      if (!quiet && help.kind === 'active') {
-        body.push(h('h2', null, 'Quiesce'), h('p', { class: 'notice', role: 'status' }, help.text));
-      } else if (!quiet) {
+      if (!quiet && help.kind !== 'active') { // the active node of a pair is not quiesced itself: its standby is (below)
         const code = h('select', { id: 'qc', 'aria-label': 'The answer to a new call' }, QUIESCE_CODES.map(c => h('option', { value: String(c) }, String(c))));
         body.push(h('h2', null, 'Quiesce'), help.kind === 'standby' ? h('p', null, help.text) : null, h('p', null, 'Refuse new calls. Calls that are up go on. EMERGENCY CALLS ARE REFUSED TOO.'), h('div', { class: 'toolbar' }, h('label', { for: 'qc' }, 'Answer with'), code,
           h('button', {
@@ -112,6 +148,7 @@ export async function maintenanceView(ctx) {
         }, 'Take calls again…'),
         h('h2', null, 'End the calls that are left'), h('p', null, `This ends every call that is up, EMERGENCY CALLS INCLUDED. It cannot be undone. Type ${FORCE_PHRASE} to allow it.`), h('div', { class: 'toolbar' }, h('label', { for: 'fp', class: 'sr' }, 'Confirmation'), phrase, force));
       }
+      if (help.kind === 'active') peerSection(ctx, ha, help, body, msg);
     }
   }
   if (manage) {

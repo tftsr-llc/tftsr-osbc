@@ -569,9 +569,36 @@ export function quiesceHelp(ha) {
   if (!isObj(ha) || ha.configured !== true) return { kind: 'none', text: '' };
   const me = nodeName(ha), other = otherName(ha);
   const role = roleWord(ha.role);
-  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. Switch over, then quiesce the standby (${other}) from its own Maintenance page: below, Switch over to the standby.` };
+  if (role === 'ACTIVE') return { kind: 'active', text: `${me} is the active node of the pair: it carries the calls and is not quiesced. You can quiesce the standby (${other}) from here: it then refuses new calls and does not take over.` };
   if (role === 'STANDBY') return { kind: 'standby', text: `${me} is the standby. You can quiesce this standby (it refuses new calls and does not take over); calls stay on ${other}, the active node. Or hand the active role to this node: Switch over, below.` };
   return { kind: 'none', text: '' };
+}
+
+// What the active node of a pair can ask of its standby from Maintenance: quiesce it (with an answer code) or resume it. Only the active node asks (the address of the
+// pair is always its); the standby carries it out with its own rules, so a standby that is not ready refuses and says why. `canQuiesce` and `canResume` are whether
+// the buttons are shown: the standby is heard on a path and, for a quiesce, is seen as the standby and is not quiesced already.
+export function peerQuiescePlan(ha) {
+  const none = { available: false, canQuiesce: false, canResume: false, quiesced: false, text: '' };
+  if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'ACTIVE') return none;
+  const other = otherName(ha);
+  const p = peerOf(ha);
+  const heard = p.state === 'online' || p.state === 'degraded';
+  const quiesced = p.quiesced === true;
+  const isStandby = p.role === 'standby';
+  const out = { available: true, canQuiesce: false, canResume: false, quiesced, text: '' };
+  if (!heard) {
+    out.text = `The standby (${other}) is not online (no heartbeat is heard from it): it cannot be asked.`;
+  } else if (quiesced) {
+    out.canResume = true;
+    out.text = `The standby (${other}) is quiesced: it refuses new calls and does not take over. The pair has no failover until it is resumed.`;
+  } else if (!isStandby) {
+    out.text = `${other} is not the standby (it is ${lowerRole(p.role)}): it cannot be asked to quiesce.`;
+  } else {
+    out.canQuiesce = true;
+    out.canResume = true;
+    out.text = `Quiesce the standby (${other}): it refuses new calls, emergency calls included, and does not take over while it is quiesced, so the pair has no failover. Calls stay on this node. The standby checks that it is ready and may refuse.`;
+  }
+  return out;
 }
 
 // What the Recordings page says on a standby: calls and recordings are held by the active node. `address` is where that node is (the pair's management address,

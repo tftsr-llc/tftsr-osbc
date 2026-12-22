@@ -1026,3 +1026,76 @@ func TestWithNoAdopterTheAuthOpIsUnknown(t *testing.T) {
 		t.Fatal("taken")
 	}
 }
+
+// A maintenance command of the active node is carried out by the standby alone, only when it is right, and only in the plain class (nothing in it is secret; the key
+// of the pair authenticates it).
+func TestTheReplicaHandlerTakesAMaintenanceCommandOnlyOnTheStandbyAndOnlyWhenItIsRight(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	type asked struct {
+		action string
+		code   int
+	}
+	var got []asked
+	var doErr error
+	s.SetMaintAdopter(func(action string, code int) error { got = append(got, asked{action, code}); return doErr })
+	h := ReplicaHandler(s, "replica", nil)
+	r, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "quiesce", "code": 486})
+	if err != nil || r["status"] != "done" || len(got) != 1 || got[0] != (asked{"quiesce", 486}) {
+		t.Fatalf("%v %v %v", r, err, got)
+	}
+	if r, err = replicaCall(t, h, map[string]any{"op": "maint", "action": "resume"}); err != nil || r["status"] != "done" || got[1] != (asked{"resume", 0}) {
+		t.Fatalf("%v %v %v", r, err, got)
+	}
+	n := len(got)
+	for name, m := range map[string]map[string]any{
+		"an unknown action":      {"op": "maint", "action": "force"},
+		"no action":              {"op": "maint"},
+		"a quiesce with no code": {"op": "maint", "action": "quiesce"},
+		"a code on a resume":     {"op": "maint", "action": "resume", "code": 503},
+		"a code too big":         {"op": "maint", "action": "quiesce", "code": 1 << 40},
+		"a negative code":        {"op": "maint", "action": "quiesce", "code": -1},
+	} {
+		if _, err := replicaCall(t, h, m); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	// the sealed class is for user data alone
+	b, _ := json.Marshal(map[string]any{"op": "maint", "action": "resume"})
+	if _, err := h(context.Background(), append([]byte{ha.SealedClass}, b...)); err == nil {
+		t.Error("a sealed maintenance command was taken")
+	}
+	if len(got) != n {
+		t.Errorf("a command that was refused was carried out: %v", got[n:])
+	}
+	doErr = errors.New("maint: the pair is not healthy (ha.peer.lost): the standby is not quiesced")
+	if _, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "quiesce", "code": 503}); err == nil || !strings.Contains(err.Error(), "not healthy") {
+		t.Fatalf("a refusal was not told: %v", err)
+	}
+	doErr = errors.New("/var/lib/osbc-maint/state.json: disk full")
+	if _, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "quiesce", "code": 503}); err == nil || strings.Contains(err.Error(), "/var/lib") {
+		t.Fatalf("the host's words went to the active node: %v", err)
+	}
+	doErr = nil
+	n = len(got)
+	*on = false
+	for _, a := range []string{"quiesce", "resume"} {
+		m := map[string]any{"op": "maint", "action": a}
+		if a == "quiesce" {
+			m["code"] = 503
+		}
+		if _, err := replicaCall(t, h, m); err == nil || !strings.Contains(err.Error(), "not the standby") {
+			t.Errorf("%s on an active node: %v", a, err)
+		}
+	}
+	if len(got) != n {
+		t.Error("an active node carried out a maintenance command of its peer")
+	}
+}
+
+func TestWithNoAdopterTheMaintOpIsUnknown(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	h := ReplicaHandler(s, "replica", nil)
+	if _, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "resume"}); err == nil {
+		t.Fatal("taken")
+	}
+}

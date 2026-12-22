@@ -1455,6 +1455,36 @@ func TestAQuiescedStandbyDoesNotTakeOverAndSaysSo(t *testing.T) {
 	}
 }
 
+// A node that took the role, handed it over and was then quiesced (still inside the ten minutes of its ha.failover notice) never takes over again: the
+// notice does not unlock anything.
+func TestAStandbyQuiescedRightAfterAHandoverNeverTakesOver(t *testing.T) {
+	r := newRig(t, 2)
+	p := seenStandby()
+	p.HandedOver = true
+	r.peers.p = p
+	_ = r.step(10 * time.Second)
+	if r.n.State().Role != Active || !r.al.has("ha.failover") {
+		t.Fatalf("%+v %v", r.n.State(), r.al.conds)
+	}
+	_ = r.step(switchCooldown + time.Second)
+	if err := r.n.RequestSwitchover(); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.step(time.Second)
+	if r.n.State().Role != Standby {
+		t.Fatalf("%+v", r.n.State())
+	}
+	r.n.Quiesced = func() bool { return true }
+	r.n.Fence = func(context.Context) error { t.Error("a quiesced standby fenced its peer"); return nil }
+	r.peers.p = Peer{} // the new active node goes silent
+	for range 6 {
+		_ = r.step(10 * time.Second)
+	}
+	if r.n.State().Role != Standby || !r.al.has("ha.standby.quiesced") {
+		t.Errorf("%+v %v", r.n.State(), r.al.conds)
+	}
+}
+
 // A quiesced standby says it is not ready, so that a switchover is never handed to a node that would not take it.
 func TestAQuiescedStandbyIsNotReadyToTakeOver(t *testing.T) {
 	r := newRig(t, 1)
