@@ -129,7 +129,7 @@ export async function maintenanceView(ctx) {
               },
             },
           }, 'Quiesce…')));
-      } else {
+      } else if (quiet) { // taking calls again and ending what is left are for a node that is quiesced
         const phrase = h('input', { type: 'text', id: 'fp', autocomplete: 'off', 'aria-label': `Type ${FORCE_PHRASE} to end the calls` });
         const force = h('button', {
           type: 'button', class: 'danger', on: {

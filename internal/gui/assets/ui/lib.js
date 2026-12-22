@@ -8,6 +8,7 @@ const PAGES = [
   { id: 'config', title: 'Configuration', needs: 'config.read' },
   { id: 'maintenance', title: 'Maintenance', needs: 'maintenance.read' },
   { id: 'recordings', title: 'Recordings', needs: 'recordings.read' },
+  { id: 'calls', title: 'Call history', needs: 'cdr.read' },
   { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
   { id: 'channels', title: 'Alerts and metrics', needs: 'files.manage' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
@@ -1341,7 +1342,7 @@ const SYNONYM_GROUPS = [
   ['failover', 'switchover', 'takeover', 'standby'], ['password', 'credentials', 'secret', 'passphrase'], ['cert', 'certificate', 'tls'], ['ip', 'address', 'addr'],
   ['sso', 'single', 'oidc', 'ldap', 'openid'], ['user', 'users', 'account', 'login'], ['log', 'logs', 'audit'], ['shutdown', 'quiesce', 'drain'], ['vip', 'virtual'],
   ['mgmt', 'management'], ['carrier', 'trunk', 'trunks'], ['alert', 'alarm', 'alarms', 'notification'], ['record', 'recording', 'recordings', 'capture'], ['update', 'upgrade'],
-  ['time', 'clock', 'ntp'], ['backup', 'export', 'import'], ['rollback', 'history', 'revert'], ['token', 'tokens', 'api'], ['stat', 'stats', 'metric', 'metrics', 'statistics'],
+  ['time', 'clock', 'ntp'], ['cdr', 'call', 'calls', 'history'], ['backup', 'export', 'import'], ['rollback', 'history', 'revert'], ['token', 'tokens', 'api'], ['stat', 'stats', 'metric', 'metrics', 'statistics'],
 ];
 const SYNONYMS = new Map();
 for (const g of SYNONYM_GROUPS) for (const w of g) SYNONYMS.set(w, [...(SYNONYMS.get(w) || []), ...g.filter(x => x !== w)]);
@@ -1385,6 +1386,8 @@ const SECTIONS = [
   { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
+  { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },
+  { page: 'calls', title: 'Export calls as CSV', help: 'Download the calls that match the filters as a CSV file.', heading: 'Filters', act: true, needs: 'cdr.export' },
   { page: 'upgrade', title: 'How an upgrade is made', help: 'The steps of an upgrade of this node, and what stands in its way.', heading: 'How an upgrade is made' },
   { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
   { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
@@ -1408,7 +1411,7 @@ const METRICS_TAB_ENTRIES = [
   ['dashboards', 'Dashboards (Grafana)', 'Prebuilt Grafana dashboards of the SBC: overview, calls and capacity, signalling and media relay, alarms and the pair. Shown here from your Grafana, or downloaded to import.'],
 ];
 const PAGE_HELP = {
-  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the Grafana dashboards.',
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the Grafana dashboards.', calls: 'Call history (CDR): every call that reached this SBC, with its result, filters and a CSV export.',
   config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
   upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
   sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
@@ -1530,4 +1533,143 @@ export function deepestPresent(chain, exists) {
     found = k;
   }
   return found;
+}
+
+// ---- call history (docs/CDR.md): plain functions on the filters and on the records of GET /v1/cdrs
+
+// The closed set of end causes the service gives. `symbol` and `label` say it in text: colour (the class) is never the only sign.
+export const CDR_CAUSES = [
+  { id: 'caller_hangup', label: 'Caller hung up', symbol: '✔', cls: 'cause-ok' },
+  { id: 'callee_hangup', label: 'Called party hung up', symbol: '✔', cls: 'cause-ok' },
+  { id: 'cancelled', label: 'Cancelled by caller', symbol: '⊘', cls: 'cause-warn' },
+  { id: 'rejected', label: 'Rejected by the far side', symbol: '✖', cls: 'cause-bad' },
+  { id: 'no_answer', label: 'No answer', symbol: '…', cls: 'cause-warn' },
+  { id: 'busy', label: 'Busy', symbol: '⏸', cls: 'cause-warn' },
+  { id: 'sbc_refused', label: 'Refused by the SBC', symbol: '⛔', cls: 'cause-bad' },
+  { id: 'preempted', label: 'Ended for an emergency call', symbol: '⚑', cls: 'cause-major' },
+  { id: 'forced', label: 'Ended by an operator', symbol: '⏻', cls: 'cause-major' },
+  { id: 'max_duration', label: 'Reached the call length limit', symbol: '⏱', cls: 'cause-major' },
+  { id: 'media_failed', label: 'Media failure', symbol: '✖', cls: 'cause-bad' },
+  { id: 'error', label: 'Error', symbol: '!', cls: 'cause-bad' },
+];
+
+export function cdrCause(id) {
+  const c = typeof id === 'string' ? CDR_CAUSES.find(x => x.id === id) : undefined;
+  if (c) return { ...c, known: true };
+  const label = plain(id, 60);
+  return { id: label, label: label || 'Unknown', symbol: '?', cls: 'cause-unknown', known: false };
+}
+
+const CDR_DIRECTIONS = {
+  inbound: 'Inbound (from a trunk)',
+  outbound: 'Outbound (from an allowed source, to a trunk)',
+  internal: 'Internal',
+  unknown: 'Unknown (refused before it was routed, from a source that is not a trunk)',
+};
+export function cdrDirection(d) {
+  if (typeof d === 'string' && Object.hasOwn(CDR_DIRECTIONS, d)) return CDR_DIRECTIONS[d];
+  return plain(d, 40) || '—';
+}
+
+// hh:mm:ss of a whole number of seconds; a call that was not answered has no duration.
+export function cdrDuration(seconds, answered) {
+  if (!answered || !Number.isInteger(seconds) || seconds < 0) return '-';
+  const p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(seconds / 3600))}:${p(Math.floor(seconds / 60) % 60)}:${p(seconds % 60)}`;
+}
+
+// the trunk the table shows: where an inbound call came from, else where the call went
+export function cdrTrunkOf(rec) {
+  if (!isObj(rec)) return '—';
+  const pick = rec.direction === 'inbound' ? [rec.ingress_trunk, rec.egress_trunk] : [rec.egress_trunk, rec.ingress_trunk];
+  const found = pick.map(t => plain(t, 80)).find(t => t !== '');
+  return rec.direction === 'inbound' ? (found || '—') : (plain(pick[0], 80) || '—');
+}
+
+export const CDR_RANGES = [
+  { id: '1h', label: 'Last hour', ms: 3600e3 },
+  { id: '24h', label: 'Last 24 hours', ms: 24 * 3600e3 },
+  { id: '7d', label: 'Last 7 days', ms: 7 * 86400e3 },
+  { id: '30d', label: 'Last 30 days', ms: 30 * 86400e3 },
+  { id: 'custom', label: 'Custom', ms: 0 },
+];
+const CDR_LIMIT = 50;
+const CDR_LIMIT_MAX = 200;
+const isoSec = ms => new Date(ms).toISOString().slice(0, 19) + 'Z';
+
+// cdrQuery: the query of GET /v1/cdrs (and the export) from the state of the filter bar. `now` is the clock in milliseconds. Returns {ok, query, exportQuery}
+// or {ok: false, error}; nothing it is given can make it throw. Letters are dropped from a number (the service takes digits and +).
+export function cdrQuery(f, now) {
+  const bad = error => ({ ok: false, error });
+  if (!isObj(f)) return bad('The filters are not valid.');
+  const q = {};
+  const range = CDR_RANGES.find(r => r.id === f.range);
+  if (!range) return bad('Choose a time range.');
+  if (range.id === 'custom') {
+    for (const k of ['from', 'to']) {
+      if (f[k] === undefined || f[k] === null || f[k] === '') continue;
+      const ms = typeof f[k] === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(f[k]) ? Date.parse(f[k]) : NaN;
+      if (!Number.isFinite(ms)) return bad(`The ${k === 'from' ? 'start' : 'end'} of the time range is not a date and time.`);
+      q[k] = isoSec(ms);
+    }
+    if (q.from && q.to && q.from > q.to) return bad('The time range ends before it starts.');
+  } else {
+    if (typeof now !== 'number' || !Number.isFinite(now)) return bad('The clock of this browser is not usable.');
+    q.from = isoSec(now - range.ms);
+    q.to = isoSec(now);
+  }
+  if (typeof f.number === 'string' && f.number.trim() !== '') {
+    const n = f.number.replace(/[^0-9+]/g, '');
+    if (n.length > 32) return bad('A number to look for is at most 32 digits.');
+    if (n !== '') q.number = n;
+    if (f.match !== undefined && f.match !== '' && f.match !== 'substring' && f.match !== 'prefix') return bad('Match a number as a prefix or as part of a number.');
+    if (n !== '' && f.match === 'prefix') q.match = 'prefix';
+  }
+  if (f.direction) { if (!Object.hasOwn(CDR_DIRECTIONS, f.direction)) return bad('That direction is not one the SBC records.'); q.direction = f.direction; }
+  if (f.end_cause) { if (!CDR_CAUSES.some(c => c.id === f.end_cause)) return bad('That end cause is not one the SBC records.'); q.end_cause = f.end_cause; }
+  if (typeof f.trunk === 'string' && f.trunk.trim() !== '') {
+    const t = f.trunk.trim();
+    if (t.length > 64 || /[\u0000-\u0020\u007f]/.test(t)) return bad('A trunk name is at most 64 characters, with no space.');
+    q.trunk = t;
+  }
+  if (f.emergency === true) q.emergency = 'true';
+  if (f.result) { if (f.result !== 'answered' && f.result !== 'failed') return bad('A result is answered or failed.'); q.result = f.result; }
+  if (f.call_id !== undefined && f.call_id !== null && f.call_id !== '') {
+    if (!validCallId(f.call_id)) return bad('A Call-ID is 1 to 256 printable characters with no space.');
+    q.call_id = f.call_id;
+  }
+  const exportQuery = { ...q };
+  const lim = Number.isInteger(f.limit) && f.limit > 0 ? Math.min(f.limit, CDR_LIMIT_MAX) : CDR_LIMIT;
+  q.limit = String(lim);
+  return { ok: true, query: q, exportQuery };
+}
+
+// The name of the file the export is saved as, from the clock.
+export function cdrExportName(now) {
+  if (typeof now !== 'number' || !Number.isFinite(now)) return 'osbc-calls.csv';
+  const s = new Date(now).toISOString();
+  return `osbc-calls-${s.slice(0, 10).replaceAll('-', '')}-${s.slice(11, 19).replaceAll(':', '')}.csv`;
+}
+
+// The stack of cursors of the pages left behind (the newest page has the empty cursor); it is bounded and never changed in place.
+const CURSOR_DEPTH = 200;
+export function cursorPush(stack, cursor) {
+  const base = Array.isArray(stack) ? stack.filter(x => typeof x === 'string') : [];
+  return [...base, typeof cursor === 'string' ? cursor : ''].slice(-CURSOR_DEPTH);
+}
+export function cursorPop(stack) {
+  const base = Array.isArray(stack) ? stack.filter(x => typeof x === 'string') : [];
+  if (!base.length) return { cursor: '', stack: [] };
+  return { cursor: base[base.length - 1], stack: base.slice(0, -1) };
+}
+
+// The records of a reply that can be shown: objects with an id, at most the largest page.
+// The one warning the list can carry: lines of the store that were not records were left out. (peer is only a flag: the copy of the other node's records was read too.)
+export function cdrNote(body) {
+  return isObj(body) && body.partial === true ? 'Part of the history could not be read: the list may be incomplete.' : '';
+}
+
+export function cdrRows(body) {
+  const l = isObj(body) ? listOf(body.records) : [];
+  return l.filter(r => isObj(r) && typeof r.id === 'string' && r.id !== '').slice(0, CDR_LIMIT_MAX);
 }

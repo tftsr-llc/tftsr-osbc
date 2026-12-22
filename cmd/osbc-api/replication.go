@@ -20,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
@@ -33,12 +34,14 @@ type replicationOpts struct {
 	syncSock    string // osbc-ha's, which this service calls
 	replicaSock string // this service's, which osbc-ha calls
 	haUser      string
-	running     func() (config.Config, bool)  // the running configuration for the alarm of a node that does not replicate; nil is the store's
-	alarms      *alarm.Engine                 // the alarm engine of this node; nil keeps the alarm state out of the replication
-	dialogs     func() (int, time.Time, bool) // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
-	auth        *auth.Store                   // the users, API tokens and sessions of this node; nil keeps them out of the replication
-	record      func(audit.Event) error       // the audit log, for what the standby takes from the active node
-	maint       *api.Maintenance              // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
+	running     func() (config.Config, bool)                        // the running configuration for the alarm of a node that does not replicate; nil is the store's
+	alarms      *alarm.Engine                                       // the alarm engine of this node; nil keeps the alarm state out of the replication
+	dialogs     func() (int, time.Time, bool)                       // the count of dialogs this node holds as published, and when; nil keeps the calls out of the replication
+	auth        *auth.Store                                         // the users, API tokens and sessions of this node; nil keeps them out of the replication
+	record      func(audit.Event) error                             // the audit log, for what the standby takes from the active node
+	maint       *api.Maintenance                                    // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
+	cdrSource   func(afterEnd int64, max int) ([]cdr.Record, error) // the records of calls this node made that ended at or after the time, oldest first; nil keeps them out of the replication
+	cdrAdopt    func(recs []cdr.Record) error                       // takes the records the active node tells (adoptPeerCDRs); nil refuses them
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -206,6 +209,16 @@ func adoptCalls(w *replica.CallWatch, now func() time.Time) func(n int) error {
 	return func(n int) error { return w.Told(now(), n) }
 }
 
+// adoptPeerCDRs is what the standby does with the records of calls the active node tells it (they arrived encrypted: the handler checked): every record is checked
+// as if it were hostile and put into the store of the other node's history, marked with the node it came from. A refusal that is the batch's fault begins "cdr: " and is
+// told to the active node as it is; a disk error stays in this node's log.
+func adoptPeerCDRs(st *cdr.Store, peer string) func(recs []cdr.Record) error {
+	return func(recs []cdr.Record) error {
+		_, err := st.AdoptPeer(recs, peer)
+		return err
+	}
+}
+
 type stagedStore interface {
 	Staged() (string, bool)
 	DropStaged() error
@@ -275,6 +288,12 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		snd.Alarms = o.alarms.Replica
 		o.alarms.SetHeldGate(newStandbyGate(role))
 		cs.SetAlarmAdopter(adoptAlarmState(o.alarms))
+	}
+	if o.cdrSource != nil {
+		snd.CDR = o.cdrSource
+	}
+	if o.cdrAdopt != nil {
+		cs.SetCDRAdopter(o.cdrAdopt)
 	}
 	var watch *replica.CallWatch
 	if o.dialogs != nil {

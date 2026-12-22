@@ -85,6 +85,19 @@ No path field is left without an upload; the paths of the system itself (the sta
 
 **Fields that name a trunk or a rule.** `lost.default_trunk` is a drop-down, and `routing[].from_trunks`, `number_rules[].from_trunks`, `number_rules[].to_trunks` (trunks) and `routing[].from_rules`, `number_rules[].from_rules` (classification rules) are lists of check boxes. The choices are the names in the draft configuration at that moment (`trunks[].name`, `classification[].name`, helpers `referenceField`, `referenceNames` and `referenceOptions` in `lib.js`), redrawn whenever a field is edited or a trunk or rule is added or removed, so a new one appears at once without leaving the page. A value the draft no longer has (renamed or removed) stays in the field, shown as "name (not configured)" and ticked, so it is not dropped silently; the service's validation still refuses a configuration that names a trunk or rule that does not exist.
 
+## Built: call history
+
+The page **Call history** (`#/calls`, for the permission `cdr.read`; the CSV button needs `cdr.export`) lists the calls that reached the SBC, newest first, from `GET /v1/cdrs` ([CDR.md](CDR.md)). Columns: date and time (local; the UTC time is the tooltip), calling number, called number, direction, trunk (the ingress trunk of an inbound call, else the egress trunk), duration (hh:mm:ss, `-` when the call was not answered) and the result: a badge with the end cause in words and a symbol, so colour is never the only sign (an end cause this page does not know is shown as plain text). A call to an emergency number or with an emergency marker also says so.
+
+- **Filters:** time range (last hour, 24 hours, 7 days, 30 days, or custom from and to), number (digits and `+`, as a prefix or as part of a number), direction, end cause, trunk (a list of the configured trunks; a text box when the configuration cannot be read), answered or failed, emergency only, and Call-ID. A filter that cannot be valid is refused on the page before any request.
+- **Paging:** 50 calls a page; Older and Newer follow the cursors of the service (the stack of the pages left is kept in the page). The page says how many calls it shows.
+- **Detail:** a click on a row, or Enter or Space on it, opens a panel with every field (times, durations, numbers as received and as sent, trunks, addresses, the SIP status and reason, the end cause, the emergency marker, the recording flag, the node). Esc or Close ends it and the focus returns to the row.
+- **Export:** the button saves the calls that match the current filters as a CSV file (the service protects cells that start with `=`, `+`, `-` or `@`). The browser keeps the first 2 MB of the answer; a longer one is saved cut and the page says so.
+- **Refresh:** a switch reloads the newest page every 10 seconds, only while the newest page is shown and the tab is visible; it stops when another page is drawn.
+- **A pair:** the page works from the management address of either node. On the standby it says so and where the active node is, shows what the service returns (the pair's history, as far as it has been copied) and the service's own note when part of the history could not be read.
+
+The page and its filters are in the header search. The pure parts (the query from the filters, durations, the end cause table, the stack of cursors) are in `lib.js` and tested in `lib_test.mjs`.
+
 ## Open
 
 SIP/RTP trace and CDR have no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting; CDR records are not built: ROADMAP, EMERGENCY.md); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).

@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
 )
@@ -157,6 +158,7 @@ type Store struct {
 	authAdopter     func(doc []byte) error              // takes the users, tokens and sessions of the active node, sealed (replica.go)
 	maintAdopter    func(action string, code int) error // carries out a quiesce or a resume the active node asks for (replica.go)
 	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
+	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
 
 	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
 

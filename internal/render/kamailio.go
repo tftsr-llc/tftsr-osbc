@@ -289,6 +289,9 @@ modparam("htable", "htable", "forkwin=>size=8;autoexpire={{.PreSlot}};")
 modparam("htable", "htable", "forkbye=>size=8;autoexpire={{.PreSlot}};")
 {{- end}}
 modparam("htable", "htable", "calls=>size=14;autoexpire={{.SlotAfter}};{{if .DMQ}}dmqreplicate=1;{{end}}")
+{{- if .CDR}}
+{{.CDRHead}}
+{{- end}}
 {{- if .Topology}}
 # Topology hiding (docs/TOPOLOGY.md): the Contact each side gave, by Call-ID and tag, so that a request of the dialog reaches it at its own address while the other
 # side only ever holds this SBC's. Copied to the other node of a pair with the calls, so that a call that fails over goes on.
@@ -802,6 +805,9 @@ route[MAINT] {
 	if ($var(mcode) == 503) {
 		append_to_reply("Retry-After: 60\r\n");
 	}
+{{- if .CDR}}
+	$var(cdr_maint) = 1;
+{{- end}}
 	sl_send_reply("$var(mcode)", "$var(mreason)");
 	exit;
 }
@@ -891,6 +897,9 @@ route[EMERGENCY] {
 	if ($var(ruri) =~ "^urn:service:sos([.][a-z0-9_.-]+)?(;.*)?$") {
 		$var(mark) = 1;
 		$var(strong) = 1;
+{{- if .CDR}}
+		$var(cdr_emk) = "uri";
+{{- end}}
 	}
 	# The configured numbers are matched on the Request-URI text, never through the parsed user variable: a Request-URI Kamailio cannot
 	# parse would log an error for each number, before any rate limit. "sip:911@host", "sip:911;phone-context=+1@host"
@@ -899,6 +908,9 @@ route[EMERGENCY] {
 	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}([;]|$)")) {
 		$var(mark) = 1;
 		$var(strong) = 1;
+{{- if $.CDR}}
+		$var(cdr_emk) = "number";
+{{- end}}
 	}
 {{- end}}
 	# Resource-Priority (RFC 4412): a comma list of namespace.priority values and nothing else; each header line is
@@ -911,6 +923,9 @@ route[EMERGENCY] {
 		if ($var(rph) != $null && $var(rph) =~ "^[[:space:]]*[a-z0-9_-]+[.][0-9]+([[:space:]]*,[[:space:]]*[a-z0-9_-]+[.][0-9]+)*[[:space:]]*$"
 				&& $var(rph) =~ "(^|,)[[:space:]]*(esnet|emergency)[.][0-9]") {
 			$var(mark) = 1;
+{{- if .CDR}}
+			$var(cdr_emk) = "resource-priority";
+{{- end}}
 			if ($var(rph) =~ "(^|,)[[:space:]]*esnet[.][0-9]") {
 				$var(strong) = 1;
 			}
@@ -923,6 +938,9 @@ route[EMERGENCY] {
 		$var(prio) = $(hdr(Priority)[$var(i)]{s.tolower}{s.trim});
 		if ($var(prio) == "emergency") {
 			$var(mark) = 1;
+{{- if .CDR}}
+			$var(cdr_emk) = "priority";
+{{- end}}
 		}
 		$var(i) = $var(i) + 1;
 	}
@@ -1214,6 +1232,9 @@ request_route {
 		$var(lheld) = 1;
 	}
 {{- end}}
+{{- if .CDR}}
+	route(CDR_ENTRY);
+{{- end}}
 	route(FLOOD);
 	if (!mf_process_maxfwd_header("10")) {
 		sl_send_reply("483", "Too Many Hops");
@@ -1473,6 +1494,9 @@ request_route {
 	# first reply: only a hostname trunk with no configured sources is (see TRUNK_SOURCE).
 	$dlg_var(trunk_id) = $var(trunkid);
 	$dlg_var(trunk_dyn) = $var(trunkdyn);
+{{- if .CDR}}
+	route(CDR_START);
+{{- end}}
 {{- if .CAC}}
 {{.CapSet}}
 {{- end}}
@@ -1625,6 +1649,9 @@ route[ENDCALL] {
 	if ($var(logok) == 1) {
 		xlog("L_WARN", "call $ci: its answer was refused, ending it\n");
 	}
+{{- if .CDR}}
+	route(CDR_ENDCALL);
+{{- end}}
 	# An early-offer session is released here (the dialog end releases a late-offer one); BYEs from the dialog module
 	# do not pass through route[RELAY].
 	if ($dlg_var(media) == "1") {
@@ -2856,7 +2883,7 @@ route[LATE_REPLY] {
 		$var(fkk) = $(ci{s.md5});
 		$var(fkw) = $sht(forkwin=>$var(fkk));
 		route(FORK_SRC);
-		if ($var(fkw) != $null && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
+		if ($var(fkw) != $null && $ft != $tt && $(var(fkw){s.select,0,|}) != $tt && $(var(fkw){s.select,1,|}) == $cs) {
 			route(FORK_SRC);
 			if ($var(fksrc) == 1) {
 				$var(fkb2) = $var(fkk) + "|" + $tt;
@@ -2927,6 +2954,11 @@ route[LATE_REPLY] {
 
 onreply_route[MEDIA_REPLY] {
 	route(SET_NOCL);
+{{- if .CDR}}
+	if (status =~ "^1" && status != 100) {
+		route(CDR_RING);
+	}
+{{- end}}
 {{- if .Fork}}
 	# A 2xx of a call that went to several trunks: the first to be seen has the call (route[FORK_ELECT]). One that comes second is a call that trunk made
 	# of its own: it is acknowledged and ended at once, and nothing of it reaches the caller, the media relay or the answer that was relayed.
@@ -3340,6 +3372,11 @@ route[FORK_LOSER] {
 		xlog("L_ERR", "fork: the answer of a branch that lost holds a character that cannot be sent back, so the call it made is not ended\n");
 		return;
 	}
+	# The BYE below has the call's Call-ID: event_route[tm:local-request] must know it is the loser's, whichever way the answer came here.
+	if ($ft != $tt) {
+		$var(fkb2) = $(ci{s.md5}) + "|" + $tt;
+		$sht(forkbye=>$var(fkb2)) = 1;
+	}
 	$var(fkh) = "From: <" + $fu + ">;tag=" + $ft + "\\r\\nTo: <" + $tu + ">;tag=" + $tt + "\\r\\nCall-ID: " + $ci + "\\r\\nMax-Forwards: 70\\r\\nCSeq: ";
 	$var(fkq) = $(cs{s.int}) + 1;
 	$var(fkn) = "sip:" + $var(fkb) + ":" + $sp + ";transport=" + $proto;
@@ -3644,6 +3681,9 @@ failure_route[MEDIA_FAIL] {
 		}
 	}
 {{- end}}
+{{- if .CDR}}
+	route(CDR_FAILSET);
+{{- end}}
 	# Recompute the key from the original request instead of trusting a dialog
 	# variable that may never have been set.
 	$var(ckey) = $(ci{s.md5});
@@ -3655,6 +3695,9 @@ event_route[dialog:start] {
 	$shtex(calls=>$dlg_var(ckey)) = {{.SlotAfter}};
 	$dlg_var(answered) = "1";
 	route(TEXT_COUNT);
+{{- if .CDR}}
+	route(CDR_ANSWER);
+{{- end}}
 {{- if .Record}}
 	# an answered call a rule marked for recording is listed for the recording service, which starts the recording (the list is only what the configuration marked). The value is the dialog's own Call-ID and From-tag:
 	# the Call-ID of this 200 is the peer's to choose.
@@ -3674,7 +3717,18 @@ event_route[dialog:start] {
 event_route[tm:local-request] {
 	if (is_method("BYE")) {
 		$var(ckey) = $(ci{s.md5});
+{{- if .Fork}}
+		# The BYE that ends the call a fork branch that lost made (route[FORK_LOSER]) has the call's Call-ID: it frees nothing of the call that won,
+		# ends nothing of its record, and does not delete its media. It is known by the To-tag of the branch that lost.
+		$var(fkbk) = $var(ckey) + "|" + $tt;
+		if ($sht(forkbye=>$var(fkbk)) != $null) {
+			return;
+		}
+{{- end}}
 		$sht(calls=>$var(ckey)) = $null;
+{{- if .CDR}}
+		route(CDR_LOCAL);
+{{- end}}
 {{- if .Record}}
 		$sht(recq=>$var(ckey)) = $null;
 {{- end}}
@@ -3696,6 +3750,9 @@ event_route[tm:local-request] {
 
 # The call ended: free its slot so the Call-ID can be reused.
 event_route[dialog:end] {
+{{- if .CDR}}
+	route(CDR_END);
+{{- end}}
 {{- if .Record}}
 	$sht(recq=>$dlg_var(ckey)) = $null;
 {{- end}}
@@ -3730,10 +3787,13 @@ event_route[dialog:end] {
 {{.PreemptEnd}}
 {{- end}}
 }
-{{- if or .Preempt .I3ElementID .Topology}}
+{{- if or .CDR .Preempt .I3ElementID .Topology}}
 
 # A call that failed before it was answered leaves the registry of the calls that may be preempted, and is not filed much longer.
 event_route[dialog:failed] {
+{{- if .CDR}}
+	route(CDR_FAIL);
+{{- end}}
 {{- if .Topology}}
 	$var(tk) = $(dlg(callid){s.md5});
 	$shtex(topo=>c:$var(tk):$dlg(from_tag)) = 32;
@@ -3755,6 +3815,9 @@ event_route[dialog:failed] {
 {{- end}}
 {{- if .I3ElementID}}
 {{.I3Routes}}
+{{- end}}
+{{- if .CDR}}
+{{.CDRRoutes}}
 {{- end}}
 
 include_file "routes.cfg"
@@ -3790,6 +3853,8 @@ type mainData struct {
 	LoST                                                                  bool // a lost section: route by location
 	Capture                                                               bool // a feed carries SIP: the copy is made
 	I3Head, I3Routes                                                      string
+	CDR                                                                   bool // call detail records are made (docs/CDR.md)
+	CDRHead, CDRRoutes                                                    string
 	CaptureHead, CaptureRoutes                                            string
 	Topology                                                              bool   // the topology is hidden (docs/TOPOLOGY.md)
 	TopoHost, TopoOurs                                                    string // this SBC's address as the other side gets it, and a pattern of the addresses of its Record-Route lines
@@ -4003,12 +4068,29 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 	d.DispatcherList = DispatcherListPath
 	d.Routes, d.RoutesDir, d.RoutesTable = len(c.Routes) > 0, RoutesDBDir, RoutesDBTable
 	d.MaintTable, d.DrainAnswers = MaintenanceDBTable, drainAnswers()
+	if c.CDR.On() {
+		plan := cdrPlanFor(lim.SharedMemory(), d.EarlySec)
+		d.CDR, d.CDRHead = true, cdrHead(d.EarlySec, d.SlotAfter, plan)
+		d.CDRRoutes = cdrRoutes(c, d.MaxCall, c.EmergencyDialed(), d.Preempt, plan)
+	}
 	err := mainTmpl.Execute(&main, d)
 	if err != nil {
 		return nil, err
 	}
 	sysconfig := fmt.Sprintf("# Generated by tftsr-osbc. Do not edit: changes are overwritten.\n# Installed as /etc/sysconfig/kamailio; the service passes them to kamailio as -m and -M.\nSHM_MEMORY=%d\nPKG_MEMORY=%d\n", lim.SharedMemory(), config.PrivateMemoryMB)
 	files := Files{"kamailio.cfg": main.String(), "routes.cfg": routes(c), "osbc-egress.js": egressJS(c), "kamailio.sysconfig": sysconfig}
+	if d.CDR {
+		for _, n := range []string{"kamailio.cfg", "routes.cfg"} {
+			files[n] = cdrRefusals(files[n])
+		}
+	}
+	if c.CDR != nil {
+		cj, err := cdrServiceConfig(c)
+		if err != nil {
+			return nil, err
+		}
+		files[CDRConfigFile] = cj
+	}
 	if fw := Firewall(c); fw != "" {
 		files["osbc.nft"] = fw
 	}

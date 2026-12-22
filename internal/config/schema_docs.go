@@ -893,4 +893,29 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "The age in days at which old journal entries are removed, 7 to 3650. 0 means 30. The journal's size limits apply as well, and whichever is reached first removes the oldest entries.",
 		Example: `30`,
 	},
+	"cdr": {
+		Help:    "The call detail records of this node: one record for each call that reaches the SBC, kept in files on its disk (docs/CDR.md). Absent means records are made and kept 90 days, at most 512 MB.",
+		Example: `{"retention_days": 90, "max_total_mb": 512, "file_mb": 16, "fsync": "batch"}`,
+	},
+	"cdr.enabled": {
+		Help:    "false switches the records off: no record is captured or kept. Absent means on. Turning it off does not remove the files already there; they go with the retention.",
+		Example: `true`,
+	},
+	"cdr.retention_days": {
+		Help:    "The age in days at which a file of records is removed, 1 to 3650. 0 means 90. Records hold phone numbers: keep them no longer than the agency's policy allows.",
+		Example: `90`,
+	},
+	"cdr.max_total_mb": {
+		Help:    "The most the records of this node may take on disk, 16 to 65536 megabytes. 0 means 512. When it is reached the oldest files are removed first, whatever their age.",
+		Example: `512`,
+	},
+	"cdr.file_mb": {
+		Help:    "The size at which the open file of records is closed and a new one made, 1 to 256 megabytes, at most half of max_total_mb. 0 means 16.",
+		Example: `16`,
+	},
+	"cdr.fsync": {
+		Help:    "When records are forced to disk: batch (once for each batch, about once a second: the default), always (after every record) or none (the operating system decides; records can be lost in a power failure).",
+		Example: `"batch"`,
+		Choices: []string{"batch", "always", "none"},
+	},
 }

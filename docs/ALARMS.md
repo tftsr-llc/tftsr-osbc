@@ -71,7 +71,7 @@ unknown or damaged file stops the service from starting instead of being ignored
   with no address that showed a certificate naming it for a minute (`trunk.tls`, one per trunk), and an emergency call refused (`emergency.refused`,
   while an emergency refusal counter has risen in the last ten minutes). A control socket that gives no counters is `signalling.counters.unknown`. A status older than two minutes is `signalling.status.unknown` (the helper
   is itself watched), and the alarms of the signalling service stay as they were until a current status says otherwise.
-  The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) and CDR alarms (see [ROADMAP.md](ROADMAP.md)).
+  The LoST sidecar (see [LoST routing](#lost-routing)) is read the same way. **Not built yet:** worker saturation (Kamailio keeps no count of busy workers) (the call detail record alarms are [below](#call-detail-records)).
 
 ## Catalogue
 
@@ -136,6 +136,9 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `siprec.status.unknown` | major | The status of the recording client is missing or not current: it may not be running, and calls may not be recorded |
 | `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered (fail open) |
 | `siprec.no_server` | major | A recording was asked for and no recording server answered, or the limit of recordings was reached: the call is not recorded |
+| `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes |
+| `cdr.records.lost` | major | Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record |
+| `cdr.status.unknown` | major | The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded |
 | `lost.unreachable` | major | The LoST sidecar does not answer, or every LoST server is unavailable: calls that need a mapping go to the default trunk |
 | `lost.default_routing` | major | Calls went to the default trunk because LoST could not answer (a timeout, an unreachable or failing server, a refusal, an overload, or no answer from the sidecar) |
 | `lost.unmapped_uri` | major | LoST answered with a mapping none of whose URIs is a configured trunk: calls went to the default trunk |
@@ -278,6 +281,14 @@ removed. While the status is missing or older than two minutes only `siprec.stat
 - `siprec.unrecorded` (critical): an emergency call went on with no recording because no recording server answered. The call itself was not touched. Held for 30 minutes after the last.
 - `siprec.no_server` (major): a recording that an administrator asked for was not made (no server answered, or the limit of recordings was reached). Held for 30 minutes after the last.
 
+## Call detail records
+
+Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/status.json`: counts and flags only; [CDR.md](CDR.md)) while the running configuration keeps records (the `cdr` section is not switched off). They end when it is. While the status is
+missing or older than two minutes only `cdr.status.unknown` is decided. A call is never held up by any of them.
+
+- `cdr.write.failing` (major): the store cannot be written (a full or failing disk) or the queue in the signalling service cannot be read. Finished calls wait in the queue for two minutes; after that they are lost. Ends when a write works again.
+- `cdr.records.lost` (major): the signalling service dropped records because more calls ended or were refused in a second than a record budget allows (`cdr_dropped`; the budgets come from the shared memory, see [CDR.md](CDR.md#how-a-record-is-made); a retransmitted INVITE of a refusal that has its record is not counted), or the service took queue entries that were not records out of the queue. Held for 30 minutes after the last. The counts are since the service started: what they hold when the management service starts raises nothing.
+
 ## Logins and users
 
 `auth.locked` (minor) is raised when a login or a change of the password is answered "locked" (five failed attempts for a name from an address, or too many from an address or for a name: [API.md](API.md)) and held for 20
@@ -300,7 +311,6 @@ A filesystem that cannot be read is logged once (and once when it can be read ag
 the alarm engine keeps its state in the state directory, so an alarm raised when that filesystem is already full (from under 85% to 100% between two readings) cannot be saved: the service logs that it "could not be kept", and
 the alarm is not delivered; the high alarm at 85% is the one that is meant to be seen. A filesystem that is read-only by design (squashfs, an ISO image) reads as full; do not name one. A hung network filesystem would stop the
 alarm round (the reading is not given a timeout), and the names of the watched filesystems are checked when the service starts (the engine's key rule). The path and size are in the alarm, which goes to every channel.
-**Not done:** call detail records (there are none yet).
 
 ## When the state cannot be written
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
@@ -312,5 +313,44 @@ func TestTheOverviewInfoOfThePairIsMadeFromTheConfigurationAndTheStatus(t *testi
 		if i := haInfoOf(c, spy)(); i.Configured || called {
 			t.Errorf("%+v %v", i, called)
 		}
+	}
+}
+
+func TestTheRecordsOfTheActiveNodeAreTakenStrictlyAndMarkedAsItsOwn(t *testing.T) {
+	st, err := cdr.Open(cdr.Options{Dir: filepath.Join(t.TempDir(), "peer")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	adopt := adoptPeerCDRs(st, "node2")
+	at := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
+	good := cdr.Record{ID: "000000000000000000000001", CallID: "c", StartTime: at, EndTime: at.Add(time.Second), Direction: cdr.DirOutbound, Src: "192.0.2.1:5060", SrcTransport: "udp",
+		Status: 200, Answered: true, EndCause: cdr.CauseCallerHangup}
+	if err := adopt([]cdr.Record{good}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := st.Query(cdr.Filter{}, "", 10)
+	if len(p.Records) != 1 || p.Records[0].SourceNode != "node2" {
+		t.Fatalf("%+v", p.Records)
+	}
+	bad := good
+	bad.ID, bad.EndCause = "000000000000000000000002", "angry"
+	// a record of a kind this version does not know is skipped (and counted), and the batch is not refused for it
+	if err := adopt([]cdr.Record{bad}); err != nil {
+		t.Fatalf("a bad record stopped the batch: %v", err)
+	}
+	if p, _ := st.Query(cdr.Filter{}, "", 10); len(p.Records) != 1 {
+		t.Fatalf("a bad record was taken: %+v", p.Records)
+	}
+	big := make([]cdr.Record, cdr.MaxBatchRecords+1)
+	if err := adopt(big); err == nil || !strings.HasPrefix(err.Error(), "cdr: ") {
+		t.Fatalf("a batch over the limit was taken, or refused in words that do not reach the active node: %v", err)
+	}
+}
+
+func TestReplicationOptsHaveNoCDRByDefault(t *testing.T) {
+	o := opts(t, statusFile(t, "standby", 0), 1, nil)
+	if o.cdrSource != nil || o.cdrAdopt != nil {
+		t.Fatal("records are replicated without being asked")
 	}
 }

@@ -79,6 +79,8 @@ type Config struct {
 	Logging *Logging `json:"logging,omitempty"`
 	// Monitoring tells the management interface where the operator's Grafana is (monitoring.go). Nil means none.
 	Monitoring *Monitoring `json:"monitoring,omitempty"`
+	// CDR is the call detail record store of this node (cdr.go, docs/CDR.md). Nil means the defaults.
+	CDR *CDR `json:"cdr,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -557,6 +559,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Monitoring.validate(); err != nil {
+		return err
+	}
+	if err := c.CDR.validate(); err != nil {
 		return err
 	}
 	if err := c.Security.validate(c.Listen.All()); err != nil {

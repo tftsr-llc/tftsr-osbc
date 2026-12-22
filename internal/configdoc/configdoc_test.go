@@ -71,6 +71,8 @@ func full() config.Config {
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
 	c.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com:3000/grafana"}
+	cdrOn := true
+	c.CDR = &config.CDR{Enabled: &cdrOn, RetentionDays: 60, MaxTotalMB: 128, FileMB: 8, Fsync: "always"}
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},

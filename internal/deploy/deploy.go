@@ -72,6 +72,8 @@ var targets = map[string]target{
 	render.SIPRECCAFile:     {path: "etc/osbc-siprec/" + render.SIPRECCAFile, optional: true, group: siprecGroup},   // a tls transport: the authorities of the recording servers,
 	render.SIPRECCertFile:   {path: "etc/osbc-siprec/" + render.SIPRECCertFile, optional: true, group: siprecGroup}, // the certificate it presents
 	render.SIPRECKeyFile:    {path: "etc/osbc-siprec/" + render.SIPRECKeyFile, optional: true, group: siprecGroup},  // and its key, and no other key of the SBC's
+	// the call detail record service's limits (osbc-cdr may read them and nothing else of the SBC's)
+	render.CDRConfigFile: {path: "etc/osbc-cdr/osbc.json", optional: true, group: cdrGroup},
 	// the logging service's configuration and its copies of the files of its TLS context and signing key (osbc-i3log may read these and no other key)
 	render.I3ConfigFile:      {path: "etc/osbc-i3log/osbc.json", optional: true, group: i3Group},
 	render.I3CAFile:          {path: "etc/osbc-i3log/" + render.I3CAFile, optional: true, group: i3Group},
@@ -89,6 +91,9 @@ const msrpGroup = "osbc-msrp"
 
 // siprecGroup is the group of the recording service.
 const siprecGroup = "osbc-siprec"
+
+// cdrGroup is the group of the call detail record service.
+const cdrGroup = "osbc-cdr"
 
 // i3Group is the group of the logging service.
 const i3Group = "osbc-i3log"

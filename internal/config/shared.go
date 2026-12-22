@@ -43,6 +43,8 @@ type Shared struct {
 	Logging *Logging `json:"logging,omitempty"`
 	// Monitoring is the pair's: both nodes show the same dashboards.
 	Monitoring *Monitoring `json:"monitoring,omitempty"`
+	// CDR is the pair's: both nodes keep their records alike.
+	CDR *CDR `json:"cdr,omitempty"`
 }
 
 // SharedHA is the part of the ha section that both nodes have in common.

@@ -54,9 +54,9 @@ Fixed roles first (custom roles later), each a set of permissions; a route names
 
 | Role | Can |
 | --- | --- |
-| `viewer` | read the running configuration, the status, the counters |
-| `operator` | viewer, and edit the candidate configuration (not commit it); see which calls are recorded (`recordings.read`) |
-| `admin` | operator, commit and roll back the configuration, manage users and tokens, set up single sign-on (`sso.manage`), read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`) |
+| `viewer` | read the running configuration, the status, the counters, and the call history with the numbers masked (`cdr.read`) |
+| `operator` | viewer, and edit the candidate configuration (not commit it); see which calls are recorded (`recordings.read`); see the call history with the numbers in full and export it (`cdr.export`) |
+| `admin` | operator, commit and roll back the configuration, manage users and tokens, set up single sign-on (`sso.manage`), read the audit log, quiesce the SBC (`maintenance.manage`), start and end the recording of a call (`recordings.manage`), everything of the call history (`cdr.read`, `cdr.export`) |
 | `auditor` | read the audit log and verify it, and see whether the SBC is quiesced; nothing else |
 
 An administrator cannot remove the last administrator, cannot raise a user above their own role, and cannot read another user's tokens.
@@ -209,6 +209,9 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/recordings` | `recordings.read` (operator, admin) | the calls held by the recording client (`call_id`, `recording`, `servers`, `since`, `emergency`); 404 `not_available` without a `siprec` section; see [SIPREC.md](SIPREC.md) |
 | `POST /v1/recordings` | `recordings.manage` (admin) | records an answered call by its Call-ID (`call_id`); a call that is already recorded is not recorded again; an emergency call goes on, unrecorded, when no server answers (`recording: false`, alarm `siprec.unrecorded`); 404 `no_call`, 502 `no_server`, 429 `limit`, 503 `unavailable`, 422 for a Call-ID that is not usable; audited |
 | `DELETE /v1/recordings/{call_id}` | `recordings.manage` (admin) | ends the recording; the call goes on; 404 `not_recorded`; audited |
+| `GET /v1/cdrs` | `cdr.read` (viewer, operator, admin) | a page of call detail records, newest first, with filters (`from`, `to`, `number`, `match`, `direction`, `end_cause`, `trunk`, `emergency`, `result`, `call_id`) and a `cursor`; a viewer sees the numbers masked and cannot search by number (403); 404 `not_available` when records are off; see [CDR.md](CDR.md) |
+| `GET /v1/cdrs/{id}` | `cdr.read` | one record; 404 `not_found` |
+| `GET /v1/cdrs/export` | `cdr.export` (operator, admin) | the records that match the filters as CSV (at most 10000 rows; cells that start with `=`, `+`, `-`, `@` are neutralised); audited with the row count and the names of the filters used; one export per 2 seconds (429) |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |

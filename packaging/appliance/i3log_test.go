@@ -68,7 +68,7 @@ func TestTheLoggingServiceIsSetUpByAUnitOfItsOwn(t *testing.T) {
 		"NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
 		"PrivateNetwork=yes", "IPAddressDeny=any", "RestrictAddressFamilies=AF_UNIX")
 	apply := unitLines(readFile(t, "../sbc/osbc-apply.service"))
-	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec"] {
+	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr"] {
 		t.Error("the helper cannot give a file to the logging service's group")
 	}
 	for line := range apply {
