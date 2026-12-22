@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
@@ -1301,11 +1302,12 @@ test('the Metrics page has two tabs, and the setup help names what Grafana needs
 
 test('the search finds the dashboards and goes to their tab', () => {
   const index = buildIndex(pagesFor(['status.read']), null, ['status.read']);
-  const hit = search(index, 'grafana dashboards', 5)[0];
+  const hit = search(index, 'dashboards charts', 5)[0];
   assert.ok(hit && /Dashboards/.test(hit.title), JSON.stringify(hit));
   assert.deepEqual(pathToTarget(hit), { hash: '#/metrics', tab: 'dashboards', heading: '', action: false, chain: [] });
   assert.equal(pathToTarget(search(index, 'prometheus metrics table', 5).find(e => e.tab === 'metrics')).tab, 'metrics');
   assert.ok(search(index, 'scrape prometheus job', 5).some(e => e.page === 'metrics'));
+  assert.ok(search(index, 'grafana dashboards', 5).some(e => e.page === 'metrics')); // Grafana is still found, as the optional way
   assert.ok(search(buildIndex(pagesFor([]), null, []), 'grafana dashboards', 5).every(e => e.page !== 'metrics')); // a role without the status does not see the page
 });
 
@@ -1471,4 +1473,254 @@ test('the list of the API holds its records under "records", and the note says o
   assert.equal(cdrNote({ records: [], peer: true, partial: false, masked: false }), ''); // a pair that is read whole is not a warning (peer is a flag, not text)
   assert.match(cdrNote({ records: [], peer: true, partial: true }), /incomplete/);
   assert.equal(cdrNote(null), '');
+});
+
+// ---- the built-in charts of the Dashboards tab
+
+test('ticks of an axis are round numbers that cover the data', () => {
+  assert.deepEqual(niceTicks(0, 100, 5), [0, 20, 40, 60, 80, 100]);
+  assert.deepEqual(niceTicks(0, 7, 4), [0, 2, 4, 6, 8]);
+  assert.deepEqual(niceTicks(0, 0.3, 3), [0, 0.1, 0.2, 0.3]);
+  assert.deepEqual(niceTicks(0, 1, 2), [0, 0.5, 1]);
+  assert.deepEqual(niceTicks(3, 3, 4), [3, 4]); // no spread: one step up
+  assert.deepEqual(niceTicks(0, 0, 4), [0, 1]);
+  assert.deepEqual(niceTicks(NaN, 5, 4), [0, 1]); // not numbers: a plain axis
+  assert.ok(niceTicks(0, 1e9, 5).length <= 12);
+});
+
+test('the vertical axis starts at zero, and is 0 to 100 for a percentage and 0 to 1 for a state', () => {
+  assert.deepEqual(yDomain('percent', [3, 40]).range, [0, 100]);
+  for (const u of ['updown', 'yesno', 'active', 'failing']) assert.deepEqual(yDomain(u, [1, 0]).range, [0, 1]);
+  const d = yDomain('count', [0, 7, 3]);
+  assert.equal(d.range[0], 0);
+  assert.ok(d.range[1] >= 7 && d.range[1] <= 10);
+  assert.deepEqual(yDomain('count', []).range, [0, 1]);
+  assert.deepEqual(yDomain('count', [0, 0]).range, [0, 1]);
+  assert.deepEqual(yDomain('count', [-4, 2]).range[0] <= -4, true);
+  assert.equal(yDomain('count', [0, 7]).ticks[0], 0);
+});
+
+test('a scale maps the data to the picture and copes with no spread', () => {
+  const f = scaleLinear(0, 10, 100, 200);
+  assert.equal(f(0), 100);
+  assert.equal(f(10), 200);
+  assert.equal(f(5), 150);
+  assert.equal(scaleLinear(5, 5, 0, 10)(5), 5);
+});
+
+test('a line is cut where a value is missing, and a state is a step', () => {
+  assert.equal(linePath([0, 10, 20], [5, 6, 7]), 'M0 5L10 6L20 7');
+  assert.equal(linePath([0, 10, 20, 30], [5, null, 7, 8]), 'M0 5M20 7L30 8'); // a lone point is a dot only in the markers; no line is drawn through the gap
+  assert.equal(linePath([0, 10, 20], [null, null, null]), '');
+  assert.equal(linePath([0, 10, 20], [5, 6, 7], true), 'M0 5L10 5L10 6L20 6L20 7');
+  assert.equal(linePath([0.123, 10.456], [1.25, 2.75]), 'M0.1 1.3L10.5 2.8'); // rounded to a tenth
+  assert.equal(linePath([], []), '');
+  assert.ok(!/NaN|undefined|Infinity/.test(linePath([0, 1], [NaN, Infinity])));
+});
+
+test('a long series is cut down to at most so many points by averaging', () => {
+  const t = Array.from({ length: 1000 }, (_, i) => i);
+  const v = t.map(i => i % 2);
+  const d = downsample(t, v, 100);
+  assert.ok(d.t.length <= 100 && d.t.length === d.v.length && d.t.length > 50);
+  assert.ok(d.v.every(x => x === null || (x >= 0 && x <= 1)));
+  assert.equal(d.t[d.t.length - 1], 999);
+  const same = downsample([1, 2], [3, null], 100);
+  assert.deepEqual(same, { t: [1, 2], v: [3, null] });
+  const gap = downsample([1, 2, 3, 4], [null, null, 5, 7], 2);
+  assert.deepEqual(gap, { t: [2, 4], v: [null, 6] });
+  assert.deepEqual(downsample([], [], 10), { t: [], v: [] });
+});
+
+test('the point nearest to the cursor is found, and no point is no answer', () => {
+  const xs = [0, 10, 20, 30];
+  assert.equal(nearestIndex(xs, -5), 0);
+  assert.equal(nearestIndex(xs, 4), 0);
+  assert.equal(nearestIndex(xs, 6), 1);
+  assert.equal(nearestIndex(xs, 100), 3);
+  assert.equal(nearestIndex(xs, 5), 0); // half way: the earlier
+  assert.equal(nearestIndex([], 5), -1);
+  assert.equal(nearestIndex(xs, NaN), -1);
+});
+
+test('numbers are shown with their unit', () => {
+  assert.equal(formatValue(null, 'count'), '–');
+  assert.equal(formatValue(undefined, 'count'), '–');
+  assert.equal(formatValue(NaN, 'count'), '–');
+  assert.equal(formatValue(0, 'count'), '0');
+  assert.equal(formatValue(3, 'count'), '3');
+  assert.equal(formatValue(3.456, 'count'), '3.46');
+  assert.equal(formatValue(42.345, 'count'), '42.3');
+  assert.equal(formatValue(250.4, 'count'), '250');
+  assert.equal(formatValue(1234, 'count'), '1.2k');
+  assert.equal(formatValue(1500000, 'count'), '1.5M');
+  assert.equal(formatValue(0.004, 'per_second'), '0.004/s');
+  assert.equal(formatValue(2, 'per_second'), '2/s');
+  assert.equal(formatValue(0, 'per_hour'), '0/h');
+  assert.equal(formatValue(12, 'per_hour'), '12/h');
+  assert.equal(formatValue(42.345, 'percent'), '42.3%');
+  assert.equal(formatValue(100, 'percent'), '100%');
+  assert.equal(formatValue(12, 'seconds'), '12 s');
+  assert.equal(formatValue(150, 'seconds'), '2.5 min');
+  assert.equal(formatValue(5400, 'seconds'), '1.5 h');
+  assert.equal(formatValue(1, 'updown'), 'up');
+  assert.equal(formatValue(0, 'updown'), 'down');
+  assert.equal(formatValue(1, 'yesno'), 'yes');
+  assert.equal(formatValue(0, 'yesno'), 'no');
+  assert.equal(formatValue(1, 'active'), 'active');
+  assert.equal(formatValue(0, 'active'), 'standby');
+  assert.equal(formatValue(1, 'failing'), 'failing');
+  assert.equal(formatValue(0, 'failing'), 'ok');
+  assert.equal(formatValue(0.5, 'updown'), '50% up'); // an average of a day
+  assert.equal(formatValue(5, 'unknown unit'), '5');
+});
+
+test('the time axis has round times in UTC', () => {
+  const t0 = Date.UTC(2026, 11, 22, 12, 0, 0) / 1000;
+  assert.deepEqual(timeTicks(t0, t0 + 3600, 5), [t0, t0 + 900, t0 + 1800, t0 + 2700, t0 + 3600]);
+  const day = timeTicks(t0, t0 + 86400, 6);
+  assert.ok(day.length >= 3 && day.length <= 9 && day.every(t => t % 3600 === 0 && t >= t0 && t <= t0 + 86400));
+  assert.deepEqual(timeTicks(t0, t0, 5), []);
+  assert.deepEqual(timeTicks(NaN, 5, 5), []);
+  assert.equal(timeLabel(t0, 3600), '12:00');
+  assert.equal(timeLabel(t0 + 9 * 60, 3600), '12:09');
+  assert.equal(timeLabel(Date.UTC(2026, 11, 23, 0, 0, 0) / 1000, 86400), '12-23');
+  assert.equal(timeLabel(NaN, 3600), '');
+});
+
+test('the lowest, the highest and the last value of a series', () => {
+  assert.deepEqual(seriesStats([null, 2, 5, null, 3, null]), { min: 2, max: 5, last: 3 });
+  assert.equal(seriesStats([null, null]), null);
+  assert.equal(seriesStats([]), null);
+  assert.equal(seriesStats('x'), null);
+});
+
+const goodHistory = () => ({
+  dashboard: 'osbc-calls', title: 'OSBC: calls', range: '1h', step_seconds: 15, now: 1000,
+  panels: [
+    { id: 'calls', title: 'Calls up', unit: 'count', kind: 'line', series: [{ name: 'calls up', t: [1, 2, 3], v: [1, null, 3] }] },
+    { id: 'lic', title: 'License', unit: 'text', kind: 'stat', text: 'valid', series: [] },
+  ],
+});
+
+test('the history is read with care: only known units, plain texts, finite numbers, and a cap on everything', () => {
+  const r = cleanHistory(goodHistory());
+  assert.equal(r.panels.length, 2);
+  assert.deepEqual(r.panels[0].series[0], { name: 'calls up', t: [1, 2, 3], v: [1, null, 3] });
+  assert.equal(r.panels[1].text, 'valid');
+  assert.equal(cleanHistory(null), null);
+  assert.equal(cleanHistory({ panels: 'x' }), null);
+  const bad = goodHistory();
+  bad.panels[0].unit = 'furlongs';
+  assert.equal(cleanHistory(bad).panels[0].unit, 'count');
+  bad.panels[0].kind = 'script';
+  bad.panels[0].title = '<img src=x onerror=alert(1)>'.repeat(20);
+  const c = cleanHistory(bad);
+  assert.equal(c.panels[0].kind, 'line');
+  assert.ok(c.panels[0].title.length <= 100);
+  const nums = goodHistory();
+  nums.panels[0].series = [{ name: 'a', t: [1, 2, 3], v: [1, 'x', Infinity] }, { name: 'b', t: [1, 2], v: [1] }, { name: 'c', t: [3, 2, 1], v: [1, 2, 3] }, { name: 'd', t: [1.5, 2], v: [1, 2] }];
+  const cn = cleanHistory(nums).panels[0].series;
+  assert.deepEqual(cn.map(s => s.name), ['a']); // a series with times that do not grow, or lists of unequal length, is left out
+  assert.deepEqual(cn[0].v, [1, null, null]);
+  const big = goodHistory();
+  big.panels = Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, title: 't', unit: 'count', kind: 'line', series: Array.from({ length: 100 }, (_, j) => ({ name: `s${j}`, t: Array.from({ length: 1000 }, (_, k) => k), v: Array.from({ length: 1000 }, () => 1) })) }));
+  const cb = cleanHistory(big);
+  assert.ok(cb.panels.length <= 40 && cb.panels[0].series.length <= 40 && cb.panels[0].series[0].t.length <= 300);
+  const dup = goodHistory();
+  dup.panels.push({ ...dup.panels[0] });
+  assert.equal(cleanHistory(dup).panels.length, 2); // an id twice: the second is left out
+});
+
+test('each of the first eight lines differs in colour, dash and marker, so that no line depends on colour alone', () => {
+  const st = Array.from({ length: 8 }, (_, i) => seriesStyle(i));
+  assert.equal(new Set(st.map(s => s.cls)).size, 8);
+  assert.equal(new Set(st.map(s => `${s.dash}|${s.marker}`)).size, 8);
+  assert.equal(new Set(st.map(s => s.dash)).size >= 4, true);
+  assert.deepEqual(seriesStyle(9), seriesStyle(1)); // then they repeat
+  assert.deepEqual(seriesStyle(-1), seriesStyle(7)); // and a number below zero is still a style
+  for (const s of st) assert.ok(/^(|[0-9 ]+)$/.test(s.dash));
+});
+
+test('a marker is a path', () => {
+  for (const m of ['circle', 'square', 'triangle', 'diamond', 'cross', 'bar', 'plus', 'ring', 'nothing']) {
+    const d = markerPath(m, 10, 10, 3);
+    assert.ok(/^M[0-9. -]+[ A-Za-z0-9. -]*$/.test(d), d);
+    assert.ok(!/NaN|undefined/.test(d));
+  }
+});
+
+test('the ranges and the mode of the Dashboards tab', () => {
+  assert.deepEqual(HISTORY_RANGES.map(r => r[0]), ['1h', '24h']);
+  assert.equal(pickRange('24h'), '24h');
+  assert.equal(pickRange('7d'), '1h');
+  assert.equal(pickRange(null), '1h');
+  assert.equal(chartMode('', 'grafana'), 'builtin'); // no Grafana: only the built-in charts
+  assert.equal(chartMode('https://g.example.com', 'grafana'), 'grafana');
+  assert.equal(chartMode('https://g.example.com', 'builtin'), 'builtin');
+  assert.equal(chartMode('https://g.example.com', ''), 'builtin'); // built-in is the default
+  assert.equal(chartMode('https://g.example.com', 'x'), 'builtin');
+  assert.ok(HISTORY_UNITS.includes('percent') && HISTORY_UNITS.includes('text'));
+});
+
+test('the history says where the example part ends, and only a plain time is believed', () => {
+  const b = goodHistory();
+  assert.equal(cleanHistory(b).demoUntil, 0);
+  b.demo_until = 940;
+  assert.equal(cleanHistory(b).demoUntil, 940);
+  for (const bad of [-1, 0, 1.5, '940', null, NaN, Infinity, 2e9 * 1e6, {}, [1]]) {
+    b.demo_until = bad;
+    assert.equal(cleanHistory(b).demoUntil, 0, String(bad));
+  }
+});
+
+test('the notice of example data names the time it ends, and shows only while that is in the range shown', () => {
+  const now = Date.UTC(2026, 11, 22, 12, 0, 0) / 1000;
+  const until = Date.UTC(2026, 11, 22, 11, 45, 0) / 1000;
+  assert.equal(demoNotice(until, now, '1h'), 'Example data: the history before 11:45 UTC is generic demo data, not measured on this SBC. Turn it off with monitoring.demo_history.');
+  assert.equal(demoNotice(until, now, '24h'), demoNotice(until, now, '1h'));
+  assert.equal(demoNotice(0, now, '24h'), '');
+  assert.equal(demoNotice(undefined, now, '24h'), '');
+  assert.equal(demoNotice(until - 7200, now, '1h'), ''); // older than the hour that is shown
+  assert.notEqual(demoNotice(until - 7200, now, '24h'), '');
+  assert.equal(demoNotice(now - 90000, now, '24h'), ''); // older than the day
+  assert.equal(demoNotice(now + 5, now, '1h'), ''); // not from the future
+});
+
+test('the line where the example part ends is drawn only inside the chart, at the place of its time', () => {
+  assert.equal(demoLineX(500, 0, 1000, 50, 450), 250);
+  assert.equal(demoLineX(0, 0, 1000, 50, 450), null); // none
+  assert.equal(demoLineX(0, 100, 1000, 50, 450), null);
+  assert.equal(demoLineX(100, 100, 1000, 50, 450), null); // at the left edge: all of it is measured
+  assert.equal(demoLineX(1000, 0, 1000, 50, 450), null); // at the right edge: all of it is example data (the notice says so)
+  assert.equal(demoLineX(2000, 0, 1000, 50, 450), null);
+  assert.equal(demoLineX(NaN, 0, 1000, 50, 450), null);
+  assert.equal(demoLineX(500, 0, 0, 50, 450), null);
+});
+
+test('the label of the line stays inside the chart', () => {
+  assert.equal(demoLabelX(250, 52, 460, 45), 250);
+  assert.equal(demoLabelX(60, 52, 460, 45), 97);
+  assert.equal(demoLabelX(455, 52, 460, 45), 415);
+  assert.equal(DEMO_LABEL, 'demo | measured');
+});
+
+test('the header search finds the Dashboards tab for the example history', () => {
+  const index = sidx();
+  for (const q of ['demo', 'example data']) {
+    const hit = top(index, q);
+    assert.ok(hit && hit.page === 'metrics', q);
+  }
+});
+
+test('a notice names the day too when the example part ended on another day', () => {
+  const now = Date.UTC(2026, 11, 22, 1, 0, 0) / 1000;
+  const until = Date.UTC(2026, 11, 21, 23, 10, 0) / 1000;
+  assert.match(demoNotice(until, now, '24h'), /^Example data: the history before 12-21 23:10 UTC is generic demo data/);
+});
+
+test('statistics of a line count only what was measured', () => {
+  assert.deepEqual(measuredOnly([1, 2, 3, 4], [10, 20, 30, 40], 2), [null, null, 30, 40]);
+  assert.deepEqual(measuredOnly([1, 2], [5, null], 0), [5, null]);
+  assert.deepEqual(measuredOnly([1, 2], [5, 6], 9), [null, null]);
 });

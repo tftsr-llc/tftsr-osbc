@@ -70,7 +70,7 @@ func full() config.Config {
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000", CipherSuite: 3}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
-	c.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com:3000/grafana"}
+	c.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com:3000/grafana", DemoHistory: true}
 	cdrOn := true
 	c.CDR = &config.CDR{Enabled: &cdrOn, RetentionDays: 60, MaxTotalMB: 128, FileMB: 8, Fsync: "always"}
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},

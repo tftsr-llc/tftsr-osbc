@@ -137,10 +137,55 @@ func TestMonitoringIsThePairsAndSurvivesTheSplit(t *testing.T) {
 }
 
 func TestMonitoringHasADocumentedFieldAndAnExample(t *testing.T) {
-	for _, k := range []string{"monitoring", "monitoring.grafana_url"} {
+	for _, k := range []string{"monitoring", "monitoring.grafana_url", "monitoring.demo_history"} {
 		d, ok := fieldDocs[k]
 		if !ok || d.Help == "" || d.Example == "" {
 			t.Errorf("%s: %+v %v", k, d, ok)
 		}
+	}
+}
+
+func TestDemoHistoryIsAnOffByDefaultSwitchOfTheMonitoringSection(t *testing.T) {
+	var none *Monitoring
+	if none.DemoHistoryOn() || (&Monitoring{}).DemoHistoryOn() {
+		t.Error("on by default")
+	}
+	base := `{"listen":{"address":"192.0.2.10","udp_port":5060},"rtpengine":{"socket":"udp:127.0.0.1:22222","media_addresses":["192.0.2.10"]},`
+	c, err := Parse(strings.NewReader(base + `"monitoring":{"demo_history":true}}`))
+	if err != nil || !c.Monitoring.DemoHistoryOn() || c.Monitoring.GrafanaBase() != "" {
+		t.Fatalf("%v %+v", err, c.Monitoring)
+	}
+	if _, err := Parse(strings.NewReader(base + `"monitoring":{"demo_history":"yes"}}`)); err == nil {
+		t.Error("a text was accepted for a switch")
+	}
+	// it is the pair's, and it survives the split
+	s, l, err := Split(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(s)
+	if !strings.Contains(string(b), `"demo_history":true`) {
+		t.Errorf("the shared part lost it: %s", b)
+	}
+	back, err := Join(s, l)
+	if err != nil || !back.Monitoring.DemoHistoryOn() {
+		t.Errorf("%v %+v", err, back.Monitoring)
+	}
+	// off is left out of the encoding
+	b, _ = json.Marshal(Monitoring{GrafanaURL: "https://g.example.com"})
+	if strings.Contains(string(b), "demo_history") {
+		t.Errorf("%s", b)
+	}
+}
+
+func TestDemoHistoryIsWarnedAboutInItsHelp(t *testing.T) {
+	d := fieldDocs["monitoring.demo_history"]
+	for _, w := range []string{"example", "not measured", "off"} {
+		if !strings.Contains(strings.ToLower(d.Help), w) {
+			t.Errorf("the help does not say %q: %s", w, d.Help)
+		}
+	}
+	if d.Example != "false" && d.Example != "true" {
+		t.Errorf("example %q", d.Example)
 	}
 }

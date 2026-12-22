@@ -152,11 +152,14 @@ An optional section for the management interface only: it changes nothing about 
 | Field | Default | Effect |
 |---|---|---|
 | `grafana_url` | none | The address of the Grafana the Dashboards tab of the Metrics page shows ([MONITORING.md](MONITORING.md#grafana-dashboards-in-the-management-interface)). |
+| `demo_history` | `false` | `true` fills the history of the Metrics page's charts with generic **example** numbers (a day of them), so that the five dashboards can be seen with data on a service that has just started. They are not measured: the page says so and marks where they end. Never on by default ([MONITORING.md](MONITORING.md#the-demo-history)). |
 
 `grafana_url` is checked as an address that ends up in a header, because it does: the management page's Content-Security-Policy gets `frame-src <origin>` from it, and the page may frame that one origin and no other. It must be `https://`, or `http://` for `localhost`, `127.0.0.1` and `::1` only; a host name (letters, digits, dots and dashes, no underscore, no last label of digits) or an IP address (not unspecified, not multicast); an optional port 1 to 65535 (a colon with no port is refused); an optional path prefix of plain names (`/grafana`) with no `.`/`..` and no empty part; at most 255 characters made of letters, digits and `. : / [ ] _ ~ -` only. Credentials, a query, a fragment, a percent escape, a star, a space, a semicolon and a quote are refused. It is written in canonical form (host in lower case, no trailing slash). An address that does not pass is not used by the interface even if it somehow got into a stored configuration.
 
+`demo_history` is read from the running configuration at each sample of the history (every 15 seconds), so a commit takes effect within 15 seconds and a restart is not needed. It is a setting of the configuration like the rest of the section, so only a user who may edit and commit the configuration can change it. It changes only the history behind the charts: calls, the exports (`GET /v1/metrics`, Prometheus, OTLP, Influx), the alarms and the counters never see it.
+
 ```json
-"monitoring": { "grafana_url": "https://grafana.example.com:3000" }
+"monitoring": { "grafana_url": "https://grafana.example.com:3000", "demo_history": false }
 ```
 ## `cdr` (call detail records, [CDR.md](CDR.md))
 

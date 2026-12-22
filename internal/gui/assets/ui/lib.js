@@ -429,6 +429,251 @@ export const GRAFANA_SETUP = [
   'Set monitoring.grafana_url in the Configuration (Edit, Monitoring) to the address of your Grafana and commit it. This tab then shows the dashboards here. This page may frame that one address and no other.',
 ];
 
+// ---- built-in charts (the Dashboards tab, from GET /v1/metrics/history)
+
+export const HISTORY_RANGES = [['1h', 'Last hour'], ['24h', 'Last 24 hours']];
+export const HISTORY_UNITS = ['count', 'percent', 'per_second', 'per_hour', 'seconds', 'updown', 'yesno', 'active', 'failing', 'text'];
+const FLAG_WORDS = { updown: ['down', 'up'], yesno: ['no', 'yes'], active: ['standby', 'active'], failing: ['ok', 'failing'] };
+const MAX_PANELS = 40;
+const MAX_SERIES = 40;
+const MAX_POINTS = 300;
+
+export function pickRange(saved) {
+  return HISTORY_RANGES.some(([id]) => id === saved) ? saved : '1h';
+}
+
+// Grafana is shown only when there is one and it was chosen; the charts of the page are the default and the only choice with no Grafana.
+export function chartMode(grafana, saved) {
+  return grafana && saved === 'grafana' ? 'grafana' : 'builtin';
+}
+
+// ---- the demo history (monitoring.demo_history): generic example numbers that fill the charts, and that the page must never let pass for measured ones
+
+export const DEMO_LABEL = 'demo | measured';
+const MAX_TIME = 4102444800; // the year 2100: a time past it is not a time of this history
+const rangeSpan = range => (range === '24h' ? 86400 : 3600);
+
+// The notice of example data: it names the time the example part ends, and it is given only while that time is in the range that is shown ('' otherwise).
+export function demoNotice(until, now, range) {
+  if (!Number.isInteger(until) || !Number.isInteger(now) || until <= 0 || until > now || until < now - rangeSpan(range)) return '';
+  const d = new Date(until * 1000);
+  const p = n => String(n).padStart(2, '0');
+  const n = new Date(now * 1000);
+  const day = d.getUTCDate() === n.getUTCDate() && d.getUTCMonth() === n.getUTCMonth() ? '' : `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} `;
+  return `Example data: the history before ${day}${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC is generic demo data, not measured on this SBC. Turn it off with monitoring.demo_history.`;
+}
+
+// The values of a line with the example ones (at or before until) left out, for the numbers that are said of a line (last, lowest, highest).
+export function measuredOnly(t, v, until) {
+  return v.map((x, i) => (Number.isInteger(until) && t[i] <= until ? null : x));
+}
+
+// Where the line that marks the end of the example part is drawn (the time scaled onto left..right), or null when it is not inside the chart.
+export function demoLineX(until, x0, x1, left, right) {
+  if (!Number.isFinite(until) || !Number.isFinite(x0) || !Number.isFinite(x1) || x1 <= x0 || until <= x0 || until >= x1) return null;
+  return scaleLinear(x0, x1, left, right)(until);
+}
+
+// The middle of the label of that line, held so that the whole label (half is half its width) stays between left and right.
+export function demoLabelX(x, left, right, half) {
+  return Math.min(right - half, Math.max(left + half, x));
+}
+
+const round10 = v => Math.round(v * 1e10) / 1e10;
+
+// Round numbers (1, 2, 5 times a power of ten) from below the lowest to above the highest value, about n steps.
+export function niceTicks(min, max, n = 5) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+  if (max < min) [min, max] = [max, min];
+  if (max === min) return min === 0 ? [0, 1] : [min, min + 1];
+  const raw = (max - min) / Math.max(1, n);
+  const exp = Math.floor(Math.log10(raw));
+  const f = raw / 10 ** exp;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * 10 ** exp;
+  const out = [];
+  const first = Math.floor(min / step + 1e-9) * step;
+  for (let i = 0; i < 60; i++) {
+    const v = round10(first + i * step);
+    out.push(v);
+    if (v >= max - step * 1e-9) break;
+  }
+  return out;
+}
+
+// The vertical axis: from zero (a percentage from 0 to 100, a state from 0 to 1) up to a round number above the highest value.
+export function yDomain(unit, values) {
+  if (FLAG_WORDS[unit]) return { range: [0, 1], ticks: [0, 1] };
+  if (unit === 'percent') return { range: [0, 100], ticks: [0, 20, 40, 60, 80, 100] };
+  const vs = (Array.isArray(values) ? values : []).filter(v => Number.isFinite(v));
+  const lo = Math.min(0, ...vs);
+  const hi = Math.max(0, ...vs);
+  if (hi <= lo) return { range: [0, 1], ticks: [0, 1] };
+  const ticks = niceTicks(lo, hi, 5);
+  return { range: [ticks[0], ticks[ticks.length - 1]], ticks };
+}
+
+export function scaleLinear(d0, d1, r0, r1) {
+  if (d0 === d1) return () => (r0 + r1) / 2;
+  return v => r0 + ((v - d0) / (d1 - d0)) * (r1 - r0);
+}
+
+const tenth = n => String(Math.round(n * 10) / 10);
+
+// The path of a line through the points; a missing value (null) cuts the line. A state is drawn as steps.
+export function linePath(xs, ys, step) {
+  let d = '';
+  let prev = -1;
+  for (let i = 0; i < xs.length; i++) {
+    if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) { prev = -1; continue; }
+    if (prev < 0) d += `M${tenth(xs[i])} ${tenth(ys[i])}`;
+    else if (step) d += `L${tenth(xs[i])} ${tenth(ys[prev])}L${tenth(xs[i])} ${tenth(ys[i])}`;
+    else d += `L${tenth(xs[i])} ${tenth(ys[i])}`;
+    prev = i;
+  }
+  return d;
+}
+
+// At most max points: the values of each run of neighbours are averaged (the time of a run is its last).
+export function downsample(t, v, max) {
+  if (t.length <= max) return { t: [...t], v: [...v] };
+  const size = Math.ceil(t.length / max);
+  const out = { t: [], v: [] };
+  for (let i = 0; i < t.length; i += size) {
+    const end = Math.min(i + size, t.length);
+    let sum = 0;
+    let n = 0;
+    for (let j = i; j < end; j++) if (Number.isFinite(v[j])) { sum += v[j]; n++; }
+    out.t.push(t[end - 1]);
+    out.v.push(n ? sum / n : null);
+  }
+  return out;
+}
+
+// The index of the point nearest to x in a sorted list (the earlier one half way); -1 when there is none.
+export function nearestIndex(xs, x) {
+  if (!Array.isArray(xs) || !xs.length || !Number.isFinite(x)) return -1;
+  let best = 0;
+  for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - x) < Math.abs(xs[best] - x)) best = i;
+  return best;
+}
+
+function number(v) {
+  const a = Math.abs(v);
+  const trim = n => String(parseFloat(n));
+  if (a === 0) return '0';
+  if (a >= 1e6) return `${trim((v / 1e6).toFixed(1))}M`;
+  if (a >= 1e3) return `${trim((v / 1e3).toFixed(1))}k`;
+  if (a >= 100) return String(Math.round(v));
+  if (a >= 10) return trim(v.toFixed(1));
+  if (a >= 1) return trim(v.toFixed(2));
+  if (a < 0.001) return v < 0 ? '>-0.001' : '<0.001';
+  return trim(v.toPrecision(2));
+}
+
+// A number with its unit: counts, percent, per second, per hour, seconds (as s, min or h), and the states up/down, yes/no, active/standby, failing/ok.
+export function formatValue(v, unit) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '–';
+  const words = FLAG_WORDS[unit];
+  if (words) return v === 0 ? words[0] : v === 1 ? words[1] : `${Math.round(v * 100)}% ${words[1]}`;
+  switch (unit) {
+    case 'percent': return `${number(v)}%`;
+    case 'per_second': return `${number(v)}/s`;
+    case 'per_hour': return `${number(v)}/h`;
+    case 'seconds': return v < 60 ? `${number(v)} s` : v < 3600 ? `${number(v / 60)} min` : `${number(v / 3600)} h`;
+    default: return number(v);
+  }
+}
+
+const TIME_STEPS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200];
+
+// Round times (UTC, in seconds since the epoch) from t0 to t1, about n of them.
+export function timeTicks(t0, t1, n = 5) {
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) return [];
+  const step = TIME_STEPS.find(s => (t1 - t0) / s <= n) || TIME_STEPS[TIME_STEPS.length - 1];
+  const out = [];
+  for (let t = Math.ceil(t0 / step) * step; t <= t1 && out.length < 40; t += step) out.push(t);
+  return out;
+}
+
+// A time of the axis as HH:MM (UTC); midnight on an axis of half a day or more is the date, MM-DD.
+export function timeLabel(t, span) {
+  if (!Number.isFinite(t)) return '';
+  const d = new Date(t * 1000);
+  const p = n => String(n).padStart(2, '0');
+  const hm = `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  return span >= 43200 && hm === '00:00' ? `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}` : hm;
+}
+
+// The lowest, the highest and the last value of a series (null where it has none).
+export function seriesStats(v) {
+  if (!Array.isArray(v)) return null;
+  let min = Infinity;
+  let max = -Infinity;
+  let last = null;
+  for (const x of v) {
+    if (!Number.isFinite(x)) continue;
+    if (x < min) min = x;
+    if (x > max) max = x;
+    last = x;
+  }
+  return last === null ? null : { min, max, last };
+}
+
+// The answer of GET /v1/metrics/history, read with care: the panels, series and points are capped, a unit or kind that is not known is a count or a line, texts are plain
+// text, a number is a finite number, and a series whose times do not grow (or whose lists differ in length) is left out.
+export function cleanHistory(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.panels)) return null;
+  const out = { title: plain(body.title, 100), range: pickRange(body.range), step: Number.isInteger(body.step_seconds) ? body.step_seconds : 15, now: Number.isInteger(body.now) ? body.now : 0, panels: [],
+    demoUntil: Number.isInteger(body.demo_until) && body.demo_until > 0 && body.demo_until < MAX_TIME ? body.demo_until : 0 };
+  const ids = new Set();
+  for (const p of body.panels) {
+    if (out.panels.length >= MAX_PANELS) break;
+    if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !/^[a-z0-9_]{1,40}$/.test(p.id) || ids.has(p.id)) continue;
+    ids.add(p.id);
+    const panel = {
+      id: p.id, title: plain(p.title, 100) || p.id, unit: HISTORY_UNITS.includes(p.unit) ? p.unit : 'count', kind: p.kind === 'stat' ? 'stat' : 'line',
+      text: typeof p.text === 'string' ? plain(p.text, 40) : '', series: [],
+    };
+    for (const s of Array.isArray(p.series) ? p.series : []) {
+      if (panel.series.length >= MAX_SERIES) break;
+      if (!s || typeof s !== 'object' || !Array.isArray(s.t) || !Array.isArray(s.v) || s.t.length !== s.v.length) continue;
+      const t = s.t.slice(-MAX_POINTS);
+      const v = s.v.slice(-MAX_POINTS);
+      if (!t.every((x, i) => Number.isInteger(x) && (i === 0 || x > t[i - 1]))) continue;
+      panel.series.push({ name: plain(s.name, 60) || 'value', t, v: v.map(x => (typeof x === 'number' && Number.isFinite(x) ? x : null)) });
+    }
+    out.panels.push(panel);
+  }
+  return out;
+}
+
+const STYLES = [
+  ['', 'circle'], ['6 3', 'square'], ['2 3', 'triangle'], ['9 3 2 3', 'diamond'],
+  ['', 'cross'], ['6 3', 'plus'], ['2 3', 'bar'], ['9 3 2 3', 'ring'],
+];
+
+// How the i-th line of a chart looks: a colour class, a dash pattern and a marker, so that no line is told apart by its colour alone.
+export function seriesStyle(i) {
+  const k = ((Math.trunc(i) % 8) + 8) % 8;
+  return { cls: `s${k}`, dash: STYLES[k][0], marker: STYLES[k][1] };
+}
+
+// The path of a marker at (cx, cy) of radius r.
+export function markerPath(shape, cx, cy, r) {
+  const n = tenth;
+  const circle = rad => `M${n(cx - rad)} ${n(cy)}a${n(rad)} ${n(rad)} 0 1 0 ${n(2 * rad)} 0a${n(rad)} ${n(rad)} 0 1 0 ${n(-2 * rad)} 0`;
+  switch (shape) {
+    case 'square': return `M${n(cx - r)} ${n(cy - r)}h${n(2 * r)}v${n(2 * r)}h${n(-2 * r)}z`;
+    case 'triangle': return `M${n(cx)} ${n(cy - r)}L${n(cx + r)} ${n(cy + r)}L${n(cx - r)} ${n(cy + r)}z`;
+    case 'diamond': return `M${n(cx)} ${n(cy - r)}L${n(cx + r)} ${n(cy)}L${n(cx)} ${n(cy + r)}L${n(cx - r)} ${n(cy)}z`;
+    case 'cross': return `M${n(cx - r)} ${n(cy - r)}L${n(cx + r)} ${n(cy + r)}M${n(cx + r)} ${n(cy - r)}L${n(cx - r)} ${n(cy + r)}`;
+    case 'plus': return `M${n(cx - r)} ${n(cy)}L${n(cx + r)} ${n(cy)}M${n(cx)} ${n(cy - r)}L${n(cx)} ${n(cy + r)}`;
+    case 'bar': return `M${n(cx)} ${n(cy - r)}L${n(cx)} ${n(cy + r)}`;
+    case 'ring': return circle(r) + circle(r / 2);
+    default: return circle(r);
+  }
+}
+
 // ---- metrics (the Prometheus text of GET /v1/metrics)
 
 const MAX_FAMILIES = 2000;
@@ -1396,8 +1641,8 @@ const SECTIONS = [
   { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
   { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },
   { page: 'sso', title: 'LDAP and Active Directory', help: 'Sign in with a directory account: server, bind user, password file, search base and group to role mapping.', heading: 'LDAP and Active Directory' },
-  { page: 'metrics', title: 'Prometheus scrape job', help: 'The job to add to Prometheus so that it scrapes this SBC, for the Grafana dashboards.', heading: 'Prometheus scrape job', tab: 'dashboards' },
-  { page: 'metrics', title: 'Download the Grafana dashboards', help: 'The prebuilt dashboards as JSON files to import into Grafana.', heading: 'Download the dashboards', tab: 'dashboards' },
+  { page: 'metrics', title: 'Prometheus scrape job', help: 'The job to add to Prometheus so that it scrapes this SBC, for the optional Grafana dashboards.', heading: 'Prometheus scrape job', tab: 'dashboards' },
+  { page: 'metrics', title: 'Download the Grafana dashboards', help: 'The prebuilt dashboards as JSON files to import into Grafana (optional).', heading: 'Download the dashboards', tab: 'dashboards' },
   { page: 'account', title: 'Change the password', help: 'Change the password of the account you are signed in with.', heading: 'Password', act: true },
 ];
 const TAB_ENTRIES = [
@@ -1408,10 +1653,10 @@ const TAB_ENTRIES = [
 ];
 const METRICS_TAB_ENTRIES = [
   ['metrics', 'Metrics table', 'The Prometheus metrics of the services as a table that can be filtered by name or label: counters and gauges.'],
-  ['dashboards', 'Dashboards (Grafana)', 'Prebuilt Grafana dashboards of the SBC: overview, calls and capacity, signalling and media relay, alarms and the pair. Shown here from your Grafana, or downloaded to import.'],
+  ['dashboards', 'Dashboards (charts)', 'Charts of the SBC drawn by this page, with nothing else installed: overview and health, calls and capacity, signalling and media relay, alarms and the pair; last hour or last 24 hours. With monitoring.demo_history on, the history is filled with generic example data (labelled demo, never measured). Grafana is optional.'],
 ];
 const PAGE_HELP = {
-  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the Grafana dashboards.', calls: 'Call history (CDR): every call that reached this SBC, with its result, filters and a CSV export.',
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the dashboards as charts (Grafana is optional).', calls: 'Call history (CDR): every call that reached this SBC, with its result, filters and a CSV export.',
   config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
   upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
   sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',

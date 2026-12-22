@@ -285,7 +285,30 @@ groups:
         labels: {severity: page}
 ```
 
-## Grafana
+## Built-in charts
+
+The Dashboards tab of the Metrics page draws the five dashboards (overview and health, calls and capacity, signalling and media relay, alarms, the HA pair) as charts in the page itself. Nothing else is installed: no Prometheus, no Grafana. Each chart mirrors a panel of the Grafana dashboard of the same name (same title, unit and series); a test keeps every chart's metric one that the Grafana dashboard queries.
+
+**What is kept.** `osbc-api` samples the metrics every 15 seconds by calling the same code that writes `GET /v1/metrics` (it does not scrape itself over HTTP), keeps only the series the charts need (an allowlist of metrics, and of the one label each is split by: `severity`, `kind`, `outcome`, `channel`, `trunk`, `path`), and holds them in two ring buffers for each series:
+
+| Range | Resolution | Points | Covers |
+|---|---|---|---|
+| Last hour | 15 seconds | 240 | the last hour |
+| Last 24 hours | 5-minute averages | 288 | the last day |
+
+Gauges are kept as they are; counters are kept as a rate per second computed between two samples (a counter that goes down was reset, for example by a restart of the signalling service: that interval is a gap, not a spike). Charts of "per hour" are that rate times 3600. Derived series made from others of the same sample: the share of the license in use, the license limit (when there is one), the lag of the audit forwarding, "takes new calls" and the alarms in all. Two texts (the license state and the version) are kept as the last value. Not charted: the Grafana tables of the active alarms and the per-alarm timelines (alarm ids are not kept in the history; see the Alarms page), the LoST 95th percentile answer time, the "by node" panels (a node keeps only its own numbers), and the changes of role per hour (the HA dashboard shows the term instead).
+
+**Memory is bounded.** At most 256 series, at most 32 values of one label for one metric, a label value only of letters, digits and `_ . : -` up to 64 characters, and a metric or label that is not on the allowlist is dropped. A series that has had no value for a day leaves. The numbers take at most 256 x (240 + 288) x 8 bytes, about 1.1 MB, plus a few tens of kilobytes for names. Nothing else grows: an answer holds at most 40 panels, 40 series each and 300 points each in the page's reading of it.
+
+**It starts empty.** Nothing is written to disk. A restart of `osbc-api` starts the history empty, and the page says so ("history starts when this service starts"). In an HA pair each node samples itself; the unified management interface reads the node it lands on (the active node), so after a switchover the new active node shows less history than the old one had. The times are UTC.
+
+**The demo history.** A fresh or restarted service has no history, so the charts are empty for a while. With `monitoring.demo_history` set to `true` in the configuration ([CONFIG.md](CONFIG.md#monitoring-wheres-the-operators-grafana-is)) the service fills the history of every chart of the five dashboards with generic **example** numbers: a day of 5-minute averages and an hour of 15-second points that end at the moment it is turned on (a daily wave of calls, a license limit, a few refused calls in two bursts, slowly drifting memory and ports, a few steps of the alarms, one restart, a constant HA term, and so on; made from fixed formulas, not random, so the same moment gives the same curves). It is never on by default and it is never mistaken for a measurement: the Dashboards tab shows a notice at the top ("Example data: the history before HH:MM UTC is generic demo data, not measured on this SBC. Turn it off with monitoring.demo_history."), each chart marks where the example part ends with a dashed line labelled "demo | measured", and `GET /v1/metrics/history` says it in `demo_until`. Real samples keep being taken as usual and continue after the example part (there may be a gap of up to one sample). If the history already holds real samples when it is turned on, the example numbers are put in front of them and the real ones are kept as they are. Turning it off takes the example numbers out at the next sample (within 15 seconds) and keeps what was measured. The numbers are in the history of the charts only: they are never in `GET /v1/metrics`, the Prometheus, OTLP and Influx exports, the alarms or the counters, and they count against the same caps as real series (256 series, 32 values of a label). The history is node-local like the rest of it, so on a pair each node shows its own. Example names of trunks and channels start with `demo-`. The tiles (the state now: up, takes new calls, calls up, the HA node) never show an example value, only measured ones; the legend of a chart (last, lowest, highest) counts the measured part only, and the cursor readout of an example point starts with "Example data".
+
+**Permission and API.** `GET /v1/metrics/history?dashboard=<uid>&range=1h|24h` needs `status.read`; see [API.md](API.md). The page refreshes every 15 seconds while the tab is open, and stops when another page is shown.
+
+## Grafana (optional)
+
+Grafana is not needed for the charts above. If you run one, the same dashboards can be imported into it, and shown in the management interface in a frame next to the built-in charts.
 
 ### The prebuilt dashboards
 
@@ -295,7 +318,7 @@ They are made only of the metrics in the table above; a test fails when a query 
 
 ### Grafana dashboards in the management interface
 
-The Dashboards tab of the Metrics page shows them in a frame when `monitoring.grafana_url` is set ([CONFIG.md](CONFIG.md#monitoring-wheres-the-operators-grafana-is)). Grafana must allow being framed (`allow_embedding = true` in `grafana.ini`), and the browser must be able to see it: sign in to Grafana in the same browser, or allow anonymous viewing with the Viewer role. When Grafana is on another site than the management page, its session cookie needs `cookie_samesite = none` (and https), or the frame shows Grafana's sign-in page. Prometheus must scrape this SBC with the job given above (the tab prints it for this SBC); the data source of the imported dashboards is the one that does.
+With `monitoring.grafana_url` set, the Dashboards tab of the Metrics page offers a choice, Built-in charts (the default) or Grafana, and shows the Grafana one in a frame; without it only the built-in charts are offered, and the setup help, the downloads and the scrape job are in a closed section below them. The frame is used when `monitoring.grafana_url` is set ([CONFIG.md](CONFIG.md#monitoring-wheres-the-operators-grafana-is)). Grafana must allow being framed (`allow_embedding = true` in `grafana.ini`), and the browser must be able to see it: sign in to Grafana in the same browser, or allow anonymous viewing with the Viewer role. When Grafana is on another site than the management page, its session cookie needs `cookie_samesite = none` (and https), or the frame shows Grafana's sign-in page. Prometheus must scrape this SBC with the job given above (the tab prints it for this SBC); the data source of the imported dashboards is the one that does.
 
 ### The older single dashboard
 
