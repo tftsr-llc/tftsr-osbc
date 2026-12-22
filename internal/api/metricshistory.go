@@ -12,7 +12,7 @@ import (
 func (s *Server) historyRoutes() []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/metrics/history", OperationID: "metrics.history",
-			Summary: "The charts of one prebuilt dashboard as numbers over time, from the history this service keeps in memory since it started (query: dashboard, a uid of GET /v1/dashboards; range, 1h or 24h); the same permission as the status",
+			Summary: "The charts of one prebuilt dashboard as numbers over time, from the history this service keeps in memory since it started (query: dashboard, a uid of GET /v1/dashboards; range, 1h or 24h); the same permission as the status. demo_until, when present, says that the history up to that time is generic example data (monitoring.demo_history), not measured",
 			Auth:    AuthPermission, Permission: auth.PermStatusRead, Response: metricshist.Result{}, Handler: s.metricsHistory},
 	}
 }
@@ -40,6 +40,11 @@ func (s *Server) sampleHistory() {
 		}
 	}()
 	now := s.deps.Now()
+	if s.deps.DemoHistory != nil && s.deps.DemoHistory() {
+		s.hist.SeedDemo(now) // does nothing while it is there
+	} else {
+		s.hist.DropDemo() // does nothing when there is none
+	}
 	p := s.collectMetrics(now)
 	var obs []metricshist.Obs
 	for _, f := range p.fams {

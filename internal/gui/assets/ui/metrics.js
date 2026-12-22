@@ -7,7 +7,7 @@ import { h, table, download, frame, safeLink } from './dom.js';
 import { dashboardCharts } from './charts.js';
 import {
   parseMetrics, formatMetric, plain, errorText, METRICS_TABS, cleanDashboards, pickDashboard, grafanaFrameUrl, grafanaTheme, grafanaSameOrigin, scrapeJob, GRAFANA_SETUP,
-  cleanHistory, chartMode, pickRange, HISTORY_RANGES, formatTime,
+  cleanHistory, chartMode, pickRange, HISTORY_RANGES, formatTime, demoNotice,
 } from './lib.js';
 
 const filter = { text: '' };
@@ -103,6 +103,7 @@ const REFRESH_CHARTS_MS = 15000;
 function chartsArea(ctx, uid, range) {
   const status = h('p', { class: 'help', role: 'status', 'aria-live': 'polite' }, 'Loading the charts.');
   const area = h('div', { class: 'chart-area' });
+  const notice = h('div', { class: 'demo-notice' });
   let shown = null;
   const mine = () => ctx.state.epoch;
   let start = -1; // the page this belongs to: read at the first load, which comes after the page was drawn
@@ -121,6 +122,8 @@ function chartsArea(ctx, uid, range) {
         const f = document.activeElement && document.activeElement.closest ? document.activeElement.closest('[data-panel]') : null;
         focused = f ? f.getAttribute('data-panel') : '';
       }
+      const demo = demoNotice(hist.demoUntil, hist.now, range);
+      notice.replaceChildren(...(demo ? [h('p', { class: 'notice warn', role: 'status' }, demo)] : []));
       shown = dashboardCharts(hist, { range, cursors });
       area.replaceChildren(shown.el);
       const c = focused && shown.charts.get(focused);
@@ -129,7 +132,7 @@ function chartsArea(ctx, uid, range) {
     }
     ctx.refreshLater(load, REFRESH_CHARTS_MS);
   };
-  return { area, status, load };
+  return { area, status, notice, load };
 }
 
 async function dashboardsView(ctx) {
@@ -175,7 +178,7 @@ async function dashboardsView(ctx) {
     rng.value = range;
     tools.push(h('label', { for: 'dash-range' }, 'Time range'), rng, h('button', { type: 'button', class: 'secondary', on: { click: () => ctx.redraw() } }, 'Refresh'));
     charts = chartsArea(ctx, uid, range);
-    body.push(h('div', { class: 'toolbar' }, tools), h('p', { class: 'help' }, `${chosen.description} Times are in UTC.${range === '24h' ? ' Each point is the average of 5 minutes.' : ''}`), charts.status, charts.area);
+    body.push(charts.notice, h('div', { class: 'toolbar' }, tools), h('p', { class: 'help' }, `${chosen.description} Times are in UTC.${range === '24h' ? ' Each point is the average of 5 minutes.' : ''}`), charts.status, charts.area);
     if (grafana !== '' && !framed) body.push(h('p', { class: 'notice warn', role: 'status' }, 'The address of Grafana in the configuration (monitoring.grafana_url) is the address of this page. It is not shown in a frame: give Grafana an address of its own.'));
   }
 

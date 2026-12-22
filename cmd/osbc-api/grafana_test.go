@@ -30,3 +30,25 @@ func TestTheGrafanaOfTheRunningConfiguration(t *testing.T) {
 		t.Errorf("%q %q", base(), origin())
 	}
 }
+
+// The demo history is asked for by the running configuration at each sample: nothing committed, no section or the switch off is no.
+func TestTheDemoHistoryOfTheRunningConfiguration(t *testing.T) {
+	var cur config.Config
+	have := false
+	demo := demoHistoryOf(func() (config.Config, bool) { return cur, have })
+	if demo() {
+		t.Error("demo history before any configuration was committed")
+	}
+	have = true
+	if demo() {
+		t.Error("demo history in a configuration without the section")
+	}
+	cur.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com"}
+	if demo() {
+		t.Error("demo history with the switch off")
+	}
+	cur.Monitoring.DemoHistory = true
+	if !demo() {
+		t.Error("the switch is on and the history is not")
+	}
+}

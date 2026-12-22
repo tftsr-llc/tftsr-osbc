@@ -3,7 +3,7 @@
 // (GET /v1/metrics/history). Only attributes and text nodes are made here (no style attribute, no markup, nothing run from the data); the colours are classes of app.css.
 import { h, svg } from './dom.js';
 import {
-  scaleLinear, yDomain, linePath, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, seriesStyle, markerPath,
+  scaleLinear, yDomain, linePath, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, seriesStyle, markerPath, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly,
 } from './lib.js';
 
 const W = 480;
@@ -50,7 +50,7 @@ function swatch(style) {
   return svg('svg', { class: 'chart-swatch', viewBox: '0 0 28 14', width: 28, height: 14, role: 'presentation', focusable: 'false' }, bits);
 }
 
-// opts: { range: '1h' | '24h', now: seconds, cursor: { idx } | undefined }. Returns { el, svgEl, setCursor(idx) }.
+// opts: { range: '1h' | '24h', now: seconds, demoUntil: seconds (0: none), cursor: { idx } | undefined }. Returns { el, svgEl, setCursor(idx) }.
 export function chartPanel(panel, opts) {
   const head = h('h3', null, panel.title);
   const box = h('section', { class: 'chart', 'data-panel': panel.id, 'aria-label': panel.title }, head);
@@ -79,6 +79,13 @@ export function chartPanel(panel, opts) {
     parts.push(svg('text', { class: 'chart-tick', x, y: H - 6, 'text-anchor': 'middle' }, timeLabel(t, span)));
   }
   parts.push(svg('line', { class: 'chart-axis', x1: M.l, x2: M.l, y1: M.t, y2: M.t + PH }), svg('line', { class: 'chart-axis', x1: M.l, x2: M.l + PW, y1: M.t + PH, y2: M.t + PH }));
+
+  // where the example part of the history ends: a dashed line and its label (the page's notice says the same in words)
+  const dx = demoLineX(opts.demoUntil, x0, x1, M.l, M.l + PW);
+  if (dx !== null) {
+    parts.push(svg('line', { class: 'chart-demo-line', x1: dx, x2: dx, y1: M.t, y2: M.t + PH, 'stroke-width': 1.5, 'stroke-dasharray': '6 4' }));
+    parts.push(svg('text', { class: 'chart-demo-text', x: demoLabelX(dx, M.l, M.l + PW, 42), y: M.t + 10, 'text-anchor': 'middle' }, DEMO_LABEL));
+  }
 
   const styles = panel.series.map((_, i) => seriesStyle(i));
   panel.series.forEach((s, i) => {
@@ -119,7 +126,7 @@ export function chartPanel(panel, opts) {
       texts.push(`${s.name} ${formatValue(v, panel.unit)}`);
     });
     cursor.setAttribute('class', 'chart-cursor on');
-    readout.textContent = `${hms(t)}: ${texts.join(', ')}`;
+    readout.textContent = `${opts.demoUntil > 0 && t <= opts.demoUntil ? 'Example data, ' : ''}${hms(t)}: ${texts.join(', ')}`;
   };
   const at = ev => {
     const r = ev.currentTarget.getBoundingClientRect();
@@ -129,7 +136,7 @@ export function chartPanel(panel, opts) {
   };
   const svgEl = svg('svg', {
     class: 'chart-svg', viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: 0, focusable: 'true', preserveAspectRatio: 'xMidYMid meet',
-    'aria-label': `${panel.title}. A line chart; focus it and use the left and right arrow keys to read the values.`,
+    'aria-label': `${panel.title}. A line chart; focus it and use the left and right arrow keys to read the values.${dx !== null ? ' The part before the dashed line is example data, not measured.' : ''}`,
     on: {
       pointermove: at,
       pointerleave: ev => { if (document.activeElement !== ev.currentTarget) setCursor(-1); },
@@ -149,9 +156,10 @@ export function chartPanel(panel, opts) {
   }, svg('title', null, panel.title), parts);
 
   const legend = h('ul', { class: 'chart-legend' }, panel.series.map((s, i) => {
-    const st = seriesStats(s.v);
+    const st = seriesStats(measuredOnly(s.t, s.v, opts.demoUntil));
+    const note = opts.demoUntil > 0 ? (st ? ' (measured part only)' : 'no measured value yet: example data only') : 'no value';
     return h('li', null, swatch(styles[i]), h('span', { class: 'legend-name' }, s.name), ' ',
-      h('span', { class: 'legend-stats' }, st ? `last ${formatValue(st.last, panel.unit)}, lowest ${formatValue(st.min, panel.unit)}, highest ${formatValue(st.max, panel.unit)}` : 'no value'));
+      h('span', { class: 'legend-stats' }, st ? `last ${formatValue(st.last, panel.unit)}, lowest ${formatValue(st.min, panel.unit)}, highest ${formatValue(st.max, panel.unit)}${opts.demoUntil > 0 ? note : ''}` : note));
   }));
   box.append(svgEl, readout, legend);
   if (opts.cursor !== undefined && opts.cursor >= 0) setCursor(Math.min(opts.cursor, ref.length - 1));
@@ -164,7 +172,7 @@ export function dashboardCharts(history, opts) {
   const lines = history.panels.filter(p => p.kind !== 'stat');
   const charts = new Map();
   const grid = lines.map(p => {
-    const c = chartPanel(p, { range: opts.range, now: history.now, cursor: opts.cursors && opts.cursors.get(p.id) });
+    const c = chartPanel(p, { range: opts.range, now: history.now, demoUntil: history.demoUntil, cursor: opts.cursors && opts.cursors.get(p.id) });
     charts.set(p.id, c);
     return c.el;
   });

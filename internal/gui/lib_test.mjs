@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
-import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS } from './assets/ui/lib.js';
+import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
@@ -1661,4 +1661,66 @@ test('the ranges and the mode of the Dashboards tab', () => {
   assert.equal(chartMode('https://g.example.com', ''), 'builtin'); // built-in is the default
   assert.equal(chartMode('https://g.example.com', 'x'), 'builtin');
   assert.ok(HISTORY_UNITS.includes('percent') && HISTORY_UNITS.includes('text'));
+});
+
+test('the history says where the example part ends, and only a plain time is believed', () => {
+  const b = goodHistory();
+  assert.equal(cleanHistory(b).demoUntil, 0);
+  b.demo_until = 940;
+  assert.equal(cleanHistory(b).demoUntil, 940);
+  for (const bad of [-1, 0, 1.5, '940', null, NaN, Infinity, 2e9 * 1e6, {}, [1]]) {
+    b.demo_until = bad;
+    assert.equal(cleanHistory(b).demoUntil, 0, String(bad));
+  }
+});
+
+test('the notice of example data names the time it ends, and shows only while that is in the range shown', () => {
+  const now = Date.UTC(2026, 11, 22, 12, 0, 0) / 1000;
+  const until = Date.UTC(2026, 11, 22, 11, 45, 0) / 1000;
+  assert.equal(demoNotice(until, now, '1h'), 'Example data: the history before 11:45 UTC is generic demo data, not measured on this SBC. Turn it off with monitoring.demo_history.');
+  assert.equal(demoNotice(until, now, '24h'), demoNotice(until, now, '1h'));
+  assert.equal(demoNotice(0, now, '24h'), '');
+  assert.equal(demoNotice(undefined, now, '24h'), '');
+  assert.equal(demoNotice(until - 7200, now, '1h'), ''); // older than the hour that is shown
+  assert.notEqual(demoNotice(until - 7200, now, '24h'), '');
+  assert.equal(demoNotice(now - 90000, now, '24h'), ''); // older than the day
+  assert.equal(demoNotice(now + 5, now, '1h'), ''); // not from the future
+});
+
+test('the line where the example part ends is drawn only inside the chart, at the place of its time', () => {
+  assert.equal(demoLineX(500, 0, 1000, 50, 450), 250);
+  assert.equal(demoLineX(0, 0, 1000, 50, 450), null); // none
+  assert.equal(demoLineX(0, 100, 1000, 50, 450), null);
+  assert.equal(demoLineX(100, 100, 1000, 50, 450), null); // at the left edge: all of it is measured
+  assert.equal(demoLineX(1000, 0, 1000, 50, 450), null); // at the right edge: all of it is example data (the notice says so)
+  assert.equal(demoLineX(2000, 0, 1000, 50, 450), null);
+  assert.equal(demoLineX(NaN, 0, 1000, 50, 450), null);
+  assert.equal(demoLineX(500, 0, 0, 50, 450), null);
+});
+
+test('the label of the line stays inside the chart', () => {
+  assert.equal(demoLabelX(250, 52, 460, 45), 250);
+  assert.equal(demoLabelX(60, 52, 460, 45), 97);
+  assert.equal(demoLabelX(455, 52, 460, 45), 415);
+  assert.equal(DEMO_LABEL, 'demo | measured');
+});
+
+test('the header search finds the Dashboards tab for the example history', () => {
+  const index = sidx();
+  for (const q of ['demo', 'example data']) {
+    const hit = top(index, q);
+    assert.ok(hit && hit.page === 'metrics', q);
+  }
+});
+
+test('a notice names the day too when the example part ended on another day', () => {
+  const now = Date.UTC(2026, 11, 22, 1, 0, 0) / 1000;
+  const until = Date.UTC(2026, 11, 21, 23, 10, 0) / 1000;
+  assert.match(demoNotice(until, now, '24h'), /^Example data: the history before 12-21 23:10 UTC is generic demo data/);
+});
+
+test('statistics of a line count only what was measured', () => {
+  assert.deepEqual(measuredOnly([1, 2, 3, 4], [10, 20, 30, 40], 2), [null, null, 30, 40]);
+  assert.deepEqual(measuredOnly([1, 2], [5, null], 0), [5, null]);
+  assert.deepEqual(measuredOnly([1, 2], [5, 6], 9), [null, null]);
 });
