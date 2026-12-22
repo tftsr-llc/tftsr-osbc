@@ -37,6 +37,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/auditfwd"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
@@ -226,6 +227,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	crlInstallFile := fs.String("crl-install-file", "/run/osbc-crl-installed/status.json", "what the installer of the revocation lists published (alarms are raised from it)")
 	i3File := fs.String("i3-status-file", "/run/osbc-i3log/status.json", "the status of the i3 logging service (osbc-i3log), from which the i3log.* alarms are raised when the configuration has i3 logging")
 	siprecURL := fs.String("siprec-control", "http://"+config.SIPRECControl, "the control address of the recording client (osbc-siprec), which the recordings routes ask when the configuration has a siprec section")
+	cdrDir := fs.String("cdr-dir", "/var/lib/osbc-cdr", "the store of the call detail records (osbc-cdr writes it; this service only reads it)")
+	cdrFile := fs.String("cdr-status-file", cdr.StatusFile, "the status of the call detail record service (osbc-cdr), from which the cdr.* alarms are raised")
 	siprecFile := fs.String("siprec-status-file", config.SIPRECStatusFile, "the status of the recording client (osbc-siprec), from which the siprec.* alarms are raised when the configuration has a siprec section")
 	msrpFile := fs.String("msrp-status-file", "/run/osbc-msrp/status.json", "the status of the MSRP relay (osbc-msrp), from which the msrp.* alarms are raised when the configuration has an msrp section")
 	haFile := fs.String("ha-status-file", "/run/osbc-ha/status.json", "the conditions of the HA service (osbc-ha), from which the ha.* alarms are raised on a node in a pair")
@@ -290,10 +293,17 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		out(stderr, "osbc-api:", err)
 		return 1
 	}
+	pc, pok := cs.Running()
+	cdrs, err := openCDR(*state, *cdrDir, peerNodeName(pc, pok), cs.Running)
+	if err != nil {
+		out(stderr, "osbc-api:", err)
+		return 1
+	}
+	defer cdrs.close()
 	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {
 		var stopRepl func()
-		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, auth: st.auth, record: func(e audit.Event) error { _, err := st.log.Append(e); return err }, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
+		replConds, stopRepl = startReplication(ctx, cs, replicationOpts{statusFile: *haFile, syncSock: *haSyncSock, replicaSock: *replicaSock, haUser: *haUser, alarms: eng, cdrSource: cdrs.source, cdrAdopt: cdrs.adopt, auth: st.auth, record: func(e audit.Event) error { _, err := st.log.Append(e); return err }, uidOf: uidOf, dialogs: func() (int, time.Time, bool) {
 			return ownDialogs(func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) })
 		},
 			logf: func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) }})
@@ -398,7 +408,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), ChannelsFile: *alarmFile, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.Handler(), Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenanceOf(*maintSpool, *maintRecord, stderr), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), ChannelsFile: *alarmFile, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), CDR: cdrs.stores, CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)

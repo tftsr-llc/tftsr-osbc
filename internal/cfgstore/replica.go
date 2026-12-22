@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
@@ -86,6 +87,29 @@ func (s *Store) adoptAuth(doc []byte) error {
 		return ErrNotStandby
 	}
 	return f(doc)
+}
+
+// SetCDRAdopter sets what takes the records of calls of the active node ("cdr" requests, which are accepted only in the sealed class: the numbers are personal data).
+// It refuses what is not right with an error whose text begins "cdr: ". With none set the request is not known.
+func (s *Store) SetCDRAdopter(f func(recs []cdr.Record) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cdrAdopter = f
+}
+
+// adoptCDR hands the records to the adopter if this node is the standby.
+func (s *Store) adoptCDR(recs []cdr.Record) error {
+	s.mu.Lock()
+	f := s.cdrAdopter
+	standby := s.isStandbyLocked()
+	s.mu.Unlock()
+	switch {
+	case f == nil:
+		return errors.New("the request is of a kind this node does not know")
+	case !standby:
+		return ErrNotStandby
+	}
+	return f(recs)
 }
 
 // SetRelease sets the release this node runs (empty: a development build, which takes every offer).
@@ -324,6 +348,8 @@ type replicaMsg struct {
 	Alarms json.RawMessage `json:"alarms,omitempty"`
 	// Auth is the document of users, API tokens and sessions ("auth"); it is secret and comes only in the sealed class.
 	Auth json.RawMessage `json:"auth,omitempty"`
+	// CDR is a batch of the records of calls ("cdr"); secret (numbers), it comes only in the sealed class.
+	CDR json.RawMessage `json:"cdr,omitempty"`
 	// Release is the release the active node runs ("offer"); empty from a node of before this field.
 	Release string `json:"release,omitempty"`
 	// Dialogs is the count of dialogs of the active node ("calls"); nil when the request has none.
@@ -352,9 +378,9 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return nil, errors.New("the request has data after its document")
 		}
-		if sealed != (m.Op == "auth") {
-			if m.Op == "auth" {
-				return nil, errors.New("auth: user data is accepted only in an encrypted frame")
+		if sealedOp := m.Op == "auth" || m.Op == "cdr"; sealed != sealedOp {
+			if sealedOp {
+				return nil, errors.New(m.Op + ": this data is accepted only in an encrypted frame")
 			}
 			return nil, errors.New("the request is not in the form it should be")
 		}
@@ -371,6 +397,24 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				}
 				logf("replication: the users: %v", err)
 				return nil, errors.New("the users were not taken (see the standby's log)")
+			}
+			return json.Marshal(map[string]string{"status": "adopted"})
+		case "cdr":
+			if len(m.CDR) == 0 {
+				return nil, errors.New("a cdr request holds the records")
+			}
+			var recs []cdr.Record
+			rd := json.NewDecoder(bytes.NewReader(m.CDR))
+			rd.DisallowUnknownFields()
+			if err := rd.Decode(&recs); err != nil || len(recs) > cdr.MaxBatchRecords {
+				return nil, errors.New("cdr: the records are not a list of records, or too many")
+			}
+			if err := s.adoptCDR(recs); err != nil {
+				if errors.Is(err, ErrNotStandby) || strings.HasPrefix(err.Error(), "cdr: ") || err.Error() == "the request is of a kind this node does not know" {
+					return nil, err
+				}
+				logf("replication: the records of calls: %v", err)
+				return nil, errors.New("the records of calls were not taken (see the standby's log)")
 			}
 			return json.Marshal(map[string]string{"status": "adopted"})
 		case "offer":

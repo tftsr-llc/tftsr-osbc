@@ -21,6 +21,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
@@ -227,6 +228,11 @@ type Deps struct {
 	// Recorder, when set, gives the recording client (docs/SIPREC.md) that the recordings routes ask, or nil when the running configuration has no siprec
 	// section (it is asked for each request: the configuration changes while the service runs).
 	Recorder func() Recorder
+	// CDR, when set, gives the stores of the call detail records (docs/CDR.md) that the cdrs routes read: this node's first, then the copy of the other node's. Nil, or
+	// an empty list, is an SBC that makes none.
+	CDR func() []*cdr.Store
+	// CDRStatus, when set, gives what the CDR service published (its store cannot be written, its queue cannot be read): the cdr.* alarms.
+	CDRStatus func() (cdr.Status, error)
 }
 
 // LicenseStatus is the host's license as the status route shows it. State is free, active, grace, expired, support_ended, build_grace, build_not_covered or clock_locked.
@@ -337,6 +343,7 @@ type Server struct {
 	i3       i3Run
 	msrpAl   msrpRun
 	siprecAl siprecRun
+	cdrAl    cdrRun
 	crlAl    crlTracker
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
@@ -425,7 +432,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.cdrRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -923,7 +930,7 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		if !s.admit(&s.authed, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
-	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
+	case rt.Method == http.MethodGet && (rt.OperationID == "config.export" || rt.OperationID == "cdrs.export"):
 		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
