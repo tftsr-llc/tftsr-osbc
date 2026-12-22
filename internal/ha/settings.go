@@ -221,8 +221,8 @@ var (
 	errSettingsPaths  = errors.New("the addresses of a heartbeat path are changed one path at a time, with the other one up: this node would not hear its healthy peer after a restart and would take it for dead")
 	errSettingsPeer   = errors.New("the standby has not started again on these settings yet")
 
-	errSettingsNotReleased = errors.New("this node could not release the virtual addresses to hand the role over for these settings: look at the log of osbc-ha, then ask for a switchover")
-	errSettingsNotTaken    = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer, then ask for a switchover")
+	errSettingsNotReleased = errors.New("this node could not release the virtual addresses to hand the role over for these settings: look at the log of osbc-ha")
+	errSettingsNotTaken    = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer")
 )
 
 // settingsAlarm is the detail of the alarm for settings that have waited too long; empty: none.
@@ -237,23 +237,31 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	if !late(n.setSince) {
 		return ""
 	}
+	pending := func(why string) string {
+		return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
+	}
 	why := n.setWhy
 	switch {
 	case !seen && (n.setLink || n.setSecond):
-		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back; do not restart osbc-ha while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off, systemctl restart osbc-ha takes them at once"
+		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back, or change the addresses back; do not restart osbc-ha while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off and its BMC answers, systemctl restart osbc-ha takes them at once (with a BMC that does not answer and the policy hold, no node would be active)"
 	case !seen:
 		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
 	case (n.setLink && n.setSecond) || (n.setLink && !p.OnSecond) || (n.setSecond && !p.OnLink):
 		why = errSettingsPaths.Error() + "; bring the other path back, or change one of the two back, and do not restart osbc-ha before"
 	case n.setFailed != "":
-		why = n.setFailure.Error()
+		// a node that starts again forgets that it handed the role over, and with it the way to take it back from a peer that cannot take it
+		why = n.setFailure.Error() + "; do not restart osbc-ha on this node; when the fault is put right, "
+		if n.setLink || n.setSecond { // a switchover needs both paths, and one may be down until the addresses are taken
+			return pending(why + "commit the addresses of before and then the new ones again")
+		}
+		why += "ask for a switchover"
 	case why == "":
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
 	}
 	if (n.setLink && !n.setSecond && p.OnSecond) || (n.setSecond && !n.setLink && p.OnLink) {
 		why += "; when the new addresses are committed on both nodes and the standby holds the shared configuration of the active node, systemctl restart osbc-ha on the standby, and then on the other node, takes them at once"
 	}
-	return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
+	return pending(why)
 }
 
 // ApplySettings is the word of the management service that the standby holds the configuration that runs, whose settings are the ones with this sum. The active

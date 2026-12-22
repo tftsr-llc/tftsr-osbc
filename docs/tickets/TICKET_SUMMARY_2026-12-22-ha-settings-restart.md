@@ -38,8 +38,11 @@ Third round: five findings, all fixed with a test each: a wait for the standby's
 
 Fourth round: two blocking findings, fixed with a test each: a waiting change of the heartbeat addresses was taken as soon as the peer was not heard for a moment, and the alarm offered a restart where it would have led to a fence of the healthy peer.
 
+Check of the fourth round: the code holds. Two alarm texts could have led an operator to a pair with no active node (a restart after a hand-over that failed, and with a peer whose BMC is dead too); both are corrected, with a test.
+
 ## Known limits
 
+- A waiting change of the addresses of both heartbeat paths is still taken when the process of a node starts for another reason (a crash, a reboot), and that node can then fence a healthy peer. It is the same on `main`, at once. Follow-up: refuse a commit that changes both paths of a running pair.
 - New addresses of the HA link: change them on the standby first. Changed on the active node first, the pair needs `systemctl restart osbc-ha` by hand (the second path stays up, so the peers still hear each other).
 - A manual stop, an operator's switchover or a failover in the seconds between a commit and its acknowledgement still gives the role to a node with the earlier configuration.
 - After a restart by hand while the peer is away, a peer that comes back with a timing more than one step apart can be taken for dead, or take this node for dead.

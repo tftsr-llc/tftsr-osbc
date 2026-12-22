@@ -700,7 +700,7 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 	}{
 		{"the other path up", func(*Peer) {}, "systemctl restart osbc-ha on the standby, and then", "do not restart"},
 		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart osbc-ha", "systemctl"},
-		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off, systemctl restart osbc-ha", "on the standby, and then"},
+		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off and its BMC answers", "on the standby, and then"},
 	} {
 		r, s, path := settingsRig(t)
 		r.makeActive(t)
@@ -713,6 +713,53 @@ func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) 
 		}
 		if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
 			t.Errorf("%s: %q", c.name, d)
+		}
+	}
+}
+
+// After a hand-over that failed, a restart of the active node would lose the memory of it, and with it the way to take the role back from a peer that cannot take it.
+func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
+	for _, paths := range []bool{false, true} {
+		r, s, path := settingsRig(t)
+		r.makeActive(t)
+		rt := settingsRuntime()
+		rt.PolicyName = "promote"
+		if paths {
+			rt = settingsRuntime()
+			rt.Link = RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+		}
+		sum := writeSettings(t, path, rt)
+		for i := 0; i < 130; i++ {
+			r.look(s, time.Second)
+		}
+		r.vip.releaseErr = errors.New("busy")
+		if _, err := r.n.ApplySettings(sum); err != nil {
+			t.Fatal(err)
+		}
+		r.look(s, time.Second)
+		r.vip.releaseErr = nil
+		for i := 0; i < 310; i++ {
+			r.look(s, time.Second)
+		}
+		d := r.al.detail("ha.settings.pending")
+		if !strings.Contains(d, "could not release") || strings.Contains(d, "systemctl") || !strings.Contains(d, "do not restart osbc-ha") {
+			t.Errorf("paths %v: %q", paths, d)
+		}
+		// with a path changed a switchover may be refused, so another way to ask again is named
+		if strings.Contains(d, "ask for a switchover") == paths || strings.Contains(d, "commit the addresses of before") != paths {
+			t.Errorf("paths %v: %q", paths, d)
+		}
+		if !paths {
+			continue
+		}
+		// and it works
+		writeSettings(t, path, settingsRuntime())
+		r.look(s, 2*time.Second)
+		writeSettings(t, path, rt)
+		r.look(s, 2*time.Second)
+		r.peers.p.OnLink = false
+		if _, err := r.n.ApplySettings(sum); err != nil {
+			t.Errorf("not asked again: %v", err)
 		}
 	}
 }
