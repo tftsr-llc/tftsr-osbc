@@ -105,4 +105,4 @@ The page and its filters are in the header search. The pure parts (the query fro
 
 ## Open
 
-SIP/RTP trace and CDR have no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting; CDR records are not built: ROADMAP, EMERGENCY.md); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).
+The SIP/RTP trace has no backend in the SBC to show (the trace goes to a HEP collector by the `capture` setting); the pages follow the backends. A test in a real browser against the real service (done against a mock service while building).
