@@ -447,6 +447,38 @@ export function chartMode(grafana, saved) {
   return grafana && saved === 'grafana' ? 'grafana' : 'builtin';
 }
 
+// ---- the demo history (monitoring.demo_history): generic example numbers that fill the charts, and that the page must never let pass for measured ones
+
+export const DEMO_LABEL = 'demo | measured';
+const MAX_TIME = 4102444800; // the year 2100: a time past it is not a time of this history
+const rangeSpan = range => (range === '24h' ? 86400 : 3600);
+
+// The notice of example data: it names the time the example part ends, and it is given only while that time is in the range that is shown ('' otherwise).
+export function demoNotice(until, now, range) {
+  if (!Number.isInteger(until) || !Number.isInteger(now) || until <= 0 || until > now || until < now - rangeSpan(range)) return '';
+  const d = new Date(until * 1000);
+  const p = n => String(n).padStart(2, '0');
+  const n = new Date(now * 1000);
+  const day = d.getUTCDate() === n.getUTCDate() && d.getUTCMonth() === n.getUTCMonth() ? '' : `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} `;
+  return `Example data: the history before ${day}${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC is generic demo data, not measured on this SBC. Turn it off with monitoring.demo_history.`;
+}
+
+// The values of a line with the example ones (at or before until) left out, for the numbers that are said of a line (last, lowest, highest).
+export function measuredOnly(t, v, until) {
+  return v.map((x, i) => (Number.isInteger(until) && t[i] <= until ? null : x));
+}
+
+// Where the line that marks the end of the example part is drawn (the time scaled onto left..right), or null when it is not inside the chart.
+export function demoLineX(until, x0, x1, left, right) {
+  if (!Number.isFinite(until) || !Number.isFinite(x0) || !Number.isFinite(x1) || x1 <= x0 || until <= x0 || until >= x1) return null;
+  return scaleLinear(x0, x1, left, right)(until);
+}
+
+// The middle of the label of that line, held so that the whole label (half is half its width) stays between left and right.
+export function demoLabelX(x, left, right, half) {
+  return Math.min(right - half, Math.max(left + half, x));
+}
+
 const round10 = v => Math.round(v * 1e10) / 1e10;
 
 // Round numbers (1, 2, 5 times a power of ten) from below the lowest to above the highest value, about n steps.
@@ -591,7 +623,8 @@ export function seriesStats(v) {
 // text, a number is a finite number, and a series whose times do not grow (or whose lists differ in length) is left out.
 export function cleanHistory(body) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.panels)) return null;
-  const out = { title: plain(body.title, 100), range: pickRange(body.range), step: Number.isInteger(body.step_seconds) ? body.step_seconds : 15, now: Number.isInteger(body.now) ? body.now : 0, panels: [] };
+  const out = { title: plain(body.title, 100), range: pickRange(body.range), step: Number.isInteger(body.step_seconds) ? body.step_seconds : 15, now: Number.isInteger(body.now) ? body.now : 0, panels: [],
+    demoUntil: Number.isInteger(body.demo_until) && body.demo_until > 0 && body.demo_until < MAX_TIME ? body.demo_until : 0 };
   const ids = new Set();
   for (const p of body.panels) {
     if (out.panels.length >= MAX_PANELS) break;
@@ -1620,7 +1653,7 @@ const TAB_ENTRIES = [
 ];
 const METRICS_TAB_ENTRIES = [
   ['metrics', 'Metrics table', 'The Prometheus metrics of the services as a table that can be filtered by name or label: counters and gauges.'],
-  ['dashboards', 'Dashboards (charts)', 'Charts of the SBC drawn by this page, with nothing else installed: overview and health, calls and capacity, signalling and media relay, alarms and the pair; last hour or last 24 hours. Grafana is optional.'],
+  ['dashboards', 'Dashboards (charts)', 'Charts of the SBC drawn by this page, with nothing else installed: overview and health, calls and capacity, signalling and media relay, alarms and the pair; last hour or last 24 hours. With monitoring.demo_history on, the history is filled with generic example data (labelled demo, never measured). Grafana is optional.'],
 ];
 const PAGE_HELP = {
   dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the dashboards as charts (Grafana is optional).', calls: 'Call history (CDR): every call that reached this SBC, with its result, filters and a CSV export.',

@@ -209,6 +209,9 @@ type Deps struct {
 	// GrafanaURL, when set, gives monitoring.grafana_url of the running configuration (empty when there is none): the dashboards route says it, so that the page knows where the
 	// Grafana is. It is checked again before it is given on.
 	GrafanaURL func() string
+	// DemoHistory, when set, says whether the running configuration asks for the demo history (monitoring.demo_history): generic example numbers in the charts' history,
+	// put there at the next sample and taken out again when it is off. Nil means no. It changes nothing but the history of the charts (see metricshist/demo.go).
+	DemoHistory func() bool
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.
 	CRLContexts func() []string

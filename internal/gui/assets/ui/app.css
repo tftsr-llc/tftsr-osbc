@@ -225,6 +225,7 @@ header.top .pairstrip.bad { background: #B3261E; color: #fff; border-color: #FF6
 .chart-grid { stroke: var(--line); stroke-width: 1; } .chart-grid.v { stroke-dasharray: 2 4; }
 .chart-axis { stroke: var(--muted); stroke-width: 1; }
 .chart-tick { fill: var(--muted); font-size: 10px; }
+.chart-demo-line { stroke: var(--major); } .chart-demo-text { fill: var(--text); font-size: 10px; font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
 .chart-line { stroke: currentColor; } .chart-marker { stroke: currentColor; fill: currentColor; fill-rule: evenodd; }
 .chart-line.s0, .chart-marker.s0 { color: var(--c0); } .chart-line.s1, .chart-marker.s1 { color: var(--c1); } .chart-line.s2, .chart-marker.s2 { color: var(--c2); } .chart-line.s3, .chart-marker.s3 { color: var(--c3); }
 .chart-line.s4, .chart-marker.s4 { color: var(--c4); } .chart-line.s5, .chart-marker.s5 { color: var(--c5); } .chart-line.s6, .chart-marker.s6 { color: var(--c6); } .chart-line.s7, .chart-marker.s7 { color: var(--c7); }

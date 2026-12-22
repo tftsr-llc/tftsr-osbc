@@ -883,11 +883,15 @@ var fieldDocs = map[string]fieldDoc{
 	},
 	"monitoring": {
 		Help:    "Where the operator's monitoring is, for the management interface only: it changes nothing about calls. Absent means none.",
-		Example: `{"grafana_url": "https://grafana.example.com:3000"}`,
+		Example: `{"grafana_url": "https://grafana.example.com:3000", "demo_history": false}`,
 	},
 	"monitoring.grafana_url": {
 		Help:    "The address of the Grafana that shows the prebuilt dashboards on the Metrics page (Dashboards): https, or http only for localhost, 127.0.0.1 and ::1; a host, an optional port and an optional path prefix. No credentials, query or fragment. The management page may frame this one origin and no other. Grafana must allow embedding (allow_embedding = true). Empty shows the setup help and the downloads instead.",
 		Example: `"https://grafana.example.com:3000"`,
+	},
+	"monitoring.demo_history": {
+		Help:    "WARNING: true fills the history of the Metrics page's charts with generic EXAMPLE numbers (a day of them), so that the five dashboards can be seen with data on a service that has just started. They are not measured on this SBC: the page says so and marks where the example part ends. They are in the charts only, never in the exports, the alarms or the counters. Off (the default) shows only what this service has measured since it started. Changing it takes effect at the next sample (within 15 seconds of the commit); turning it off takes the example numbers out again.",
+		Example: `false`,
 	},
 	"logging.retention_days": {
 		Help:    "The age in days at which old journal entries are removed, 7 to 3650. 0 means 30. The journal's size limits apply as well, and whichever is reached first removes the oldest entries.",

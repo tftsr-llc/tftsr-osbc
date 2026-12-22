@@ -238,7 +238,8 @@
       "workers": 8
     },
     "monitoring": {
-      "grafana_url": "https://grafana.example.com:3000/grafana"
+      "grafana_url": "https://grafana.example.com:3000/grafana",
+      "demo_history": true
     },
     "msrp": {
       "port": 2900,

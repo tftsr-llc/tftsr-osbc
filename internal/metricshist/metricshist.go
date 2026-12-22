@@ -62,10 +62,15 @@ type Sampler struct {
 	coarseT [CoarsePoints]int64
 	series  map[string]*series
 	texts   map[string]string
+	// demoFine and demoCoarse are the times of the last point of the demo history in each ring (0: there is none); demoText the texts it made: see demo.go.
+	demoFine, demoCoarse int64
+	demoText             map[string]string
 }
 
 // New is an empty history.
-func New() *Sampler { return &Sampler{series: map[string]*series{}, texts: map[string]string{}} }
+func New() *Sampler {
+	return &Sampler{series: map[string]*series{}, texts: map[string]string{}, demoText: map[string]string{}}
+}
 
 func id(metric, lv string) string { return metric + "\x00" + lv }
 
@@ -163,6 +168,8 @@ func (s *Sampler) Add(t time.Time, obs []Obs) {
 			}
 			s.series[k] = se
 			counts[o.Name]++
+		} else if se := s.series[k]; se.counter != o.Counter { // a series the demo made, with a guess of what it is
+			se.counter, se.hasPrev = o.Counter, false
 		}
 		seen[k] = o.Value
 	}
@@ -238,11 +245,13 @@ type PanelOut struct {
 
 // Result is the answer of Query.
 type Result struct {
-	Dashboard string     `json:"dashboard"`
-	Title     string     `json:"title"`
-	Range     string     `json:"range"`
-	Step      int        `json:"step_seconds"`
-	Now       int64      `json:"now"`
+	Dashboard string `json:"dashboard"`
+	Title     string `json:"title"`
+	Range     string `json:"range"`
+	Step      int    `json:"step_seconds"`
+	Now       int64  `json:"now"`
+	// DemoUntil is the time of the last point of the demo history (generic example numbers, not measured), when one is in the answer's day; absent otherwise.
+	DemoUntil int64      `json:"demo_until,omitempty"`
 	Panels    []PanelOut `json:"panels"`
 }
 
@@ -296,11 +305,22 @@ func (s *Sampler) Query(uid, rng string, now time.Time) (*Result, error) {
 		}
 		return se.coarse[idx[k]]
 	}
-	out := &Result{Dashboard: uid, Title: dash.Title, Range: rng, Step: step, Now: now.Unix(), Panels: make([]PanelOut, 0, len(dash.Panels))}
+	var demo int64
+	if u := max(s.demoFine, s.demoCoarse); u > 0 && u >= now.Add(-24*time.Hour).Unix() {
+		demo = u
+	}
+	demoEnd := s.demoFine
+	if rng != "1h" {
+		demoEnd = s.demoCoarse
+	}
+	out := &Result{DemoUntil: demo, Dashboard: uid, Title: dash.Title, Range: rng, Step: step, Now: now.Unix(), Panels: make([]PanelOut, 0, len(dash.Panels))}
 	for _, p := range dash.Panels {
 		po := PanelOut{ID: p.ID, Title: p.Title, Unit: p.Unit, Kind: p.Kind, Series: []SeriesOut{}}
 		if p.TextMetric != "" {
 			po.Text = s.texts[p.TextMetric]
+			if demo == 0 && po.Text != "" && po.Text == s.demoText[p.TextMetric] {
+				po.Text = "" // the example word is not shown once the demo is not reported
+			}
 		}
 		scale := p.Scale
 		if scale == 0 {
@@ -335,6 +355,9 @@ func (s *Sampler) Query(uid, rng string, now time.Time) (*Result, error) {
 				so := SeriesOut{Name: name, T: []int64{}, V: []*float64{}}
 				any := false
 				for k := range ts {
+					if p.Kind == "stat" && ts[k] <= demoEnd { // a tile is the state now, never an example number
+						continue
+					}
 					sum, ok := 0.0, false
 					for _, se := range from {
 						if v := val(se, k); finite(v) {

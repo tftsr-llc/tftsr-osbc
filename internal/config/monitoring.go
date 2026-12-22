@@ -10,13 +10,17 @@ import (
 )
 
 // Monitoring is what the management interface knows of the monitoring the operator runs beside the SBC. The section is optional and changes nothing the
-// signalling or the media does: it only tells the interface where a Grafana is, so that the Metrics page can show the prebuilt dashboards in it.
+// signalling or the media does: it only tells the interface where a Grafana is, so that the Metrics page can show the prebuilt dashboards in it, and whether its charts show example history.
 type Monitoring struct {
 	// GrafanaURL is the base address of the Grafana that shows the dashboards: https, or http only to this host (localhost, 127.0.0.1, ::1), a host, an
 	// optional port and an optional plain path (a Grafana served under a prefix). No credentials, query or fragment. The management interface lets its page
 	// frame this one origin and no other (the page's Content-Security-Policy is built from it), so it is checked as strictly as an address that goes into a
 	// header.
 	GrafanaURL string `json:"grafana_url,omitempty"`
+	// DemoHistory fills the history of the Metrics page's charts with generic example numbers (a day of them), so that the dashboards can be seen with data on a
+	// service that has just started. Off by default. The numbers are not measured: the page says so and marks where they end. They live only in the history of
+	// the charts (never in the exports, the alarms or the counters), and turning this off takes them out again at the next sample.
+	DemoHistory bool `json:"demo_history,omitempty"`
 }
 
 // MaxGrafanaURL is the longest address the section takes.
@@ -153,6 +157,9 @@ func (m *Monitoring) GrafanaOrigin() string {
 	}
 	return origin
 }
+
+// DemoHistoryOn says whether the section asks for the demo history (it may be called on a nil section).
+func (m *Monitoring) DemoHistoryOn() bool { return m != nil && m.DemoHistory }
 
 func (m *Monitoring) validate() error {
 	if m == nil || m.GrafanaURL == "" {
