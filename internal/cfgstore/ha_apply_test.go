@@ -68,7 +68,8 @@ func haApplier(t *testing.T) (*SystemApplier, *haCalls, string) {
 
 func runtimeFile(root string) string { return filepath.Join(root, "etc/osbc-ha-runtime/runtime.json") }
 
-// A pair's configuration makes the file the HA program reads and starts the service; the same again does nothing; a change restarts it; the end of the pair
+// A pair's configuration makes the file the HA program reads and starts the service; the same again does nothing; a change is only written (the service
+// watches its file and starts again when that cannot lose the role too early: internal/ha/settings.go); the end of the pair
 // stops it and takes the file away.
 func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	a, calls, root := haApplier(t)
@@ -98,14 +99,15 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
-	// a change of the section restarts the service
+	// a change of the section is written and the service is not restarted from here: on the active node that would hand the role to a standby that
+	// does not have this configuration yet, and it would send the old one back
 	c2 := pairNode()
 	c2.HA.HeartbeatMS = 400
 	c2.HA.DeadMS = 2400
 	if err := a.Apply(c2); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,restart,database-enable" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// a change that is not in the HA section does not restart it
@@ -116,7 +118,7 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if err := a.Apply(c3); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,restart,database-enable,enable,database-enable" {
+	if strings.Join(calls.actions, ",") != "enable,database-enable,enable,database-enable,enable,database-enable,enable,database-enable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// no section: the file goes and the service stops (a planned stop: the active node hands over)
@@ -127,7 +129,7 @@ func TestThePairsRuntimeFileIsWrittenAndTheServiceFollowsIt(t *testing.T) {
 	if _, err := os.Stat(runtimeFile(root)); !os.IsNotExist(err) {
 		t.Errorf("the file is still there: %v", err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable,enable,restart,database-enable,enable,database-enable,disable,database-disable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable,enable,database-enable,enable,database-enable,disable,database-disable" {
 		t.Errorf("%v", calls.actions)
 	}
 	// and with no file and no section nothing is called again
@@ -298,7 +300,7 @@ func TestTheSessionDatabaseIsRestartedWhenTheNodesLinkAddressChangesOnly(t *test
 	if err := a.Apply(c2); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,restart,database-enable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable" {
 		t.Fatalf("a change of the heartbeat touched the database: %s", got)
 	}
 	c3 := pairNode()
@@ -308,14 +310,14 @@ func TestTheSessionDatabaseIsRestartedWhenTheNodesLinkAddressChangesOnly(t *test
 	if err := a.Apply(c3); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,restart,database-enable,enable,restart,database-enable,database-restart" {
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable,enable,database-enable,enable,database-enable,database-restart" {
 		t.Fatalf("%s", got)
 	}
 }
 
 // A database that will not start (the address of the link is not up yet is the usual reason) does not keep the HA service from the change that was written for it:
 // the file is already the new one, and the next apply would find nothing to restart.
-func TestADatabaseThatWillNotStartDoesNotKeepTheHAServiceFromItsRestart(t *testing.T) {
+func TestADatabaseThatWillNotStartDoesNotKeepTheHAServiceFromItsChange(t *testing.T) {
 	a, calls, _ := haApplier(t)
 	if err := a.Apply(pairNode()); err != nil {
 		t.Fatal(err)
@@ -327,7 +329,7 @@ func TestADatabaseThatWillNotStartDoesNotKeepTheHAServiceFromItsRestart(t *testi
 	if err := a.Apply(c2); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(calls.actions, ","); got != "enable,restart,database-enable" {
+	if got := strings.Join(calls.actions, ","); got != "enable,database-enable" {
 		t.Fatalf("%s", got)
 	}
 }

@@ -78,6 +78,8 @@ type Input struct {
 	PeerHeard      bool // the peer has been heard at least once since this process started
 	Quiesced       bool // this node is quiesced by an operator: a standby does not take over, whatever its peer does (owner decision, docs/MAINTENANCE.md)
 	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)
+	SkipLink       bool // the switchover is for new addresses of the HA link, which may be down until this node starts again on them: the second path is enough
+	SkipSecond     bool // the same for the second path: the link is enough
 	HandedOver     bool // this node handed over on gateway loss and has not since seen an active peer: it is the last active node
 	HoldDown       bool // this node changed role a short while ago: it does not hand over, and does not take over by the lower-id rule
 	Grace          bool // the extra wait of the higher id for a peer that has never been heard has passed
@@ -136,8 +138,8 @@ func Decide(in Input) Action {
 		// paths) that it reaches it and can take over, steps down; the standby then takes over through the rule for two standbys. If both have lost it, or the
 		// standby does not say, or the views are stale or one-sided, nothing changes: a common outage of the gateway must never leave the pair with no active node.
 		// A switchover asked for by an operator: the standby must be seen on both paths, say it is ready and that it reaches the gateway (what the active node's own
-		// gateway does is not the question: the node that takes over is). Nothing else decides it, and a node that has just changed role does not do it.
-		if in.Switchover && in.Peer.OnLink && in.Peer.OnSecond && !in.HoldDown && in.Peer.Role == Standby && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Ready && in.Peer.Fresh {
+		// gateway does is not the question: the node that takes over is); a path whose addresses change does not count, the other must be alive. Nothing else decides it, and a node that has just changed role does not do it.
+		if in.Switchover && seen && (in.Peer.OnLink || in.SkipLink) && (in.Peer.OnSecond || in.SkipSecond) && !in.HoldDown && in.Peer.Role == Standby && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Ready && in.Peer.Fresh {
 			return Demote
 		}
 		if in.Peer.OnLink && in.Peer.OnSecond && !in.Gateway && !in.HoldDown && in.Peer.Role == Standby && in.Peer.GatewayKnown && in.Peer.Gateway && in.Peer.Ready && in.Peer.Fresh {

@@ -24,6 +24,8 @@ func TestTheHAUnitCanBeEnabledAndOrdersAfterTheAddresses(t *testing.T) {
 		"After=network-online.target osbc-hostnet-boot.service osbc-firewall.service",
 		"ConditionPathExists=/etc/osbc-ha-runtime/runtime.json",
 		"Restart=on-failure",
+		"RestartForceExitStatus=75", // cmd/osbc-ha exitSettings: a service that ended to take new settings comes back
+		"SuccessExitStatus=75",
 		"NoNewPrivileges=yes",
 		"User=osbc-ha",
 		"LimitCORE=0", // the password of the BMC is in the environment of ipmitool while it runs: a core file would hold it

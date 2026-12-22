@@ -31,8 +31,6 @@ const (
 var (
 	haUnit            = "osbc-ha.service"
 	haEnableCommand   = []string{"/usr/bin/systemctl", "enable", "--now", haUnit}
-	haEnableOnly      = []string{"/usr/bin/systemctl", "enable", haUnit}
-	haRestartCommand  = []string{"/usr/bin/systemctl", "restart", haUnit}
 	haDisableCommands = []string{"/usr/bin/systemctl", "disable", "--now", haUnit}
 
 	// The session database of the media relay (docs/HA-REPLICATION.md) runs on a pair only: its unit has a drop-in that needs the HA runtime file, and it is enabled and
@@ -55,11 +53,6 @@ func haService(ctx context.Context, action string) error {
 		return run(ctx, dbDisableCommands)
 	case "database-restart":
 		return run(ctx, dbRestartCommand)
-	case "restart":
-		if err := run(ctx, haEnableOnly); err != nil { // idempotent: a file that was written when the enable failed is enabled by the next change
-			return err
-		}
-		return run(ctx, haRestartCommand)
 	case "disable":
 		return run(ctx, haDisableCommands)
 	}
@@ -67,7 +60,7 @@ func haService(ctx context.Context, action string) error {
 }
 
 // syncHA makes the file the HA service reads what the configuration says: the runtime of the node when it has an ha section, no file when it has none, and
-// starts, restarts or stops the service when that changes. The configuration is live: nothing here fails the apply, a message goes to the log.
+// starts or stops the service. A service that runs is not restarted for a change of its file: it watches the file and starts again when that is safe. The configuration is live: nothing here fails the apply, a message goes to the log.
 func (a *SystemApplier) syncHA(c config.Config) {
 	dir := filepath.Join(a.Root, haFolder)
 	path := filepath.Join(dir, haRuntimeName)
@@ -134,13 +127,11 @@ func (a *SystemApplier) syncHA(c config.Config) {
 			return
 		}
 	}
-	// the service is made sure of every time (enable --now is idempotent), so that a start that failed is tried again by the next apply; a change of the file
-	// of a service that had one restarts it (on the active node that is a hand-over)
+	// the service is made sure of every time (enable --now is idempotent), so that a start that failed is tried again by the next apply. One that runs is not
+	// restarted for a change of the file: a restart of the active node hands the role to a standby that does not have this configuration yet (it is offered only
+	// once this apply is done), and the standby, active, would send the old one back. The service takes the change by itself (internal/ha/settings.go)
 	if service("enable") != nil {
 		return
-	}
-	if changed && hadOld {
-		_ = service("restart")
 	}
 	// the database after the HA service: a start that stalls must not use the time a hand-over needs, and its failure (the address of the link is not up yet) is told
 	// and does not keep the HA service from the change

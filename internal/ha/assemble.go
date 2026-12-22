@@ -36,6 +36,8 @@ type Wiring struct {
 	Relay *RelaySetup
 	// Control, when set, makes the socket of the operator's commands (control.go) run with the service.
 	Control *ControlSetup
+	// RuntimePath, when set, is the file the runtime was read from: the service watches it and ends with ErrSettingsChanged to start again on a change.
+	RuntimePath string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -166,6 +168,9 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 	if pw, err := SessionPassword(w.Key); err == nil { // the key was checked by the tracker, so this holds
 		probe := &SessionProbe{Addr: netip.AddrPortFrom(rt.Link.Peer, SessionDBPort), Password: pw}
 		svc.Sessions = probe.Probe
+	}
+	if w.RuntimePath != "" {
+		svc.Settings = &Settings{Path: w.RuntimePath, Loaded: rt}
 	}
 	if w.Relay != nil {
 		svc.Relay = &Relay{Key: w.Key, Self: rt.NodeID, PeerID: 3 - rt.NodeID, Listen: netip.AddrPortFrom(rt.Link.Local, config.HASyncPort),

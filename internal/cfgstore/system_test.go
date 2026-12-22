@@ -632,7 +632,6 @@ func TestTheEnableOfTheServicesIsAFixedArgumentList(t *testing.T) {
 func TestTheHAServiceCommandsEnableAndDisableTheUnit(t *testing.T) {
 	for cmd, want := range map[*[]string]string{
 		&haEnableCommand:   "/usr/bin/systemctl enable --now osbc-ha.service",
-		&haEnableOnly:      "/usr/bin/systemctl enable osbc-ha.service",
 		&haDisableCommands: "/usr/bin/systemctl disable --now osbc-ha.service",
 	} {
 		if got := strings.Join(*cmd, " "); got != want {

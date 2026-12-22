@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -102,6 +102,22 @@ type Node struct {
 	changeAt     time.Time // the last change of role this node made, and why
 	changeWhy    string
 
+	// the settings that wait for the service to start again (settings.go; under mu)
+	setLoaded   string    // the ones the service runs on (empty: the file has not been read yet)
+	setSum      string    // the ones in the file, when they are others
+	setSince    time.Time // since when they wait
+	setBadSince time.Time // since when the file cannot be read
+	setAsk      string    // the settings the request for a switchover that stands was made for (empty: an operator's)
+	setLink     bool      // the ones in the file have other addresses of the HA link ...
+	setSecond   bool      // ... or of the second path
+	setShared   bool      // the ones in the file differ in what both nodes have, so the peer starts again for them too
+	setEpoch    uint64    // the process of the peer when they were first seen
+	setPeerAt   time.Time // when a hand-over was first refused because the peer is still that process
+	setFailed   string    // the settings a hand-over was made for that did not move the role ...
+	setFailure  error     // ... and what went wrong
+	setWhy      string    // why the last request for them was refused
+	setHanded   string    // the settings the last hand-over was made for (only the goroutine of Step uses it)
+
 	mu        sync.Mutex
 	pub       State
 	lastConds []alarm.Condition // the conditions of the last sync: Stop writes them again with the role it ends with
@@ -142,9 +158,10 @@ func (n *Node) publish(role Role, ready bool) {
 }
 
 func (n *Node) input(now time.Time, p Peer) Input {
+	skipLink, skipSecond := n.switchSkips()
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
-		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), Quiesced: n.q}
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -169,12 +186,24 @@ func (n *Node) RequestSwitchover() error {
 	p := n.Peers.Peer(now)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if err := n.askSwitchoverLocked(now, p, switchoverWait, false, false); err != nil {
+		return err
+	}
+	n.setAsk, n.setFailed = "", "" // an operator's request: what it is for is theirs to know, and settings that failed may be tried again
+	return nil
+}
+
+// askSwitchoverLocked makes a request for a switchover that stands for the time, or refuses it with the reason; a path that is
+// skipped (its addresses change) need not be alive. The caller holds n.mu.
+func (n *Node) askSwitchoverLocked(now time.Time, p Peer, stand time.Duration, skipLink, skipSecond bool) error {
 	switch {
 	case !n.pub.Ready || n.pub.Role != Active:
 		return errors.New("this node is not the active node of the pair")
 	case now.Sub(n.changedAt) < switchCooldown:
 		return fmt.Errorf("this node became active less than %s ago: a switchover is not repeated at once", switchCooldown)
-	case !p.OnLink || !p.OnSecond:
+	case (skipLink || skipSecond) && ((!p.OnLink && !skipLink) || (!p.OnSecond && !skipSecond)):
+		return errors.New("the standby is not seen on the heartbeat path that does not change")
+	case !skipLink && !skipSecond && (!p.OnLink || !p.OnSecond):
 		return errors.New("the standby is not seen on both heartbeat paths")
 	case p.Role != Standby:
 		return errors.New("the peer is not a standby")
@@ -183,7 +212,7 @@ func (n *Node) RequestSwitchover() error {
 	case !p.GatewayKnown || !p.Gateway:
 		return errors.New("the standby does not reach the gateway")
 	}
-	n.switchUntil, n.switchSince, n.switchFailed = now.Add(switchoverWait), now, time.Time{}
+	n.switchUntil, n.switchSince, n.switchFailed = now.Add(stand), now, time.Time{}
 	return nil
 }
 
@@ -361,8 +390,12 @@ func (n *Node) Step(ctx context.Context) error {
 				why = "the peer is silent and could not be fenced: the site chose to take over"
 			}
 			n.mu.Lock()
-			n.switchUntil = time.Time{} // a request is for the node that was active when it was made
+			n.switchUntil, n.setAsk = time.Time{}, "" // a request is for the node that was active when it was made
 			n.mu.Unlock()
+			if in.HandedOver {
+				n.settingsFailed(n.setHanded, errSettingsNotTaken)
+			}
+			n.setHanded = ""
 			n.role, n.term, n.handedOver, n.lastChange, n.lastHeld = Active, max(n.maxTerm, n.term)+1, false, now, now
 			n.failoverAt, n.failoverText = now, fmt.Sprintf("node %d is active (term %d): %s", n.ID, n.term, why)
 			n.noteChange(now, "this node became active: "+why)
@@ -370,7 +403,8 @@ func (n *Node) Step(ctx context.Context) error {
 	case Demote:
 		n.mu.Lock()
 		asked := !n.switchUntil.IsZero()
-		n.switchUntil = time.Time{} // asked once: whatever follows, the request is spent
+		settings := n.setAsk
+		n.switchUntil, n.setAsk = time.Time{}, "" // asked once: whatever follows, the request is spent
 		n.mu.Unlock()
 		split := seen && p.Role == Active
 		if !split && now.Before(n.nextHandover) {
@@ -380,23 +414,29 @@ func (n *Node) Step(ctx context.Context) error {
 			n.splitAt = now
 			n.role = Standby // the peer has the higher term: this node stops claiming the role at once
 		}
-		if err := n.VIP.Release(ctx); err != nil {
+		rctx, rcancel := context.WithTimeout(ctx, stopTime) // the management service holds commits back for as long as this may take (SettingsHold)
+		err := n.VIP.Release(rctx)
+		rcancel()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("ha: the virtual addresses could not be released: %w", err))
 			if split {
 				n.pendRelease = true
 			} else { // a hand-over is voluntary: the node stays active with the whole set back on, and tries again later
 				n.handoverFail, n.nextHandover = true, now.Add(checkHeldEvery)
+				n.settingsFailed(settings, errSettingsNotReleased)
 				if terr := n.take(ctx); terr != nil {
 					errs = append(errs, terr)
 				}
 			}
 		} else {
-			n.handoverTerm = n.term
+			n.handoverTerm, n.setHanded = n.term, settings
 			n.handedOver, n.handoverFail = !split, false
 			n.role, n.lastChange, n.lastHeld = Standby, now, now
 			switch {
 			case split:
 				n.noteChange(now, "this node became standby: the peer is active with the higher term")
+			case asked && settings != "":
+				n.noteChange(now, "this node became standby: it handed the role over to take its changed HA settings")
 			case asked:
 				n.noteChange(now, "this node became standby: an operator asked for a switchover")
 			default:
@@ -509,6 +549,9 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	}
 	if n.role != Active && n.q {
 		add("ha.standby.quiesced", fmt.Sprintf("node %d is quiesced and does not take over: the pair has no failover until an operator resumes it", n.ID))
+	}
+	if why := n.settingsAlarm(now, p); why != "" {
+		add("ha.settings.pending", why)
 	}
 	if n.pendRelease || n.handoverFail {
 		add("ha.release.failed", fmt.Sprintf("node %d could not release the virtual addresses (as a standby, or to hand over to its peer): it keeps trying", n.ID))

@@ -53,6 +53,9 @@ func (c *Control) Run(ctx context.Context) error {
 	defer func() { _ = os.Remove(c.Socket) }()
 	s := &LocalServer{UID: c.UID, Logf: c.Logf, HandleTimeout: 10 * time.Second,
 		Handle: func(ctx context.Context, req []byte) ([]byte, error) {
+			if b, ok, err := settingsRequest(c.Node, string(req)); ok {
+				return b, err
+			}
 			if string(req) != ctlSwitchover {
 				return nil, errors.New("the request is not one this socket takes")
 			}

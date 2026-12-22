@@ -134,10 +134,12 @@ type state struct {
 
 // Store is the configuration store. One process owns a directory at a time.
 type Store struct {
-	applier  Applier
-	dir      string
-	lock     *os.File
-	now      func() time.Time
+	applier    Applier
+	dir        string
+	lock       *os.File
+	now        func() time.Time
+	haSettings func(run config.Config) error // SetHASettingsCheck
+
 	commitMu sync.Mutex // one commit, revert or rollback at a time
 
 	mu              sync.Mutex // the state
@@ -552,6 +554,62 @@ func (s *Store) Pending() (Pending, bool) {
 	return *s.st.Pending, true
 }
 
+// WhileSettled runs f if the configuration that runs is c, and nothing is being changed or waits for its confirmation; it says whether it ran. A commit or a rollback
+// that comes meanwhile waits until f is done (and asks then whether this node is still the owner of the configuration), so f must not take long.
+func (s *Store) WhileSettled(c config.Config, f func()) bool {
+	if !s.commitMu.TryLock() {
+		return false
+	}
+	defer s.commitMu.Unlock()
+	if run, ok := s.Running(); !ok || !s.Settled() || !reflect.DeepEqual(run, c) {
+		return false
+	}
+	f()
+	return true
+}
+
+// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). It is
+// asked before a change of the timing of the heartbeats, without the store's lock.
+func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.haSettings = f
+}
+
+// timingReady refuses a change of the timing of the heartbeats while the HA service does not run on the last one: each step is small enough for two nodes that are
+// one step apart, and two steps are not. The caller holds commitMu, so what runs does not change, and not s.mu.
+func (s *Store) timingReady(c config.Config) error {
+	s.mu.Lock()
+	run, check := s.run, s.haSettings
+	s.mu.Unlock()
+	if check == nil || run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
+		return nil
+	}
+	if err := check(*run); err != nil {
+		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms are not changed before both nodes run on the last change of the ha section: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+// timingGateLocked refuses a change of the heartbeats that the two nodes of the pair could not run side by side. The caller holds s.mu.
+func (s *Store) timingGateLocked(c config.Config) error {
+	if s.run == nil || s.run.HA == nil || c.HA == nil {
+		return nil
+	}
+	if err := s.run.HA.TimingStep(*c.HA); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+// Settled says that no commit, revert or rollback is being applied and none waits for its confirmation: what runs is what stays. It takes no lock a change of
+// the configuration tries to take, so asking never makes one fail.
+func (s *Store) Settled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.run != nil && s.applying == "" && s.st.Intent == nil && s.st.Pending == nil
+}
+
 // RevertError is why the last automatic revert failed, until one succeeds.
 func (s *Store) RevertError() error {
 	s.mu.Lock()
@@ -897,6 +955,14 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	s.mu.Lock()
+	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
+	s.mu.Unlock()
+	if cc != nil && own && baseRev == s.CandidateRevision() {
+		if err := s.timingReady(*cc); err != nil { // an edit that comes meanwhile is a conflict below
+			return Version{}, err
+		}
+	}
+	s.mu.Lock()
 	switch {
 	case s.cand == nil:
 		s.mu.Unlock()
@@ -914,9 +980,16 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
 	}
-	if err := s.standbyGateLocked(*s.cand, s.stagingRev != 0 && baseRev == s.stagingRev); err != nil {
+	replicated := s.stagingRev != 0 && baseRev == s.stagingRev
+	if err := s.standbyGateLocked(*s.cand, replicated); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
+	}
+	if !replicated { // what comes from the active node was checked there, and a standby that is far behind must still be able to take it
+		if err := s.timingGateLocked(*s.cand); err != nil {
+			s.mu.Unlock()
+			return Version{}, err
+		}
 	}
 	cand, digest, previous := *s.cand, s.st.Candidate, s.st.Running
 	if err := s.beginLocked("commit", digest, actor); err != nil {
@@ -1180,8 +1253,15 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	if err != nil {
 		return Version{}, err
 	}
+	if err := s.timingReady(c); err != nil {
+		return Version{}, err
+	}
 	s.mu.Lock()
 	if err := s.standbyGateLocked(c, false); err != nil { // the history holds what the node ran as the active one or alone
+		s.mu.Unlock()
+		return Version{}, err
+	}
+	if err := s.timingGateLocked(c); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
 	}

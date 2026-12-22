@@ -136,6 +136,7 @@ var Catalogue = []Def{
 	{"ha.send.failing", Major, "Heartbeats cannot be sent on a path to the peer: the route is gone or a firewall refuses them, and the peer sees this node as lost on it"},
 	{"ha.heartbeat.refused", Minor, "Packets on a heartbeat path were refused: from an address that is not the peer, not authentic, or sent for the other path (a probe, a misconfigured key, or a copied configuration with the same node id)"},
 	{"ha.sessions.unwritable", Major, "This node cannot write to the session database of its peer (the peer's address on the HA link does not answer, refuses the password, or refuses the write): the media sessions of calls made from now on do not reach the peer, so a failover would lose their media; the reason is in the alarm"},
+	{"ha.settings.pending", Major, "A node of a pair still runs on the HA settings of before the last change: the active node takes new ones only after the standby holds the configuration and can take the role"},
 	{"ha.active.quiesced", Critical, "The active node of a pair is quiesced and refuses new calls, 911 included: resume it, or switch over to the standby"},
 	{"ha.standby.quiesced", Critical, "The standby of a pair is quiesced: it does not take over, so the pair has no failover until an operator resumes it"},
 	{"ha.release.failed", Major, "A node could not remove the virtual addresses (as a standby, or to hand over to its peer): both nodes may answer for them until it succeeds; it keeps trying"},

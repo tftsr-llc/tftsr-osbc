@@ -125,6 +125,21 @@ func (h HA) Heartbeat() int { return orDefault(h.HeartbeatMS, DefaultHeartbeatMS
 // Dead is how long a path may be silent, in milliseconds.
 func (h HA) Dead() int { return orDefault(h.DeadMS, 6*h.Heartbeat()) }
 
+// TimingStep refuses a change of the timing of the heartbeats that is too big for one step. The two nodes take a change one after the other, and in between each hears
+// the peer at the peer's pace and judges it by its own dead time: with 1000 ms on one side and a dead time of 600 ms on the other, a standby takes a healthy active
+// node for dead and powers it off. What a node knows of its peer is as old as an interval of each node, and one lost round doubles that.
+func (h HA) TimingStep(to HA) error {
+	if h.Heartbeat() == to.Heartbeat() && h.Dead() == to.Dead() {
+		return nil
+	}
+	need := 2*(h.Heartbeat()+to.Heartbeat()) + 100
+	if need <= min(h.Dead(), to.Dead()) {
+		return nil
+	}
+	return bad("ha.heartbeat_ms and ha.dead_ms: from %d/%d to %d/%d is too big a change for one commit: while the nodes take it one after the other, one could take the other for dead. Both dead times must be at least %d ms (twice the sum of the two intervals, and 100): change it in steps, with the longer dead time in between",
+		h.Heartbeat(), h.Dead(), to.Heartbeat(), to.Dead(), need)
+}
+
 // linkPrefixes are the addresses, with their prefixes, of the links of a role.
 func (c Config) linkPrefixes(role string) []netip.Prefix {
 	var out []netip.Prefix

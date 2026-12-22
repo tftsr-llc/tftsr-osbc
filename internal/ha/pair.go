@@ -61,7 +61,10 @@ func (n *Node) expireSwitchover(now time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.switchUntil.IsZero() && now.After(n.switchUntil) {
-		n.switchFailed, n.switchUntil = n.switchUntil, time.Time{}
+		if n.setAsk == "" { // one for settings is asked again: it is not an operator's switchover that failed
+			n.switchFailed = n.switchUntil
+		}
+		n.switchUntil, n.setAsk = time.Time{}, ""
 	}
 }
 
