@@ -3,7 +3,9 @@
 package cdr
 
 import (
+	"bytes"
 	"encoding/hex"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -170,5 +172,31 @@ func TestDestinationParsing(t *testing.T) {
 		if addr != want[0] || proto != want[1] {
 			t.Errorf("%q: got %q %q, want %q %q", in, addr, proto, want[0], want[1])
 		}
+	}
+}
+
+// A call refused before it was routed, from a source that is not a trunk, has no direction to tell: "unknown" is in the closed set everywhere it is checked.
+func TestTheUnknownDirectionIsInTheSet(t *testing.T) {
+	r, err := ParseQueueValue(queueValue(map[string]string{"dir": "unknown", "in": "-", "out": "-"}))
+	if err != nil || r.Direction != DirUnknown {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if !in(DirUnknown, Directions()) {
+		t.Fatal("not in the set")
+	}
+	if _, err := ParseFilter(url.Values{"direction": {"unknown"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := r
+	rec.SrcTransport, rec.Src = "udp", "192.0.2.1:5060"
+	if _, err := validPeer(rec, "node2"); err != nil {
+		t.Fatalf("a record of the peer: %v", err)
+	}
+	var b bytes.Buffer
+	w := NewCSV(&b)
+	_ = w.Header()
+	_ = w.Write(r)
+	if err := w.Flush(); err != nil || !strings.Contains(b.String(), ",unknown,") {
+		t.Fatalf("%v %q", err, b.String())
 	}
 }

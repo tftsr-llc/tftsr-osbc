@@ -1334,14 +1334,14 @@ test('only the address that the page makes is put in a frame', () => {
 // ---- call history
 
 test('every end cause of the closed set has a label, a symbol and a class, and an unknown one is shown as plain text', () => {
-  const ids = ['caller_hangup', 'callee_hangup', 'cancelled', 'rejected', 'no_answer', 'busy', 'sbc_refused', 'preempted', 'forced', 'max_duration', 'no_ack', 'media_failed', 'error'];
+  const ids = ['caller_hangup', 'callee_hangup', 'cancelled', 'rejected', 'no_answer', 'busy', 'sbc_refused', 'preempted', 'forced', 'max_duration', 'media_failed', 'error'];
   assert.deepEqual(CDR_CAUSES.map(c => c.id), ids);
   for (const id of ids) {
     const c = cdrCause(id);
     assert.ok(c.label && c.symbol && /^cause-[a-z]+$/.test(c.cls), id);
   }
   assert.equal(cdrCause('caller_hangup').label, 'Caller hung up');
-  assert.equal(cdrCause('no_ack').label, 'No ACK');
+  assert.equal(cdrCause('no_ack').known, false, 'a cause the service does not give is not one of the set');
   const odd = cdrCause('<b>new</b>');
   assert.equal(odd.known, false);
   assert.equal(odd.cls, 'cause-unknown');
@@ -1355,6 +1355,7 @@ test('directions have their words and an unknown one is plain text', () => {
   assert.equal(cdrDirection('inbound'), 'Inbound (from a trunk)');
   assert.equal(cdrDirection('outbound'), 'Outbound (from an allowed source, to a trunk)');
   assert.equal(cdrDirection('internal'), 'Internal');
+  assert.equal(cdrDirection('unknown'), 'Unknown (refused before it was routed, from a source that is not a trunk)');
   assert.equal(cdrDirection('x\u0000y'), 'x y');
   assert.equal(cdrDirection(null), '—');
 });
@@ -1370,6 +1371,12 @@ test('a duration is hh:mm:ss, and a call that was not answered has none', () => 
   assert.equal(cdrDuration(NaN, true), '-');
   assert.equal(cdrDuration(Infinity, true), '-');
   assert.equal(cdrDuration(undefined, true), '-');
+});
+
+test('a trunk name is at most what the service takes (64), with no space', () => {
+  assert.equal(cdrQuery({ range: '1h', trunk: 'a'.repeat(64) }, NOW).ok, true);
+  assert.equal(cdrQuery({ range: '1h', trunk: 'a'.repeat(65) }, NOW).ok, false);
+  assert.equal(cdrQuery({ range: '1h', trunk: 'a b' }, NOW).ok, false);
 });
 
 test('the trunk column is the ingress trunk of an inbound call, else the egress one', () => {

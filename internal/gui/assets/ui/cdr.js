@@ -23,7 +23,7 @@ async function trunkNames(ctx) {
   if (!has(ctx, 'config.read')) return null;
   const r = await ctx.api('GET', '/v1/config', {});
   if (r.status !== 200 || !r.body || !r.body.config) return null;
-  const names = listOf(r.body.config.trunks).map(t => (t && typeof t === 'object' ? plain(t.name, 80) : '')).filter(Boolean);
+  const names = listOf(r.body.config.trunks).map(t => (t && typeof t === 'object' ? plain(t.name, 64) : '')).filter(Boolean);
   return [...new Set(names)].sort();
 }
 
@@ -108,7 +108,7 @@ export async function callsView(ctx) {
     field('Time range', 'cdr-range', rangeSel), customBox,
     field('Number', 'cdr-num', num),
     field('Number match', 'cdr-match', select('cdr-match', [['substring', 'Contains'], ['prefix', 'Starts with']], st.match, v => { st.match = v; })),
-    field('Direction', 'cdr-dir', select('cdr-dir', [['', 'Any'], ['inbound', 'Inbound'], ['outbound', 'Outbound'], ['internal', 'Internal']], st.direction, v => { st.direction = v; })),
+    field('Direction', 'cdr-dir', select('cdr-dir', [['', 'Any'], ['inbound', 'Inbound'], ['outbound', 'Outbound'], ['internal', 'Internal'], ['unknown', 'Unknown']], st.direction, v => { st.direction = v; })),
     field('End cause', 'cdr-cause', select('cdr-cause', [['', 'Any'], ...CDR_CAUSES.map(c => [c.id, c.label])], st.end_cause, v => { st.end_cause = v; })),
     field(trunks && trunks.length ? 'Trunk' : 'Trunk (name)', 'cdr-trunk', trunkControl),
     field('Result', 'cdr-res', select('cdr-res', [['', 'Answered and failed'], ['answered', 'Answered'], ['failed', 'Failed']], st.result, v => { st.result = v; })),

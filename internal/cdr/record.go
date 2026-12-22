@@ -22,6 +22,7 @@ const (
 	DirInbound  = "inbound"
 	DirOutbound = "outbound"
 	DirInternal = "internal"
+	DirUnknown  = "unknown" // a call refused before it was routed, from a source that is not a trunk: neither side is known
 )
 
 // The end causes: a closed set (docs/CDR.md, "End causes").
@@ -46,7 +47,7 @@ func Causes() []string {
 }
 
 // Directions lists the closed set of directions.
-func Directions() []string { return []string{DirInbound, DirOutbound, DirInternal} }
+func Directions() []string { return []string{DirInbound, DirOutbound, DirInternal, DirUnknown} }
 
 // Markers lists the emergency markers a record can name.
 func Markers() []string { return []string{"uri", "number", "resource-priority", "priority"} }
@@ -330,7 +331,7 @@ func ParseQueueValue(v string) (Record, error) {
 		return r, fmt.Errorf("cdr: the reason: %w", err)
 	}
 	switch t[8] {
-	case DirInbound, DirOutbound, DirInternal:
+	case DirInbound, DirOutbound, DirInternal, DirUnknown:
 		r.Direction = t[8]
 	default:
 		return r, errors.New("cdr: the direction is not one of the set")

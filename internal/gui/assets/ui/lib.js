@@ -1549,7 +1549,6 @@ export const CDR_CAUSES = [
   { id: 'preempted', label: 'Ended for an emergency call', symbol: '⚑', cls: 'cause-major' },
   { id: 'forced', label: 'Ended by an operator', symbol: '⏻', cls: 'cause-major' },
   { id: 'max_duration', label: 'Reached the call length limit', symbol: '⏱', cls: 'cause-major' },
-  { id: 'no_ack', label: 'No ACK', symbol: '?', cls: 'cause-bad' },
   { id: 'media_failed', label: 'Media failure', symbol: '✖', cls: 'cause-bad' },
   { id: 'error', label: 'Error', symbol: '!', cls: 'cause-bad' },
 ];
@@ -1565,6 +1564,7 @@ const CDR_DIRECTIONS = {
   inbound: 'Inbound (from a trunk)',
   outbound: 'Outbound (from an allowed source, to a trunk)',
   internal: 'Internal',
+  unknown: 'Unknown (refused before it was routed, from a source that is not a trunk)',
 };
 export function cdrDirection(d) {
   if (typeof d === 'string' && Object.hasOwn(CDR_DIRECTIONS, d)) return CDR_DIRECTIONS[d];
@@ -1629,7 +1629,7 @@ export function cdrQuery(f, now) {
   if (f.end_cause) { if (!CDR_CAUSES.some(c => c.id === f.end_cause)) return bad('That end cause is not one the SBC records.'); q.end_cause = f.end_cause; }
   if (typeof f.trunk === 'string' && f.trunk.trim() !== '') {
     const t = f.trunk.trim();
-    if (t.length > 80 || /[\u0000-\u001f\u007f]/.test(t)) return bad('A trunk name is at most 80 characters.');
+    if (t.length > 64 || /[\u0000-\u0020\u007f]/.test(t)) return bad('A trunk name is at most 64 characters, with no space.');
     q.trunk = t;
   }
   if (f.emergency === true) q.emergency = 'true';

@@ -149,7 +149,7 @@ func TestNothingFromTheNetworkReachesTheQueueExceptAsHexadecimal(t *testing.T) {
 		}
 	}
 	// the cuts and the encoding
-	for _, want := range []string{"CDR_HEX64", "CDR_HEX160", "CDR_HEX256"} {
+	for _, want := range []string{"CDR_HEX64", "CDR_HEX96", "CDR_HEX128"} {
 		body := cdrRoute(t, f, want)
 		if !strings.Contains(body, "s.substr,0,") || !strings.Contains(body, "s.encode.hexa") {
 			t.Errorf("route[%s] does not cut and encode:\n%s", want, body)
@@ -170,7 +170,7 @@ func TestTheQueueIsBoundedAndRateLimited(t *testing.T) {
 		t.Error("the queue has no lifetime")
 	}
 	body := cdrRoute(t, f, "CDR_PUT")
-	for _, want := range []string{"$var(cdr_cap) = 100;", "$var(cdr_cap) = 10;", `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
+	for _, want := range []string{"$var(cdr_cap) = 25;", "$var(cdr_cap) = 10;", "$var(cdr_cap) = 5;", `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no %q in route[CDR_PUT]", want)
 		}

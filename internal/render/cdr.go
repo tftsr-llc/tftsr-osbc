@@ -21,8 +21,16 @@ import (
 // from the configuration or a word of this file.
 const (
 	cdrQueueLife = 120 // seconds a record waits in the queue for the service
-	cdrCapTrust  = 100 // records a second from a trusted source (all of those of calls that were admitted)
-	cdrCapStrang = 10  // records a second of refused calls from sources that are not trusted: a flood cannot fill the store
+	cdrCapTrust  = 25  // records a second of calls that were admitted (they reached a trunk or have a dialog)
+	cdrCapPre    = 10  // records a second of calls refused before their dialog to a source that is trusted
+	cdrCapStrang = 5   // records a second of refused calls from sources that are not trusted: a flood cannot fill the store
+
+	cdrCapText   = 64  // source bytes of a number, name or reason in a record (hexadecimal in the value: twice as many characters)
+	cdrCapDU     = 96  // source bytes of the URI a call was sent to
+	cdrCapCallID = 128 // source bytes of the Call-ID
+	// the longest value of the queue in bytes: the numbers, the words and the hexadecimal fields (two characters for each source byte: the reason, the destination,
+	// the Call-ID, and the calling, asserted, called, dialled, ingress, egress and node names), the spaces and the key
+	cdrMaxEntry = 60 + 2*cdrCapText + 8 + 17 + 8 + 45 + 5 + 4 + 1 + 24 + 2*cdrCapDU + 2*cdrCapCallID + 2*cdrCapText*7 + 24 + 64
 )
 
 // cdrHead is the tables of the records.
@@ -35,6 +43,11 @@ func cdrHead(earlySec, slotAfter int) string {
 	b.WriteString("modparam(\"htable\", \"htable\", \"cdrrate=>size=8;autoexpire=3;\")\n")
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrl=>size=14;autoexpire=%d;\")", slotAfter)
 	return b.String()
+}
+
+// cdrCapSet is the lines that set $var(cdr_cap), the budget of the class in $var(cdr_class), indented by ind.
+func cdrCapSet(ind string) string {
+	return fmt.Sprintf("%[1]s$var(cdr_cap) = %[2]d;\n%[1]sif ($var(cdr_class) == \"p\") {\n%[1]s\t$var(cdr_cap) = %[3]d;\n%[1]s}\n%[1]sif ($var(cdr_class) == \"u\") {\n%[1]s\t$var(cdr_cap) = %[4]d;\n%[1]s}\n", ind, cdrCapTrust, cdrCapPre, cdrCapStrang)
 }
 
 // cdrNode is the name this node puts in its records.
@@ -73,9 +86,9 @@ route[CDR_ENTRY] {
 	}
 }
 
-# route[CDR_HEX64], route[CDR_HEX160], route[CDR_HEX256]: the text of $var(cdr_s), cut to 64, 160 or 256 bytes and in hexadecimal, in $var(cdr_hx); "-" for none.
+# route[CDR_HEX64], route[CDR_HEX96], route[CDR_HEX128]: the text of $var(cdr_s), cut to 64, 96 or 128 bytes and in hexadecimal, in $var(cdr_hx); "-" for none.
 `)
-	for _, n := range []int{64, 160, 256} {
+	for _, n := range []int{cdrCapText, cdrCapDU, cdrCapCallID} {
 		fmt.Fprintf(&b, `route[CDR_HEX%[1]d] {
 	$var(cdr_hx) = "-";
 	if ($var(cdr_s) == $null || $var(cdr_s) == "") {
@@ -97,11 +110,15 @@ route[CDR_ENTRY] {
 	}
 	b.WriteString("}\n")
 	b.WriteString(`
-# route[CDR_DIR]: $var(cdr_dir) = inbound (the source is an address of a trunk), internal (neither the source nor the trunk the call goes to is a public address), or outbound.
+# route[CDR_DIR]: $var(cdr_dir) = inbound (the source is an address of a trunk), unknown (not a trunk, and no trunk to go to: a call refused before routing), internal (neither the source nor the trunk the call goes to is a public address), or outbound.
 route[CDR_DIR] {
 	$var(cdr_dir) = "outbound";
 	if ($var(cdr_ing) != "") {
 		$var(cdr_dir) = "inbound";
+		return;
+	}
+	if ($var(cdr_tid) == "") {
+		$var(cdr_dir) = "unknown";
 		return;
 	}
 	$var(cdr_priv) = 0;
@@ -126,7 +143,7 @@ route[CDR_HEAD] {
 		$var(cdr_k) = "(none)";
 	}
 	$var(cdr_s) = $var(cdr_k);
-	route(CDR_HEX256);
+	route(CDR_HEX128);
 	$var(cdr_h) = $var(cdr_hx);
 	$var(cdr_s) = $fU;
 	route(CDR_HEX64);
@@ -169,7 +186,7 @@ route[CDR_HEAD] {
 # ($var(cdr_out)), whether it is recorded ($var(cdr_rec), 0 or 1).
 route[CDR_SFX] {
 	$var(cdr_s) = $var(cdr_du);
-	route(CDR_HEX160);
+	route(CDR_HEX96);
 	$var(cdr_dh) = $var(cdr_hx);
 	$var(cdr_s) = $var(cdr_out);
 	route(CDR_HEX64);
@@ -180,7 +197,7 @@ route[CDR_SFX] {
 	$var(cdr_sfx) = $(var(cdr_h){s.select,6,|}) + " " + $(var(cdr_h){s.select,7,|}) + " " + $(var(cdr_h){s.select,8,|}) + " " + $(var(cdr_h){s.select,9,|}) + " " + $var(cdr_dh) + " " + $(var(cdr_h){s.select,10,|}) + " " + $var(cdr_oh) + " " + $(var(cdr_h){s.select,0,|}) + " " + $(var(cdr_h){s.select,1,|}) + " " + $(var(cdr_h){s.select,2,|}) + " " + $(var(cdr_h){s.select,3,|}) + " " + $(var(cdr_h){s.select,4,|}) + " " + $(var(cdr_h){s.select,5,|}) + " " + $var(cdr_rec) + " " + $var(cdr_nh);
 }
 
-# route[CDR_PUT]: $var(cdr_val) goes into the queue under $var(cdr_id), once for a call, and not over the rate of its class ($var(cdr_class): t trusted, u not). The once-only mark is set only for a record that is queued, so a flood over its budget adds nothing to memory.
+# route[CDR_PUT]: $var(cdr_val) goes into the queue under $var(cdr_id), once for a call, and not over the rate of its class ($var(cdr_class): t admitted, p refused before its dialog to a trusted source, u refused to one that is not trusted). The once-only mark is set only for a record that is queued, so a flood over its budget adds nothing to memory.
 route[CDR_PUT] {
 	sht_lock("cdrdone=>$var(cdr_id)");
 	if ($sht(cdrdone=>$var(cdr_id)) != $null) {
@@ -195,7 +212,7 @@ route[CDR_PUT] {
 	$var(cdr_n) = $shtinc(cdrrate=>$var(cdr_rk));
 	sht_unlock("cdrrate=>$var(cdr_rk)");
 `)
-	fmt.Fprintf(&b, "\t$var(cdr_cap) = %d;\n\tif ($var(cdr_class) == \"u\") {\n\t\t$var(cdr_cap) = %d;\n\t}\n", cdrCapTrust, cdrCapStrang)
+	b.WriteString(cdrCapSet("\t"))
 	b.WriteString(`	if ($var(cdr_n) > $var(cdr_cap)) {
 		sht_unlock("cdrdone=>$var(cdr_id)");
 		$var(sk) = "cdr_dropped";
@@ -217,6 +234,19 @@ route[CDR_START] {
 	$dlg_var(cdr_t0) = $var(cdr_t0);
 	$dlg_var(cdr_h) = $var(cdr_h);
 	$var(cdr_dlg) = 1;
+}
+
+# route[CDR_OVER]: $var(cdr_over) = 1 when the budget of the class of $var(cdr_class) is spent for this second, so that a record that would be dropped is not built (the count is
+# made by route[CDR_PUT]; this only reads it).
+route[CDR_OVER] {
+	$var(cdr_over) = 0;
+	$var(cdr_rk) = $var(cdr_class) + ":" + $Ts;
+	$var(cdr_n) = $sht(cdrrate=>$var(cdr_rk));
+`)
+	b.WriteString(cdrCapSet("\t"))
+	b.WriteString(`	if ($var(cdr_n) != $null && $var(cdr_n) >= $var(cdr_cap)) {
+		$var(cdr_over) = 1;
+	}
 }
 
 # route[CDR_SL]: before an answer the SBC itself gives to an INVITE that starts a call (sl_send_reply): $var(cdr_c) is its status, $var(cdr_r) its reason. A refusal
@@ -242,9 +272,16 @@ route[CDR_SL] {
 			$var(cdr_rec) = 1;
 		}
 	} else {
+		$var(cdr_class) = "p";
 		route(SRC_TRUSTED);
 		if ($var(trusted) != 1) {
 			$var(cdr_class) = "u";
+		}
+		route(CDR_OVER);
+		if ($var(cdr_over) == 1) {
+			$var(sk) = "cdr_dropped";
+			route(STAT_INC);
+			return;
 		}
 		route(CDR_HEAD);
 		$var(cdr_tr) = "-";
@@ -289,7 +326,7 @@ route[CDR_FAILSET] {
 	}
 	$dlg_var(cdr_fc) = "failed";
 	$dlg_var(cdr_st) = $var(cdr_c);
-	$dlg_var(cdr_rs) = $T_rpl($rr);
+	$dlg_var(cdr_rs) = $(T_rpl($rr){s.substr,0,64});
 }
 
 # route[CDR_FAIL]: the dialog failed (it was never answered): the record of a call that went to a trunk and was refused, cancelled, or did not answer.
@@ -435,7 +472,15 @@ func cdrRefusals(script string) string {
 	script = slError.ReplaceAllString(script, "${1}$$var(cdr_c) = \"500\";\n${1}$$var(cdr_r) = \"Server Error\";\n${1}route(CDR_SL);\n${1}sl_reply_error();")
 	return slReply.ReplaceAllStringFunc(script, func(m string) string {
 		p := slReply.FindStringSubmatch(m)
-		return fmt.Sprintf("%[1]s$var(cdr_c) = \"%[2]s\";\n%[1]s$var(cdr_r) = \"%[3]s\";\n%[1]sroute(CDR_SL);\n%[4]s", p[1], p[2], p[3], m)
+		c, r := `"`+p[2]+`"`, `"`+p[3]+`"`
+		// a status or a reason that names a variable is read from it, not stored as the text of its name
+		if strings.HasPrefix(p[2], "$") {
+			c = `"" + ` + p[2]
+		}
+		if strings.HasPrefix(p[3], "$") {
+			r = p[3]
+		}
+		return fmt.Sprintf("%[1]s$var(cdr_c) = %[2]s;\n%[1]s$var(cdr_r) = %[3]s;\n%[1]sroute(CDR_SL);\n%[4]s", p[1], c, r, m)
 	})
 }
 

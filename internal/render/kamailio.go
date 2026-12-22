@@ -3709,6 +3709,14 @@ event_route[dialog:start] {
 event_route[tm:local-request] {
 	if (is_method("BYE")) {
 		$var(ckey) = $(ci{s.md5});
+{{- if .Fork}}
+		# The BYE that ends the call a fork branch that lost made (route[FORK_LOSER]) has the call's Call-ID: it frees nothing of the call that won,
+		# ends nothing of its record, and does not delete its media. It is known by the To-tag of the branch that lost.
+		$var(fkbk) = $var(ckey) + "|" + $tt;
+		if ($sht(forkbye=>$var(fkbk)) != $null) {
+			return;
+		}
+{{- end}}
 		$sht(calls=>$var(ckey)) = $null;
 {{- if .CDR}}
 		route(CDR_LOCAL);
