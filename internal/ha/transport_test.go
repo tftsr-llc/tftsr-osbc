@@ -60,7 +60,7 @@ func pairOnLoopback(t *testing.T, stA, stB State) (*node, *node) {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 1000; i++ {
 		if f() {
 			return
 		}

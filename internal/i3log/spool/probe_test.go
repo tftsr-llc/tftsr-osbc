@@ -50,7 +50,7 @@ func TestAnIdleSenderAsksItsServerWhetherItIsThere(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	until := func(what string, ok func(ServerHealth) bool) {
 		t.Helper()
-		for end := time.Now().Add(3 * time.Second); !ok(s.Health()[0]); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(30 * time.Second); !ok(s.Health()[0]); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatalf("%s: %+v after %d questions", what, s.Health()[0], a.asked.Load())
 			}

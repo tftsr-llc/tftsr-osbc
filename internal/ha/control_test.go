@@ -5,7 +5,6 @@ package ha
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -26,14 +25,8 @@ func startControl(t *testing.T, uid int, n SwitchNode) string {
 	done := make(chan struct{})
 	go func() { _ = c.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	for i := 0; i < 200; i++ {
-		if _, err := os.Lstat(p); err == nil {
-			return p
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the socket did not appear")
-	return ""
+	waitFor(t, func() bool { return socketReady(p) })
+	return p
 }
 
 func TestTheControlSocketAsksForASwitchover(t *testing.T) {
@@ -93,7 +86,7 @@ func TestAStandbyForwardsTheSwitchoverToTheActiveNode(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = c.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	waitFor(t, func() bool { return socketExists(p) })
+	waitFor(t, func() bool { return socketReady(p) })
 	if err := AskSwitchover(context.Background(), p, 4242); err != nil || forwarded != 1 || f.calls != 0 {
 		t.Fatalf("%v %d %d", err, forwarded, f.calls)
 	}
@@ -126,7 +119,7 @@ func TestAnActiveNodeDoesNotForward(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = c.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	waitFor(t, func() bool { return socketExists(p) })
+	waitFor(t, func() bool { return socketReady(p) })
 	if err := AskSwitchover(context.Background(), p, 4242); err != nil || forwarded != 0 || f.calls != 1 {
 		t.Fatalf("%v %d %d", err, forwarded, f.calls)
 	}
