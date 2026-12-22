@@ -105,6 +105,7 @@ func Run(ctx context.Context, o ServiceOptions) error {
 		lastCfg  time.Time
 		lastStat time.Time
 		lastErr  string
+		rot      int // the table of the queue the next step starts at
 	)
 	defer func() {
 		if store != nil {
@@ -156,8 +157,9 @@ func Run(ctx context.Context, o ServiceOptions) error {
 			}
 		}
 		if store != nil && limits.Enabled {
-			d := &Drainer{RPC: o.RPC, Store: store}
+			d := &Drainer{RPC: o.RPC, Store: store, next: rot}
 			res, err := d.Step()
+			rot = d.next
 			st.Written += uint64(max(res.Written, 0))
 			st.Bad += uint64(max(res.Bad, 0))
 			switch {

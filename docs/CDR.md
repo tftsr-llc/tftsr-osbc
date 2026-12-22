@@ -76,17 +76,20 @@ recorded as `max_duration`.
 ## How a record is made
 
 1. The Kamailio script (`internal/render/cdr.go`) keeps what it knows of the INVITE with the dialog, and, when the call ends or is refused, writes **one value
-   into the table `cdrq`** under the record's id. A value is 24 words separated by single spaces; every word that holds text from the network (numbers, names,
+   into one of 16 tables `cdrq0` to `cdrqf`** (the one the first character of the id names) under the record's id. A value is 24 words separated by single spaces; every word that holds text from the network (numbers, names,
    reason, URIs, Call-ID) is cut to a length in the script and **written in hexadecimal**, so nothing a caller sends can add a word, a line or a quote. The
    numbers in the value are the SBC's own (times, status, source port); the rest are words of the script and names from the configuration.
 2. Once for a call: a table `cdrdone` is checked and set under a lock, so a call that ends in two places (a BYE and a dialog timeout) is recorded once.
-3. A budget per second keeps a flood from filling the queue, in three classes that do not use each other's: 25 records a second for calls that were admitted (they
-   have a dialog: answered, or refused, cancelled or failed after they reached a trunk); 10 a second for calls refused before their dialog to a source that is
-   trusted; 5 a second for calls refused to sources that are not trusted. The budget of a class is looked at before the record is built, so a flood over it costs
-   a read of a counter. What is over is dropped and counted (`cdr_dropped`; alarm `cdr.records.lost`). The three together are held under what one reply of the
-   control socket carries: the longest value is about 1.6 KB (the Call-ID is cut to 128 characters, the destination to 96, every other text to 64, and each is
-   written in hexadecimal), and 40 a second for the 120 seconds a value waits is 7.6 MB, under half of the 16 MB a reply may hold (a test pins it with the real constants).
-4. The service `osbc-cdr` (its own unprivileged user, no network, one directory) reads the table through the signalling service's control socket every second,
+3. A budget per second keeps a flood from filling the queue, in three classes that do not use each other's: 250 records a second for calls that were admitted (they
+   have a dialog: answered, or refused, cancelled or failed after they reached a trunk); 25 a second for calls refused before their dialog to a source that is
+   trusted; 10 a second for calls refused to sources that are not trusted. The budget of a class is looked at before the record is built, so a flood over it costs
+   a read of a counter. What is over is dropped and counted (`cdr_dropped`; alarm `cdr.records.lost`). The queue is 16 tables so that one dump of the control socket fits one reply:
+   the longest value is about 1.6 KB (the Call-ID is cut to 128 characters, the destination to 96, every other text to 64, and each is written in hexadecimal), and
+   285 a second for the 120 seconds a value waits, over 16 tables, is 3.4 MB for a table, under half of the 16 MB a reply may hold (`binrpc_max_body_size` is 16384, in KB,
+   as the ctl module documents it: 16 MB). Tests pin both with the real constants. The whole queue at the worst is about 58 MB of shared memory (a quarter of the
+   default 256 MB; a test pins it), but only while `osbc-cdr` is down for the full 120 seconds at the full budget; a site with less than the default
+   `shared_memory_mb` and more than a few dozen call ends a second should keep the default or more.
+4. The service `osbc-cdr` (its own unprivileged user, no network, one directory) reads the 16 tables, one dump at a time, through the signalling service's control socket every second,
    checks every entry again as hostile input (`internal/cdr.ParseQueueValue`: closed sets, ranges, printable ASCII only, lengths), appends the record to its store,
    and only then removes the entry. An entry stays in the table for 120 seconds, so a service that restarts loses nothing; a store that cannot be written keeps
    the entries and says so (alarm `cdr.write.failing`). **A call is never held up by any of this**: the script only writes into memory.
@@ -148,12 +151,10 @@ opaque; it holds the start time and the id of the last record, so a record that 
   standby's newest end time. (The read of the sender stops early once it holds a batch, so the restart costs a read of one file, not of the whole store.)
 - `osbc-cdr` holds the group of the signalling service for its control socket. The group also reads the private keys and the capture secret, and the socket does
   much more than the queue, so two cuts are made: the unit does not see the directories of those secrets (`InaccessiblePaths`, directories only), and the program asks
-  the socket for `htable.dump cdrq` and `htable.delete cdrq <name>` and for nothing else. The group is still held. A later hardening: split the service into a
+  the socket for `htable.dump` of a table of the queue and `htable.delete` of a name in one and for nothing else. The group is still held. A later hardening: split the service into a
   pump (holds the group, has no store and no network, and only moves entries from the socket to a socket of its own) and a writer (no group, reads that socket and
   writes the store).
-- The records are budgeted at 25 a second for admitted calls (10 and 5 for refusals), so that the whole queue fits in one reply of the control socket. A site that
-  ends more than 25 calls a second for longer than a moment loses records over that (counted, with the alarm `cdr.records.lost`). Raising the budget needs a larger
-  `binrpc_max_body_size` and `MaxReply` (or a drain that takes the queue in pieces).
+- The records are budgeted at 250 a second for admitted calls (25 and 10 for refusals). A site that ends more than 250 calls a second for longer than a moment loses records over that (counted, with the alarm `cdr.records.lost`). Raising it needs more tables (`cdr.Shards`) or a larger `MaxReply`, and the test of the size of a dump says so.
 - A search by Call-ID that finds nothing reads every file of both stores (an identifier has no time in it), within the limits of two reads at once and 20 seconds.
 - The BYE that the SBC sends to a branch of a fork that lost has the Call-ID of the call. The script now knows it by the branch's To-tag (table `forkbye`) and
   neither frees the call's slot, ends its record, nor deletes its media. This is a change to the signalling script that is not CDR's; it is on the list of what the
@@ -179,6 +180,6 @@ passes the refusal record, nothing from the network reaches the value except as 
 - A fork with a branch that loses: the winner has one record, with its real duration, and its slot and media are not touched when the loser's BYE goes out (`forkbye` guard in `event_route[tm:local-request]`).
 - A refusal flood from a trusted source (an INVITE the SBC refuses before its dialog, in numbers over 10 a second) is counted in `cdr_dropped` and leaves the admitted calls' records alone; `route[CDR_OVER]` reads `cdrrate` without an error when the entry is not there yet.
 - One record, and one only, for each of: answered then caller BYE; answered then callee BYE; a 486 from the trunk; a 503 from the trunk; a CANCEL while ringing; an untrusted source (403); no route (404); an emergency call by each marker; a call ended by `dlg.end_dlg`; a call that reaches `max_call_seconds`; a recorded call.
-- `htable.dump cdrq` shows the entries and `osbc-cdr` empties them; killing `osbc-cdr` for a minute loses nothing; a full disk raises `cdr.write.failing` and calls still work.
+- `htable.dump cdrq0` to `cdrqf` show the entries (the 16 tables fill evenly) and `osbc-cdr` empties them; killing `osbc-cdr` for a minute loses nothing; a full disk raises `cdr.write.failing` and calls still work.
 - A switchover on a pair: the history on the new active node is complete up to the last batch.
 - The export opens in a spreadsheet with no formula running; `Accept: text/plain` from the web interface works.

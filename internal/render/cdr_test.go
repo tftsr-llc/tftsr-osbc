@@ -52,7 +52,7 @@ func TestNoRecordsWhenSwitchedOff(t *testing.T) {
 
 func TestRecordsAreOnWithoutASection(t *testing.T) {
 	f := mustRender(t, base())
-	for _, want := range []string{"cdrq=>", "cdrdone=>", "cdrrate=>", "cdrl=>", "route[CDR_ENTRY]", "route[CDR_PUT]", "route[CDR_START]", "route[CDR_SL]", "route[CDR_ANSWER]", "route[CDR_FAIL]", "route[CDR_END]", "route[CDR_LOCAL]"} {
+	for _, want := range []string{"cdrq0=>", "cdrdone=>", "cdrrate=>", "cdrl=>", "route[CDR_ENTRY]", "route[CDR_PUT]", "route[CDR_START]", "route[CDR_SL]", "route[CDR_ANSWER]", "route[CDR_FAIL]", "route[CDR_END]", "route[CDR_LOCAL]"} {
 		if !strings.Contains(f["kamailio.cfg"], want) {
 			t.Errorf("no %q", want)
 		}
@@ -166,11 +166,11 @@ func TestTheStatusOfARefusalIsCheckedBeforeItIsUsed(t *testing.T) {
 
 func TestTheQueueIsBoundedAndRateLimited(t *testing.T) {
 	f := mustRender(t, base())
-	if !strings.Contains(f["kamailio.cfg"], `"cdrq=>size=12;autoexpire=120;"`) {
+	if !strings.Contains(f["kamailio.cfg"], `"cdrq0=>size=11;autoexpire=120;"`) {
 		t.Error("the queue has no lifetime")
 	}
 	body := cdrRoute(t, f, "CDR_PUT")
-	for _, want := range []string{"$var(cdr_cap) = 25;", "$var(cdr_cap) = 10;", "$var(cdr_cap) = 5;", `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
+	for _, want := range []string{"$var(cdr_cap) = 250;", "$var(cdr_cap) = 25;", "$var(cdr_cap) = 10;", `$var(sk) = "cdr_dropped";`, "sht_lock(\"cdrdone=>$var(cdr_id)\");"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no %q in route[CDR_PUT]", want)
 		}

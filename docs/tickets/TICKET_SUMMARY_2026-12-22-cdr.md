@@ -34,6 +34,7 @@ history in the web interface. There were no records before. Design and operation
   reads of the records at once with a deadline (503 `busy`), newest-first lookup, one-pass export, early stop of the replication read; scans do not follow links
   or open pipes; a torn tail that cannot be cut is rotated; hourly pruning of the peer copy and closing of a stale open file; the export of records is never left
   out of the audit log and is refused when it cannot be recorded; the service asks the control socket for two commands only and does not see the secrets' directories.
+- The queue is 16 tables (`cdrq0` to `cdrqf`, by the id) drained one at a time, so the budgets are 250 / 25 / 10 a second with every dump under half of a reply.
 - Docs: `CDR.md`, `API.md`, `ALARMS.md`, `CONFIG.md`, `GUI.md`, `HA-REPLICATION.md`, `ROADMAP.md`, `PARITY-MATRIX.md`.
 
 ## Testing Needed

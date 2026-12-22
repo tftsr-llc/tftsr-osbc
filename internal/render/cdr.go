@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
@@ -21,9 +22,9 @@ import (
 // from the configuration or a word of this file.
 const (
 	cdrQueueLife = 120 // seconds a record waits in the queue for the service
-	cdrCapTrust  = 25  // records a second of calls that were admitted (they reached a trunk or have a dialog)
-	cdrCapPre    = 10  // records a second of calls refused before their dialog to a source that is trusted
-	cdrCapStrang = 5   // records a second of refused calls from sources that are not trusted: a flood cannot fill the store
+	cdrCapTrust  = 250 // records a second of calls that were admitted (they reached a trunk or have a dialog)
+	cdrCapPre    = 25  // records a second of calls refused before their dialog to a source that is trusted
+	cdrCapStrang = 10  // records a second of refused calls from sources that are not trusted: a flood cannot fill the store
 
 	cdrCapText   = 64  // source bytes of a number, name or reason in a record (hexadecimal in the value: twice as many characters)
 	cdrCapDU     = 96  // source bytes of the URI a call was sent to
@@ -38,7 +39,10 @@ func cdrHead(earlySec, slotAfter int) string {
 	var b strings.Builder
 	b.WriteString("# The call detail records (docs/CDR.md): the queue the CDR service reads, the calls that already have theirs, the rate of records, and what a call that is\n")
 	b.WriteString("# answered keeps for its record (not replicated: the dialog's variables are, and a node that takes a call over rebuilds it from them).\n")
-	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrq=>size=12;autoexpire=%d;\")\n", cdrQueueLife)
+	// the queue is cdr.Shards small tables (a dump of the control socket must fit one reply); a table of 2048 slots costs a few tens of KB
+	for _, t := range cdr.QueueTables() {
+		fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"%s=>size=11;autoexpire=%d;\")\n", t, cdrQueueLife)
+	}
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrdone=>size=12;autoexpire=%d;\")\n", earlySec+120)
 	b.WriteString("modparam(\"htable\", \"htable\", \"cdrrate=>size=8;autoexpire=3;\")\n")
 	fmt.Fprintf(&b, "modparam(\"htable\", \"htable\", \"cdrl=>size=14;autoexpire=%d;\")", slotAfter)
@@ -48,6 +52,21 @@ func cdrHead(earlySec, slotAfter int) string {
 // cdrCapSet is the lines that set $var(cdr_cap), the budget of the class in $var(cdr_class), indented by ind.
 func cdrCapSet(ind string) string {
 	return fmt.Sprintf("%[1]s$var(cdr_cap) = %[2]d;\n%[1]sif ($var(cdr_class) == \"p\") {\n%[1]s\t$var(cdr_cap) = %[3]d;\n%[1]s}\n%[1]sif ($var(cdr_class) == \"u\") {\n%[1]s\t$var(cdr_cap) = %[4]d;\n%[1]s}\n", ind, cdrCapTrust, cdrCapPre, cdrCapStrang)
+}
+
+// cdrShardPut is the lines that put $var(cdr_val) into the table of the queue that the first character of the identifier names (an identifier is hexadecimal; any
+// other character goes to the first table).
+func cdrShardPut() string {
+	var b strings.Builder
+	for i, t := range cdr.QueueTables() {
+		kw := "\t} else if"
+		if i == 0 {
+			kw = "\tif"
+		}
+		fmt.Fprintf(&b, "%s ($var(cdr_sh) == \"%c\") {\n\t\t$sht(%s=>$var(cdr_id)) = $var(cdr_val);\n", kw, t[len(t)-1], t)
+	}
+	b.WriteString("\t} else {\n\t\t$sht(cdrq0=>$var(cdr_id)) = $var(cdr_val);\n\t}\n")
+	return b.String()
 }
 
 // cdrNode is the name this node puts in its records.
@@ -221,8 +240,10 @@ route[CDR_PUT] {
 	}
 	$sht(cdrdone=>$var(cdr_id)) = 1;
 	sht_unlock("cdrdone=>$var(cdr_id)");
-	$sht(cdrq=>$var(cdr_id)) = $var(cdr_val);
-	$var(sk) = "cdr_queued";
+	$var(cdr_sh) = $(var(cdr_id){s.substr,0,1});
+`)
+	b.WriteString(cdrShardPut())
+	b.WriteString(`	$var(sk) = "cdr_queued";
 	route(STAT_INC);
 }
 

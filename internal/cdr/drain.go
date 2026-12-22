@@ -17,9 +17,33 @@ import (
 
 // Table is the signalling service's table of finished calls: the script writes a record under its identifier when a call ends or is refused, and this service
 // takes it out once it is on disk. A record that is not taken within the table's lifetime is gone (docs/CDR.md, "Capture").
-const Table = "cdrq"
+//
+// The queue is Shards tables, cdrq0 to cdrqf, and a record goes to the one named by the first character of its identifier (24 hexadecimal characters made by a
+// digest, so the tables fill evenly): one dump of the control socket must fit one reply, and the whole queue at the budget of a large site does not.
+const Shards = 16
 
-// MaxDrain bounds what one step takes: the rest comes at the next one.
+// QueueTable is the name of the table of shard i.
+func QueueTable(i int) string { return "cdrq" + string("0123456789abcdef"[i&15]) }
+
+// QueueTables lists the names of the tables of the queue.
+func QueueTables() []string {
+	out := make([]string, Shards)
+	for i := range out {
+		out[i] = QueueTable(i)
+	}
+	return out
+}
+
+func queueTable(name string) bool {
+	for _, t := range QueueTables() {
+		if t == name {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxDrain bounds what one step takes from all the tables together: the rest comes at the next one.
 const MaxDrain = 2000
 
 // maxQueueBytes bounds what a step reads: the signalling service builds the whole reply in memory.
@@ -31,18 +55,18 @@ var queueName = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
 // ErrNotAllowed is the refusal of a command the service has no need of.
 var ErrNotAllowed = errors.New("cdr: that command of the control socket is not one the service makes")
 
-// Restrict gives an RPC that runs two commands of the control socket and no other: the dump of the queue (htable.dump cdrq) and the removal of one of its entries
-// by an identifier (htable.delete cdrq <a name of at most 64 letters, digits, _ and ->). The socket can do much more (the group that opens it is the signalling service's), so what
+// Restrict gives an RPC that runs two commands of the control socket and no other: the dump of the queue (htable.dump of a table of the queue) and the removal of one of its entries
+// by an identifier (htable.delete of such a table <a name of at most 64 letters, digits, _ and ->). The socket can do much more (the group that opens it is the signalling service's), so what
 // this service may ask is cut here, whatever a fault in it would ask.
 func Restrict(rpc binrpc.RPC) binrpc.RPC {
 	return func(method string, args ...any) ([]any, error) {
 		switch method {
 		case "htable.dump":
-			if len(args) == 1 && args[0] == any(Table) {
+			if t, ok := tableArg(args, 1); ok && queueTable(t) {
 				return rpc(method, args...)
 			}
 		case "htable.delete":
-			if len(args) == 2 && args[0] == any(Table) {
+			if t, ok := tableArg(args, 2); ok && queueTable(t) {
 				if id, ok := args[1].(string); ok && queueName.MatchString(id) {
 					return rpc(method, args...)
 				}
@@ -52,10 +76,19 @@ func Restrict(rpc binrpc.RPC) binrpc.RPC {
 	}
 }
 
+func tableArg(args []any, n int) (string, bool) {
+	if len(args) != n {
+		return "", false
+	}
+	t, ok := args[0].(string)
+	return t, ok
+}
+
 // Drainer moves finished calls from the signalling service's table into the store.
 type Drainer struct {
 	RPC   binrpc.RPC
 	Store *Store
+	next  int // the table the next step starts at
 }
 
 // StepResult says what one step did.
@@ -66,9 +99,37 @@ type StepResult struct {
 
 // Step reads the table, writes what it is, and only then removes the entries. A store that fails leaves every entry where it is (the table keeps them for its
 // lifetime), so nothing is lost to a full disk that is made room for in time. An entry that is not a record is removed and counted: it would be read for ever.
+//
+// The tables are taken one after the other, one dump at a time, starting at the one after the one the last step started at, so that a busy table cannot keep
+// the others waiting.
 func (d *Drainer) Step() (StepResult, error) {
+	var total StepResult
+	var first error
+	start := d.next
+	d.next = (d.next + 1) % Shards
+	for i := 0; i < Shards; i++ {
+		room := MaxDrain - total.Seen
+		if room <= 0 {
+			break
+		}
+		res, err := d.stepTable(QueueTable((start+i)%Shards), room)
+		total.Written += res.Written
+		total.Bad += res.Bad
+		total.Seen += res.Seen
+		if err != nil && first == nil {
+			first = err
+		}
+		if res.StoreFailed {
+			total.StoreFailed = true
+			break
+		}
+	}
+	return total, first
+}
+
+func (d *Drainer) stepTable(table string, room int) (StepResult, error) {
 	var res StepResult
-	values, err := d.RPC("htable.dump", Table)
+	values, err := d.RPC("htable.dump", table)
 	if err != nil {
 		return res, fmt.Errorf("cdr: the queue was not read: %w", err)
 	}
@@ -77,7 +138,7 @@ func (d *Drainer) Step() (StepResult, error) {
 	size := 0
 	var walk func(v any, depth int)
 	walk = func(v any, depth int) {
-		if depth > 8 || len(entries) >= MaxDrain || size > maxQueueBytes {
+		if depth > 8 || len(entries) >= room || size > maxQueueBytes {
 			return
 		}
 		switch x := v.(type) {
@@ -123,7 +184,7 @@ func (d *Drainer) Step() (StepResult, error) {
 	remove := func(names []string) int {
 		n := 0
 		for _, name := range names {
-			if _, err := d.RPC("htable.delete", Table, name); err != nil {
+			if _, err := d.RPC("htable.delete", table, name); err != nil {
 				if first == nil {
 					first = fmt.Errorf("cdr: an entry was not removed from the queue: %w", err)
 				}

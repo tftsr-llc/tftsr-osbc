@@ -3,10 +3,14 @@
 package render
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
 // M1: the BYE that ends the call of a fork branch that lost has the call's Call-ID; it must not end the winner's record nor free the winner's slot.
@@ -78,12 +82,19 @@ func TestTheReasonOfATrunkIsCutBeforeItIsKept(t *testing.T) {
 	}
 }
 
-// L1: what the queue can hold, at its budget, for its whole life, is half of what one reply of the control socket carries at most.
-func TestTheQueueCannotFillAReply(t *testing.T) {
+// L1: the queue is Shards tables, and the longest dump of one of them, at the budget and for the whole life of an entry, is under half of what a reply carries.
+func TestNoTableOfTheQueueCanFillAReply(t *testing.T) {
+	if cdrCapTrust != 250 || cdrCapPre != 25 || cdrCapStrang != 10 {
+		t.Fatalf("the budgets are %d, %d and %d", cdrCapTrust, cdrCapPre, cdrCapStrang)
+	}
 	rate := cdrCapTrust + cdrCapPre + cdrCapStrang
-	worst := rate * cdrQueueLife * cdrMaxEntry
-	if worst >= binrpc.MaxReply/2 {
-		t.Fatalf("%d records a second x %d s x %d bytes = %d, not under %d", rate, cdrQueueLife, cdrMaxEntry, worst, binrpc.MaxReply/2)
+	perShard := rate * cdrQueueLife * cdrMaxEntry / cdr.Shards
+	if perShard >= binrpc.MaxReply/2 {
+		t.Fatalf("%d records a second x %d s x %d bytes / %d tables = %d, not under %d", rate, cdrQueueLife, cdrMaxEntry, cdr.Shards, perShard, binrpc.MaxReply/2)
+	}
+	// the whole queue is in shared memory too: at the worst a quarter of the default size, with what a table's cell costs
+	if whole := rate * cdrQueueLife * (cdrMaxEntry + 100); whole >= config.DefaultSharedMemory<<20/4 {
+		t.Fatalf("the whole queue is %d bytes of shared memory", whole)
 	}
 	f := mustRender(t, base())
 	for _, n := range []string{"CDR_HEX64", "CDR_HEX96", "CDR_HEX128"} {
@@ -94,6 +105,43 @@ func TestTheQueueCannotFillAReply(t *testing.T) {
 	}
 	if !strings.Contains(cdrRoute(t, f, "CDR_HEAD"), "route(CDR_HEX128);") || !strings.Contains(cdrRoute(t, f, "CDR_SFX"), "route(CDR_HEX96);") {
 		t.Error("the Call-ID and the destination are not cut to their caps")
+	}
+}
+
+// the queue's tables are all defined, small, short lived, and a record goes to the one its identifier names
+func TestTheQueueIsShardedByTheIdentifier(t *testing.T) {
+	f := mustRender(t, base())
+	cfg := f["kamailio.cfg"]
+	for _, name := range cdr.QueueTables() {
+		if !strings.Contains(cfg, `"`+name+`=>size=11;autoexpire=120;"`) {
+			t.Errorf("table %s is not defined as small and short lived", name)
+		}
+		if !strings.Contains(cdrRoute(t, f, "CDR_PUT"), "$sht("+name+"=>$var(cdr_id)) = $var(cdr_val);") {
+			t.Errorf("a record cannot go to %s", name)
+		}
+	}
+	if strings.Contains(cfg, `"cdrq=>`) || strings.Contains(cfg, "$sht(cdrq=>") {
+		t.Error("the single table is still used")
+	}
+	put := cdrRoute(t, f, "CDR_PUT")
+	if !strings.Contains(put, "$(var(cdr_id){s.substr,0,1})") {
+		t.Error("the table is not chosen by the first character of the identifier")
+	}
+	if n := strings.Count(cfg, "cdrq"); n < cdr.Shards {
+		t.Errorf("%d mentions", n)
+	}
+}
+
+// binrpc_max_body_size is in KB (the ctl module's documentation): the reply the script can send is what the client takes at most.
+func TestTheControlSocketCanSendWhatTheClientTakes(t *testing.T) {
+	f := mustRender(t, base())
+	m := regexp.MustCompile(`modparam\("ctl", "binrpc_max_body_size", ([0-9]+)\)`).FindStringSubmatch(f["kamailio.cfg"])
+	if m == nil {
+		t.Fatal("no binrpc_max_body_size")
+	}
+	kb, _ := strconv.Atoi(m[1])
+	if kb<<10 != binrpc.MaxReply {
+		t.Fatalf("the script sends %d KB, the client takes %d bytes", kb, binrpc.MaxReply)
 	}
 }
 
