@@ -576,6 +576,13 @@ export function quiesceHelp(ha) {
 
 // What the Recordings page says on a standby: calls and recordings are held by the active node. `address` is where that node is (the pair's management address,
 // else the peer's), null when none that is safe to show. Null on any node that is not a standby.
+// Why a node with calls up lists no recording: the alarm of a recording client that no server answers. '' when the alarms do not say so.
+export function recordingsWhy(alarms, calls) {
+  const active = isObj(alarms) && Array.isArray(alarms.active) ? alarms.active : [];
+  if (!(calls > 0) || !active.some(a => isObj(a) && a.id === 'siprec.no_server')) return '';
+  return `${calls} calls are up but none is recorded: no recording server answered (alarm siprec.no_server). Check that the recording servers in the SIPREC section are reachable from this node.`;
+}
+
 export function recordingsPlace(ha) {
   if (!isObj(ha) || ha.configured !== true || roleWord(ha.role) !== 'STANDBY') return null;
   const other = otherName(ha);

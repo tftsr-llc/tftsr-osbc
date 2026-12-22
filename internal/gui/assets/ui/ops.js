@@ -4,7 +4,7 @@
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -185,6 +185,12 @@ export async function recordingsView(ctx) {
       }, 'End…');
       return h('tr', null, h('td', null, plain(x.call_id)), h('td', null, x.recording ? 'recording' : 'not recording'), h('td', null, listOf(x.servers).map(s => plain(s)).join(', ')), h('td', null, formatTime(x.since)), h('td', null, x.emergency ? 'emergency' : ''), manage ? h('td', null, stop) : h('td'));
     });
+    if (rows.length === 0 && !place) {
+      const al = await ctx.api('GET', '/v1/alarms', {});
+      if (my !== ctx.state.epoch) return;
+      const why = recordingsWhy(al && al.body, ovr && ovr.body && typeof ovr.body === 'object' && ovr.body.calls ? Number(ovr.body.calls) : 0);
+      if (why) body.push(notice('warn', why));
+    }
     body.push(table(['Call-ID', 'State', 'Recording servers', 'Since', '', ''], rows, place ? 'None here: this node is the standby.' : 'No calls are being recorded.'));
   }
   if (manage) {

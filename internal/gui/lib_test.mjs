@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -1100,4 +1100,15 @@ test('the deepest key of a chain the page has is the one to go to', () => {
   assert.equal(deepestPresent(chain, k => k === 'trunks[]'), null); // a child without its parent is not on the path
   assert.equal(deepestPresent(chain, () => false), null);
   assert.equal(deepestPresent([], () => true), null);
+});
+
+test('recordingsWhy says why no call is recorded when the recording servers do not answer', () => {
+  const body = { active: [{ id: 'alarm.delivery.failing', detail: 'x' }, { id: 'siprec.no_server', detail: 'a recording was asked for and no recording server answered' }] };
+  const w = recordingsWhy(body, 33);
+  assert.match(w, /no recording server/i);
+  assert.match(w, /33 calls/);
+  assert.equal(recordingsWhy({ active: [{ id: 'alarm.delivery.failing' }] }, 33), '');
+  assert.equal(recordingsWhy({ active: [{ id: 'siprec.no_server' }] }, 0), '');
+  assert.equal(recordingsWhy(null, 5), '');
+  assert.equal(recordingsWhy({ active: 'x' }, 5), '');
 });
