@@ -216,12 +216,14 @@ func TestCDRExportIsRefusedWhenItCannotBeAudited(t *testing.T) {
 func TestABusyReadIsToldToTryAgain(t *testing.T) {
 	h := cdrRig(t, cdrRec(1))
 	for _, err := range []error{cdr.ErrBusy, context.DeadlineExceeded, fmt.Errorf("wrapped: %w", cdr.ErrBusy)} {
-		e, ok := h.srv.cdrReadError(err, "x").(*Error)
+		var e *Error
+		ok := errors.As(h.srv.cdrReadError(err, "x"), &e)
 		if !ok || e.Status != 503 || e.Code != "busy" || e.RetryAfter == 0 {
 			t.Errorf("%v: %+v", err, e)
 		}
 	}
-	if e, ok := h.srv.cdrReadError(errors.New("disk"), "x").(*Error); !ok || e.Status != 500 {
+	var e *Error
+	if ok := errors.As(h.srv.cdrReadError(errors.New("disk"), "x"), &e); !ok || e.Status != 500 {
 		t.Errorf("a fault: %+v", e)
 	}
 }

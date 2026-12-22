@@ -134,7 +134,7 @@ func TestTheMaintenanceRunsOnATimer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { set.run(ctx, 5*time.Millisecond); close(done) }()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(patience)
 	for time.Now().Before(deadline) {
 		if closed, _ := peerFiles(t, dir); closed == 1 {
 			break

@@ -29,6 +29,11 @@ history in the web interface. There were no records before. Design and operation
 - `internal/api/cdr.go`, `internal/api/cdralarm.go`, `internal/auth` permissions, alarm catalogue, `cmd/osbc-api` wiring.
 - HA: sealed replication op `cdr` (`internal/replica`, `internal/cfgstore`, `cmd/osbc-api/replication.go`), a peer store on the standby.
 - GUI: `cdr.js`, helpers and tests in `lib.js` and `lib_test.mjs`, search entries.
+- Security review fixes: the fork loser's BYE ends nothing of the winner's call; maintenance refusals are recorded with their status; three budget classes looked at
+  before the record is built; the Call-ID, the destination and the reason are capped so the queue fits one control reply; the `unknown` direction; at most two
+  reads of the records at once with a deadline (503 `busy`), newest-first lookup, one-pass export, early stop of the replication read; scans do not follow links
+  or open pipes; a torn tail that cannot be cut is rotated; hourly pruning of the peer copy and closing of a stale open file; the export of records is never left
+  out of the audit log and is refused when it cannot be recorded; the service asks the control socket for two commands only and does not see the secrets' directories.
 - Docs: `CDR.md`, `API.md`, `ALARMS.md`, `CONFIG.md`, `GUI.md`, `HA-REPLICATION.md`, `ROADMAP.md`, `PARITY-MATRIX.md`.
 
 ## Testing Needed

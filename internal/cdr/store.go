@@ -299,12 +299,17 @@ func (s *Store) diskBytes() int64 {
 // scan reads the records of one file, in order; fn returns false to stop. It returns how many lines were skipped (not a record). A last line with no newline
 // is a write in progress and is not read.
 func (s *Store) scan(f fileInfo, fn func(Record) bool) (skipped int, err error) {
-	return s.scanCtx(context.Background(), f, fn)
+	return s.scanWith(func() error { return nil }, f, fn)
 }
 
 // scanCtx is scan that stops, with the error of the context, when the context ends. The file is opened without following a link and without waiting for a
 // pipe, and is read only when it is a regular file: what was put in its place after the directory was listed is skipped (counted as a line skipped).
 func (s *Store) scanCtx(ctx context.Context, f fileInfo, fn func(Record) bool) (skipped int, err error) {
+	return s.scanWith(ctx.Err, f, fn)
+}
+
+// scanWith is the scan; alive says (nil) whether to go on, and is looked at every 512 lines.
+func (s *Store) scanWith(alive func() error, f fileInfo, fn func(Record) bool) (skipped int, err error) {
 	scans.Add(1)
 	fh, err := os.OpenFile(f.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the store's own file name in its own directory
 	if err != nil {
@@ -317,13 +322,17 @@ func (s *Store) scanCtx(ctx context.Context, f fileInfo, fn func(Record) bool) (
 		return 0, err
 	}
 	defer func() { _ = fh.Close() }()
-	if st, err := fh.Stat(); err != nil || !st.Mode().IsRegular() {
-		return 1, nil
+	st, err := fh.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return 1, nil // a pipe or a device where a file was
 	}
 	br := bufio.NewReaderSize(fh, 64<<10)
 	for lines := 0; ; lines++ {
 		if lines&0x1ff == 0 {
-			if err := ctx.Err(); err != nil {
+			if err := alive(); err != nil {
 				return skipped, err
 			}
 		}
@@ -582,7 +591,13 @@ func (s *Store) rotateStale() error {
 		return nil
 	}
 	st, err := os.Lstat(filepath.Join(s.o.Dir, currentName))
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || now.Sub(st.ModTime()) < 24*time.Hour {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 || now.Sub(st.ModTime()) < 24*time.Hour {
 		return nil
 	}
 	return s.rotateFile()
