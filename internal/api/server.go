@@ -25,6 +25,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
+	"github.com/tftsr-llc/tftsr-osbc/internal/metricshist"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -360,6 +361,7 @@ type Server struct {
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)
 	authAl   authTracker
 	disk     diskTracker
+	hist     *metricshist.Sampler // the numbers the charts of the Metrics page show, kept in memory
 
 	peerBusy sync.Mutex // one command at a time to the standby
 }
@@ -439,14 +441,14 @@ func New(d Deps) (*Server, error) {
 	if err := validateDiskPaths(d.DiskPaths); err != nil {
 		return nil, err
 	}
-	s := &Server{deps: d, mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{}, started: d.Now(),
+	s := &Server{deps: d, hist: metricshist.New(), mux: http.NewServeMux(), lastCall: map[string]time.Time{}, writes: map[string]*bucket{}, started: d.Now(),
 		pre: newBudget("pre-authentication refusals", preSource, preGlobal), logins: newBudget("failed logins", loginSource, loginGlobal),
 		authed: newBudget("refusals to authenticated callers", authedActor, authedGlobal), reads: newBudget("audited reads", readsActor, readsGlobal), exports: newBudget("audited exports", exportsActor, exportsGlobal)}
 	s.disk = diskTracker{paths: d.DiskPaths, statfs: realStatfs, logf: d.Logf}
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -659,6 +661,9 @@ func (s *Server) Start(ctx context.Context) <-chan struct{} {
 		defer close(done)
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
+		h := time.NewTicker(metricshist.Step) // the history of the charts
+		defer h.Stop()
+		s.sampleHistory()
 		for {
 			select {
 			case <-ctx.Done():
@@ -666,6 +671,8 @@ func (s *Server) Start(ctx context.Context) <-chan struct{} {
 				return
 			case <-t.C:
 				s.Flush()
+			case <-h.C:
+				s.sampleHistory()
 			}
 		}
 	}()

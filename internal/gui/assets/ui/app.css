@@ -203,6 +203,39 @@ header.top .pairstrip.bad { background: #B3261E; color: #fff; border-color: #FF6
 @media (prefers-reduced-motion: no-preference) { .search-hit { animation: searchhit 1.2s ease-out 2; } }
 @keyframes searchhit { 0% { outline-color: var(--major); outline-offset: 8px; } 100% { outline-color: var(--accent-light); outline-offset: 3px; } }
 .field.pick.unknown label { color: var(--major); font-weight: 600; }
+/* charts (the Dashboards tab): eight colours that are told apart by dash and marker as well */
+:root { --c0: #0B6BA8; --c1: #C2410C; --c2: #0F8A5F; --c3: #A63D8A; --c4: #6B5B95; --c5: #1C7C8C; --c6: #5F6B76; --c7: #8A6D00; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --c0: #5DB0F0; --c1: #FF9E5E; --c2: #4FD1A1; --c3: #E58CC6; --c4: #B9A6E8; --c5: #56C8D8; --c6: #B5BDC5; --c7: #F0C14B; }
+}
+:root[data-theme="dark"] { --c0: #5DB0F0; --c1: #FF9E5E; --c2: #4FD1A1; --c3: #E58CC6; --c4: #B9A6E8; --c5: #56C8D8; --c6: #B5BDC5; --c7: #F0C14B; }
+.chart-area { min-height: 120px; }
+.dash-charts { display: grid; gap: 16px; margin-top: 12px; }
+.tile-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile-stat { background: var(--surface); border: 1px solid var(--line); border-left: 6px solid var(--muted); border-radius: 10px; padding: 8px 14px; }
+.tile-stat h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+.tile-stat .big { font-size: 26px; font-weight: 700; }
+.tile-stat.ok { border-left-color: var(--ok); } .tile-stat.bad { border-left-color: var(--critical); } .tile-stat.unknown { border-left-style: dashed; } .tile-stat.unknown .big { font-size: 15px; font-weight: 400; color: var(--muted); }
+.tile-list { list-style: none; margin: 0; padding: 0; font-size: 14px; } .tile-name { color: var(--muted); }
+.chart-grid-wrap { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+.chart { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 10px; min-width: 0; }
+.chart h3 { margin: 4px 0 6px; font-size: 14px; }
+.chart-svg { display: block; width: 100%; height: auto; border-radius: 6px; }
+.chart-svg:focus-visible { outline: 3px solid var(--accent-light); outline-offset: 2px; }
+.chart-grid { stroke: var(--line); stroke-width: 1; } .chart-grid.v { stroke-dasharray: 2 4; }
+.chart-axis { stroke: var(--muted); stroke-width: 1; }
+.chart-tick { fill: var(--muted); font-size: 10px; }
+.chart-line { stroke: currentColor; } .chart-marker { stroke: currentColor; fill: currentColor; fill-rule: evenodd; }
+.chart-line.s0, .chart-marker.s0 { color: var(--c0); } .chart-line.s1, .chart-marker.s1 { color: var(--c1); } .chart-line.s2, .chart-marker.s2 { color: var(--c2); } .chart-line.s3, .chart-marker.s3 { color: var(--c3); }
+.chart-line.s4, .chart-marker.s4 { color: var(--c4); } .chart-line.s5, .chart-marker.s5 { color: var(--c5); } .chart-line.s6, .chart-marker.s6 { color: var(--c6); } .chart-line.s7, .chart-marker.s7 { color: var(--c7); }
+.chart-cursor { display: none; } .chart-cursor.on { display: inline; }
+.chart-cursor-line { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-readout { margin: 4px 0; min-height: 1.5em; font-size: 13px; font-variant-numeric: tabular-nums; }
+.chart-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+.chart-legend li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; } .chart-swatch { flex: none; }
+.legend-name { font-weight: 600; } .legend-stats { color: var(--muted); }
+.chart-empty { color: var(--muted); margin: 8px 0; }
+@media (max-width: 480px) { .chart-grid-wrap { grid-template-columns: 1fr; } }
 .grafana-frame { display: block; width: 100%; height: 78vh; min-height: 480px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 pre.snippet { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0 0 8px; }
 .dash-list { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 8px; }
