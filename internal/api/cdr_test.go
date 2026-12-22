@@ -183,3 +183,29 @@ func TestCDRRoutesAreInTheOpenAPIWithTheirPermissions(t *testing.T) {
 		}
 	}
 }
+
+// M5: the export of the call records has its own limit (one at a time); the budget of audited exports of the configuration cannot leave one of them unrecorded.
+func TestCDRExportIsAuditedWhenTheBudgetOfExportsIsSpent(t *testing.T) {
+	h := cdrRig(t, cdrRec(1))
+	tok := h.login("alice")
+	for i := 0; i < exportsActor+20; i++ { // the budget of the audited exports of the configuration is spent
+		h.srv.admit(&h.srv.exports, "alice")
+	}
+	got := h.do("GET", "/v1/cdrs/export", tok, nil)
+	if got.status != 200 {
+		t.Fatalf("%d %s", got.status, got.body)
+	}
+	if rec := h.records(1)[0]; rec.Action != "cdrs.export" || rec.Actor != "alice" {
+		t.Fatalf("the export was served and not recorded: %+v", rec)
+	}
+}
+
+func TestCDRExportIsRefusedWhenItCannotBeAudited(t *testing.T) {
+	h := cdrRig(t, cdrRec(1))
+	tok := h.login("alice")
+	_ = h.log.Close()
+	got := h.do("GET", "/v1/cdrs/export", tok, nil)
+	if got.status != 503 || got.errCode(t) != "audit_unavailable" || strings.Contains(string(got.body), "id,") {
+		t.Fatalf("%d %s", got.status, got.body)
+	}
+}

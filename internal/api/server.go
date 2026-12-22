@@ -870,8 +870,8 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		c.Body = body
-		if rt.Audited && rt.Method != http.MethodGet && !rt.RestoresService {
-			// nothing is changed that cannot be recorded
+		if rt.Audited && (rt.Method != http.MethodGet || rt.OperationID == "cdrs.export") && !rt.RestoresService {
+			// nothing is changed, and no export of the call records is made, that cannot be recorded
 			if err := s.deps.Audit.Ready(); err != nil {
 				s.deps.Logf("api: %v", err)
 				writeError(w, errf(http.StatusServiceUnavailable, "audit_unavailable", "the audit log cannot take records, so nothing is changed"))
@@ -896,7 +896,7 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			if c.failed != "" {
 				result, why = audit.ResultDenied, c.failed
 			}
-			if aerr := s.record(c, rt, result, why); aerr != nil && rt.Method != http.MethodGet && !rt.RestoresService {
+			if aerr := s.record(c, rt, result, why); aerr != nil && (rt.Method != http.MethodGet || rt.OperationID == "cdrs.export") && !rt.RestoresService {
 				writeError(w, errf(http.StatusInternalServerError, "audit_failed", "the request was carried out but could not be recorded"))
 				return
 			}
@@ -947,7 +947,9 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		if !s.admit(&s.authed, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
-	case rt.Method == http.MethodGet && (rt.OperationID == "config.export" || rt.OperationID == "cdrs.export"):
+	case rt.OperationID == "cdrs.export":
+		// never left out for a budget: it has a limit of its own (one at a time), and it is refused when it cannot be recorded
+	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
 		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
