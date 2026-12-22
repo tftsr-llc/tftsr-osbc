@@ -36,8 +36,11 @@ Second round: eight findings, all fixed with a test each: two small steps of the
 
 Third round: five findings, all fixed with a test each: a wait for the standby's restart that could last for ever, a node that restarted deaf on new heartbeat addresses and would have fenced its healthy peer, an acknowledgement kept after an apply whose answer was lost, a release with no limit during a hand-over, and an alarm that did not name the way out.
 
+Fourth round: two blocking findings, fixed with a test each: a waiting change of the heartbeat addresses was taken as soon as the peer was not heard for a moment, and the alarm offered a restart where it would have led to a fence of the healthy peer.
+
 ## Known limits
 
+- New addresses of the HA link: change them on the standby first. Changed on the active node first, the pair needs `systemctl restart osbc-ha` by hand (the second path stays up, so the peers still hear each other).
 - A manual stop, an operator's switchover or a failover in the seconds between a commit and its acknowledgement still gives the role to a node with the earlier configuration.
 - After a restart by hand while the peer is away, a peer that comes back with a timing more than one step apart can be taken for dead, or take this node for dead.
 - With the peer gone for good, new settings need `systemctl restart osbc-ha`.

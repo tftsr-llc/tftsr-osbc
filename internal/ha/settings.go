@@ -161,14 +161,14 @@ func (n *Node) restartForSettings(now, since time.Time) bool {
 		return false
 	}
 	p := n.Peers.Peer(now)
-	if (p.OnLink || p.OnSecond) && p.Role == Active {
-		return n.hearsAfter(p)
+	if n.peerHeard && !n.hearsAfter(p) { // also while the peer is not heard or its service starts again: it may be healthy, and this node would come back deaf
+		return false
 	}
-	return now.Sub(since) >= settingsWait
+	return ((p.OnLink || p.OnSecond) && p.Role == Active) || now.Sub(since) >= settingsWait
 }
 
-// hearsAfter says whether the node will still hear the peer it hears now once it has started again on the settings that wait: on a path whose addresses stay. One that
-// does not takes its healthy peer for dead and powers it off.
+// hearsAfter says whether the node will still hear its peer once it has started again on the settings that wait: no path changes, or it hears it now on the one that
+// stays. A node that does not takes its healthy peer for dead and powers it off.
 func (n *Node) hearsAfter(p Peer) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -239,17 +239,19 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	}
 	why := n.setWhy
 	switch {
+	case !seen && (n.setLink || n.setSecond):
+		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back; do not restart osbc-ha while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off, systemctl restart osbc-ha takes them at once"
 	case !seen:
 		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
 	case (n.setLink && n.setSecond) || (n.setLink && !p.OnSecond) || (n.setSecond && !p.OnLink):
-		why = errSettingsPaths.Error()
+		why = errSettingsPaths.Error() + "; bring the other path back, or change one of the two back, and do not restart osbc-ha before"
 	case n.setFailed != "":
 		why = n.setFailure.Error()
 	case why == "":
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
 	}
-	if n.setLink != n.setSecond && seen {
-		why += "; when both nodes have their new addresses, systemctl restart osbc-ha on the standby, and then on the other node, takes them at once"
+	if (n.setLink && !n.setSecond && p.OnSecond) || (n.setSecond && !n.setLink && p.OnLink) {
+		why += "; when the new addresses are committed on both nodes and the standby holds the shared configuration of the active node, systemctl restart osbc-ha on the standby, and then on the other node, takes them at once"
 	}
 	return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
 }

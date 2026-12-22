@@ -651,3 +651,68 @@ func TestTheReleaseOfAHandOverHasALimit(t *testing.T) {
 		t.Fatalf("%+v, limited %v", r.n.State(), v.limited)
 	}
 }
+
+// A change that a standby may not take now waits as long as it must. When the active peer is not heard for a moment, or its service starts again, that is no reason to
+// start again deaf: the network comes back, and this node would power off a healthy peer that it does not hear.
+func TestAChangeOfThePathsThatWaitsIsNotTakenWhenThePeerIsLost(t *testing.T) {
+	link := RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+	second := RuntimePath{Local: netip.MustParseAddr("10.0.1.5"), Peer: netip.MustParseAddr("10.0.1.6")}
+	both, one := settingsRuntime(), settingsRuntime()
+	both.Link, both.Second, one.Link = link, second, link
+	notReady := seenStandby()
+	notReady.Ready = false
+	for _, c := range []struct {
+		name  string
+		rt    Runtime
+		other bool // the second path is up while the change waits
+		then  Peer
+	}{
+		{"both paths, nobody heard", both, true, Peer{}},
+		{"both paths, the peer's service starts again", both, true, notReady},
+		{"the link with the second path down, nobody heard", one, false, Peer{}},
+	} {
+		r, s, path := settingsRig(t)
+		r.peers.p = seenStandby()
+		r.peers.p.Role, r.peers.p.Term, r.peers.p.OnSecond = Active, 5, c.other
+		r.settle()
+		writeSettings(t, path, c.rt)
+		for i := 0; i < 60; i++ {
+			if r.look(s, time.Second) {
+				t.Fatalf("%s: started again with an active peer", c.name)
+			}
+		}
+		r.gw, r.peers.p = false, c.then
+		for i := 0; i < 60; i++ {
+			if r.look(s, time.Second) {
+				t.Fatalf("%s: started again deaf after %d s", c.name, i)
+			}
+		}
+	}
+}
+
+// The alarm tells the operator to start the service again only where that is safe.
+func TestTheAlarmOffersARestartOnNewPathsOnlyWhenTheOtherPathIsUp(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		peer func(*Peer)
+		want string
+		not  string
+	}{
+		{"the other path up", func(*Peer) {}, "systemctl restart osbc-ha on the standby, and then", "do not restart"},
+		{"the other path down", func(p *Peer) { p.OnSecond = false }, "do not restart osbc-ha", "systemctl"},
+		{"nobody heard", func(p *Peer) { *p = Peer{} }, "only if the peer is known to be off, systemctl restart osbc-ha", "on the standby, and then"},
+	} {
+		r, s, path := settingsRig(t)
+		r.makeActive(t)
+		rt := settingsRuntime()
+		rt.Link = RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+		writeSettings(t, path, rt)
+		c.peer(&r.peers.p)
+		for i := 0; i < 310; i++ {
+			r.look(s, time.Second)
+		}
+		if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, c.want) || strings.Contains(d, c.not) {
+			t.Errorf("%s: %q", c.name, d)
+		}
+	}
+}
