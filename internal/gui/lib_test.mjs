@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, CDR_RANGES } from './assets/ui/lib.js';
+import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
@@ -1445,10 +1445,10 @@ test('the cursor stack keeps the pages that were left and never changes the list
 });
 
 test('the rows of a reply are the records that are objects with an id, and nothing else', () => {
-  assert.deepEqual(cdrRows({ cdrs: [{ id: 'a' }, null, 5, { x: 1 }, { id: 'b' }] }).map(r => r.id), ['a', 'b']);
+  assert.deepEqual(cdrRows({ records: [{ id: 'a' }, null, 5, { x: 1 }, { id: 'b' }] }).map(r => r.id), ['a', 'b']);
   assert.deepEqual(cdrRows(null), []);
-  assert.deepEqual(cdrRows({ cdrs: 'x' }), []);
-  assert.equal(cdrRows({ cdrs: new Array(1000).fill({ id: 'a' }) }).length, 200);
+  assert.deepEqual(cdrRows({ records: 'x' }), []);
+  assert.equal(cdrRows({ records: new Array(1000).fill({ id: 'a' }) }).length, 200);
 });
 
 test('the search index has the call history page and its filters, only for those who may read it', () => {
@@ -1457,4 +1457,11 @@ test('the search index has the call history page and its filters, only for those
   assert.ok(search(withCdr, 'cdr', 10).some(r => r.page === 'calls'));
   assert.ok(search(withCdr, 'end cause', 10).some(r => r.page === 'calls'));
   assert.ok(!search(sidx(ALL_PERMS), 'call history', 10).some(r => r.page === 'calls'));
+});
+
+test('the list of the API holds its records under "records", and the note says only what is wrong', () => {
+  assert.deepEqual(cdrRows({ records: [{ id: 'a' }, { id: 'b' }] }).map(r => r.id), ['a', 'b']);
+  assert.equal(cdrNote({ records: [], peer: true, partial: false, masked: false }), ''); // a pair that is read whole is not a warning (peer is a flag, not text)
+  assert.match(cdrNote({ records: [], peer: true, partial: true }), /incomplete/);
+  assert.equal(cdrNote(null), '');
 });

@@ -1664,7 +1664,12 @@ export function cursorPop(stack) {
 }
 
 // The records of a reply that can be shown: objects with an id, at most the largest page.
+// The one warning the list can carry: lines of the store that were not records were left out. (peer is only a flag: the copy of the other node's records was read too.)
+export function cdrNote(body) {
+  return isObj(body) && body.partial === true ? 'Part of the history could not be read: the list may be incomplete.' : '';
+}
+
 export function cdrRows(body) {
-  const l = isObj(body) ? listOf(body.cdrs) : [];
+  const l = isObj(body) ? listOf(body.records) : [];
   return l.filter(r => isObj(r) && typeof r.id === 'string' && r.id !== '').slice(0, CDR_LIMIT_MAX);
 }

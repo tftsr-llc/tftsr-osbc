@@ -3,7 +3,7 @@
 // Every value is shown as text (plain, h); a record from a newer service with a value this page does not know is shown as it is, as text.
 import { h, table, download } from './dom.js';
 import { refreshNow } from './pair.js';
-import { cdrCause, cdrDirection, cdrDuration, cdrTrunkOf, cdrQuery, cdrExportName, cdrRows, cursorPush, cursorPop, CDR_RANGES, CDR_CAUSES, errorText, formatTime, listOf, plain, recordingsPlace } from './lib.js';
+import { cdrCause, cdrDirection, cdrDuration, cdrTrunkOf, cdrQuery, cdrExportName, cdrRows, cdrNote, cursorPush, cursorPop, CDR_RANGES, CDR_CAUSES, errorText, formatTime, listOf, plain, recordingsPlace } from './lib.js';
 
 const REFRESH_MS = 10000;
 
@@ -176,8 +176,8 @@ export async function callsView(ctx) {
       return tr;
     });
     list.replaceChildren(table(['Date/Time', 'Calling number', 'Called number', 'Direction', 'Trunk', 'Duration', 'Result / end cause'], trs, filtered ? 'No calls match these filters.' : 'No calls have been recorded yet.'));
-    const peer = plain(r.body.peer, 300);
-    if (peer || r.body.partial === true) list.prepend(h('p', { class: 'notice warn', role: 'status' }, peer || 'Part of the history could not be read: the list may be incomplete.'));
+    const note = cdrNote(r.body);
+    if (note) list.prepend(h('p', { class: 'notice warn', role: 'status' }, note));
     status.textContent = `Showing ${rows.length} call${rows.length === 1 ? '' : 's'}${state.stack.length ? ` (page ${state.stack.length + 1})` : ''}`;
     newer.disabled = state.stack.length === 0 && !state.cursor;
     older.disabled = state.next === '';
