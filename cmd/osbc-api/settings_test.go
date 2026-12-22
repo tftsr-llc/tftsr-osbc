@@ -97,3 +97,22 @@ func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
 		t.Error("an active node is not the standby")
 	}
 }
+
+func TestAChangeOfAPathWaitsForTheLastOneButNeverForAServiceThatDoesNotAnswer(t *testing.T) {
+	run, to := config.Config{Listen: config.Listen{Address: "run"}}, config.Config{Listen: config.Listen{Address: "to"}}
+	for name, x := range map[string]struct {
+		on  string // which one the service runs on
+		err error
+		ok  bool
+	}{
+		"it runs on the last one":                      {"run", nil, true},
+		"back to the addresses it runs on":             {"to", nil, true},
+		"it runs on others":                            {"", nil, false},
+		"it does not answer: a wrong address stops it": {"", errors.New("no socket"), true},
+	} {
+		err := pathsReady(func(c config.Config) (bool, error) { return c.Listen.Address == x.on, x.err }, run, to)
+		if (err == nil) != x.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

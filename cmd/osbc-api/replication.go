@@ -70,6 +70,18 @@ func newStandbyGate(role func() (string, error)) func() bool {
 	}
 }
 
+// pathsReady says why the addresses of a heartbeat path may not change yet from run to to: the HA service of this node still runs on others than run, so with this
+// change both paths could be other ones for it. Back to what it runs on is always allowed, and so is any change when it does not answer: a wrong address can be what
+// keeps it from starting.
+func pathsReady(runsOn func(config.Config) (bool, error), run, to config.Config) error {
+	for _, c := range []config.Config{run, to} {
+		if ok, err := runsOn(c); ok || err != nil {
+			return nil //nolint:nilerr // see above
+		}
+	}
+	return errors.New("the HA service of this node has not taken the last change of the ha section yet: wait until it has, or go back to the configuration before that change first (the alarm ha.settings.pending gives the reason if it waits long)")
+}
+
 // roleMemory is how long a node that said it is the standby is taken for one when its role is not known: its HA service starts again (to take new settings, after a
 // hand-over), and a change of the shared configuration made in those seconds would be lost to the active node's.
 const roleMemory = 30 * time.Second
@@ -335,16 +347,20 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
-		cs.SetHASettingsCheck(func(run config.Config) error {
-			rt, err := ha.RuntimeFrom(run)
+		runsOn := func(c config.Config) (bool, error) {
+			rt, err := ha.RuntimeFrom(c)
 			if err != nil {
-				return err
+				return false, err
 			}
 			sum, err := rt.Sum()
 			if err != nil {
-				return err
+				return false, err
 			}
-			runs, err := ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
+			return ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
+		}
+		cs.SetHAPathCheck(func(run, to config.Config) error { return pathsReady(runsOn, run, to) })
+		cs.SetHASettingsCheck(func(run config.Config) error {
+			runs, err := runsOn(run)
 			if err != nil {
 				return errors.New("the HA service of this node did not say which settings it runs on")
 			}
