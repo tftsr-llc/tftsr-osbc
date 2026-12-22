@@ -277,6 +277,157 @@ export function upgradeReadiness(version, maintenance, alarms) {
   return { ready: problems.length === 0, problems };
 }
 
+// ---- Grafana (the Dashboards tab of the Metrics page)
+
+export const METRICS_TABS = [['metrics', 'Metrics'], ['dashboards', 'Dashboards']];
+
+const GRAFANA_CHARS = /^[A-Za-z0-9.:/[\]_~-]+$/;
+const GRAFANA_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const GRAFANA_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+const DASHBOARD_UID = /^[a-z0-9-]{1,40}$/;
+
+// The address of a Grafana as a base (with its path, no trailing slash) and an origin (scheme, host, port): the same rules as the configuration's (https, or http
+// for this machine only; no credentials, query, fragment, escape or wildcard), checked again here because the address ends up in a frame. null when it is not plain.
+function parseGrafana(url) {
+  if (typeof url !== 'string' || url.length > 255 || !GRAFANA_CHARS.test(url)) return null;
+  const m = /^(https|http):\/\/([^/]*)((?:\/.*)?)$/.exec(url);
+  if (!m) return null;
+  const [, scheme, authority, rawPath] = m;
+  let host = authority;
+  let port = '';
+  let v6 = false;
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end < 0) return null;
+    host = authority.slice(1, end);
+    const after = authority.slice(end + 1);
+    if (after !== '') {
+      if (!/^:[1-9][0-9]{0,4}$/.test(after)) return null;
+      port = after.slice(1);
+    }
+    if (!/^[0-9a-fA-F:]+$/.test(host) || !host.includes(':')) return null;
+    try { host = new URL(`http://[${host}]/`).hostname.slice(1, -1); } catch { return null; }
+    if (host === '::' || /^ff/i.test(host) || host.includes('.')) return null; // unspecified, multicast, v4-mapped
+    v6 = true;
+  } else {
+    const parts = authority.split(':');
+    if (parts.length > 2) return null;
+    host = parts[0];
+    if (parts.length === 2) {
+      if (!/^[1-9][0-9]{0,4}$/.test(parts[1])) return null;
+      port = parts[1];
+    }
+    host = host.toLowerCase();
+    if (/^[0-9]+(\.[0-9]+){3}$/.test(host)) {
+      const o = host.split('.').map(Number);
+      if (o.some(n => n > 255) || o.every(n => n === 0) || (o[0] >= 224 && o[0] <= 239)) return null;
+    } else {
+      if (host.length > 253 || !GRAFANA_NAME.test(host)) return null;
+      const last = host.split('.').pop();
+      if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) return null;
+    }
+  }
+  if (port !== '' && !(Number(port) >= 1 && Number(port) <= 65535)) return null;
+  if (scheme === 'http') {
+    const loopback = host === 'localhost' || /^127(\.[0-9]+){3}$/.test(host) || host === '::1';
+    if (!loopback) return null;
+  }
+  let path = rawPath === '/' ? '' : rawPath.replace(/\/$/, '');
+  if (path !== '' && path.slice(1).split('/').some(seg => seg === '.' || seg === '..' || !GRAFANA_SEGMENT.test(seg))) return null;
+  const origin = `${scheme}://${v6 ? `[${host}]` : host}${port ? `:${port}` : ''}`;
+  return { base: origin + path, origin };
+}
+
+export const grafanaBase = url => { const g = parseGrafana(url); return g ? g.base : ''; };
+export const grafanaOrigin = url => { const g = parseGrafana(url); return g ? g.origin : ''; };
+
+// Whether a Grafana is on the origin of this page. The frame is sandboxed with allow-scripts and allow-same-origin, which only holds while the Grafana is another origin:
+// a framed page of this origin could take the sandbox off itself. What is not plain, and a page origin that is not known, count as the same: not to be framed.
+export function grafanaSameOrigin(base, pageOrigin) {
+  const o = grafanaOrigin(base);
+  if (!o || typeof pageOrigin !== 'string' || !/^https?:\/\/[^/]+$/.test(pageOrigin)) return true;
+  const canon = x => x.replace(/^(https):\/\/(.*):443$/, '$1://$2').replace(/^(http):\/\/(.*):80$/, '$1://$2').toLowerCase();
+  return canon(o) === canon(pageOrigin);
+}
+
+// The only address that goes into the frame: what grafanaFrameUrl makes.
+export function frameSrcOk(src) {
+  const m = typeof src === 'string' ? /^(.*)\/d\/[a-z0-9-]{1,40}\?kiosk&theme=(?:light|dark)$/.exec(src) : null;
+  return Boolean(m) && grafanaBase(m[1]) === m[1];
+}
+
+// The theme of the frame follows the page: the one picked in the header (data-theme), else what the system prefers.
+export function grafanaTheme(attr, prefersDark) {
+  if (attr === 'light' || attr === 'dark') return attr;
+  return prefersDark ? 'dark' : 'light';
+}
+
+// The address of one dashboard in kiosk mode (Grafana's /d/<uid>), or '' for a base or a uid that is not plain. The uid is one of the shipped ones: lower-case letters,
+// digits and dashes, which need no escape.
+export function grafanaFrameUrl(base, uid, theme) {
+  const b = grafanaBase(base);
+  if (!b || typeof uid !== 'string' || !DASHBOARD_UID.test(uid)) return '';
+  return `${b}/d/${uid}?kiosk&theme=${theme === 'light' ? 'light' : 'dark'}`;
+}
+
+// The answer of GET /v1/dashboards, read with care: only a plain address, and only dashboards with a plain uid (once each), at most 50, with their texts as text.
+export function cleanDashboards(body) {
+  const out = { grafana: '', dashboards: [] };
+  if (!body || typeof body !== 'object') return out;
+  out.grafana = grafanaBase(body.grafana_url);
+  if (!Array.isArray(body.dashboards)) return out;
+  const seen = new Set();
+  for (const d of body.dashboards) {
+    if (out.dashboards.length >= 50) break;
+    if (!d || typeof d !== 'object' || typeof d.uid !== 'string' || !DASHBOARD_UID.test(d.uid) || seen.has(d.uid)) continue;
+    seen.add(d.uid);
+    out.dashboards.push({ uid: d.uid, title: (typeof d.title === 'string' && plain(d.title, 100)) || d.uid, description: typeof d.description === 'string' ? plain(d.description, 300) : '' });
+  }
+  return out;
+}
+
+// The dashboard to show: the one that was picked when it is still offered, else the first, else none.
+export function pickDashboard(list, saved) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list.some(d => d.uid === saved) ? saved : list[0].uid;
+}
+
+// This SBC as a scrape target, from the host the page was opened at (name, IPv4 or [IPv6], with an optional port); '' when it is not plain.
+export function hostForScrape(host) {
+  if (typeof host !== 'string' || host.length > 253) return '';
+  return /^(?:[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$/.test(host) ? host : '';
+}
+
+// The job that makes Prometheus scrape this SBC (GET /v1/metrics, over the management plane's TLS, with an API token of the viewer role kept in a file).
+// Nothing that was typed into an address bar reaches the text unless it is a plain host.
+export function scrapeJob(host) {
+  const good = hostForScrape(host);
+  const target = good || '<this-sbc>:8443';
+  const name = !good ? '<this-sbc>' : good.startsWith('[') ? good.slice(1, good.indexOf(']')) : good.replace(/:[0-9]+$/, '');
+  return [
+    'scrape_configs:',
+    '  - job_name: osbc',
+    '    scheme: https',
+    '    metrics_path: /v1/metrics',
+    '    authorization:',
+    '      type: Bearer',
+    '      credentials_file: /etc/prometheus/osbc.token',
+    '    tls_config:',
+    '      ca_file: /etc/prometheus/osbc-ca.pem',
+    `      server_name: ${name}`,
+    '    static_configs:',
+    `      - targets: ["${target}"]`,
+  ].join('\n');
+}
+
+// What it takes to see the dashboards in this page, in order.
+export const GRAFANA_SETUP = [
+  'Run a Grafana (version 10 or later) with a Prometheus data source, and add the scrape job below to the Prometheus that feeds it. Make the token for it on the Users and tokens page (the viewer role) and keep it in the file the job names.',
+  'Download the dashboards below and import each one in Grafana (Dashboards, New, Import, Upload JSON file). When it asks for DS_PROMETHEUS, pick your Prometheus data source. The uid of each stays as it is, so this page finds it.',
+  'In the configuration of Grafana set allow_embedding = true, so that it may be shown in a frame, and let this browser see it: sign in to Grafana in this browser, or allow anonymous viewing. A Grafana on another address needs cookie_samesite = none, which needs https.',
+  'Set monitoring.grafana_url in the Configuration (Edit, Monitoring) to the address of your Grafana and commit it. This tab then shows the dashboards here. This page may frame that one address and no other.',
+];
+
 // ---- metrics (the Prometheus text of GET /v1/metrics)
 
 const MAX_FAMILIES = 2000;
@@ -1159,6 +1310,8 @@ const SECTIONS = [
   { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
   { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },
   { page: 'sso', title: 'LDAP and Active Directory', help: 'Sign in with a directory account: server, bind user, password file, search base and group to role mapping.', heading: 'LDAP and Active Directory' },
+  { page: 'metrics', title: 'Prometheus scrape job', help: 'The job to add to Prometheus so that it scrapes this SBC, for the Grafana dashboards.', heading: 'Prometheus scrape job', tab: 'dashboards' },
+  { page: 'metrics', title: 'Download the Grafana dashboards', help: 'The prebuilt dashboards as JSON files to import into Grafana.', heading: 'Download the dashboards', tab: 'dashboards' },
   { page: 'account', title: 'Change the password', help: 'Change the password of the account you are signed in with.', heading: 'Password', act: true },
 ];
 const TAB_ENTRIES = [
@@ -1167,8 +1320,12 @@ const TAB_ENTRIES = [
   ['history', 'History', 'Earlier committed versions of the configuration. Roll back to one.'],
   ['transfer', 'Export and import', 'Download the configuration as a file or load one from a file.'],
 ];
+const METRICS_TAB_ENTRIES = [
+  ['metrics', 'Metrics table', 'The Prometheus metrics of the services as a table that can be filtered by name or label: counters and gauges.'],
+  ['dashboards', 'Dashboards (Grafana)', 'Prebuilt Grafana dashboards of the SBC: overview, calls and capacity, signalling and media relay, alarms and the pair. Shown here from your Grafana, or downloaded to import.'],
+];
 const PAGE_HELP = {
-  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services.',
+  dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the Grafana dashboards.',
   config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
   upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
   sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
@@ -1186,7 +1343,10 @@ export function buildIndex(pages, schema, permissions) {
     add({ kind: 'page', title: plain(p.title, 80), crumbs: [], help: PAGE_HELP[p.id] || '', key: p.id, page: p.id });
   }
   for (const s of SECTIONS) {
-    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act) });
+    if (shown.has(s.page) && (!s.needs || held.includes(s.needs))) add({ kind: s.act ? 'action' : 'section', title: s.title, crumbs: [PAGES.find(p => p.id === s.page).title], help: s.help, key: '', page: s.page, heading: s.heading, act: Boolean(s.act), tab: s.tab });
+  }
+  if (shown.has('metrics')) {
+    for (const [tab, title, help] of METRICS_TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Metrics'], help, key: '', page: 'metrics', tab });
   }
   if (shown.has('config')) {
     for (const [tab, title, help] of TAB_ENTRIES) add({ kind: 'tab', title, crumbs: ['Configuration'], help, key: '', page: 'config', tab });

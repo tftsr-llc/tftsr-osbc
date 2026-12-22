@@ -18,7 +18,9 @@ import (
 // Text is a response that is plain text, not JSON (the metrics): its own content type and the bytes as they are.
 type Text struct {
 	ContentType string
-	Body        []byte
+	// Filename, when set, is the name a browser saves the body under (Content-Disposition: attachment). It is a name the service made, never one a caller gave.
+	Filename string
+	Body     []byte
 }
 
 // promContentType is the content type of the Prometheus text exposition format, version 0.0.4.
@@ -337,6 +339,22 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 			}
 			p.family("osbc_signalling_counters_available", "gauge", "1 while the counters of the signalling service could be read.")
 			p.sample("osbc_signalling_counters_available", b2i(st.CountersOK))
+			if st.Dialogs != nil && st.Dialogs.Count >= 0 && now.Sub(st.Dialogs.Time) <= sigstatus.MaxDialogsAge {
+				p.family("osbc_calls_up", "gauge", "Calls that are up, from the last listing of the dialogs (left out when that listing is old).")
+				p.sample("osbc_calls_up", int64(st.Dialogs.Count))
+			}
+			if st.Maintenance != nil {
+				p.family("osbc_signalling_quiesced", "gauge", "1 while the signalling service refuses new calls (a quiesce), 0 while it takes them.")
+				p.sample("osbc_signalling_quiesced", b2i(*st.Maintenance != 0))
+			}
+			if st.Shmem != nil {
+				p.family("osbc_signalling_memory_used_percent", "gauge", "The share of the signalling service's shared memory in use (at 100 calls fail).")
+				p.sample("osbc_signalling_memory_used_percent", int64(st.Shmem.Percent))
+			}
+			if st.Ports != nil {
+				p.family("osbc_media_relay_ports_used_percent", "gauge", "The share of the media relay's ports that are bound.")
+				p.sample("osbc_media_relay_ports_used_percent", int64(st.Ports.Percent))
+			}
 			if st.CountersOK {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
 				kinds := make([]string, 0, len(st.Counters))
@@ -370,9 +388,31 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 			}
 		}
 	}
+	s.haMetrics(&p)
 	s.i3Metrics(&p)
 	s.msrpMetrics(&p)
 	return &p
+}
+
+// haMetrics adds the place of this node in its pair, for a node that is in one: what the HA service has not said is left out, not shown as a zero.
+func (s *Server) haMetrics(p *prom) {
+	if s.deps.HAInfo == nil {
+		return
+	}
+	info := s.deps.HAInfo()
+	if !info.Configured || (info.Role != "active" && info.Role != "standby") {
+		return
+	}
+	p.family("osbc_ha_active", "gauge", "1 while this node is the active node of its pair, 0 while it is the standby.")
+	p.sample("osbc_ha_active", b2i(info.Role == "active"))
+	p.family("osbc_ha_term", "gauge", "The term this node has in its pair (it grows with each change of the active node).")
+	p.sample("osbc_ha_term", u2i(info.Term))
+	if info.Pair != nil && len(info.Pair.Peer.Paths) > 0 {
+		p.family("osbc_ha_peer_path_up", "gauge", "1 while heartbeats of the peer arrive on the path (link: the HA link, second: the management network).")
+		for _, pp := range info.Pair.Peer.Paths {
+			p.sample("osbc_ha_peer_path_up", b2i(pp.Up), "path", pp.Name)
+		}
+	}
 }
 
 // lostMetrics adds the metrics of the LoST sidecar from its block of the status: only on a host that has one, and only what was read. The outcome is

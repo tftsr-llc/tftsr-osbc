@@ -881,6 +881,14 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "How long the host keeps its journal. Absent means the default of 30 days.",
 		Example: `{"retention_days": 30}`,
 	},
+	"monitoring": {
+		Help:    "Where the operator's monitoring is, for the management interface only: it changes nothing about calls. Absent means none.",
+		Example: `{"grafana_url": "https://grafana.example.com:3000"}`,
+	},
+	"monitoring.grafana_url": {
+		Help:    "The address of the Grafana that shows the prebuilt dashboards on the Metrics page (Dashboards): https, or http only for localhost, 127.0.0.1 and ::1; a host, an optional port and an optional path prefix. No credentials, query or fragment. The management page may frame this one origin and no other. Grafana must allow embedding (allow_embedding = true). Empty shows the setup help and the downloads instead.",
+		Example: `"https://grafana.example.com:3000"`,
+	},
 	"logging.retention_days": {
 		Help:    "The age in days at which old journal entries are removed, 7 to 3650. 0 means 30. The journal's size limits apply as well, and whichever is reached first removes the oldest entries.",
 		Example: `30`,

@@ -51,6 +51,13 @@ scrape_configs:
 | `osbc_signalling_up` | gauge | | 1 while the signalling service runs |
 | `osbc_signalling_restarts_total` | counter | | restarts systemd made of the signalling service |
 | `osbc_media_relay_up` | gauge | | 1 while the media relay of this host runs (only when there is one) |
+| `osbc_calls_up` | gauge | | calls that are up, from the last listing of the dialogs (left out while that listing is older than 90 s) |
+| `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
+| `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
+| `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |
+| `osbc_ha_active` | gauge | | 1 while this node is the active node of its pair, 0 while it is the standby (only on a node of a pair whose role is known) |
+| `osbc_ha_term` | gauge | | the term this node has in its pair: it grows with each change of the active node (only with `osbc_ha_active`) |
+| `osbc_ha_peer_path_up` | gauge | `path` | 1 while heartbeats of the peer arrive on the path: `link` (the HA link) or `second` (the management network) (only with `osbc_ha_active`) |
 | `osbc_signalling_counters_available` | gauge | | 1 while the counters could be read |
 | `osbc_signalling_events_total` | counter | `kind` | counters of the signalling service: `cac_refused`, `license_refused`, `license_refused_emergency`, `cps_refused`, `rate_refused_source`, `rate_refused_global`, `tls_gate_refused`, `cac_refused_emergency`, `emergency_refused_cap`, `emergency_refused_source`, `emergency_guarantee_refused` (a call to 911 from a trusted source over the bound the guarantee has of its own), `tls_gate_refused_emergency` (refusals of emergency calls) and `emergency_admitted` (emergency calls let through: not a fault), `cac_exceeded_emergency` (a call to 911 let through over a trunk's `max_calls`: not a fault, but a reason to look at the cap), `preempt_early` and `preempt_established` (a regular call ended for an emergency call, the second counted when its BYE is sent: not a fault) and `preempt_failed` (an emergency call that no call could make room for) and `preempt_lastresort` (a call with a strong marker from a source that may not mark, ended because no ordinary call was left; a forged marker can cause it, so watch the rate) and `preempt_unregistered` (a regular call left out of the list of calls that may be ended, because no free number was found: it cannot be ended for an emergency call) and the like; they restart from zero with the service |
 | `osbc_tls_trunk_addresses_verified` | gauge | `trunk` | addresses of a TLS trunk that showed a certificate naming it (0: none) |
@@ -279,6 +286,18 @@ groups:
 ```
 
 ## Grafana
+
+### The prebuilt dashboards
+
+Five dashboards are built into the program (`internal/dashboards/files`, not editable at run time): **overview and health** (`osbc-overview`), **calls and capacity** (`osbc-calls`: calls up against the sessions the license allows, the calls refused and why, the memory and the ports calls use), **signalling and media relay** (`osbc-signalling`), **alarms** (`osbc-alarms`) and **the HA pair** (`osbc-ha`: who is active, the term, the heartbeat paths). Download them from the management interface (Metrics, Dashboards) or with `GET /v1/dashboards/{uid}` (`status.read`), and import each into Grafana (Dashboards, New, Import, Upload JSON file); pick the Prometheus data source that scrapes the SBC when it asks for `DS_PROMETHEUS`. The uids are fixed, so a later import of a newer file replaces the dashboard. A variable **SBC node** (the `instance` label) filters one node of a pair.
+
+They are made only of the metrics in the table above; a test fails when a query asks for a metric the exporter does not declare, when `rate()` or `increase()` is asked of a gauge, or when a counter kind is not in this manual. **There is no counter of calls offered or accepted** (a calls-per-second rate cannot be drawn): the dashboards show the calls that are up and the refusals per second by reason.
+
+### Grafana dashboards in the management interface
+
+The Dashboards tab of the Metrics page shows them in a frame when `monitoring.grafana_url` is set ([CONFIG.md](CONFIG.md#monitoring-wheres-the-operators-grafana-is)). Grafana must allow being framed (`allow_embedding = true` in `grafana.ini`), and the browser must be able to see it: sign in to Grafana in the same browser, or allow anonymous viewing with the Viewer role. When Grafana is on another site than the management page, its session cookie needs `cookie_samesite = none` (and https), or the frame shows Grafana's sign-in page. Prometheus must scrape this SBC with the job given above (the tab prints it for this SBC); the data source of the imported dashboards is the one that does.
+
+### The older single dashboard
 
 Import `docs/grafana/osbc-dashboard.json` (Dashboards, Import) and pick the Prometheus data source that scrapes the SBC. It shows the alarms
 (counts, the active ones, by severity), the state of the signalling service and the media relay, the refused calls, the verified addresses of the

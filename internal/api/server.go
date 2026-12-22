@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,6 +149,9 @@ type ErrorBody struct {
 	Error Error `json:"error"`
 }
 
+// safeFilename is what a download may be named: the service names its own files, and a name outside this is not offered.
+var safeFilename = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
 // Deps is what the server needs.
 type Deps struct {
 	Auth     *auth.Store
@@ -198,6 +202,9 @@ type Deps struct {
 	// MSRP, when set, gives the status of the MSRP relay and whether the running configuration has one: the msrp.* alarms and metrics.
 	MSRP      func() (st msrp.Status, configured bool, err error)
 	TLSTrunks func() []string
+	// GrafanaURL, when set, gives monitoring.grafana_url of the running configuration (empty when there is none): the dashboards route says it, so that the page knows where the
+	// Grafana is. It is checked again before it is given on.
+	GrafanaURL func() string
 	// CRL, when set, says which TLS contexts of the running configuration have addresses for revocation lists, and Reapply makes the running configuration
 	// live again (with the lists that are good now): see crlalarm.go.
 	CRLContexts func() []string
@@ -425,7 +432,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -894,6 +901,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 		}
 		if t, ok := res.(Text); ok {
 			w.Header().Set("Content-Type", t.ContentType)
+			if t.Filename != "" && safeFilename.MatchString(t.Filename) {
+				w.Header().Set("Content-Disposition", `attachment; filename="`+t.Filename+`"`)
+			}
 			w.WriteHeader(status)
 			_, _ = w.Write(t.Body)
 			return

@@ -77,6 +77,8 @@ type Config struct {
 	HA *HA `json:"ha,omitempty"`
 	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
 	Logging *Logging `json:"logging,omitempty"`
+	// Monitoring tells the management interface where the operator's Grafana is (monitoring.go). Nil means none.
+	Monitoring *Monitoring `json:"monitoring,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -552,6 +554,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Logging.validate(); err != nil {
+		return err
+	}
+	if err := c.Monitoring.validate(); err != nil {
 		return err
 	}
 	if err := c.Security.validate(c.Listen.All()); err != nil {

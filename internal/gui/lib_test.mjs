@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX } from './assets/ui/lib.js';
+import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
 test('the pages a user sees follow the permissions of the role', () => {
   assert.deepEqual(pagesFor(['status.read']).map(p => p.id), ['dashboard', 'alarms', 'metrics', 'account']);
@@ -1100,4 +1101,128 @@ test('the deepest key of a chain the page has is the one to go to', () => {
   assert.equal(deepestPresent(chain, k => k === 'trunks[]'), null); // a child without its parent is not on the path
   assert.equal(deepestPresent(chain, () => false), null);
   assert.equal(deepestPresent([], () => true), null);
+});
+
+// ---- Grafana: the address, the frame and the setup help
+
+test('the address of a Grafana is https, or http for this machine only, and plain', () => {
+  assert.equal(grafanaBase('https://grafana.example.com'), 'https://grafana.example.com');
+  assert.equal(grafanaBase('https://Grafana.example.com:3000/grafana/'), 'https://grafana.example.com:3000/grafana');
+  assert.equal(grafanaOrigin('https://grafana.example.com:3000/grafana'), 'https://grafana.example.com:3000');
+  assert.equal(grafanaOrigin('http://localhost:3000'), 'http://localhost:3000');
+  assert.equal(grafanaOrigin('http://127.0.0.1:3000/g'), 'http://127.0.0.1:3000');
+  assert.equal(grafanaOrigin('http://[::1]:3000'), 'http://[::1]:3000');
+  assert.equal(grafanaOrigin('https://[2001:db8::5]:3000'), 'https://[2001:db8::5]:3000');
+  for (const bad of [
+    undefined, null, 42, '', ' ', 'grafana.example.com', '//grafana.example.com', 'http://grafana.example.com', 'http://10.0.0.5:3000', 'ftp://grafana.example.com',
+    'javascript:alert(1)', 'data:text/html,x', 'https://', 'https://user@grafana.example.com', 'https://user:pw@grafana.example.com', 'https://grafana.example.com?x=1',
+    'https://grafana.example.com/#x', 'https://grafana.example.com/%2e%2e/x', 'https://grafana.example.com/../x', 'https://grafana.example.com//x', 'https://grafana.example.com\\x',
+    'https://*.example.com', 'https://grafana.example.com; script-src *', 'https://grafana.example.com\n', 'https://grafana.example.com:0', 'https://grafana.example.com:70000',
+    'https://grafana.example.com:', 'https://grafana.example.com:08443', 'https://grafana.example.com:0443', 'http://[::1]:0080', 'https://gra_fana.example.com', 'https://0.0.0.0:3000', 'HTTPS://grafana.example.com', 'https://' + 'a'.repeat(300) + '.example.com',
+    'https://grafana.example.com/' + 'a'.repeat(300), 'https://grafana.example.com/"', "https://grafana.example.com/'",
+  ]) {
+    assert.equal(grafanaOrigin(bad), '', String(bad));
+    assert.equal(grafanaBase(bad), '', String(bad));
+  }
+});
+
+test('the address of a dashboard in the frame is made from the base, a uid and a theme, or not at all', () => {
+  assert.equal(grafanaFrameUrl('https://grafana.example.com', 'osbc-overview', 'dark'), 'https://grafana.example.com/d/osbc-overview?kiosk&theme=dark');
+  assert.equal(grafanaFrameUrl('https://grafana.example.com:3000/g/', 'osbc-ha', 'light'), 'https://grafana.example.com:3000/g/d/osbc-ha?kiosk&theme=light');
+  assert.equal(grafanaFrameUrl('http://localhost:3000', 'osbc-calls', 'dark'), 'http://localhost:3000/d/osbc-calls?kiosk&theme=dark');
+  assert.equal(grafanaFrameUrl('https://grafana.example.com', 'osbc-overview', 'purple'), 'https://grafana.example.com/d/osbc-overview?kiosk&theme=dark'); // an unknown theme is the dark one
+  for (const uid of ['', 'a/b', '../x', 'OSBC', 'a b', 'a?b=c', 'a#b', 'a%2f', 'x'.repeat(41), undefined, null, 7, 'a&kiosk=0']) {
+    assert.equal(grafanaFrameUrl('https://grafana.example.com', uid, 'dark'), '', String(uid));
+  }
+  for (const base of ['', 'http://grafana.example.com', 'javascript:alert(1)', 'https://grafana.example.com?x', undefined]) {
+    assert.equal(grafanaFrameUrl(base, 'osbc-overview', 'dark'), '', String(base));
+  }
+});
+
+test('the frame follows the theme of the page: the one picked, else the one the system prefers', () => {
+  assert.equal(grafanaTheme('dark', false), 'dark');
+  assert.equal(grafanaTheme('light', true), 'light');
+  assert.equal(grafanaTheme(null, true), 'dark');
+  assert.equal(grafanaTheme(null, false), 'light');
+  assert.equal(grafanaTheme('whatever', false), 'light');
+});
+
+test('the list of dashboards that the service gives is read with care', () => {
+  const body = { grafana_url: 'https://grafana.example.com/g/', dashboards: [
+    { uid: 'osbc-overview', title: 'OSBC: overview', description: 'Is it working.', tags: ['osbc'] },
+    { uid: '../evil', title: 'x', description: 'y', tags: [] },
+    { uid: 'osbc-ha', title: 'A'.repeat(300), description: 7, tags: 'x' },
+    { uid: 'osbc-ha', title: 'again', description: '', tags: [] },
+    null, 'text', { title: 'no uid' },
+  ] };
+  const r = cleanDashboards(body);
+  assert.equal(r.grafana, 'https://grafana.example.com/g');
+  assert.deepEqual(r.dashboards.map(d => d.uid), ['osbc-overview', 'osbc-ha']);
+  assert.ok(r.dashboards[1].title.length <= 100);
+  assert.equal(r.dashboards[1].description, '');
+  assert.deepEqual(cleanDashboards({ grafana_url: 'http://remote.example.com', dashboards: [] }), { grafana: '', dashboards: [] }); // an address that is not plain is none
+  assert.deepEqual(cleanDashboards(null), { grafana: '', dashboards: [] });
+  assert.deepEqual(cleanDashboards({ dashboards: 'x' }), { grafana: '', dashboards: [] });
+  assert.equal(cleanDashboards({ dashboards: Array.from({ length: 500 }, (_, i) => ({ uid: `d${i}`, title: 't', description: '', tags: [] })) }).dashboards.length, 50);
+});
+
+test('the dashboard that was picked is remembered while it is still offered', () => {
+  const list = [{ uid: 'osbc-overview' }, { uid: 'osbc-calls' }];
+  assert.equal(pickDashboard(list, 'osbc-calls'), 'osbc-calls');
+  assert.equal(pickDashboard(list, 'osbc-gone'), 'osbc-overview');
+  assert.equal(pickDashboard(list, undefined), 'osbc-overview');
+  assert.equal(pickDashboard([], 'osbc-calls'), '');
+});
+
+test('the scrape job names this SBC, with the token and the CA in files and nothing secret in the text', () => {
+  const y = scrapeJob('sbc.example.com:8443');
+  for (const want of ['job_name: osbc', 'scheme: https', 'metrics_path: /v1/metrics', 'credentials_file: /etc/prometheus/osbc.token', 'ca_file: /etc/prometheus/osbc-ca.pem', 'server_name: sbc.example.com', 'targets: ["sbc.example.com:8443"]']) {
+    assert.ok(y.includes(want), want);
+  }
+  assert.ok(scrapeJob('[2001:db8::5]:8443').includes('targets: ["[2001:db8::5]:8443"]'));
+  assert.ok(scrapeJob('[2001:db8::5]:8443').includes('server_name: 2001:db8::5'));
+  assert.ok(scrapeJob('198.51.100.7').includes('targets: ["198.51.100.7"]'));
+  for (const bad of ['', undefined, 'a b', 'x"y', 'x\ny', 'a:b:c', 'host/path', 'host:99999x', '*', 'host;rm', 'a'.repeat(300)]) {
+    assert.equal(hostForScrape(bad), '', String(bad));
+    assert.ok(scrapeJob(bad).includes('targets: ["<this-sbc>:8443"]'), String(bad)); // nothing that was typed into an address bar reaches the text
+  }
+  assert.ok(!/password|bearer [a-z0-9]/i.test(y.replace('type: Bearer', '')));
+});
+
+test('the Metrics page has two tabs, and the setup help names what Grafana needs', () => {
+  assert.deepEqual(METRICS_TABS, [['metrics', 'Metrics'], ['dashboards', 'Dashboards']]);
+  const all = GRAFANA_SETUP.join(' ');
+  for (const word of ['allow_embedding', 'monitoring', 'grafana_url', 'import', 'Prometheus']) assert.ok(all.includes(word), word);
+});
+
+test('the search finds the dashboards and goes to their tab', () => {
+  const index = buildIndex(pagesFor(['status.read']), null, ['status.read']);
+  const hit = search(index, 'grafana dashboards', 5)[0];
+  assert.ok(hit && /Dashboards/.test(hit.title), JSON.stringify(hit));
+  assert.deepEqual(pathToTarget(hit), { hash: '#/metrics', tab: 'dashboards', heading: '', action: false, chain: [] });
+  assert.equal(pathToTarget(search(index, 'prometheus metrics table', 5).find(e => e.tab === 'metrics')).tab, 'metrics');
+  assert.ok(search(index, 'scrape prometheus job', 5).some(e => e.page === 'metrics'));
+  assert.ok(search(buildIndex(pagesFor([]), null, []), 'grafana dashboards', 5).every(e => e.page !== 'metrics')); // a role without the status does not see the page
+});
+
+// The frame is sandboxed with allow-scripts and allow-same-origin, which is safe only while the Grafana is another origin than this page: on the same origin the framed page could
+// take the sandbox off itself. So such an address is not framed.
+test('a Grafana on the origin of this page is not framed', () => {
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:8443/grafana', 'https://sbc.example.com:8443'), true);
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:8443', 'https://sbc.example.com:8443'), true);
+  assert.equal(grafanaSameOrigin('https://grafana.example.com', 'https://sbc.example.com:8443'), false);
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:3000', 'https://sbc.example.com:8443'), false);
+  assert.equal(grafanaSameOrigin('http://sbc.example.com', 'https://sbc.example.com'), true); // not a plain address: not framed
+  assert.equal(grafanaSameOrigin('https://sbc.example.com:443', 'https://sbc.example.com'), true); // the default port is the same origin
+  assert.equal(grafanaSameOrigin('not an address', 'https://sbc.example.com'), true); // what is not plain is treated as unsafe
+  assert.equal(grafanaSameOrigin('https://grafana.example.com', ''), true); // an origin of the page that is not known is unsafe
+});
+
+test('only the address that the page makes is put in a frame', () => {
+  assert.equal(frameSrcOk('https://grafana.example.com/d/osbc-ha?kiosk&theme=dark'), true);
+  assert.equal(frameSrcOk('https://grafana.example.com:3000/g/d/osbc-ha?kiosk&theme=light'), true);
+  for (const bad of ['', 'javascript:alert(1)', 'https://grafana.example.com/d/osbc-ha?kiosk&theme=dark&x=1', 'https://grafana.example.com/d/OSBC?kiosk&theme=dark', 'http://grafana.example.com/d/osbc-ha?kiosk&theme=dark',
+    'https://grafana.example.com/d/osbc-ha', 'https://grafana.example.com/x?kiosk&theme=dark', '//grafana.example.com/d/osbc-ha?kiosk&theme=dark', 'https://u@grafana.example.com/d/osbc-ha?kiosk&theme=dark', undefined]) {
+    assert.equal(frameSrcOk(bad), false, String(bad));
+  }
 });
