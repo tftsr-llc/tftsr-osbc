@@ -124,7 +124,7 @@ function fieldFor(ctx, ch, f, id, set, redraw) {
   const state = () => {
     const st = channelFileState(input.value, f.fileKind, draft.files);
     const m = draft.msg.get(`${id}`);
-    return [st ? h('p', { class: `filestate ${st.level}` }, st.text) : null, m ? notice(m.kind, m.text) : null];
+    return [st ? h('p', { class: `filestate ${st.level}` }, st.text) : null, m ? notice(m.kind, m.text) : null].filter(Boolean);
   };
   const finish = (kind, text) => { draft.msg.set(`${id}`, { kind, text }); out.replaceChildren(...drawFile()); };
   const spec = { area: 'channels', kind: f.fileKind };
