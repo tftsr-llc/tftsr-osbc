@@ -102,7 +102,7 @@ func TestTheRecordingServiceIsInstalledInTheImage(t *testing.T) {
 
 func TestTheRecordingServiceIsSetUpByAUnitOfItsOwn(t *testing.T) {
 	apply := unitLines(readFile(t, "../sbc/osbc-apply.service"))
-	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec"] {
+	if !apply["SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr"] {
 		t.Error("the helper cannot give a file to the recording service's group")
 	}
 	for line := range apply {

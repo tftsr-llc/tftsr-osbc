@@ -1,0 +1,61 @@
+# Installed as /usr/lib/systemd/system/osbc-cdr.service. The call detail record service (docs/CDR.md): it reads the records the signalling service queues when a
+# call ends, writes them to /var/lib/osbc-cdr, and publishes a status the management service reads (a store that cannot be written is an alarm, never a reason to
+# stop a call). It holds the group of the signalling service (kamailio) for its control socket and nothing else of it. No network at all: a unix socket and its own
+# directory. The management service reads the directory through the group osbc-cdr and writes nothing there. Always on: records are made unless the cdr section
+# of the configuration switches them off, and a configuration file is not needed (the defaults hold).
+
+[Unit]
+Description=OSBC call detail record service
+Documentation=file:///usr/share/doc/osbc/CDR.md
+After=kamailio.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=osbc-cdr
+Group=osbc-cdr
+SupplementaryGroups=kamailio
+ExecStart=/usr/sbin/osbc-cdr run -state /var/lib/osbc-cdr -config /etc/osbc-cdr/osbc.json
+StateDirectory=osbc-cdr
+StateDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=2s
+LimitCORE=0
+LimitNOFILE=1024
+MemoryMax=256M
+TasksMax=128
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+MemoryDenyWriteExecute=yes
+# a unix socket only: no network at all
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
