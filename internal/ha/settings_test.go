@@ -752,6 +752,10 @@ func TestTheAlarmOffersNoRestartAfterAHandOverThatFailed(t *testing.T) {
 		if !paths {
 			continue
 		}
+		// the link carries the replication: the two nodes must reach each other on it before the standby can be asked again
+		if !strings.Contains(d, "on both nodes, wait until ha.replica.behind has cleared") || !strings.Contains(d, "on the standby first") {
+			t.Errorf("the link: %q", d)
+		}
 		// and it works
 		writeSettings(t, path, settingsRuntime())
 		r.look(s, 2*time.Second)

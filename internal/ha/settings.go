@@ -251,7 +251,10 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	case n.setFailed != "":
 		// a node that starts again forgets that it handed the role over, and with it the way to take it back from a peer that cannot take it
 		why = n.setFailure.Error() + "; do not restart osbc-ha on this node; when the fault is put right, "
-		if n.setLink || n.setSecond { // a switchover needs both paths, and one may be down until the addresses are taken
+		switch { // a switchover needs both paths, and one may be down until the addresses are taken
+		case n.setLink: // the replication uses the link: with the nodes on different addresses the standby cannot say what it holds
+			return pending(why + "commit the addresses of before on both nodes, wait until ha.replica.behind has cleared, and then commit the new ones again, on the standby first")
+		case n.setSecond:
 			return pending(why + "commit the addresses of before and then the new ones again")
 		}
 		why += "ask for a switchover"
