@@ -22,7 +22,8 @@
     "capture",
     "topology_hiding",
     "ha",
-    "logging"
+    "logging",
+    "cdr"
   ],
   "host_bound": [
     "listen",
@@ -58,6 +59,13 @@
           "allow_local": true
         }
       ]
+    },
+    "cdr": {
+      "enabled": true,
+      "retention_days": 60,
+      "max_total_mb": 128,
+      "file_mb": 8,
+      "fsync": "always"
     },
     "classification": [
       {

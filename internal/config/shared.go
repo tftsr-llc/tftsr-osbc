@@ -41,6 +41,8 @@ type Shared struct {
 	HA *SharedHA `json:"ha,omitempty"`
 	// Logging is the pair's: both nodes keep their journals as long.
 	Logging *Logging `json:"logging,omitempty"`
+	// CDR is the pair's: both nodes keep their records alike.
+	CDR *CDR `json:"cdr,omitempty"`
 }
 
 // SharedHA is the part of the ha section that both nodes have in common.

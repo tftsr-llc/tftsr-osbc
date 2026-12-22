@@ -77,6 +77,8 @@ type Config struct {
 	HA *HA `json:"ha,omitempty"`
 	// Logging is how long the host keeps its journal (logging.go). Nil means the default, 30 days.
 	Logging *Logging `json:"logging,omitempty"`
+	// CDR is the call detail record store of this node (cdr.go, docs/CDR.md). Nil means the defaults.
+	CDR *CDR `json:"cdr,omitempty"`
 }
 
 // Timers are the call-handling limits. The zero value means "use the default".
@@ -552,6 +554,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Logging.validate(); err != nil {
+		return err
+	}
+	if err := c.CDR.validate(); err != nil {
 		return err
 	}
 	if err := c.Security.validate(c.Listen.All()); err != nil {
