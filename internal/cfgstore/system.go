@@ -137,8 +137,8 @@ type SystemApplier struct {
 	FirewallHostCheck func(config.Config) error
 	FirewallLoad      func(context.Context) error
 	FirewallUnload    func(context.Context) error
-	// HAService starts ("enable"), restarts ("restart") or stops and disables ("disable") the HA service of the node (osbc-ha) when the file it reads, which
-	// this applier writes into /etc/osbc-ha, appears, changes or goes. It runs after the configuration is live and cannot fail the apply: the signalling is what
+	// HAService starts ("enable") or stops and disables ("disable") the HA service of the node (osbc-ha) when the file it reads, which
+	// this applier writes into /etc/osbc-ha, appears or goes. It runs after the configuration is live and cannot fail the apply: the signalling is what
 	// makes a configuration live, and a service that is not running is the alarm ha.status.unknown. Nil does nothing.
 	HAService func(ctx context.Context, action string) error
 	// RestartJournal makes journald take the retention (logging.retention_days) when an apply installed, changed or removed the file that holds it. It runs

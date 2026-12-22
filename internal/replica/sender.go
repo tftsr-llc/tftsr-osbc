@@ -73,9 +73,15 @@ type Sender struct {
 	Auth func() (doc []byte, sent func(), err error)
 	// CDR gives the records of calls that ended at or after the time (Unix seconds), oldest first, at most max, that this node made (not the ones it took from the
 	// other node); the active node tells them to the standby, one batch at a time, in the sealed class. Nil: not told.
-	CDR  func(afterEnd int64, max int) ([]cdr.Record, error)
-	Now  func() time.Time
-	Logf func(format string, args ...any)
+	CDR func(afterEnd int64, max int) ([]cdr.Record, error)
+	// Settings tells this node's HA service that the standby holds the configuration that runs, whose HA settings have the sum: the service then hands the role
+	// over and starts again if it runs on other settings (internal/ha/settings.go). done: it runs on them. Nil: not told, and new settings wait.
+	Settings func(ctx context.Context, run config.Config, sum string) (done bool, err error)
+	// Settled says that no change of the configuration is being made or waits for its confirmation: until then the standby is not offered it (it may go back by itself)
+	// and the HA service is told nothing. Nil: always.
+	Settled func() bool
+	Now     func() time.Time
+	Logf    func(format string, args ...any)
 
 	noRelease bool      // the standby refused an offer with a release (it is of the release before the field): offers go without it while this node stays active
 	acked     string    // the shared digest the standby has taken
@@ -103,6 +109,9 @@ type Sender struct {
 	cdrAfter     int64     // the end time (Unix seconds) the next batch is asked from; 0: from the oldest
 	cdrNext      time.Time // not before, after a failure
 	cdrFail      bool
+	setDone      string           // the settings the HA service said it runs on
+	setNext      time.Time        // it is told again not before
+	setFail      string           // the last refusal that was logged
 	cdrTold      map[string]int64 // the identifiers told that ended inside the window of the next batch, with their end times
 }
 
@@ -136,6 +145,7 @@ func (s *Sender) Step(ctx context.Context) {
 	if err != nil || role != "active" || !ok || run.HA == nil {
 		// not the active node of a pair: nothing to push, nothing to alarm on; and what the other node holds is not known when this node is active again
 		s.acked, s.tried, s.dirty, s.next, s.tries, s.refused, s.lastFail, s.noRelease = "", "", time.Time{}, time.Time{}, 0, "", "", false
+		s.setDone, s.setNext, s.setFail = "", time.Time{}, ""
 		s.publish(now)
 		return
 	}
@@ -148,6 +158,7 @@ func (s *Sender) Step(ctx context.Context) {
 	if d == s.acked && now.Sub(s.ackedAt) < ReofferEvery {
 		s.dirty, s.refused, s.lastFail, s.tries = time.Time{}, "", "", 0
 		s.publish(now)
+		s.tellSettings(ctx, now, run)
 		return
 	}
 	if d != s.tried {
@@ -158,6 +169,14 @@ func (s *Sender) Step(ctx context.Context) {
 		s.dirty = now
 	}
 	if now.Before(s.next) {
+		s.publish(now)
+		return
+	}
+	if s.Settled != nil && !s.Settled() {
+		if d == s.acked {
+			s.dirty = time.Time{} // only the time to make sure of it again came
+		}
+		s.lastFail = "the last change of the configuration is still being made or waits for its confirmation, and is offered to the standby after it"
 		s.publish(now)
 		return
 	}
@@ -193,6 +212,45 @@ func (s *Sender) Step(ctx context.Context) {
 	}
 	s.acked, s.ackedAt, s.dirty, s.refused, s.lastFail, s.tries = d, now, time.Time{}, "", "", 0
 	s.publish(now)
+}
+
+const (
+	// settingsAfter is how long after the standby took the configuration the HA service of this node is told: the standby starts again on the same change
+	// first, and says it is not ready while it does.
+	settingsAfter = 10 * time.Second
+	// settingsRetry is how long after an answer that was not "done" it is told again: a request for a switchover stands for 30 s.
+	settingsRetry = 35 * time.Second
+)
+
+// tellSettings tells the HA service of this node that the standby holds what runs, until it says that it runs on the settings of it.
+func (s *Sender) tellSettings(ctx context.Context, now time.Time, run config.Config) {
+	if s.Settings == nil || now.Sub(s.ackedAt) < settingsAfter || (s.Settled != nil && !s.Settled()) {
+		return
+	}
+	rt, err := ha.RuntimeFrom(run)
+	if err != nil {
+		return // a configuration that runs always makes one
+	}
+	sum, err := rt.Sum()
+	if err != nil || sum == s.setDone {
+		return
+	}
+	if now.Before(s.setNext) {
+		return
+	}
+	s.setNext = now.Add(settingsRetry)
+	done, err := s.Settings(ctx, run, sum)
+	if err != nil {
+		if why := clean(err.Error()); why != s.setFail {
+			s.setFail = why
+			s.Logf("replica: the HA service does not take its new settings yet: %s", why)
+		}
+		return
+	}
+	s.setFail = ""
+	if done {
+		s.setDone, s.setNext = sum, time.Time{}
+	}
 }
 
 // alarmRetry is how long after a failed send of the alarm state the next try is made. That a node cannot be reached is the configuration's alarm to raise; a

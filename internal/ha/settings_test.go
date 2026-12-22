@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func (f *fakeAlarms) detail(id string) string {
+	for _, c := range f.conds {
+		if c.ID == id {
+			return c.Detail
+		}
+	}
+	return ""
+}
+
+func settingsRuntime() Runtime {
+	a := netip.MustParseAddr
+	return Runtime{NodeID: 1, Link: RuntimePath{Local: a("172.16.0.1"), Peer: a("172.16.0.2")}, Second: RuntimePath{Local: a("10.0.0.5"), Peer: a("10.0.0.6")},
+		Gateway: a("192.0.2.1"), VIPs: []RuntimeVIP{{Iface: "eno2", Prefix: netip.MustParsePrefix("192.0.2.20/24")}}, PolicyName: "hold", HeartbeatMS: 400, DeadMS: 2400}
+}
+
+func writeSettings(t *testing.T, path string, rt Runtime) string {
+	t.Helper()
+	b, err := rt.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := rt.Sum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// settingsRig is a node with a watch of its runtime file, which holds what the node runs on.
+func settingsRig(t *testing.T) (*rig, *Settings, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a folder
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runtime.json")
+	writeSettings(t, path, settingsRuntime())
+	return newRig(t, 1), &Settings{Path: path, Loaded: settingsRuntime()}, path
+}
+
+func (r *rig) makeActive(t *testing.T) {
+	t.Helper()
+	r.peers.p = seenStandby()
+	r.settle()
+	if r.n.State().Role != Active {
+		t.Fatalf("not active: %+v", r.n.State())
+	}
+}
+
+// look runs a step after d and says whether the service should restart.
+func (r *rig) look(s *Settings, d time.Duration) bool {
+	_ = r.step(d)
+	return s.Look(r.n)
+}
+
+func TestAFileThatIsTheOneTheServiceRunsOnRestartsNothing(t *testing.T) {
+	r, s, _ := settingsRig(t)
+	r.makeActive(t)
+	sum, _ := settingsRuntime().Sum()
+	if done, err := r.n.ApplySettings(sum); done || err == nil {
+		t.Fatalf("answered before the file was read: %v %v", done, err)
+	}
+	for i := 0; i < 400; i++ {
+		if r.look(s, time.Second) {
+			t.Fatal("restarted")
+		}
+	}
+	if done, err := r.n.ApplySettings(sum); !done || err != nil {
+		t.Fatalf("nothing waits: %v %v", done, err)
+	}
+	// settings the node has not seen yet (the file was written a moment ago) are not "done": the caller would never ask again
+	if done, err := r.n.ApplySettings(strings.Repeat("1", 64)); done || err == nil {
+		t.Fatalf("other settings are done: %v %v", done, err)
+	}
+}
+
+// The flaw this is for: the active node must not give the role away because its settings changed, before the standby holds the configuration.
+func TestAnActiveNodeKeepsTheRoleWhenItsSettingsChangeUntilItIsTold(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	sum := writeSettings(t, path, rt)
+	for i := 0; i < 180; i++ {
+		if r.look(s, time.Second) || r.n.State().Role != Active {
+			t.Fatalf("the role was given away at %d s: %+v", i, r.n.State())
+		}
+	}
+	if done, err := r.n.ApplySettings(strings.Repeat("0", 64)); done || err == nil {
+		t.Fatalf("told of other settings than the ones that wait: %v %v", done, err)
+	}
+	if done, err := r.n.ApplySettings(sum); done || err != nil {
+		t.Fatalf("%v %v", done, err)
+	}
+	if r.look(s, time.Second) || r.n.State().Role != Standby || !r.n.State().HandedOver {
+		t.Fatalf("no hand-over, or a restart before the peer took the role: %+v", r.n.State())
+	}
+	r.peers.p.Role, r.peers.p.Term = Active, 99
+	if !r.look(s, 2*time.Second) {
+		t.Fatal("no restart after the peer took the role")
+	}
+}
+
+func TestTheSettingsAreHandedOverOnlyToAStandbyThatCanTakeTheRole(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	sum := writeSettings(t, path, rt)
+	for i := 0; i < 130; i++ {
+		r.look(s, time.Second)
+	}
+	r.peers.p.Ready = false // it is restarting on its own new settings
+	if done, err := r.n.ApplySettings(sum); done || err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("%v %v", done, err)
+	}
+	if r.look(s, time.Second); r.n.State().Role != Active {
+		t.Fatal("handed over")
+	}
+}
+
+func TestAStandbyWithAnActivePeerRestartsAtOnce(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.peers.p = seenStandby()
+	r.peers.p.Role, r.peers.p.Term = Active, 5
+	r.settle()
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	writeSettings(t, path, rt)
+	if !r.look(s, 2*time.Second) {
+		t.Fatal("no restart")
+	}
+}
+
+// Two nodes that do not hear each other because an address was wrong: neither is active, and the new address is only used after a restart.
+func TestAStandbyWithNoActivePeerRestartsAfterAWhile(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.settle()
+	rt := settingsRuntime()
+	rt.Link.Peer = netip.MustParseAddr("172.16.0.3")
+	writeSettings(t, path, rt)
+	if r.look(s, 2*time.Second) {
+		t.Fatal("restarted at once")
+	}
+	if !r.look(s, settingsWait+time.Second) {
+		t.Fatal("no restart")
+	}
+}
+
+// lone makes the node active and then its peer silent.
+func lone(t *testing.T, r *rig) {
+	t.Helper()
+	r.makeActive(t)
+	r.peers.p = Peer{}
+	r.settle()
+	if r.n.State().Role != Active {
+		t.Fatal("not active")
+	}
+}
+
+// A restart of an active node that hears no peer may leave no active node at all (the fence of a dead BMC fails, the new policy is to hold): it is never done by itself.
+func TestALoneActiveNodeNeverRestartsByItself(t *testing.T) {
+	for name, change := range map[string]func(*Runtime){
+		"timing": func(rt *Runtime) { rt.HeartbeatMS, rt.DeadMS = 500, 3000 },
+		"path":   func(rt *Runtime) { rt.Link.Peer = netip.MustParseAddr("172.16.0.3") },
+		"policy": func(rt *Runtime) { rt.PolicyName = "promote" },
+	} {
+		for _, heard := range []bool{true, false} {
+			r, s, path := settingsRig(t)
+			if heard {
+				lone(t, r)
+			} else {
+				r.n.Policy, r.n.Fence = PromoteOnFenceFailure, nil
+				for i := 0; i < 20 && r.n.State().Role != Active; i++ {
+					_ = r.step(4 * time.Second)
+				}
+			}
+			rt := settingsRuntime()
+			change(&rt)
+			writeSettings(t, path, rt)
+			for i := 0; i < 400; i++ {
+				if r.look(s, time.Second) || r.n.State().Role != Active {
+					t.Fatalf("%s, heard %v: the role was given up", name, heard)
+				}
+			}
+			if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "systemctl restart osbc-ha") {
+				t.Fatalf("%s: the alarm does not say what to do: %q", name, d)
+			}
+		}
+	}
+}
+
+// activeWithNewSettings is an active node, past the rest after a change of role, with settings that wait.
+func activeWithNewSettings(t *testing.T) (*rig, *Settings, string, string) {
+	t.Helper()
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	sum := writeSettings(t, path, rt)
+	for i := 0; i < 130; i++ {
+		r.look(s, time.Second)
+	}
+	return r, s, path, sum
+}
+
+// A standby that says it is ready and cannot take the addresses: the role comes back, and is not given away for the same settings again and again.
+func TestAHandOverForSettingsThatThePeerDidNotTakeIsNotRepeated(t *testing.T) {
+	r, s, _, sum := activeWithNewSettings(t)
+	hands, prev := 0, Active
+	for i := 0; i < 1200; i++ {
+		if r.look(s, time.Second) {
+			t.Fatal("restarted")
+		}
+		if i%35 == 0 {
+			_, _ = r.n.ApplySettings(sum)
+		}
+		role := r.n.State().Role
+		if prev == Active && role != Active {
+			hands++
+		}
+		prev = role
+	}
+	if hands != 1 || prev != Active {
+		t.Fatalf("%d hand-overs, %v at the end", hands, prev)
+	}
+	if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "did not take the role") {
+		t.Fatalf("%q", d)
+	}
+	if err := r.n.RequestSwitchover(); err != nil { // an operator may still try
+		t.Fatal(err)
+	}
+}
+
+func TestAReleaseThatFailsIsNotRepeatedForTheSameSettings(t *testing.T) {
+	r, s, _, sum := activeWithNewSettings(t)
+	r.vip.releaseErr = errors.New("busy")
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	r.look(s, time.Second)
+	r.vip.releaseErr = nil
+	for i := 0; i < 60; i++ {
+		r.look(s, time.Second)
+	}
+	if _, err := r.n.ApplySettings(sum); err == nil || r.n.State().Role != Active {
+		t.Fatalf("%v %+v", err, r.n.State())
+	}
+}
+
+// Another change of the settings after the word: it was not for these.
+func TestTheWordForSettingsEndsWhenTheyChangeAgain(t *testing.T) {
+	r, s, path, sum := activeWithNewSettings(t)
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 450, 3000
+	writeSettings(t, path, rt)
+	r.now = r.now.Add(time.Second)
+	s.Look(r.n) // the file is read before the next decision
+	if r.look(s, time.Second); r.n.State().Role != Active {
+		t.Fatal("the role was given away with the word for the settings of before")
+	}
+}
+
+func TestAHandOverForSettingsSaysSo(t *testing.T) {
+	r, s, _, sum := activeWithNewSettings(t)
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	r.look(s, time.Second)
+	if c := r.n.Pair().LastChange; c == nil || !strings.Contains(c.Reason, "settings") || strings.Contains(c.Reason, "operator") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestAFileThatStaysUnreadableIsAnAlarm(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 310; i++ {
+		r.look(s, time.Second)
+	}
+	if d := r.al.detail("ha.settings.pending"); !strings.Contains(d, "cannot be read") {
+		t.Fatalf("%q", d)
+	}
+}
+
+func TestSettingsThatGoBackAreNotWaitingAnyMore(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	writeSettings(t, path, rt)
+	for i := 0; i < 400; i++ {
+		r.look(s, time.Second)
+	}
+	if !r.al.has("ha.settings.pending") {
+		t.Fatal("no alarm")
+	}
+	writeSettings(t, path, settingsRuntime()) // a commit that was not confirmed was reverted
+	r.look(s, 2*time.Second)
+	r.look(s, time.Second)
+	if r.al.has("ha.settings.pending") {
+		t.Fatal("the alarm stays")
+	}
+	if sum, _ := settingsRuntime().Sum(); true {
+		if done, err := r.n.ApplySettings(sum); !done || err != nil {
+			t.Fatalf("%v %v", done, err)
+		}
+	}
+}
+
+// A file that is gone, damaged or not the applier's is not a reason to give the role away, and neither is it "nothing waits".
+func TestAFileThatCannotBeReadRestartsNothing(t *testing.T) {
+	r, s, path := settingsRig(t)
+	r.peers.p = seenStandby()
+	r.peers.p.Role, r.peers.p.Term = Active, 5
+	r.settle()
+	var logged []string
+	r.n.Logf = func(f string, _ ...any) { logged = append(logged, f) }
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		if r.look(s, time.Second) {
+			t.Fatal("restarted on a damaged file")
+		}
+	}
+	if len(logged) != 1 {
+		t.Fatalf("logged %d times", len(logged))
+	}
+	if done, err := r.n.ApplySettings("x"); done || err == nil {
+		t.Fatalf("%v %v", done, err)
+	}
+}
+
+func TestTheServiceEndsWithItsOwnErrorWhenTheSettingsChanged(t *testing.T) {
+	p := newLoopPair(t, true)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a folder
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runtime.json")
+	writeSettings(t, path, settingsRuntime())
+	p.svc[1].Settings = &Settings{Path: path, Loaded: settingsRuntime()}
+	p.svc[1].Control = &Control{Socket: sockPath(t), UID: 4242, Node: p.svc[1].Node} // it ends with the loop, not only with the signal to stop
+	p.start(t, 0)
+	p.start(t, 1)
+	within(t, "one active, one standby", func() bool {
+		return p.svc[0].Node.State().Role == Active && p.svc[1].Node.State().Ready && p.svc[1].Node.State().Role == Standby
+	})
+	rt := settingsRuntime()
+	rt.HeartbeatMS, rt.DeadMS = 500, 3000
+	writeSettings(t, path, rt)
+	select {
+	case err := <-p.done[1]:
+		if !errors.Is(err, ErrSettingsChanged) || strings.Contains(err.Error(), "did not stop") {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the service goes on")
+	}
+	if p.svc[0].Node.State().Role != Active {
+		t.Fatal("the active node lost the role")
+	}
+}
+
+type fakeSettings struct {
+	fakeSwitch
+	got  string
+	done bool
+	serr error
+}
+
+func (f *fakeSettings) ApplySettings(sum string) (bool, error) { f.got = sum; return f.done, f.serr }
+
+func TestTheControlSocketTellsThatTheStandbyHoldsTheConfiguration(t *testing.T) {
+	asUID(t, 4242)
+	f := &fakeSettings{done: true}
+	p := startControl(t, 4242, f)
+	sum := strings.Repeat("ab", 32)
+	if done, err := AskSettings(context.Background(), p, 4242, sum); !done || err != nil || f.got != sum || f.calls != 0 {
+		t.Fatalf("%v %v %q", done, err, f.got)
+	}
+	f.done = false
+	if done, err := AskSettings(context.Background(), p, 4242, sum); done || err != nil {
+		t.Fatalf("%v %v", done, err)
+	}
+	f.serr = errors.New("the standby says it is not ready to take over")
+	var re *SyncRefused
+	if _, err := AskSettings(context.Background(), p, 4242, sum); !errors.As(err, &re) || !strings.Contains(re.Reason, "not ready") {
+		t.Fatalf("%v", err)
+	}
+	f.got = ""
+	for _, bad := range []string{"", "xyz", strings.Repeat("AB", 32), sum + "0"} {
+		if _, err := AskSettings(context.Background(), p, 4242, bad); err == nil || f.got != "" {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}

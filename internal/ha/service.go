@@ -31,6 +31,8 @@ type Service struct {
 	Control *Control
 	// Sessions, if set, probes the session database of the peer on a loop of its own (SetSessionsWritable tells the node what it found).
 	Sessions func(ctx context.Context) error
+	// Settings, if set, watches the file of the settings: Run ends with ErrSettingsChanged when the service has to start again to take a change of it.
+	Settings *Settings
 }
 
 // Run starts the node (it releases the addresses first: a node that cannot is not ready), runs the heartbeats and the decision loop until ctx is done, and then
@@ -50,9 +52,11 @@ func (s *Service) Run(ctx context.Context) error {
 	defer rcancel()
 	runErr := make(chan error, 1)
 	go func() { runErr <- s.Runner.Run(rctx) }()
+	pctx, pcancel := context.WithCancel(ctx) // the relay, the control socket and the probe end with the loop below, whatever ends it
+	defer pcancel()
 	relayDone := make(chan struct{})
 	if s.Relay != nil {
-		go func() { defer close(relayDone); s.Relay.Keep(ctx) }() // it stops with the signal to stop: a node that is handing over pushes nothing more
+		go func() { defer close(relayDone); s.Relay.Keep(pctx) }() // it stops before the node does: a node that is handing over pushes nothing more
 	} else {
 		close(relayDone)
 	}
@@ -60,12 +64,12 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.Control != nil {
 		go func() {
 			defer close(controlDone)
-			for ctx.Err() == nil { // a socket that cannot be made is not a reason to stop failing over: it is tried again
-				if err := s.Control.Run(ctx); err != nil && ctx.Err() == nil {
+			for pctx.Err() == nil { // a socket that cannot be made is not a reason to stop failing over: it is tried again
+				if err := s.Control.Run(pctx); err != nil && pctx.Err() == nil {
 					s.Logf("osbc-ha: the control socket: %v", err)
 				}
 				select {
-				case <-ctx.Done():
+				case <-pctx.Done():
 				case <-time.After(retryRelayFor):
 				}
 			}
@@ -74,8 +78,6 @@ func (s *Service) Run(ctx context.Context) error {
 		close(controlDone)
 	}
 	sessionsDone := make(chan struct{})
-	pctx, pcancel := context.WithCancel(ctx) // the probe ends with the loop below, whatever ends it
-	defer pcancel()
 	if s.Sessions != nil {
 		go func() {
 			defer close(sessionsDone)
@@ -101,6 +103,10 @@ loop:
 			if ctx.Err() == nil {
 				if err := s.Node.Step(ctx); ctx.Err() == nil { // a step that the stop cut short is not an error
 					log.err(err)
+				}
+				if s.Settings != nil && ctx.Err() == nil && s.Settings.Look(s.Node) {
+					out = ErrSettingsChanged
+					break loop
 				}
 			}
 		}

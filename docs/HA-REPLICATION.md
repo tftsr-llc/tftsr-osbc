@@ -39,6 +39,23 @@ After a commit is applied and confirmed, the management service sends `offer` = 
 the digest. The standby answers `staged` or a refusal with its reason. Failures are retried with a back-off and raise the alarm `ha.replica.behind` (the
 standby's last acknowledged digest differs from the active node's running one for more than a minute); a refusal raises `ha.replica.refused` with the reason.
 
+## A change of the HA settings on the active node
+
+`osbc-ha` reads its settings (the runtime file made from the `ha` section) when it starts, so a change of them needs a restart, and a restart of the active node hands the role over. The applier does not restart it: the new configuration is offered to the standby only once the apply is done, so a standby that took the role during the apply would be the owner with the configuration of before, and would send that back over the operator's change. Instead `osbc-ha` watches its file (every second) and starts again by itself (exit status 75, `RestartForceExitStatus` in the unit):
+
+- **A standby whose peer is active** starts again at once. It took the change from the active node, or it is a change of its own part.
+- **The active node** goes on with the settings it has. The sender tells it (`settings <SHA-256 of the runtime file>` on the control socket) once the standby has acknowledged the running configuration at least 10 s ago, and no commit is being applied or waits for its confirmation. The sum must be the one of the file that waits, so the word for one commit is never used for the next. The node then hands the role over by the rules of an operator's switchover (standby on both paths, ready, reaching the gateway, 2 minutes after the last change of role), and starts again when its peer is active. A refusal is asked again every 35 s.
+- **An active node that hears no peer** has nobody to hand over to and never starts again by itself: it would come back as a standby that has to take the role past a silent peer, and that can fail (the peer's BMC is dead too, the new policy is `hold`), which leaves no active node. The settings are taken when the peer is back, or at once with `systemctl restart osbc-ha`, which is the operator's decision.
+- **A standby that hears no active peer** starts again after 30 s.
+
+No commit is let in from the moment the node is told until the role has moved or the request has ended (8 s), so none is lost with the role. If the peer does not take the role, the node takes it back and does not hand it over for the same settings again; an operator's switchover, or another change of the settings, starts it anew. A configuration that waits for its confirmation is not offered to the standby (`ha.replica.behind` says so after a minute).
+
+So after a commit that changes the `ha` section, the role moves to the other node about 15 s to 2 minutes later, not during the commit. Settings that wait for 5 minutes are the alarm `ha.settings.pending`, which gives the reason.
+
+**Timing.** Between the two restarts each node judges its peer by its own dead time while the peer sends at its own pace. A commit or rollback that changes `heartbeat_ms` or `dead_ms` is refused when either dead time is below twice the sum of the old and the new interval plus 100 ms, because a standby could take a healthy active node for dead and fence it. Go in steps: to go from 500/3000 to 100/600, commit 100/3000 first and 100/600 after both nodes run it.
+
+Not covered: a stop or restart of `osbc-ha` by hand, an operator's switchover, or a failover in the seconds between a commit and its acknowledgement still gives the role to a node with the configuration of before.
+
 ## Receive (standby)
 
 While the HA status says the node is the standby, its store refuses a configuration whose shared part differs from the running one (or the staged one): `SetCandidate`,

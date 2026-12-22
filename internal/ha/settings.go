@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// The settings of a running node (the runtime file) change when a configuration with another ha section is applied. The service reads them when it starts, so it has
+// to start again, and a restart of the active node hands the role over. If that happened as soon as the file changed, the standby would take the role with the
+// configuration of before (the active node offers the new one only once the apply is done), be the owner of the configuration, and send the old one back: the
+// operator's change would be lost. So nobody restarts the service from outside: it watches its file, and
+//   - a standby whose peer is active starts again at once (nothing depends on it);
+//   - an active node goes on with the settings it has until the management service says that the standby holds the configuration that runs (ApplySettings), then
+//     hands the role over by the rules of a switchover, and starts again as the standby it then is;
+//   - an active node that hears no peer has nobody to hand the role to and does not start again by itself: it would come back as a standby that has to take the
+//     role past a silent peer, which can fail where it did not before (the peer's BMC is dead too, the new policy is to hold), and then no node is active. The
+//     alarm says how an operator does it.
+
+// ErrSettingsChanged ends Service.Run when the service has to start again to take its new settings. The program ends with a status of its own for it, which makes
+// systemd start it again.
+var ErrSettingsChanged = errors.New("ha: the settings changed: the service starts again to take them")
+
+const (
+	settingsEvery = time.Second // how often the file is read
+	// settingsWait is how long a node that hears no active peer waits before it starts again by itself: the peer may be starting again on the same change.
+	settingsWait = 30 * time.Second
+	// settingsAlarmAfter is how long new settings may wait before that is an alarm: longer than the rest after a change of role (switchCooldown) and a hand-over.
+	settingsAlarmAfter = 5 * time.Minute
+	// settingsStand is how long a request for a hand-over for settings stands: it is carried out by the next step (at most MaxHeartbeatMS away) or not at all.
+	// The management service holds commits back that long (SettingsHold), so that none is made on a node that is about to give the role away.
+	settingsStand = 8 * time.Second
+	// SettingsHold is how long after "asked" the role may still move for it.
+	SettingsHold = settingsStand + 2*time.Second
+)
+
+// Sum identifies the settings: the SHA-256 of the file the service reads.
+func (r Runtime) Sum() (string, error) {
+	b, err := r.Marshal()
+	if err != nil {
+		return "", err
+	}
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:]), nil
+}
+
+// Settings watches the file of the settings for a change. It is used by the goroutine of Step.
+type Settings struct {
+	Path   string
+	Loaded Runtime // what the service runs on
+
+	next    time.Time
+	lastErr string
+}
+
+// Look reads the file, at most once every settingsEvery, tells the node what waits in it, and says whether the service has to start again now.
+func (s *Settings) Look(n *Node) bool {
+	now := n.Now()
+	if now.Before(s.next) {
+		return false
+	}
+	s.next = now.Add(settingsEvery)
+	rt, err := LoadRuntime(s.Path)
+	var sum, loaded string
+	if err == nil {
+		sum, err = rt.Sum()
+	}
+	if err == nil {
+		loaded, err = s.Loaded.Sum()
+	}
+	if err != nil { // the service goes on with what it has
+		if msg := oneLine(err.Error()); msg != s.lastErr {
+			s.lastErr = msg
+			if n.Logf != nil {
+				n.Logf("osbc-ha: the file of the settings cannot be read, so whether they changed is not known: %s", msg)
+			}
+		}
+		n.settingsUnknown(now)
+		return false
+	}
+	s.lastErr = ""
+	if sum == loaded {
+		n.settingsWaiting("", loaded, now)
+		return false
+	}
+	since := n.settingsWaiting(sum, loaded, now)
+	return n.restartForSettings(now, since)
+}
+
+func (n *Node) settingsUnknown(now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.setBadSince.IsZero() {
+		n.setBadSince = now
+	}
+	n.dropSettingsAskLocked()
+}
+
+// dropSettingsAskLocked withdraws a request for a hand-over that was made for settings: they are not the ones in the file any more.
+func (n *Node) dropSettingsAskLocked() {
+	if n.setAsk != "" {
+		n.setAsk, n.switchUntil = "", time.Time{}
+	}
+}
+
+// settingsWaiting keeps which settings wait in the file (none: empty) and which the service runs on, and returns since when some wait.
+func (n *Node) settingsWaiting(sum, loaded string, now time.Time) time.Time {
+	n.mu.Lock()
+	n.setBadSince, n.setLoaded = time.Time{}, loaded
+	if sum != n.setSum {
+		n.dropSettingsAskLocked()
+		n.setFailed, n.setWhy = "", ""
+	}
+	fresh := sum != "" && n.setSince.IsZero()
+	if sum == "" {
+		n.setSince = time.Time{}
+	} else if fresh {
+		n.setSince = now
+	}
+	n.setSum = sum
+	since := n.setSince
+	n.mu.Unlock() // the heartbeats need the lock: nothing is logged with it held
+	if fresh && n.Logf != nil {
+		n.Logf("osbc-ha: the settings changed: this node takes them when it can start again without giving up the role too early")
+	}
+	return since
+}
+
+// restartForSettings says whether the service may start again now for settings that have waited since the time. An active node never does: it hands over first.
+func (n *Node) restartForSettings(now, since time.Time) bool {
+	if n.role == Active || n.handedOver { // handed over: a node that starts again before the peer has the role wipes the news of it
+		return false
+	}
+	p := n.Peers.Peer(now)
+	return ((p.OnLink || p.OnSecond) && p.Role == Active) || now.Sub(since) >= settingsWait
+}
+
+// settingsTakenBack notes that the hand-over for the settings did not end with an active peer: it is not made again for the same settings by itself, or a peer that
+// says it is ready and cannot take the addresses would make this node drop them every few minutes for ever.
+func (n *Node) settingsTakenBack(sum string) {
+	if sum == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.setSum == sum {
+		n.setFailed = sum
+	}
+}
+
+var (
+	errSettingsUnread = errors.New("the settings in the file have not been read yet")
+	errSettingsBad    = errors.New("the file of the settings cannot be read")
+	errSettingsOther  = errors.New("the settings that wait are not the ones of that configuration")
+	errSettingsFailed = errors.New("the peer did not take the role when it was handed over for these settings: look at the peer, then ask for a switchover")
+)
+
+// settingsAlarm is the detail of the alarm for settings that have waited too long; empty: none.
+func (n *Node) settingsAlarm(now time.Time, seen bool) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	late := func(since time.Time) bool { return !since.IsZero() && now.Sub(since) >= settingsAlarmAfter }
+	if late(n.setBadSince) {
+		return fmt.Sprintf("node %d does not know whether its HA settings changed: %s", n.ID, errSettingsBad)
+	}
+	if !late(n.setSince) {
+		return ""
+	}
+	why := n.setWhy
+	switch {
+	case !seen:
+		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
+	case n.setFailed != "":
+		why = errSettingsFailed.Error()
+	case why == "":
+		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
+	}
+	return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
+}
+
+// ApplySettings is the word of the management service that the standby holds the configuration that runs, whose settings are the ones with this sum. The active
+// node then hands the role over, by the rules and with the refusals of a switchover, and starts again once its peer has it. done says that the node runs on those
+// settings. Any goroutine may call it.
+func (n *Node) ApplySettings(sum string) (done bool, err error) {
+	now := n.Now()
+	p := n.Peers.Peer(now)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case !n.setBadSince.IsZero():
+		return false, errSettingsBad
+	case n.setSum == "" && n.setLoaded != "" && sum == n.setLoaded:
+		return true, nil
+	case n.setSum == "": // also a file that was written since it was last read
+		return false, errSettingsUnread
+	case n.setSum != sum:
+		return false, errSettingsOther
+	case n.setFailed == sum:
+		return false, errSettingsFailed
+	}
+	if err := n.askSwitchoverLocked(now, p, settingsStand); err != nil {
+		n.setWhy = err.Error()
+		return false, err
+	}
+	n.setAsk, n.setWhy = sum, ""
+	return false, nil
+}
+
+// ctlSettings starts the request that says the standby holds the configuration whose settings have the sum that follows.
+const ctlSettings = "settings "
+
+var settingsSumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// The answers to it.
+const (
+	settingsNone  = "none"
+	settingsAsked = "asked"
+)
+
+// settingsNode is a node that takes the word of the management service on its settings.
+type settingsNode interface {
+	ApplySettings(sum string) (done bool, err error)
+}
+
+// settingsRequest answers a request for the settings; ok says whether it is one.
+func settingsRequest(n any, req string) (answer []byte, ok bool, err error) {
+	sum, is := strings.CutPrefix(req, ctlSettings)
+	sn, can := n.(settingsNode)
+	if !is || !can || !settingsSumRe.MatchString(sum) {
+		return nil, false, nil
+	}
+	done, err := sn.ApplySettings(sum)
+	if err != nil {
+		return nil, true, err
+	}
+	if done {
+		return []byte(settingsNone), true, nil
+	}
+	return []byte(settingsAsked), true, nil
+}
+
+// AskSettings tells the node whose control socket is at path (served by user uid) that the standby holds the configuration whose settings have the sum. done says
+// that the node runs on them already; not done and no error, that it hands the role over to take them. A refusal is a *SyncRefused with the reason.
+func AskSettings(ctx context.Context, path string, uid int, sum string) (done bool, err error) {
+	if !settingsSumRe.MatchString(sum) {
+		return false, errors.New("ha: that is not the sum of settings")
+	}
+	b, err := LocalCall(ctx, path, uid, []byte(ctlSettings+sum), 15*time.Second)
+	if err != nil {
+		return false, err
+	}
+	switch string(b) {
+	case settingsNone:
+		return true, nil
+	case settingsAsked:
+		return false, nil
+	}
+	return false, errors.New("ha: the HA service gave an answer that is not one")
+}

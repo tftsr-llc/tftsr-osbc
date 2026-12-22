@@ -32,6 +32,7 @@ import (
 type replicationOpts struct {
 	statusFile  string // the status file of osbc-ha
 	syncSock    string // osbc-ha's, which this service calls
+	ctlSock     string // osbc-ha's control socket, for the settings it takes once the standby has the configuration; empty: not told
 	replicaSock string // this service's, which osbc-ha calls
 	haUser      string
 	running     func() (config.Config, bool)                        // the running configuration for the alarm of a node that does not replicate; nil is the store's
@@ -219,6 +220,36 @@ func adoptPeerCDRs(st *cdr.Store, peer string) func(recs []cdr.Record) error {
 	}
 }
 
+// settingsTeller tells the HA service that the standby holds the configuration that runs, with no commit let in until the role has moved or cannot move for it any
+// more: a commit made on a node that is giving the role away would be lost with it.
+func settingsTeller(whileSettled func(config.Config, func()) bool, role func() (string, error), ask func(ctx context.Context, sum string) (bool, error)) func(context.Context, config.Config, string) (bool, error) {
+	return func(ctx context.Context, run config.Config, sum string) (done bool, err error) {
+		ran := whileSettled(run, func() {
+			var re *ha.SyncRefused
+			if done, err = ask(ctx, sum); done || errors.As(err, &re) {
+				return // it runs on them, or it said no: the role stays
+			}
+			// asked, or asked with no answer
+			t := time.NewTicker(100 * time.Millisecond)
+			defer t.Stop()
+			for end := time.Now().Add(ha.SettingsHold); time.Now().Before(end); {
+				if r, rerr := role(); rerr == nil && r != "active" {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		})
+		if !ran {
+			return false, errors.New("a change of the configuration is being made")
+		}
+		return done, err
+	}
+}
+
 type stagedStore interface {
 	Staged() (string, bool)
 	DropStaged() error
@@ -274,6 +305,10 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		Call: func(ctx context.Context, req []byte) ([]byte, error) {
 			return ha.LocalCall(ctx, o.syncSock, uid, req, ha.ForwardWait)
 		},
+	}
+	if o.ctlSock != "" {
+		snd.Settled = cs.Settled
+		snd.Settings = settingsTeller(cs.WhileSettled, role, func(ctx context.Context, sum string) (bool, error) { return ha.AskSettings(ctx, o.ctlSock, uid, sum) })
 	}
 	cs.SetRelease(buildinfo.Version)
 	if o.auth != nil {

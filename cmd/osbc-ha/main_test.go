@@ -112,6 +112,17 @@ func TestAFailureOfTheServiceIsAnExitCode(t *testing.T) {
 	}
 }
 
+func TestAServiceThatEndsForNewSettingsHasAnExitCodeOfItsOwn(t *testing.T) {
+	_, args := lab(t)
+	s := &served{err: errors.Join(ha.ErrSettingsChanged, errors.New("and a warning"))}
+	if code, _ := exec(t, s, args...); code != 75 {
+		t.Errorf("%d", code)
+	}
+	if s.w.RuntimePath != args[2] {
+		t.Errorf("the service does not watch its file: %q", s.w.RuntimePath)
+	}
+}
+
 func TestRunRefusesWhatIsNotRight(t *testing.T) {
 	for name, mut := range map[string]func(dir string){
 		"no runtime file":                  func(dir string) { _ = os.Remove(filepath.Join(dir, "runtime.json")) },

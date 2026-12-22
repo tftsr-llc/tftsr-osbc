@@ -552,6 +552,39 @@ func (s *Store) Pending() (Pending, bool) {
 	return *s.st.Pending, true
 }
 
+// WhileSettled runs f if the configuration that runs is c, and nothing is being changed or waits for its confirmation; it says whether it ran. A commit or a rollback
+// that comes meanwhile waits until f is done (and asks then whether this node is still the owner of the configuration), so f must not take long.
+func (s *Store) WhileSettled(c config.Config, f func()) bool {
+	if !s.commitMu.TryLock() {
+		return false
+	}
+	defer s.commitMu.Unlock()
+	if run, ok := s.Running(); !ok || !s.Settled() || !reflect.DeepEqual(run, c) {
+		return false
+	}
+	f()
+	return true
+}
+
+// timingGateLocked refuses a change of the heartbeats that the two nodes of the pair could not run side by side. The caller holds s.mu.
+func (s *Store) timingGateLocked(c config.Config) error {
+	if s.run == nil || s.run.HA == nil || c.HA == nil {
+		return nil
+	}
+	if err := s.run.HA.TimingStep(*c.HA); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+// Settled says that no commit, revert or rollback is being applied and none waits for its confirmation: what runs is what stays. It takes no lock a change of
+// the configuration tries to take, so asking never makes one fail.
+func (s *Store) Settled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.run != nil && s.applying == "" && s.st.Intent == nil && s.st.Pending == nil
+}
+
 // RevertError is why the last automatic revert failed, until one succeeds.
 func (s *Store) RevertError() error {
 	s.mu.Lock()
@@ -914,9 +947,16 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 		s.mu.Unlock()
 		return Version{}, fmt.Errorf("%w: a change of the interfaces can cut the SBC off, so it is committed with a time to confirm it (it goes back by itself otherwise)", ErrInvalid)
 	}
-	if err := s.standbyGateLocked(*s.cand, s.stagingRev != 0 && baseRev == s.stagingRev); err != nil {
+	replicated := s.stagingRev != 0 && baseRev == s.stagingRev
+	if err := s.standbyGateLocked(*s.cand, replicated); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
+	}
+	if !replicated { // what comes from the active node was checked there, and a standby that is far behind must still be able to take it
+		if err := s.timingGateLocked(*s.cand); err != nil {
+			s.mu.Unlock()
+			return Version{}, err
+		}
 	}
 	cand, digest, previous := *s.cand, s.st.Candidate, s.st.Running
 	if err := s.beginLocked("commit", digest, actor); err != nil {
@@ -1182,6 +1222,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	s.mu.Lock()
 	if err := s.standbyGateLocked(c, false); err != nil { // the history holds what the node ran as the active one or alone
+		s.mu.Unlock()
+		return Version{}, err
+	}
+	if err := s.timingGateLocked(c); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
 	}

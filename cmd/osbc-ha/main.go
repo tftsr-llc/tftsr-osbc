@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -33,6 +34,10 @@ const (
 	defaultCtlSocket = "/run/osbc-ha-sync/control.sock" // beside the replication socket: the same folder, the same user
 	defaultAPIUser   = "osbc"
 )
+
+// exitSettings is the exit status of a service that ended to start again on new settings: the unit starts it again on it and does not call it a failure
+// (RestartForceExitStatus, SuccessExitStatus).
+const exitSettings = 75
 
 type env struct {
 	now func() time.Time
@@ -192,7 +197,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 		return fail(fmt.Errorf("the epoch file: %w", err))
 	}
 	logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) } // the lines say where they come from
-	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf}
+	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath}
 	if *apiUser != "" {
 		// the replication is not what a node fails over by: a missing user is a line in the log, and the node runs without the relay
 		if uid, err := e.uidOf(*apiUser); err != nil {
@@ -204,7 +209,12 @@ func runService(args []string, stderr io.Writer, e env) int {
 			w.Control = &ha.ControlSetup{UID: uid, Socket: *ctlSocket}
 		}
 	}
-	if err := e.serve(context.Background(), rt, w); err != nil {
+	err = e.serve(context.Background(), rt, w)
+	if errors.Is(err, ha.ErrSettingsChanged) {
+		_, _ = fmt.Fprintln(stderr, "osbc-ha:", err)
+		return exitSettings
+	}
+	if err != nil {
 		return fail(err)
 	}
 	return 0
