@@ -70,6 +70,7 @@ func full() config.Config {
 		Fence: &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/bmc-peer.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0000", CipherSuite: 3}} //nolint:gosec // a test value
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 10, TrustedFrom: "trunks_and_allowed"}
 	c.Logging = &config.Logging{RetentionDays: 90}
+	c.Monitoring = &config.Monitoring{GrafanaURL: "https://grafana.example.com:3000/grafana"}
 	c.Classification = []config.ClassificationRule{{Name: "block-lab", Action: config.ClassReject, Sources: []string{"198.51.100.66"}},
 		{Name: "esinet", Action: config.ClassAllow, Sources: []string{"198.51.100.0/24"}, Transport: "tls", LocalAddress: "192.0.2.20", TLSPeerName: "esrp.example.gov"}}
 	c.Routing = []config.RoutingRule{{Name: "esinet-911", FromRules: []string{"esinet"}, Prefix: "911", To: []string{"psap-1"}},
@@ -481,6 +482,8 @@ var reviewedFileFields = map[string]bool{
 	"Config.TLSContexts.OCSPCertFiles": true,
 	// the place of the file that unlocks the peer's BMC: a path directly in /etc/osbc-ha, never the secret (there is no field for one)
 	"Config.HA.Fence.CredentialsFile": true,
+	// Grafana's public address: the validator refuses credentials, a query, a fragment and every escape, so nothing secret fits
+	"Config.Monitoring.GrafanaURL": true,
 	// the Logging Services' addresses: the validator refuses credentials, a query and a fragment, so nothing secret fits
 	"Config.I3Logging.Servers.URL": true,
 	// the signing section holds the paths of the key and the certificate (the one shape of a TLS file reference, .key only for the key), never key material
@@ -1095,5 +1098,30 @@ func TestAnExportMadeBeforeTheCipherSuiteStillImports(t *testing.T) {
 	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
 	if err != nil || res.Config.HA == nil || res.Config.HA.Fence == nil || res.Config.HA.Fence.CipherSuite != 0 {
 		t.Fatalf("%v %+v", err, res.Config.HA)
+	}
+}
+
+// The golden document of the format before the monitoring section existed still imports, and leaves the section empty.
+func TestAnExportMadeBeforeMonitoringStillImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_full_before_monitoring.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(raw, config.Config{}, ImportOptions{IncludeHostBound: true})
+	if err != nil || res.Config.Monitoring != nil {
+		t.Fatalf("%v %+v", err, res.Config.Monitoring)
+	}
+}
+
+func TestTheMonitoringSectionTravelsAndIsEmptiedWhenAbsent(t *testing.T) {
+	src := full()
+	res, err := Import(mustExport(t, src, []string{"monitoring"}), full(), ImportOptions{})
+	if err != nil || !reflect.DeepEqual(res.Config.Monitoring, src.Monitoring) {
+		t.Fatalf("%v %+v", err, res.Config.Monitoring)
+	}
+	src.Monitoring = nil
+	res, err = Import(mustExport(t, src, []string{"monitoring"}), full(), ImportOptions{})
+	if err != nil || res.Config.Monitoring != nil || !reflect.DeepEqual(res.Cleared, []string{"monitoring"}) {
+		t.Fatalf("%v %v %+v", err, res.Cleared, res.Config.Monitoring)
 	}
 }

@@ -203,3 +203,9 @@ header.top .pairstrip.bad { background: #B3261E; color: #fff; border-color: #FF6
 @media (prefers-reduced-motion: no-preference) { .search-hit { animation: searchhit 1.2s ease-out 2; } }
 @keyframes searchhit { 0% { outline-color: var(--major); outline-offset: 8px; } 100% { outline-color: var(--accent-light); outline-offset: 3px; } }
 .field.pick.unknown label { color: var(--major); font-weight: 600; }
+.grafana-frame { display: block; width: 100%; height: 78vh; min-height: 480px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+pre.snippet { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0 0 8px; }
+.dash-list { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 8px; }
+.dash-list li { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.dash-list .what { flex: 1 1 320px; } .dash-list .what strong { display: block; }
+.setup-steps { margin: 0 0 16px; padding-left: 22px; max-width: 880px; } .setup-steps li { margin: 6px 0; }

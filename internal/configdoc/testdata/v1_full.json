@@ -22,7 +22,8 @@
     "capture",
     "topology_hiding",
     "ha",
-    "logging"
+    "logging",
+    "monitoring"
   ],
   "host_bound": [
     "listen",
@@ -227,6 +228,9 @@
       "default_trunk": "carrier-a",
       "max_cache_seconds": 600,
       "workers": 8
+    },
+    "monitoring": {
+      "grafana_url": "https://grafana.example.com:3000/grafana"
     },
     "msrp": {
       "port": 2900,
