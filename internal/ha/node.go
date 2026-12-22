@@ -108,9 +108,11 @@ type Node struct {
 	setSince    time.Time // since when they wait
 	setBadSince time.Time // since when the file cannot be read
 	setAsk      string    // the settings the request for a switchover that stands was made for (empty: an operator's)
-	setPaths    bool      // the ones in the file have other heartbeat addresses
+	setLink     bool      // the ones in the file have other addresses of the HA link ...
+	setSecond   bool      // ... or of the second path
 	setShared   bool      // the ones in the file differ in what both nodes have, so the peer starts again for them too
 	setEpoch    uint64    // the process of the peer when they were first seen
+	setPeerAt   time.Time // when a hand-over was first refused because the peer is still that process
 	setFailed   string    // the settings a hand-over was made for that did not move the role ...
 	setFailure  error     // ... and what went wrong
 	setWhy      string    // why the last request for them was refused
@@ -156,9 +158,10 @@ func (n *Node) publish(role Role, ready bool) {
 }
 
 func (n *Node) input(now time.Time, p Peer) Input {
+	skipLink, skipSecond := n.switchSkips()
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
-		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), OnePath: n.switchOnePath(), Quiesced: n.q}
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -183,24 +186,24 @@ func (n *Node) RequestSwitchover() error {
 	p := n.Peers.Peer(now)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := n.askSwitchoverLocked(now, p, switchoverWait, false); err != nil {
+	if err := n.askSwitchoverLocked(now, p, switchoverWait, false, false); err != nil {
 		return err
 	}
 	n.setAsk, n.setFailed = "", "" // an operator's request: what it is for is theirs to know, and settings that failed may be tried again
 	return nil
 }
 
-// askSwitchoverLocked makes a request for a switchover that stands for the time, or refuses it with the reason; onePath: the standby seen on one path is enough. The
-// caller holds n.mu.
-func (n *Node) askSwitchoverLocked(now time.Time, p Peer, stand time.Duration, onePath bool) error {
+// askSwitchoverLocked makes a request for a switchover that stands for the time, or refuses it with the reason; a path that is
+// skipped (its addresses change) need not be alive. The caller holds n.mu.
+func (n *Node) askSwitchoverLocked(now time.Time, p Peer, stand time.Duration, skipLink, skipSecond bool) error {
 	switch {
 	case !n.pub.Ready || n.pub.Role != Active:
 		return errors.New("this node is not the active node of the pair")
 	case now.Sub(n.changedAt) < switchCooldown:
 		return fmt.Errorf("this node became active less than %s ago: a switchover is not repeated at once", switchCooldown)
-	case onePath && !p.OnLink && !p.OnSecond:
-		return errors.New("the standby is not seen on any heartbeat path")
-	case !onePath && (!p.OnLink || !p.OnSecond):
+	case (skipLink || skipSecond) && ((!p.OnLink && !skipLink) || (!p.OnSecond && !skipSecond)):
+		return errors.New("the standby is not seen on the heartbeat path that does not change")
+	case !skipLink && !skipSecond && (!p.OnLink || !p.OnSecond):
 		return errors.New("the standby is not seen on both heartbeat paths")
 	case p.Role != Standby:
 		return errors.New("the peer is not a standby")
@@ -411,7 +414,10 @@ func (n *Node) Step(ctx context.Context) error {
 			n.splitAt = now
 			n.role = Standby // the peer has the higher term: this node stops claiming the role at once
 		}
-		if err := n.VIP.Release(ctx); err != nil {
+		rctx, rcancel := context.WithTimeout(ctx, stopTime) // the management service holds commits back for as long as this may take (SettingsHold)
+		err := n.VIP.Release(rctx)
+		rcancel()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("ha: the virtual addresses could not be released: %w", err))
 			if split {
 				n.pendRelease = true
@@ -544,7 +550,7 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	if n.role != Active && n.q {
 		add("ha.standby.quiesced", fmt.Sprintf("node %d is quiesced and does not take over: the pair has no failover until an operator resumes it", n.ID))
 	}
-	if why := n.settingsAlarm(now, seen); why != "" {
+	if why := n.settingsAlarm(now, p); why != "" {
 		add("ha.settings.pending", why)
 	}
 	if n.pendRelease || n.handoverFail {

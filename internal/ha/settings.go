@@ -39,6 +39,9 @@ const (
 	// settingsStand is how long a request for a hand-over for settings stands: it is carried out by the next step (at most MaxHeartbeatMS away) or not at all.
 	// The management service holds commits back that long (SettingsHold), so that none is made on a node that is about to give the role away.
 	settingsStand = 8 * time.Second
+	// settingsPeerWait is how long a hand-over waits for the standby to start again on a shared change, from the first time it is asked for: it does within
+	// seconds, unless it runs on it already and has no reason to.
+	settingsPeerWait = time.Minute
 	// SettingsHold is how long after "asked" the role may still move for it: the last step that takes the request may need all the time a release has.
 	SettingsHold = settingsStand + stopTime + 2*time.Second
 )
@@ -52,9 +55,6 @@ func (r Runtime) Sum() (string, error) {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:]), nil
 }
-
-// samePaths says whether two settings reach the peer the same way.
-func samePaths(a, b Runtime) bool { return a.Link == b.Link && a.Second == b.Second }
 
 // sameShared says whether two settings agree in what is the same on both nodes of the pair (config.SharedHA; the interface of an address is the node's own).
 func sameShared(a, b Runtime) bool {
@@ -104,10 +104,10 @@ func (s *Settings) Look(n *Node) bool {
 	}
 	s.lastErr = ""
 	if sum == loaded {
-		n.settingsWaiting("", loaded, false, false, now)
+		n.settingsWaiting("", loaded, settingsChange{}, now)
 		return false
 	}
-	since := n.settingsWaiting(sum, loaded, !samePaths(rt, s.Loaded), !sameShared(rt, s.Loaded), now)
+	since := n.settingsWaiting(sum, loaded, settingsChange{link: rt.Link != s.Loaded.Link, second: rt.Second != s.Loaded.Second, shared: !sameShared(rt, s.Loaded)}, now)
 	return n.restartForSettings(now, since)
 }
 
@@ -127,15 +127,18 @@ func (n *Node) dropSettingsAskLocked() {
 	}
 }
 
+// settingsChange is what differs between the settings that wait and the ones the service runs on.
+type settingsChange struct{ link, second, shared bool }
+
 // settingsWaiting keeps which settings wait in the file (none: empty) and which the service runs on, and returns since when some wait.
-func (n *Node) settingsWaiting(sum, loaded string, paths, shared bool, now time.Time) time.Time {
+func (n *Node) settingsWaiting(sum, loaded string, ch settingsChange, now time.Time) time.Time {
 	epoch := n.peerEpoch()
 	n.mu.Lock()
 	n.setBadSince, n.setLoaded = time.Time{}, loaded
 	if sum != n.setSum {
 		n.dropSettingsAskLocked()
 		n.setFailed, n.setFailure, n.setWhy = "", nil, ""
-		n.setPaths, n.setShared, n.setEpoch = paths, shared, epoch
+		n.setLink, n.setSecond, n.setShared, n.setEpoch, n.setPeerAt = ch.link, ch.second, ch.shared, epoch, time.Time{}
 	}
 	fresh := sum != "" && n.setSince.IsZero()
 	if sum == "" {
@@ -158,7 +161,26 @@ func (n *Node) restartForSettings(now, since time.Time) bool {
 		return false
 	}
 	p := n.Peers.Peer(now)
-	return ((p.OnLink || p.OnSecond) && p.Role == Active) || now.Sub(since) >= settingsWait
+	if (p.OnLink || p.OnSecond) && p.Role == Active {
+		return n.hearsAfter(p)
+	}
+	return now.Sub(since) >= settingsWait
+}
+
+// hearsAfter says whether the node will still hear the peer it hears now once it has started again on the settings that wait: on a path whose addresses stay. One that
+// does not takes its healthy peer for dead and powers it off.
+func (n *Node) hearsAfter(p Peer) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case n.setLink && n.setSecond:
+		return false
+	case n.setLink:
+		return p.OnSecond
+	case n.setSecond:
+		return p.OnLink
+	}
+	return true
 }
 
 // peerEpoch is the process of the peer, when what tracks it can say (0: it cannot, or none was heard).
@@ -169,11 +191,14 @@ func (n *Node) peerEpoch() uint64 {
 	return 0
 }
 
-// switchOnePath says whether the request that stands is for settings that change the heartbeat addresses.
-func (n *Node) switchOnePath() bool {
+// switchSkips says which path the request that stands may do without: the one whose addresses the settings change, when it is made for settings.
+func (n *Node) switchSkips() (link, second bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.setAsk != "" && n.setPaths
+	if n.setAsk == "" {
+		return false, false
+	}
+	return n.setLink, n.setSecond
 }
 
 // settingsFailed notes that the hand-over for the settings did not end with an active peer, and why: it is not made again for the same settings by itself, or a peer that
@@ -193,6 +218,7 @@ var (
 	errSettingsUnread = errors.New("the settings in the file have not been read yet")
 	errSettingsBad    = errors.New("the file of the settings cannot be read")
 	errSettingsOther  = errors.New("the settings that wait are not the ones of that configuration")
+	errSettingsPaths  = errors.New("the addresses of a heartbeat path are changed one path at a time, with the other one up: this node would not hear its healthy peer after a restart and would take it for dead")
 	errSettingsPeer   = errors.New("the standby has not started again on these settings yet")
 
 	errSettingsNotReleased = errors.New("this node could not release the virtual addresses to hand the role over for these settings: look at the log of osbc-ha, then ask for a switchover")
@@ -200,7 +226,8 @@ var (
 )
 
 // settingsAlarm is the detail of the alarm for settings that have waited too long; empty: none.
-func (n *Node) settingsAlarm(now time.Time, seen bool) string {
+func (n *Node) settingsAlarm(now time.Time, p Peer) string {
+	seen := p.OnLink || p.OnSecond
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	late := func(since time.Time) bool { return !since.IsZero() && now.Sub(since) >= settingsAlarmAfter }
@@ -214,10 +241,15 @@ func (n *Node) settingsAlarm(now time.Time, seen bool) string {
 	switch {
 	case !seen:
 		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
+	case (n.setLink && n.setSecond) || (n.setLink && !p.OnSecond) || (n.setSecond && !p.OnLink):
+		why = errSettingsPaths.Error()
 	case n.setFailed != "":
 		why = n.setFailure.Error()
 	case why == "":
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
+	}
+	if n.setLink != n.setSecond && seen {
+		why += "; when both nodes have their new addresses, systemctl restart osbc-ha on the standby, and then on the other node, takes them at once"
 	}
 	return fmt.Sprintf("node %d still runs on the HA settings of before the last change: %s", n.ID, why)
 }
@@ -241,12 +273,20 @@ func (n *Node) ApplySettings(sum string) (done bool, err error) {
 		return false, errSettingsOther
 	case n.setFailed == sum:
 		return false, n.setFailure
+	case n.setLink && n.setSecond:
+		n.setWhy = errSettingsPaths.Error()
+		return false, errSettingsPaths
 	case n.setShared && epoch != 0 && epoch == n.setEpoch:
-		// it says it is ready, but is about to end, and nobody would have the role until it is back
-		n.setWhy = errSettingsPeer.Error()
-		return false, errSettingsPeer
+		// it says it is ready, but is about to end, and nobody would have the role until it is back; one that runs on them already is not waited for for ever
+		if n.setPeerAt.IsZero() {
+			n.setPeerAt = now
+		}
+		if now.Sub(n.setPeerAt) < settingsPeerWait {
+			n.setWhy = errSettingsPeer.Error()
+			return false, errSettingsPeer
+		}
 	}
-	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setPaths); err != nil {
+	if err := n.askSwitchoverLocked(now, p, settingsStand, n.setLink, n.setSecond); err != nil {
 		n.setWhy = err.Error()
 		return false, err
 	}

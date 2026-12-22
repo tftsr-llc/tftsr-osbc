@@ -232,3 +232,28 @@ func TestTheNodeIsToldWhenAStandbyThatHoldsTheConfigurationCannotBeReached(t *te
 		t.Fatalf("told %d times", len(c.sums))
 	}
 }
+
+// An apply whose answer was lost may have been made: what the standby holds is not known, and a rollback to what it held before is offered again.
+func TestAnApplyWithNoAnswerForgetsWhatTheStandbyHeld(t *testing.T) {
+	r, c, _ := settingsSender(t)
+	d1 := *r.cfg
+	r.step()
+	r.after(settingsAfter)
+	told := len(c.sums)
+	r.answer = func(op string) ([]byte, error) {
+		if op == "apply" {
+			return nil, errors.New("no answer")
+		}
+		return []byte(`{"status":"ok"}`), nil
+	}
+	d2 := pairConfig(5070)
+	r.cfg = &d2
+	r.after(settingsRetry)
+	r.answer = func(string) ([]byte, error) { return []byte(`{"status":"ok"}`), nil }
+	r.cfg = &d1
+	n := len(r.calls)
+	r.after(retryMax)
+	if len(r.calls) != n+2 || len(c.sums) != told {
+		t.Fatalf("%s, told %d then %d", r.ops(), told, len(c.sums))
+	}
+}

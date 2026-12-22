@@ -34,6 +34,8 @@ First round: six findings, all fixed with a test each: endless hand-overs to a p
 
 Second round: eight findings, all fixed with a test each: two small steps of the timing that were one big one for a node still on the first, a role handed to a standby about to restart, new heartbeat addresses that were never taken, a commit accepted while the role was unknown, a hold shorter than a slow release, a "done" that outlived its settings, an alarm that blamed the wrong node, and commits held for a socket that did not answer.
 
+Third round: five findings, all fixed with a test each: a wait for the standby's restart that could last for ever, a node that restarted deaf on new heartbeat addresses and would have fenced its healthy peer, an acknowledgement kept after an apply whose answer was lost, a release with no limit during a hand-over, and an alarm that did not name the way out.
+
 ## Known limits
 
 - A manual stop, an operator's switchover or a failover in the seconds between a commit and its acknowledgement still gives the role to a node with the earlier configuration.

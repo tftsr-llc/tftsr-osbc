@@ -544,3 +544,110 @@ func TestTheControlSocketSaysWhetherTheNodeRunsOnSettings(t *testing.T) {
 		t.Fatalf("%v %v", ok, err)
 	}
 }
+
+// The standby had started again on a shared change that this node still waits for. A change on top of it that it does not have to take makes it start again never.
+func TestTheWaitForTheStandbyToStartAgainEnds(t *testing.T) {
+	r, s, path := settingsRig(t)
+	ep := &epochPeers{r.peers, 7}
+	r.n.Peers = ep
+	r.makeActive(t)
+	rt := settingsRuntime()
+	rt.PolicyName = "promote"
+	writeSettings(t, path, rt)
+	r.look(s, time.Second)
+	ep.epoch = 8
+	for i := 0; i < 130; i++ {
+		r.look(s, time.Second)
+	}
+	rt.Second.Peer = netip.MustParseAddr("10.0.0.7")
+	sum := writeSettings(t, path, rt)
+	r.look(s, 2*time.Second)
+	if _, err := r.n.ApplySettings(sum); err == nil {
+		t.Fatal("not refused at first: the standby may be about to start again")
+	}
+	r.look(s, settingsPeerWait+time.Second)
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatalf("refused for ever: %v", err)
+	}
+}
+
+// A node that starts again on new addresses must hear its peer on a path that did not change, or it takes the healthy peer for dead and powers it off.
+func TestANodeDoesNotStartAgainDeaf(t *testing.T) {
+	link := func(rt *Runtime) {
+		rt.Link = RuntimePath{Local: netip.MustParseAddr("172.16.1.1"), Peer: netip.MustParseAddr("172.16.1.2")}
+	}
+	second := func(rt *Runtime) {
+		rt.Second = RuntimePath{Local: netip.MustParseAddr("10.0.1.5"), Peer: netip.MustParseAddr("10.0.1.6")}
+	}
+	both := func(rt *Runtime) { link(rt); second(rt) }
+	for _, c := range []struct {
+		name             string
+		change           func(*Runtime)
+		onLink, onSecond bool
+		ok               bool
+	}{
+		{"link changed, link alone alive", link, true, false, false},
+		{"link changed, second alive", link, false, true, true},
+		{"second changed, second alone alive", second, false, true, false},
+		{"second changed, link alive", second, true, false, true},
+		{"both changed, both alive", both, true, true, false},
+	} {
+		rt := settingsRuntime()
+		c.change(&rt)
+		// the active node
+		r, s, path := settingsRig(t)
+		r.makeActive(t)
+		sum := writeSettings(t, path, rt)
+		for i := 0; i < 130; i++ {
+			r.look(s, time.Second)
+		}
+		r.peers.p.OnLink, r.peers.p.OnSecond = c.onLink, c.onSecond
+		_, err := r.n.ApplySettings(sum)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: active: %v", c.name, err)
+		}
+		if r.look(s, time.Second); (r.n.State().Role == Standby) != c.ok {
+			t.Errorf("%s: active: role %v", c.name, r.n.State().Role)
+		}
+		// the standby
+		r, s, path = settingsRig(t)
+		r.peers.p = seenStandby()
+		r.peers.p.Role, r.peers.p.Term = Active, 5
+		r.settle()
+		r.peers.p.OnLink, r.peers.p.OnSecond = c.onLink, c.onSecond
+		writeSettings(t, path, rt)
+		again := false
+		for i := 0; i < 400 && !again; i++ {
+			again = r.look(s, time.Second)
+		}
+		if again != c.ok {
+			t.Errorf("%s: standby: started again %v", c.name, again)
+		}
+		if d := r.al.detail("ha.settings.pending"); !c.ok && !strings.Contains(d, "one path at a time") {
+			t.Errorf("%s: standby: %q", c.name, d)
+		}
+	}
+}
+
+// ctxVIP remembers whether a release had a limit.
+type ctxVIP struct {
+	*fakeVIP
+	limited bool
+}
+
+func (v *ctxVIP) Release(ctx context.Context) error {
+	_, v.limited = ctx.Deadline()
+	return v.fakeVIP.Release(ctx)
+}
+
+func TestTheReleaseOfAHandOverHasALimit(t *testing.T) {
+	r, s, _, sum := activeWithNewSettings(t)
+	v := &ctxVIP{fakeVIP: r.vip}
+	r.n.VIP = v
+	if _, err := r.n.ApplySettings(sum); err != nil {
+		t.Fatal(err)
+	}
+	if r.look(s, time.Second); r.n.State().Role != Standby || !v.limited {
+		t.Fatalf("%+v, limited %v", r.n.State(), v.limited)
+	}
+}

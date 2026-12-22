@@ -213,6 +213,9 @@ func (s *Sender) Step(ctx context.Context) {
 		s.publish(now)
 		return
 	}
+	if d != s.acked {
+		s.acked = "" // from here on the standby may run either: an apply whose answer is lost may have been made
+	}
 	if err := s.send(ctx, map[string]any{"op": "apply", "digest": d}); err != nil {
 		s.failWith(now, err)
 		return
