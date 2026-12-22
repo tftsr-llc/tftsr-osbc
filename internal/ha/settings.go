@@ -321,6 +321,9 @@ func (n *Node) RunsOn(sum string) (bool, error) {
 	return n.setSum == "" && n.setLoaded == sum, nil
 }
 
+// ErrStarting is the answer of a service that runs and has not had the time to hear its peer. It ends within a dead time.
+var ErrStarting = errors.New("ha: the HA service has just started and has not had the time to hear its peer")
+
 // PathsMayChange says whether the addresses of the heartbeat paths may become these: not when the node, once it started again on them, would hear its healthy peer on no
 // path that it hears it on now. It goes by the addresses the service uses, whatever waits in the file, so a way back is always open; and with no peer heard on any path
 // nothing is lost. An error means that it cannot be said yet. Any goroutine may call it.
@@ -339,7 +342,7 @@ func (n *Node) PathsMayChange(link, second RuntimePath) (bool, error) {
 	case p.OnLink || p.OnSecond:
 		return (sameLink && p.OnLink) || (sameSecond && p.OnSecond), nil
 	case now.Sub(n.start) < n.Dead:
-		return false, errors.New("the service has just started and has not had the time to hear its peer")
+		return false, ErrStarting
 	}
 	return true, nil
 }
@@ -361,6 +364,7 @@ const (
 	settingsAsked = "asked"
 	settingsYes   = "yes"
 	settingsNo    = "no"
+	settingsWaits = "starting"
 )
 
 // settingsNode is a node that takes the word of the management service on its settings.
@@ -375,6 +379,8 @@ func settingsRequest(n any, req string) (answer []byte, ok bool, err error) {
 	sn, can := n.(settingsNode)
 	yes := func(ok bool, err error) ([]byte, bool, error) {
 		switch {
+		case errors.Is(err, ErrStarting):
+			return []byte(settingsWaits), true, nil
 		case err != nil:
 			return nil, true, err
 		case ok:
@@ -463,6 +469,8 @@ func askYes(ctx context.Context, path string, uid int, req string) (bool, error)
 		return true, nil
 	case settingsNo:
 		return false, nil
+	case settingsWaits:
+		return false, ErrStarting
 	}
 	return false, errors.New("ha: the HA service gave an answer that is not one")
 }

@@ -100,20 +100,25 @@ func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
 
 func TestAChangeOfAPathIsAskedAgainWhileTheServiceStartsAndAllowedWhenItNeverAnswers(t *testing.T) {
 	silent := errors.New("no socket")
+	ended, end := context.WithCancel(context.Background())
+	end()
 	for name, x := range map[string]struct {
 		answers []error // nil: an answer
 		may     bool
 		asked   int
 		ok      bool
 		logged  bool
+		ctx     context.Context
 	}{
-		"yes":                    {[]error{nil}, true, 1, true, false},
-		"no":                     {[]error{nil}, false, 1, false, false},
-		"it starts, and then no": {[]error{silent, silent, nil}, false, 3, false, false},
-		"it never answers: a wrong address can be what stops it": {[]error{silent}, false, 11, true, true},
+		"yes":                    {[]error{nil}, true, 1, true, false, context.Background()},
+		"no":                     {[]error{nil}, false, 1, false, false, context.Background()},
+		"it starts, and then no": {[]error{silent, silent, nil}, false, 3, false, false, context.Background()},
+		"it never answers: a wrong address can be what stops it": {[]error{silent}, false, 11, true, true, context.Background()},
+		"it runs and has not had the time to hear its peer":      {[]error{ha.ErrStarting}, false, 11, false, false, context.Background()},
+		"this process ends": {[]error{silent}, false, 1, false, false, ended},
 	} {
 		now, asked, logged := time.Unix(1000, 0), 0, false
-		err := pathsReady(func() (bool, error) {
+		err := pathsReady(x.ctx, func() (bool, error) {
 			e := x.answers[min(asked, len(x.answers)-1)]
 			asked++
 			return e == nil && x.may, e

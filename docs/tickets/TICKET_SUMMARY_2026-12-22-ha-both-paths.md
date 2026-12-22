@@ -26,8 +26,11 @@ A node that starts again with new addresses on both heartbeat paths does not hea
 
 First round: a wrong address could not be taken back while it waited (the check compared whole settings, and the test used an answer the real service never gives), two wrong addresses on a lone active node could not be corrected, a short restart of the HA service skipped the check, and the other path was not checked to be up. All fixed by letting the HA service decide; tested with the real node.
 
+Second round: cleared for a merge. Two low findings are fixed too: a service that had just started counted as one that does not answer, and a commit that waited while `osbc-api` ended went through unchecked.
+
 ## Known limits
 
+- While no peer is heard, any change is accepted, also when the peer is healthy and only silent for a moment. The running service does not take such a change once it has heard its peer; a crash or a reboot meanwhile does.
 - With the HA service down for more than 10 s, two commits, one for each path, are accepted. The service then starts on both.
 - When the addresses of both links change in the operating system without a commit, the running service goes deaf by itself, and can fence.
 - Removing the `ha` section and adding it again with other addresses is a new installation and is not checked.

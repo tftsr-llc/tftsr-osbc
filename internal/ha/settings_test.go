@@ -813,7 +813,7 @@ func TestANodeThatHasJustStartedDoesNotSayThatNobodyIsHeard(t *testing.T) {
 	r, s, _ := settingsRig(t)
 	r.peers.p = Peer{}
 	r.look(s, 100*time.Millisecond)
-	if ok, err := r.n.PathsMayChange(is.Second, is.Link); ok || err == nil {
+	if ok, err := r.n.PathsMayChange(is.Second, is.Link); ok || !errors.Is(err, ErrStarting) {
 		t.Fatalf("%v %v", ok, err)
 	}
 	r.settle()
@@ -839,6 +839,10 @@ func TestTheControlSocketSaysWhetherThePathsMayChange(t *testing.T) {
 	}
 	f.done = false
 	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.serr = ErrStarting
+	if ok, err := AskPaths(context.Background(), p, 4242, rt.Link, rt.Second); ok || !errors.Is(err, ErrStarting) {
 		t.Fatalf("%v %v", ok, err)
 	}
 	f.serr = errors.New("not yet")
