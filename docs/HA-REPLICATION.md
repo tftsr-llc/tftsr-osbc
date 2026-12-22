@@ -111,6 +111,17 @@ different passwords. Policy is in `osbc-api` (`internal/auth/sync.go`, `internal
 
 **What an attacker on the HA link can still do**: refuse service (drop frames, so the standby is behind: the configuration alarm `ha.replica.behind` says so). Timing: a token is looked up by the SHA-256 of what the client sent in a hash table, so what is compared is a hash an attacker cannot steer prefix by prefix; the MAC and AEAD checks are constant time.
 
+## The call detail records (sealed class)
+
+- The active node also tells the standby its call detail records ([CDR.md](CDR.md)), in the sealed class only, because call numbers are personal data.
+- One batch (at most 200 records and 128 KiB) goes with each 5 s step, so a rebuilt standby catches up gradually and the active node is not loaded.
+- The sender starts from the oldest record after a restart. The standby drops records it already has, by identifier.
+- The standby re-checks every record as untrusted: closed sets, ranges, lengths, printable text. A batch with one bad record is refused whole.
+- Records taken from the other node are kept in a separate store (`/var/lib/osbc/cdr-peer`), marked with `source_node`, and never sent back.
+- After a switchover each node serves its own history and the other node's, merged and deduplicated by record id.
+- There is no alarm of its own. A standby that cannot be reached already raises `ha.replica.behind`, and the sender logs one failure line.
+- Anything a node wrote after the last batch reached the other node before it failed is lost to the pair. It stays on the failed node's disk.
+
 ## Calls over DMQ (M4.6b, spike 2026-12-05)
 
 A spike with two Kamailio 6.1.5 containers (the image's own `dmq.so`, `dialog.so` and `htable.so`) and a plain UAS behind them showed that Kamailio's own replication carries what a failover needs, so nothing of ours sits between the two Kamailio processes:

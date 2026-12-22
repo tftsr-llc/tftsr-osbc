@@ -145,6 +145,20 @@ An optional section. Without it the journal is kept 30 days, as the image sets i
 
 `osbc-render` (and the apply of the management service) writes a number and nothing else: `/etc/osbc-journal/retention_days` (`90`). The helper that does so may write that directory and no other part of the journald configuration. It then starts `osbc-journal-retention.service`, a root unit with no capability and write access to `/etc/systemd/journald.conf.d` only, which checks the number again (digits only, 7 to 3650) and writes the drop-in `/etc/systemd/journald.conf.d/61-osbc-retention.conf` (`MaxRetentionSec=<n>day`) itself, as a whole file (written aside, then renamed), and restarts journald (journald reads its drop-ins when it starts; SIGHUP only rotates the files). The helper starts the unit at every apply that has a retention, a number or a drop-in that is still there, and the unit does nothing (no write, no restart of journald) when the drop-in holds the value already: a start that failed is tried again by the next apply. With no file (the section was removed) the unit removes the drop-in, and the 30 days of the image apply again. With a value it cannot accept it changes nothing, does not restart journald and fails with a `WARNING` in the journal: a value that cannot be trusted must neither delete the journal nor bring the default back on its own. `99-osbc-enforce.conf` (`Seal=yes`, `Storage=persistent`), the last drop-in by name, has the last word on those two settings (verified with systemd 252: `systemd-analyze cat-config` lists the drop-ins of all directories together, in the order of their names), and `osbc-journal-check` says `WARNING` in the journal after every start of journald if the effective configuration is not sealed and on disk. `osbc-render` run by hand prints `systemctl start osbc-journal-retention.service`. **Lowering the retention deletes the entries that are older than the new value when journald restarts, and the sealing of the journal cannot show that they were deleted.** The audit record of the commit, the rollback or the automatic revert that changes it carries `retention_days_before`, `retention_days_after`, `retention_lowered=true` when it was lowered, and `journal_restart=failed` when the unit did not run or failed (an apply does not fail for that: the old retention keeps running). The flag comes back with the result of that commit or rollback, so no other apply can put it in the record. Ship the journal off the machine before lowering the retention. Without the appliance image the unit does not exist: the apply is made and the audit record says `journal_restart=failed`.
 
+## `cdr` (call detail records, [CDR.md](CDR.md))
+
+An optional section: without it records are made with the defaults.
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `enabled` | true | | `false` makes no records (the script has no CDR code, the service does nothing). The records already kept stay readable until they age out. |
+| `retention_days` | 90 | 1..3650 | Records older than this are removed (with their file). |
+| `max_total_mb` | 512 | 16..65536 | The most the store takes on disk; the oldest closed files go first. |
+| `file_mb` | 16 | 1..256, at most half of `max_total_mb` | The size at which a file is closed. |
+| `fsync` | `batch` | `batch`, `always`, `none` | When records are forced to disk: after each step (up to a second of records), after each record, or never (the system decides). |
+
+`osbc-render` writes the limits to `osbc-cdr.json` (installed as `/etc/osbc-cdr/osbc.json`), which `osbc-cdr` reads again every 30 seconds; a file that is not good is ignored whole and the defaults hold. The copy of the other node's records (a pair) takes its limits when `osbc-api` starts.
+
 ## `security` (source ACL and flood limits)
 
 ```json
