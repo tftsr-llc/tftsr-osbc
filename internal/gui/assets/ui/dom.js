@@ -21,6 +21,27 @@ export function h(tag, attrs, ...kids) {
   return el;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_TAGS = /^(svg|g|path|line|rect|text|title|circle)$/;
+const SVG_ATTRS = /^(viewBox|d|x|y|x1|x2|y1|y2|cx|cy|r|width|height|fill|stroke|stroke-width|stroke-dasharray|stroke-linecap|stroke-linejoin|fill-rule|text-anchor|dominant-baseline|class|role|tabindex|focusable|preserveAspectRatio|id|aria-[a-z]+)$/;
+
+// svg builds an element of a chart: only the tags and attributes of the list (never style, a link or an event attribute), text as a text node; listeners through "on", as h does.
+export function svg(tag, attrs, ...kids) {
+  if (!SVG_TAGS.test(tag)) throw new Error(`${tag} is not a tag the charts use`);
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (SVG_ATTRS.test(k)) el.setAttribute(k, String(v));
+    else throw new Error(`attribute ${k} is not one the charts use`);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
 export function safeLink(url, text) {
   try {
     const u = new URL(url);
