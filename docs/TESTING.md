@@ -6,6 +6,15 @@
 2. **Smoke tests** (`test/smoke`): drive a deployed SBC with callgen (the project's internal call generator).
    They skip unless pointed at real endpoints, so `make test` stays hermetic.
 
+## Tests against other people's programs (`make integration-external`)
+
+Need Docker and the Internet (public images and packages, so they are not in `make integration`, whose strict run takes nothing from outside).
+`internal/sso/real_integration_test.go` signs in through the code `osbc-api` uses at a real **Keycloak** (the login page and its form as a browser
+does it: RS256 and ES256 tokens, a public client, groups and realm roles; refused: HS256, a wrong client secret, a wrong password, a disabled user, a
+user with no mapped group, another browser) and at a real **Active Directory** domain (a Samba domain controller: LDAPS and StartTLS, groups by
+`memberOf` and by a search, a DN with a comma and brackets, references from the root of the domain; refused: a wrong password, a disabled account, `*` as
+a name, an unencrypted address).
+
 ## Integration tests (`make integration`)
 
 Need Docker. `make sbc-image` builds the pinned Kamailio image, our RTPEngine RPM and the combined `osbc-sbc:dev`
