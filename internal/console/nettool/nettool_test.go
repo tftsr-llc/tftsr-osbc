@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package nettool
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+)
+
+// hostile is what a far end could send to take over a terminal.
+const hostile = "\x1b]0;owned\x07\x1b[2J\x1bP1$r\x9b31m220 ftp\r\n\x00$(reboot)`id`"
+
+func newTool(q Request) (*tool, *bytes.Buffer) {
+	var b bytes.Buffer
+	return &tool{Request: q, out: &b, pace: time.Millisecond, wait: 300 * time.Millisecond}, &b
+}
+
+func clean(t *testing.T, s string) {
+	t.Helper()
+	for _, r := range s {
+		if r != '\n' && !unicode.IsPrint(r) {
+			t.Fatalf("the output has the character %U: %q", r, s)
+		}
+	}
+}
+
+func listen(t *testing.T, serve func(net.Conn)) int {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer func() { _ = c.Close() }(); serve(c) }()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func listenUDP(t *testing.T, answer func([]byte) []byte) int {
+	t.Helper()
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, a, err := c.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			if r := answer(b[:n]); r != nil {
+				_, _ = c.WriteToUDP(r, a)
+			}
+		}
+	}()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+func closedPort(t *testing.T) int {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestReadIsStrict(t *testing.T) {
+	for _, s := range []string{"", "{", `{"tool":"ping","exec":"/bin/sh"}`, `{"tool":["ping"]}`} {
+		if _, err := Read(strings.NewReader(s)); err == nil {
+			t.Errorf("%q was taken", s)
+		}
+	}
+	if err := Run(t.Context(), Request{Tool: "sh"}, &bytes.Buffer{}, nil); err == nil {
+		t.Error("an unknown tool ran")
+	}
+}
+
+func TestPortCheckMakesTheBannerSafe(t *testing.T) {
+	port := listen(t, func(c net.Conn) { _, _ = c.Write([]byte(hostile)) })
+	tl, out := newTool(Request{Host: "127.0.0.1", Port: port})
+	if err := tl.portCheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clean(t, out.String())
+	if !strings.Contains(out.String(), "open") || !strings.Contains(out.String(), "220 ftp") {
+		t.Fatal(out.String())
+	}
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: closedPort(t)})
+	if err := tl.portCheck(t.Context()); err != nil || !strings.Contains(out.String(), "closed") {
+		t.Fatal(err, out.String())
+	}
+}
+
+func TestPortCheckUDP(t *testing.T) {
+	echoes := listenUDP(t, func([]byte) []byte { return []byte(hostile) })
+	silent := listenUDP(t, func([]byte) []byte { return nil })
+	for _, c := range []struct {
+		port int
+		want string
+	}{{echoes, udpAnswers}, {silent, udpSilent}, {closedPort(t), "closed"}} {
+		tl, out := newTool(Request{Host: "127.0.0.1", Port: c.port, UDP: true})
+		if err := tl.portCheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		clean(t, out.String())
+		if !strings.Contains(out.String(), "udp: "+c.want) {
+			t.Errorf("want %q: %s", c.want, out)
+		}
+	}
+}
+
+func TestASilentPortIsAskedTwice(t *testing.T) {
+	asked := make(chan struct{}, 10)
+	port := listenUDP(t, func([]byte) []byte {
+		asked <- struct{}{}
+		if len(asked) == 2 {
+			return []byte("late")
+		}
+		return nil
+	})
+	tl, out := newTool(Request{Host: "127.0.0.1", Port: port, UDP: true})
+	if err := tl.portCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpAnswers) {
+		t.Fatal(err, out.String())
+	}
+}
+
+func TestNoUDPToTheMediaPortsOfAPeer(t *testing.T) {
+	got := make(chan struct{}, 1)
+	port := listenUDP(t, func([]byte) []byte { got <- struct{}{}; return nil })
+	q := Request{Host: "127.0.0.1", Port: port, UDP: true, Peers: []string{"192.0.2.1", "127.0.0.1"}}
+	tl, _ := newTool(q)
+	if err := tl.portCheck(t.Context()); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatal(err)
+	}
+	q.Ports = strconv.Itoa(port)
+	tl, _ = newTool(q)
+	if err := tl.scan(t.Context()); err == nil {
+		t.Fatal("the scan went to a media port")
+	}
+	if len(got) != 0 {
+		t.Fatal("a datagram arrived")
+	}
+	q.SIPPorts = []int{port}
+	tl, _ = newTool(q)
+	if err := tl.portCheck(t.Context()); err != nil {
+		t.Fatal("its SIP port:", err)
+	}
+}
+
+func TestScan(t *testing.T) {
+	open, shut := listen(t, func(net.Conn) {}), closedPort(t)
+	lo, hi := min(open, shut), max(open, shut)
+	tl, out := newTool(Request{Host: "127.0.0.1", Ports: strconv.Itoa(lo) + "," + strconv.Itoa(hi)})
+	if err := tl.scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "open: "+strconv.Itoa(open)+"\n") || !strings.Contains(out.String(), "1 open, 1 closed, 0 no answer") {
+		t.Fatal(out)
+	}
+	for _, q := range []Request{{Host: "10.0.0.0/8", Ports: "22"}, {Host: "192.0.2.0/24", Ports: "1-1024"}, {Host: "192.0.2.0/24", Ports: "1,2", UDP: true}, {Host: "192.0.2.1", Ports: "1-100", UDP: true}} {
+		tl, _ := newTool(q)
+		if err := tl.scan(t.Context()); err == nil {
+			t.Errorf("%+v ran", q)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tl, _ = newTool(Request{Host: "192.0.2.0/28", Ports: "1-100"})
+	start := time.Now()
+	if err := tl.scan(ctx); err == nil || time.Since(start) > time.Second {
+		t.Fatal("it goes on after the login has ended", err)
+	}
+}
+
+func sipAnswer(m string) []byte {
+	var b strings.Builder
+	b.WriteString("SIP/2.0 200 OK\x1b[31m\r\n")
+	for l := range strings.SplitSeq(m, "\r\n") {
+		if strings.HasPrefix(l, "Call-ID:") {
+			b.WriteString(l + "\r\n")
+		}
+	}
+	return []byte(b.String() + "Content-Length: 0\r\n\r\n")
+}
+
+func TestSIPCheck(t *testing.T) {
+	var asked string
+	udp := listenUDP(t, func(b []byte) []byte { asked = string(b); return sipAnswer(string(b)) })
+	tl, out := newTool(Request{Host: "127.0.0.1", Port: udp})
+	if err := tl.sipCheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clean(t, out.String())
+	if !strings.Contains(out.String(), "SIP answer 200 OK") || !strings.Contains(out.String(), "not from the SIP port of the SBC") || strings.Contains(out.String(), "does not belong") {
+		t.Fatal(out)
+	}
+	if !strings.HasPrefix(asked, "OPTIONS sip:127.0.0.1:") || !strings.Contains(asked, "\r\nMax-Forwards: 1\r\n") || strings.Contains(asked, "INVITE") {
+		t.Fatalf("%q", asked)
+	}
+	tcp := listen(t, func(c net.Conn) {
+		b := make([]byte, 4096)
+		n, _ := c.Read(b)
+		_, _ = c.Write(sipAnswer(string(b[:n])))
+	})
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: tcp, Transport: "tcp"})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 200 OK") {
+		t.Fatal(err, out)
+	}
+	silent := listenUDP(t, func([]byte) []byte { return nil })
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: silent})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpSilent) {
+		t.Fatal(err, out)
+	}
+}
+
+func TestTLSCheckSaysWhatIsWrong(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "sbc\x1b]0;owned\x07"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"sip.example.com"},
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: k}}, MinVersion: tls.VersionTLS12}
+	port := listen(t, func(c net.Conn) {
+		s := tls.Server(c, conf)
+		b := make([]byte, 4096)
+		n, _ := s.Read(b)
+		_, _ = s.Write(sipAnswer(string(b[:n])))
+	})
+	tl, out := newTool(Request{Host: "127.0.0.1", Name: "sip.other.net", Port: port, Transport: "tls"})
+	if err := tl.sipCheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clean(t, out.String())
+	for _, want := range []string{"NOT trusted", "does NOT name sip.other.net", "SIP answer 200 OK"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in %s", want, out)
+		}
+	}
+	tl, out = newTool(Request{Host: "127.0.0.1", Name: "sip.example.com", Port: port, Transport: "tls", CA: pemOf(der)})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "trusted by the CA file of the trunk") || strings.Contains(out.String(), "NOT") {
+		t.Fatal(err, out)
+	}
+}
+
+func TestICMPAnswers(t *testing.T) {
+	v4 := func(proto byte, in []byte) []byte {
+		h := make([]byte, 20)
+		h[0], h[9] = 0x45, proto
+		return append(h, in...)
+	}
+	reply := echo(false, 7, 3)
+	reply[0] = 0
+	msg := func(typ byte, in []byte) []byte { return append([]byte{typ, 0, 0, 0, 0, 0, 0, 0}, in...) }
+	for name, c := range map[string]struct {
+		v6   bool
+		b    []byte
+		want answer
+	}{
+		"reply":            {false, reply, echoReply},
+		"our own request":  {false, echo(false, 7, 3), notOurs},
+		"of another run":   {false, func() []byte { r := echo(false, 8, 3); r[0] = 0; return r }(), notOurs},
+		"on the way":       {false, msg(11, v4(1, echo(false, 7, 3))), timeExceeded},
+		"unreachable":      {false, msg(3, v4(1, echo(false, 7, 3))), unreachable},
+		"about a call":     {false, msg(3, v4(17, echo(false, 7, 3))), notOurs},
+		"cut":              {false, msg(11, v4(1, nil)), notOurs},
+		"a long header":    {false, msg(11, append([]byte{0x4f}, v4(1, nil)[1:]...)), notOurs},
+		"empty":            {false, nil, notOurs},
+		"IPv6 on the way":  {true, msg(3, append(append([]byte{0x60, 0, 0, 0, 0, 0, 58, 1}, make([]byte, 32)...), echo(true, 7, 3)...)), timeExceeded},
+		"IPv6 without end": {true, msg(3, make([]byte, 12)), notOurs},
+	} {
+		if got := readICMP(c.v6, c.b, 7, 3); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+	if checksum(echo(false, 7, 3)) != 0 {
+		t.Error("the checksum is wrong")
+	}
+}
+
+func TestNAPTR(t *testing.T) {
+	q, err := query(9, "example.com", typeNAPTR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := append([]byte{}, q...)
+	a[2], a[7] = 0x81, 1
+	a = append(a, 0xc0, 12, 0, typeNAPTR, 0, 1, 0, 0, 0, 60)
+	rd := append([]byte{0, 10, 0, 20, 1, 's', 7}, "SIP+D2U"...)
+	rd = append(rd, 3, 0x1b, '[', 'J')
+	rd = append(rd, 4, '_', 's', 'i', 'p', 0xc0, 12)
+	a = binary.BigEndian.AppendUint16(a, uint16(len(rd))) //nolint:gosec // short
+	a = append(a, rd...)
+	got, err := naptrs(a, 9)
+	if err != nil || len(got) != 1 || !strings.Contains(got[0], "SIP+D2U") || !strings.Contains(got[0], "_sip.example.com.") {
+		t.Fatal(got, err)
+	}
+	clean(t, got[0])
+	if _, err := naptrs(a, 10); err == nil {
+		t.Error("the answer to another question was taken")
+	}
+	loop := append(append([]byte{}, a[:12]...), 0xc0, 12, 0, 0, 0, 0)
+	if _, err := naptrs(loop, 9); err == nil {
+		t.Error("a name that points to itself was read")
+	}
+}
+
+func FuzzNAPTR(f *testing.F) {
+	q, _ := query(9, "example.com", typeNAPTR)
+	f.Add(q)
+	f.Fuzz(func(_ *testing.T, b []byte) { _, _ = naptrs(b, 9) })
+}
+
+// frame makes a packet of Ethernet.
+func frame(v6 bool, proto byte, l4 []byte) []byte {
+	b := make([]byte, 12)
+	if v6 {
+		b = append(b, 0x86, 0xdd, 0x60, 0, 0, 0)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(l4))) //nolint:gosec // short
+		b = append(b, proto, 64)
+		a, z := netip.MustParseAddr("2001:db8::1").As16(), netip.MustParseAddr("2001:db8::2").As16()
+		return append(append(append(b, a[:]...), z[:]...), l4...)
+	}
+	b = append(b, 8, 0, 0x45, 0)
+	b = binary.BigEndian.AppendUint16(b, uint16(20+len(l4))) //nolint:gosec // short
+	b = append(b, 0, 0, 0, 0, 64, proto, 0, 0, 192, 0, 2, 1, 192, 0, 2, 2)
+	return append(b, l4...)
+}
+
+func udpSeg(sport, dport int, data string) []byte {
+	b := binary.BigEndian.AppendUint16(nil, uint16(sport))
+	b = binary.BigEndian.AppendUint16(b, uint16(dport))
+	b = binary.BigEndian.AppendUint16(b, uint16(8+len(data)))
+	return append(append(b, 0xab, 0xcd), data...)
+}
+
+func tcpSeg(sport, dport int, data string) []byte {
+	b := binary.BigEndian.AppendUint16(nil, uint16(sport))
+	b = binary.BigEndian.AppendUint16(b, uint16(dport))
+	b = append(b, make([]byte, 8)...)
+	b = append(b, 0x50, 0x18, 0, 0, 0, 0, 0, 0)
+	return append(b, data...)
+}
+
+const invite = "INVITE sip:911@192.0.2.2 SIP/2.0\r\nCall-ID: abc\r\nAuthorization: Digest response=\"SECRET1\"\r\nContent-Type: application/sdp\r\nContent-Length: 90\r\n\r\n" +
+	"v=0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:SECRET2AAAAAAAAAAAAAAAAAAAAAAAA\r\nm=audio 4000 RTP/SAVP 0\r\n"
+
+func TestACaptureHasNoSecretAndNoMedia(t *testing.T) {
+	const audio = "AUDIO-OF-A-911-CALL"
+	for name, c := range map[string]struct {
+		b    []byte
+		have string
+		no   []string
+	}{
+		"audio":                    {frame(false, udpProto, udpSeg(4000, 20000, audio)), "", []string{audio}},
+		"audio on IPv6":            {frame(true, udpProto, udpSeg(4000, 20000, audio)), "", []string{audio}},
+		"audio on the SIP port":    {frame(false, udpProto, udpSeg(5060, 5060, audio)), "", []string{audio}},
+		"SIP over UDP":             {frame(false, udpProto, udpSeg(5060, 5060, invite)), "m=audio 4000", []string{"SECRET1", "SECRET2"}},
+		"SIP over UDP on IPv6":     {frame(true, udpProto, udpSeg(5060, 5060, invite)), "m=audio 4000", []string{"SECRET1", "SECRET2"}},
+		"SIP on another port":      {frame(false, udpProto, udpSeg(4000, 20000, invite)), "", []string{"INVITE", "SECRET1", "SECRET2"}},
+		"SIP over TCP":             {frame(false, tcpProto, tcpSeg(5060, 5060, invite)), "", []string{"INVITE", "SECRET1", "SECRET2"}},
+		"the rest of SIP over TCP": {frame(false, tcpProto, tcpSeg(5060, 5060, "a=crypto:1 x inline:SECRET2")), "", []string{"SECRET2"}},
+		"text":                     {frame(false, tcpProto, tcpSeg(2855, 40000, "MSRP d93kswow SEND\r\n"+audio)), "", []string{"MSRP", audio}},
+		"an error about a call":    {frame(false, icmpProto, append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, frame(false, udpProto, udpSeg(1, 2, audio))[14:]...)), "", []string{audio}},
+		"another protocol":         {frame(false, 47, []byte(audio)), "", []string{audio}},
+		"a longer frame":           {append(frame(false, udpProto, udpSeg(1, 2, "")), audio...), "", []string{audio}},
+	} {
+		tl, out := newTool(Request{Link: "eth0", Save: true})
+		var file bytes.Buffer
+		v := &view{t: tl, file: &file, flows: map[string]int{}}
+		v.take(time.Unix(1700000000, 0), c.b, len(c.b))
+		if v.seen != 1 || v.saved != 1 {
+			t.Errorf("%s: not seen", name)
+		}
+		clean(t, out.String())
+		if !strings.Contains(file.String(), c.have) {
+			t.Errorf("%s: no %q in the file", name, c.have)
+		}
+		for _, no := range c.no {
+			if strings.Contains(file.String(), no) || (no != "INVITE" && strings.Contains(out.String(), no)) {
+				t.Errorf("%s: %q got out", name, no)
+			}
+		}
+	}
+}
+
+func TestAFragmentOfACallStaysOut(t *testing.T) {
+	b := frame(false, udpProto, udpSeg(5060, 5060, invite))
+	b[14+7] = 5 // a later fragment
+	tl, out := newTool(Request{})
+	p, ok := parse(b)
+	if !ok || !p.part || strings.Contains(string(tl.keep(b, p)), "SECRET") || strings.Contains(tl.line(time.Now(), b, p), "INVITE") {
+		t.Fatal("the fragment is shown", out)
+	}
+	b[14+6], b[14+7] = 0x20, 0 // the first one
+	p, _ = parse(b)
+	if strings.Contains(string(tl.keep(b, p)), "INVITE") {
+		t.Fatal("half a message is shown")
+	}
+}
+
+func TestARewrittenPacketIsWhole(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		b := frame(v6, udpProto, udpSeg(5060, 5060, invite))
+		p, _ := parse(b)
+		tl, _ := newTool(Request{})
+		k := tl.keep(b, p)
+		q, ok := parse(k)
+		if !ok || q.end != len(k) || q.sport != 5060 || int(binary.BigEndian.Uint16(k[q.l4+4:])) != len(k)-q.l4 {
+			t.Errorf("IPv6 %v: the lengths are wrong", v6)
+		}
+		if !v6 && checksum(k[14:34]) != 0 {
+			t.Error("the checksum is wrong")
+		}
+	}
+}
+
+func TestCaptureLimits(t *testing.T) {
+	tl, out := newTool(Request{Port: 7})
+	v := &view{t: tl, flows: map[string]int{}}
+	at := time.Unix(1700000000, 0)
+	v.take(at, frame(false, udpProto, udpSeg(1, 2, "")), 42)
+	if v.seen != 0 {
+		t.Fatal("the filter does not work")
+	}
+	for i := range 6000 {
+		v.take(at, frame(false, udpProto, udpSeg(7, i+100, "")), 42)
+	}
+	if v.seen != 6000 || strings.Count(out.String(), "\n") != linesASecond || len(v.flows) > maxFlows {
+		t.Fatal(v.seen, strings.Count(out.String(), "\n"), len(v.flows))
+	}
+	var file bytes.Buffer
+	v = &view{t: tl, file: &file, size: 32<<20 - 60, flows: map[string]int{}}
+	v.take(at, frame(false, udpProto, udpSeg(7, 1, "")), 42)
+	v.take(at, frame(false, udpProto, udpSeg(7, 1, "")), 42)
+	if !v.full || file.Len() > 60 {
+		t.Fatal("the file has no limit", file.Len())
+	}
+}
+
+func FuzzCapture(f *testing.F) {
+	f.Add(frame(false, udpProto, udpSeg(5060, 5060, invite)))
+	f.Add(frame(true, tcpProto, tcpSeg(5060, 1, "x")))
+	f.Add(frame(true, 44, make([]byte, 20)))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		p, ok := parse(b)
+		if !ok {
+			return
+		}
+		tl, _ := newTool(Request{})
+		_ = tl.keep(b, p)
+		clean(t, tl.line(time.Now(), b, p))
+	})
+}
+
+func pemOf(der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
