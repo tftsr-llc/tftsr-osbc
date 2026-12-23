@@ -103,13 +103,16 @@ type call struct {
 	from   *config.Trunk // whose address it comes from; nil for another source
 	src    string
 	local  string
-	number string // the user part, with its parameters; "" asks for urn:service:sos
+	number string // the user part, with its parameters, or a whole tel URI; "" asks for urn:service:sos
 	marked bool   // Resource-Priority: esnet.1
 }
 
 func (k call) uri() string {
 	if k.number == "" {
 		return "urn:service:sos"
+	}
+	if strings.HasPrefix(strings.ToLower(k.number), "tel:") {
+		return k.number
 	}
 	return "sip:" + k.number + "@192.0.2.10"
 }
@@ -158,10 +161,19 @@ func expected(c config.Config, k call) string {
 	if c.Emergency != nil {
 		numbers = append(numbers, c.Emergency.Numbers...)
 	}
+	if tel := strings.ToLower(k.number); strings.HasPrefix(tel, "tel:") {
+		// it names no host, so it is no request to this SBC, unless it dials an emergency number
+		if k.number, _, _ = strings.Cut(tel[len("tel:"):], ";"); !slices.Contains(numbers, k.number) {
+			return "403"
+		}
+	}
 	asked := k.number
 	where := routedAs(c, k)
-	if where == "by location" || k.number == "" {
+	if where == "by location" {
 		return where
+	}
+	if k.number == "" {
+		return "403" // a service URN from a source that may not mark, or with no location routing
 	}
 	if slices.Contains(numbers, strings.TrimPrefix(readAs(k.number, numbers), "+")) {
 		return where + " as " + asked // never edited
@@ -303,6 +315,19 @@ func routedAs(c config.Config, k call) string {
 	return fmt.Sprint(append(slices.DeleteFunc(all, func(n string) bool { return n == k.from.Name }), k.from.Name))
 }
 
+// hostCheck is the check of the script that a new call asks for this SBC.
+func hostCheck(t *testing.T, f Files) []string {
+	t.Helper()
+	k := f["kamailio.cfg"]
+	i := strings.Index(k, "\tif (!(uri == myself)")
+	if i < 0 {
+		t.Fatal("no check of the host")
+	}
+	// without the call record of the refusal and the end of its place at the LoST workers
+	block := strings.NewReplacer("route(CDR_SL);", "", "route(LOST_DONE);", "").Replace(k[i : i+strings.Index(k[i:], "\n\t}\n")+3])
+	return strings.Split(block, "\n")
+}
+
 // offered is where the rendered script sends the call.
 func offered(t *testing.T, c config.Config, f Files, tables map[string]string, bodies map[string][]string, k call) string {
 	t.Helper()
@@ -313,6 +338,12 @@ func offered(t *testing.T, c config.Config, f Files, tables map[string]string, b
 		if r.vars["lostcall"] == "1" {
 			return "by location"
 		}
+	}
+	if r.run(hostCheck(t, f)) == runExit {
+		return r.reply
+	}
+	if k.number != "" {
+		k.number, _ = r.read("$rU")
 	}
 	if c.Emergency != nil && (k.marked || k.number == "" || slices.Contains(c.Emergency.Numbers, readAs(k.number, c.Emergency.Numbers))) {
 		r.flags["4"] = true
@@ -376,7 +407,7 @@ func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 		}
 		for _, k := range calls {
 			for _, k.number = range []string{"911", "112", "9110", "9111", "933", "444", "15551234", "4420", "", "911;phone-context=+1", "+911", "+911;x=y", "911;", "112;X=Y",
-				"911%3Bx=y", "9111;x=y", "15551234;x=y"} {
+				"911%3Bx=y", "9111;x=y", "15551234;x=y", "tel:911", "TEL:911;phone-context=+1", "tel:+911", "tel:112", "tel:15551234"} {
 				for _, k.marked = range []bool{false, true} {
 					want, got := expected(c, k), offered(t, c, f, tables, bodies, k)
 					if want != got {

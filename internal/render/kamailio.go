@@ -968,8 +968,8 @@ route[EMERGENCY] {
 
 {{- if .LoST}}
 # route[LOST_CLASS]: $var(lostcall) = 1 when this initial INVITE is routed by location: its Request-URI is urn:service:sos (or a sub-service, the test
-# service included) or a configured emergency number at this SBC, and its source is eligible to mark emergency calls. Priority and Resource-Priority
-# alone are not enough: a callback is not rerouted.
+# service included) or a configured emergency number (of a sip URI, at this SBC: a tel URI has no host), and its source is eligible to mark emergency
+# calls. Priority and Resource-Priority alone are not enough: a callback is not rerouted.
 route[LOST_CLASS] {
 	$var(lostcall) = 0;
 	$var(lm) = 0;
@@ -978,7 +978,7 @@ route[LOST_CLASS] {
 		$var(lm) = 1;
 	}
 {{- range .EmergencyNumbers}}
-	if ($var(lm) == 0 && ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(lu) =~ "^tel:{{.}}([;]|$)") && uri == myself) {
+	if ($var(lm) == 0 && ($var(lu) =~ "^tel:{{.}}([;]|$)" || ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" && uri == myself))) {
 		$var(lm) = 1;
 	}
 {{- end}}
@@ -1349,8 +1349,16 @@ request_route {
 {{- else}}
 	if (!(uri == myself)) {
 {{- end}}
-		sl_send_reply("403", "Forbidden");
-		exit;
+		# A tel URI has no host, so it is never this SBC's. A dialled emergency number is taken all the same (docs/EMERGENCY.md); the source is trusted, or
+		# route[FLOOD] would have refused the call. The number is read here and not taken from flag 5, which a retransmission does not have.
+		$var(g911) = 0;
+		if ($(ru{s.tolower}) =~ "^tel:") {
+			route(GUARANTEE);
+		}
+		if ($var(g911) == 0) {
+			sl_send_reply("403", "Forbidden");
+			exit;
+		}
 	}
 	# Refuse malformed requests before any state exists. Each of these is something the call
 	# key or the dialog needs, and several used to leak a call slot or let a request through
@@ -4369,6 +4377,7 @@ func routes(c config.Config) string {
 	if hasLastTry(c) {
 		b.WriteString("\n# route[BY_NUMBER]: the routing rules and the route table for the number in $rU as it is now; $var(found) is 0 before it.\nroute[BY_NUMBER] {\n" + byNumber(c, plan, lens) + "}\n")
 	}
+	b.WriteString(rulesRoute(plan))
 	b.WriteString(numberInRoute(c))
 	b.WriteString(numberOutRoute(c))
 	b.WriteString(classPeerRoutes(plan))

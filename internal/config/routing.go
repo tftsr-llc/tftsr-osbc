@@ -58,6 +58,9 @@ const (
 // Marked says whether the rule is one WithEmergencyNet adds for calls marked as emergencies that ask for an ordinary number.
 func (r RoutingRule) Marked() bool { return r.marked }
 
+// MarkedCopyOf says whether the rule is the one WithEmergencyNet adds for the rule of that name.
+func (r RoutingRule) MarkedCopyOf(name string) bool { return r.marked && r.Name == markedPrefix+name }
+
 // Parallel says whether the rule rings all its destinations at once.
 func (r RoutingRule) Parallel() bool { return r.Mode == RoutingParallel }
 

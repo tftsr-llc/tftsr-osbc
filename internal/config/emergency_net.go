@@ -169,6 +169,8 @@ func (c Config) WithEmergencyNet() Config {
 	return c
 }
 
+const markedPrefix = netPrefix + "marked-"
+
 // markedRules are the rules that are not written for an emergency number, as a call that is marked as an emergency follows them. Such a call is never forked:
 // a parallel rule's trunks are tried in the order written.
 func (c Config) markedRules(numbers []string) []RoutingRule {
@@ -178,7 +180,7 @@ func (c Config) markedRules(numbers []string) []RoutingRule {
 			continue
 		}
 		cp := r.clone()
-		cp.Name, cp.marked = netPrefix+"marked-"+r.Name, true
+		cp.Name, cp.marked = markedPrefix+r.Name, true
 		if r.Parallel() {
 			cp.Mode, cp.FailoverOn = "", slices.Clone(EmergencyFailoverReplies)
 		}

@@ -50,24 +50,28 @@ func markedConfig() config.Config {
 }
 
 func TestAMarkedCallFollowsTheOrdinaryRulesAfterTheRoutes(t *testing.T) {
-	d := dispatchOf(t, markedConfig())
-	i := strings.Index(d, `if ($var(found) == 0 && isflagset(2) && !($var(num) =~ "^(911|933)$")) {`)
-	if i < 0 {
-		t.Fatalf("no second reading of the rules:\n%s", d)
+	f, err := KamailioFor(markedConfig(), licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if i < strings.Index(d, "$sht(routes=>$var(pfx))") || i > strings.Index(d, "# trunk carrier-a") {
-		t.Error("the second reading comes after the routes and before the trunks")
+	d, rules := routeOf(f["routes.cfg"], "DISPATCH"), routeOf(f["routes.cfg"], "RULES")
+	at := 0
+	for _, want := range []string{"route(RULES);", "$sht(routes=>$var(pfx))", `if ($var(found) == 0 && isflagset(2) && !($var(num) =~ "^(911|933)$")) {`, "$var(sos) = 0;", "route(RULES);", "# trunk carrier-a"} {
+		i := strings.Index(d[at:], want)
+		if i < 0 {
+			t.Fatalf("no %q after offset %d in\n%s", want, at, d)
+		}
+		at += i + len(want)
 	}
-	r := ruleOf(t, d[i:], "emergency-net-marked-all")
-	wantIn(t, "the rule", r, `$var(found) == 0`, `$var(grpt) =~ "^(psap)$"`, `$var(num) =~ "^[0-9]+$"`, `$var(rt) = "carrier-a"`)
-	if strings.Contains(r, "$var(sos)") {
-		t.Error("the call is an emergency: the condition would keep it out")
+	wantIn(t, "the rule", ruleOf(t, rules, "all"), `$var(found) == 0`, "$var(sos) == 0", `$var(grpt) =~ "^(psap)$"`, `$var(num) =~ "^[0-9]+$"`, `$var(rt) = "carrier-a"`)
+	// A rule takes memory of every process that loads the script, so it is written once and read twice: the largest configuration has to load as it did before.
+	for _, r := range []string{"all", "sos"} {
+		if n := strings.Count(f["routes.cfg"], "# routing rule "+r+"\n"); n != 1 {
+			t.Errorf("rule %s is written %d times", r, n)
+		}
 	}
-	if strings.Contains(d[:i], "emergency-net-marked") || strings.Contains(d[i:], "routing rule emergency-net-marked-sos") {
-		t.Error("only the rules for ordinary numbers are read again, and only there")
-	}
-	if !strings.Contains(ruleOf(t, d, "all"), "$var(sos) == 0") {
-		t.Error("911 is still kept out of a rule that is not written for it")
+	if strings.Contains(f["routes.cfg"], "marked-") {
+		t.Error("the copies of the rules are in the script")
 	}
 }
 
@@ -75,15 +79,13 @@ func TestAMarkedCallIsTriedOnOneTrunkAfterAnother(t *testing.T) {
 	c := markedConfig()
 	c.Trunks = append(c.Trunks, config.Trunk{Name: "carrier-b", Host: "203.0.113.6", Port: 5060, Transport: "udp"})
 	c.Routing = []config.RoutingRule{{Name: "ring", Prefix: "15", To: []string{"carrier-a", "carrier-b"}, Mode: config.RoutingParallel}}
-	d := dispatchOf(t, c)
-	r := ruleOf(t, d, "emergency-net-marked-ring")
-	wantIn(t, "the rule", r, `$var(rt) = "carrier-a"`, `$var(rn1) = "carrier-b"`, `$var(rset) = "`)
-	if strings.Contains(r, "$var(fork)") {
-		t.Error("an emergency call is tried on one trunk after another")
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(ruleOf(t, d, "ring"), "$var(fork) = 1;") {
-		t.Error("an ordinary call still rings them at once")
-	}
+	r := ruleOf(t, routeOf(f["routes.cfg"], "RULES"), "ring")
+	wantIn(t, "the rule", r, "$var(mayfork) == 1", `$var(rt) = "carrier-a"`, `$var(rn1) = "carrier-b"`, "$var(fork) = 1;")
+	inOrder(t, routeOf(f["routes.cfg"], "DISPATCH"), "route(RULES);", "$var(mayfork) = 1;\n\t\troute(RULES);\n\t\tif ($var(fork) == 1) {\n\t\t\t$var(fork) = 0;\n\t\t\t$var(rset) = \"")
 }
 
 func TestATrunksDialledEmergencyCallsMayFollowTheRules(t *testing.T) {
@@ -176,6 +178,51 @@ func TestOnlyTheReadingOfAnEmergencyNumberIsNewEverywhere(t *testing.T) {
 		t.Errorf("route[DISPATCH] does not read the number so:\n%s", d)
 	}
 	wantIn(t, "the trunk", d, `$ru = "sip:" + $rU + "@`)
+}
+
+// A tel URI has no host that could be this SBC's. A call to an emergency number passes all the same, every other one is refused, and so is a sip URI of another host.
+func TestATelURIPassesTheCheckOfTheHostOnlyForAnEmergencyNumber(t *testing.T) {
+	marked := base()
+	marked.Emergency = &config.Emergency{Numbers: []string{"112"}}
+	f, err := KamailioFor(marked, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		f        Files
+		accepted []string
+	}{
+		"free":      {mustRender(t, base()), []string{"tel:911", "TEL:911;phone-context=+1", "sip:15551234@h"}},
+		"emergency": {f, []string{"tel:911", "tel:112;x=y"}},
+	} {
+		check := func(uri string) string {
+			r := &scriptRun{t: t, script: tc.f["kamailio.cfg"], uri: uri, bodies: map[string][]string{}, flags: map[string]bool{}, vars: map[string]string{"g911": "1"}} // left from another message
+			r.run(hostCheck(t, tc.f))
+			return r.reply
+		}
+		for _, uri := range tc.accepted {
+			if got := check(uri); got != "" {
+				t.Errorf("%s: %s is refused with %s", name, uri, got)
+			}
+		}
+		for _, uri := range []string{"tel:+911", "tel:9111", "tel:15551234", "tel:933", "urn:service:sos"} {
+			if got := check(uri); got != "403" {
+				t.Errorf("%s: %s is not refused (%q)", name, uri, got)
+			}
+		}
+	}
+	// a retransmission is not read for the flags of an emergency call, so they must not decide here: it would be refused while its call is set up
+	if strings.Contains(strings.Join(hostCheck(t, f), "\n"), "isflagset") {
+		t.Error("the check depends on a flag")
+	}
+}
+
+// With location routing a tel URI of an emergency number is looked up like the sip URI, and follows the rules where the trunk says so.
+func TestATelURIOfAnEmergencyNumberIsRoutedByLocation(t *testing.T) {
+	class := routeOf(lostFiles(t, nil)["kamailio.cfg"], "LOST_CLASS")
+	if !strings.Contains(class, `^tel:911([;]|$)" || ($var(lu) =~ "^sips?:911([;][^@]*)?@" && uri == myself)`) {
+		t.Errorf("only a sip URI has a host to compare:\n%s", class)
+	}
 }
 
 // A number rule edits digits only, so it cannot edit an emergency number that has parameters either.

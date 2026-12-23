@@ -25,7 +25,7 @@ func numberedByRules() config.Config {
 func TestInboundNumberRulesEditTheNumberBeforeRouting(t *testing.T) {
 	f := mustRender(t, numberedByRules())
 	// a call that is marked as an emergency is edited in the last try only (TestTheNumberRulesAreTheLastTryOfAMarkedCall)
-	body := routeBody(t, f, "DISPATCH") + routeBody(t, f, "NUM_IN") + routeBody(t, f, "BY_NUMBER")
+	body := routeBody(t, f, "DISPATCH") + routeBody(t, f, "NUM_IN") + routeBody(t, f, "BY_NUMBER") + routeBody(t, f, "RULES")
 	at := 0
 	for _, want := range []string{
 		"if ($rU == $null) {",
@@ -41,6 +41,7 @@ func TestInboundNumberRulesEditTheNumberBeforeRouting(t *testing.T) {
 		"$var(nn) = \"9\" + $(var(nd){s.substr,1,$var(nlen)}) + \"7\";",
 		"$rU = $var(np) + $var(nn);",
 		"$var(num) = $rU;",
+		"route(RULES);",
 		"# routing rule lab-911",
 	} {
 		i := strings.Index(body[at:], want)

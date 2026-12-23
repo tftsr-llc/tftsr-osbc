@@ -50,8 +50,35 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 		sos = "isflagset(2) || " + sos
 	}
 	fmt.Fprintf(&b, "\t# an emergency call goes where a rule that names its number sends it, else by the route table\n\t$var(sos) = 0;\n\tif (%s) {\n\t\t$var(sos) = 1;\n\t}\n", sos)
-	b.WriteString(ruleStatements(plan, marked, false))
+	if readTwice(plan) {
+		if forksRules(plan) {
+			// a strong emergency marker from a source that may not mark leaves the call a regular one, which is never ended to make room: it is not forked either
+			b.WriteString("\t$var(mayfork) = 1;\n\tif (isflagset(4)) {\n\t\t$var(mayfork) = 0;\n\t}\n")
+		}
+		b.WriteString("\troute(RULES);\n")
+	} else {
+		b.WriteString(ruleStatements(plan, marked))
+	}
 	return b.String()
+}
+
+// readTwice says whether a call that is marked as an emergency may follow rules of ordinary numbers. The rules are then in a route of their own, route[RULES], which
+// is called before the route table and again after it: a second text of up to 256 rules is more than the private memory of a process has room for.
+func readTwice(plan config.Plan) bool {
+	return slices.ContainsFunc(plan.Rules, config.RoutingRule.Marked)
+}
+
+// forksRules says whether a rule rings several trunks at once.
+func forksRules(plan config.Plan) bool {
+	return slices.ContainsFunc(plan.Rules, config.RoutingRule.Parallel)
+}
+
+// rulesRoute is route[RULES], or nothing when the rules are read once.
+func rulesRoute(plan config.Plan) string {
+	if !readTwice(plan) {
+		return ""
+	}
+	return "\n# route[RULES]: the routing rules. $var(sos) = 1 leaves out those that are not written for an emergency number.\nroute[RULES] {\n" + ruleStatements(plan, true) + "}\n"
 }
 
 // byNumber are the statements that look for the destination of the number in $rU: the rules, the route table (prefixes of the lengths lens, longest first), and
@@ -79,29 +106,34 @@ func byNumber(c config.Config, plan config.Plan, lens []int) string {
 // markedTests are the statements that follow the route table, or nothing when the configuration has no such rule: a call that is marked as an emergency, asks
 // for an ordinary number and has no route follows the rules of an ordinary call. An emergency number never comes here, whatever $var(found) says.
 func markedTests(plan config.Plan) string {
-	rules := ruleStatements(plan, true, true)
-	if rules == "" {
+	if !readTwice(plan) {
 		return ""
 	}
+	var before, after string
+	if forksRules(plan) {
+		// an emergency call takes a parallel rule too, but tries its trunks in order. This is said here once and not in each rule, for the memory it takes.
+		before = "\t\t$var(mayfork) = 1;\n"
+		after = fmt.Sprintf("\t\tif ($var(fork) == 1) {\n\t\t\t$var(fork) = 0;\n\t\t\t$var(rset) = \"%d\";\n\t\t}\n", slices.Index(failoverReplyLists(plan.Rules), replyList(markedParallel(plan)))+1)
+	}
 	return fmt.Sprintf("\t# a call marked as an emergency that no route fits follows the rules for its number; it stays an emergency call\n"+
-		"\tif ($var(found) == 0 && isflagset(2) && !($var(num) =~ \"^(%s)$\")) {\n%s\t}\n", strings.Join(plan.EmergencyNumbers, "|"), rules)
+		"\tif ($var(found) == 0 && isflagset(2) && !($var(num) =~ \"^(%s)$\")) {\n\t\t$var(sos) = 0;\n%s\t\troute(RULES);\n%s\t}\n", strings.Join(plan.EmergencyNumbers, "|"), before, after)
 }
 
-// ruleStatements are the tests of the rules, one after another: those read before the route table, or (second) those a marked call reads after it.
-func ruleStatements(plan config.Plan, marked, second bool) string {
+// ruleStatements are the tests of the rules, one after another. A copy of a rule for marked calls is not written: the rule itself does what the copy says when it
+// takes such a call, which it can only after the route table.
+func ruleStatements(plan config.Plan, marked bool) string {
 	var b strings.Builder
 	lists := failoverReplyLists(plan.Rules)
 	for _, r := range plan.Rules {
-		if r.Marked() != second {
+		if r.Marked() {
 			continue
 		}
 		conds := []string{"$var(found) == 0"}
-		if !second && !r.NamesEmergency(plan.EmergencyNumbers) {
+		if !r.NamesEmergency(plan.EmergencyNumbers) {
 			conds = append(conds, "$var(sos) == 0")
 		}
 		if r.Parallel() && marked {
-			// a strong emergency marker from a source that may not mark leaves the call a regular one, which is never ended to make room: it is not forked either
-			conds = append(conds, "!isflagset(4)")
+			conds = append(conds, "$var(mayfork) == 1")
 		}
 		var sources []string
 		for _, l := range []struct {
@@ -137,6 +169,12 @@ func ruleStatements(plan config.Plan, marked, second bool) string {
 		b.WriteString("\t\t$var(found) = 1;\n\t}\n")
 	}
 	return b.String()
+}
+
+// markedParallel is a parallel rule as a marked call follows it (config.WithEmergencyNet): all of them move on after the same replies.
+func markedParallel(plan config.Plan) config.RoutingRule {
+	p := plan.Rules[slices.IndexFunc(plan.Rules, config.RoutingRule.Parallel)]
+	return plan.Rules[slices.IndexFunc(plan.Rules, func(r config.RoutingRule) bool { return r.MarkedCopyOf(p.Name) })]
 }
 
 // groupRoute is route[SRC_GROUP] and route[SRC_RULE], or nothing when no rule names a source.
