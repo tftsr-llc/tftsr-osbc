@@ -262,3 +262,80 @@ func TestEveryMethodAsksBeforeThePowerOff(t *testing.T) {
 		t.Error("proxmox: the order was given")
 	}
 }
+
+// With "promote" a node takes the role after a fence that failed. A fence that was ended because the peer is heard has not failed: a peer that is heard for a moment
+// and goes silent again is fenced, and the role is not taken without that.
+func TestAFenceEndedByThePeerIsNotAFailedOneWithPromote(t *testing.T) {
+	r := &retryRig{rig: newRig(t, 1), ok: true}
+	r.n.Policy = PromoteOnFenceFailure
+	r.n.Listen = func(_ context.Context, d time.Duration) { r.listened = append(r.listened, d); r.now = r.now.Add(d) }
+	heard := seenStandby()
+	heard.Role = Active
+	r.n.Fence = func(ctx context.Context) error {
+		r.tries++
+		if r.tries == 1 {
+			r.peers.p = heard
+		}
+		if err := beforePowerOff(ctx); err != nil {
+			return err
+		}
+		r.offs++
+		return nil
+	}
+	r.peers.p = heard
+	_ = r.step(time.Second)
+	r.settle()
+	r.peers.p = Peer{}
+	_ = r.step(time.Second)
+	if r.tries != 1 || r.offs != 0 || r.n.State().Role != Standby {
+		t.Fatalf("%d tries, %d power offs, %v", r.tries, r.offs, r.n.State())
+	}
+	if r.al.has("ha.fence.failed") {
+		t.Error("the alarm of a failed fence, and none failed")
+	}
+	r.peers.p = Peer{}
+	r.run(10 * time.Second)
+	if r.offs != 1 || r.tries != 2 || r.n.State().Role != Active {
+		t.Errorf("%d tries, %d power offs, %v", r.tries, r.offs, r.n.State())
+	}
+	if len(r.listened) == 0 {
+		t.Error("did not listen before the power off of a peer that was just heard")
+	}
+}
+
+// The wait after the gateway comes back is made once for a silence. A gateway that goes and comes back again brings the peer back too: the first try listens.
+func TestTheFirstTryListensAfterTheGatewayCameBack(t *testing.T) {
+	r := &retryRig{rig: newRig(t, 1), ok: true}
+	r.n.Policy = HoldOnFenceFailure
+	r.n.Listen = func(_ context.Context, d time.Duration) { r.listened = append(r.listened, d); r.now = r.now.Add(d) }
+	r.n.Fence = func(ctx context.Context) error {
+		r.tries++
+		if err := beforePowerOff(ctx); err != nil {
+			return err
+		}
+		r.offs++
+		return nil
+	}
+	heard := seenStandby()
+	heard.Role = Active
+	r.peers.p = heard
+	_ = r.step(time.Second)
+	r.settle()
+	r.gw = false
+	_ = r.step(time.Second)
+	r.peers.p = Peer{}
+	_ = r.step(time.Second)
+	r.gw = true
+	_ = r.step(time.Second)
+	r.gw = false
+	r.run(20 * time.Second)
+	r.gw = true
+	r.run(8 * time.Second)
+	var sum time.Duration
+	for _, d := range r.listened {
+		sum += d
+	}
+	if r.offs != 1 || sum < r.n.Dead {
+		t.Errorf("%d power offs after listening for %s", r.offs, sum)
+	}
+}

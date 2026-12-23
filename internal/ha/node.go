@@ -76,6 +76,7 @@ type Node struct {
 	fenceFor     uint64
 	fenceFails   int       // the fences that failed for this loss of the peer, with none that worked since
 	fenceAgain   time.Time // a fence that failed is tried again after this ("hold" only)
+	fenceHeard   bool      // the last fence was ended because the peer was heard: the next one listens first
 	fenceCause   string    // the last cause logged: the same one is not logged at every try
 	gw           bool
 	gwLostAt     time.Time // when the gateway was last lost
@@ -271,7 +272,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 			n.episodes++
 			n.episode = n.episodes
 			n.fence, n.fenceFor = FenceNotTried, n.episode
-			n.fenceFails, n.fenceCause = 0, ""
+			n.fenceFails, n.fenceCause, n.fenceHeard = 0, "", false
 			if n.Fence == nil {
 				n.fence = FenceNone
 			}
@@ -335,13 +336,19 @@ var errPeerHeard = errors.New("ha: the peer is heard again: it is not powered of
 
 // The most a try listens for the peer, on the lower and the higher id: the fence as a whole has fenceTotalTime.
 const (
-	maxListen     = 10 * time.Second
+	maxListen     = 15 * time.Second
 	maxListenMore = 5 * time.Second
 	listenStep    = 200 * time.Millisecond
 )
 
-// powerOffCheck is asked by the fence once it has the controller and before it gives the order: a peer that is heard by then is not powered off. A try after one that
-// failed also listens for the dead time first: the controller may answer again because the network of this node is back, and then the peer is heard in a moment. The
+// listenFirst says whether a try listens for the peer before the power off: one failed or was ended by the peer before, or the network of this node came back a moment
+// ago (after the peer went silent), so that the silence may be this node's own.
+func (n *Node) listenFirst() bool {
+	return n.fenceFails > 0 || n.fenceHeard || (n.gwBackAt.After(n.silentAt) && n.Now().Sub(n.gwBackAt) < n.fenceRetry())
+}
+
+// powerOffCheck is asked by the fence once it has the controller and before it gives the order: a peer that is heard by then is not powered off. When
+// listenFirst says so it also listens for the dead time first: the controller may answer again because the network of this node is back, and then the peer is heard in a moment. The
 // higher id listens longer, so that of two standbys that find each other again neither is powered off by the other. It runs in the step, as the fence does.
 func (n *Node) powerOffCheck(again bool) func(context.Context) error {
 	return func(ctx context.Context) error {
@@ -441,7 +448,13 @@ func (n *Node) Step(ctx context.Context) error {
 			n.Logf("osbc-ha: the status could not be written before the fence: %s", oneLine(err.Error()))
 		}
 		// the fence has its own limits and does not stop with the step
-		if err := n.Fence(withPowerOffCheck(context.WithoutCancel(ctx), n.powerOffCheck(n.fenceFails > 0))); err != nil {
+		if err := n.Fence(withPowerOffCheck(context.WithoutCancel(ctx), n.powerOffCheck(n.listenFirst()))); errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
+			// nothing failed: with "promote" a failed fence is followed by taking the role, which a peer that was just heard must not see
+			n.fence, n.fenceHeard = FenceNotTried, true
+			if n.Logf != nil {
+				n.Logf("osbc-ha: node %d is heard again: it is not powered off", n.PeerID)
+			}
+		} else if err != nil {
 			n.fence = FenceFailed
 			n.fenceFails++
 			n.fenceAgain = n.Now().Add(n.fenceRetry())
@@ -452,7 +465,7 @@ func (n *Node) Step(ctx context.Context) error {
 				}
 			}
 		} else {
-			n.fence, n.fenceFails, n.fenceCause = FenceDone, 0, ""
+			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceDone, 0, "", false
 		}
 		if err := ctx.Err(); err != nil {
 			n.publish(n.role, false) // stopped during the fence: nothing is taken, and the node says what it is

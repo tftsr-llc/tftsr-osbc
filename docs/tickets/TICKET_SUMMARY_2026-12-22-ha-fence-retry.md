@@ -6,6 +6,7 @@ A standby powers its silent peer off before it takes over. When that failed (for
 ## Acceptance Criteria
 - With `hold`, a fence that failed is tried again 30 seconds after the last try ended (40 on the node with the higher id, so that two standbys that do not hear each other do not go on trying in the same second), and the standby takes over once the peer is confirmed off. The identity of the peer is checked at every try, as before.
 - A peer that is heard again is not powered off: the standby looks right before the order, at every try, and a repeated try listens for the dead time first (twice that on the higher id). So a network of this node that fails and comes back, which brings back the controller and the peer together, does not cost a healthy peer.
+- With `on_fence_failure: promote`, a fence that was ended because the peer is heard does not count as a failed one: the role is not taken without a power off. The first try listens too when the gateway came back a moment ago.
 - It is not tried again when the peer is heard, for a peer that was heard less than that time ago, without a gateway or within that time of its return, on a quiesced node, when the site made no choice, or with `promote` (that node has taken over).
 - `ha.fence.failed` and `ha.fence.hold` stay raised while it is tried again, and clear after the take-over. A cause that does not change is logged once.
 
