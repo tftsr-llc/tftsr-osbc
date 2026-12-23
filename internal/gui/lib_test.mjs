@@ -454,6 +454,9 @@ test('what the helper did is said in words, and what it printed is plain text', 
   assert.match(upgradeStatusText({ state: 'done' }), /done/i);
   assert.match(upgradeStatusText({ state: 'failed', detail: 'the signature does not verify' }), /signature/);
   assert.equal(upgradeStatusText(null), 'The state of the upgrade is not known.');
+  for (const state of ['verified', 'done', 'failed']) assert.match(upgradeStatusText({ state, test: true }), /test medium/i);
+  assert.ok(!/test medium/i.test(upgradeStatusText({ state: 'verified' })));
+  assert.match(upgradeStatusText({ state: 'failed', test: true }), /osbc-upgrade/);
   assert.ok(!/‮/.test(upgradeStatusText({ state: 'failed', detail: 'a‮b' })));
   assert.match(upgradeStatusText({ state: 'bogus' }), /not known/);
 });

@@ -38,7 +38,10 @@ build --target installer-export --output "type=local,dest=$out" \
 build --target repo --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
 [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.el9.x86_64.rpm" ] || [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.x86_64.rpm" ] || die "the package osbc is not the version $OSBC_VERSION"
 
-go run ./cmd/osbc-upgrade-sign manifest -iso "$out/medium" -version "$OSBC_VERSION" -min-from "$OSBC_MIN_FROM" -arch x86_64 -released "$OSBC_RELEASE_DATE"
+test_mark=
+[ "$OSBC_TEST_RELEASE" != 1 ] || test_mark=-test # in the manifest too: the release key refuses it, and so does a host that runs a release
+# shellcheck disable=SC2086 # one word or none
+go run ./cmd/osbc-upgrade-sign manifest -iso "$out/medium" -version "$OSBC_VERSION" -min-from "$OSBC_MIN_FROM" -arch x86_64 -released "$OSBC_RELEASE_DATE" $test_mark
 if [ -n "${SIGN_VAULT_KEY:-}" ]; then
     go run ./cmd/osbc-upgrade-sign sign -iso "$out/medium" -vault-key "$SIGN_VAULT_KEY" -pub "$RELEASE_PUB"
 else

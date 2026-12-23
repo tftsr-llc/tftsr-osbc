@@ -118,6 +118,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		} else {
 			out(stdout, "released:", buildinfo.ReleaseDate)
 		}
+		if buildinfo.TestRelease == "1" {
+			out(stdout, "test release: it can carry the keys of development and is not for an SBC in service")
+		}
 		out(stdout, "license:", buildinfo.SPDX)
 		out(stdout, "source code:", buildinfo.SourceURL)
 		return 0

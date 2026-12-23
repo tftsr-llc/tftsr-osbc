@@ -10,9 +10,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -210,6 +213,24 @@ func TestHelperVerifiesAMountedCopyNeverTheFileTheServiceCanChange(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(work, "medium.iso")); err == nil {
 		t.Errorf("the helper's copy of the image is removed after the run")
+	}
+}
+
+func TestHelperSaysThatItIsATestMedium(t *testing.T) {
+	for _, run := range []error{nil, errors.New("exit status 1")} {
+		d := newSpool(t)
+		f, _ := newFake(t)
+		stage(t, d, []byte("image-bytes"), "verify", nil)
+		f.runOut, f.runE = "osbc-upgrade: "+upgrade.TestMark+" and more\n", run
+		if err := Handle(d, f.env); err != nil {
+			t.Fatal(err)
+		}
+		if st := status(t, d); !st.Test {
+			t.Errorf("%+v", st)
+		}
+		if slices.Contains(f.ran[0], "-test-medium") {
+			t.Error("the web interface takes a test medium by itself")
+		}
 	}
 }
 

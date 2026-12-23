@@ -30,7 +30,7 @@ Done: unit tests of all packages, with secrets planted in every part, the journa
 
 - **On a real SBC:** the units and their sandbox, SELinux, the output of `rpm`, `nft`, `ss`, `journalctl` and `chronyc`, the time and size of a real bundle.
 - **Under load:** that calls are not disturbed. It is argued from the limits and was not measured.
-- **The builds:** the refusal of the keys was tested without a build; the images, the test ISO and the labels were not built. `osbc-upgrade-sign`, used by hand with the release key, does not check them.
+- **The builds:** the refusal of the keys was tested without a build; the images, the test ISO and the labels were not built. A manifest that is made by hand without `-test` is not found out.
 - **With Vault:** the opening tool was tested against a stand-in only.
 - **On a pair:** a bundle from each node.
 

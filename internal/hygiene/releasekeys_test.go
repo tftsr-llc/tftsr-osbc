@@ -160,4 +160,7 @@ func TestTheStageThatCompilesChecksTheKeysFirst(t *testing.T) {
 	if b := read(t, "packaging/iso/build.sh"); strings.Count(b, `--build-arg "OSBC_TEST_RELEASE=$OSBC_TEST_RELEASE"`) != 1 {
 		t.Error("the installer of a test medium is not built as one")
 	}
+	if b := read(t, "packaging/iso/build.sh"); !strings.Contains(b, `[ "$OSBC_TEST_RELEASE" != 1 ] || test_mark=-test`) || !strings.Contains(b, "$test_mark") {
+		t.Error("the manifest of a test medium does not say so")
+	}
 }

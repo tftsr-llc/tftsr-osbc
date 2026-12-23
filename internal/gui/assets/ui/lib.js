@@ -1133,12 +1133,13 @@ export const applyPhrase = dropCalls => (dropCalls ? APPLY_DROP_PHRASE : APPLY_P
 // What the helper last did, in words.
 export function upgradeStatusText(st) {
   if (!st || typeof st !== 'object') return 'The state of the upgrade is not known.';
+  const test = st.test === true ? 'This is a TEST MEDIUM: it can carry the keys of development and is not for an SBC in service. ' : '';
   switch (st.state) {
     case 'none': return 'Nothing has been checked or installed from here yet.';
     case 'running': return st.op === 'apply' ? 'The upgrade is running. The services restart during it; this page waits for the node to come back.' : 'The image is being checked.';
-    case 'verified': return 'The image is good: it is a release this node may install.';
-    case 'done': return 'The upgrade is done and the node takes calls again.';
-    case 'failed': return `It did not succeed: ${plain(st.detail, 300)}`;
+    case 'verified': return `${test}The image is good: it is a release this node may install.`;
+    case 'done': return `${test}The upgrade is done and the node takes calls again.`;
+    case 'failed': return `${test}It did not succeed: ${plain(st.detail, 300)}${st.test === true ? ' A node that runs a release takes a test medium only from osbc-upgrade on the host, as root, with -test-medium.' : ''}`;
     default: return 'The state of the upgrade is not known.';
   }
 }

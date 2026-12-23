@@ -4,6 +4,7 @@
 //
 //	osbc-upgrade verify  -iso DIR [-keys DIR]                            checks the medium and says whether it may upgrade this host; changes nothing
 //	osbc-upgrade apply   -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls]   (root)
+//	             -test-medium with either: take a test medium on a host that runs a release
 //	osbc-upgrade recover [-keys DIR] [-state-dir DIR]                    finishes or undoes an upgrade that did not end (root)
 package main
 
@@ -45,6 +46,7 @@ var programs = map[string]string{
 // host is what this run knows of the host.
 type host struct {
 	version string
+	test    bool // it runs a test release
 	arch    string
 	euid    int
 	// newEnv makes the environment of an upgrade on this host.
@@ -53,7 +55,7 @@ type host struct {
 
 func thisHost() host {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-	return host{version: buildinfo.Version, arch: arch, euid: os.Geteuid(), newEnv: realEnv}
+	return host{version: buildinfo.Version, test: buildinfo.TestRelease == "1", arch: arch, euid: os.Geteuid(), newEnv: realEnv}
 }
 
 func realEnv(stateDir string, drainWait time.Duration, dropCalls bool) upgrade.Env {
@@ -77,7 +79,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, thisHost())) }
 
 func run(args []string, stdout, stderr io.Writer, h host) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] | recover [-keys DIR] [-state-dir DIR] | repair [-keys DIR] [-state-dir DIR]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-upgrade verify -iso DIR [-keys DIR] [-test-medium] | apply -iso DIR [-keys DIR] [-state-dir DIR] [-drain-wait 10m] [-drop-calls] [-test-medium] | recover [-keys DIR] [-state-dir DIR] | repair [-keys DIR] [-state-dir DIR]")
 		return 2
 	}
 	if len(args) == 0 {
@@ -88,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	fs.SetOutput(io.Discard)
 	var iso, keyDir, stateDir string
 	var wait time.Duration
-	var drop bool
+	var drop, wantTest bool
 	keys := fs.String("keys", DefaultKeys, "the folder of the public keys this host trusts")
 	switch verb {
 	case "verify":
@@ -102,6 +104,9 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		fs.StringVar(&stateDir, "state-dir", DefaultStateDir, "the state folder")
 	default:
 		return usage()
+	}
+	if verb == "verify" || verb == "apply" {
+		fs.BoolVar(&wantTest, "test-medium", false, "take a test medium on a host that runs a release: it can carry the keys of development")
 	}
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (verb != "recover" && verb != "repair" && iso == "") || wait < 0 || wait > maxDrainWait {
 		return usage()
@@ -123,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	switch verb {
 	case "apply":
 		goOnAlone()
-		if err := upgrade.Apply(iso, trusted, h.version, h.arch, h.newEnv(stateDir, wait, drop)); err != nil {
+		if err := upgrade.Apply(iso, trusted, h.version, h.arch, h.applyEnv(stateDir, wait, drop, wantTest)); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 			return 1
 		}
@@ -164,6 +169,13 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 		return 1
 	}
+	if m.Test {
+		if !takesTest(h.test, wantTest) {
+			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", upgrade.ErrTestMedium)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, upgrade.TestMark+": it can carry the keys of development and is not for an SBC in service")
+	}
 	if err := upgrade.CheckApplicable(m, h.version, h.arch); err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 		return 1
@@ -171,6 +183,15 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	_, _ = fmt.Fprintf(stdout, "the medium is signed, its %d packages are as the manifest says, and it upgrades this host from %s to %s\n", len(m.Files), h.version, m.Version)
 	return 0
 }
+
+func (h host) applyEnv(stateDir string, wait time.Duration, drop, wantTest bool) upgrade.Env {
+	env := h.newEnv(stateDir, wait, drop)
+	env.TakeTest = takesTest(h.test, wantTest)
+	return env
+}
+
+// takesTest says whether a test medium may be installed: on a host that runs a test release already, or when a person asked for it.
+func takesTest(host, asked bool) bool { return host || asked }
 
 // goOnAlone keeps an upgrade going when whoever started it is gone: a dropped terminal, or a reader of the output that ended (the helper of the web interface, when its
 // service is stopped). A program that writes to a pipe nobody reads is killed otherwise, and the node would stay quiesced.
