@@ -91,6 +91,7 @@ type Node struct {
 	fenceHeard   bool      // the last fence was ended because the peer was heard: the next one listens first
 	fenceCause   string    // the last cause logged: the same one is not logged at every try
 	gw           bool
+	gwFirst      time.Time // when the gateway first answered since the start (firstfence.go)
 	gwLostAt     time.Time // when the gateway was last lost
 	silentAt     time.Time // when the peer last went silent
 	holdUntil    time.Time // a standby whose gateway came back waits to hear the peer until then
@@ -118,7 +119,8 @@ type Node struct {
 	changeAt     time.Time // the last change of role this node made, and why
 	changeWhy    string
 
-	fenceOn bool // the last try failed because the controller says that the peer is on
+	fenceOn    bool // the last try failed because the controller says that the peer is on
+	fenceEarly bool // the last try was for a person, in the wait of the higher id after a start: when that is over it is tried again before anything follows from it
 
 	// taking over by hand (takeover.go; under mu)
 	tkAt     time.Time // when the statement that stands was made (zero: none)
@@ -191,7 +193,7 @@ func (n *Node) publish(role Role, ready bool) {
 func (n *Node) input(now time.Time, p Peer) Input {
 	skipLink, skipSecond := n.switchSkips()
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
-		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= n.startWait(), Fence: n.fence, FenceFor: n.fenceFor,
+		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: n.graceOver(now), Fence: n.fence, FenceFor: n.fenceFor,
 		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q,
 		Formed: n.formed, Takeover: n.takeoverDue(now)}
 }
@@ -424,6 +426,9 @@ func (n *Node) probeGateway(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err // a probe cut short by the stop says nothing about the gateway
 	}
+	if gw && n.gwFirst.IsZero() {
+		n.gwFirst = n.Now()
+	}
 	if gw != n.gw { // the probe may take a while: the time is read after it
 		if !gw {
 			n.Peers.GatewayLost()
@@ -465,7 +470,7 @@ func (n *Node) Step(ctx context.Context) error {
 		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
 	}
 	// A statement does not rest on a failure of long ago, and never on one in which the controller said that the peer is on: the fence is tried once more first.
-	if n.fenceDue(now) || (n.fence == FenceFailed && (n.fenceOn || !now.Before(n.fenceAgain)) && n.takeoverDue(now)) {
+	if n.fenceDue(now) || (n.fence == FenceFailed && (n.fenceOn || !now.Before(n.fenceAgain)) && n.takeoverDue(now)) || (n.fence == FenceFailed && n.fenceEarly && !n.waitsForLower(now)) {
 		n.fence = FenceNotTried
 	}
 	in := n.input(now, p)
@@ -478,7 +483,7 @@ func (n *Node) Step(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n.fence, n.fenceFor = FenceRunning, n.episode
+		n.fence, n.fenceFor, n.fenceEarly = FenceRunning, n.episode, n.waitsForLower(now)
 		n.publish(Promoting, false) // the peer treats a node that is fencing as active
 		// the status file says so too before the fence starts (a fence takes most of a minute): the helper that quiesces a standby believes that file
 		if err := n.sync(now, p, seen, in.Settled, n.fenceFails > 0); err != nil && n.Logf != nil {
@@ -600,6 +605,7 @@ func (n *Node) Step(ctx context.Context) error {
 			n.handoverTerm, n.setHanded = n.term, settings
 			n.handedOver, n.handoverFail = !split, false
 			n.role, n.lastChange, n.lastHeld = Standby, now, now
+			n.gaveUp()
 			switch {
 			case split:
 				n.noteChange(now, "this node became standby: the peer is active with the higher term")

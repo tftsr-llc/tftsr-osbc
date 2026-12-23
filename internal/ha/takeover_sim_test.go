@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ type worldNode struct {
 	path   string
 	slow   time.Duration // how long an order to power this node off takes to work
 	offAt  []time.Time   // the orders on their way
-	busy   bool          // it is in a step (a fence that takes its time)
+	co     *worldStep    // the step it is in, when that takes longer than a moment
 	last   time.Time     // when it was last active, as its note in /run says: a power off wipes that
 	ctx    context.Context
 	kill   context.CancelFunc
@@ -68,6 +69,54 @@ type worldNote struct {
 
 func (n *worldNote) WasActive() bool          { return n.was }
 func (n *worldNote) Keep(now time.Time) error { n.x.last = now; return nil }
+func (n *worldNote) Clear() error             { n.x.last = time.Time{}; return nil }
+
+// worldStep is a step of a node that goes on while the world does: it runs until it has to wait, and goes on from there at the next tick, so that two nodes that
+// listen and fence at the same time really do it side by side.
+type worldStep struct {
+	next  func() (struct{}, bool)
+	end   func()
+	yield func(struct{}) bool
+	was   Role
+	dead  bool // the service was killed, or the machine has no power
+	owed  time.Duration
+}
+
+// wait lets the world go on until the time has passed or the process is dead.
+func (s *worldStep) wait(d time.Duration) {
+	for s.owed += d; s.owed >= worldTick && !s.dead; s.owed -= worldTick {
+		s.dead = !s.yield(struct{}{}) || s.dead
+	}
+}
+
+// killed ends the process of the node, in the middle of a step too. An order that the controller took goes on without it.
+func (x *worldNode) killed() {
+	if x.kill != nil {
+		x.kill()
+	}
+	if s := x.co; s != nil {
+		x.co, s.dead = nil, true
+		s.end()
+	}
+}
+
+// step begins a step of the node, or goes on with the one it is in, and says whether it ended.
+func (x *worldNode) step() (was Role, ended bool) {
+	if x.co == nil {
+		s, n, ctx := &worldStep{was: x.n.State().Role}, x.n, x.ctx
+		s.next, s.end = iter.Pull(func(yield func(struct{}) bool) {
+			s.yield = yield
+			_ = n.Step(ctx)
+		})
+		x.co = s
+	}
+	s := x.co
+	if _, more := s.next(); more {
+		return s.was, false
+	}
+	x.co = nil
+	return s.was, true
+}
 
 const worldTick, worldBeat = 250 * time.Millisecond, 500 * time.Millisecond
 
@@ -100,6 +149,7 @@ func worldKey(k byte) []byte {
 // boot starts the service of the node: a new process, which knows only what is on the disk.
 func (x *worldNode) boot() {
 	w := x.w
+	x.killed()
 	w.epoch++
 	tr, err := NewTracker(x.id, worldKey(x.key), w.epoch, 3*time.Second)
 	must(w.t, err)
@@ -110,8 +160,12 @@ func (x *worldNode) boot() {
 	rt := Runtime{NodeID: x.id}
 	x.n = &Node{ID: x.id, PeerID: 3 - x.id, Peers: tr, VIP: x.vip, Alarms: x.al, Dead: tr.Dead(), HoldDownFor: tr.Dead(), Policy: x.policy,
 		Gateway: func(context.Context) bool { return x.gw }, Now: func() time.Time { return w.now },
-		Listen: func(_ context.Context, d time.Duration) { w.now = w.now.Add(d); w.beat() },
-		Logf:   func(f string, a ...any) { w.note("node %d says: "+f, append([]any{x.id}, a...)...) }}
+		Listen: func(_ context.Context, d time.Duration) {
+			if s := x.co; s != nil {
+				s.wait(d)
+			}
+		},
+		Logf: func(f string, a ...any) { w.note("node %d says: "+f, append([]any{x.id}, a...)...) }}
 	if x.other().fence {
 		rt.Fence = &RuntimeFence{SystemUUID: testUUID}
 		x.n.Fence = x.powerOffOther
@@ -136,11 +190,15 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 		}
 		return nil
 	}
+	s := x.co
 	if !x.heard[x.key] {
 		x.w.fail("node %d powers off a peer that it never heard with this key", x.id)
 	}
 	if err := beforePowerOff(ctx); err != nil {
 		return err
+	}
+	if s.dead {
+		return errors.New("this process has ended")
 	}
 	x.w.orders++
 	if o.on && o.stuck {
@@ -150,11 +208,11 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 	if o.on && o.slow > 0 {
 		x.w.note("node %d orders the power off of node %d, which takes %v", x.id, o.id, o.slow)
 		o.offAt = append(o.offAt, x.w.now.Add(o.slow))
-		for o.on && x.on { // the world goes on meanwhile, and this node stays in its step
-			x.w.tick()
+		for o.on && !s.dead {
+			s.wait(worldTick)
 		}
-		if !x.on {
-			return errors.New("this node has no power")
+		if s.dead {
+			return errors.New("this process has ended")
 		}
 	}
 	if o.on {
@@ -167,7 +225,7 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 func (x *worldNode) powerOff() {
 	x.w.note("node %d is off", x.id)
 	x.on, x.vip.held, x.offAt, x.last = false, false, nil, time.Time{}
-	x.kill()
+	x.killed()
 }
 
 func (w *world) fail(f string, a ...any) {
@@ -208,12 +266,9 @@ func (w *world) tick() {
 		}
 	}
 	for _, i := range w.rng.Perm(2) {
-		if x := w.nodes[i]; x.on && !x.busy {
-			was := x.n.State().Role
-			x.busy = true
-			_ = x.n.Step(x.ctx)
-			x.busy = false
-			if !x.on { // it was powered off in its step
+		if x := w.nodes[i]; x.on {
+			was, ended := x.step()
+			if !ended {
 				continue
 			}
 			if is := x.n.State().Role; is != was {
@@ -327,7 +382,7 @@ func (w *world) heal() {
 				x.boot()
 			}
 		}
-		w.run(30 * time.Second)
+		w.run(time.Minute) // longer than an order that is on its way takes to work
 	}
 	if a, b := w.nodes[0], w.nodes[1]; a.vip.held == b.vip.held || !a.on || !b.on || (a.n.State().Role == Active) == (b.n.State().Role == Active) {
 		w.fail("not one active node after all was put right: %+v %+v", a.n.State(), b.n.State())

@@ -383,6 +383,7 @@ func TestTheHighestTermSeenCountsEvenAfterTheNodeGaveWay(t *testing.T) {
 func TestTheHigherIDWaitsForAPeerThatWasNeverHeard(t *testing.T) {
 	r := newRig(t, 2)
 	r.n.Fence = func(context.Context) error { r.log = append(r.log, "fence"); return nil }
+	_ = r.step(0)
 	_ = r.step(4 * time.Second) // settled, but the grace has not passed
 	if len(r.log) != 1 {
 		t.Errorf("acted before the grace: %v", r.log)

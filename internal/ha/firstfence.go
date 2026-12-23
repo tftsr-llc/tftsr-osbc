@@ -3,6 +3,7 @@
 package ha
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,8 +16,10 @@ import (
 // each other, both would power the other off, and a power off that takes some seconds leaves none. So the higher id leaves the lower one the time of a whole
 // fence first (owner, 2026-12-23): by then it is off, or the lower id could not do it. A peer that was heard since the start is not in question.
 
-// startWait is how long the higher id waits after its start before it acts on a peer that it has not heard. Both settle for one dead time, and one more is for the
-// moments between the two starts.
+// The wait is counted from the first answer of the gateway: before it neither node does anything, and after a power failure the switch of the site may take longer
+// than the nodes. Only the first answer counts, so that a gateway that comes and goes does not put the takeover off for ever.
+
+// startWait is how long that is. Both settle for one dead time, and one more is for the moments between the two starts.
 func (n *Node) startWait() time.Duration {
 	wait := 2 * n.Dead
 	// a peer that never was heard is not powered off by itself; and a node that carried the calls a moment ago did not start with the site: only its service did
@@ -28,7 +31,12 @@ func (n *Node) startWait() time.Duration {
 
 // waitsForLower says whether this node, with a peer that is silent, still leaves the lower id its time.
 func (n *Node) waitsForLower(now time.Time) bool {
-	return n.role == Standby && !n.peerHeard && n.ID > n.PeerID && now.Sub(n.start) < n.startWait()
+	return n.role == Standby && !n.peerHeard && n.ID > n.PeerID && !n.graceOver(now)
+}
+
+// graceOver says whether the wait is over.
+func (n *Node) graceOver(now time.Time) bool {
+	return !n.gwFirst.IsZero() && now.Sub(n.gwFirst) >= n.startWait()
 }
 
 // waitText is for the log and the alarm (empty: it is the short wait, or none).
@@ -36,7 +44,7 @@ func (n *Node) waitText(now time.Time) string {
 	if !n.waitsForLower(now) || n.startWait() <= 2*n.Dead {
 		return ""
 	}
-	return fmt.Sprintf("node %d waits %s after its start before it powers node %d off, so that two nodes that start together do not power each other off", n.ID, n.startWait().Round(time.Second), n.PeerID)
+	return fmt.Sprintf("node %d waits %s after the first answer of its gateway before it powers node %d off, so that two nodes that start together do not power each other off", n.ID, n.startWait().Round(time.Second), n.PeerID)
 }
 
 // activeNoteFor is how old the note may be: time enough for the service to be stopped and started by an upgrade. activeNoteEvery is how often it is written.
@@ -51,6 +59,7 @@ const (
 type ActiveMemory interface {
 	WasActive() bool
 	Keep(now time.Time) error
+	Clear() error
 }
 
 // ActiveNote is the file: the active node writes the time into it, with the id of this start of the machine. It is a hint that saves a wait and nothing else.
@@ -89,6 +98,19 @@ func (a *ActiveNote) Keep(now time.Time) error {
 	return replaceFile(d, filepath.Base(a.path), fmt.Sprintf("%s %s %d\n", activeNoteHead, a.boot, now.Unix()))
 }
 
+// Clear takes the note away.
+func (a *ActiveNote) Clear() error {
+	d, err := openDir(filepath.Dir(a.path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Remove(filepath.Base(a.path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // bootID is the id the kernel made when the machine started (empty: not known, and then no note counts).
 func bootID() string {
 	b, err := os.ReadFile(bootIDFile)
@@ -109,4 +131,15 @@ func (n *Node) noteActive(now time.Time) {
 		n.logf("osbc-ha: it could not be noted that this node is active: %s", oneLine(err.Error()))
 	}
 	n.noteBad = err != nil
+}
+
+// gaveUp takes the note away when another node has the role now, or is about to take it. A note that stays is too old after a minute.
+func (n *Node) gaveUp() {
+	if n.Recent == nil {
+		return
+	}
+	n.noteAt = time.Time{}
+	if err := n.Recent.Clear(); err != nil {
+		n.logf("osbc-ha: the note that this node was active could not be taken away: %s", oneLine(err.Error()))
+	}
 }

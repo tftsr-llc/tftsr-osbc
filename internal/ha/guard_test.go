@@ -73,6 +73,9 @@ func TestNoInputBreaksTheRulesOfTheGuardAndTheTakeover(t *testing.T) {
 						if a == FenceThenPromote && in.ID == 2 && !in.PeerHeard && !in.Grace && !in.Takeover {
 							t.Fatalf("the higher id does not leave the lower one its time: %+v", in)
 						}
+						if a == Promote && silent && in.Role != Active && in.ID == 2 && !in.PeerHeard && !in.Grace && !in.Takeover && (f != FenceDone || !fresh) {
+							t.Fatalf("the higher id does not wait for the end of its wait: %+v", in)
+						}
 						if a == AskThenPromote && (in.Formed || !in.Takeover || !silent) {
 							t.Fatalf("the controller is asked with no reason: %+v", in)
 						}

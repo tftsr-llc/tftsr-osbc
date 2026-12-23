@@ -135,6 +135,9 @@ loop:
 			}
 		}
 	}
+	if s.Node.State().HandedOver && s.Node.PeerTookOver() {
+		s.Node.gaveUp()
+	}
 	rcancel()
 	if r, ok := s.Node.Alarms.(interface{ Retire() error }); ok {
 		if err := r.Retire(); err != nil {

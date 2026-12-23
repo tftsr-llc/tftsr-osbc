@@ -3,6 +3,7 @@
 package ha
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,13 +16,15 @@ import (
 const simDead = 3 * time.Second
 
 type fakeActive struct {
-	was  bool
-	kept int
-	err  error
+	was     bool
+	kept    int
+	cleared int
+	err     error
 }
 
 func (f *fakeActive) WasActive() bool      { return f.was }
 func (f *fakeActive) Keep(time.Time) error { f.kept++; return f.err }
+func (f *fakeActive) Clear() error         { f.cleared++; return f.err }
 
 // Right after a start the higher id leaves the lower one the time that a whole fence can take, so that the two do not power each other off.
 func TestNodeTwoLeavesNodeOneTheTimeOfAWholeFence(t *testing.T) {
@@ -32,7 +35,7 @@ func TestNodeTwoLeavesNodeOneTheTimeOfAWholeFence(t *testing.T) {
 	if b.offs != 0 || r.n.State().Role != Standby {
 		t.Fatalf("%d power offs before %v had passed", b.offs, long)
 	}
-	if d := r.detail("ha.peer.lost"); !strings.Contains(d, "waits 51s after its start") {
+	if d := r.detail("ha.peer.lost"); !strings.Contains(d, "waits 51s after the first answer of its gateway") {
 		t.Errorf("the alarm does not say what the node waits for: %q", d)
 	}
 	if tk := r.n.Pair().Takeover; tk == nil || tk.State != "offered" {
@@ -78,7 +81,7 @@ func TestAStartOfTheServiceAloneOfNodeTwo(t *testing.T) {
 		if !b.vip.held {
 			t.Errorf("%s: not active after %v", c.name, c.within)
 		}
-		if said := strings.Contains(strings.Join(w.log, "\n"), "waits 51s after its start"); said != c.machine {
+		if said := strings.Contains(strings.Join(w.log, "\n"), "waits 51s after the first answer of its gateway"); said != c.machine {
 			t.Errorf("%s: in the log: %v", c.name, said)
 		}
 	}
@@ -221,58 +224,188 @@ func TestTheNoteOfTheActiveNode(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	must(t, os.Remove(p))
+	n := OpenActiveNote(p, "boot-a", now)
+	must(t, n.Keep(now))
+	must(t, n.Clear())
+	must(t, n.Clear()) // nothing there is fine
+	if OpenActiveNote(p, "boot-a", now).WasActive() {
+		t.Error("still there")
+	}
 	must(t, OpenActiveNote(p, "", now).Keep(now)) // no id of the start: nothing is written that could be believed later
 	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 		t.Error(err)
 	}
 }
 
-// The power of the site comes back, the two nodes start in the same moments and do not hear each other, and a power off takes effect only after a while.
+// powerFailure is a site whose power comes back: both nodes start with cut paths.
+type powerFailure struct {
+	old       bool          // node 2 waits only for the two dead times, as before
+	slow      time.Duration // the most that a power off takes to work
+	from, to  time.Duration // how long after the one node the other starts
+	node2     bool          // node 2 is the first (else either)
+	gw        [2]time.Duration
+	gwFlaps   bool
+	mustLeave bool
+}
+
+func (c powerFailure) run(t *testing.T, seed int64) (on, active int) {
+	t.Helper()
+	w := newWorld(t, seed, HoldOnFenceFailure, true)
+	w.run(10 * time.Second) // the pair forms
+	w.cut = [2][2]bool{{true, true}, {true, true}}
+	for _, x := range w.nodes {
+		x.powerOff()
+	}
+	w.run(20 * time.Second)
+	first := w.rng.Intn(2)
+	if c.node2 {
+		first = 1
+	}
+	at := [2]time.Duration{}
+	at[1-first] = c.from + time.Duration(w.rng.Int63n(int64((c.to-c.from)/worldTick)+1))*worldTick
+	t0 := w.now
+	for w.now.Sub(t0) < 6*time.Minute {
+		el := w.now.Sub(t0)
+		for i, x := range w.nodes {
+			x.gw = el >= c.gw[i] && (!c.gwFlaps || el/time.Second%20 != 7)
+			if el == at[i] {
+				x.slow = time.Duration(w.rng.Int63n(int64(c.slow)))
+				x.on = true
+				x.boot()
+				if c.old {
+					x.n.fenceTakes = time.Nanosecond
+				}
+			}
+		}
+		w.tick()
+	}
+	for _, x := range w.nodes {
+		if x.on {
+			on++
+		}
+		if x.vip.held {
+			active++
+		}
+	}
+	if c.mustLeave && (on != 1 || active != 1) {
+		w.fail("seed %d: %d nodes on, %d active", seed, on, active)
+	}
+	return on, active
+}
+
+// The two nodes start in the same moments and do not hear each other, and a power off takes effect only after a while.
 func TestAfterAPowerFailureTheTwoNodesDoNotPowerEachOtherOff(t *testing.T) {
-	outcome := func(seed int64, old bool) (on, active int) {
-		w := newWorld(t, seed, HoldOnFenceFailure, true)
-		w.run(10 * time.Second) // the pair forms
-		w.cut = [2][2]bool{{true, true}, {true, true}}
-		for _, x := range w.nodes {
-			x.powerOff()
-		}
-		w.run(20 * time.Second)
-		first := w.rng.Intn(2)
-		apart := time.Duration(w.rng.Intn(int(simDead/worldTick))) * worldTick
-		start := func(x *worldNode) {
-			x.slow = time.Duration(w.rng.Int63n(int64(fenceTotalTime)))
-			x.on = true
-			x.boot()
-			if old {
-				x.n.fenceTakes = time.Nanosecond
+	s := time.Second
+	heard := fenceTotalTime - simDead // node 1 listens for the dead time first when its gateway was away, and its fence has less time left
+	both := func(d time.Duration) [2]time.Duration { return [2]time.Duration{d, d} }
+	for name, c := range map[string]powerFailure{
+		"power off in 45 s at most, before":            {old: true, slow: fenceTotalTime, to: simDead - worldTick},
+		"power off in 45 s at most":                    {slow: fenceTotalTime, to: simDead - worldTick, mustLeave: true},
+		"power off in 5 s at most, before":             {old: true, slow: 5 * s, to: simDead - worldTick},
+		"power off in 5 s at most":                     {slow: 5 * s, to: simDead - worldTick, mustLeave: true},
+		"power off in 5 s at most, node 1 40 s later":  {slow: 5 * s, to: 40 * s, node2: true, mustLeave: true},
+		"power off in 45 s at most, node 1 90 s later": {slow: fenceTotalTime, to: 90 * s, node2: true},
+		"power off in 5 s at most, node 1 90 s later":  {slow: 5 * s, to: 90 * s, node2: true},
+		"the gateway answers after 30 s":               {slow: heard, to: simDead - worldTick, gw: both(30 * s), mustLeave: true},
+		"the gateway answers after 60 s":               {slow: heard, to: simDead - worldTick, gw: both(60 * s), mustLeave: true},
+		"the gateway answers after 120 s":              {slow: heard, to: simDead - worldTick, gw: both(120 * s), mustLeave: true},
+		"the gateway answers after 120 s, before":      {old: true, slow: fenceTotalTime, to: simDead - worldTick, gw: both(120 * s)},
+		"the gateway of node 1 answers 60 s later":     {slow: fenceTotalTime, to: simDead - worldTick, gw: [2]time.Duration{90 * s, 30 * s}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			none, runs := 0, int64(40)
+			for seed := int64(1); seed <= runs; seed++ {
+				on, _ := c.run(t, seed)
+				if on == 0 {
+					none++
+				}
 			}
-		}
-		start(w.nodes[first])
-		w.run(apart)
-		start(w.nodes[1-first])
-		w.run(3 * time.Minute)
-		for _, x := range w.nodes {
-			if x.on {
-				on++
+			if t.Logf("%s: no node left in %d of %d runs", name, none, runs); c.old && none == 0 {
+				t.Error("the simulation does not show what the wait is for")
 			}
-			if x.vip.held {
-				active++
-			}
-		}
-		if !old && (on != 1 || active != 1) {
-			w.fail("seed %d: %d nodes on, %d active", seed, on, active)
-		}
-		return on, active
+		})
 	}
-	none := 0
-	for seed := int64(1); seed <= 60; seed++ {
-		outcome(seed, false)
-		if on, _ := outcome(seed, true); on == 0 {
-			none++
+}
+
+// Each node alone, on a clock of its own: node 2 gives its order the time of a whole fence after node 1, however late the gateway is, and a gateway that comes and
+// goes does not put it off for ever.
+func TestTheWaitOfNodeTwoBeginsWithTheFirstAnswerOfTheGateway(t *testing.T) {
+	order := func(id int, gwAt time.Duration, flaps bool) time.Duration {
+		b := &bmc{on: true}
+		r := handNode(t, id, true, b)
+		start := r.now
+		r.n.Listen = func(_ context.Context, d time.Duration) { r.now = r.now.Add(d) }
+		for range 4000 {
+			el := r.now.Sub(start)
+			r.gw = el >= gwAt && (!flaps || el/time.Second%10 != 3)
+			if _ = r.step(250 * time.Millisecond); b.offs != 0 {
+				return r.now.Sub(start)
+			}
+		}
+		t.Fatalf("node %d never gave the order (gateway after %v, flaps %v)", id, gwAt, flaps)
+		return 0
+	}
+	for _, gwAt := range []time.Duration{0, 30 * time.Second, 45 * time.Second, time.Minute, 2 * time.Minute, 10 * time.Minute} {
+		if one, two := order(1, gwAt, false), order(2, gwAt, false); two-one < fenceTotalTime-simDead { // the time in which node 1 listens before its order is a part of its fence
+			t.Errorf("gateway after %v: node 1 orders at %v, node 2 only %v later", gwAt, one, two-one)
+		}
+		if got, most := order(2, gwAt, true), gwAt+2*simDead+fenceTotalTime+15*time.Second; got > most {
+			t.Errorf("gateway after %v that comes and goes: node 2 orders at %v, later than %v", gwAt, got, most)
 		}
 	}
-	if t.Logf("without the longer wait no node was left in %d of 60 runs", none); none < 10 {
-		t.Error("the simulation does not show what the wait is for")
+}
+
+// A takeover by hand in the wait ends with a controller that says "on". What the site chose for a failed fence is for the end of the wait, after one more try.
+func TestATakeoverInTheWaitThatTheControllerEndsDoesNotEndTheWait(t *testing.T) {
+	for _, works := range []bool{false, true} {
+		b := &bmc{on: true, stuck: true}
+		r := handNode(t, 2, true, b)
+		r.n.Policy = PromoteOnFenceFailure
+		r.run(5 * time.Second)
+		must(t, r.n.RequestTakeover())
+		r.run(5 * time.Second)
+		if tk := r.n.Pair().Takeover; b.offs != 1 || tk == nil || tk.State != "failed" {
+			t.Fatalf("%d orders, %+v", b.offs, tk)
+		}
+		for r.now.Sub(r.n.start) < 2*simDead+fenceTotalTime-time.Second {
+			_ = r.step(time.Second)
+			if r.vip.held || b.offs != 1 || !r.al.has("ha.fence.failed") {
+				t.Fatalf("%v after the start: active %v, %d orders, %+v", r.now.Sub(r.n.start), r.vip.held, b.offs, r.al.conds)
+			}
+		}
+		b.stuck = !works
+		r.run(5 * time.Second)
+		if !r.vip.held || b.offs != 2 {
+			t.Errorf("after the wait: active %v, %d orders", r.vip.held, b.offs)
+		}
+		if d := r.detail("ha.failover"); strings.Contains(d, "the site chose") == works {
+			t.Errorf("%q", d)
+		}
+	}
+}
+
+// The note goes when the role is given up, so that a restart as the standby is not taken for one of the active node.
+func TestTheNoteGoesWithTheRole(t *testing.T) {
+	r := handNode(t, 1, true, nil)
+	f := &fakeActive{}
+	r.n.Recent = f
+	r.peers.p = seenStandby()
+	r.run(switchCooldown + 10*time.Second)
+	if r.n.State().Role != Active || f.cleared != 0 {
+		t.Fatalf("%v, %d", r.n.State(), f.cleared)
+	}
+	must(t, r.n.RequestSwitchover())
+	r.run(2 * time.Second)
+	if r.n.State().Role != Standby || f.cleared != 1 {
+		t.Errorf("%v, %d", r.n.State(), f.cleared)
+	}
+	// a stop is no end of the role by itself: the service may come back in a moment, with the peer dead. It is one when the peer has taken over
+	r = handNode(t, 1, true, &bmc{on: true})
+	f = &fakeActive{}
+	r.n.Recent = f
+	r.run(10 * time.Second)
+	must(t, r.n.Stop(context.Background()))
+	if f.cleared != 0 || f.kept == 0 {
+		t.Errorf("cleared %d, kept %d", f.cleared, f.kept)
 	}
 }

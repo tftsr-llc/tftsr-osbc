@@ -197,8 +197,13 @@ func Decide(in Input) Action {
 	}
 	// When both nodes start and neither has heard the other (a switch that comes up late), only the lower id acts at once, so that the two do not fence each other;
 	// the higher id acts after the grace. A person who says that the lower id is off ends the wait.
-	if !in.PeerHeard && in.ID > in.PeerID && !in.Grace && !in.Takeover && (fence == FenceNotTried || fence == FenceNone) {
-		return Stay
+	if !in.PeerHeard && in.ID > in.PeerID && !in.Grace && !in.Takeover {
+		switch {
+		case fence == FenceNotTried, fence == FenceNone:
+			return Stay
+		case fence == FenceFailed && in.OnFenceFailure == PromoteOnFenceFailure:
+			return Stay // it was tried for a person, who is gone: what the site chose for a failed fence is for the end of the wait
+		}
 	}
 	switch fence {
 	case FenceNotTried:
