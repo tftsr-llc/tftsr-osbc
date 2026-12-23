@@ -71,7 +71,7 @@ export async function traceView(ctx) {
       el.value = st.value;
       el.addEventListener('change', () => { st.value = el.value; });
     } else {
-      el = h('input', { type: 'text', id: 'trace-value', autocomplete: 'off', spellcheck: 'false', value: st.value, placeholder: st.kind === 'number' ? 'the last digits, at least 3' : '' });
+      el = h('input', { type: 'text', id: 'trace-value', autocomplete: 'off', spellcheck: 'false', value: st.value, placeholder: st.kind === 'number' ? 'last 3+ digits' : '' });
       el.addEventListener('input', () => { st.value = el.value.trim(); });
     }
     value.replaceChildren(h('label', { for: 'trace-value' }, { number: 'Number', trunk: 'Trunk', call_id: 'Call-ID' }[st.kind]), el);
