@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,6 +200,8 @@ type Deps struct {
 	// ChannelsFile is the channels file the service reads at its start, and ChannelsDir the folder its files are in (/etc/osbc-api when empty).
 	ChannelsFile string
 	ChannelsDir  string
+	// ChannelsState is the folder where the channels keep what lasts over a restart (the SNMP engine states).
+	ChannelsState string
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
@@ -228,6 +231,10 @@ type Deps struct {
 	Reapply     func(reason string) (bool, error)
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
+	// CertLacks, when set, gives the management address of the pair when the certificate in use does not name it, and "" otherwise: the alarm tls.cert.name.
+	CertLacks func() string
+	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
+	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
 	DiskPaths []DiskPath
 	// diskStatfs replaces the reading of a filesystem (tests only).

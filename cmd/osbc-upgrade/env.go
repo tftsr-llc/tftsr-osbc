@@ -86,6 +86,9 @@ func newEnv(o options) upgrade.Env {
 		return os.WriteFile(p, nil, 0o644) //nolint:gosec // the management service looks at whether it is there; there is nothing in it
 	}
 	env.Quiesce = func() error {
+		if err := tlsPairs(o, env.Audit); err != nil {
+			return err
+		}
 		// a node that an operator quiesced on purpose would come back taking calls: it is not upgraded until they resume it
 		if code, err := deploy.ReadMaintenance(o.Root); err != nil || code != 0 {
 			return errors.New("the node is already quiesced, or cannot be told to be not: resume it first")
