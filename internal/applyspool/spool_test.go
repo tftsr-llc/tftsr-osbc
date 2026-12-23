@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -534,5 +535,35 @@ func TestAJournalRestartThatFailedComesBackWithTheAnswer(t *testing.T) {
 	}
 	if err := c.Apply(cfg(5061)); err != nil || c.TakeJournalRestartFailed() {
 		t.Errorf("an apply with no failure reports one: %v", err)
+	}
+}
+
+type reloadingApplier struct {
+	fakeApplier
+	reloads atomic.Int32
+}
+
+func (r *reloadingApplier) Reapply(config.Config) error { r.reloads.Add(1); return nil }
+
+func TestALoadOfTheProfileIsNeverMadeAnApply(t *testing.T) {
+	dir := newSpool(t)
+	ap := &reloadingApplier{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runHelper(ctx, t, dir, ap)
+	c := &Client{Dir: dir, Timeout: time.Minute, Poll: 2 * time.Millisecond}
+	if err := c.Reapply(cfg(5060)); err != nil {
+		t.Fatal(err)
+	}
+	if ap.reloads.Load() != 1 || ap.n() != 0 {
+		t.Errorf("%d loads, %d applies", ap.reloads.Load(), ap.n())
+	}
+
+	dir = newSpool(t) // a helper that cannot do it
+	plain := &fakeApplier{}
+	runHelper(ctx, t, dir, plain)
+	c.Dir = dir
+	if err := c.Reapply(cfg(5060)); err == nil || !strings.Contains(err.Error(), "without a restart") || plain.n() != 0 {
+		t.Errorf("%v, %d applies", err, plain.n())
 	}
 }

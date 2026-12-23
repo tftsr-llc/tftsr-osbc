@@ -100,6 +100,14 @@ const (
 	OpForce   = "force"
 )
 
+// OpReapply asks for the TLS profile of the configuration in the request to be loaded again, without a restart.
+const OpReapply = "reapply"
+
+// Reapplier is what the helper's Applier offers for it (cfgstore.SystemApplier).
+type Reapplier interface {
+	Reapply(c config.Config) error
+}
+
 // Maintainer is what the maintenance helper offers (internal/maint).
 type Maintainer interface {
 	Quiesce(code int) error
@@ -177,7 +185,12 @@ type Client struct {
 
 // Apply writes a request for c and waits for the answer. It returns the helper's error as it was given, or an error that says the helper did not
 // answer; in that case the request is withdrawn if the helper has not taken it, so it is not applied after the service has given up on it.
-func (c *Client) Apply(cfg config.Config) error {
+func (c *Client) Apply(cfg config.Config) error { return c.send("", cfg) }
+
+// Reapply asks the helper to load the TLS profile of the running configuration again (Apply restarts the signalling service, which ends every call).
+func (c *Client) Reapply(cfg config.Config) error { return c.send(OpReapply, cfg) }
+
+func (c *Client) send(op string, cfg config.Config) error {
 	timeout, poll := c.Timeout, c.Poll
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -189,7 +202,7 @@ func (c *Client) Apply(cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("applyspool: %w", err)
 	}
-	return c.do(Request{Config: doc}, timeout, poll)
+	return c.do(Request{Op: op, Config: doc}, timeout, poll)
 }
 
 // ConfirmNetwork asks the helper to confirm the change of the host's network that belongs to the configuration with this digest.
@@ -395,7 +408,15 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce {
 		return handleMaintenance(root, ap, req)
 	}
-	if req.Op != "" || req.Tag != "" {
+	apply := ap.Apply
+	if req.Op == OpReapply && req.Tag == "" {
+		apply = func(config.Config) error {
+			return errors.New("this helper cannot load the TLS profile without a restart")
+		} // never an apply in its place
+		if r, ok := ap.(Reapplier); ok {
+			apply = r.Reapply
+		}
+	} else if req.Op != "" || req.Tag != "" {
 		return handleConfirm(root, ap, req)
 	}
 	cfg, perr := config.Parse(bytes.NewReader(req.Config))
@@ -406,7 +427,7 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 			sum := sha256.Sum256(canon)
 			res.Digest = hex.EncodeToString(sum[:])[:16]
 		}
-		aerr = ap.Apply(cfg)
+		aerr = apply(cfg)
 		if j, ok := ap.(journalReporter); ok {
 			if failed := j.TakeJournalRestartFailed(); aerr == nil {
 				res.JournalRestartFailed = failed

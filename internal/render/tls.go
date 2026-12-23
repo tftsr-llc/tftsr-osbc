@@ -35,6 +35,18 @@ func verifyClient(tc config.TLSContext) string {
 	return "off"
 }
 
+// TLSProfile is tls.cfg alone, for a host whose revocation lists changed; "" when the configuration has no TLS listener. It asks for no license: the profile
+// belongs to a configuration that is running already, and a license that has lapsed since must not keep an ended list (which refuses every peer) in use.
+func TLSProfile(c config.Config, rt Runtime) (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	if c.Listen.TLSPort == 0 {
+		return "", nil
+	}
+	return tlsConfig(c.WithEmergencyNet(), rt)
+}
+
 // tlsConfig renders tls.cfg. Every value written is a validated path under /etc/osbc/tls, a fixed word, or a validated
 // name, so nothing needs escaping. The file holds no key material, only the paths of the files that do.
 //

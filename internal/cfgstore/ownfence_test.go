@@ -34,13 +34,16 @@ func withFence(f *config.HAFence, port int) config.Config {
 	return c
 }
 
-// spoolLike has what the client of the spool has for a configuration: Apply, and no Reapply.
+// spoolLike has what the client of the spool has for a configuration: Apply, and Reapply, which loads the TLS profile and is only counted here.
 type spoolLike struct {
-	a    *SystemApplier
-	runs int
+	a     *SystemApplier
+	runs  int
+	loads int
 }
 
 func (s *spoolLike) Apply(c config.Config) error { s.runs++; return s.a.Apply(c) }
+
+func (s *spoolLike) Reapply(config.Config) error { s.loads++; return nil }
 
 // ownFenceStore is a store over the real applier of a machine that says it is ownUUID, with a clock.
 func ownFenceStore(t *testing.T) (*Store, *spoolLike, *time.Time) {
@@ -214,11 +217,11 @@ func TestANodeThatRunsWithAFenceOfItsOwnUUIDIsNotStopped(t *testing.T) {
 			t.Fatalf("%v, port %d", err, port(s))
 		}
 	})
-	t.Run("the reapply for a new revocation list", func(t *testing.T) {
+	t.Run("the load for a new revocation list", func(t *testing.T) {
 		s, ap, _ := running(t)
 		before := ap.runs
-		if _, err := s.Reapply("a new list"); err != nil || ap.runs != before+1 {
-			t.Fatalf("%v, %d applies", err, ap.runs-before)
+		if _, err := s.Reapply("a new list"); err != nil || ap.loads != 1 || ap.runs != before {
+			t.Fatalf("%v, %d loads, %d applies", err, ap.loads, ap.runs-before)
 		}
 	})
 	t.Run("the way back of a commit nobody confirmed", func(t *testing.T) {
@@ -276,7 +279,7 @@ func TestANodeThatRunsWithAFenceOfItsOwnUUIDIsNotStopped(t *testing.T) {
 	})
 	t.Run("a line in the log", func(t *testing.T) {
 		s, _, _ := running(t)
-		if out := captureStderr(t, func() { _, _ = s.Reapply("x") }); !strings.Contains(out, "ha.fence.system_uuid is this node itself") {
+		if out := captureStderr(t, func() { _, _ = commitCfg(t, s, withFence(pveFence(ownUUID), 5070), 0) }); !strings.Contains(out, "ha.fence.system_uuid is this node itself") {
 			t.Errorf("%q", out)
 		}
 	})
