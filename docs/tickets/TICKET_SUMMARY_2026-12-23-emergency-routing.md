@@ -33,7 +33,7 @@ The review found a fourth case, on every site: a call to 911 whose user part has
 - `internal/render/trace.go`: the digits of a number are read without its parameters.
 - `internal/render/number_rules.go` (`lastTry`): with the `emergency` section and inbound number rules, the rules and routes are in a route of their own (`route[BY_NUMBER]`) that is called a second time after the number rules. Flag 6 marks a call that got through that way, so that the outbound rules apply to it, also after a failover.
 - `trunks[].emergency_by_rules`: validation (needs `lost`, and a trunk known by its address), the check in `route[LOST_CLASS]` (`route[BY_RULES]`), help text (the web interface makes its field from it), export and import.
-- `internal/config/memory.go`: a Kamailio process has 64 MB of private memory (32 before), and the check of a configuration gets 48, before a commit and in an upgrade. The check ends before everything is loaded, so what only just passes could fail to start with calls up. When the check fails and passes with ample memory, the message says that the configuration is too large.
+- `internal/config/memory.go`: a Kamailio process has 192 MB of private memory (32 before), and the check of a configuration gets 144, before a commit and in an upgrade. The check ends before everything is loaded, so what only just passes could fail to start with calls up. When Kamailio says that the memory ran out, or the check passes with ample memory (512 MB), the message says that the configuration is too large.
 - The harness of the integration tests has no address of a capture receiver any more: `OSBC_IT_CAPTURE=host:port` names one, and without it no copy is sent.
 - Warnings: `emergency_marked_no_route` is gone, because such a call is no longer refused. `emergency_no_route` and `emergency_back_to_source` tell of a call that goes back only where it still does. New: `emergency_not_by_rule`, for calls that used to be told as going back and now go to a third trunk, while a rule shows another one.
 - Documentation: EMERGENCY, CONFIG, LOST, ROADMAP.
@@ -42,22 +42,22 @@ The review found a fourth case, on every site: a call to 911 whose user part has
 
 - Automated, done: `go test ./...`. A small reader of the rendered script follows 180,000 calls through about 1,200 random configurations and compares where each goes, and the number the trunk gets, with what the documents say. In the same calls no marked call that was routed before goes elsewhere, and none gets a `404` that an ordinary one would not. The warnings are held against a model that does not use the code of the safety net (18,000 configurations).
 - Automated, done, with a real Kamailio (tag `integration`): `internal/render/emergency_routing_integration_test.go`, that is the order for each case of point 1, marked calls, the priority of one at a full trunk, the last try and its failover (flag 6 holds in the failure route), 911 with parameters, tel URIs, the `482` of a call that comes back, the setting with a real location lookup, mutations, and the syntax check of the longest lists. Also 134 older tests about emergencies, LoST, routing, number rules, failover, forking, trace and preemption. One of them (`ok,late,late` of the parallel rule) missed a CANCEL once on a loaded host and passed four times alone; the statements of a fork are the same as before in it.
-- Also with a real Kamailio: 1,069 forms of a Request-URI, of which everything the script takes for 911 dials 911; a start with the longest lists and 100 trunks with limits, and a call through it; the refusal of a configuration that is too large.
+- Also with a real Kamailio: 1,069 forms of a Request-URI, of which everything the script takes for 911 dials 911; a start with 1,000 trunks with both limits and the longest lists, and a call through it; the refusal of a configuration that is too large. That one needs no smaller limit in the test: 1,000 trunks with `emergency_reserved` and `preemption` are valid and do not fit.
 - Private memory measured, in MB. "Check" is the least the check passes with, "used" the most a process has taken after the start; a call added nothing to it.
 
-| Configuration | Check | Used | Starts with 32 | Starts with 64 |
-|---|---|---|---|---|
-| One trunk | 9 | 8.1 | yes | yes |
-| Longest lists (256 rules with 4 destinations, 128 number rules) | 30 | 29.6 | yes | yes |
-| 100 trunks with both limits, longest lists | 42 | 41.5 | no | yes |
-| 300 trunks | 23 | 22.7 | yes | yes |
-| 300 trunks with both limits, longest lists | 59 | 58.1 | no | yes, but the check refuses it |
-| 1,000 trunks | 54 | 53.1 | no | yes, but the check refuses it |
-| 1,000 trunks with both limits | 80 | 79.3 (with 256) | no | no |
-| 1,000 trunks with both limits, longest lists | 117 | 116.2 (with 256) | no | no |
+| Configuration | Check | Used | Started with 32 |
+|---|---|---|---|
+| 1 trunk | 9 | 8.1 | yes |
+| Longest lists (256 rules with 4 destinations, 128 number rules) | 30 | 29.6 | yes |
+| 100 trunks with both limits, longest lists | 42 | 41.5 | no |
+| 1,000 trunks | 54 | 53.1 | no |
+| 1,000 trunks with both limits | 80 | 79.3 | no |
+| 1,000 trunks with both limits, longest lists | 117 | 116.2 | no |
+| The same with LoST, HA, SIPREC, capture, MSRP, i3 logging, topology hiding, 8 listen addresses | 133 | 131.6 | not tried |
 
-- Resident memory of the whole service (shared pages counted once), after a call: the same with 32, 64 and 256 MB, 183 MB with one trunk and about 225 MB with the longest lists. Memory that is not used costs nothing.
-- Open: the model allows 1,000 trunks, and the check refuses that many. It never started with 32 MB either.
+- The largest of them has 176 processes and 888 MB of resident memory after a call (shared pages counted once), and answers 6 s after its launch. Its check takes 0.4 s, and the longest check that passed took 3.3 s with its container (150 trunks with 7 alternates). The limit is 30 s, so a machine half as fast has room. All of it on an emulated processor, on a busy host.
+- Reserved memory: each process adds the whole 192 MB to what the kernel counts as committed (28.5 GB more for 174 processes than with 32 MB). With `vm.overcommit_memory` 0 the start worked with 100 GB committed on a machine of 12 GB. With 2 it was not tried: by the kernel's rule it cannot work on such a machine, and it could not with 32 MB either.
+- Open: 1,000 trunks do not fit when every one has options that write much of the script (docs/CONFIG.md has the numbers, from 953 with `emergency_by_rules` to 50 with nearly everything). Such a configuration is refused, never applied.
 - Still to run: the whole integration suite, with an image built from this branch. The `osbc-lost` of an older image refuses the field `emergency_by_rules`.
 - On the lab: 911 from the ESInet trunk with no rule and no route reaches the other trunk; 911 from the call handling system with `emergency_by_rules` leaves for the ESInet and makes no location query; a call with `Resource-Priority: esnet.1` to a ten-digit number follows the general rule.
 - With the ESInet: what it does with a 911 call that is sent out to it, and whether it comes back with the same Call-ID (`482`) or as a new call.

@@ -56,12 +56,13 @@ func TestTheLongestRuleListsPassKamailioCheck(t *testing.T) {
 	}
 }
 
-// The check ends before the modules and the routes are set up, so it does not say that the service starts: it does, takes a call, and has memory left.
-func TestTheServiceStartsAndTakesACallWithTheLongestLists(t *testing.T) {
+// The largest of the usual configurations: as many trunks as there may be, each with both limits, and the longest lists. The check ends before the modules and the
+// routes are set up, so it does not say that the service starts: it does, takes a call, and has memory left.
+func TestTheServiceStartsAndTakesACallWithTheMostTrunksAndTheLongestLists(t *testing.T) {
 	s := startSBCConfig(t, func(c *config.Config) {
 		c.Emergency = &config.Emergency{Numbers: []string{"911"}}
 		longestLists(c)
-		moreTrunks(c, 100)
+		moreTrunks(c, config.MaxTrunks)
 	}, nil)
 	before := s.privateMemory()
 	if got := s.probe("normal-call"); got != "OK" {
@@ -69,7 +70,7 @@ func TestTheServiceStartsAndTakesACallWithTheLongestLists(t *testing.T) {
 	}
 	after := s.privateMemory()
 	t.Logf("private memory of the largest process: %.1f MB after the start, %.1f MB after a call, of %d", before, after, config.PrivateMemoryMB)
-	if after > config.CheckMemoryMB || after < 10 {
+	if after > config.CheckMemoryMB || after < 100 {
 		t.Errorf("%.1f MB: more than the check allows a configuration, or not read", after)
 	}
 }
@@ -93,8 +94,10 @@ func (s *sbc) privateMemory() float64 {
 func TooLargeConfiguration() config.Config {
 	c := base()
 	c.Emergency = &config.Emergency{Numbers: []string{"911"}}
-	longestLists(&c)
 	moreTrunks(&c, config.MaxTrunks)
+	for i := range c.Trunks { // the options that take the most room in the script
+		c.Trunks[i].MaxCalls, c.Trunks[i].EmergencyReserved, c.Trunks[i].Preemption = 100, 10, true
+	}
 	return c
 }
 

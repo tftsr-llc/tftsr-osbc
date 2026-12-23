@@ -173,7 +173,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 	if err := r.env(false).Check(); err != nil {
 		t.Fatal(err)
 	}
-	render, check := r.idx("osbc-apply install-files -root "+r.root), r.idx("kamailio -M 48 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
+	render, check := r.idx("osbc-apply install-files -root "+r.root), r.idx("kamailio -M 144 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
 	if render < 0 || check < render || string(r.stdin) != "{}" {
 		t.Errorf("%v stdin %q", r.log, r.stdin)
 	}
@@ -196,7 +196,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 		t.Errorf("a configuration that kamailio refuses: %v", err)
 	}
 	r = newEnvRig(t)
-	r.errs["kamailio -M 48"] = errors.New("exit status 1")
+	r.errs["kamailio -M 144"] = errors.New("exit status 1")
 	if err := r.env(false).Check(); !errors.Is(err, config.ErrTooLarge) || r.idx("systemctl restart") >= 0 {
 		t.Errorf("a configuration that is only too large: %v %v", err, r.log)
 	}

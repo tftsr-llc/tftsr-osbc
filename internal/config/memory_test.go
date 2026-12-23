@@ -17,20 +17,24 @@ func TestTheCheckLeavesTheServiceRoomToStart(t *testing.T) {
 
 func TestAConfigurationThatIsOnlyTooLargeIsToldFromAWrongOne(t *testing.T) {
 	refused := errors.New("exit status 1")
+	says := errors.New("kamailio: exit status 255: CRITICAL: <core> [core/cfg.lex:1791]: addstr(): could not allocate private memory from pkg pool")
 	for name, tc := range map[string]struct {
-		needs int // MB; 0 is a script that is wrong at any size
+		needs int   // MB; 0 is a script that is wrong at any size
+		with  error // what the check fails with
 		want  error
 		tried []int
 	}{
-		"fits":      {needs: CheckMemoryMB, tried: []int{CheckMemoryMB}},
-		"too large": {needs: CheckMemoryMB + 1, want: ErrTooLarge, tried: []int{CheckMemoryMB, amplePrivateMemoryMB}},
-		"wrong":     {want: refused, tried: []int{CheckMemoryMB, amplePrivateMemoryMB}},
+		"fits":      {needs: CheckMemoryMB, with: refused, tried: []int{CheckMemoryMB}},
+		"too large": {needs: CheckMemoryMB + 1, with: refused, want: ErrTooLarge, tried: []int{CheckMemoryMB, amplePrivateMemoryMB}},
+		// far more than any check may use beside a service that has calls: Kamailio says it, and the check is not run again
+		"far too large": {needs: 1 << 20, with: says, want: ErrTooLarge, tried: []int{CheckMemoryMB}},
+		"wrong":         {with: refused, want: refused, tried: []int{CheckMemoryMB, amplePrivateMemoryMB}},
 	} {
 		var tried []int
 		err := CheckWithMemory(func(mb int) error {
 			tried = append(tried, mb)
 			if tc.needs == 0 || mb < tc.needs {
-				return refused
+				return tc.with
 			}
 			return nil
 		})

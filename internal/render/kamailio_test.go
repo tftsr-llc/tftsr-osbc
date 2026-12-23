@@ -1037,7 +1037,7 @@ func TestLimitsAreRenderedFromTheConfig(t *testing.T) {
 	if !strings.Contains(f["kamailio.sysconfig"], "SHM_MEMORY=512") {
 		t.Errorf("shared memory not in sysconfig: %q", f["kamailio.sysconfig"])
 	}
-	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=64\n") {
+	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=192\n") {
 		t.Errorf("the private memory is not in sysconfig: %q", d["kamailio.sysconfig"])
 	}
 	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "SHM_MEMORY=256") || !strings.Contains(d["kamailio.cfg"], "tcp_accept_iplimit=64") {

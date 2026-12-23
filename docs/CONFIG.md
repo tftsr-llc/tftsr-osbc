@@ -193,7 +193,7 @@ An optional section: without it records are made with the defaults.
   - A trusted source is **never banned**. Only its INVITEs are counted (OPTIONS and CANCEL cost it nothing). Past `trusted_invite_per_sec` its INVITEs get `503` with `Retry-After: 1`, and so do INVITEs of all sources together past `global_invite_per_sec`; the global budget is spent only by INVITEs the per-source limit let through, so a source that floods cannot use up the others' share. A retransmission of an INVITE that was already admitted is not counted again, also while the media relay is still working on the first copy. Every 503 to a trusted source is logged (within the log limit below).
   - Memory bound: all unknown sources together may send 2000 initial requests a second and all trusted INVITEs together 20000 a second before the excess from unknown sources is dropped and no NEW per-source counter is created for trusted ones (a trusted source that already has one keeps its limit); counters live a few seconds. A packet never causes a name lookup, so a slow or dead resolver cannot delay calls; it only keeps new addresses from being learned.
   - `tcp_per_source` is Kamailio's `tcp_accept_iplimit`. It applies to every address, **trunks included**: the core has no exemption list. Keep it above the number of connections one gateway opens.
-  - `shared_memory_mb` is written to `kamailio.sysconfig` (`SHM_MEMORY=`), with the private memory of each process (`PKG_MEMORY=64`, fixed). The check of a configuration gets less (48 MB), because it ends before everything is loaded: what passes it has room to start, and what does not is refused as too large before anything restarts; install that file as `/etc/sysconfig/kamailio` so the service starts Kamailio with `-m` and `-M`.
+  - `shared_memory_mb` is written to `kamailio.sysconfig` (`SHM_MEMORY=`), with the private memory of each process (`PKG_MEMORY=192`, fixed; [how large a configuration may be](#how-large-a-configuration-may-be)); install that file as `/etc/sysconfig/kamailio` so the service starts Kamailio with `-m` and `-M`.
 - **Log lines** an outsider can trigger on every request (a refused INVITE, a refused SDP, a ban, a 503) share a budget of 20 a second, and the refusals of trusted sources (a 503 to a PSAP) have a budget of their own; when a second left lines out, the first line of the next second says how many. Kamailio's own parser still logs one error per packet that lacks required headers; that is outside the script's control.
 - **Limits of the design.** The source address of a UDP packet can be forged, also by an attacker who is not on the path: someone who spoofs a trunk's address can send INVITEs "from" it and use up its per-second limit and the global one (TLS, planned, addresses that). A ban is per address: many sources behind one NAT share it. A flood of unknown sources above the aggregate cap also silences legitimate unknown senders (for example a carrier's monitoring OPTIONS from an address not on any list).
 
@@ -231,12 +231,40 @@ the call's peers and are not classified again.
 
 Some configurations are legal and still not what anybody wants. The SBC says so, in plain words with what to change, and never refuses a commit for it. Where: `warnings` in the answers of the API about a configuration (also of a save and a commit), the CLI at `save`, `diff`, `commit`, `rollback`, `config import` and `show config`, the web interface at **Review and commit** before the button, and `osbc-render`. A `warning` of the running configuration also stays on the overview page and in `show status` until it is put right; a `note` does not. All of them are about emergency calls today: the list is in [EMERGENCY.md](EMERGENCY.md#the-warnings-of-a-configuration). A warning holds the names of trunks and rules and the emergency numbers, never an address, a path or the text of a file.
 
+## How large a configuration may be
+
+Every process of the signalling service holds the whole configuration in its private memory, of which it has 192 MB. The check before a commit and in an upgrade gets 144 MB, because it ends before everything is loaded: what passes has room to start. What does not fit is refused as too large, before anything restarts. Measured with Kamailio 6.1.5 ("both limits" are `max_calls` and `max_cps`, "longest lists" are 256 routing rules with 4 destinations and 128 number rules):
+
+| Configuration | Private memory of a process | Resident memory of the service |
+|---|---|---|
+| 1 trunk | 9 MB | 183 MB |
+| Longest lists | 30 MB | 227 MB |
+| 1,000 trunks | 54 MB | 236 MB |
+| 1,000 trunks with both limits, longest lists | 117 MB | 327 MB |
+| The same with location routing, a pair, recording, capture, MSRP, i3 logging, topology hiding and 8 listen addresses (176 processes) | 133 MB | 888 MB |
+
+The resident memory is what the machine needs, with the shared memory in use counted once. It was measured on an emulated processor, which adds to it. The processes share the configuration, so it grows with the number of processes (16 for each listen address), and little with the size of the configuration. Memory that is reserved and not used costs nothing.
+
+**1,000 trunks fit when they are plain, or have limits.** Some options of a trunk write much more of the script. When every trunk has the option, with both limits, the longest lists and everything of the last row, so many trunks pass the check:
+
+| Option of every trunk | Trunks that fit |
+|---|---|
+| `emergency_by_rules` | 953 |
+| 1 address in `alternates` | 431 |
+| 8 `sources` | 241 |
+| 1 address in `lost_uris` | 193 |
+| `emergency_reserved` and `preemption` | 159 |
+| 7 addresses in `alternates` | 124 |
+| All of these but the `sources`, and `msrp` | 50 |
+
+The host must allow memory to be reserved that is not there: `vm.overcommit_memory` 0 (the default) or 1. With 2 the kernel counts the 192 MB of every process as used (34 GB for 176 processes), and refuses to start them on a machine that has less.
+
 ## Installing the generated files (`osbc-render`)
 
 ```sh
 osbc-render -config /etc/osbc/osbc.json -root /          # install
 osbc-render -config osbc.json -root / -dry-run            # validate and list, write nothing
-kamailio -M 48 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   # calls up lose their signalling
+kamailio -M 144 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   # calls up lose their signalling
 ```
 
 - `-config` is a file or `-` (standard input), at most 1 MiB, one JSON object nested at most 16 deep. A field the model does not know (a typo such as `allowd_sources`), a key given twice (also in another case or spelling that `encoding/json` treats as the same name, such as `Allowed_Sources` or `allowed_ſources` with a long s: it would keep the last and silently drop the first) and a `null` document are errors, never ignored. `-root` is required, also with `-dry-run`: there is no default, so a mistyped call cannot write into `/etc` by accident.
