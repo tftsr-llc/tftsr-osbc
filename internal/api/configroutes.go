@@ -114,13 +114,28 @@ type ImportResponse struct {
 }
 
 // warningsOf is the warnings of a configuration as an answer gives them: a list, also when it is empty.
-func warningsOf(c config.Config) []config.Warning {
-	return append([]config.Warning{}, c.Warnings()...)
+func (c *Call) warningsOf(cfg config.Config) []config.Warning {
+	return append([]config.Warning{}, safeWarnings(cfg, c.srv.deps.Logf)...)
+}
+
+// warnings is what works them out; a test replaces it.
+var warnings = config.Config.Warnings
+
+// safeWarnings gives none, and says so in the log, when they cannot be worked out. They are a word to the reader: a fault in them must not lose the answer or
+// the audit record of a commit that has already happened.
+func safeWarnings(cfg config.Config, logf func(string, ...any)) (out []config.Warning) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("api: the warnings of a configuration could not be worked out: %v", r)
+			out = nil
+		}
+	}()
+	return warnings(cfg)
 }
 
 // RunningWarnings gives the warnings of the running configuration for the status and the overview. The pages that stay open ask for the overview every
 // 2 seconds, so they are worked out once for each version.
-func RunningWarnings(cs *cfgstore.Store) func() []config.Warning {
+func RunningWarnings(cs *cfgstore.Store, logf func(string, ...any)) func() []config.Warning {
 	var mu sync.Mutex
 	var of int
 	var last []config.Warning
@@ -133,7 +148,7 @@ func RunningWarnings(cs *cfgstore.Store) func() []config.Warning {
 		mu.Lock()
 		defer mu.Unlock()
 		if of != vs[0].N {
-			of, last = vs[0].N, c.Warnings()
+			of, last = vs[0].N, safeWarnings(c, logf)
 		}
 		return last
 	}
@@ -201,21 +216,21 @@ func ConfigRoutes(cs *cfgstore.Store) []Route {
 
 type configHandlers struct{ cs *cfgstore.Store }
 
-func (h *configHandlers) running(*Call) (any, error) {
+func (h *configHandlers) running(call *Call) (any, error) {
 	c, ok := h.cs.Running()
 	if !ok {
 		return nil, errf(http.StatusNotFound, "no_running_config", "no configuration has been committed yet")
 	}
 	vs := h.cs.Versions()
-	return ConfigResponse{Version: vs[0].N, Digest: cfgstore.Digest(c), Config: c, Warnings: warningsOf(c)}, nil
+	return ConfigResponse{Version: vs[0].N, Digest: cfgstore.Digest(c), Config: c, Warnings: call.warningsOf(c)}, nil
 }
 
-func (h *configHandlers) candidate(*Call) (any, error) {
+func (h *configHandlers) candidate(call *Call) (any, error) {
 	c, rev, ok := h.cs.Candidate()
 	if !ok {
 		return CandidateResponse{Revision: rev, Warnings: []config.Warning{}}, nil
 	}
-	return CandidateResponse{Revision: rev, Present: true, Config: &c, Warnings: warningsOf(c)}, nil
+	return CandidateResponse{Revision: rev, Present: true, Config: &c, Warnings: call.warningsOf(c)}, nil
 }
 
 func (h *configHandlers) setCandidate(c *Call) (any, error) {
@@ -227,7 +242,7 @@ func (h *configHandlers) setCandidate(c *Call) (any, error) {
 		return nil, err
 	}
 	c.Note("revision", strconv.Itoa(rev))
-	return RevisionResponse{Revision: rev, Warnings: warningsOf(req.Config)}, nil
+	return RevisionResponse{Revision: rev, Warnings: c.warningsOf(req.Config)}, nil
 }
 
 // export gives the running configuration, or the candidate, as a document.
@@ -306,7 +321,7 @@ func (h *configHandlers) importDoc(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp := ImportResponse{Applied: nonNil(res.Applied), Skipped: nonNil(res.Skipped), Cleared: nonNil(res.Cleared), Changed: out.Diff != "", Diff: out.Diff, Warnings: warningsOf(out.Config)}
+	resp := ImportResponse{Applied: nonNil(res.Applied), Skipped: nonNil(res.Skipped), Cleared: nonNil(res.Cleared), Changed: out.Diff != "", Diff: out.Diff, Warnings: c.warningsOf(out.Config)}
 	c.Note("doc", short(cfgstore.Digest(out.Config)))
 	c.Note("applied", strings.Join(resp.Applied, ","))
 	if len(resp.Skipped) > 0 {
@@ -339,12 +354,12 @@ func (h *configHandlers) discard(c *Call) (any, error) {
 	return nil, h.cs.DiscardCandidate(c.P.Name, rev)
 }
 
-func (h *configHandlers) diff(*Call) (any, error) {
+func (h *configHandlers) diff(c *Call) (any, error) {
 	d, rev, cand, err := h.cs.DiffRevision()
 	if err != nil {
 		return nil, err
 	}
-	return DiffResponse{Changed: d != "", Diff: d, Revision: rev, Warnings: warningsOf(cand)}, nil
+	return DiffResponse{Changed: d != "", Diff: d, Revision: rev, Warnings: c.warningsOf(cand)}, nil
 }
 
 // changedLines counts the lines a diff adds or removes.
@@ -405,7 +420,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	resp := CommitResponse{Version: v, Warnings: warningsOf(run)}
+	resp := CommitResponse{Version: v, Warnings: c.warningsOf(run)}
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -437,7 +452,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		return nil, err
 	}
 	run, _ := h.cs.Running()
-	return CommitResponse{Version: v, Warnings: warningsOf(run)}, nil
+	return CommitResponse{Version: v, Warnings: c.warningsOf(run)}, nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {

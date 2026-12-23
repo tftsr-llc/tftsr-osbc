@@ -4,7 +4,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
@@ -76,7 +79,7 @@ func TestTheOverviewAndTheStatusShowTheWarningsOfWhatRunsAndNotItsNotes(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
-	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings = RunningWarnings(cs) }, ConfigRoutes(cs)...)
+	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings = RunningWarnings(cs, t.Logf) }, ConfigRoutes(cs)...)
 	admin, viewer := h.login("alice"), h.login("vera")
 	none := func(when string) {
 		t.Helper()
@@ -102,4 +105,53 @@ func TestTheOverviewAndTheStatusShowTheWarningsOfWhatRunsAndNotItsNotes(t *testi
 	h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Revision: 1, Config: warnCfg(true)})
 	h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 2})
 	none("it was put right")
+}
+
+// The warnings of a commit are worked out when it has happened and is not yet recorded: a fault in them must lose neither the answer nor the audit record.
+func TestAFaultInTheWarningsBreaksNothing(t *testing.T) {
+	was := warnings
+	defer func() { warnings = was }()
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &recordingApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	var mu sync.Mutex
+	var logged []string
+	logf := func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(f, a...))
+	}
+	h := newHarnessWith(t, func(d *Deps) { d.ConfigWarnings, d.Logf = RunningWarnings(cs, logf), logf }, ConfigRoutes(cs)...)
+	admin := h.login("alice")
+	warnings = func(config.Config) []config.Warning { panic("broken") }
+	for _, r := range []resp{
+		h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Config: warnCfg(false)}),
+		h.do("GET", "/v1/config/candidate", admin, nil), h.do("GET", "/v1/config/diff", admin, nil),
+		h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: 1}), h.do("GET", "/v1/config", admin, nil),
+	} {
+		if got := warningCodes(t, r, "warnings"); len(got) != 0 {
+			t.Errorf("%v", got)
+		}
+	}
+	for range 3 {
+		if r := h.do("GET", "/v1/overview", admin, nil); r.status != 200 {
+			t.Errorf("%d %s", r.status, r.body)
+		}
+	}
+	if r := h.do("GET", "/v1/audit", h.login("ada"), nil); r.status != 200 || !strings.Contains(string(r.body), "config.commit") {
+		t.Errorf("the commit is not recorded: %d %s", r.status, r.body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	n := 0
+	for _, l := range logged {
+		if strings.Contains(l, "warnings") && strings.Contains(l, "broken") {
+			n++
+		}
+	}
+	if n != 6 {
+		t.Errorf("logged %d times, want once for each answer and once for the overview: %q", n, logged)
+	}
 }
