@@ -127,7 +127,7 @@ func TestATrunkThatCannotShareTheMediaIsLeftOutOfAChain(t *testing.T) {
 	}
 	found := false
 	for _, w := range c.Warnings() {
-		found = found || (strings.Contains(w, `"b"`) && strings.Contains(w, "codecs"))
+		found = found || (strings.Contains(w.Text, `"b"`) && strings.Contains(w.Text, "codecs"))
 	}
 	if !found {
 		t.Errorf("the trunk left out is a warning: %v", c.Warnings())
@@ -161,7 +161,7 @@ func TestTheNetIsAddedOnceAndKeepsTheRulesValidatingTheSameWay(t *testing.T) {
 
 func TestWarnsWhenNoEmergencyRouteIsWritten(t *testing.T) {
 	c := three()
-	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0], "911") || !strings.Contains(w[0], "safety net") {
+	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0].Text, "911") || !strings.Contains(w[0].Text, "safety net") {
 		t.Errorf("no route for 911: %v", w)
 	}
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
@@ -188,7 +188,7 @@ func TestWarnsOnceForEachConfiguredNumberWithNoRoute(t *testing.T) {
 	c.Routes = []Route{{Name: "sos", Prefix: "911", Trunk: "a"}}
 	c.Emergency = &Emergency{Numbers: []string{"112"}}
 	w := c.Warnings()
-	if len(w) != 1 || !strings.Contains(w[0], "112") {
+	if len(w) != 1 || !strings.Contains(w[0].Text, "112") {
 		t.Errorf("%v", w)
 	}
 }

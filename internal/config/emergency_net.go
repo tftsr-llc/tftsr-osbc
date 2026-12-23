@@ -3,7 +3,6 @@
 package config
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -139,43 +138,4 @@ func (c Config) validateEmergencyNet() error {
 		return bad("no trunk: a call to %s (and to every number in emergency.numbers) from an allowed source could not be sent anywhere; configure at least one trunk", strings.Join(c.emergencyNumbers(), ", "))
 	}
 	return nil
-}
-
-// Warnings are what is legal in the configuration but worth a person's eye; they never stop it from being used.
-//
-//   - an emergency number nobody routes (no route whose prefix it starts with, no routing rule written for it): the safety net carries the call, but the
-//     way it is carried is not a design;
-//   - a trunk that cannot be a fallback for an emergency call, or one left out of the chain because it is too long.
-func (c Config) Warnings() []string {
-	var out []string
-	for _, n := range c.emergencyNumbers() {
-		explicit := slices.ContainsFunc(c.Routes, func(r Route) bool { return strings.HasPrefix(n, r.Prefix) }) ||
-			slices.ContainsFunc(c.Routing, func(r RoutingRule) bool {
-				return !r.Parallel() && r.NamesEmergency([]string{n}) && r.Numbers().Match(n)
-			})
-		if !explicit {
-			out = append(out, fmt.Sprintf("no explicit route for emergency number %s (a routes[] entry whose prefix it starts with, or a routing rule written for it): "+
-				"the 911 safety net sends the call to every trunk, but write a route so that the choice is yours", n))
-		}
-	}
-	if len(c.Trunks) == 0 {
-		return out
-	}
-	seen := map[string]bool{}
-	for _, n := range c.emergencyNumbers() {
-		in := c.chain(nil, n)
-		head := slices.IndexFunc(c.Trunks, func(t Trunk) bool { return t.Name == in[0] })
-		for _, t := range c.Trunks {
-			if slices.Contains(in, t.Name) || seen[t.Name] {
-				continue
-			}
-			seen[t.Name] = true
-			if ok, why := c.canFollow(c.Trunks[head], t); !ok {
-				out = append(out, fmt.Sprintf("trunk %q is not a fallback for emergency calls to %s: it differs from %q in %s, and a call that moves on keeps its media session", t.Name, n, in[0], why))
-			} else {
-				out = append(out, fmt.Sprintf("trunk %q is not a fallback for emergency calls to %s: a call is tried on at most %d trunks", t.Name, n, MaxEmergencyChain))
-			}
-		}
-	}
-	return out
 }

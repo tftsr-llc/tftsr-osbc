@@ -78,7 +78,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for _, w := range cfg.Warnings() {
-		out(stderr, "osbc-render: warning:", w)
+		out(stderr, "osbc-render: "+w.Level+":", w)
 	}
 	if *dry {
 		names := make([]string, 0, len(files))
