@@ -9,6 +9,7 @@ A pair can have a management address (`ha.management_vip`) on which the active n
 - An operator can make a signing request or a self-signed certificate that names the node and the management address without typing the addresses.
 - An alarm says when the certificate in use does not name the management address, and ends when it does.
 - The private key stays on its node with mode 0600, and is in no output, log or answer.
+- On every node, an alarm says 30 days before that the certificate the service serves ends, and a critical one that it has ended.
 - A certificate can be checked before the service is restarted with it.
 
 ## Work Implemented
@@ -16,9 +17,10 @@ A pair can have a management address (`ha.management_vip`) on which the active n
 - `internal/mgmtcert`: the names, the key file, the request and the self-signed certificate.
 - `osbc-api cert request`, `cert self-signed` and `cert check` (`cmd/osbc-api/cert.go`), which read the running configuration beside the running service.
 - The alarm `tls.cert.name` (minor), from the certificate the service has loaded and the running configuration.
+- The alarms `tls.cert.web.expiring` (major) and `tls.cert.web.expired` (critical), from the certificate and chain the service has loaded (`internal/api/certalarm.go`).
 - `docs/OPERATIONS.md`, `ALARMS.md`, `CONFIG.md`, `HA-REPLICATION.md`, `ROADMAP.md`.
 
 ## Testing Needed
 
-- Done: unit tests of the names, the key file (a link, another owner, an open mode, not a key), the request, the certificate, the three commands and the alarm.
+- Done: unit tests of the names, the key file (a link, another owner, an open mode, not a key), the request, the certificate, the three commands and the alarms (the limits to the second, an intermediate that ends first, beside the signalling alarms, over a restart, and in the running service).
 - Open: the commands as root on a node (the new key is given to the user `osbc`), and on a pair: the alarm on both nodes, a new certificate on each, the alarm gone, and a client that verifies the management address before and after a switchover.

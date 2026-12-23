@@ -62,7 +62,8 @@ host, and what `-name` adds (a DNS name for the node or for the management addre
 Without an authority, `osbc-api cert self-signed > /root/api.crt` in the place of step 1 makes a certificate for the same names that lasts two years; the clients have to be told to trust it, for each node. For a new
 key, give `-key /etc/osbc-api/new.key` in steps 1 and 2 and move it over `api.key` together with the certificate. Before `ha.management_vip` is committed the running configuration does not have it: name it with `-name`.
 
-When the certificate in use does not name the management address, the alarm `tls.cert.name` is raised on that node ([ALARMS.md](ALARMS.md)). No alarm watches the end date of this certificate: note it when you install it.
+When the certificate in use does not name the management address, the alarm `tls.cert.name` is raised on that node ([ALARMS.md](ALARMS.md)). The alarms
+`tls.cert.web.expiring` (30 days before) and `tls.cert.web.expired` watch the end date of the certificate the service serves: get a new one in the same steps. They end with the restart of step 3, not when the file is replaced.
 
 ## Boot behaviour
 

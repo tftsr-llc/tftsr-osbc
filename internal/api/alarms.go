@@ -175,6 +175,8 @@ func (s *Server) SyncAlarms() error {
 		conds = append(conds, dc...)
 		managed = append(managed, diskIDs...)
 	}
+	conds = append(conds, webCertConditions(s.deps.ServedCert, s.deps.Now())...)
+	managed = append(managed, webCertIDs...)
 	if s.deps.CertLacks != nil {
 		if a := s.deps.CertLacks(); a != "" {
 			conds = append(conds, alarm.Condition{ID: "tls.cert.name", Detail: "the certificate of the web interface and the API does not name the management address " + a +
