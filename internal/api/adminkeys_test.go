@@ -74,7 +74,9 @@ func TestTheKeysOfOsbcadminOnThePage(t *testing.T) {
 	if rec := h.records(1)[0]; rec.Action != "console.keys.remove" || rec.Target != "osbcadmin" || rec.Detail["fingerprint"] != k.Fingerprint() {
 		t.Errorf("%+v", rec)
 	}
-	if c := h.srv.authAl.conditions(h.clk.now()); !slices.ContainsFunc(c, func(a alarm.Condition) bool { return strings.Contains(a.Detail, "console.keys.remove by alice on osbcadmin") }) {
+	if c := h.srv.authAl.conditions(h.clk.now()); !slices.ContainsFunc(c, func(a alarm.Condition) bool {
+		return strings.Contains(a.Detail, "console.keys.remove by alice on osbcadmin")
+	}) {
 		t.Errorf("no alarm: %+v", c)
 	}
 }

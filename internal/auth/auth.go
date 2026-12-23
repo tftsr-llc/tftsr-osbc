@@ -60,6 +60,8 @@ const (
 	PermSSOManage Permission = "sso.manage"
 	// PermFiles is putting certificates, keys and credentials on the host (docs/GUI.md, "Files") and reading the GUID of its BMC: admin only.
 	PermFiles Permission = "files.manage"
+	// PermConsoleFiles is taking away what the console of the SBC made, captures and encrypted backups (docs/CONSOLE.md): admin only.
+	PermConsoleFiles Permission = "console.files"
 	// PermAlarmAck is what an operator may do about an alarm: say that they have seen it.
 	PermAlarmAck Permission = "alarms.ack"
 )
@@ -68,7 +70,7 @@ var rolePermissions = map[Role]map[Permission]bool{
 	RoleViewer:   {PermStatusRead: true, PermConfigRead: true, PermMaintenanceRead: true, PermCDRRead: true},
 	RoleOperator: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermAlarmAck: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermCDRRead: true, PermCDRExport: true, PermTrace: true},
 	RoleAdmin: {PermStatusRead: true, PermConfigRead: true, PermConfigEdit: true, PermConfigCommit: true,
-		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermCDRRead: true, PermCDRExport: true, PermUpgrade: true, PermFiles: true, PermSSOManage: true, PermTrace: true},
+		PermUsersManage: true, PermAuditRead: true, PermLicenseManage: true, PermAlarmAck: true, PermMaintenance: true, PermMaintenanceRead: true, PermRecordingsRead: true, PermRecordingsManage: true, PermCDRRead: true, PermCDRExport: true, PermUpgrade: true, PermFiles: true, PermSSOManage: true, PermTrace: true, PermConsoleFiles: true},
 	RoleAuditor: {PermAuditRead: true, PermMaintenanceRead: true},
 }
 

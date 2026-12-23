@@ -3,6 +3,7 @@
 // Every action here ends or refuses calls, emergency calls included, so each asks first and says what it will do. The service checks it all again.
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
+import { consoleFilesPanel } from './files.js';
 import { refreshNow } from './pair.js';
 import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
 
@@ -185,6 +186,7 @@ export async function maintenanceView(ctx) {
       },
     }, 'The clock is right…'), ck);
   }
+  if (has(ctx, 'console.files')) body.push(consoleFilesPanel(ctx));
   ctx.shell('maintenance', body);
 }
 

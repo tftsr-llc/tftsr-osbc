@@ -36,6 +36,7 @@ func init() {
 		"setup": {do: setup, lock: lockChange},
 
 		"show status":    {do: showStatus},
+		"show alarms":    {do: showAlarms},
 		"show services":  {do: showServices},
 		"show logs":      {do: showLogs},
 		"show version":   {do: tool("osbc-api", "version")},

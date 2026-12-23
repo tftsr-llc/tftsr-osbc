@@ -45,11 +45,12 @@ var (
 	apiSecretRe   = regexp.MustCompile(`(?i)pass|pwd|secret|token|key|credential|private|bearer|cookie|session|auth|otp|jwt|psk|hmac|mfa|pw|(^|[^a-z])pin($|[^a-z])`)
 )
 
-// apiAlwaysWithheld are the operations of a session, which have commands of their own.
+// apiAlwaysWithheld are the operations of a session, which have commands of their own, and one that gives a file.
 var apiAlwaysWithheld = map[string]string{
-	"login":           "a password: use `login`",
-	"logout":          "the session: use `logout`",
-	"password.change": "a password: use `password`",
+	"login":                  "a password: use `login`",
+	"logout":                 "the session: use `logout`",
+	"password.change":        "a password: use `password`",
+	"console.files.download": "a file: use the web interface",
 }
 
 var apiMethods = map[string]string{"get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE"}

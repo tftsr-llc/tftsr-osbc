@@ -1682,6 +1682,7 @@ const SECTIONS = [
   { page: 'maintenance', title: 'Take calls again', help: 'End a quiesce and accept new calls again.', heading: 'Take calls again', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Files of the console', help: 'Download captures and encrypted backups that were made in the console of this node.', heading: 'Files of the console', needs: 'console.files' },
   { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
   { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },

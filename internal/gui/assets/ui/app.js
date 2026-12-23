@@ -69,9 +69,9 @@ function endSession() {
   sessionStorage.removeItem(SESSION_KEY);
 }
 
-// asText: the answer is text (the metrics), read to at most 2 MB, and given as a string.
+// asText: the answer is text (the metrics), read to at most 2 MB, and given as a string; 'file': a file, given as a Blob.
 async function api(method, template, params, body, query, asText) {
-  const headers = { Accept: asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
+  const headers = { Accept: asText === 'file' ? '*/*' : asText ? 'text/plain' : 'application/json', ...authHeader(state.token) };
   const init = { method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -87,9 +87,10 @@ async function api(method, template, params, body, query, asText) {
   }
   let data = null;
   let cut = false;
+  const file = asText === 'file' && res.status === 200;
   if (res.status !== 204) {
     try {
-      if (asText) { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
+      if (file) data = await res.blob(); else if (asText && asText !== 'file') { const c = cutAtLine(await res.text(), 2 * 1024 * 1024); data = c.text; cut = c.cut; } else data = await res.json();
     } catch { data = null; }
   }
   if (endsSession(res.status, template, Boolean(sent) && state.token === sent)) {

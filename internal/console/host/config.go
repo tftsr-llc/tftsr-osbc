@@ -182,6 +182,10 @@ func certUSB(ctx context.Context, j *job) error {
 
 // useCert checks the pair beside the one in use, and puts it in place only when the web interface can start with it.
 func (j *job) useCert(ctx context.Context, crt, key []byte) error {
+	conf, err := j.readFile(apiConf, 64<<10)
+	if err != nil {
+		return errors.New("this SBC is not set up yet: use setup")
+	}
 	defer func() { _ = os.Remove(j.path(newCert)); _ = os.Remove(j.path(newKey)) }()
 	if err := j.writeFile(newCert, crt, 0o644, "osbc:osbc"); err != nil {
 		return err
@@ -208,10 +212,6 @@ func (j *job) useCert(ctx context.Context, crt, key []byte) error {
 	}
 	if err := put(crt, key); err != nil {
 		return err
-	}
-	conf, err := j.readFile(apiConf, 64<<10)
-	if err != nil {
-		return errors.New("this SBC is not set up yet: use setup")
 	}
 	restart := func() error { return j.startAPI(ctx, "restart", string(conf), j.out) }
 	if err := restart(); err != nil {

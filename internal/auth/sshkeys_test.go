@@ -204,3 +204,21 @@ func TestSSHKeysSurviveARestartAndGoWithAReset(t *testing.T) {
 		t.Error("a damaged file is believed")
 	}
 }
+
+func TestAFileThatOthersCanWriteIsNotBelieved(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for mode, ok := range map[os.FileMode]bool{0o600: true, 0o640: true, 0o620: false, 0o602: false, 0o660: false} {
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readOwned(p, os.Geteuid(), 10); (err == nil) != ok {
+			t.Errorf("%o: %v", mode, err)
+		}
+	}
+	if _, err := readOwned(p, os.Geteuid(), 0); err == nil {
+		t.Error("a file over the limit was read")
+	}
+}

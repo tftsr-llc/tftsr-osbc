@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
 // A backup is the configuration and the files it names, encrypted with a passphrase: PBKDF2 with SHA-256 makes the key, AES-256-GCM seals the whole and finds any change. It has
@@ -172,7 +173,13 @@ func backupCreate(ctx context.Context, j *job) error {
 	if err != nil {
 		return err
 	}
-	if err := j.toUSB(ctx, j.fileName("backup", ".osbc"), func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
+	name := j.fileName("backup", ".osbc")
+	if j.args["save"] != "" {
+		if err := j.keep(spool.BackupDir, "backups", func(path string) error { return j.writeFile(filepath.Join(path, name), b, 0o640, "root:osbc") }); err != nil {
+			return err
+		}
+		j.say("Saved as %s for a day: an administrator downloads it in the web interface, on the page Maintenance.", name)
+	} else if err := j.toUSB(ctx, name, func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
 		return err
 	}
 	j.say("%d files are in it. Without the passphrase nobody can read it, and nobody can find the passphrase for you.", n)

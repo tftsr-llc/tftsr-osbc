@@ -33,6 +33,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `help` | the commands; help GROUP or help COMMAND shows more | everybody |  |
 | `exit` | end the login | everybody |  |
 | `setup` | set up an SBC that was started from the virtual machine image and has no configuration yet | admin |  |
+| `show alarms` | the alarms that are active now | everybody |  |
 | `show status` | the state of the SBC: release, role, services, calls, disk, clock | everybody |  |
 | `show services` | every service and its state | everybody |  |
 | `show logs SERVICE [lines LINES] [since MOMENT] [until MOMENT] [follow]` | the log of a service; follow shows new lines until Ctrl-C | admin |  |
@@ -82,7 +83,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
 | `config rollback VERSION` | go back to an earlier configuration, its network too | admin | yes |
 | `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after ten minutes | admin |  |
-| `backup create` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase | admin |  |
+| `backup create [save]` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance) | admin |  |
 | `backup restore FILE [host-settings] [other-node]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer | admin | yes |
 | `network revert` | take back at once a change of the network that waits for its confirmation | admin | yes |
 | `network set-address LINK ADDRESS [gateway ADDRESS]` | change the address of the management link | admin | yes |
@@ -95,7 +96,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `net sip-check trunk TRUNK` | send one SIP OPTIONS to a trunk of the configuration | operator, admin |  |
 | `net sip-check host HOST [port PORT] [transport TRANSPORT] [link LINK]` | send one SIP OPTIONS to a host (UDP unless told otherwise) | operator, admin |  |
 | `net scan TARGET PORTS [udp] [link LINK]` | see which ports of a host or a small network answer | admin | yes |
-| `net capture LINK [host ADDRESS] [port PORT] [protocol PROTOCOL] [seconds SECONDS] [save]` | show the packets of a link: headers and SIP, never the audio or a key; save keeps a file | admin |  |
+| `net capture LINK [host ADDRESS] [port PORT] [protocol PROTOCOL] [seconds SECONDS] [save]` | show the packets of a link: headers and SIP, never the audio or a key; save keeps a file for a day, to download it in the web interface (page Maintenance) or to copy it to USB | admin |  |
 | `net capture-list` | the captures that were saved (each is deleted after 24 hours) | admin |  |
 | `net capture-export FILE` | copy a saved capture to a USB medium | admin |  |
 | `net capture-delete FILE` | delete a saved capture | admin |  |

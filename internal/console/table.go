@@ -75,6 +75,7 @@ var Table = []*Command{
 	{Name: "exit", Help: "end the login", Perm: anyone, Local: true},
 	{Name: "setup", Help: "set up an SBC that was started from the virtual machine image and has no configuration yet", Perm: adminOnly, Paste: true},
 
+	{Name: "show alarms", Help: "the alarms that are active now", Perm: auth.PermStatusRead},
 	{Name: "show status", Help: "the state of the SBC: release, role, services, calls, disk, clock", Perm: auth.PermStatusRead},
 	{Name: "show services", Help: "every service and its state", Perm: auth.PermStatusRead},
 	{Name: "show logs", Params: ps(p("service", "service"), o("lines", "lines"), o("since", "moment"), o("until", "moment"), flag("follow")), Help: "the log of a service; follow shows new lines until Ctrl-C", Perm: adminOnly, WithLogin: true},
@@ -133,7 +134,7 @@ var Table = []*Command{
 	{Name: "config rollback", Params: ps(p("version", "version")), Help: "go back to an earlier configuration, its network too", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now. If its network differs, this login may end."},
 	{Name: "config confirm", Help: "keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after ten minutes", Perm: auth.PermConfigCommit},
 
-	{Name: "backup create", Help: "write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase", Perm: adminOnly, Asks: AskNewPhrase},
+	{Name: "backup create", Params: ps(flag("save")), Help: "write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance)", Perm: adminOnly, Asks: AskNewPhrase},
 	{Name: "backup restore", Params: ps(p("file", "file"), flag("host-settings"), flag("other-node")), Help: "put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
 
 	{Name: "network revert", Help: "take back at once a change of the network that waits for its confirmation", Perm: adminOnly, Warning: "The network goes back to what it was before the last change."},
@@ -149,7 +150,7 @@ var Table = []*Command{
 	{Name: "net sip-check host", Params: ps(p("host", "host"), o("port", "port"), o("transport", "transport"), o("link", "link")), Help: "send one SIP OPTIONS to a host (UDP unless told otherwise)", Perm: operatorOnly, WithLogin: true},
 	{Name: "net scan", Params: ps(p("target", "target"), p("ports", "ports"), flag("udp"), o("link", "link")), Help: "see which ports of a host or a small network answer", Perm: adminOnly, WithLogin: true, Check: checkScan,
 		Warning: "A scan can set off the security systems of the network it goes to. Scan only what you may scan."},
-	{Name: "net capture", Params: ps(p("link", "link"), o("host", "address"), o("port", "port"), o("protocol", "protocol"), o("seconds", "seconds"), flag("save")), Help: "show the packets of a link: headers and SIP, never the audio or a key; save keeps a file", Perm: adminOnly, WithLogin: true},
+	{Name: "net capture", Params: ps(p("link", "link"), o("host", "address"), o("port", "port"), o("protocol", "protocol"), o("seconds", "seconds"), flag("save")), Help: "show the packets of a link: headers and SIP, never the audio or a key; save keeps a file for a day, to download it in the web interface (page Maintenance) or to copy it to USB", Perm: adminOnly, WithLogin: true},
 	{Name: "net capture-list", Help: "the captures that were saved (each is deleted after 24 hours)", Perm: adminOnly},
 	{Name: "net capture-export", Params: ps(p("file", "file")), Help: "copy a saved capture to a USB medium", Perm: adminOnly},
 	{Name: "net capture-delete", Params: ps(p("file", "file")), Help: "delete a saved capture", Perm: adminOnly},

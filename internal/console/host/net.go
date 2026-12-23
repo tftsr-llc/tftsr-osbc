@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/nettool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 )
 
@@ -26,8 +28,7 @@ import (
 const ToolUser = "osbc-console"
 
 const (
-	captureDir  = "/var/lib/osbc-console/captures"
-	captureLife = 24 * time.Hour
+	captureDir  = spool.CaptureDir
 	maxCaptures = 10
 	// captureRoom is what has to be free on the disk before a capture is saved: the logs and the calls come first.
 	captureRoom = 1 << 30
@@ -48,7 +49,8 @@ func (e *Env) free(dir string) (uint64, error) {
 // Clean deletes what is over its time, also when nobody looks at the captures. Its timer runs it.
 func (e *Env) Clean() error {
 	_, err := e.captures()
-	return err
+	_, berr := e.kept(spool.BackupDir)
+	return errors.Join(err, berr)
 }
 
 func (j *job) request(tool string) nettool.Request {
@@ -195,8 +197,14 @@ func tlsKey(trunk, host string, port int, alone bool) string {
 
 // ---- captures ------------------------------------------------------------------------------------
 
-func (e *Env) captures() ([]os.FileInfo, error) {
-	d, err := os.ReadDir(e.path(captureDir))
+func (e *Env) captures() ([]os.FileInfo, error) { return e.kept(captureDir) }
+
+// halfFile is the end of the name of a file that is being written. What is left of one that was cut off goes after a day, like the others.
+const halfFile = ".part"
+
+// kept are the files that a folder keeps for a day. Older ones are deleted here.
+func (e *Env) kept(dir string) ([]os.FileInfo, error) {
+	d, err := os.ReadDir(e.path(dir))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -206,8 +214,8 @@ func (e *Env) captures() ([]os.FileInfo, error) {
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		if e.Now().Sub(fi.ModTime()) > captureLife {
-			_ = os.Remove(filepath.Join(e.path(captureDir), f.Name()))
+		if e.Now().Sub(fi.ModTime()) > spool.FileLife {
+			_ = os.Remove(filepath.Join(e.path(dir), f.Name()))
 			continue
 		}
 		out = append(out, fi)
@@ -224,34 +232,48 @@ func capture(ctx context.Context, j *job) error {
 	if j.args["save"] == "" {
 		return j.tool(ctx, q, 15*time.Minute, nil)
 	}
-	l, err := j.captures()
+	name := j.fileName("capture", ".pcap")
+	return j.keep(captureDir, "captures", func(dir string) error {
+		path := filepath.Join(j.path(dir), name)
+		f, err := os.OpenFile(path+halfFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name made here, in a folder of root's
+		if err != nil {
+			return err
+		}
+		q.Save = true
+		err = j.tool(ctx, q, 15*time.Minute, f)
+		if cerr := f.Close(); cerr != nil || err != nil && ctx.Err() == nil {
+			_ = os.Remove(path + halfFile)
+			return errors.Join(err, cerr)
+		}
+		// the management service reads what is finished
+		if werr := errors.Join(os.Chmod(path+halfFile, 0o640), j.chownPath(path+halfFile, "root:osbc"), os.Rename(path+halfFile, path)); werr != nil { //nolint:gosec // the group is the service's
+			_ = os.Remove(path + halfFile)
+			return werr
+		}
+		j.say("Saved as %s for a day: an administrator downloads it in the web interface, on the page Maintenance, or copies it with net capture-export %s", name, name)
+		return err
+	})
+}
+
+// keep has write put a file into one of the folders whose files are kept for a day, when there is room for it.
+func (j *job) keep(dir, what string, write func(dir string) error) error {
+	l, err := j.kept(dir)
 	if err != nil {
 		return err
 	}
 	if len(l) >= maxCaptures {
-		return errors.New("there are ten captures already: delete one with net capture-delete")
+		return fmt.Errorf("there are ten %s already: they go after a day, and captures with net capture-delete", what)
 	}
-	if err := os.MkdirAll(j.path(captureDir), 0o700); err != nil {
+	if err := os.MkdirAll(j.path(dir), 0o750); err != nil {
 		return err
 	}
-	if n, err := j.free(j.path(captureDir)); err != nil || n < captureRoom {
-		return errors.New("there is too little room on the disk to save a capture: see show disk")
-	}
-	name := j.fileName("capture", ".pcap")
-	path := filepath.Join(j.path(captureDir), name)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name made here, in a folder of root's
-	if err != nil {
+	if err := j.chownPath(j.path(dir), "root:osbc"); err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	q.Save = true
-	err = j.tool(ctx, q, 15*time.Minute, f)
-	if err != nil && ctx.Err() == nil {
-		_ = os.Remove(path)
-		return err
+	if n, err := j.free(j.path(dir)); err != nil || n < captureRoom {
+		return errors.New("there is too little room on the disk to save a file: see show disk")
 	}
-	j.say("Saved as %s for a day: copy it with net capture-export %s", name, name)
-	return err
+	return write(dir)
 }
 
 func captureList(_ context.Context, j *job) error {

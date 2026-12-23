@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -857,7 +858,7 @@ func TestCapturesAreKeptForADay(t *testing.T) {
 		t.Fatal(out)
 	}
 	l, err := m.captures()
-	if err != nil || len(l) != 1 || l[0].Mode().Perm() != 0o600 {
+	if err != nil || len(l) != 1 || l[0].Mode().Perm() != 0o640 {
 		t.Fatal(l, err)
 	}
 	old := time.Now().Add(-48 * time.Hour)
@@ -1032,5 +1033,121 @@ func TestTheWebInterfaceTakesAKeyOfOsbcadminAway(t *testing.T) {
 	}
 	if l := ask(strings.Repeat("e5", 16), fpB, m.Now()); l.Answer == strings.Repeat("e5", 16) {
 		t.Error("a file that is not the service's was believed")
+	}
+}
+
+func TestWhatIsSavedCanBeDownloaded(t *testing.T) {
+	m := newMachine(t)
+	m.Free = func(string) (uint64, error) { return captureRoom, nil }
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "osbc-api" {
+			return "{}", nil
+		}
+		return "", nil
+	}
+	if out, code := m.line(t, "net capture eth0 save"); code != 0 {
+		t.Fatal(out)
+	}
+	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create", "save"}, Secret: "a long passphrase"}); code != 0 || len(m.ran("mount")) != 0 { //nolint:gosec // a passphrase of the test
+		t.Fatal(out)
+	}
+	d := spool.Files{Captures: m.path(spool.CaptureDir), Backups: m.path(spool.BackupDir), Owner: os.Getuid()}
+	l, err := d.List(time.Now())
+	if err != nil || len(l) != 2 {
+		t.Fatalf("%+v %v", l, err)
+	}
+	for _, f := range l {
+		fh, _, err := d.Open(f.Name, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fi, err := fh.Stat()
+		if err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v", f.Name, fi.Mode(), err)
+		}
+		if f.Kind == "backup" {
+			b, err := io.ReadAll(fh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := openBackup("a long passphrase", b); err != nil {
+				t.Error("it is not an encrypted backup:", err)
+			}
+		}
+		_ = fh.Close()
+	}
+	old := m.Now
+	m.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	m.put(t, spool.BackupDir+"/osbc-backup-x-20261223-100000.osbc"+halfFile, "x")
+	if err := m.Clean(); err != nil {
+		t.Fatal(err)
+	}
+	m.Now = old
+	if es, _ := os.ReadDir(m.path(spool.BackupDir)); len(es) != 0 {
+		t.Error("a backup stays longer than a day")
+	}
+}
+
+func TestShowAlarms(t *testing.T) {
+	m := newMachine(t)
+	if out, code := m.line(t, "show alarms"); code != 0 || !strings.Contains(out, "No alarm is active") || !strings.Contains(out, "does not run") {
+		t.Fatal(out)
+	}
+	m.put(t, alarmState, "")
+	_ = os.Remove(m.path(alarmState))
+	e, err := alarm.New(m.path(alarmState), m.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(e.Raise("disk.high", "log", "86%\x1b[2J"), e.Raise("signalling.down", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := m.line(t, "show alarms")
+	if code != 0 || !strings.Contains(out, "SEVERITY") || !strings.Contains(out, "disk.high log") || !strings.Contains(out, "signalling.down") || strings.Contains(out, "\x1b") {
+		t.Error(out)
+	}
+	m.put(t, alarmState, "{")
+	if _, code := m.line(t, "show alarms"); code == 0 {
+		t.Error("a damaged file is no alarm")
+	}
+}
+
+func TestNothingIsUsedBeforeItWasChecked(t *testing.T) {
+	const old, fresh = "the old one\n", "the new one\n"
+	for _, x := range []struct{ line, file, target, prog, arg string }{
+		{"license install usb a.lic", "a.lic", licenseFile, "osbc-license", "show"},
+		{"certificate install usb a.crt key a.key confirm", "a.crt", apiCert, "osbc-api", "check"},
+	} {
+		for _, refused := range []bool{true, false} {
+			m := newMachine(t)
+			m.put(t, apiConf, "OSBC_API_ARGS=-listen 10.0.0.5:8443\n")
+			m.put(t, x.target, old)
+			m.put(t, mediumDir+"/"+x.file, fresh)
+			m.put(t, mediumDir+"/a.key", fresh)
+			checked := false
+			m.say = func(p Proc) (string, error) {
+				switch {
+				case p.Prog == "lsblk":
+					return lsblkOf(inner, stick), nil
+				case p.Prog == x.prog && slices.Contains(p.Args, x.arg):
+					checked = true
+					if m.get(t, x.target) != old {
+						t.Errorf("%s: it is in use before the check", x.line)
+					}
+					if !slices.ContainsFunc(p.Args, func(a string) bool { b, err := os.ReadFile(a); return err == nil && string(b) == fresh }) { //nolint:gosec // a file of the test
+						t.Errorf("%s: something else was checked: %v", x.line, p.Args)
+					}
+					if refused {
+						return "", errExit
+					}
+				}
+				return "", nil
+			}
+			out, code := m.line(t, x.line)
+			want := map[bool]string{true: old, false: fresh}[refused]
+			if !checked || (code == 0) == refused || m.get(t, x.target) != want {
+				t.Errorf("%s, refused %v: %d %s", x.line, refused, code, out)
+			}
+		}
 	}
 }
