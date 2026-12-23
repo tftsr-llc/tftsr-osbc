@@ -19,10 +19,11 @@ Four small items left over from earlier reviews. They were only named, so the co
 ## Work Implemented
 
 - `api.ConnLimit`, shared by both listeners.
-- `sigstatus.CallsLeft`; the wait of the upgrade wants no call twice in a row, 5 seconds apart. `drained` in `GET /v1/overview`, `unsettled` in `GET /v1/maintenance`; `calls` there is now the number the dashboard shows. The Grafana sums leave out the standby. The web interface says that the calls of a standby are copies.
+- `sigstatus.CallsLeft`; the wait of the upgrade wants no call twice in a row, 5 seconds apart. `drained` in `GET /v1/overview`. `GET /v1/maintenance` has a new field `calls_up`, the number the dashboard shows; `calls` still counts the calls being set up. The Grafana sums leave out the standby, unless only the standby is chosen. The web interface says that the calls of a standby are copies.
 - Counter `call_attempts` in `route[FLOOD]`, exported as `osbc_call_attempts_total`; panel "Call attempts (per second)" in the built-in charts and in Grafana. The history uses the time a counter was read, so that one published every 30 seconds and sampled every 15 is an even rate.
 - `auth.json.joined` beside the user store, `ha.accounts` in `GET /v1/overview`, notices on Overview, Users and tokens, and Review and commit.
 - Manuals: API, GUI, HA-REPLICATION, MAINTENANCE, MONITORING, UPGRADE, ROADMAP.
+- After the security review: `calls` keeps its meaning (a script that waits for 0 must not cut a call being set up); `auth.json.dropped` is named only when this sync wrote it; no notice on a pair that is in step, on a node that was only ever active, or after a password change; the limits of the Grafana sums are in the manual.
 
 ## Testing Needed
 

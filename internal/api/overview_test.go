@@ -206,7 +206,7 @@ func TestTheOverviewSaysWhatThePairDoesToTheAccounts(t *testing.T) {
 	out := OverviewResponse{}
 	h.srv.accountsOfThePair(&out.HA, "standby")
 	n := out.HA.Accounts
-	if n == nil || n.State != "taken" || n.SetAside != had || n.Replaced != 0 || n.Time == nil {
+	if n == nil || n.State != "taken" || n.SetAside != had || n.Replaced != 0 || !n.Kept || n.Time == nil {
 		t.Fatalf("%+v, %d users before", n, had)
 	}
 	b, _ := json.Marshal(n)

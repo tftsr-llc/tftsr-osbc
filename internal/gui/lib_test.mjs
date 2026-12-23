@@ -216,8 +216,9 @@ test('the state of maintenance is said in words, and a count that is not known i
   assert.match(maintenanceText({ state: 'quiescing', code: 503 }), /not known/i);
   assert.match(maintenanceText({ state: 'drained', code: 503, calls: 0 }), /no calls/i);
   assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1 }), /1 call\b/);
-  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 0, unsettled: 1 }), /no calls are up, and 1 is being set up or has just ended/);
-  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 2, unsettled: 3 }), /2 calls are still up, and 3 are being set up or have just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1, calls_up: 0 }), /no calls are up, and 1 is being set up or has just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 5, calls_up: 2 }), /2 calls are still up, and 3 are being set up or have just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 3 }), /3 calls are still up\./, 'a service that does not say how many are up');
   assert.match(maintenanceText({ state: 'unknown', detail: 'x\u001by' }), /x y/);
   assert.equal(maintenanceText(null), '');
   assert.match(maintenanceText({ state: 'something new' }), /something new/);
@@ -1793,11 +1794,16 @@ test('the operator is told before and after the accounts of a node are replaced 
   const pending = accountsNotice(ha({ state: 'pending' }), '', now);
   assert.match(pending.text, /will be replaced by those of the active node/);
   assert.equal(pending.key, '', 'it goes when it has happened, not when it is closed');
-  const taken = accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1 }), '', now);
+  const taken = accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1, kept: true }), '', now);
   assert.match(taken.text, /2 users that only this node had were set aside/);
   assert.match(taken.text, /1 user has the password and the role of the active node now/);
   assert.match(taken.text, /auth\.json\.dropped/);
   assert.equal(taken.key, at);
+  for (const kept of [false, undefined, 'yes']) { // the file was there already: it does not have these users
+    const later = accountsNotice(ha({ state: 'taken', time: at, set_aside: 1, replaced: 0, kept }), '', now).text;
+    assert.match(later, /No copy of them was kept/);
+    assert.match(later, /auth\.sync/);
+  }
   assert.doesNotMatch(accountsNotice(ha({ state: 'taken', time: at, set_aside: 0, replaced: 1 }), '', now).text, /dropped|set aside/);
   assert.equal(accountsNotice(ha({ state: 'taken', time: at, set_aside: 2, replaced: 1 }), at, now), null, 'closed');
   assert.ok(accountsNotice(ha({ state: 'taken', time: '2026-12-23T11:00:00Z', set_aside: 2 }), at, now), 'another one is news');

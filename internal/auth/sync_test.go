@@ -674,16 +674,20 @@ func TestAnActiveNodeDoesNotAdoptAndAStandbyGateIsCheckedUnderTheLock(t *testing
 func TestTheStoreKnowsWhatThePairDidToItsAccounts(t *testing.T) {
 	a, b, c, _, pb := pair(t)
 	mustCreate(t, a, "admin", RoleAdmin)
+	c.advance(time.Minute)
 	mustCreate(t, b, "admin", RoleAdmin)
 	mustCreate(t, b, "labuser", RoleOperator)
-	if n := b.Joined(); n != nil {
+	if n := b.Joined(); n == nil || !n.Own {
 		t.Fatalf("no document was taken yet: %+v", n)
 	}
 	replicate(t, a, b)
-	want := Joined{At: c.now().UTC(), SetAside: 1, Replaced: 1}
+	if n := a.Joined(); n == nil || n.Own || !n.At.IsZero() {
+		t.Errorf("the users of the node that sent them are the pair's now: %+v", n)
+	}
+	want := Joined{At: c.now().UTC(), SetAside: 1, Replaced: 1, Kept: true}
 	check := func(when string, s *Store) {
 		t.Helper()
-		if n := s.Joined(); n == nil || !n.At.Equal(want.At) || n.SetAside != want.SetAside || n.Replaced != want.Replaced {
+		if n := s.Joined(); n == nil || !n.At.Equal(want.At) || n.SetAside != want.SetAside || n.Replaced != want.Replaced || n.Kept != want.Kept || n.Own {
 			t.Errorf("%s: %+v, want %+v", when, n, want)
 		}
 	}
@@ -718,7 +722,7 @@ func TestTheStoreKnowsWhatThePairDidToItsAccounts(t *testing.T) {
 	mustCreate(t, again, "apart", RoleViewer)
 	c.advance(time.Hour)
 	replicate(t, a, again)
-	want = Joined{At: c.now().UTC(), SetAside: 1}
+	want = Joined{At: c.now().UTC(), SetAside: 1} // the copy is the one of the first time: it has not this user
 	check("a user nobody deleted was set aside", again)
 }
 
@@ -730,7 +734,22 @@ func TestAPairInStepHasNoNewsAndTheNoteNeverStopsTheSync(t *testing.T) {
 	if err := os.Remove(pb + ".joined"); err != nil {
 		t.Fatal(err)
 	}
-	b.joined = nil // as after the upgrade
+	// as after the upgrade to the release that writes the note: whether the users are the pair's is not known, so nothing is said
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := open(pb, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if n := b.Joined(); n != nil {
+		t.Errorf("%+v", n)
+	}
+	// a password changed while this node was away is a change of the pair's user, not another user
+	if err := a.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
 	replicate(t, a, b)
 	if n := b.Joined(); n == nil || n.SetAside != 0 || n.Replaced != 0 {
 		t.Errorf("%+v", n)
@@ -738,6 +757,9 @@ func TestAPairInStepHasNoNewsAndTheNoteNeverStopsTheSync(t *testing.T) {
 
 	a, b, _, _, pb = pair(t)
 	mustCreate(t, a, "admin", RoleAdmin)
+	if err := os.Remove(pb + ".joined"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(pb+".joined", 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -756,5 +778,72 @@ func TestAPairInStepHasNoNewsAndTheNoteNeverStopsTheSync(t *testing.T) {
 	defer func() { _ = again.Close() }()
 	if n := again.Joined(); n == nil || !n.At.IsZero() || n.SetAside != 0 {
 		t.Errorf("%+v", n)
+	}
+}
+
+// A node that was only ever active told its users to the other one. When it becomes the standby it takes them back, with what was changed since: no news.
+func TestANodeThatWasOnlyActiveHasNoNewsAsAStandby(t *testing.T) {
+	a, b, c, pa, _ := pair(t)
+	mustCreate(t, a, "admin", RoleAdmin)
+	mustCreate(t, a, "ops", RoleOperator)
+	replicate(t, a, b)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := open(pa, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	a.now = c.now
+	if n := a.Joined(); n == nil || n.Own {
+		t.Errorf("after a restart: %+v", n)
+	}
+	if err := b.ResetPassword(System, "admin", "a different passphrase 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteUser(System, "ops"); err != nil {
+		t.Fatal(err)
+	}
+	replicate(t, b, a)
+	if n := a.Joined(); n == nil || n.Own || n.SetAside+n.Replaced != 0 {
+		t.Errorf("%+v", n)
+	}
+}
+
+// A copy that was made for a change that then failed is taken away, so that the next try makes it again and says so.
+func TestTheCopyOfAFailedSyncDoesNotStay(t *testing.T) {
+	_, b, _, _, pb := pair(t)
+	mustCreate(t, b, "admin", RoleAdmin)
+	made, err := b.keepDropped()
+	if err != nil || !made {
+		t.Fatalf("%v %v", made, err)
+	}
+	if made, err := b.keepDropped(); err != nil || made {
+		t.Errorf("the second time nothing is written: %v %v", made, err)
+	}
+	if err := os.Remove(pb + ".dropped"); err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ := newTestStore(t)
+	mustCreate(t, a, "other", RoleAdmin)
+	x, err := a.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := b.path
+	b.path = filepath.Join(t.TempDir(), "auth.json")
+	if err := os.Mkdir(b.path, 0o700); err != nil { // the store cannot be put in place of a folder
+		t.Fatal(err)
+	}
+	if _, err := b.Adopt(x); err == nil {
+		t.Fatal("adopted")
+	}
+	if _, err := os.Stat(b.path + ".dropped"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy stayed: %v", err)
+	}
+	b.path = good
+	if r, err := b.Adopt(x); err != nil || !r.Kept {
+		t.Errorf("%+v %v", r, err)
 	}
 }

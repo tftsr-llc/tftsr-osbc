@@ -50,13 +50,14 @@ type HAView struct {
 }
 
 // HAAccounts tells that the users of a node are replaced by those of the active node of its pair. State is pending (this node is the standby and has not taken
-// them yet) or taken: then Time is when, SetAside how many users that only this node had are gone, and Replaced how many of the same name have the active
-// node's password and role now. The names are in the audit log only.
+// them yet) or taken: then Time is when, SetAside how many users that only this node had are gone, and Replaced how many of the same name are the
+// active node's now, and Kept whether those set aside are in the file auth.json.dropped. The names are in the audit log only.
 type HAAccounts struct {
 	State    string     `json:"state"`
 	Time     *time.Time `json:"time,omitempty"`
 	SetAside int        `json:"set_aside"`
 	Replaced int        `json:"replaced"`
+	Kept     bool       `json:"kept"`
 }
 
 // HAThisNode is what this node takes: TakingCalls is yes, no or unknown (as the overview's own), Quiesced whether an operator quiesced it.
@@ -218,10 +219,10 @@ func (s *Server) overview(*Call) (any, error) {
 
 func (s *Server) accountsOfThePair(h *HAView, role string) {
 	switch j := s.deps.Auth.Joined(); {
-	case j == nil && role == "standby":
+	case j != nil && j.Own && role == "standby":
 		h.Accounts = &HAAccounts{State: "pending"}
 	case j != nil && !j.At.IsZero() && j.SetAside+j.Replaced > 0:
-		h.Accounts = &HAAccounts{State: "taken", Time: &j.At, SetAside: j.SetAside, Replaced: j.Replaced}
+		h.Accounts = &HAAccounts{State: "taken", Time: &j.At, SetAside: j.SetAside, Replaced: j.Replaced, Kept: j.Kept}
 	}
 }
 

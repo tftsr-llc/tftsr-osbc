@@ -175,7 +175,7 @@ type Store struct {
 	lastInc string          // the incarnation of the last document taken and its revision
 	lastRev uint64
 	revoked map[string]time.Time // sessions ended here that the active node may still list, until they would have expired
-	joined  *Joined              // what taking the pair's users did to this node's own; nil until a document was taken
+	joined  *Joined              // whose the users are and what the pair did to this node's own; nil when not known
 
 	// beforeVerified runs between the password check and the final step of a login (tests change the password there).
 	beforeVerified func()
@@ -228,6 +228,7 @@ func open(path string, iter int) (*Store, error) {
 	s.joined = readJoined(path)
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the service's own directory
 	if errors.Is(err, os.ErrNotExist) {
+		s.setJoined(Joined{Own: true}) // a new store: what is made here is this node's own
 		return s, nil
 	}
 	if err != nil {

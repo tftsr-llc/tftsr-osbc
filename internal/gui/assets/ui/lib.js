@@ -239,7 +239,13 @@ export function validCallId(id) {
 // The report of the maintenance helper as a sentence. A count that is not known is said to be unknown, never shown as zero.
 export function maintenanceText(r) {
   if (!r || typeof r !== 'object') return '';
-  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) + (Number.isInteger(r.unsettled) && r.unsettled > 0 ? `, and ${r.unsettled} ${r.unsettled === 1 ? 'is being set up or has' : 'are being set up or have'} just ended` : '') : 'how many calls are up is not known';
+  let calls = 'how many calls are up is not known';
+  if (typeof r.calls === 'number') { // calls is all that are left, calls_up those the dashboard counts
+    const up = Number.isInteger(r.calls_up) && r.calls_up >= 0 && r.calls_up <= r.calls ? r.calls_up : r.calls;
+    const more = r.calls - up;
+    calls = up === 0 ? 'no calls are up' : `${up} ${up === 1 ? 'call is' : 'calls are'} still up`;
+    if (more > 0) calls += `, and ${more} ${more === 1 ? 'is being set up or has' : 'are being set up or have'} just ended`;
+  }
   let text;
   switch (r.state) {
     case 'in-service': text = 'In service: the SBC is taking calls.'; break;
@@ -1032,7 +1038,7 @@ export function accountsNotice(ha, closed, now) {
   const parts = [];
   if (aside) parts.push(`${aside} ${aside === 1 ? 'user that only this node had was' : 'users that only this node had were'} set aside`);
   if (replaced) parts.push(`${replaced} ${replaced === 1 ? 'user has the password and the role' : 'users have the password and the role'} of the active node now`);
-  return { key: a.time, text: `The users of this node were replaced by those of the active node of its pair on ${formatTime(a.time)}: ${parts.join(', and ')}.${aside ? ' The audit log (auth.sync) names them, and the users as they were are kept in auth.json.dropped on this node.' : ''}` };
+  return { key: a.time, text: `The users of this node were replaced by those of the active node of its pair on ${formatTime(a.time)}: ${parts.join(', and ')}.${aside ? ` The audit log (auth.sync) names them. ${a.kept === true ? 'The users as they were are kept in auth.json.dropped on this node.' : 'No copy of them was kept: the file auth.json.dropped is from an earlier time.'}` : ''}` };
 }
 
 // Whether a diff of the configuration puts the node into a pair: the section ha comes, and none goes.

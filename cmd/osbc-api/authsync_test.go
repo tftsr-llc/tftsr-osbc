@@ -60,6 +60,9 @@ func TestTheStandbyTakesTheActiveNodesUsersAndTheAuditNamesNoSecret(t *testing.T
 			t.Fatal("a secret is in the audit record")
 		}
 	}
+	if !strings.Contains(e.Detail["note"], "is kept beside it as auth.json.dropped") {
+		t.Errorf("%q", e.Detail["note"])
+	}
 	// the same document again changes nothing and is not recorded
 	if err := adopt(doc); err != nil || len(events) != 1 {
 		t.Fatalf("%v, %d records", err, len(events))
@@ -71,6 +74,16 @@ func TestTheStandbyTakesTheActiveNodesUsersAndTheAuditNamesNoSecret(t *testing.T
 	doc2, _, _ := src()
 	if err := adopt(doc2); err != nil || len(events) != 1 {
 		t.Fatalf("%v, %d records", err, len(events))
+	}
+	// a user set aside later is not in the copy, which is made once: the record does not say it is
+	if err := b.CreateUser(auth.System, "apart", auth.RoleViewer, syncPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt(doc2); err != nil || len(events) != 2 {
+		t.Fatalf("%v, %d records", err, len(events))
+	}
+	if n := events[1].Detail["note"]; events[1].Detail["dropped"] != "apart" || !strings.Contains(n, "no copy of them was kept") {
+		t.Errorf("%+v", events[1])
 	}
 }
 
