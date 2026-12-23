@@ -90,6 +90,19 @@ func TestAStandbyWhoseRoleIsNotKnownForAMomentIsStillTheStandby(t *testing.T) {
 	if gate() {
 		t.Error("never forgotten: a node whose HA service is gone could not be configured")
 	}
+	// a node that fences its peer has not taken the role, for as long as a fence takes (its status says so once, and is believed for 20 s)
+	r, rerr = "promoting", nil
+	for range 20 {
+		now = now.Add(time.Second)
+		if !gate() {
+			t.Fatal("a node that fences its peer is not taken for the standby")
+		}
+	}
+	r = "unknown"
+	now = now.Add(27 * time.Second)
+	if !gate() {
+		t.Error("forgotten while the fence still runs")
+	}
 	r, rerr = "active", nil
 	_ = gate()
 	r = "unknown"

@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// A server can take many seconds to go off after its controller has taken the order. A fence that gives up before that is a failed one: it is tried
-// once per loss of the peer, so with "hold" the standby would wait for an operator although the peer is off.
+// A server can take many seconds to go off after its controller has taken the order. A fence that gives up before that is a failed one, and
+// the pair has no active node until the next try although the peer is off.
 func TestAPeerThatTakesLongToGoOffIsFenced(t *testing.T) {
 	const slow = 25 // reads, a second apart, that still say the peer is on
 	on := func(state, off string) []string {
