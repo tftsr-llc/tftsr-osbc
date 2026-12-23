@@ -189,7 +189,7 @@ func (t *crlTracker) conditions(now time.Time, contexts []string, f *crl.FetchSt
 	}
 	t.wanted = reapply
 	if t.tries >= crlReapplyTries {
-		conds = append(conds, alarm.Condition{ID: "tls.crl.apply.failing", Detail: fmt.Sprintf("the running configuration was applied again %d times for the revocation lists and is still not what the lists need: %s", t.tries, reapply)})
+		conds = append(conds, alarm.Condition{ID: "tls.crl.apply.failing", Detail: fmt.Sprintf("the TLS profile was loaded again %d times for the revocation lists and still does not name the lists it should: %s", t.tries, reapply)})
 		return conds, managed, ""
 	}
 	wait := crlReapplyEvery
@@ -322,7 +322,7 @@ func (s *Server) reapplyForLists(why string) {
 		if err != nil {
 			s.deps.Logf("api: the running configuration was not applied again for the revocation lists: %v", err)
 		} else if ok {
-			s.deps.Logf("api: the running configuration was applied again: %s", why)
+			s.deps.Logf("api: the TLS profile was loaded again: %s", why)
 		}
 	}()
 }
