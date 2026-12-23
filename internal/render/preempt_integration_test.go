@@ -19,7 +19,8 @@ func preemptConfig(c *config.Config) {
 
 // A trunk capped at 3 calls with preemption: the regular call over the cap gets the plain 503; an emergency call at the cap ends the call that
 // rings (CANCEL, the caller gets 487), then the newest answered regular call (BYE to both legs), each with the Reason of RFC 4411, and reaches the trunk at
-// once; with only emergency calls left it is refused with 503 "Emergency Call Failed" and Retry-After 1; no emergency call is ever ended.
+// once; with only emergency calls left, one known by its marker is refused with 503 "Emergency Call Failed" and Retry-After 1, and one that dials 911 goes on over the
+// cap; no emergency call is ever ended.
 func TestAnEmergencyCallAtTheCapEndsRegularCallsNewestFirst(t *testing.T) {
 	s := startSBCConfig(t, preemptConfig, nil)
 	got := s.probe("preempt")
@@ -31,6 +32,7 @@ func TestAnEmergencyCallAtTheCapEndsRegularCallsNewestFirst(t *testing.T) {
 		"F:fAtTrunk=true,noByeForA=true,noCancelForF=true,noByeForE=true",
 		"G:byeTrunk=true,byeCaller=true,gAtTrunk=true,noEndForEmergency=true",
 		`H:first="SIP/2.0 503 Emergency Call Failed",retryAfter=1,hAtTrunk=false`,
+		"I:iAtTrunk=true,i200=true,noEnd=true",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in\n%s", want, got)
@@ -39,22 +41,24 @@ func TestAnEmergencyCallAtTheCapEndsRegularCallsNewestFirst(t *testing.T) {
 	if dump := s.kamcmd("htable.dump", "pvd"); strings.Contains(dump, "ttpvE") || strings.Contains(dump, "ttpvF") || strings.Contains(dump, "ttpvG") {
 		t.Errorf("an emergency call is in the registry:\n%s", dump)
 	}
-	for name, want := range map[string]string{"preempt_early": "value: 1", "preempt_established": "value: 2", "preempt_failed": "value: 1", "cac_refused": "value: 1", "cac_refused_emergency": "value: 1"} {
+	for name, want := range map[string]string{"preempt_early": "value: 1", "preempt_established": "value: 2", "preempt_failed": "value: 1", "cac_refused": "value: 1", "cac_refused_emergency": "value: 1", "cac_exceeded_emergency": "value: 1"} {
 		if out := s.kamcmd("htable.get", "stats", name); !strings.Contains(out, want) {
 			t.Errorf("%s = %q, want %q", name, out, want)
 		}
 	}
 }
 
-// Without preemption the same trunk refuses an emergency call at the cap with the plain 503, as before, and ends no call.
-func TestWithoutPreemptionAnEmergencyCallAtTheCapIsRefusedAsBefore(t *testing.T) {
+// Without preemption an emergency call at the cap ends no call: one that dials 911 goes on over the cap, and one known by its marker gets the plain 503.
+func TestWithoutPreemptionAnEmergencyCallAtTheCapEndsNoCall(t *testing.T) {
 	s := startSBCConfig(t, func(c *config.Config) {
 		preemptConfig(c)
 		c.Trunks[0].Preemption = false
 	}, nil)
 	got := s.probe("preempt")
-	if !strings.Contains(got, "E:cancel=false") || !strings.Contains(got, "eAtTrunk=false") || strings.Contains(got, "Emergency Call Failed") {
-		t.Errorf("an emergency call at the cap preempted without the option:\n%s", got)
+	for _, want := range []string{"E:cancel=false", "eAtTrunk=true", "F:byeTrunk=false", "G:byeTrunk=false", `H:first="SIP/2.0 503 Service Unavailable"`, "hAtTrunk=false", "I:iAtTrunk=true,i200=true,noEnd=true"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in\n%s", want, got)
+		}
 	}
 }
 
@@ -62,8 +66,8 @@ func TestWithoutPreemptionAnEmergencyCallAtTheCapIsRefusedAsBefore(t *testing.T)
 // registration guard removed, an emergency call is registered, and the probe sees a BYE for one (the kill's flag check is removed as well).
 func TestThePreemptProbeSeesAnEmergencyCallAmongTheVictims(t *testing.T) {
 	s := startSBCConfig(t, preemptConfig, func(f Files) {
-		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], "if (!isflagset(2)) {\n\t\t\t$var(pvinit) = 1;", "if (1) {\n\t\t\t$var(pvinit) = 1;")
-		f["kamailio.cfg"] = strings.ReplaceAll(f["kamailio.cfg"], `if ($dlg_var(emergency) == "1") {`, `if ($dlg_var(emergency) == "never") {`)
+		weaken(t, f, "if (!isflagset(2) && !isflagset(5)) {\n\t\t\t$var(pvinit) = 1;", "if (1) {\n\t\t\t$var(pvinit) = 1;")
+		weaken(t, f, `if ($dlg_var(emergency) == "1") {`, `if ($dlg_var(emergency) == "never") {`)
 	})
 	got := s.probe("preempt")
 	// the emergency call's own gate may take its entry first, so the registry itself is what is read: an emergency call has left details in it
@@ -195,6 +199,20 @@ func TestACallWithAStrongMarkerFromAnIneligibleSourceIsNotAVictim(t *testing.T) 
 	}, nil)
 	if got, want := s.probe("preempt-protect"), "cancelB=true cancelS=false eAtTrunk=true"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A call that dials 911 from an allowed source that may not mark calls is never ended either: it is not in the registry at all.
+func TestACallThatDials911IsNeverAVictimWhateverItsSource(t *testing.T) {
+	s := startSBCConfig(t, func(c *config.Config) {
+		preemptConfig(c)
+		c.Security.AllowedSources = []string{"127.0.0.1"}
+	}, nil)
+	if got, want := s.probe("preempt-protect-911"), "cancelB=true cancelS=false eAtTrunk=true"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if dump := s.kamcmd("htable.dump", "pvd"); strings.Contains(dump, "ttpvS") {
+		t.Errorf("the call to 911 is in the registry:\n%s", dump)
 	}
 }
 

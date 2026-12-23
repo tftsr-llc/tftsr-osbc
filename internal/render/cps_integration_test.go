@@ -58,7 +58,7 @@ func TestTheRateProbeSeesAMissingBurstCap(t *testing.T) {
 // Mutation: without the emergency exemption the emergency calls, which come first in the burst, take the tokens and are refused when they run out.
 func TestTheRateProbeSeesAMissingEmergencyExemption(t *testing.T) {
 	s := startSBCConfig(t, cpsConfig, func(f Files) {
-		f["routes.cfg"] = strings.ReplaceAll(f["routes.cfg"], "if (!isflagset(2)) {", "if (1) {")
+		weakenRoutes(t, f, "if (!isflagset(2) && !isflagset(5)) {", "if (1) {")
 	})
 	got := s.probe("cps")
 	if strings.Contains(got, "emergency{ok=4,refused=0") {
@@ -69,8 +69,8 @@ func TestTheRateProbeSeesAMissingEmergencyExemption(t *testing.T) {
 // Mutation: emergency calls that take a token but are not refused leave the regular calls of the same burst with none.
 func TestTheRateProbeSeesAnEmergencyCallSpendingAToken(t *testing.T) {
 	s := startSBCConfig(t, cpsConfig, func(f Files) {
-		r := strings.ReplaceAll(f["routes.cfg"], "if (!isflagset(2)) {", "if (1) {")
-		f["routes.cfg"] = strings.ReplaceAll(r, "if ($var(cpsok) == 0) {", "if ($var(cpsok) == 0 && !isflagset(2)) {")
+		weakenRoutes(t, f, "if (!isflagset(2) && !isflagset(5)) {", "if (1) {")
+		weakenRoutes(t, f, "if ($var(cpsok) == 0) {", "if ($var(cpsok) == 0 && !isflagset(2)) {")
 	})
 	got := s.probe("cps")
 	if strings.Contains(got, "regular{ok=3,refused=1") || !strings.Contains(got, "emergency{ok=4,refused=0") {

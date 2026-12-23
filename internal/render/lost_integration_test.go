@@ -7,6 +7,7 @@ package render
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -348,11 +349,7 @@ func TestProbeDetectsMissingEligibilityCheckForLoST(t *testing.T) {
 
 func TestProbeDetectsMissingTrunkRecheck(t *testing.T) {
 	s := startLoST(t, 16, "evil", func(f Files) {
-		from := "$var(rt) = \"carrier-a\";"
-		if !strings.Contains(f["routes.cfg"], from) {
-			t.Fatal("update this test")
-		}
-		f["routes.cfg"] = strings.Replace(f["routes.cfg"], from, "$var(rt) = $var(lost);", 1)
+		weakenRoutes(t, f, "if ($var(lostcall) == 1) {\n\t\t$var(rt) = \"carrier-a\";", "if ($var(lostcall) == 1) {\n\t\t$var(rt) = $var(lost);")
 	})
 	got := s.probe("lost-call:urn:geo=10")
 	t.Log(got)
@@ -466,6 +463,12 @@ func TestTheLoSTUnitsHoldTheRoutingPortUnderSystemd(t *testing.T) {
 		} else if time.Now().After(end) {
 			t.Fatal("systemd did not start")
 		}
+	}
+	// On an Arm host Docker runs the image with Rosetta, which reads /proc/sys when a program starts and ends it when it cannot. The unit hides that directory
+	// (ProcSubset=pid): only there, and only that one setting is lifted. On x86-64 the unit is tested as it is shipped.
+	if runtime.GOARCH == "arm64" {
+		t.Log("emulated: the unit runs without ProcSubset=pid; only a run on x86-64 tests it as it is shipped")
+		must("mkdir -p /etc/systemd/system/osbc-lost.service.d && printf '[Service]\\nProcSubset=all\\n' > /etc/systemd/system/osbc-lost.service.d/99-emulated.conf && systemctl daemon-reload")
 	}
 	// somebody else's try to listen where the sidecar does
 	squat := func() bool {

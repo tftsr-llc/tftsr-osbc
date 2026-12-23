@@ -8,14 +8,12 @@ import (
 	"time"
 )
 
-// cacCall sends one INVITE (an emergency one when emergency is set) and answers it at the trunk if it arrives there. It returns
+// cacCall sends one INVITE (an emergency one of the variant marker, when it is set) and answers it at the trunk if it arrives there. It returns
 // what the caller was finally told and whether the trunk saw the INVITE. An answered call is left standing (no ACK, no BYE).
-func (e *env) cacCall(id string, emergency bool) (status string, atTrunk bool) {
-	var msg string
-	if emergency {
-		msg = e.emergencyInvite(id, "number")
-	} else {
-		_, msg = e.invite(id)
+func (e *env) cacCall(id, marker string) (status string, atTrunk bool) {
+	_, msg := e.invite(id)
+	if marker != "" {
+		msg = e.emergencyInvite(id, marker)
 	}
 	e.caller.send(sbcPort, msg)
 	inv := e.trunk.recvMatching(1500*time.Millisecond, func(m string) bool {
@@ -34,14 +32,13 @@ func (e *env) cacCall(id string, emergency bool) (status string, atTrunk bool) {
 }
 
 // cac fills a trunk capped at 3 calls with 1 reserved for emergency calls: two regular calls are admitted, the third is refused
-// before the trunk sees it, an emergency call takes the reserved place, and the next one is refused too.
+// before the trunk sees it, an emergency call (by its marker) takes the reserved place, the next one is refused too, and a call that dials 911 goes on over the cap.
 func (e *env) cac() string {
 	var out []string
 	for _, step := range []struct {
-		id        string
-		emergency bool
-	}{{"cacA", false}, {"cacB", false}, {"cacC", false}, {"cacD", true}, {"cacE", true}} {
-		st, seen := e.cacCall(step.id, step.emergency)
+		id, marker string
+	}{{"cacA", ""}, {"cacB", ""}, {"cacC", ""}, {"cacD", "rph"}, {"cacE", "rph"}, {"cacF", "number"}} {
+		st, seen := e.cacCall(step.id, step.marker)
 		out = append(out, fmt.Sprintf("%s=%s,trunk=%v", step.id, st, seen))
 	}
 	return strings.Join(out, " ")

@@ -602,7 +602,7 @@ func weakenAll(t *testing.T, f Files, from, to string) {
 func TestProbeDetectsOpenRelayForUnknownDialogs(t *testing.T) {
 	s := startSBC(t, func(f Files) {
 		// the dialog check in request_route (not the one route[FLOOD] uses to count strangers)
-		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\t\tsl_send_reply(\"404\", \"Not Here\");", "if (false) {\n\t\t\t\tsl_send_reply(\"404\", \"Not Here\");")
+		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\t\t$var(cdr_c) = \"404\";", "if (false) {\n\t\t\t\t$var(cdr_c) = \"404\";")
 		weaken(t, f, "route(INDIALOG_PEER);", "")
 		weaken(t, f, "$du = $var(peer);", "")
 	})
@@ -884,6 +884,8 @@ func TestProbeDetectsMissingFromTagCheck(t *testing.T) {
 
 func TestProbeDetectsRetransmissionBeingRefused(t *testing.T) {
 	s := startSBC(t, func(f Files) {
+		// it is absorbed in route[FLOOD] when there are routing rules (the 911 safety net always adds some), and at the call slot
+		weaken(t, f, "if ($via0(branch) != $null && $sht(calls=>$var(fk)) != $null && $sht(calls=>$var(fk)) == $via0(branch)) {", "if (false) {")
 		weaken(t, f, "if ($sht(calls=>$var(ckey)) == $via0(branch)) {", "if (false) {")
 	})
 	s.signalRTPEngine("STOP")
@@ -2730,7 +2732,7 @@ func TestStrangersInsideDialogsAreBannedToo(t *testing.T) {
 	}
 	w := startSBC(t, func(f Files) {
 		weaken(t, f, "if (!is_known_dlg()) {\n\t\t\troute(STRANGER);", "if (!is_known_dlg()) {\n\t\t\t$var(unused) = 1;")
-		weaken(t, f, "route(STRANGER);\n\t\tsl_send_reply(\"404\", \"Not Here\");", "sl_send_reply(\"404\", \"Not Here\");")
+		weaken(t, f, "route(STRANGER);\n\t\t$var(cdr_c) = \"404\";", "$var(cdr_c) = \"404\";")
 	})
 	if got := w.probe("stranger-flood"); !strings.Contains(got, "banned=false") {
 		t.Fatalf("probe failed to detect strangers not being counted, got %q", got)
@@ -2865,7 +2867,9 @@ func TestConfigurationsWithoutSingleAddressesStillLoad(t *testing.T) {
 			c.Security.AllowedSources = []string{"0.0.0.0/0"}
 		},
 		"allowed host names and networks only": func(c *config.Config) {
-			c.Trunks, c.Routes = nil, nil
+			// (a trunk is needed: a source that may call must have somewhere to send a call to 911)
+			c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
+			c.Routes = nil
 			c.Security.AllowedSources = []string{"psap.example.com", "10.0.0.0/8"}
 		},
 	}
@@ -3043,9 +3047,58 @@ func TestEmergencyDetectionIsTestedByMutation(t *testing.T) {
 // otherwise "not limited" could also mean "dropped before it was counted".
 func TestEveryMarkerFromANonTrunkIsIgnored(t *testing.T) {
 	s := startSBCConfig(t, emergencyCfg(8, 200, "", "127.0.0.1"), nil)
-	for _, v := range []string{"urn", "urn-sub", "rph", "rph-list", "rph-second-header", "priority", "priority-second", "number", "number-context"} {
+	for _, v := range []string{"urn", "urn-sub", "rph", "rph-list", "rph-second-header", "priority", "priority-second"} {
 		if got := s.probe("emerg-allowed-" + v); busyOf(got) == "0" || busyOf(got) == "?" {
 			t.Errorf("marker %q from a non-trunk was honoured (%s)", v, got)
+		}
+	}
+}
+
+// A dialled 911 is not a marker: from any trusted source it is never held back by the limits of regular calls (docs/EMERGENCY.md, "A call to 911 is always routed").
+func TestADialled911FromAnAllowedSourceIsNotLimited(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(8, 200, "", "127.0.0.1"), nil)
+	for _, v := range []string{"number", "number-context"} {
+		if got := s.probe("emerg-allowed-" + v); busyOf(got) != "0" {
+			t.Errorf("a call to 911 (%s) from an allowed source was refused by a limit (%s)", v, got)
+		}
+	}
+	// by the guarantee, not as a call of the licensed class: this source may not mark calls
+	if n := s.stat("emergency_admitted"); n != 0 {
+		t.Errorf("%d calls of a source that may not mark calls were admitted to the emergency class", n)
+	}
+	w := startSBCConfig(t, emergencyCfg(8, 200, "", "127.0.0.1"), func(f Files) { weaken(t, f, "if ($var(g911) == 1) {\n\t\t$var(k)", "if (false) {\n\t\t$var(k)") })
+	if got := w.probe("emerg-allowed-number"); busyOf(got) == "0" || busyOf(got) == "?" {
+		t.Errorf("the probe does not see the guarantee removed: %s", got)
+	}
+}
+
+// The number called is read from the text of the Request-URI (route[CDR_RUSER]); it is what Kamailio's parser gives, for every form the parser takes.
+func TestTheRecordsNumberIsTheParsedOne(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(100, 200, ""), func(f Files) {
+		weaken(t, f, "\troute(CDR_ENTRY);\n", "\troute(CDR_ENTRY);\n\tif (is_method(\"INVITE\") && $ru =~ \"^(sips?|tel):\") {\n\t\txlog(\"L_INFO\", \"RUSER uri=$ru parsed=$rU text=$var(cdr_oru) end\\n\");\n\t}\n")
+	})
+	if got := s.probe("emerg-quiet"); got != "sent" {
+		t.Fatal(got)
+	}
+	time.Sleep(time.Second)
+	log, err := os.ReadFile(filepath.Join(s.dir, "kamailio.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(`RUSER uri=(\S+) parsed=(\S+) text=(\S*) end`).FindAllStringSubmatch(string(log), -1) {
+		uri, want, got := m[1], m[2], m[3]
+		if want == "<null>" { // no user: the whole URI is kept
+			want = uri
+		}
+		if got != want {
+			t.Errorf("%s: the record has %q, the parser %q", uri, got, want)
+		}
+		seen[got] = true
+	}
+	for _, want := range []string{"15551234567", "911", "sip:911;transport=udp", "912", "913", "914"} {
+		if !seen[want] {
+			t.Errorf("no INVITE to %q was read: %v", want, seen)
 		}
 	}
 }

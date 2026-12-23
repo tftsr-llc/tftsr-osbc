@@ -126,11 +126,20 @@ route[CDR_ENTRY] {
 	$var(cdr_maint) = 0;
 	$var(trunkid) = "";
 	if (is_method("INVITE") && !has_totag()) {
-		if ($rU != $null) {
-			$var(cdr_oru) = $rU;
-		} else {
-			$var(cdr_oru) = $ru;
-		}
+		route(CDR_RUSER);
+		$var(cdr_oru) = $var(cdr_u);
+	}
+}
+
+# route[CDR_RUSER]: the number called in $var(cdr_u): the user of a sip, sips or tel Request-URI, and the whole of any other. It is read as text: $rU parses the URI,
+# and Kamailio logs an ERROR for one that cannot be parsed, here before any limit (a banned address too would write a line with every packet).
+# For the same reason there is no re.subst here: it logs an ERROR for a text over 8 kB.
+route[CDR_RUSER] {
+	$var(cdr_u) = $ru;
+	if ($var(cdr_u) =~ "^sips?:[^@:]+(:[^@]*)?@") {
+		$var(cdr_u) = $(ru{s.select,0,@}{s.select,1,:});
+	} else if ($var(cdr_u) =~ "^tel:[^;]") {
+		$var(cdr_u) = $(ru{s.select,0,;}{s.select,1,:});
 	}
 }
 
@@ -202,10 +211,8 @@ route[CDR_HEAD] {
 	}
 	route(CDR_HEX64);
 	$var(cdr_h) = $var(cdr_h) + "|" + $var(cdr_hx);
-	$var(cdr_s) = $rU;
-	if ($rU == $null) {
-		$var(cdr_s) = $ru;
-	}
+	route(CDR_RUSER);
+	$var(cdr_s) = $var(cdr_u);
 	route(CDR_HEX64);
 	$var(cdr_h) = $var(cdr_h) + "|" + $var(cdr_hx);
 	$var(cdr_s) = $var(cdr_oru);
