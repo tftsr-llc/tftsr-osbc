@@ -86,7 +86,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		out(stderr, "       osbc-api first-config -file FILE   (what the installer left; run by osbc-firstboot.service)")
 		out(stderr, "       osbc-api cert request|self-signed [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]   (the request or the certificate on standard output)")
 		out(stderr, "       osbc-api cert check [-cert FILE] [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]")
-		out(stderr, "       osbc-api config export|versions|import [-host-settings]|rollback -version N|set-address -link LINK -address ADDRESS/LENGTH [-gateway ADDRESS]|web-allow -sources NETWORKS   (for the console of the SBC)")
+		out(stderr, "       osbc-api config export|versions|state|import [-host-settings] [-check]|rollback -version N|set-address -link LINK -address ADDRESS/LENGTH [-gateway ADDRESS]|set-web -address ADDRESS -port N|web-allow -sources NETWORKS|confirm|back   (for the console of the SBC)")
 		out(stderr, "       osbc-api version")
 		return 2
 	}

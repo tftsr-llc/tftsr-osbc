@@ -364,6 +364,50 @@ func news(g *freeze.Gate) cfgstore.PeerNews {
 	return g
 }
 
+// setHAChecks sets the questions to the HA service that a commit waits for: with a change that both nodes have not taken, or that leaves this node no path on which it hears its
+// peer, a healthy peer is powered off. Everybody who commits sets them; a store without them refuses such a change.
+func setHAChecks(ctx context.Context, cs *cfgstore.Store, ctlSock string, uid int, logf func(string, ...any)) {
+	cs.SetHAPathCheck(func(to config.Config) error {
+		rt, err := ha.RuntimeFrom(to)
+		if err != nil {
+			return err
+		}
+		return pathsReady(ctx, func() (bool, error) { return ha.AskPaths(ctx, ctlSock, uid, rt.Link, rt.Second) }, time.Now, func(d time.Duration) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(d):
+			}
+		}, logf)
+	})
+	cs.SetHASettingsCheck(func(run config.Config) error {
+		rt, err := ha.RuntimeFrom(run)
+		var sum string
+		if err == nil {
+			sum, err = rt.Sum()
+		}
+		runs := false
+		if err == nil {
+			runs, err = ha.AskRunsOn(ctx, ctlSock, uid, sum)
+		}
+		if err != nil {
+			return errors.New("the HA service of this node did not say which settings it runs on")
+		}
+		if !runs {
+			return errors.New("the HA service of this node still runs on the settings of before: try again when the role has moved (the alarm ha.settings.pending gives the reason if it does not)")
+		}
+		return nil
+	})
+}
+
+// setGates sets every gate of a commit of a person on the store of a command that runs in the place of the service. startReplication and serve set the same ones.
+func setGates(ctx context.Context, cs *cfgstore.Store, o replicationOpts) {
+	cs.SetStandby(newStandbyGate(newReplicationRole(o)))
+	cs.SetFrozen(func(paired bool) bool { return o.freeze.State(paired).Frozen })
+	if uid, err := o.uidOf(o.haUser); err == nil && uid > 0 && uid != 65534 && uid != os.Geteuid() {
+		setHAChecks(ctx, cs, o.ctlSock, uid, o.logf)
+	}
+}
+
 // startReplication starts the node's side of the replication: the receiver (the standby's store opened to the active node's offers), the sender (the active
 // node's pushes) and the drop of a version that was never applied. It returns the alarms of the sender, and a function that stops it all and waits. With no
 // service user to trust it does nothing and says so (conds gives the alarm `ha.replica.off` when the node is in a pair).
@@ -393,39 +437,7 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
-		runsOn := func(c config.Config) (bool, error) {
-			rt, err := ha.RuntimeFrom(c)
-			if err != nil {
-				return false, err
-			}
-			sum, err := rt.Sum()
-			if err != nil {
-				return false, err
-			}
-			return ha.AskRunsOn(ctx, o.ctlSock, uid, sum)
-		}
-		cs.SetHAPathCheck(func(to config.Config) error {
-			rt, err := ha.RuntimeFrom(to)
-			if err != nil {
-				return err
-			}
-			return pathsReady(ctx, func() (bool, error) { return ha.AskPaths(ctx, o.ctlSock, uid, rt.Link, rt.Second) }, time.Now, func(d time.Duration) {
-				select {
-				case <-ctx.Done():
-				case <-time.After(d):
-				}
-			}, o.logf)
-		})
-		cs.SetHASettingsCheck(func(run config.Config) error {
-			runs, err := runsOn(run)
-			if err != nil {
-				return errors.New("the HA service of this node did not say which settings it runs on")
-			}
-			if !runs {
-				return errors.New("the HA service of this node still runs on the settings of before: try again when the role has moved (the alarm ha.settings.pending gives the reason if it does not)")
-			}
-			return nil
-		})
+		setHAChecks(ctx, cs, o.ctlSock, uid, o.logf)
 		snd.Settings = settingsTeller(cs.WhileSettled, role, func(ctx context.Context, sum string) (bool, error) { return ha.AskSettings(ctx, o.ctlSock, uid, sum) })
 	}
 	cs.SetRelease(buildinfo.Version)

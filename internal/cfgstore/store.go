@@ -571,7 +571,7 @@ func (s *Store) WhileSettled(c config.Config, f func()) bool {
 	return true
 }
 
-// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). It is
+// SetHASettingsCheck sets the question whether the HA service of this node runs on the settings of the configuration that runs (nil: it does; else why not). With no question set, a change that needs it is refused. It is
 // asked before a change of the timing of the heartbeats, without the store's lock.
 func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.mu.Lock()
@@ -579,13 +579,16 @@ func (s *Store) SetHASettingsCheck(f func(run config.Config) error) {
 	s.haSettings = f
 }
 
-// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not): not when the HA
+// SetHAPathCheck sets the question whether the addresses of the heartbeat paths may become the ones of a configuration (nil: yes; else why not; with no question set such a change is refused): not when the HA
 // service would then hear its peer on no path. It is asked without the store's lock.
 func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.haPaths = f
 }
+
+// errNoHACheck is a store whose owner set no such question: a node that hears its peer on no path powers it off while it is healthy, so nothing is taken for granted.
+var errNoHACheck = errors.New("the HA service of this node cannot be asked whether it would still hear its peer, so this is not changed")
 
 // haReady refuses a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
 // commitMu and not s.mu.
@@ -596,11 +599,14 @@ func (s *Store) haReady(c config.Config) error {
 	s.mu.Lock()
 	run, check := s.run, s.haPaths
 	s.mu.Unlock()
-	if check == nil || run == nil || run.HA == nil || c.HA == nil {
+	if run == nil || run.HA == nil || c.HA == nil {
 		return nil
 	}
 	if link, second := run.HA.PathsChanged(*c.HA); link == second { // none, or both, which stepGateLocked refuses
 		return nil
+	}
+	if check == nil {
+		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, errNoHACheck)
 	}
 	if err := check(c); err != nil {
 		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, err)
@@ -614,8 +620,11 @@ func (s *Store) timingReady(c config.Config) error {
 	s.mu.Lock()
 	run, check := s.run, s.haSettings
 	s.mu.Unlock()
-	if check == nil || run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
+	if run == nil || run.HA == nil || c.HA == nil || (run.HA.Heartbeat() == c.HA.Heartbeat() && run.HA.Dead() == c.HA.Dead()) {
 		return nil
+	}
+	if check == nil {
+		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms: %w", ErrInvalid, errNoHACheck)
 	}
 	if err := check(*run); err != nil {
 		return fmt.Errorf("%w: ha.heartbeat_ms and ha.dead_ms are not changed before both nodes run on the last change of the ha section: %w", ErrInvalid, err)

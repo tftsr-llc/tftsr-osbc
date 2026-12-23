@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -25,6 +28,9 @@ import (
 // hostConfirm is the time to confirm of a change of the network made on the host. It is confirmed as soon as the host has it: who types it there sees what it does.
 const hostConfirm = 10 * time.Minute
 
+// hostUIDOf finds the user of the pair's service (a variable for the tests).
+var hostUIDOf = uidOf
+
 // configCommand is the configuration for the console of the SBC (docs/CONSOLE.md). export and versions read beside the service. The others own the store and the audit log for
 // as long as they run, so the service is stopped meanwhile; they go through the checks and the root helper of a commit in the web interface.
 func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usage func() int) int {
@@ -34,17 +40,21 @@ func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usa
 	sub := args[0]
 	fl := flag.NewFlagSet("osbc-api config "+sub, flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	h := hostConfig{stdin: stdin, stdout: stdout}
+	h := hostConfig{stdin: stdin, stdout: stdout, stderr: stderr}
 	fl.StringVar(&h.state, "state-dir", defaultStateDir, "the directory of the user store and the audit log")
 	fl.StringVar(&h.key, "audit-key-file", audit.DefaultKeyFile, "the audit log's key file")
 	fl.StringVar(&h.dir, "config-dir", defaultConfigDir, "the directory of the configuration store")
 	fl.StringVar(&h.spool, "apply-spool", defaultSpoolDir, "the directory in which requests are left for the root helper")
 	fl.StringVar(&h.haFile, "ha-status", "/run/osbc-ha/status.json", "the status file of the pair")
 	fl.StringVar(&h.haUser, "ha-user", "osbc-ha", "the user of the pair's service")
+	fl.StringVar(&h.haCtl, "ha-control-socket", "/run/osbc-ha-sync/control.sock", "the socket on which osbc-ha answers")
+	fl.BoolVar(&h.wait, "wait", false, "a change of the network waits for config confirm, and goes back without it")
+	check := fl.Bool("check", false, "import: say only whether the document would be taken")
+	port := fl.Int("port", 0, "set-web: the port")
 	hostToo := fl.Bool("host-settings", false, "import: take the addresses of the document too")
 	version := fl.Int("version", 0, "rollback: the version")
 	link := fl.String("link", "", "set-address: the management link")
-	address := fl.String("address", "", "set-address: the address with its prefix length")
+	address := fl.String("address", "", "set-address: the address with its prefix length; set-web: the address")
 	gateway := fl.String("gateway", "", "set-address: the gateway")
 	sources := fl.String("sources", "", "web-allow: the networks, separated by commas")
 	if err := fl.Parse(args[1:]); err != nil || fl.NArg() != 0 {
@@ -57,12 +67,22 @@ func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usa
 	case "versions":
 		err = h.versions()
 	case "import":
-		err = h.importDoc(*hostToo)
+		err = h.importDoc(*hostToo, *check)
+	case "state":
+		err = h.printState()
+	case "confirm":
+		err = h.settle("confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
+	case "back":
+		err = h.settle("back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
 	case "rollback":
 		err = h.commit("rollback", strconv.Itoa(*version), func(cs *cfgstore.Store, _ config.Config) (config.Config, error) { return cs.VersionConfig(*version) })
 	case "set-address":
 		err = h.commit("set-address", *link+" "+*address, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
 			return withAddress(c, *link, *address, *gateway)
+		})
+	case "set-web":
+		err = h.commit("set-web", net.JoinHostPort(*address, strconv.Itoa(*port)), func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
+			return withWeb(c, *address, *port)
 		})
 	case "web-allow":
 		err = h.commit("web-allow", *sources, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
@@ -79,9 +99,10 @@ func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usa
 }
 
 type hostConfig struct {
-	state, key, dir, spool, haFile, haUser string
-	stdin                                  io.Reader
-	stdout                                 io.Writer
+	state, key, dir, spool, haFile, haUser, haCtl string
+	wait, dry                                     bool
+	stdin                                         io.Reader
+	stdout, stderr                                io.Writer
 }
 
 var errNoConfig = errors.New("this SBC has no configuration yet")
@@ -120,7 +141,8 @@ func (h hostConfig) versions() error {
 	return nil
 }
 
-func (h hostConfig) importDoc(hostToo bool) error {
+func (h hostConfig) importDoc(hostToo, check bool) error {
+	h.dry = check
 	raw, err := io.ReadAll(io.LimitReader(h.stdin, configdoc.MaxBytes+1))
 	if err != nil || len(raw) > configdoc.MaxBytes {
 		return errors.New("the document is too large")
@@ -135,66 +157,159 @@ func (h hostConfig) importDoc(hostToo bool) error {
 	})
 }
 
-// commit makes a new configuration of the running one and puts it into force.
-func (h hostConfig) commit(what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) (err error) {
-	st, err := openStores(h.state, h.key)
+// hostState is what the console asks about the configuration in force: where the web interface has to listen and for whom, and whether a change waits for its confirmation.
+type hostState struct {
+	Version   int       `json:"version"`
+	Digest    string    `json:"digest"`
+	Addresses []string  `json:"addresses"` // of the management link; none: the SBC does not make its network
+	Port      int       `json:"port"`
+	Allow     []string  `json:"allow"`
+	Pending   bool      `json:"pending"`
+	Deadline  time.Time `json:"deadline,omitzero"`
+}
+
+func (h hostConfig) printState() error {
+	run, vs, err := cfgstore.ReadOnly(h.dir)
 	if err != nil {
 		return err
 	}
-	defer st.close()
-	ev := audit.Event{Actor: hostActor(), Source: "local", Action: "cli.config." + what, Target: audit.SafeText(target, 200), Result: audit.ResultOK}
-	if err := errors.Join(st.log.Ready(), audit.Check(ev)); err != nil {
+	if run == nil || len(vs) == 0 {
+		return errNoConfig
+	}
+	p, err := cfgstore.ReadPending(h.dir)
+	if err != nil {
 		return err
+	}
+	st := hostState{Version: vs[len(vs)-1].N, Digest: cfgstore.Digest(*run)}
+	if _, i, err := managementLink(*run); err == nil {
+		m := run.Interfaces[i]
+		st.Port, st.Allow = m.HTTPSPortOrDefault(), m.AllowedSources
+		for _, a := range m.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				st.Addresses = append(st.Addresses, p.Addr().String())
+			}
+		}
+	}
+	if p != nil {
+		st.Pending, st.Deadline = true, p.Deadline
+	}
+	return json.NewEncoder(h.stdout).Encode(st)
+}
+
+// open opens the audit log and the store in the place of the service, with every gate that the service has.
+func (h hostConfig) open(ctx context.Context, what, target string) (st *stores, cs *cfgstore.Store, ev audit.Event, err error) {
+	if st, err = openStores(h.state, h.key); err != nil {
+		return nil, nil, ev, err
+	}
+	defer func() {
+		if err != nil {
+			st.close()
+		}
+	}()
+	ev = audit.Event{Actor: hostActor(), Source: "local", Action: "cli.config." + what, Target: audit.SafeText(target, 200), Result: audit.ResultOK}
+	if err = errors.Join(st.log.Ready(), audit.Check(ev)); err != nil {
+		return nil, nil, ev, err
 	}
 	ap, err := firstApplier(h.spool)
 	if err != nil {
-		return err
+		return nil, nil, ev, err
 	}
-	cs, err := cfgstore.Open(h.dir, ap)
-	if err != nil {
-		return holdHint(err)
+	if cs, err = cfgstore.Open(h.dir, ap); err != nil {
+		return nil, nil, ev, holdHint(err)
 	}
-	defer func() { _ = cs.Close() }()
-	// the gates of the service: the shared part of a standby comes from its active node, and nothing changes while the two nodes have different releases
-	cs.SetStandby(newStandbyGate(newReplicationRole(replicationOpts{statusFile: h.haFile, haUser: h.haUser, uidOf: uidOf})))
-	gate := freeze.New(buildinfo.Version, func() bool { return freeze.FileThere(freeze.File) }, time.Now, filepath.Join(h.state, "peer-release.json"))
-	cs.SetFrozen(func(paired bool) bool { return gate.State(paired).Frozen })
-	run, ok := cs.Running()
-	if !ok {
-		return errNoConfig
-	}
-	v, err := put(cs, ev.Actor, run, change)
+	setGates(ctx, cs, replicationOpts{statusFile: h.haFile, ctlSock: h.haCtl, haUser: h.haUser, uidOf: hostUIDOf, logf: func(f string, a ...any) { _, _ = fmt.Fprintf(h.stderr, f+"\n", a...) },
+		freeze: freeze.New(buildinfo.Version, func() bool { return freeze.FileThere(freeze.File) }, time.Now, filepath.Join(h.state, "peer-release.json"))})
+	return st, cs, ev, nil
+}
+
+func record(st *stores, ev audit.Event, detail map[string]string, err error) error {
+	ev.Detail = detail
 	if err != nil {
 		ev.Result, ev.Detail = audit.ResultError, map[string]string{"reason": audit.SafeText(err.Error(), 200)}
-	} else {
-		ev.Detail = map[string]string{"version": strconv.Itoa(v.N)}
 	}
 	if _, aerr := st.log.Append(ev); aerr != nil {
 		err = errors.Join(err, fmt.Errorf("the audit log did not take the record: %w", aerr))
 	}
-	if err == nil {
-		_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)
-	}
 	return err
 }
 
-func put(cs *cfgstore.Store, actor string, run config.Config, change func(*cfgstore.Store, config.Config) (config.Config, error)) (cfgstore.Version, error) {
+// settle confirms the change that waits, or takes it back.
+func (h hostConfig) settle(what string, do func(cs *cfgstore.Store, actor string) error) error {
+	st, cs, ev, err := h.open(context.Background(), what, "")
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	defer func() { _ = cs.Close() }()
+	if err := record(st, ev, nil, do(cs, ev.Actor)); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(h.stdout, map[string]string{"confirm": "The change is confirmed: it stays.", "back": "The change is taken back."}[what])
+	return nil
+}
+
+// commit makes a new configuration of the running one and puts it into force.
+func (h hostConfig) commit(what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) error {
+	st, cs, ev, err := h.open(context.Background(), what, target)
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	defer func() { _ = cs.Close() }()
+	run, ok := cs.Running()
+	if !ok {
+		return errNoConfig
+	}
 	c, err := change(cs, run)
+	same := err == nil && cfgstore.Digest(c) == cfgstore.Digest(run)
+	if err == nil && !same {
+		err = cs.MayCommit(c)
+	}
+	switch {
+	case err == nil && h.dry:
+		_, _ = fmt.Fprintln(h.stdout, "The configuration would be taken.")
+		return nil
+	case err == nil && same:
+		_, _ = fmt.Fprintln(h.stdout, "This is in force already: the configuration was not changed.")
+		return nil
+	case err != nil:
+		return record(st, ev, nil, err)
+	}
+	wait := h.wait && !cfgstore.SameNetwork(c, run)
+	v, warn, err := put(cs, ev.Actor, c, wait)
+	d := map[string]string{"version": strconv.Itoa(v.N)}
+	if wait {
+		d["confirm"] = "waits"
+	}
+	if err := record(st, ev, d, err); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)
+	if warn != "" {
+		_, _ = fmt.Fprintln(h.stdout, warn)
+	}
+	return nil
+}
+
+// put commits c. What somebody is editing in the web interface is put back afterwards.
+func put(cs *cfgstore.Store, actor string, c config.Config, wait bool) (v cfgstore.Version, warn string, err error) {
+	edit, rev, had := cs.Candidate()
+	if rev, err = cs.SetCandidate(actor, rev, c); err != nil {
+		return v, "", err
+	}
+	v, err = cs.Commit(actor, rev, hostConfirm)
 	if err != nil {
-		return cfgstore.Version{}, err
+		err = errors.Join(err, dropCandidate(cs, actor, rev))
+	} else if !wait {
+		err = cs.Confirm(actor)
 	}
-	if cfgstore.Digest(c) == cfgstore.Digest(run) {
-		return cfgstore.Version{}, errors.New("this is the configuration in force already: nothing was changed")
+	if !had {
+		return v, "", err
 	}
-	rev, err := cs.SetCandidate(actor, cs.CandidateRevision(), c)
-	if err != nil {
-		return cfgstore.Version{}, err
+	if _, serr := cs.SetCandidate(actor, cs.CandidateRevision(), edit); serr != nil {
+		return v, "The unfinished edit in the web interface is lost: " + strings.TrimPrefix(serr.Error(), "cfgstore: "), err
 	}
-	v, err := cs.Commit(actor, rev, hostConfirm)
-	if err != nil {
-		return v, errors.Join(err, dropCandidate(cs, actor, rev))
-	}
-	return v, cs.Confirm(actor)
+	return v, "Somebody has an unfinished edit in the web interface. It is still there, and it was made before this change: a commit of it would take this change back. Look at its differences first.", err
 }
 
 // dropCandidate leaves no half-done change for the next person in the web interface.
@@ -247,6 +362,23 @@ func withAddress(c config.Config, link, address, gateway string) (config.Config,
 	}
 	if gateway != "" && !slices.ContainsFunc(c.Interfaces, func(o config.Interface) bool { return o.DefaultRoute }) {
 		n.DefaultRoute = true
+	}
+	return c, nil
+}
+
+// withWeb moves the web interface to another address or port of the management link. The port is in the configuration because the firewall opens it.
+func withWeb(c config.Config, address string, port int) (config.Config, error) {
+	c, i, err := managementLink(c)
+	if err != nil {
+		return c, err
+	}
+	n := &c.Interfaces[i]
+	a, err := netip.ParseAddr(address)
+	if err != nil || !slices.ContainsFunc(n.Addresses, func(s string) bool { p, err := netip.ParsePrefix(s); return err == nil && p.Addr() == a }) {
+		return c, fmt.Errorf("the web interface listens only on the management link %s, which has %s: use network set-address to change that", n.Name, strings.Join(n.Addresses, " and "))
+	}
+	if port != n.HTTPSPortOrDefault() {
+		n.HTTPSPort = port
 	}
 	return c, nil
 }
