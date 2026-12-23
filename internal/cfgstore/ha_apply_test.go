@@ -645,3 +645,54 @@ func captureStderr(t *testing.T, do func()) string {
 	}
 	return string(b)
 }
+
+// A fence that names this machine would power off the node that fences: it is refused before anything is installed.
+func TestAFenceOfTheNodesOwnMachineIsRefused(t *testing.T) {
+	const own, peer = "4c4c4544-0042-3510-8052-b9c04f4d3033", "4c4c4544-0042-3510-8052-b9c04f4d3044"
+	pve := func(uuid string) *config.HAFence {
+		return &config.HAFence{Method: config.FenceProxmox, Address: "10.0.0.9", Node: "pve", VMID: 102, User: "fence@pve!osbc", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemUUID: uuid} //nolint:gosec // the path of a file, no credential
+	}
+	ipmi := func(guid string) *config.HAFence {
+		return &config.HAFence{Method: config.FenceIPMI, Address: "10.0.0.9", User: "fence", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemGUID: guid} //nolint:gosec // the path of a file, no credential
+	}
+	for _, c := range []struct {
+		name   string
+		dmi    string // what the machine says of itself ("": nothing)
+		fence  *config.HAFence
+		refuse bool
+	}{
+		{"this VM", strings.ToUpper(own) + "\n", pve(own), true},
+		{"this server, by its BMC", own + "\n", ipmi(own), true},
+		{"this server, by a BMC that turns the first fields round", own + "\n", ipmi("44454c4c-4200-1035-8052-b9c04f4d3033"), true},
+		{"the other node", own + "\n", pve(peer), false},
+		{"no fence", own + "\n", nil, false},
+		{"a machine that does not say what it is", "", pve(own), false},
+		{"a firmware with no identity", "00000000-0000-0000-0000-000000000000\n", pve(own), false},
+		{"rubbish", "x\n", pve(own), false},
+	} {
+		a, _, root := haApplier(t)
+		if c.dmi != "" {
+			d := filepath.Join(root, "sys/class/dmi/id")
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, "product_uuid"), []byte(c.dmi), 0o400); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cc := pairNode()
+		cc.HA.Fence = c.fence
+		err := a.Apply(cc)
+		if got := err != nil && strings.Contains(err.Error(), "this node itself"); got != c.refuse || !c.refuse && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if _, serr := os.Stat(filepath.Join(root, haFolder, haRuntimeName)); (serr == nil) == c.refuse {
+			t.Errorf("%s: the file of the service: %v", c.name, serr)
+		}
+		if c.refuse { // what runs already is made live again, whatever it says (a new revocation list)
+			if err := a.Reapply(cc); err != nil {
+				t.Errorf("%s: reapply: %v", c.name, err)
+			}
+		}
+	}
+}

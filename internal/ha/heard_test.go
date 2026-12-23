@@ -53,12 +53,16 @@ func TestARecordOfAnotherPairDoesNotCount(t *testing.T) {
 	node2 := fenced(testUUID)
 	node2.NodeID = 2
 	for name, r := range map[string]*PairRecord{
-		"another key":     OpenPairRecord(p, other, fenced(testUUID)),
-		"another node id": OpenPairRecord(p, key, node2),
-		"another machine": OpenPairRecord(p, key, fenced("4c4c4544-0042-5710-8052-b4c04f4d9999")),
-		"no fence now":    OpenPairRecord(p, key, Runtime{NodeID: 1}),
+		"another key":               OpenPairRecord(p, other, fenced(testUUID)),
+		"another node id":           OpenPairRecord(p, key, node2),
+		"another machine":           OpenPairRecord(p, key, fenced("4c4c4544-0042-5710-8052-b4c04f4d9999")),
+		"another key, no fence now": OpenPairRecord(p, other, Runtime{NodeID: 1}),
 	} {
-		if r.Formed() || !strings.Contains(r.Why(), "another pair") {
+		want := "another pair"
+		if name == "another machine" {
+			want = "another machine behind the fence"
+		}
+		if r.Formed() || !strings.Contains(r.Why(), want) {
 			t.Errorf("%s: formed %v, %q", name, r.Formed(), r.Why())
 		}
 	}
@@ -67,6 +71,41 @@ func TestARecordOfAnotherPairDoesNotCount(t *testing.T) {
 	same.Fence.Port, same.Fence.User, same.DeadMS = 8443, "other", 9000
 	if !OpenPairRecord(p, key, same).Formed() {
 		t.Error("another way to reach the same machine started it again")
+	}
+}
+
+// With no fence there is no machine to be sure of: the pair is what counts. A fence that is added or points at another machine is not used before the nodes have heard
+// each other with it.
+func TestAFenceThatIsRemovedDoesNotMakeANewPair(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "peer-heard")
+	none := Runtime{NodeID: 1}
+	must(t, OpenPairRecord(p, key, fenced(testUUID)).Keep())
+	if r := OpenPairRecord(p, key, none); !r.Formed() || r.Why() != "" {
+		t.Errorf("the fence is removed: %q", r.Why())
+	}
+	r := handNode(t, 1, OpenPairRecord(p, key, none).Formed(), nil) // and the site chose to take over
+	r.n.Policy = PromoteOnFenceFailure
+	r.run(10 * time.Second)
+	if !r.vip.held {
+		t.Error("a pair that formed waits for a person because its fence was removed")
+	}
+	if !OpenPairRecord(p, key, fenced(testUUID)).Formed() {
+		t.Error("the same fence again")
+	}
+	must(t, OpenPairRecord(p, key, none).Keep())
+	if !OpenPairRecord(p, key, none).Formed() {
+		t.Error("a pair with no fence is not remembered")
+	}
+	if r := OpenPairRecord(p, key, fenced(testUUID)); r.Formed() || !strings.Contains(r.Why(), "machine behind the fence") {
+		t.Errorf("a fence that is added: formed %v, %q", r.Formed(), r.Why())
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // a test path
+	must(t, err)
+	for _, cut := range []int{1, 2, 40, 65} { // a damaged file does not count for a pair without a fence either
+		must(t, os.WriteFile(p, b[:len(b)-cut], 0o600)) //nolint:gosec // a file of the test
+		if OpenPairRecord(p, key, none).Formed() {
+			t.Errorf("believed without its last %d bytes", cut)
+		}
 	}
 }
 
