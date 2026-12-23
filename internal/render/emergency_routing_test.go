@@ -205,7 +205,7 @@ func TestATelURIPassesTheCheckOfTheHostOnlyForAnEmergencyNumber(t *testing.T) {
 				t.Errorf("%s: %s is refused with %s", name, uri, got)
 			}
 		}
-		for _, uri := range []string{"tel:+911", "tel:9111", "tel:15551234", "tel:933", "urn:service:sos"} {
+		for _, uri := range []string{"tel:911;x@15551234567", "tel:911;phone-context=+1@112", "tel:911@15551234567", "tel:112;x@15551234567", "tel:15551234;x@911", "tel:+911", "tel:9111", "tel:15551234", "tel:933", "urn:service:sos"} {
 			if got := check(uri); got != "403" {
 				t.Errorf("%s: %s is not refused (%q)", name, uri, got)
 			}
@@ -220,8 +220,28 @@ func TestATelURIPassesTheCheckOfTheHostOnlyForAnEmergencyNumber(t *testing.T) {
 // With location routing a tel URI of an emergency number is looked up like the sip URI, and follows the rules where the trunk says so.
 func TestATelURIOfAnEmergencyNumberIsRoutedByLocation(t *testing.T) {
 	class := routeOf(lostFiles(t, nil)["kamailio.cfg"], "LOST_CLASS")
-	if !strings.Contains(class, `^tel:911([;]|$)" || ($var(lu) =~ "^sips?:911([;][^@]*)?@" && uri == myself)`) {
+	if !strings.Contains(class, `^tel:911(;[^@]*)?$" || ($var(lu) =~ "^sips?:911([;][^@]*)?@" && uri == myself)`) {
 		t.Errorf("only a sip URI has a host to compare:\n%s", class)
+	}
+}
+
+// Kamailio takes what follows an "@" as the number of a tel URI, so "tel:911;x@15551234567" dials 15551234567: no route may read 911 in it.
+func TestATelURIWithAnotherNumberBehindItIsNoEmergencyCall(t *testing.T) {
+	f := lostFiles(t, func(c *config.Config) { c.Emergency.Numbers = []string{"911", "933"} })["kamailio.cfg"]
+	for name, reads := range map[string]int{"GUARANTEE": 2, "EMERGENCY": 2, "LOST_CLASS": 2} {
+		found := regexp.MustCompile(`=~ "(\^tel:[^"]*)"`).FindAllStringSubmatch(routeOf(f, name), -1)
+		if len(found) != reads {
+			t.Fatalf("route[%s] reads %d tel URIs", name, len(found))
+		}
+		for i, m := range found {
+			n := []string{"911", "933"}[i]
+			e := regexp.MustCompile(m[1])
+			for uri, want := range map[string]bool{"tel:" + n: true, "tel:" + n + ";phone-context=+1": true, "tel:" + n + ";x@15551234567": false, "tel:" + n + "@15551234567": false, "tel:" + n + ";a=b;x@1": false} {
+				if e.MatchString(uri) != want {
+					t.Errorf("route[%s]: %s matches %s: %v", name, m[1], uri, !want)
+				}
+			}
+		}
 	}
 }
 

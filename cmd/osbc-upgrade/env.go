@@ -144,10 +144,14 @@ func newEnv(o options) upgrade.Env {
 		if err := render(o); err != nil {
 			return err
 		}
-		if _, err := o.Run("kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", filepath.Join(o.Root, "etc/kamailio/kamailio.cfg")); err != nil {
+		err := config.CheckWithMemory(func(mb int) error {
+			_, err := o.Run("kamailio", "-M", strconv.Itoa(mb), "-c", "-f", filepath.Join(o.Root, "etc/kamailio/kamailio.cfg"))
+			return err
+		})
+		if err != nil && !errors.Is(err, config.ErrTooLarge) {
 			return errors.New("kamailio refuses the configuration the new release made")
 		}
-		return nil
+		return err
 	}
 	repairSteps(o, &env)
 	env.Settle = func() error {

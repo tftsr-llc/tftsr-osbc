@@ -1037,7 +1037,7 @@ func TestLimitsAreRenderedFromTheConfig(t *testing.T) {
 	if !strings.Contains(f["kamailio.sysconfig"], "SHM_MEMORY=512") {
 		t.Errorf("shared memory not in sysconfig: %q", f["kamailio.sysconfig"])
 	}
-	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=32\n") {
+	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "PKG_MEMORY=64\n") {
 		t.Errorf("the private memory is not in sysconfig: %q", d["kamailio.sysconfig"])
 	}
 	if d := mustRender(t, base()); !strings.Contains(d["kamailio.sysconfig"], "SHM_MEMORY=256") || !strings.Contains(d["kamailio.cfg"], "tcp_accept_iplimit=64") {
@@ -1604,7 +1604,7 @@ func TestEmergencyRenderStructure(t *testing.T) {
 	cfg := f["kamailio.cfg"]
 	for _, want := range []string{
 		"route[EMERGENCY]", "route[EMERG_SRC]", "emergsrc=>size=", "$var(cnt) > 123",
-		`^sips?:911([;][^@]*)?@`, `^tel:933([;]|$)`, "$var(cnt) > 61", `"emergency_refused_source"`, "route[LOG_OK_EI]", "route[LOG_OK_EC]", "setflag(2)", `"emergency_admitted"`, `"emergency_refused_cap"`, `$dlg_var(emergency) = "1"`,
+		`^sips?:911([;][^@]*)?@`, `^tel:933(;[^@]*)?$`, "$var(cnt) > 61", `"emergency_refused_source"`, "route[LOG_OK_EI]", "route[LOG_OK_EC]", "setflag(2)", `"emergency_admitted"`, `"emergency_refused_cap"`, `$dlg_var(emergency) = "1"`,
 	} {
 		if !strings.Contains(cfg+f["routes.cfg"], want) {
 			t.Errorf("rendered configuration lacks %q", want)

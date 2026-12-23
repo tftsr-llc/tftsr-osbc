@@ -163,7 +163,7 @@ func expected(c config.Config, k call) string {
 	}
 	if tel := strings.ToLower(k.number); strings.HasPrefix(tel, "tel:") {
 		// it names no host, so it is no request to this SBC, unless it dials an emergency number
-		if k.number, _, _ = strings.Cut(tel[len("tel:"):], ";"); !slices.Contains(numbers, k.number) {
+		if k.number, _, _ = strings.Cut(tel[len("tel:"):], ";"); !slices.Contains(numbers, k.number) || strings.Contains(tel, "@") {
 			return "403"
 		}
 	}
@@ -407,7 +407,7 @@ func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 		}
 		for _, k := range calls {
 			for _, k.number = range []string{"911", "112", "9110", "9111", "933", "444", "15551234", "4420", "", "911;phone-context=+1", "+911", "+911;x=y", "911;", "112;X=Y",
-				"911%3Bx=y", "9111;x=y", "15551234;x=y", "tel:911", "TEL:911;phone-context=+1", "tel:+911", "tel:112", "tel:15551234"} {
+				"911%3Bx=y", "9111;x=y", "15551234;x=y", "tel:911", "TEL:911;phone-context=+1", "tel:+911", "tel:112", "tel:15551234", "tel:911;x@15551234", "tel:15551234;x@911"} {
 				for _, k.marked = range []bool{false, true} {
 					want, got := expected(c, k), offered(t, c, f, tables, bodies, k)
 					if want != got {

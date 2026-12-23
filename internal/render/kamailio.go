@@ -755,12 +755,12 @@ route[LOG_OK_G] {
 
 # route[GUARANTEE]: $var(g911) = 1 when this initial INVITE dials an emergency number: the Request-URI user is 911 or one of emergency.numbers (the
 # same text match as the emergency class's: "sip:911@host", "sip:911;phone-context=+1@host" and "tel:911" match; "sip:911" (a host), "sip:9111@host" and
-# "sip:+911@host" do not). Where the call comes from is judged by the caller of the route (a trusted source only gets here).
+# "sip:+911@host" do not, nor does "tel:911;x@15551234567": Kamailio takes what follows the @ as the number of a tel URI). Where the call comes from is judged by the caller of the route (a trusted source only gets here).
 route[GUARANTEE] {
 	$var(g911) = 0;
 	$var(gruri) = $(ru{s.tolower});
 {{- range .GuaranteeNumbers}}
-	if ($var(g911) == 0 && ($var(gruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(gruri) =~ "^tel:{{.}}([;]|$)")) {
+	if ($var(g911) == 0 && ($var(gruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(gruri) =~ "^tel:{{.}}(;[^@]*)?$")) {
 		$var(g911) = 1;
 	}
 {{- end}}
@@ -908,7 +908,7 @@ route[EMERGENCY] {
 	# parse would log an error for each number, before any rate limit. "sip:911@host", "sip:911;phone-context=+1@host"
 	# and "tel:911" match; "sip:911" (a host), "sip:9111@host" and "sip:+911@host" do not.
 {{- range .EmergencyNumbers}}
-	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}([;]|$)")) {
+	if ($var(mark) == 0 && ($var(ruri) =~ "^sips?:{{.}}([;][^@]*)?@" || $var(ruri) =~ "^tel:{{.}}(;[^@]*)?$")) {
 		$var(mark) = 1;
 		$var(strong) = 1;
 {{- if $.CDR}}
@@ -978,7 +978,7 @@ route[LOST_CLASS] {
 		$var(lm) = 1;
 	}
 {{- range .EmergencyNumbers}}
-	if ($var(lm) == 0 && ($var(lu) =~ "^tel:{{.}}([;]|$)" || ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" && uri == myself))) {
+	if ($var(lm) == 0 && ($var(lu) =~ "^tel:{{.}}(;[^@]*)?$" || ($var(lu) =~ "^sips?:{{.}}([;][^@]*)?@" && uri == myself))) {
 		$var(lm) = 1;
 	}
 {{- end}}

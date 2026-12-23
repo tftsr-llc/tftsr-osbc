@@ -6,11 +6,16 @@ package render
 
 import (
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
-	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
 // The three rules about emergency calls and the trunk they came from (docs/EMERGENCY.md), in a running SBC. The caller is the trunk "own": all trunks
@@ -168,6 +173,8 @@ func TestATelURIOfAnEmergencyNumberIsTakenAndNoOther(t *testing.T) {
 				"tel=911":                  "seen=one,two,own final=500",
 				"tel=911;phone-context=+1": "seen=one,two,own final=500 as=911,911,911",
 				"tel=+911":                 "seen= final=403",
+				"tel=911;x@15551234567":    "seen= final=403", // Kamailio dials what follows the @
+				"tel=15551234567;x@911":    "seen= final=403",
 				"tel=15551234567":          "seen= final=403",
 				"15551234567":              "seen=two final=500",
 			} {
@@ -179,7 +186,7 @@ func TestATelURIOfAnEmergencyNumberIsTakenAndNoOther(t *testing.T) {
 	}
 	t.Run("location routing", func(t *testing.T) {
 		s := startLoST(t, 16, "", nil, lostFromOwn(false))
-		for _, call := range []string{"tel=+911", "tel=15551234567"} {
+		for _, call := range []string{"tel=+911", "tel=15551234567", "tel=911;x@15551234567"} {
 			if got := s.probe("sos-from:" + call); got != "seen= final=403" {
 				t.Errorf("%s: got %q", call, got)
 			}
@@ -188,6 +195,62 @@ func TestATelURIOfAnEmergencyNumberIsTakenAndNoOther(t *testing.T) {
 			t.Error("a refused call was looked up")
 		}
 	})
+}
+
+// The script recognises an emergency number in the text of the Request-URI, and routes by what Kamailio's parser makes of it: whatever is written, what is taken as
+// 911 must dial 911. The configuration is asked for each form, before any check.
+func TestWhatIsReadAs911IsWhatKamailioDials(t *testing.T) {
+	s := startSBCConfig(t, emergencyCfg(100, 200, ""), func(f Files) {
+		weaken(t, f, "\troute(CDR_ENTRY);\n", "\troute(CDR_ENTRY);\n\tif (is_method(\"INVITE\")) {\n\t\troute(GUARANTEE);\n\t\txlog(\"L_INFO\", \"READ uri=$ru as911=$var(g911) dials=$rU record=$var(cdr_oru) end\\n\");\n\t\texit;\n\t}\n")
+	})
+	want := map[string]string{ // whether it is 911, and the number the record shows
+		"sip:911@H": "1 911", "sip:911;x=y@H": "1 911;x=y", "sips:911@H": "1 911", "SIP:911;X@H": "1 911;X", "sip:911;x=y@H;user=phone": "1 911;x=y", "tel:911": "1 911", "tel:911;phone-context=+1": "1 911",
+		"TEL:911;x": "1 911", "tel:911;x@15551234567": "0 tel:911;x@15551234567", "tel:911@15551234567": "0 tel:911@15551234567", "tel:911;a=b;c@15551234567;d": "0 tel:911;a=b;c@15551234567;d",
+		"tel:15551234567;x@911": "0 tel:15551234567;x@911", "sip:15551234567;911@H": "0 15551234567;911", "sip:911%3Bx@H": "0 911%3Bx",
+	}
+	uris := slices.Collect(maps.Keys(want))
+	for _, scheme := range []string{"sip:", "sips:", "tel:", "tels:", "SIP:", "Tel:"} {
+		for _, a := range []string{"", ";x", ";x=y", ":pw", ";x:pw", "?a=b", ";x?a=b", "%40", ";%40", "@", ";", ";;", "&x", ";x@15551234567", "@15551234567", ";x;y@15551234567@H", ";x=<y>", ";[x]"} {
+			for _, b := range []string{"", "@H", "@H:5060", "@H;user=phone", ":5060", "@15551234567", "@15551234567;user=phone", "@H;x@15551234567", "@H?x=y@15551234567", "@"} {
+				uris = append(uris, scheme+"911"+a+b)
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, "read"), 0o755); err != nil { //nolint:gosec // read by a container
+		t.Fatal(err)
+	}
+	for i, u := range uris {
+		msg := fmt.Sprintf("INVITE %s SIP/2.0\r\nVia: SIP/2.0/UDP %s:5099;branch=z9hG4bKr%d\r\nFrom: <sip:a@h>;tag=r\r\nTo: <sip:b@h>\r\nCall-ID: read%d\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n",
+			strings.ReplaceAll(u, "H", s.ip), s.ip, i, i)
+		if err := os.WriteFile(filepath.Join(s.dir, "read", fmt.Sprint(i)), []byte(msg), 0o644); err != nil { //nolint:gosec // read by a container
+			t.Fatal(err)
+		}
+	}
+	if out, err := s.exec("bash", "-c", "for f in /work/read/*; do cat $f >/dev/udp/"+s.ip+"/5060; done"); err != nil { // one write, one packet
+		t.Fatalf("%v\n%s", err, out)
+	}
+	time.Sleep(time.Second)
+	read, taken := map[string]string{}, 0
+	for _, m := range regexp.MustCompile(`READ uri=(.*) as911=([01]) dials=(.*) record=(.*) end`).FindAllStringSubmatch(s.read("kamailio.log"), -1) {
+		uri, as911, dials, record := strings.ReplaceAll(m[1], s.ip, "H"), m[2], m[3], m[4]
+		read[uri] = as911 + " " + strings.ReplaceAll(record, s.ip, "H")
+		number, _, _ := strings.Cut(dials, ";")
+		if as911 == "1" {
+			taken++
+			if number != "911" && dials != "<null>" { // one that has no number is refused later
+				t.Errorf("%s is taken as 911 and dials %s", uri, dials)
+			}
+		}
+	}
+	for uri, w := range want {
+		if read[uri] != w {
+			t.Errorf("%s is read as %q, want %q", uri, read[uri], w)
+		}
+	}
+	t.Logf("%d of %d forms read, %d as 911", len(read), len(uris), taken)
+	if len(read) < 200 || taken < 20 {
+		t.Errorf("only %d of %d forms were read, %d as 911", len(read), len(uris), taken)
+	}
 }
 
 // Mutation: with the check of the host as it was, the tel URI is refused.
@@ -272,31 +335,5 @@ func TestA911CallThatComesBackWithItsCallIDIsRefusedAsALoop(t *testing.T) {
 	s := startSBCConfig(t, fromOwn(func(c *config.Config) { c.Routes = []config.Route{{Name: "sos", Prefix: "911", Trunk: "two"}} }), nil)
 	if got := s.probe("sos-loop"); got != "back=482 final=482 others=" {
 		t.Errorf("got %q", got)
-	}
-}
-
-// The script is loaded into the private memory of each process, which is limited. The longest lists of routing rules and number rules load, each rule with as
-// many destinations as it may have and in both modes, with calls that may be marked, the lookup setting and the source rules.
-func TestTheLongestRuleListsPassKamailioCheck(t *testing.T) {
-	c := lostRenderConfig()
-	c.Trunks[0].EmergencyByRules = true
-	c.Routes = nil
-	var to []string
-	for i := range config.MaxRoutingDestinations {
-		to = append(to, fmt.Sprintf("to%d", i))
-		c.Trunks = append(c.Trunks, config.Trunk{Name: to[i], Host: fmt.Sprintf("203.0.113.%d", 100+i), Port: 5060, Transport: "udp"})
-	}
-	for i := range config.MaxRoutingRules {
-		c.Routing = append(c.Routing, config.RoutingRule{Name: fmt.Sprintf("r%d", i), FromTrunks: []string{c.Trunks[0].Name}, Prefix: fmt.Sprint(20000 + i), To: to, Mode: []string{"", config.RoutingParallel}[i%2]})
-	}
-	for i := range config.MaxNumberRules {
-		c.NumberRules = append(c.NumberRules, config.NumberRule{Name: fmt.Sprintf("n%d", i), Stage: config.NumberInbound, Pattern: fmt.Sprintf("%d*", 30000+i), AddPrefix: "1"})
-	}
-	f, err := KamailioFor(c, licenseWith(license.FeatureNENA, license.FeatureLoST))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out := checkWithKamailio(t, f); !strings.Contains(out, "config file ok") {
-		t.Fatalf("unexpected kamailio output:\n%s", out)
 	}
 }

@@ -79,9 +79,9 @@ var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup
 // mediaActiveCommand succeeds when the media relay is running.
 var mediaActiveCommand = []string{"/usr/bin/systemctl", "is-active", "--quiet", "rtpengine"}
 
-// checkCommand is Kamailio's own syntax check of the installed configuration.
-func checkCommand(root string) []string {
-	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
+// checkCommand is Kamailio's own syntax check of the installed configuration, with so much private memory.
+func checkCommand(root string, mb int) []string {
+	return []string{"/usr/sbin/kamailio", "-M", strconv.Itoa(mb), "-c", "-f", filepath.Join(root, "etc/kamailio/kamailio.cfg")}
 }
 
 // The firewall of the network interface roles (docs/NETWORK.md). The rules belong to the unit osbc-firewall.service, which checks them (nft -c) and
@@ -169,8 +169,10 @@ func (a *SystemApplier) TakeJournalRestartFailed() bool { return a.journalFailed
 // NewSystemApplier is a SystemApplier with the real commands.
 func NewSystemApplier(root string) *SystemApplier {
 	return &SystemApplier{
-		Root:         root,
-		Check:        func(ctx context.Context) error { return run(ctx, checkCommand(root)) },
+		Root: root,
+		Check: func(ctx context.Context) error {
+			return config.CheckWithMemory(func(mb int) error { return run(ctx, checkCommand(root, mb)) })
+		},
 		Restart:      func(ctx context.Context) error { return run(ctx, restartCommand) },
 		Reload:       func(ctx context.Context) error { return run(ctx, reloadCommand) },
 		RestartMedia: func(ctx context.Context) error { return run(ctx, restartMediaCommand) },

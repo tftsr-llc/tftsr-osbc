@@ -20,6 +20,9 @@ func TestTheRecordReadsTheRequestURIWithoutParsingIt(t *testing.T) {
 		if strings.Contains(r, "$rU") {
 			t.Errorf("route[%s] parses the Request-URI:\n%s", name, r)
 		}
+		if name == "CDR_RUSER" && !strings.Contains(r, `=~ "^tel:[^;@][^@]*$"`) {
+			t.Errorf("a tel URI with an @ in it dials what follows it, and is kept whole:\n%s", r)
+		}
 		if name != "CDR_RUSER" && !strings.Contains(r, "route(CDR_RUSER);") {
 			t.Errorf("route[%s] does not read the number called:\n%s", name, r)
 		}

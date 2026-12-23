@@ -152,9 +152,13 @@ func (r *scriptRun) read(e string) (string, bool) {
 	case e == "$(ru{s.tolower})":
 		return strings.ToLower(r.uri), true
 	case e == "$rU":
-		// as Kamailio reads it: all before the "@" of a sip URI, its parameters too, and the number alone of a tel URI
+		// as Kamailio reads it: all before the "@" of a sip URI, its parameters too, and the number alone of a tel URI. A tel URI is read like a sip URI
+		// whose host is then taken as the number, so the number is what follows an "@".
 		scheme, rest, _ := strings.Cut(r.uri, ":")
 		if strings.EqualFold(scheme, "tel") {
+			if _, host, at := strings.Cut(rest, "@"); at {
+				rest = host
+			}
 			user, _, _ := strings.Cut(rest, ";")
 			return user, true
 		}
