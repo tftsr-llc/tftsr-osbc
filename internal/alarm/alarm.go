@@ -77,6 +77,7 @@ var Catalogue = []Def{
 	{"tls.cert.expired", Critical, "A TLS certificate or CA file has ended"},
 	{"tls.cert.notyet", Major, "A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs"},
 	{"tls.cert.unreadable", Major, "A TLS certificate or CA file cannot be read, or holds no certificate"},
+	{"tls.cert.name", Minor, "The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there"},
 	{"tls.crl.missing", Major, "A TLS context has addresses for revocation lists and no list is kept for it: its peers' certificates are not checked for revocation"},
 	{"tls.crl.stale", Major, "The revocation list of a TLS context is running out (a quarter of its life is left) and the refresh has not brought a new one"},
 	{"tls.crl.expired", Critical, "The revocation list of a TLS context has ended: while the profile still names it its peers are refused, and once it is dropped they are not checked for revocation"},

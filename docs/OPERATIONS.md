@@ -21,6 +21,7 @@ service cannot influence: compare it with the audit log (`journalctl -u osbc-app
    `/etc/osbc/tls`, which the signalling service's group can read) in `/etc/osbc-api`, and write `/etc/osbc-api/osbc-api.conf`:
    `OSBC_API_ARGS=-listen 192.0.2.10:8443 -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow 192.0.2.0/24`.
    `-listen` must be an address of this host, and `-allow` lists who may connect (everyone else is dropped at accept).
+   [Below](#the-certificate-of-the-web-interface-and-the-api) is how to get a certificate with the right names.
 3. As the service user, `runuser -u osbc -- osbc-audit keygen` makes the key that signs the audit log (`/var/lib/osbc/audit.key`, never
    overwritten), then `runuser -u osbc -- osbc-api user create -name NAME -role admin` reads the first administrator's password from
    standard input. The stores belong to osbc, so the host commands (`osbc-api user ...`, `osbc-audit ...`) are run as osbc; they need the
@@ -38,6 +39,30 @@ capabilities, answers over TLS, its state is private, its audit key survives a r
 Kamailio configuration nor restart a service. Stopping the service waits for a change being applied (up to 11.5 minutes).
 
 For development and tests `osbc-api serve -root DIR` applies in the service's own process (it must then run as root).
+
+## The certificate of the web interface and the API
+
+The service reads the files of `-cert` and `-key` once, when it starts. Browsers and API clients look at the subject alternative names of the certificate only, so it has to
+hold every name and address the node is reached on: the node's own, and in a pair with `ha.management_vip` that address too. Each node of a pair has its own key and its own certificate, and
+**both** certificates name the management address, because either node can answer on it. The key and the certificate are not part of the configuration and are not copied to the other node.
+
+`osbc-api cert` (as root on the node, beside the running service) fills the names in: the addresses of the management link and the management address of the running configuration, the name of the
+host, and what `-name` adds (a DNS name for the node or for the management address, say). It uses the key in `/etc/osbc-api/api.key` (`-key`), or makes one there when there is none, mode 0600 and owned by
+`osbc`. The key is never printed. The names are printed on standard error; read them before you use the result.
+
+1. Make a signing request, and have your authority sign it. The authority has to keep the alternative names of the request.
+   `osbc-api cert request -name sbc.example.com > /root/api.csr`
+2. Put the signed certificate (the node's first, then the intermediates) in `/root/api.crt` on the node, and check it. The check fails when the key is another one, a management address is missing, or the
+   dates are wrong; add `-name` for the DNS names you need.
+   `osbc-api cert check -cert /root/api.crt`
+3. Install it and restart the service. Calls are not affected; the web interface is away for some seconds.
+   `install -m 0644 -o osbc -g osbc /root/api.crt /etc/osbc-api/api.crt`
+   `systemctl restart osbc-api`
+
+Without an authority, `osbc-api cert self-signed > /root/api.crt` in the place of step 1 makes a certificate for the same names that lasts two years; the clients have to be told to trust it, for each node. For a new
+key, give `-key /etc/osbc-api/new.key` in steps 1 and 2 and move it over `api.key` together with the certificate. Before `ha.management_vip` is committed the running configuration does not have it: name it with `-name`.
+
+When the certificate in use does not name the management address, the alarm `tls.cert.name` is raised on that node ([ALARMS.md](ALARMS.md)). No alarm watches the end date of this certificate: note it when you install it.
 
 ## Boot behaviour
 

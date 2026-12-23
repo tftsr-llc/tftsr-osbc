@@ -101,6 +101,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
+| `tls.cert.name` | minor | The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there |
 | `tls.crl.missing` | major | A TLS context has addresses for revocation lists and no list is kept for it: its peers' certificates are not checked for revocation |
 | `tls.crl.stale` | major | The revocation list of a TLS context is running out (a quarter of its life is left) and the refresh has not brought a new one |
 | `tls.crl.expired` | critical | The revocation list of a TLS context has ended: while the profile still names it its peers are refused, and once it is dropped they are not checked for revocation |
@@ -184,6 +185,11 @@ expiry alarm of the certificate it replaces ends when the new file is read, so t
 starts later does not make up for one that ends first (the bundle is `tls.cert.expiring` until the new root starts). A date that ended before it began is `tls.cert.expired`, and an entry without a fingerprint or end date, or
 with an error, is `tls.cert.unreadable` whatever its start. The clock is this host's: with a clock that is behind, peers accept what the alarm calls early; with one that is ahead the alarm says nothing (see `license.clock` and
 `license.time_sources`). A certificate valid for less than 30 days goes from `notyet` to `expiring` when it starts. A status from an older helper has no start date, so nothing is said of it. **Not done:** revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.
+
+`tls.cert.name` is about another certificate: the one of the web interface and the API (`-cert` of `osbc-api`). It is raised within half a minute while the running configuration has `ha.management_vip` and the certificate
+**in use** on this node does not have that address as an IP address in its subject alternative names. Both nodes of a pair raise it, each for its own certificate: the standby too, since it answers on the address after a failover.
+It ends when the service has started with a certificate that names the address ([OPERATIONS.md](OPERATIONS.md#the-certificate-of-the-web-interface-and-the-api)), or when the configuration has no such address any more. Clients that
+use a DNS name for the management address and verify that name are not affected, but the alarm stays: put the address in the certificate too. The end date of this certificate is **not** watched by the alarms above.
 
 ## Revocation lists
 

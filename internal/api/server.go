@@ -228,6 +228,8 @@ type Deps struct {
 	Reapply     func(reason string) (bool, error)
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
+	// CertLacks, when set, gives the management address of the pair when the certificate in use does not name it, and "" otherwise: the alarm tls.cert.name.
+	CertLacks func() string
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
 	DiskPaths []DiskPath
 	// diskStatfs replaces the reading of a filesystem (tests only).
