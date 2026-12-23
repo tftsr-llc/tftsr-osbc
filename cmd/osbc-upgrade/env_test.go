@@ -137,7 +137,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 	if err := r.env(false).Check(); err != nil {
 		t.Fatal(err)
 	}
-	render, check := r.idx("osbc-render -config - -root "+r.root), r.idx("kamailio -M 32 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
+	render, check := r.idx("osbc-apply install-files -root "+r.root), r.idx("kamailio -M 32 -c -f "+filepath.Join(r.root, "etc/kamailio/kamailio.cfg"))
 	if render < 0 || check < render || string(r.stdin) != "{}" {
 		t.Errorf("%v stdin %q", r.log, r.stdin)
 	}
@@ -150,7 +150,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 		t.Error("a check restarted something")
 	}
 	r = newEnvRig(t)
-	r.errs["osbc-render"] = errors.New("the new release refuses the configuration")
+	r.errs["osbc-apply"] = errors.New("the new release refuses the configuration")
 	if err := r.env(false).Check(); err == nil || r.idx("kamailio") >= 0 {
 		t.Errorf("%v %v", err, r.log)
 	}
@@ -283,11 +283,11 @@ func TestTheConfigurationIsSavedAndPutBackThenRenderedByTheOldRelease(t *testing
 	if _, err := os.Stat(filepath.Join(r.cfg, "extra.json")); err == nil {
 		t.Error("a file added since the save was kept")
 	}
-	if r.idx("osbc-render -config - -root") < 0 {
+	if r.idx("osbc-apply install-files -root") < 0 {
 		t.Errorf("the restored configuration was not rendered again: %v", r.log)
 	}
 	r = newEnvRig(t)
-	if err := r.env(false).RestoreConfig(); err == nil || r.idx("osbc-render") >= 0 {
+	if err := r.env(false).RestoreConfig(); err == nil || r.idx("osbc-apply") >= 0 {
 		t.Errorf("a configuration that was never saved was restored: %v", err)
 	}
 }
@@ -404,9 +404,6 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	if err := r.env(false).Restart(); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := r.idx("systemctl daemon-reload"), r.idx("systemctl restart"); a < 0 || b < a || r.idx("systemctl list-units") < a {
-		t.Errorf("systemd was not told first: %v", r.log)
-	}
 	last := r.idx("systemctl restart kamailio.service")
 	for _, c := range []string{"systemctl restart osbc-tick.timer", "systemctl restart osbc-look.path", "systemctl start osbc-new.service", "systemctl start osbc-port.socket"} {
 		if r.idx(c) < last || last < 0 {
@@ -420,7 +417,7 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	}
 	r = newEnvRig(t)
 	r.errs["systemctl daemon-reload"] = errors.New("failed")
-	if err := r.env(false).Restart(); err == nil {
+	if err := r.env(false).Settle(); err == nil {
 		t.Error("units that were not read again were taken")
 	}
 	// a helper that does not start is said, keeps no other from starting, and decides nothing: it may have been broken before, and the way back must not fail for it
@@ -444,7 +441,7 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 		t.Error("one that runs is said to have failed")
 	}
 	r = newEnvRig(t)
-	if err := r.env(false).Settle(); err != nil || r.idx("osbc-settle") < 0 {
+	if err := r.env(false).Settle(); err != nil || r.idx("osbc-settle") < 0 || r.idx("systemctl daemon-reload") < r.idx("osbc-settle") {
 		t.Errorf("%v %v", err, r.log)
 	}
 	r.errs["osbc-settle"] = errors.New("failed")

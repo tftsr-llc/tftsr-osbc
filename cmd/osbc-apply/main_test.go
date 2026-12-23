@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -560,5 +561,45 @@ func TestThePackagingLetsTheHelperWriteTheJournalRetention(t *testing.T) {
 	}
 	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "\nd /etc/osbc-journal 0755 root root -\n") {
 		t.Error("the directory of the drop-in is not made (the helper's namespace needs it to exist)")
+	}
+}
+
+type filesFake struct {
+	fake
+	files []config.Config
+}
+
+func (f *filesFake) InstallFiles(c config.Config) error {
+	f.files = append(f.files, c)
+	return f.err
+}
+
+// osbc-upgrade gives the running configuration on the standard input: only the files are written, and no request of the service is looked at.
+func TestInstallFilesReadsTheConfigurationFromTheStandardInput(t *testing.T) {
+	doc, err := json.Marshal(cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(f applyspool.Applier, in string, args ...string) (int, string) {
+		old := stdin
+		stdin = strings.NewReader(in)
+		defer func() { stdin = old }()
+		var out, errb bytes.Buffer
+		return run(args, &out, &errb, func(string, string, io.Writer) applyspool.Applier { return f }), errb.String()
+	}
+	f := &filesFake{}
+	if code, errs := do(f, string(doc), "install-files", "-root", t.TempDir()); code != 0 || len(f.files) != 1 || len(f.got) != 0 || f.files[0].Trunks[0].Name != "carrier-a" {
+		t.Errorf("%d %q %+v", code, errs, f)
+	}
+	f = &filesFake{fake: fake{err: errors.New("no license for it")}}
+	if code, errs := do(f, string(doc), "install-files"); code != 1 || !strings.Contains(errs, "no license for it") {
+		t.Errorf("%d %q", code, errs)
+	}
+	f = &filesFake{}
+	if code, _ := do(f, "{", "install-files"); code != 1 || len(f.files) != 0 {
+		t.Errorf("a document that is none: %d", code)
+	}
+	if code, _ := do(f, string(doc), "install-files", "more"); code != 2 {
+		t.Errorf("bad usage: %d", code)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
@@ -562,5 +563,51 @@ func TestADatabaseWhoseMarkerCannotBeKeptIsNotRestartedByEveryApply(t *testing.T
 		if strings.Contains(strings.Join(calls.actions, ","), "database-restart") {
 			t.Fatalf("apply %d restarted the database: %v", i, calls.actions)
 		}
+	}
+}
+
+// What an upgrade needs of a new release: every file of the running configuration, made with what the host knows (its license, the runtime), on a node that is
+// quiesced, and no service of the calls touched (the upgrade restarts them itself, once the files passed the check).
+func TestInstallFilesWritesWhatAnApplyWritesAndRestartsNothing(t *testing.T) {
+	root := t.TempDir()
+	c := pairNode()
+	touched, after, ha := []string{}, 0, []string{}
+	note := func(what string) func(context.Context) error {
+		return func(context.Context) error { touched = append(touched, what); return nil }
+	}
+	a := &SystemApplier{Root: root, Entitlements: func() license.Entitlements {
+		return license.Entitlements{MaxSessions: 100, Features: []license.Feature{license.FeatureCore, license.FeatureHA}}
+	},
+		Runtime:    func(config.Config) render.Runtime { return render.Runtime{SessionPassword: strings.Repeat("ab", 32)} },
+		AfterApply: func(config.Config, render.Runtime) { after++ },
+		HAService:  func(_ context.Context, what string) error { ha = append(ha, what); return nil },
+		Check:      note("check"), Restart: note("restart"), Reload: note("reload"), RestartMedia: note("media"), FirewallLoad: note("firewall"), RestartJournal: note("journal"),
+		LoSTSetup: note("lost"), MSRPSetup: note("msrp"), I3Setup: note("i3"), SIPRECSetup: note("siprec")}
+	if err := os.MkdirAll(filepath.Join(root, haFolder), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc/kamailio/dbtext"), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := deploy.SetMaintenance(root, 503); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.InstallFiles(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"etc/kamailio/kamailio.cfg", "etc/rtpengine/rtpengine.conf", "etc/osbc-ha-runtime/runtime.json"} {
+		if !fileExists(filepath.Join(root, f)) {
+			t.Errorf("%s is not there", f)
+		}
+	}
+	if len(touched) != 0 || after != 1 || len(ha) == 0 {
+		t.Errorf("touched %v, after %d, ha %v", touched, after, ha)
+	}
+	if code, err := deploy.ReadMaintenance(root); err != nil || code != 503 {
+		t.Errorf("the quiesce of the upgrade was lifted: %d %v", code, err)
+	}
+	a.Entitlements = nil
+	if err := a.InstallFiles(c); !errors.Is(err, render.ErrNotLicensed) {
+		t.Errorf("without a license: %v", err)
 	}
 }

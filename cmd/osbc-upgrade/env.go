@@ -48,7 +48,7 @@ type options struct {
 	DrainWait time.Duration
 	DropCalls bool // end the calls that are left when the wait is over; without it the upgrade stops
 	Run       upgrade.Run
-	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-render)
+	RunInput  upgrade.RunInput // for a program that reads its input from stdin (osbc-apply)
 	RPC       binrpc.RPC
 	HAOwner   func() (int, error)
 	Now       func() time.Time
@@ -148,15 +148,15 @@ func newEnv(o options) upgrade.Env {
 		if _, err := o.Run("osbc-settle"); err != nil {
 			return errors.New("the ownership, the folders or the units could not be put right")
 		}
+		// the packages were changed with systemd told nothing: without this everything comes up again with the units and drop-ins of the other release
+		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
+			return errors.New("systemd did not read the units again")
+		}
 		return nil
 	}
 	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
 	var helpers []string   // the services and sockets it started at the end
 	env.Restart = func() error {
-		// the packages were changed with systemd told nothing: without this the services come up again with the units and drop-ins of the other release
-		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
-			return errors.New("systemd did not read the units again")
-		}
 		// a unit that only the other release has still runs, with no file any more: it cannot be restarted, and would fail the restart of all the others
 		gone, err := goneUnits(o)
 		if err != nil {
@@ -219,19 +219,19 @@ func newEnv(o options) upgrade.Env {
 }
 
 // render installs the running configuration with the release that is installed now. The document is read from the store through its opened folder and handed
-// to the renderer on its standard input: the renderer never opens a path in the folder of the service user.
+// to osbc-apply on its standard input, which never opens a path in the folder of the service user. It is what a commit runs: the license of the host, the password of
+// the pair's database and the files of every helper are in what it writes.
 func render(o options) error {
 	doc, err := cfgstore.ReadRunningDocument(o.ConfigDir)
 	if err != nil {
 		return err
 	}
-	if _, err := o.RunInput("osbc-render", doc, "-config", "-", "-root", o.Root); err != nil {
+	if _, err := o.RunInput("osbc-apply", doc, "install-files", "-root", o.Root); err != nil {
 		return errors.New("the installed release does not accept the running configuration")
 	}
 	return nil
 }
 
-// activeUnits are the services of the SBC that run now (the one-shot setup units too: they apply the new binaries), in the order systemd lists them.
 // enabledUnits are the units the release starts at boot, for a host that is up already: the timers and paths to restart (their definition may be another one, and a new one is
 // started), and the sockets and services to start (nothing happens to one that runs or whose condition is not met). A service that runs once is not among them: it did
 // its work at the boot, or a timer or path starts it, and the recovery of an upgrade must not be started by one. A unit that an operator masked is left out.
@@ -265,6 +265,7 @@ func enabledUnits(o options) (again, start []string, err error) {
 	return again, start, nil
 }
 
+// activeUnits are the services of the SBC that run now (the one-shot setup units too: they apply the new binaries), in the order systemd lists them.
 func activeUnits(o options) ([]string, error) {
 	return listUnits(o, "active")
 }
