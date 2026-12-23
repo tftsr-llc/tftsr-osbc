@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
@@ -23,19 +24,21 @@ import (
 )
 
 type rig struct {
-	t       *testing.T
-	log     []string
-	outs    map[string]string // the answer of a command, by its first words
-	errs    map[string]error
-	cfg     string
-	stage   string
-	root    string
-	stdin   []byte
-	now     time.Time
-	out     strings.Builder
-	rpcErr  error
-	calls   int
-	partial map[string]string
+	t      *testing.T
+	log    []string
+	outs   map[string]string // the answer of a command, by its first words
+	errs   map[string]error
+	cfg    string
+	stage  string
+	root   string
+	stdin  []byte
+	now    time.Time
+	out    strings.Builder
+	rpcErr error
+	calls  int
+	// settingUp is how many calls more are listed and in no count
+	settingUp int
+	partial   map[string]string
 	// what systemd counts: the automatic restarts so far, and how often a service that cannot stay up is started again
 	restarts map[string]int
 	looping  map[string]time.Duration
@@ -97,6 +100,13 @@ func (r *rig) options(dropCalls bool) options {
 			}
 			if method == "stats.get_statistics" {
 				return []any{"dialog:active_dialogs = " + strconv.Itoa(r.calls), "dialog:early_dialogs = 0"}, nil
+			}
+			if method == "dlg.briefing" {
+				var out []any
+				for i := range r.calls + r.settingUp {
+					out = append(out, binrpc.Struct{{Name: "h_entry", Value: int64(1)}, {Name: "h_id", Value: int64(i + 1)}, {Name: "call-id", Value: "c" + strconv.Itoa(i)}})
+				}
+				return out, nil
 			}
 			return []any{"ok"}, nil
 		},
@@ -291,6 +301,11 @@ func TestCallsAreWaitedForAndOnlyDroppedWhenTheOperatorSaidSo(t *testing.T) {
 	if err := r.env(false).Drain(); err != nil {
 		t.Errorf("no calls: %v", err)
 	}
+	r = newEnvRig(t)
+	r.settingUp = 1 // sent to a trunk, no answer yet: in no count of the service
+	if err := r.env(false).Drain(); err == nil {
+		t.Error("a call that was being set up was dropped without being told to")
+	}
 }
 
 func TestTheConfigurationIsSavedAndPutBackThenRenderedByTheOldRelease(t *testing.T) {
@@ -379,11 +394,14 @@ func TestTheWaitForTheCallsCanBeStopped(t *testing.T) {
 func TestAStopDuringTheLastLookAtTheCallsCounts(t *testing.T) {
 	r := newEnvRig(t)
 	env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out, Sleep: func(time.Duration) {},
-		RPC: func(string, ...any) ([]any, error) {
+		RPC: func(method string, _ ...any) ([]any, error) {
 			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
+			if method == "dlg.briefing" {
+				return nil, nil
+			}
 			return []any{"dialog:active_dialogs = 0", "dialog:early_dialogs = 0"}, nil
 		}})
 	if err := env.Drain(); !errors.Is(err, errStopped) {

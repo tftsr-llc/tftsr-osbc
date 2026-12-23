@@ -497,6 +497,10 @@ route[FLOOD] {
 		return;
 {{- end}}
 	}
+	# A call attempt: a new call of a trusted source, counted once, before anything can refuse it. One counter with no name from the message in it. A counter
+	# that cannot be written changes nothing for the call: route[STAT_INC] has no way out of the script.
+	$var(sk) = "call_attempts";
+	route(STAT_INC);
 	# A call to an emergency number (911, emergency.numbers) from a trusted source: $var(g911) = 1 (docs/EMERGENCY.md, "A call to 911 is always routed").
 	route(GUARANTEE);
 {{- if .Emergency}}
@@ -4330,22 +4334,21 @@ func routes(c config.Config) string {
 	sort.Strings(enets)
 	sort.Strings(bound)
 	sort.Strings(ebound)
-	if len(singles)+len(esingles)+len(bound)+len(ebound) > 0 { // Kamailio refuses an empty event route
-		b.WriteString("\nevent_route[htable:mod-init] {\n")
-		for _, ip := range singles {
-			fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", ip)
-		}
-		for _, k := range bound {
-			fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", k)
-		}
-		for _, k := range ebound {
-			fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", k)
-		}
-		for _, ip := range esingles {
-			fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", ip)
-		}
-		b.WriteString("}\n")
+	// the count of call attempts is there before the first call: none yet is 0, not an unknown number
+	b.WriteString("\nevent_route[htable:mod-init] {\n\t$sht(stats=>call_attempts) = 0;\n")
+	for _, ip := range singles {
+		fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", ip)
 	}
+	for _, k := range bound {
+		fmt.Fprintf(&b, "\t$sht(trusted=>%s) = 1;\n", k)
+	}
+	for _, k := range ebound {
+		fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", k)
+	}
+	for _, ip := range esingles {
+		fmt.Fprintf(&b, "\t$sht(emergsrc=>%s) = 1;\n", ip)
+	}
+	b.WriteString("}\n")
 	b.WriteString("\n# $var(trusted) = 1 when the packet's source is a trunk address, in the allowed list, or an address a\n# trusted host name resolved to. Table lookups and subnet tests only: no resolver.\nroute[SRC_TRUSTED] {\n\t$var(trusted) = 0;\n")
 	b.WriteString(classTests(plan, trustVerdict))
 	b.WriteString("\tif ($sht(trusted=>$si) != $null) {\n\t\t$var(trusted) = 1;\n\t\treturn;\n\t}\n")

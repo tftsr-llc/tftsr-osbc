@@ -53,6 +53,9 @@ func (s *Server) InfluxMetrics(host string) []byte {
 	return s.collectMetrics(now).influx(host, now)
 }
 
+// callAttempts is the signalling service's counter of new calls (internal/render, route[FLOOD]): a metric of its own, not one of the events.
+const callAttempts = "call_attempts"
+
 // prom collects the metrics: families declared once with their samples, written as the text exposition format or as line protocol.
 type prom struct {
 	fams []*promFamily
@@ -64,6 +67,8 @@ type promFamily struct {
 	// ownStart says this process counts the counter from when it started; the others (the signalling service's, systemd's) start at a time this
 	// process does not know, and their points carry none.
 	ownStart bool
+	// readAt is when the counters were read, when that is not now (the signalling service's come with its published state); the history needs it for a rate.
+	readAt time.Time
 }
 
 type promSample struct {
@@ -96,6 +101,9 @@ func (p *prom) family(name, typ, help string) {
 
 // own marks the family declared last as a counter that this process counts.
 func (p *prom) own() { p.fams[len(p.fams)-1].ownStart = true }
+
+// read notes when the counters of the family declared last were read.
+func (p *prom) read(at time.Time) { p.fams[len(p.fams)-1].readAt = at }
 
 // sample adds one series to the family declared last. labels are name/value pairs.
 func (p *prom) sample(name string, v int64, labels ...string) {
@@ -357,9 +365,10 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 			}
 			if st.CountersOK {
 				p.family("osbc_signalling_events_total", "counter", "Counters of the signalling service (refused calls and the like), by kind; they restart from zero with the service.")
+				p.read(st.Time)
 				kinds := make([]string, 0, len(st.Counters))
 				for k := range st.Counters {
-					if isCaptureCounter(k) {
+					if isCaptureCounter(k) || k == callAttempts {
 						continue
 					}
 					kinds = append(kinds, k)
@@ -368,6 +377,11 @@ func (s *Server) collectMetrics(now time.Time) *prom {
 				for _, k := range kinds {
 					p.sample("osbc_signalling_events_total", st.Counters[k], "kind", k)
 				}
+			}
+			if n, ok := st.Counters[callAttempts]; ok && st.CountersOK {
+				p.family("osbc_call_attempts_total", "counter", "New calls from trunks and allowed sources, the refused ones too, retransmissions not; it restarts from zero with the signalling service.")
+				p.read(st.Time)
+				p.sample("osbc_call_attempts_total", n)
 			}
 			if st.CountersOK {
 				captureMetrics(&p, st.Counters)
