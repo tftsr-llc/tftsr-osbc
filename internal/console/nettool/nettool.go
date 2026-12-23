@@ -65,6 +65,15 @@ type tool struct {
 	out io.Writer
 	// pace is the time between two packets of a UDP scan, and wait how long an answer is waited for; the tests shorten both
 	pace, wait time.Duration
+	// dial is set by the tests in the place of a real connection.
+	dial func(ctx context.Context, address string) (net.Conn, error)
+}
+
+func (t *tool) connect(ctx context.Context, address string) (net.Conn, error) {
+	if t.dial != nil {
+		return t.dial(ctx, address)
+	}
+	return t.dialer("tcp").DialContext(ctx, "tcp", address)
 }
 
 func (t *tool) say(format string, a ...any) {

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -199,6 +200,27 @@ func TestScan(t *testing.T) {
 	start := time.Now()
 	if err := tl.scan(ctx); err == nil || time.Since(start) > time.Second {
 		t.Fatal("it goes on after the login has ended", err)
+	}
+}
+
+func TestAScanIsNoFlood(t *testing.T) {
+	var now, most, all atomic.Int32
+	tl, _ := newTool(Request{Host: "192.0.2.1", Ports: "1-50"})
+	tl.dial = func(context.Context, string) (net.Conn, error) {
+		n := now.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(700 * time.Millisecond)
+		now.Add(-1)
+		all.Add(1)
+		return nil, syscall.ECONNREFUSED
+	}
+	start := time.Now()
+	if err := tl.scan(t.Context()); err != nil || all.Load() != 50 {
+		t.Fatal(err, all.Load())
+	}
+	if most.Load() != 32 || time.Since(start) < 1100*time.Millisecond {
+		t.Errorf("%d connections at once, %s", most.Load(), time.Since(start))
 	}
 }
 

@@ -310,7 +310,7 @@ loop:
 			wg.Add(1)
 			go func() {
 				defer func() { <-slots; wg.Done() }()
-				c, err := t.dialer("tcp").DialContext(ctx, "tcp", net.JoinHostPort(h.String(), strconv.Itoa(p)))
+				c, err := t.connect(ctx, net.JoinHostPort(h.String(), strconv.Itoa(p)))
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
