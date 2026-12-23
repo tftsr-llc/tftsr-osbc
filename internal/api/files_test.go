@@ -480,3 +480,14 @@ func TestTheFilesOfTheServiceItselfAreRefusedWithAReason(t *testing.T) {
 		t.Errorf("the helper was asked: %v", f.got)
 	}
 }
+
+// A file that waits for the other one of its pair is not in place, and the answer and the audit log say so.
+func TestAPutThatWaitsForItsPairSaysSo(t *testing.T) {
+	h, f := filesHarness(t)
+	f.res = filesweb.Result{OK: true, Held: true, WaitsFor: []string{"s.key"}}
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("x"))}
+	r := h.do("PUT", "/v1/files/tls/s.crt", h.login("alice"), body)
+	if r.status != 200 || r.json(t)["waiting"] != true || !strings.Contains(string(r.body), "s.key") || !strings.Contains(h.auditText(), "waits_for") {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}

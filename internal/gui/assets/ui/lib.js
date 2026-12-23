@@ -1294,6 +1294,13 @@ export function uploadTarget(spec, current, chosen, suggested) {
   return { area: spec.area, name, path: `${dir}/${name}` };
 }
 
+// uploadedText is what the page says after an upload: in place, or kept aside until the other file of the pair the signalling service uses has come.
+export function uploadedText(path, body) {
+  const waits = body && body.waiting === true ? listOf(body.waits_for).map(n => plain(n, 100)).join(', ') : '';
+  if (waits === '') return { kind: 'good', text: `Uploaded to ${path}. Save the configuration to use it.` };
+  return { kind: 'warn', text: `Kept aside: this file does not match ${waits}, which the signalling service uses together with it, so it is not in use yet. Upload ${waits} too: both are then put in place together.` };
+}
+
 // What to say under a certificate field: until when it is valid, in words, and how worrying that is.
 export function certStatus(info, nowMs) {
   if (!info) return null;

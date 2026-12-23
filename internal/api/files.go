@@ -64,6 +64,13 @@ type HostInterface struct {
 	Addresses []string `json:"addresses,omitempty"`
 }
 
+// FilePutResponse says whether the file is in place. One that waits is kept aside and is not used: it does not match the other file of a pair the signalling service
+// uses, and is put in place with it when the files of WaitsFor have been put too.
+type FilePutResponse struct {
+	Waiting  bool     `json:"waiting"`
+	WaitsFor []string `json:"waits_for,omitempty"`
+}
+
 // HostInterfacesResponse lists them.
 type HostInterfacesResponse struct {
 	Interfaces []HostInterface `json:"interfaces"`
@@ -77,8 +84,8 @@ func (s *Server) filesRoutes() []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/v1/files", OperationID: "filestore.list", Summary: "The certificate, key and credential files of the host's folders, with the end date of each certificate",
 			Auth: AuthPermission, Permission: perm, Response: FilesResponse{}, Handler: s.filesList},
-		{Method: http.MethodPut, Path: "/v1/files/{area}/{name}", OperationID: "filestore.put", Summary: "Put a certificate, key or credential file in a folder of the host (tls or ha); an existing file of that name is replaced",
-			Auth: AuthPermission, Permission: perm, Request: FilePut{}, Status: http.StatusNoContent, Audited: true, MaxBody: int64(filesweb.MaxContent)*4/3 + 1024, Handler: s.filesPut},
+		{Method: http.MethodPut, Path: "/v1/files/{area}/{name}", OperationID: "filestore.put", Summary: "Put a certificate, key or credential file in a folder of the host (tls or ha); an existing file of that name is replaced. A certificate or key the signalling service uses is kept aside until the other file of its pair has come too, and both are then put in place",
+			Auth: AuthPermission, Permission: perm, Request: FilePut{}, Response: FilePutResponse{}, Audited: true, MaxBody: int64(filesweb.MaxContent)*4/3 + 1024, Handler: s.filesPut},
 		{Method: http.MethodDelete, Path: "/v1/files/{area}/{name}", OperationID: "filestore.remove", Summary: "Remove a file that no configuration names",
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.filesDelete},
 		{Method: http.MethodGet, Path: "/v1/host/bmc-guid", OperationID: "hostinfo.bmcguid", Summary: "The system GUID of this node's BMC (what the other node of a pair needs in ha.fence.system_guid)",
@@ -163,7 +170,8 @@ func (s *Server) filesPut(c *Call) (any, error) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the content is not base64")
 	}
 	c.Target(area + "/" + name)
-	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpPut, Area: area, Name: name, Content: raw}); err != nil {
+	res, err := s.askHelper(filesweb.Request{Op: filesweb.OpPut, Area: area, Name: name, Content: raw})
+	if err != nil {
 		return nil, err
 	}
 	if isCertificateName(area, name) {
@@ -173,7 +181,10 @@ func (s *Server) filesPut(c *Call) (any, error) {
 		c.Note("sha256", hex.EncodeToString(sum[:]))
 		c.Note("size", itoa(len(raw)))
 	}
-	return nil, nil
+	if res.Held {
+		c.Note("waits_for", strings.Join(res.WaitsFor, ","))
+	}
+	return FilePutResponse{Waiting: res.Held, WaitsFor: res.WaitsFor}, nil
 }
 
 func (s *Server) filesDelete(c *Call) (any, error) {

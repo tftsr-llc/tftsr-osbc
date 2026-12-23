@@ -51,7 +51,7 @@ func TestTheCertificatesNamedInTheTLSConfigurationAreReadForTheirEndDates(t *tes
 	dir := t.TempDir()
 	end := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	chain := append(pemCert(t, "sbc.example.org", end), pemCert(t, "Issuing CA", end.Add(5*365*24*time.Hour))...)
-	cfg := tlsCfg(t, dir, map[string][]byte{"sbc.crt": chain, "ca.pem": pemCert(t, "Carrier CA", end.Add(-10*24*time.Hour)), "sbc.key": []byte("not a certificate")},
+	cfg := tlsCfg(t, dir, map[string][]byte{"sbc.crt": chain, "ca.pem": pemCert(t, "Carrier CA", end.Add(-10*24*time.Hour)), "sbc.key": []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")},
 		"[server:192.0.2.10:5061]\nmethod = TLSv1.2+\ncertificate = "+filepath.Join(dir, "sbc.crt")+"\nprivate_key = "+filepath.Join(dir, "sbc.key")+"\nca_list = "+filepath.Join(dir, "ca.pem")+
 			"\n[server:default]\ncertificate = "+filepath.Join(dir, "sbc.crt")+"\n")
 	got, _ := ReadCerts(cfg, dir+"/")
@@ -69,7 +69,7 @@ func TestTheCertificatesNamedInTheTLSConfigurationAreReadForTheirEndDates(t *tes
 		t.Errorf("roles: %+v", got)
 	}
 	if len(byFile["sbc.key"]) != 0 {
-		t.Error("a private key file was read")
+		t.Error("a private key file is among the certificates")
 	}
 }
 
@@ -189,5 +189,50 @@ func TestTheStartDateOfACertificateIsPublishedToo(t *testing.T) {
 	got, _ := ReadCerts(cfg, dir+"/")
 	if len(got) != 1 || !got[0].NotBefore.Equal(end.Add(-365*24*time.Hour)) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAPairThatDoesNotMatchIsSaidSoBesideTheEndDate(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	cd, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cd})
+	for name, c := range map[string]struct {
+		files map[string][]byte
+		want  string
+	}{
+		"a pair":      {map[string][]byte{"s.crt": cert, "s.key": key}, ""},
+		"another key": {map[string][]byte{"s.crt": pemCert(t, "x", time.Now().Add(time.Hour)), "s.key": key}, PairMismatch},
+		"no key":      {map[string][]byte{"s.crt": cert}, PairNoKey},
+	} {
+		dir := t.TempDir()
+		cfg := tlsCfg(t, dir, c.files, "[server:any]\ncertificate = "+filepath.Join(dir, "s.crt")+"\nprivate_key = "+filepath.Join(dir, "s.key")+"\n")
+		got, err := ReadCerts(cfg, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var words []string
+		dates := 0
+		for _, g := range got {
+			if g.Error != "" {
+				words = append(words, g.Error)
+			} else {
+				dates++
+			}
+		}
+		if strings.Join(words, ",") != c.want || dates != 1 {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }

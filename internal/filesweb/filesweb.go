@@ -131,6 +131,8 @@ type FileInfo struct {
 	NotAfter    *time.Time `json:"not_after,omitempty"`
 	Certs       int        `json:"certs,omitempty"`
 	Fingerprint string     `json:"fingerprint,omitempty"`
+	// Waiting says that another file was uploaded under this name and is kept aside until the rest of its pair has come (putPaired).
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // Result is the helper's answer.
@@ -141,6 +143,9 @@ type Result struct {
 	Files []FileInfo `json:"files,omitempty"`
 	GUID  string     `json:"guid,omitempty"`
 	UUID  string     `json:"uuid,omitempty"`
+	// Held says that the file that was put is kept aside and not in place, and WaitsFor which files of its pair are missing (putPaired).
+	Held     bool     `json:"held,omitempty"`
+	WaitsFor []string `json:"waits_for,omitempty"`
 }
 
 func newID() (string, error) {
@@ -291,6 +296,8 @@ type Env struct {
 	Owner int
 	// Areas maps an area to its folder.
 	Areas map[string]string
+	// TLSConfig is the TLS profile of the signalling service: a certificate and a key it uses are replaced together. Empty means none is used.
+	TLSConfig string
 	// GUID reads the system GUID of this node's BMC.
 	GUID func() (string, error)
 	// Ops, when not nil, is the only operations this helper takes (the one that reads a BMC over the network takes nothing else).
@@ -348,7 +355,8 @@ func Handle(dir string, env Env) error {
 	}
 	switch req.Op {
 	case OpPut:
-		rerr = put(env, req)
+		res.WaitsFor, rerr = put(env, req)
+		res.Held = len(res.WaitsFor) > 0
 	case OpDelete:
 		rerr = remove(env, req)
 	case OpList:
@@ -591,31 +599,31 @@ func checkKey(content []byte) error {
 	return nil
 }
 
-func put(env Env, req Request) error {
+func put(env Env, req Request) (waits []string, err error) {
 	if !nameOK(req.Area, req.Name) {
-		return errors.New("the file name is not one this area takes")
+		return nil, errors.New("the file name is not one this area takes")
 	}
 	kind := kindOf(req.Area, req.Name)
 	if err := check(kind, req.Content); err != nil {
-		return err
+		return nil, err
 	}
 	dir, uid, gid, err := areaDir(env, req.Area)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := guardStart(env, req.Area, dir, req.Name); err != nil {
-		return err
+		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
 	sweepTemp(root, env.Now)
 	if fi, err := root.Lstat(req.Name); err == nil && !fi.Mode().IsRegular() {
-		return errors.New("that name is not a plain file in the folder: it is not replaced")
+		return nil, errors.New("that name is not a plain file in the folder: it is not replaced")
 	} else if err != nil && countFiles(root) >= MaxFilesPerArea {
-		return fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
+		return nil, fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
 	}
 	mode := os.FileMode(0o640)
 	if req.Area != AreaTLS && req.Area != AreaSSO {
@@ -624,7 +632,15 @@ func put(env Env, req Request) error {
 	if req.Area == AreaChannels {
 		uid = env.Owner // the service reads these files, and refuses ones that are not its own or that others can read
 	}
-	return writeIn(root, req.Name, req.Content, uid, gid, mode)
+	write := func(name string, content []byte) error { return writeIn(root, name, content, uid, gid, mode) }
+	if req.Area == AreaTLS {
+		pairs, err := pairsIn(env, dir)
+		if err != nil {
+			return nil, err
+		}
+		return putPaired(root, pairs, req.Name, req.Content, write)
+	}
+	return nil, write(req.Name, req.Content)
 }
 
 // writeIn writes a file in a folder: a temporary file with the owner and mode, then a rename over the name, so that a reader sees the old file or the new one.
@@ -701,6 +717,7 @@ func remove(env Env, req Request) error {
 	if err != nil || !fi.Mode().IsRegular() {
 		return errors.New("there is no such file")
 	}
+	_ = root.Remove(heldPrefix + req.Name)
 	return root.Remove(req.Name)
 }
 
@@ -734,7 +751,7 @@ func list(env Env) ([]FileInfo, error) {
 			if err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
-			info := FileInfo{Area: area, Name: e.Name(), Size: fi.Size(), Modified: fi.ModTime().UTC(), Kind: kindOf(area, e.Name())}
+			info := FileInfo{Area: area, Name: e.Name(), Size: fi.Size(), Modified: fi.ModTime().UTC(), Kind: kindOf(area, e.Name()), Waiting: isHeld(root, e.Name())}
 			if info.Kind == KindCertificate && fi.Size() <= MaxContent {
 				if b, err := readSmall(root, e.Name(), MaxContent); err == nil {
 					if cs, err := parseCerts(b); err == nil {
