@@ -143,6 +143,7 @@ func takeover(args []string, stdout, stderr io.Writer, e env) int {
 	if *confirm != ha.TakeoverPhrase {
 		return fail("not done: the phrase is %q", ha.TakeoverPhrase)
 	}
+	asked := e.now()
 	if err := e.takeover(context.Background(), *ctlSocket, uid); err != nil {
 		var refused *ha.SyncRefused
 		if errors.As(err, &refused) {
@@ -158,7 +159,8 @@ func takeover(args []string, stdout, stderr io.Writer, e env) int {
 		case ns.Role == "active":
 			_, _ = fmt.Fprintln(stdout, "This node is the active node now.")
 			return 0
-		case ns.Pair != nil && ns.Pair.Takeover != nil && ns.Pair.Takeover.State == "failed":
+		case ns.Pair != nil && ns.Pair.Takeover != nil && ns.Pair.Takeover.State == "failed" && ns.Pair.Takeover.Since != nil && !ns.Pair.Takeover.Since.Before(asked):
+			// one that ended before this request is in the file until the service writes it again
 			return fail("not done: %s", ns.Pair.Takeover.Reason)
 		}
 	}

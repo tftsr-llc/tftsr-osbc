@@ -4,7 +4,7 @@
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, takeoverFailedAt, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -67,7 +67,8 @@ function takeoverSection(ctx, ha, body) {
         inflight = true;
         go.disabled = true;
         const here = stillHere(ctx);
-        let a = null;
+        let a = null, before = null;
+        try { before = takeoverFailedAt((await refreshNow(ctx) || {}).body); } catch { /* not known */ }
         try { a = await ctx.api('POST', '/v1/ha/takeover', {}, { confirm: phrase.value }); } catch { /* said below */ }
         inflight = false;
         if (!here()) return;
@@ -78,7 +79,7 @@ function takeoverSection(ctx, ha, body) {
           if (!here()) return;
           const r = await refreshNow(ctx);
           if (!here()) return;
-          const p = takeoverProgress(plan, r && r.body);
+          const p = takeoverProgress(plan, r && r.body, before);
           if (p.done) { box.replaceChildren(notice(p.level, p.text)); go.disabled = p.level === 'good'; return; }
         }
         go.disabled = false;

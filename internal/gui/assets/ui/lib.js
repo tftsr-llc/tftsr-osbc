@@ -981,11 +981,17 @@ export function takeoverPlan(ha) {
   };
 }
 
-// How a takeover that was asked ends, read from the answers of /v1/overview.
-export function takeoverProgress(plan, o) {
+// When the last takeover that failed ended (null: none did). It is read right before a new one is asked, so that its end is not taken for the end of the new one.
+export function takeoverFailedAt(o) {
+  const tk = isObj(o) && isObj(o.ha) && isObj(o.ha.takeover) ? o.ha.takeover : null;
+  return tk && tk.state === 'failed' && typeof tk.since === 'string' ? tk.since : null;
+}
+
+// How a takeover that was asked ends, read from the answers of /v1/overview; `before` is takeoverFailedAt from before it was asked.
+export function takeoverProgress(plan, o, before = null) {
   const ha = isObj(o) && isObj(o.ha) && o.ha.configured === true ? o.ha : null;
   if (ha && roleWord(ha.role) === 'ACTIVE') return { done: true, level: 'good', text: `${plan.me} is the active node now. Keep ${plan.other} off until it is repaired; when it comes back it joins as the standby.` };
-  if (ha && isObj(ha.takeover) && ha.takeover.state === 'failed') return { done: true, level: 'error', text: `${plan.me} did not take over: ${plain(ha.takeover.reason, 300) || 'the reason is not known'}.` };
+  if (ha && isObj(ha.takeover) && ha.takeover.state === 'failed' && (before === null || takeoverFailedAt(o) !== before)) return { done: true, level: 'error', text: `${plan.me} did not take over: ${plain(ha.takeover.reason, 300) || 'the reason is not known'}.` };
   return { done: false, level: 'info', text: `Asked. ${plan.me} listens for ${plan.other} once more, and then takes over…` };
 }
 

@@ -15,7 +15,10 @@ import (
 )
 
 func TestTheTakeoverOnTheHost(t *testing.T) {
-	failed := &ha.PairStatus{Takeover: &ha.PairTakeover{State: "failed", Reason: "node 1 was heard, so it is not powered off"}}
+	start := time.Unix(1_800_000_000, 0)
+	before, after := start.Add(-time.Second), start.Add(time.Second)
+	old := &ha.PairStatus{Takeover: &ha.PairTakeover{State: "failed", Since: &before, Reason: "of an earlier request"}}
+	failed := &ha.PairStatus{Takeover: &ha.PairTakeover{State: "failed", Since: &after, Reason: "node 1 was heard, so it is not powered off"}}
 	waiting := &ha.PairStatus{Takeover: &ha.PairTakeover{State: "in_progress"}}
 	for name, c := range map[string]struct {
 		euid  int
@@ -35,11 +38,11 @@ func TestTheTakeoverOnTheHost(t *testing.T) {
 		"refused":              {args: []string{"-confirm", ha.TakeoverPhrase}, err: &ha.SyncRefused{Reason: "node 1 is heard"}, code: 1, asked: 1, want: "not done: node 1 is heard"},
 		"no service":           {args: []string{"-confirm", ha.TakeoverPhrase}, err: errors.New("no such file"), code: 1, asked: 1, want: "is osbc-ha.service active?"},
 		"the other was heard":  {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: waiting}, {Role: "standby", Pair: failed}}, code: 1, asked: 1, want: "node 1 was heard"},
+		"one failed before":    {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: old}, {Role: "standby", Pair: waiting}, {Role: "active"}}, asked: 1, want: "active node now"},
 		"nothing comes of it":  {args: []string{"-confirm", ha.TakeoverPhrase}, then: []ha.NodeStatus{{Role: "standby", Pair: waiting}}, code: 1, asked: 1, want: "journalctl -u osbc-ha"},
 		"an argument too many": {args: []string{"now"}, code: 2, want: "usage"},
 	} {
-		now, asked := time.Unix(1_800_000_000, 0), 0
-		start := now
+		now, asked := start, 0
 		var out bytes.Buffer
 		code := run(append([]string{"takeover"}, c.args...), &out, &out, env{
 			now: func() time.Time { return now }, uidOf: func(string) (int, error) { return 990, nil }, euid: func() int { return c.euid }, stdin: strings.NewReader(c.in),
