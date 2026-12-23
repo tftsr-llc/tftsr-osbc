@@ -363,8 +363,13 @@ func (e *Env) note(ev audit.Event) {
 
 func (e *Env) lock(name string) (func(), error) {
 	dir := e.path("/run/osbc-console")
-	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // systemd made it with the socket
-		return nil, err
+	if _, err := os.Lstat(dir); err != nil { // the socket is in it, and osbcadmin has to reach that
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the files in it are root's alone
+			return nil, err
+		}
+		if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // whatever the umask is
+			return nil, err
+		}
 	}
 	f, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // names of this package
 	if err != nil {

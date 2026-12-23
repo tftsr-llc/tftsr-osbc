@@ -16,6 +16,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/host"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/nettool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 )
 
 func main() {
@@ -36,6 +37,18 @@ func run(args []string) error {
 		return serve(ctx)
 	case len(args) == 1 && args[0] == "sync-keys" && root:
 		return host.NewEnv().SyncKeys()
+	case len(args) == 1 && args[0] == "lockdown" && root: // by osbc-settle
+		return host.NewEnv().StartLockdown(ctx, os.Stdout)
+	case len(args) == 2 && args[0] == "lockdown" && args[1] == "now" && root: // by its unit
+		return host.NewEnv().Lockdown(ctx, false, os.Stdout)
+	case len(args) == 2 && args[0] == "lockdown" && args[1] == "image" && root: // by the build of the appliance
+		return host.NewEnv().Lockdown(ctx, true, os.Stdout)
+	case len(args) == 1 && args[0] == "seed" && root:
+		nics, err := installer.FindNICs()
+		if err != nil {
+			return err
+		}
+		return host.NewEnv().Seed(ctx, nics, os.Stdout)
 	case len(args) == 1 && args[0] == "net" && !root:
 		q, err := nettool.Read(os.Stdin)
 		if err != nil {

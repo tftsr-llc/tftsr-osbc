@@ -87,7 +87,7 @@ func newMachine(t *testing.T) *machine {
 		}
 		return ctx.Err()
 	}
-	for _, d := range []string{"/etc/osbc-console", "/etc/osbc-api", "/etc/osbc/tls", "/etc/osbc-license", "/etc/osbc-ha", "/run", "/root", noticesDir + "/osbc"} {
+	for _, d := range []string{"/etc/osbc-console", "/var/lib/osbc-console", "/etc/osbc-api", "/etc/osbc/tls", "/etc/osbc-license", "/etc/osbc-ha", "/run", "/root", noticesDir + "/osbc"} {
 		if err := os.MkdirAll(m.path(d), 0o700); err != nil {
 			t.Fatal(err)
 		}

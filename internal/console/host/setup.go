@@ -45,6 +45,9 @@ func setup(ctx context.Context, j *job) error {
 	if err := (installer.Env{Target: j.Root, Chown: j.chownPath}).Settings(a); err != nil {
 		return err
 	}
+	if err := j.dropSeedNetwork(); err != nil { // the links of the SBC take the place of what the hypervisor gave
+		return err
+	}
 	if a.SSHKey != "" { // the keys the machine was started with stay
 		if err := j.writeAdminKeys(AdminKeyLines(a.SSHKey + "\n" + adminLines(old))); err != nil {
 			return err

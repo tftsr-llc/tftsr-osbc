@@ -23,6 +23,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
@@ -32,7 +33,7 @@ import (
 var programs = map[string]string{
 	"systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl", "ip": "/usr/sbin/ip", "ss": "/usr/sbin/ss", "nft": "/usr/sbin/nft", "df": "/usr/bin/df",
 	"chronyc": "/usr/bin/chronyc", "hwclock": "/usr/sbin/hwclock", "lsblk": "/usr/bin/lsblk", "mount": "/usr/bin/mount", "umount": "/usr/bin/umount",
-	"chpasswd": "/usr/sbin/chpasswd", "osbc-api": "/usr/sbin/osbc-api", "osbc-apply": "/usr/sbin/osbc-apply", "osbc-audit": "/usr/sbin/osbc-audit", "osbc-ha": "/usr/sbin/osbc-ha",
+	"chpasswd": "/usr/sbin/chpasswd", "usermod": "/usr/sbin/usermod", "sshd": "/usr/sbin/sshd", "sysctl": "/usr/sbin/sysctl", "restorecon": "/usr/sbin/restorecon", "osbc-console": console.Program, "osbc-api": "/usr/sbin/osbc-api", "osbc-apply": "/usr/sbin/osbc-apply", "osbc-audit": "/usr/sbin/osbc-audit", "osbc-ha": "/usr/sbin/osbc-ha",
 	"osbc-license": "/usr/sbin/osbc-license", "osbc-logdisk": "/usr/sbin/osbc-logdisk", "osbc-maint": "/usr/sbin/osbc-maint", "osbc-upgrade": "/usr/sbin/osbc-upgrade",
 	"helper": Helper,
 }
@@ -51,6 +52,8 @@ type Proc struct {
 	NetRaw bool
 	// Actor is the person, for the records the program writes itself.
 	Actor string
+	// Env are more variables (this package's own, never an operator's).
+	Env []string
 	// File is given to it as descriptor 3.
 	File *os.File
 	// Limit ends it (0: ten minutes).
@@ -154,6 +157,7 @@ func run(ctx context.Context, p Proc) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, p.Args...) //nolint:gosec // a program of the list, with arguments made by this package from checked values
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C", "HOME=/", "TERM=dumb", "SYSTEMD_PAGER=", "SYSTEMD_COLORS=0"}
+	cmd.Env = append(cmd.Env, p.Env...)
 	if p.Actor != "" {
 		cmd.Env = append(cmd.Env, "SUDO_USER="+p.Actor)
 	}
