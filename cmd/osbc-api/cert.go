@@ -59,7 +59,7 @@ func certCommand(args []string, stdout, stderr io.Writer, usage func() int) int 
 	uid := os.Geteuid()
 	var service *account // who has to read what root installs
 	if uid == 0 {        // root works for the service, which refuses a key that is not its own
-		a, err := accountOf(serviceUser)
+		a, err := accountOfService()
 		if err != nil {
 			return fail(err)
 		}
@@ -207,6 +207,9 @@ type account struct {
 	uid  int
 	gids []int
 }
+
+// accountOfService is a variable for the tests: a machine that builds the SBC does not have its user.
+var accountOfService = func() (account, error) { return accountOf(serviceUser) }
 
 func accountOf(name string) (account, error) {
 	u, err := user.Lookup(name)
