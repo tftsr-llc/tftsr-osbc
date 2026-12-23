@@ -416,7 +416,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(osbc_calls_up{instance=~\"$instance\"})",
+          "expr": "sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0))",
           "legendFormat": "",
           "instant": true
         }

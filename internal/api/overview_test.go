@@ -124,3 +124,31 @@ func TestOverviewLeavesOutACallCountThatIsOld(t *testing.T) {
 		t.Errorf("a count listed ten minutes ago is not the calls that are up: %v", j["calls"])
 	}
 }
+
+// The overview says "drained" when the maintenance does, and not because no call is counted: one may be being set up, or its media still flow.
+func TestTheOverviewIsDrainedWhenTheMaintenanceSaysSo(t *testing.T) {
+	r := newMaintRig(t)
+	get := func() any {
+		t.Helper()
+		return r.do("GET", "/v1/overview", r.login("vera"), nil).json(t)["drained"]
+	}
+	if got := get(); got != nil {
+		t.Errorf("a node in service is said to be drained or not: %v", got)
+	}
+	if err := r.sbc.Quiesce(503); err != nil {
+		t.Fatal(err)
+	}
+	r.sbc.published(0)
+	if got := get(); got != true {
+		t.Errorf("no call left: %v", got)
+	}
+	r.sbc.st.Dialogs.Listed = 1
+	if got := get(); got != false {
+		t.Errorf("a call being set up: %v", got)
+	}
+	r.sbc.published(0)
+	r.sbc.st.Ports.Used = 2
+	if got := get(); got != false {
+		t.Errorf("media still flow: %v", got)
+	}
+}

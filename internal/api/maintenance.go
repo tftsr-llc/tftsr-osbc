@@ -139,7 +139,7 @@ func (s *Server) maintenanceForce(c *Call) (any, error) {
 		return nil, errf(http.StatusUnprocessableEntity, "invalid", "this ends every call that is up, emergency calls included: confirm must be %q", forceConfirmation)
 	}
 	if r, err := s.report(); err == nil && r.Calls != nil {
-		c.Note("calls", strconv.Itoa(*r.Calls)) // as last counted
+		c.Note("calls", strconv.Itoa(*r.Calls+r.Unsettled)) // as last counted, the ones being set up too: they are ended as well
 	}
 	return s.maintain(c, m, m.Helper.Force)
 }

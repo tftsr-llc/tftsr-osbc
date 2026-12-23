@@ -344,7 +344,10 @@ type Report struct {
 	Code  int        `json:"code,omitempty"`
 	Since *time.Time `json:"since,omitempty"`
 	// Calls is the number of calls that are up, absent when it is not known (a count made before the quiesce does not count).
-	Calls     *int       `json:"calls,omitempty"`
+	Calls *int `json:"calls,omitempty"`
+	// Unsettled is how many dialogs more the service lists: calls being set up, which are in no count yet, and calls that ended some seconds ago. A drain waits for
+	// them too.
+	Unsettled int        `json:"unsettled,omitempty"`
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// Detail says why the state is not the one an operator may be waiting for.
 	Detail string `json:"detail,omitempty"`
@@ -364,8 +367,8 @@ func Evaluate(rec Record, st *sigstatus.Status) Report {
 	}
 	r.CheckedAt = &st.Time
 	if d := st.Dialogs; d != nil && !d.Time.Before(from) {
-		n := max(d.Count, d.Listed) // a call being set up is listed and in no count
-		r.Calls = &n
+		n := d.Count // the number the dashboard shows
+		r.Calls, r.Unsettled = &n, max(0, d.Listed-d.Count)
 	}
 	if st.Maintenance == nil {
 		if rec.Code != 0 && st.Kamailio.Active {
@@ -379,7 +382,7 @@ func Evaluate(rec Record, st *sigstatus.Status) Report {
 		if rec.Code == 0 {
 			r.Code = running
 		}
-	case running != 0 && r.Calls != nil && *r.Calls == 0:
+	case running != 0 && r.Calls != nil && *r.Calls == 0 && r.Unsettled == 0:
 		r.State, r.Detail = drained(st)
 	}
 	return r

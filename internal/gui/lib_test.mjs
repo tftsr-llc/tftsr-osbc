@@ -216,6 +216,8 @@ test('the state of maintenance is said in words, and a count that is not known i
   assert.match(maintenanceText({ state: 'quiescing', code: 503 }), /not known/i);
   assert.match(maintenanceText({ state: 'drained', code: 503, calls: 0 }), /no calls/i);
   assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 1 }), /1 call\b/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 0, unsettled: 1 }), /no calls are up, and 1 is being set up or has just ended/);
+  assert.match(maintenanceText({ state: 'quiescing', code: 503, calls: 2, unsettled: 3 }), /2 calls are still up, and 3 are being set up or have just ended/);
   assert.match(maintenanceText({ state: 'unknown', detail: 'x\u001by' }), /x y/);
   assert.equal(maintenanceText(null), '');
   assert.match(maintenanceText({ state: 'something new' }), /something new/);
@@ -769,10 +771,11 @@ test('events between two polls are said in words', () => {
 });
 
 test('a quiesce is told when it starts, drains and ends', () => {
-  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined });
+  const q = (calls, quiesced = true) => ({ ha: HA({ this_node: { taking_calls: quiesced ? 'no' : 'yes', quiesced } }), calls, taking_calls: quiesced ? 'no' : 'yes', refusing_code: quiesced ? 503 : undefined, drained: quiesced ? calls === 0 : undefined });
   const t = (a, b) => pairEvents(a, b).map(e => e.text);
   assert.deepEqual(t(q(3, false), q(3)), ['This node is quiesced: it refuses new calls with 503, 3 calls still up']);
   assert.deepEqual(t(q(3), q(0)), ['Draining finished: no calls are up']);
+  assert.deepEqual(t(q(3), { ...q(0), drained: false }), [], 'a call is still being set up');
   assert.deepEqual(t(q(0), q(0, false)), ['This node takes new calls again']);
   assert.deepEqual(t(q(3), q(2)), [], 'a count that moves is not an event');
   assert.deepEqual(pairEvents({ calls: 1, taking_calls: 'yes' }, { calls: 1, taking_calls: 'no', refusing_code: 503 }).map(e => e.text), ['This node is quiesced: it refuses new calls with 503, 1 call still up'], 'no pair needed');
@@ -780,8 +783,14 @@ test('a quiesce is told when it starts, drains and ends', () => {
 
 test('the quiesce status is read from the overview and the maintenance report', () => {
   assert.deepEqual(quiesceStatus({ calls: 4, taking_calls: 'no', refusing_code: 503 }, null), { kind: 'draining', code: 503, calls: 4, text: 'QUIESCED: refusing new calls with 503. 4 calls are still up and drain; they are not cut.' });
-  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).kind, 'drained');
-  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486 }, null).text, /Drained.*no calls are up/);
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486, drained: true }, null).kind, 'drained');
+  assert.match(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 486, drained: true }, null).text, /Drained.*no calls are up/);
+  for (const drained of [false, undefined, 'yes']) { // no call is counted, and the service does not say it is drained: a call may be being set up
+    const q = quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 503, drained }, null);
+    assert.equal(q.kind, 'draining');
+    assert.match(q.text, /not drained yet/);
+  }
+  assert.equal(quiesceStatus({ calls: 0, taking_calls: 'no', refusing_code: 503 }, { state: 'drained', code: 503 }).kind, 'drained', 'the maintenance report says so');
   assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, null).kind, 'off');
   assert.equal(quiesceStatus({ calls: 1, taking_calls: 'yes' }, { state: 'quiescing', code: 503 }).kind, 'draining', 'the maintenance report counts');
   assert.equal(quiesceStatus({ taking_calls: 'no', refusing_code: 503 }, null).kind, 'quiesced', 'calls not known');
@@ -795,6 +804,7 @@ test('a standby that takes no calls is as it should be, and an active node that 
   assert.equal(pairStrip(sb, 'h').level, 'ok');
   assert.deepEqual(pairStrip(sb, 'h').flags, []);
   assert.equal(nodeLines(sb, 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'none');
+  assert.equal(nodeLines(sb, 3).mine.rows.find(r => r.label === 'Calls up').value, "3 (copies of the active node's)", 'the calls of a pair are not counted twice');
   assert.equal(nodeLines(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 0).mine.rows.find(r => r.label === 'Takes new calls').level, 'warn');
   assert.ok(pairStrip(HA({ this_node: { taking_calls: 'no', quiesced: false } }), 'h').flags.some(f => /not taking/.test(f.text)));
 });

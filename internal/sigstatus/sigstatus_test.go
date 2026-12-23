@@ -460,3 +460,30 @@ func TestTheCallsUpAreTheServicesOwnCountAndNotTheListedEndedDialogs(t *testing.
 		t.Errorf("%v %v", err, old.Up)
 	}
 }
+
+// CallsLeft is what a wait for the last call may believe: a call that was sent to a trunk and has no answer yet is listed, and is in neither count of the service.
+func TestTheCallsLeftHaveTheOnesBeingSetUp(t *testing.T) {
+	for name, c := range map[string]struct {
+		listed []string
+		count  int
+		want   int
+	}{
+		"none":                       {nil, 0, 0},
+		"calls up":                   {[]string{"a@x", "b@x"}, 2, 2},
+		"one being set up":           {[]string{"a@x"}, 0, 1},
+		"calls up that are not read": {nil, 3, 3},
+	} {
+		if n, err := CallsLeft(fakeRPC(c.listed, c.count)); err != nil || n != c.want {
+			t.Errorf("%s: %d %v, want %d", name, n, err, c.want)
+		}
+	}
+	noList := func(method string, args ...any) ([]any, error) {
+		if method == "dlg.briefing" {
+			return nil, errors.New("no list")
+		}
+		return fakeRPC(nil, 0)(method, args...)
+	}
+	if n, err := CallsLeft(noList); err == nil {
+		t.Errorf("a listing that failed was taken for no call: %d", n)
+	}
+}

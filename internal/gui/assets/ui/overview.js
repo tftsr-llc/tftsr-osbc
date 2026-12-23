@@ -21,7 +21,7 @@ export function nodeCard(o) {
   const d = overviewDiagram(o);
   const calls = h('div', { class: `calls ${d.takingCalls === false ? (d.role === 'standby' ? 'unknown' : 'bad') : d.takingCalls === true ? 'ok' : 'unknown'}` },
     h('div', { class: 'big' }, d.calls === null ? '—' : String(d.calls)),
-    h('div', null, d.calls === 1 ? 'call up' : 'calls up'),
+    h('div', null, d.calls === 1 ? 'call up' : 'calls up', d.role === 'standby' && d.calls > 0 ? ' on the active node (copied here)' : ''),
     h('div', { class: 'sub' }, d.takingCalls === true ? 'taking new calls' : d.takingCalls === false ? (d.refusingCode === null ? (d.role === 'standby' ? 'standby: not taking new calls' : 'refusing new calls') : `refusing new calls with ${d.refusingCode}`) : 'whether it takes calls is not known'));
   const flow = h('div', { class: 'flow', 'aria-label': 'Path of a call through this node' },
     h('div', { class: 'tile edge' }, 'Callers and trunks'), h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→'),

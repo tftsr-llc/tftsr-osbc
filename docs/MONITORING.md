@@ -51,7 +51,7 @@ scrape_configs:
 | `osbc_signalling_up` | gauge | | 1 while the signalling service runs |
 | `osbc_signalling_restarts_total` | counter | | restarts systemd made of the signalling service |
 | `osbc_media_relay_up` | gauge | | 1 while the media relay of this host runs (only when there is one) |
-| `osbc_calls_up` | gauge | | calls that are up, from the last listing of the dialogs (left out while that listing is older than 90 s) |
+| `osbc_calls_up` | gauge | | calls that are up, from the last listing of the dialogs (left out while that listing is older than 90 s). The standby of a pair has a copy of each call of the active node: a sum over both nodes must leave it out, `sum(osbc_calls_up unless on (job, instance) (osbc_ha_active == 0))`, as the prebuilt dashboards do |
 | `osbc_signalling_quiesced` | gauge | | 1 while the signalling service refuses new calls (a quiesce), 0 while it takes them (left out when not known) |
 | `osbc_signalling_memory_used_percent` | gauge | | the share of the signalling service's shared memory in use; at 100 calls fail (left out when it could not be read) |
 | `osbc_media_relay_ports_used_percent` | gauge | | the share of the media relay's ports that are bound (left out when it could not be read, and on a host whose relay is elsewhere) |

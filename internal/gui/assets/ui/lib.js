@@ -239,7 +239,7 @@ export function validCallId(id) {
 // The report of the maintenance helper as a sentence. A count that is not known is said to be unknown, never shown as zero.
 export function maintenanceText(r) {
   if (!r || typeof r !== 'object') return '';
-  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) : 'how many calls are up is not known';
+  const calls = typeof r.calls === 'number' ? (r.calls === 0 ? 'no calls are up' : `${r.calls} ${r.calls === 1 ? 'call is' : 'calls are'} still up`) + (Number.isInteger(r.unsettled) && r.unsettled > 0 ? `, and ${r.unsettled} ${r.unsettled === 1 ? 'is being set up or has' : 'are being set up or have'} just ended` : '') : 'how many calls are up is not known';
   let text;
   switch (r.state) {
     case 'in-service': text = 'In service: the SBC is taking calls.'; break;
@@ -909,7 +909,7 @@ export function nodeLines(ha, calls) {
     banner,
     mine: { title: 'This node', rows: [
       { label: 'Role', value: rw, level: roleLevel(rw) }, takes(mine.taking_calls, rw), quiet(mine.quiesced),
-      { label: 'Calls up', value: callsText, level: 'none' },
+      { label: 'Calls up', value: rw === 'STANDBY' && callsText !== 'not known' && calls > 0 ? `${callsText} (copies of the active node's)` : callsText, level: 'none' },
       { label: 'Holds the service address', value: holds || 'not known', level: holds === 'yes' ? 'ok' : holds === null ? 'unknown' : 'none' },
     ] },
     peer: { title: 'Peer', rows: [
@@ -1025,7 +1025,11 @@ export function quiesceStatus(o, m) {
   if (!quiesced) return { kind: o.taking_calls === 'yes' || o.taking_calls === 'no' ? 'off' : 'unknown', code: null, calls, text: '' };
   const refuse = code === null ? 'refusing new calls' : `refusing new calls with ${code}`;
   if (calls === null) return { kind: 'quiesced', code, calls, text: `QUIESCED: ${refuse}. How many calls are up is not known.` };
-  if (calls === 0) return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+  if (calls === 0) {
+    // no call counted is not yet the end: only the service, which looks at the calls being set up and at the media too, says it is drained
+    if (o.drained === true || rep.state === 'drained') return { kind: 'drained', code, calls, text: `Drained: ${refuse} and no calls are up.` };
+    return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. No calls are counted, but the node is not drained yet: a call may still be being set up or ending, or its media still flow.` };
+  }
   return { kind: 'draining', code, calls, text: `QUIESCED: ${refuse}. ${calls} ${calls === 1 ? 'call is still up and drains; it is' : 'calls are still up and drain; they are'} not cut.` };
 }
 

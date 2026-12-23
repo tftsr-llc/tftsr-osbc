@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 
@@ -116,7 +117,10 @@ type OverviewResponse struct {
 	// TakingCalls is yes, no, or unknown (the state of the quiesce is not published, or the signalling service is not known to run).
 	TakingCalls string `json:"taking_calls"`
 	// RefusingCode is the answer new calls get while the node is quiesced; absent when it takes calls (or that is not known).
-	RefusingCode  *int          `json:"refusing_code,omitempty"`
+	RefusingCode *int `json:"refusing_code,omitempty"`
+	// Drained says, while the node is quiesced, whether the last call has ended (as GET /v1/maintenance decides it: no call counted is not enough); absent when it
+	// takes calls or that is not known.
+	Drained       *bool         `json:"drained,omitempty"`
 	MemoryPercent *int          `json:"memory_percent,omitempty"`
 	PortsPercent  *int          `json:"ports_percent,omitempty"`
 	HA            HAView        `json:"ha"`
@@ -170,6 +174,12 @@ func (s *Server) overview(*Call) (any, error) {
 				p := st.Ports.Percent
 				out.PortsPercent = &p
 			}
+		}
+	}
+	if out.RefusingCode != nil && s.deps.Maintenance != nil {
+		if r, err := s.report(); err == nil {
+			d := r.State == maint.Drained
+			out.Drained = &d
 		}
 	}
 	if s.deps.Role != nil {
