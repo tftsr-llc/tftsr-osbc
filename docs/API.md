@@ -243,7 +243,7 @@ verifying the log each read the whole log, so they are limited to one run a seco
 (`Retry-After`: 900 for a lock, 2 for too many logins at once, 60 for more than 60 in a minute from one address, 1 or 5 for the audit reads). Times that are stored or compared after a restart (a user's dates, the end of a session or a token) are wall-clock times without a monotonic reading; the windows of locks, rates and budgets keep it, so a wall clock that steps cannot stretch or cut them. An access list that contains a wide IPv6 range (down to /32) lets whoever holds many /64s of it fill the per-address counters and be refused as a group until they empty; keep the list to the management network.
 
 **The listener.** A connection from outside the access list is closed as soon as it is accepted, before any TLS handshake; at most 256
-are open at once and 16 from one address (an IPv6 address by its /64); only HTTP/1.1 is spoken (no multiplexed streams); and a request from outside the list is refused again at the HTTP layer.
+are open at once and 16 from one address (an IPv6 address by its /64), the listener on the management address of a pair included (one limit for both); only HTTP/1.1 is spoken (no multiplexed streams); and a request from outside the list is refused again at the HTTP layer.
 `-allow` refuses a network wider than /8 (IPv4) or /32 (IPv6), and `-listen` must be an address of the host (never a wildcard, in any
 spelling, nor a name). On a stop the service waits up to 30 s for the requests still running before it closes the stores.
 
