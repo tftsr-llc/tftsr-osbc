@@ -61,7 +61,7 @@ var Groups = []struct{ Name, What string }{
 	{"license", "the license"}, {"ha", "the pair of nodes"}, {"certificate", "the certificate of the web interface"}, {"user", "the users of the web interface"},
 	{"config", "the configuration of the SBC"}, {"backup", "an encrypted backup on a USB medium"}, {"network", "repair when the web interface cannot be reached"},
 	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"},
-	{"support", "a bundle for the support"}, {"console", "the password and the SSH keys of osbcadmin"},
+	{"support", "a bundle for the support"}, {"console", "the password, the SSH keys and the keyboard of osbcadmin"},
 }
 
 func p(name, kind string) Param { return Param{Name: name, Kind: kind} }
@@ -169,6 +169,8 @@ var Table = []*Command{
 	{Name: "support bundle", Help: "write the state, the logs and the configuration to a USB medium, without passwords and keys", Perm: adminOnly},
 
 	{Name: "console password", Help: "change the password of osbcadmin on the local console", Perm: adminOnly, Asks: AskNewPassword},
+	{Name: "console keyboard list", Help: "the keyboard layouts there are, and the one in use", Perm: adminOnly},
+	{Name: "console keyboard set", Params: ps(p("layout", "layout")), Help: "change the layout of the keyboard of this machine", Perm: adminOnly, Warning: "A password typed on this keyboard may come out differently from now on."},
 	{Name: "console key list", Help: "the SSH keys of osbcadmin", Perm: adminOnly},
 	{Name: "console key add", Help: "add an SSH key of osbcadmin: paste one public key", Perm: adminOnly, Paste: true},
 	{Name: "console key remove", Params: ps(p("number", "index")), Help: "remove an SSH key of osbcadmin", Perm: adminOnly, Warning: "Whoever has only this key can no longer log in."},

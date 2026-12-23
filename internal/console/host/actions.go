@@ -126,10 +126,12 @@ func init() {
 
 		"support bundle": {do: supportBundle, lock: lockChange},
 
-		"console password":   {do: consolePassword, lock: lockChange},
-		"console key list":   {do: consoleKeyList},
-		"console key add":    {do: consoleKeyAdd, lock: lockChange},
-		"console key remove": {do: consoleKeyRemove, lock: lockChange},
+		"console password":      {do: consolePassword, lock: lockChange},
+		"console keyboard list": {do: keyboardList},
+		"console keyboard set":  {do: keyboardSet, lock: lockChange},
+		"console key list":      {do: consoleKeyList},
+		"console key add":       {do: consoleKeyAdd, lock: lockChange},
+		"console key remove":    {do: consoleKeyRemove, lock: lockChange},
 
 		"restart":  {do: tool("systemctl", "--no-block", "reboot"), first: true},
 		"poweroff": {do: tool("systemctl", "--no-block", "poweroff"), first: true},

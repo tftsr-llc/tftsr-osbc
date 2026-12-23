@@ -45,6 +45,11 @@ func setup(ctx context.Context, j *job) error {
 	if err := (installer.Env{Target: j.Root, Chown: j.chownPath}).Settings(a); err != nil {
 		return err
 	}
+	if b, err := j.readFile(apiConf, 64<<10); err == nil {
+		if err := j.writeIssue(string(b)); err != nil {
+			return err
+		}
+	}
 	if err := j.dropSeedNetwork(); err != nil { // the links of the SBC take the place of what the hypervisor gave
 		return err
 	}

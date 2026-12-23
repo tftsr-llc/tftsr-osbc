@@ -311,6 +311,7 @@ var kinds = map[string]kind{
 	"trunk":     match(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, "the name of a trunk"),
 	"disk":      match(`^(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2})$`, "the name of a disk, like sdb: see logdisk list"),
 	"file":      match(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9_-]{1,32}){0,4}$`, "the name of a file in the top folder of the medium: letters, digits, '.', '_' and '-'"),
+	"layout":    match(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, "a keyboard layout: see console keyboard list"),
 	"notice":    match(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$`, "a name from the list"),
 	"protocol":  oneOf("the protocol", "tcp", "udp", "icmp"),
 	"transport": oneOf("the transport", "udp", "tcp", "tls"),

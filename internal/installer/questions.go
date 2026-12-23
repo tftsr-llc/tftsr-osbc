@@ -44,6 +44,7 @@ type NIC struct {
 type Host struct {
 	Disks []Disk
 	NICs  []NIC
+	setup bool // a system that is installed already: no disk is asked for
 }
 
 // Answers is what the operator chose. Password is a secret: it is in no other field, and String does not show it.
@@ -125,7 +126,7 @@ func questions(c *Console, h Host) (a Answers, err error) {
 	}); err != nil {
 		return a, err
 	}
-	if h.Disks != nil {
+	if !h.setup { // the installation always asks: it must never go on without a disk
 		if a.Disk, err = whichDisk(c, h.Disks); err != nil {
 			return a, err
 		}
@@ -193,7 +194,7 @@ func questions(c *Console, h Host) (a Answers, err error) {
 		a.Password = p
 		break
 	}
-	c.Say("\nSSH is for the user osbcadmin, with a key only. The key can be left out: the console and the web interface still work.")
+	c.Say("\nSSH opens the console of the SBC, with a key only. The key can be left out here and added later: in the web interface, page Users and tokens, for each user, or on the console with console key add.")
 	a.SSHKey, err = ask(c, "SSH public key (one line, or empty)", publicKey)
 	return a, err
 }

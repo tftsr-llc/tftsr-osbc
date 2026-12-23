@@ -23,7 +23,7 @@ func AskSetup(c *Console, nics []NIC) (Answers, error) {
 		return Answers{}, errors.New("this machine has no network port that the SBC knows")
 	}
 	for {
-		a, err := questions(c, Host{NICs: nics})
+		a, err := questions(c, Host{NICs: nics, setup: true})
 		if err != nil {
 			return Answers{}, err
 		}
@@ -44,6 +44,11 @@ func AskSetup(c *Console, nics []NIC) (Answers, error) {
 			return Answers{}, errors.New("the set-up was cancelled: nothing was changed")
 		}
 	}
+}
+
+// Issue is what the screen of the SBC shows above the login; the login program puts the host name in the place of \n. when says how sure the address is.
+func Issue(listen, when string) string {
+	return "\nOSBC Session Border Controller\nHost name       \\n\nWeb interface   https://" + listen + " (" + when + ")\n\n"
 }
 
 // Check judges answers that come from another program as if they had been typed here, and gives the configuration they make.

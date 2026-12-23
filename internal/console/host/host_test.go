@@ -742,6 +742,9 @@ func TestTheAddressOfTheWebInterface(t *testing.T) {
 	if out, code := m.line(t, "network web-allow 10.9.0.0/16,198.51.100.7/32"); code != 0 || !strings.Contains(m.get(t, apiConf), "-allow 10.9.0.0/16,198.51.100.7/32\n") {
 		t.Fatal(out)
 	}
+	if s := m.get(t, "/etc/issue"); !strings.Contains(s, "https://10.9.0.5:443 (as of ") || !strings.Contains(s, "Host name       \\n\n") || strings.Contains(s, "TEST") {
+		t.Fatalf("the screen above the login: %q", s)
+	}
 	before := m.get(t, apiConf)
 	m.say = func(p Proc) (string, error) {
 		if p.Prog == "systemctl" && p.Args[0] == "restart" {
@@ -751,6 +754,34 @@ func TestTheAddressOfTheWebInterface(t *testing.T) {
 	}
 	if _, code := m.line(t, "network web-address 192.0.2.99"); code != exitFailed || m.get(t, apiConf) != before {
 		t.Fatal("settings the service does not start with stay")
+	}
+}
+
+func TestTheKeyboard(t *testing.T) {
+	m := newMachine(t)
+	m.put(t, keymapDir+"/xkb/de.map.gz", "")
+	m.put(t, keymapDir+"/i386/qwerty/us.map.gz", "")
+	m.put(t, keymapDir+"/mac/all/mac-de.map.gz", "")
+	m.put(t, vconsole, "FONT=eurlatgr\nKEYMAP=\"us\"\n")
+	if out, code := m.line(t, "console keyboard list"); code != 0 || !strings.Contains(out, "In use: us") || !strings.Contains(out, "de  us") || strings.Contains(out, "mac") {
+		t.Fatal(out)
+	}
+	if out, code := m.line(t, "console keyboard set de confirm"); code != 0 || m.get(t, vconsole) != "FONT=eurlatgr\nKEYMAP=de\n" {
+		t.Fatal(out, m.get(t, vconsole))
+	}
+	for _, bad := range []string{"xx", "../../../etc/passwd", "-h", "mac-de", "de;sh"} {
+		if _, code := m.line(t, "console keyboard set "+bad+" confirm"); code == 0 {
+			t.Errorf("taken: %s", bad)
+		}
+	}
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "systemctl" {
+			return "", errExit
+		}
+		return "", nil
+	}
+	if _, code := m.line(t, "console keyboard set us confirm"); code == 0 || m.get(t, vconsole) != "FONT=eurlatgr\nKEYMAP=de\n" {
+		t.Error("a layout that cannot be loaded stays")
 	}
 }
 

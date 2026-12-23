@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 )
 
 // The configuration belongs to the management service: osbc-api config does the work as that user, with the store, the checks and the audit records of the service, while the
@@ -140,8 +141,24 @@ func (j *job) changeAPI(ctx context.Context, set map[string]string) error {
 		_ = j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"restart", "osbc-api.service"}, Out: j.out, Limit: 20 * time.Minute})
 		return errors.New("the web interface did not start with this: its settings are the earlier ones again")
 	}
+	if err := j.writeIssue(s); err != nil {
+		return err
+	}
 	j.say("The web interface is restarted. Check that its certificate names the address: certificate check")
 	return nil
+}
+
+// writeIssue puts the address of the web interface on the screen above the login. conf is the settings of the web interface.
+func (j *job) writeIssue(conf string) error {
+	m := listenRe.FindStringSubmatch(conf)
+	if m == nil {
+		return nil
+	}
+	text := installer.Issue(m[2], "as of "+j.Now().UTC().Format("2006-01-02"))
+	if j.exists(TestMarker) {
+		text += "*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n"
+	}
+	return j.writeFile("/etc/issue", []byte(text), 0o644, "")
 }
 
 // ---- the certificate of the web interface --------------------------------------------------------
