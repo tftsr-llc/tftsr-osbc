@@ -205,6 +205,33 @@ func Restore(root string, snap render.Files) error {
 	return first
 }
 
+// Replace writes one file that is installed already, and nothing else. A file that is not there is refused: to add one is a change of the set.
+func Replace(root, name, content string) error {
+	t, ok := targets[name]
+	if !ok || t.once {
+		return fmt.Errorf("deploy: %q is not a file that can be replaced", name)
+	}
+	dest := filepath.Join(root, t.path)
+	if _, err := os.Lstat(dest); err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	if _, err := ensureDirs(root, filepath.ToSlash(filepath.Dir(t.path))); err != nil {
+		return err
+	}
+	if same(root, dest, name, content) {
+		return nil
+	}
+	tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
+	if err != nil {
+		return err
+	}
+	if err := rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("deploy: %w", err)
+	}
+	return nil
+}
+
 // order lists every target, kamailio.cfg last: it is the file a reload reads first, and everything it
 // includes is already in place by then. It is derived from targets, so a target cannot be required and
 // checked yet never written.
