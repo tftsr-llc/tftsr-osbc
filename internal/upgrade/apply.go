@@ -43,6 +43,7 @@ type Env struct {
 	Resolve       func(path string) (string, error)
 	Free          func(dir string) (uint64, error) // bytes free for the state folder
 	Lock          func() (unlock func(), err error)
+	Frozen        func() bool
 	Freeze        func(on bool) error // no configuration change from the start until the node is upgraded or back (internal/freeze)
 	Quiesce       func() error        // refuses new calls; refuses the active node of a pair (decision 5)
 	Drain         func() error        // waits for calls to end, up to a limit
@@ -279,6 +280,9 @@ func finish(env Env, version string) error {
 	return rotErr
 }
 
+// ErrOnlyStarted says that an upgrade was interrupted before it changed anything: the configuration is not frozen any more, and there is nothing else to recover.
+var ErrOnlyStarted = errors.New("upgrade: it was interrupted before anything was installed; the configuration can be changed again (resume the node if it is still quiesced)")
+
 // Recover finishes or undoes an upgrade that did not end (a power loss, a rollback that failed): after the new release was found healthy it is kept and the
 // node resumed; before that the way back is taken.
 func Recover(keys []ed25519.PublicKey, env Env) error {
@@ -290,17 +294,21 @@ func Recover(keys []ed25519.PublicKey, env Env) error {
 	if err := stateFolderOK(env.StageRoot); err != nil {
 		return err
 	}
+	defer unfreeze(env) // a journal that cannot be read keeps the configuration frozen
 	j, err := readJournal(env.StageRoot)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			if env.Frozen() {
+				env.Audit("upgrade-start-undone")
+				return ErrOnlyStarted
+			}
 			return errors.New("upgrade: there is no unfinished upgrade")
 		}
 		return err
 	}
-	if err := env.Freeze(true); err != nil { // the file of it is gone after a power loss; the recovery matters more
+	if err := env.Freeze(true); err != nil { // it is frozen already, unless somebody took the file away; the recovery matters more
 		env.Audit("freeze-failed")
 	}
-	defer unfreeze(env)
 	env.Audit("upgrade-recover", "phase="+j.Phase, "to="+j.To, "manifest="+j.Manifest)
 	if j.Phase == "healthy" {
 		return finish(env, j.To)

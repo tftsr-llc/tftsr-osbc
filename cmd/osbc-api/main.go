@@ -307,7 +307,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	defer cdrs.close()
 	cdrs.logf = func(f string, a ...any) { _, _ = fmt.Fprintf(stderr, f+"\n", a...) }
 	cdrs.start(ctx, cdrMaintainEvery)
-	gate := freeze.New(buildinfo.Version, func() bool { return freeze.FileThere(freeze.File) }, time.Now)
+	gate := freeze.New(buildinfo.Version, func() bool { return freeze.FileThere(freeze.File) }, time.Now, filepath.Join(*state, "peer-release.json"))
 	cs.SetFrozen(func(paired bool) bool { return gate.State(paired).Frozen })
 	replConds := replicationOffConds(cs.Running)
 	if *haUser != "" {

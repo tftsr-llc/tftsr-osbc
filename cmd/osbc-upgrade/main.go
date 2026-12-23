@@ -8,6 +8,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -129,7 +130,12 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return 0
 	case "recover":
 		signal.Ignore(syscall.SIGHUP)
-		if err := upgrade.Recover(trusted, h.newEnv(stateDir, 0, false)); err != nil {
+		err := upgrade.Recover(trusted, h.newEnv(stateDir, 0, false))
+		if errors.Is(err, upgrade.ErrOnlyStarted) {
+			_, _ = fmt.Fprintln(stdout, "osbc-upgrade:", err)
+			return 0
+		}
+		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 			return 1
 		}

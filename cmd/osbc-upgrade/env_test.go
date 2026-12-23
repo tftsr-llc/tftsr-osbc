@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -285,7 +286,7 @@ func TestEveryEventIsOneCleanLineWithEveryValueQuoted(t *testing.T) {
 // The file the management service looks at is made and taken away, each as often as it is asked.
 func TestTheConfigurationIsFrozenByAFile(t *testing.T) {
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "run"), 0o755); err != nil { //nolint:gosec // as on a host
+	if err := os.MkdirAll(filepath.Join(root, "var/lib"), 0o755); err != nil { //nolint:gosec // as on a host
 		t.Fatal(err)
 	}
 	env := newEnv(options{Root: root, Out: io.Discard})
@@ -303,5 +304,27 @@ func TestTheConfigurationIsFrozenByAFile(t *testing.T) {
 	}
 	if err := newEnv(options{Root: filepath.Join(root, "none"), Out: io.Discard}).Freeze(true); err == nil {
 		t.Error("a file that cannot be made is an error")
+	}
+}
+
+// Stopped while it waits for the calls, the upgrade ends in the ordinary way (the node is resumed), also when it was told to end the calls that are left.
+func TestTheWaitForTheCallsCanBeStopped(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		r := newEnvRig(t)
+		r.calls = 3
+		env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, DropCalls: drop, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out,
+			RPC: func(string, ...any) ([]any, error) {
+				return []any{"dialog:active_dialogs = 3", "dialog:early_dialogs = 0"}, nil
+			},
+			Sleep: func(d time.Duration) {
+				r.now = r.now.Add(d)
+				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}})
+		if err := env.Drain(); err == nil || !strings.Contains(err.Error(), "stopped") {
+			t.Errorf("drop %v: %v", drop, err)
+		}
 	}
 }

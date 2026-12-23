@@ -5,7 +5,9 @@
 package freeze
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -13,9 +15,9 @@ import (
 )
 
 const (
-	// File is there while osbc-upgrade changes this node, and after an upgrade that did not end. Root makes it; everyone may look.
-	// (Not in /run/osbc-upgrade: that folder is of osbc-upgrade-web.service, private and gone when it stops.)
-	File = "/run/osbc-upgrading"
+	// File is there while osbc-upgrade changes this node, and after an upgrade that did not end. Root makes it; everyone may look. It outlives a power loss, so that
+	// the node is frozen from the boot on until the recovery has done its work.
+	File = "/var/lib/osbc-upgrading"
 	// Lift is how long an administrator lifts the freeze for: a change is several requests, and one that goes wrong must be put right.
 	Lift = time.Hour
 )
@@ -43,6 +45,7 @@ type Gate struct {
 	own       string
 	upgrading func() bool // this node is being upgraded
 	now       func() time.Time
+	file      string // what was heard, for the next start
 
 	mu            sync.Mutex
 	peer          string
@@ -51,9 +54,43 @@ type Gate struct {
 	liftedBy      string
 }
 
-// New makes the gate of a node that runs the release own.
-func New(own string, upgrading func() bool, now func() time.Time) *Gate {
-	return &Gate{own: own, upgrading: upgrading, now: now}
+// heard is what is kept of the other node.
+type heard struct {
+	Release   string `json:"release"`
+	Upgrading bool   `json:"upgrading"`
+}
+
+// New makes the gate of a node that runs the release own. What it hears of the other node is kept in file: a service that starts again while the other node is
+// away, or is upgraded itself, still knows it. With an empty name, or a file that cannot be used, it is known until the service ends.
+func New(own string, upgrading func() bool, now func() time.Time, file string) *Gate {
+	g := &Gate{own: own, upgrading: upgrading, now: now, file: file}
+	var h heard
+	if b, err := os.ReadFile(file); err == nil && len(b) < 1024 && json.Unmarshal(b, &h) == nil { //nolint:gosec // a file of the service's own state folder
+		g.peerUpgrading = h.Upgrading
+		if buildinfo.IsRelease(h.Release) {
+			g.peer = h.Release
+		}
+	}
+	return g
+}
+
+// keep writes what was heard. It is best effort: the gate goes on with what it has in memory. The caller holds g.mu.
+func (g *Gate) keep() {
+	if g.file == "" {
+		return
+	}
+	b, err := json.Marshal(heard{g.peer, g.peerUpgrading})
+	if err != nil {
+		return
+	}
+	f, err := os.CreateTemp(filepath.Dir(g.file), ".peer-*")
+	if err != nil {
+		return
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err != nil || cerr != nil || os.Rename(f.Name(), g.file) != nil {
+		_ = os.Remove(f.Name())
+	}
 }
 
 // FileThere says whether the file of an upgrade is there. A file that cannot be looked at for another reason than that it is not there counts as there.
@@ -65,14 +102,21 @@ func FileThere(path string) bool {
 // Own is the release of this node and whether it is being upgraded, for the other node.
 func (g *Gate) Own() (release string, upgrading bool) { return g.own, g.upgrading() }
 
-// Heard notes what the other node said of itself. What is not a release (a node of before this, a development build) changes nothing known of its release: a node
-// that is not reached any more has not changed its release either.
+// Heard notes what the other node said of itself. No release at all is a node of before this, and changes nothing known; a development build has none, and what was
+// known of the node before is wrong then. A node that is not reached any more has not changed its release.
 func (g *Gate) Heard(release string, upgrading bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	was := heard{g.peer, g.peerUpgrading}
 	g.peerUpgrading = upgrading
-	if buildinfo.IsRelease(release) {
+	switch {
+	case buildinfo.IsRelease(release):
 		g.peer = release
+	case release != "":
+		g.peer = ""
+	}
+	if was != (heard{g.peer, g.peerUpgrading}) {
+		g.keep()
 	}
 }
 

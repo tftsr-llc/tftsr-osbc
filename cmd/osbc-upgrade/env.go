@@ -8,10 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
@@ -64,6 +66,7 @@ func newEnv(o options) upgrade.Env {
 	env.Resolve = filepath.EvalSymlinks
 	env.Free = upgrade.FreeBytes
 	env.Lock = func() (func(), error) { return upgrade.FlockFile(filepath.Join(o.StageRoot, "lock")) }
+	env.Frozen = func() bool { return freeze.FileThere(filepath.Join(o.Root, freeze.File)) }
 	env.Freeze = func(on bool) error {
 		p := filepath.Join(o.Root, freeze.File)
 		if !on {
@@ -86,7 +89,16 @@ func newEnv(o options) upgrade.Env {
 		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
 	}
 	env.Drain = func() error {
+		// this can take hours, and nothing is installed yet: whoever stops it here gets the node back as it was
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(stop)
 		count := func() (int, error) {
+			select {
+			case <-stop:
+				return 0, errors.New("the upgrade was stopped")
+			default:
+			}
 			if out, err := o.Run("systemctl", "show", "kamailio", "-p", "ActiveState"); err == nil {
 				if s := strings.TrimSpace(string(out)); s == "ActiveState=inactive" || s == "ActiveState=failed" {
 					return 0, nil // nothing runs: there are no calls

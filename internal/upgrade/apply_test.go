@@ -145,6 +145,7 @@ func (h *host) env() Env {
 		Resolve:   func(p string) (string, error) { return p, nil },
 		Free:      func(string) (uint64, error) { return h.free, nil },
 		Lock:      func() (func(), error) { h.locked++; return func() { h.locked-- }, nil },
+		Frozen:    func() bool { return h.frozen },
 		Freeze:    func(on bool) error { h.frozen = on; return h.fail["freeze"] },
 		Quiesce:   func() error { h.note("quiesce"); return h.fail["quiesce"] },
 		Drain:     func() error { h.note("drain"); return h.fail["drain"] },
@@ -534,6 +535,25 @@ func TestARollbackThatFailsLeavesTheNodeQuiescedAndTheJournalForRecovery(t *test
 	}
 	if err := Recover(h.keys(), h.env()); err == nil {
 		t.Error("recovery with nothing to recover from was taken")
+	}
+}
+
+// Killed while it waited for calls to end: nothing was installed and there is no journal, and the configuration must not stay frozen for ever.
+func TestAnUpgradeKilledBeforeItInstalledAnythingIsClearedByTheRecovery(t *testing.T) {
+	h := newHost(t)
+	h.frozen = true
+	if err := Recover(h.keys(), h.env()); !errors.Is(err, ErrOnlyStarted) || h.frozen {
+		t.Errorf("%v, frozen %v", err, h.frozen)
+	}
+	if err := Recover(h.keys(), h.env()); err == nil || errors.Is(err, ErrOnlyStarted) {
+		t.Errorf("nothing to recover: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(h.stage, journalFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.frozen = true
+	if err := Recover(h.keys(), h.env()); err == nil || !h.frozen {
+		t.Errorf("a journal that cannot be read: %v, frozen %v", err, h.frozen)
 	}
 }
 

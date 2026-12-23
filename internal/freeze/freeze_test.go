@@ -17,7 +17,7 @@ type node struct {
 
 func newNode(own string, paired bool) *node {
 	n := &node{paired: paired, now: time.Unix(1_800_000_000, 0)}
-	n.Gate = New(own, func() bool { return n.upgrading }, func() time.Time { return n.now })
+	n.Gate = New(own, func() bool { return n.upgrading }, func() time.Time { return n.now }, "")
 	return n
 }
 
@@ -69,6 +69,9 @@ func TestWhatIsNoReleaseFreezesNothing(t *testing.T) {
 	n.Heard("1.3.0", false)
 	n.Heard("", false)
 	n.want(t, "a release that was known stays known", true, Releases)
+	n.Heard("dev", false)
+	n.want(t, "the other node runs a development build now", false, "")
+	n.Heard("1.3.0", false)
 	n.paired = false
 	n.want(t, "no pair any more", false, "")
 	if n.State(n.paired).Peer != "" {
@@ -101,4 +104,34 @@ func TestTheFileOfAnUpgrade(t *testing.T) {
 	if !FileThere(p) {
 		t.Error("it is there")
 	}
+}
+
+func TestWhatWasHeardOutlivesTheService(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "peer.json")
+	start := func() *Gate {
+		return New("1.2.0", func() bool { return false }, time.Now, file)
+	}
+	g := start()
+	g.Heard("1.2.0", true)
+	if st := start().State(true); !st.Frozen || st.Reason != PeerNode {
+		t.Errorf("the other node was being upgraded: %+v", st)
+	}
+	g.Heard("1.3.0", false)
+	g.LiftFor("alice")
+	if st := start().State(true); !st.Frozen || st.Reason != Releases || st.Peer != "1.3.0" {
+		t.Errorf("the other node ran another release, and a lifting does not outlive the service: %+v", st)
+	}
+	g.Heard("1.2.0", false)
+	if st := start().State(true); st.Frozen {
+		t.Errorf("both run the same: %+v", st)
+	}
+	for _, bad := range []string{"", "{", `{"release":"<b>","upgrading":false}`, `[]`} {
+		if err := os.WriteFile(file, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st := start().State(true); st.Frozen || st.Peer != "" {
+			t.Errorf("%q: %+v", bad, st)
+		}
+	}
+	New("1.2.0", func() bool { return false }, time.Now, filepath.Join(file, "none")).Heard("1.3.0", false) // no place to write: it goes on
 }

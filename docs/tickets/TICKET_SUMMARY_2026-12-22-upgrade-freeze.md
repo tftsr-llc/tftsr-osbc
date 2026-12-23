@@ -16,7 +16,7 @@ The two nodes of a pair are upgraded one after the other and can run different r
 ## Work Implemented
 
 - `internal/freeze`: what a node knows of the two upgrades, and the lifting.
-- `internal/upgrade`, `cmd/osbc-upgrade`: the file `/run/osbc-upgrading` around an upgrade and a recovery.
+- `internal/upgrade`, `cmd/osbc-upgrade`: the file `/var/lib/osbc-upgrading` around an upgrade and a recovery; an upgrade can be stopped while it waits for the calls, and the node is resumed.
 - `internal/cfgstore`: the refusal; the answers of the standby tell its release and whether it is being upgraded. `internal/replica` hears them.
 - `internal/api/freeze.go`: `GET /v1/config/freeze`, `POST /v1/config/freeze/lift`; the banner on the Configuration page.
 - Docs: `UPGRADE.md`, `MAINTENANCE.md`, `API.md`, `ROADMAP.md`.

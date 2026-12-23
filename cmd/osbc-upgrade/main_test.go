@@ -164,7 +164,7 @@ func shipped(t *testing.T, name string) string {
 func TestTheImageShipsTheToolAndTheRecoveryUnit(t *testing.T) {
 	unit := shipped(t, "osbc-upgrade-recover.service")
 	for _, want := range []string{
-		"ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal\n", "ExecStart=/usr/sbin/osbc-upgrade recover\n", "Type=oneshot\n", "IPAddressDeny=any\n",
+		"ConditionPathExists=|/var/lib/osbc-upgrade/upgrade.journal\n", "ConditionPathExists=|/var/lib/osbc-upgrading\n", "ExecStart=/usr/sbin/osbc-upgrade recover\n", "Type=oneshot\n", "IPAddressDeny=any\n",
 		"UMask=0077\n", "WantedBy=multi-user.target\n", "After=local-fs.target kamailio.service rtpengine.service osbc-ha.service\n",
 	} {
 		if !strings.Contains(unit, want) {
