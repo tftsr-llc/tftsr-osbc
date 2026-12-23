@@ -85,13 +85,15 @@ RTPENGINE_VERSION := 26.3.1.5
 rtpengine-rpm: $(PREREQ_IMAGES)
 	@sh packaging/rtpengine/rpm-current.sh $(RTPENGINE_VERSION) || { sh packaging/rtpengine/build.sh $(PLATFORM_ARG) $(NETWORK_ARG) --build-arg ROCKY_IMAGE=$(ROCKY_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) --build-arg RTPENGINE_SRC_IMAGE=$(RTPENGINE_SRC_IMAGE_USED) $(RPMS_ARGS) && sh packaging/rtpengine/rpm-current.sh record; }
 
-sbc-image: kamailio-image rtpengine-rpm
-	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
+RELEASE_ARGS = $(if $(OSBC_VERSION),--build-arg OSBC_RELEASE=1 --build-arg OSBC_VERSION=$(OSBC_VERSION) --build-arg OSBC_RELEASE_DATE=$(OSBC_RELEASE_DATE))
 
-# The package osbc alone, into packaging/osbc/out (the image has the same one installed). A release: make osbc-rpm OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD
+sbc-image: kamailio-image rtpengine-rpm
+	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) $(RELEASE_ARGS) -t osbc-sbc:dev --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
+
+# The package osbc alone, into packaging/osbc/out. The image has the same one installed. A release, of either: OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD
 osbc-rpm: kamailio-image rtpengine-rpm
 	rm -f packaging/osbc/out/*.rpm
-	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) --target osbc-rpm-export --output type=local,dest=packaging/osbc/out $(if $(OSBC_VERSION),--build-arg OSBC_RELEASE=1 --build-arg OSBC_VERSION=$(OSBC_VERSION) --build-arg OSBC_RELEASE_DATE=$(OSBC_RELEASE_DATE)) --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
+	docker build -q $(PLATFORM_ARG) $(NETWORK_ARG) --target osbc-rpm-export --output type=local,dest=packaging/osbc/out $(RELEASE_ARGS) --build-arg RTPENGINE_VERSION=$(RTPENGINE_VERSION) --build-arg GO_IMAGE=$(GO_IMAGE_USED) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) $(MODULES_ARG) -f packaging/sbc/Containerfile .
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.

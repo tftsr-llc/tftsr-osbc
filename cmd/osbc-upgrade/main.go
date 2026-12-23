@@ -39,7 +39,7 @@ const (
 // programs are the only programs this tool runs, by absolute path: nothing is found through PATH.
 var programs = map[string]string{
 	"rpm": "/usr/bin/rpm", "env": "/usr/bin/env", "dnf": "/usr/bin/dnf", "systemctl": "/usr/bin/systemctl",
-	"kamcmd": "/usr/sbin/kamcmd", "kamailio": "/usr/sbin/kamailio", "osbc-render": "/usr/sbin/osbc-render",
+	"kamcmd": "/usr/sbin/kamcmd", "kamailio": "/usr/sbin/kamailio", "osbc-render": "/usr/sbin/osbc-render", "osbc-settle": "/usr/libexec/osbc-settle",
 }
 
 // host is what this run knows of the host.

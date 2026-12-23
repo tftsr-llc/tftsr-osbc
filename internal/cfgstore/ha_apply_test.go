@@ -363,7 +363,7 @@ func TestTheApplierCanWriteTheDatabasesFolderAndTheImageMakesItTheInstallers(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\nown /etc/valkey valkey 0750 valkey\n", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
+	for _, want := range []string{"\nown /etc/valkey valkey 0750 valkey 0644\n", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}

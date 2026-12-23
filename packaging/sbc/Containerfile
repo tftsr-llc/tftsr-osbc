@@ -79,6 +79,7 @@ COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
 RUN set -eu; \
+    if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "a build with OSBC_VERSION is a release build (OSBC_RELEASE=1): its package would not have the version of its programs" >&2; exit 1; fi; \
     version=0.0.0; release=0.dev; \
     if [ "$OSBC_RELEASE" = 1 ]; then version="$OSBC_VERSION"; release=1; fi; \
     printf '%s' "$version" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; \

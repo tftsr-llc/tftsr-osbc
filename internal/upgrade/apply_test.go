@@ -60,13 +60,38 @@ func repoVersions(t *testing.T, repo string) map[string]string {
 	return out
 }
 
+// release is every package an upgrade moves, at the versions given.
+func release(osbc, kamailio, relay string) map[string]string {
+	return map[string]string{"osbc": osbc, "kamailio": kamailio, "kamailio-tls": kamailio, "kamailio-http_client": kamailio, "ngcp-rtpengine": relay, "ngcp-rtpengine-kmod-src": relay}
+}
+
+// carry makes the packages the whole content of the medium, and signs it.
+func (r *rig) carry(t *testing.T, versions map[string]string) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(r.root, "repo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(r.root, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	r.m.Files = nil
+	for _, n := range names(versions) {
+		body, p := []byte("package "+n), "repo/"+n+"-"+versions[n]+".x86_64.rpm"
+		if err := os.WriteFile(filepath.Join(r.root, p), body, 0o644); err != nil { //nolint:gosec // a test tree
+			t.Fatal(err)
+		}
+		r.m.Files = append(r.m.Files, File{Path: p, SHA256: sum(body), Size: int64(len(body))})
+	}
+	r.write(t)
+}
+
 func newHost(t *testing.T) *host {
 	t.Helper()
 	old := KeyOwner
 	t.Cleanup(func() { KeyOwner = old })
 	KeyOwner = uid()
 	h := &host{t: t, stage: filepath.Join(t.TempDir(), "state"), fail: map[string]error{}, free: 1 << 40, healthy: []bool{true},
-		installed: map[string]string{"osbc": "2.0.0-1", "kamailio": "6.1.4-1", "rtpengine": "26.3.1.4-1"}}
+		installed: release("2.0.0-1", "6.1.4-1", "26.3.1.4-1")}
 	if err := os.Mkdir(h.stage, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -77,19 +102,12 @@ func newHost(t *testing.T) *host {
 		}
 	})
 	h.iso = newRig(t)
+	h.iso.carry(t, release("2.1.0-1", "6.1.5-1", "26.3.1.5-1"))
 	h.mounts = "36 1 7:0 / " + h.iso.root + " ro,nodev,nosuid,noexec,relatime - iso9660 /dev/loop0 ro\n"
 	// the release that runs now: kept as the real run keeps it, a staged copy of its own signed medium
 	old2 := &rig{root: t.TempDir(), pub: h.iso.pub, priv: h.iso.priv}
-	body := "old package"
-	if err := os.MkdirAll(filepath.Join(old2.root, "repo"), 0o755); err != nil { //nolint:gosec // a test tree
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(old2.root, "repo/osbc-2.0.0-1.x86_64.rpm"), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
-		t.Fatal(err)
-	}
-	old2.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01",
-		Files: []File{{Path: "repo/osbc-2.0.0-1.x86_64.rpm", SHA256: sum([]byte(body)), Size: int64(len(body))}}}
-	old2.write(t)
+	old2.m = Manifest{Format: 1, Product: "osbc", Version: "2.0.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-06-01"}
+	old2.carry(t, release("2.0.0-1", "6.1.4-1", "26.3.1.4-1"))
 	if _, err := Stage(old2.root, []ed25519.PublicKey{h.iso.pub}, filepath.Join(h.stage, "previous")); err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +175,7 @@ func (h *host) env() Env {
 		},
 		RestoreConfig: func() error { h.note("restore-config"); h.restored++; return h.fail["restore-config"] },
 		Check:         func() error { h.note("check"); return h.fail["check"] },
+		Settle:        func() error { h.note("settle"); return h.fail["settle"] },
 		Restart:       func() error { h.note("restart"); return h.fail["restart"] },
 		Health: func() error {
 			h.note("health")
@@ -404,16 +423,7 @@ func TestAKeptCopyIsTrustedByTheHashItWasAcceptedWithEvenAfterAKeyRotation(t *te
 	next := newRig(t)
 	next.pub, next.priv = newPub, newPriv
 	next.m.Version, next.m.MinFrom = "2.2.0", "2.1.0"
-	next.m.Files = []File{{Path: "repo/osbc-2.2.0-1.x86_64.rpm"}, {Path: "repo/kamailio-6.1.6-1.x86_64.rpm"}} // osbc first: the bodies below follow it
-	for i, body := range []string{"package one", "package two"} {
-		if err := os.WriteFile(filepath.Join(next.root, next.m.Files[i].Path), []byte(body), 0o644); err != nil { //nolint:gosec // a test tree
-			t.Fatal(err)
-		}
-		next.m.Files[i].SHA256, next.m.Files[i].Size = sum([]byte(body)), int64(len(body))
-	}
-	_ = os.Remove(filepath.Join(next.root, "repo/osbc-2.1.0-1.x86_64.rpm"))
-	_ = os.Remove(filepath.Join(next.root, "repo/kamailio-6.1.5-1.x86_64.rpm"))
-	next.write(t)
+	next.carry(t, release("2.2.0-1", "6.1.6-1", "26.3.1.6-1"))
 	h.mounts = "36 1 7:0 / " + next.root + " ro,nodev,nosuid,noexec - iso9660 /dev/loop0 ro\n"
 	h.healthy = []bool{true}
 	h.log = nil
@@ -694,5 +704,57 @@ func TestThePackagesAreThoseTheImageInstalls(t *testing.T) {
 	slices.Sort(want)
 	if len(want) != 6 || !slices.Equal(got, want) {
 		t.Errorf("the tool moves %v, the image installs %v", got, want)
+	}
+}
+
+// The package puts the ownership and the units right when its own transaction ends, but it is not in every transaction (the way back from a host where only another
+// package was moved), and the package manager does not say when that failed. So it is a step of its own, after the packages and before anything reads what it sets.
+func TestTheHostIsSettledAfterEveryTransactionAndItsFailureCounts(t *testing.T) {
+	h := newHost(t)
+	if err := h.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, c := h.idx("dnf upgrade"), h.idx("settle"), h.idx("check"); a < 0 || b < a || c < b {
+		t.Errorf("%v", h.log)
+	}
+	h = newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil {
+		t.Fatal("taken")
+	}
+	n, sync := 0, h.idx("dnf distro-sync")
+	for i, c := range h.log {
+		if c == "settle" && i > sync {
+			n++
+			if i > h.idx("restore-config") {
+				t.Error("settled after the configuration was put back")
+			}
+		}
+	}
+	if sync < 0 || n != 1 {
+		t.Errorf("the way back: %v", h.log)
+	}
+	h = newHost(t)
+	h.fail["settle"] = errors.New("a unit is missing")
+	if err := h.apply(); err == nil || h.resumed != 0 || !h.auditHas("rollback-failed") {
+		t.Errorf("a host that is not settled: %v, resumed %d", err, h.resumed)
+	}
+}
+
+// A medium that lacks a package would become the release to go back to, and a later way back would leave that package at the newer version and call it done.
+func TestAMediumThatLacksAPackageIsRefused(t *testing.T) {
+	for _, n := range Packages {
+		h := newHost(t)
+		v := release("2.1.0-1", "6.1.5-1", "26.3.1.5-1")
+		delete(v, n)
+		h.iso.carry(t, v)
+		if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.idx("quiesce") >= 0 {
+			t.Errorf("without %s: %v %v", n, err, h.log)
+		}
+	}
+	h := newHost(t)
+	h.iso.carry(t, release("2.0.9-1", "6.1.5-1", "26.3.1.5-1")) // the manifest says 2.1.0
+	if err := h.apply(); err == nil || h.idx("quiesce") >= 0 {
+		t.Errorf("a package of another version than the medium's: %v", err)
 	}
 }

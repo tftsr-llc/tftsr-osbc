@@ -2,6 +2,8 @@
 # under %%{_sourcedir}/tree with the paths of files.list. The file list, the modes and the targets are all in files.list.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
+# no links under /usr/lib/.build-id: nothing here is debugged through them, and every package would share the folder
+%global _build_id_links none
 # static programs, and scripts for /bin/sh: what is needed is written below
 AutoReqProv: no
 
@@ -59,6 +61,12 @@ getent group osbc-cdr >/dev/null || groupadd --system --gid 261 osbc-cdr
 getent passwd osbc-cdr >/dev/null || useradd --system --uid 261 --gid 261 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-cdr
 getent group osbc-trace >/dev/null || groupadd --system --gid 262 osbc-trace
 getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-trace
+
+# The last copy goes: nothing of it runs on, and no link to a unit that is gone stays.
+%preun
+if [ "$1" -eq 0 ]; then
+	systemctl --quiet disable --now $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
+fi
 
 %posttrans
 /usr/libexec/osbc-settle

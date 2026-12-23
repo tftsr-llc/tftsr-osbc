@@ -52,6 +52,7 @@ type Env struct {
 	SaveConfig    func() error // exports the configuration to a durable place of the host
 	RestoreConfig func() error // imports the last export again
 	Check         func() error // renders the configuration with the NEW binaries and checks it, before anything is restarted
+	Settle        func() error // puts the ownership, the folders and the enabled units of the host right, after every package transaction
 	Restart       func() error
 	Health        func() error // the service is up, its configuration is clean, and a self-test call went through
 	// Audit records an event; every value is "key=value" with no message text of an error that carries paths or command output.
@@ -178,8 +179,8 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return refuse(err)
 	}
 	want, err := nevras(m.Files)
-	if err != nil || want["osbc"] == "" {
-		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry a release of the packages")))
+	if err != nil || !whole(want, m.Version) {
+		return refuse(refusal("medium", errors.New("upgrade: the medium does not carry every package of its release")))
 	}
 	prevDir := filepath.Join(env.StageRoot, previousDir)
 	prev, err := openPrevious(env.StageRoot, keys)
@@ -190,6 +191,9 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 		return refuse(refusal("previous", errors.New("upgrade: the kept copy is not of the release that runs now")))
 	}
 	prevWant, err := nevras(prev.Files)
+	if err == nil && !whole(prevWant, prev.Version) {
+		err = errors.New("upgrade: the kept copy does not hold every package of its release")
+	}
 	if err != nil {
 		return refuse(refusal("previous", err))
 	}
@@ -239,6 +243,9 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	env.Audit("upgrade-installed-after", "packages="+listVersions(have))
 	if err := sameVersions(have, want); err != nil {
 		return back(fmt.Errorf("the installed packages are not those of the medium: %w", err))
+	}
+	if err := env.Settle(); err != nil {
+		return back(fmt.Errorf("the host is not set up for the new release: %w", err))
 	}
 	if err := env.Check(); err != nil {
 		return back(fmt.Errorf("the configuration is not accepted by the new release: %w", err))
@@ -332,7 +339,7 @@ func Recover(keys []ed25519.PublicKey, env Env) error {
 	return nil
 }
 
-// restoreRelease puts the kept release back, whatever the packages are now (a failed transaction can leave any mix): it syncs the three packages to the
+// restoreRelease puts the kept release back, whatever the packages are now (a failed transaction can leave any mix): it syncs the packages to the
 // versions of the kept repository, in either direction, imports the configuration, restarts, checks the health and the versions, and resumes the node.
 func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string, error) {
 	if _, err := env.Run("env", dnfArgs("distro-sync", filepath.Join(prevDir, RepoDir), names(prevWant))...); err != nil {
@@ -344,6 +351,9 @@ func restoreRelease(env Env, prevDir string, prevWant map[string]string) (string
 	}
 	if err != nil {
 		return "the check of the installed packages", err
+	}
+	if err := env.Settle(); err != nil {
+		return "the setup of the host", err
 	}
 	if err := env.RestoreConfig(); err != nil {
 		return "the import of the configuration", err
@@ -430,6 +440,16 @@ func nevras(files []File) (map[string]string, error) {
 		out[n] = v
 	}
 	return out, nil
+}
+
+// whole says whether the packages are all there, and the release is the one of the manifest.
+func whole(have map[string]string, version string) bool {
+	for _, p := range Packages {
+		if have[p] == "" {
+			return false
+		}
+	}
+	return strings.HasPrefix(have["osbc"], version+"-")
 }
 
 func installedVersions(env Env) (map[string]string, error) {

@@ -25,4 +25,4 @@ __pycache__/
 
 # scratch space of scripts/build-input-images.sh
 /.inputs-tmp/
-packaging/osbc/out/
+packaging/osbc/out*/

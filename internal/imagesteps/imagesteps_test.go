@@ -112,6 +112,11 @@ func TestTheScriptsOfThePackageAreSafeOnARunningHost(t *testing.T) {
 		return string(b)
 	}
 	settle, spec := read("osbc-settle"), read("osbc.spec")
+	if i := strings.Index(spec, "\n%preun\nif [ \"$1\" -eq 0 ]; then\n"); i < 0 {
+		t.Error("the services are stopped at more than the removal")
+	} else {
+		spec = spec[:i] + spec[i+strings.Index(spec[i:], "\nfi\n"):] // what runs only when the package is removed
+	}
 	for _, bad := range []string{"systemctl restart", "systemctl start", "systemctl stop", "--now", "chown -R", "chmod -R"} {
 		if strings.Contains(settle, bad) || strings.Contains(spec, bad) {
 			t.Errorf("a script of the package has %q", bad)

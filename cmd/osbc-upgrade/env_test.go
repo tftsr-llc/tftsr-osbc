@@ -43,6 +43,24 @@ func newEnvRig(t *testing.T) *rig {
 			t.Fatal(err)
 		}
 	}
+	for f, body := range map[string]string{
+		"usr/share/osbc/units-enabled":             "# a comment\nosbc-new.service\nosbc-once.service\nosbc-tick.timer\nosbc-look.path\nosbc-port.socket\nosbc-masked.timer\nchronyd.service\n",
+		"usr/lib/systemd/system/osbc-new.service":  "[Service]\nType=notify\n",
+		"usr/lib/systemd/system/osbc-once.service": "[Service]\nType=oneshot\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(r.root, f)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.root, f), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(r.root, "etc/systemd/system"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/null", filepath.Join(r.root, "etc/systemd/system/osbc-masked.timer")); err != nil {
+		t.Fatal(err)
+	}
 	digest := strings.Repeat("ab", 32)
 	if err := os.WriteFile(filepath.Join(r.cfg, "state.json"), []byte(`{"format":1,"running":"`+digest+`"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -158,7 +176,7 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t 
 		}
 	}
 	want := [][]string{{"osbc-api.service", "osbc-ha.service", "osbc-msrp-setup.service", "rtpengine.service"}, {"kamailio.service"}}
-	if len(restarts) != 2 || strings.Join(restarts[0], " ") != strings.Join(want[0], " ") || strings.Join(restarts[1], " ") != "kamailio.service" {
+	if len(restarts) != 3 || strings.Join(restarts[0], " ") != strings.Join(want[0], " ") || strings.Join(restarts[1], " ") != "kamailio.service" {
 		t.Errorf("restarted %v, want %v", restarts, want)
 	}
 	r = newEnvRig(t)
@@ -373,5 +391,41 @@ func TestAnUpgradeGoesOnWithNobodyToReadItsOutput(t *testing.T) {
 	_ = cmd.Wait() // the test program itself fails to print its result
 	if _, err := os.Stat(done); err != nil {
 		t.Error("it did not get past the write")
+	}
+}
+
+// The units of another release count only when systemd reads them, and what the release brings new runs without a reboot.
+func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	if err := r.env(false).Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := r.idx("systemctl daemon-reload"), r.idx("systemctl restart"); a < 0 || b < a || r.idx("systemctl list-units") < a {
+		t.Errorf("systemd was not told first: %v", r.log)
+	}
+	last := r.idx("systemctl restart kamailio.service")
+	if a, b := r.idx("systemctl restart osbc-tick.timer osbc-look.path"), r.idx("systemctl start osbc-new.service osbc-port.socket"); a < last || b < a {
+		t.Errorf("%v", r.log)
+	}
+	for _, c := range r.log {
+		if strings.Contains(c, "osbc-once") || strings.Contains(c, "osbc-masked") {
+			t.Errorf("started: %s", c)
+		}
+	}
+	for _, bad := range []string{"systemctl daemon-reload", "systemctl start", "systemctl restart osbc-tick"} {
+		r = newEnvRig(t)
+		r.errs[bad] = errors.New("failed")
+		if err := r.env(false).Restart(); err == nil {
+			t.Errorf("%s failed and was taken", bad)
+		}
+	}
+	r = newEnvRig(t)
+	if err := r.env(false).Settle(); err != nil || r.idx("osbc-settle") < 0 {
+		t.Errorf("%v %v", err, r.log)
+	}
+	r.errs["osbc-settle"] = errors.New("failed")
+	if err := r.env(false).Settle(); err == nil {
+		t.Error("a host that is not settled was taken")
 	}
 }

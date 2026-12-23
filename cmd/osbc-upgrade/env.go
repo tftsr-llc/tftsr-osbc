@@ -138,8 +138,18 @@ func newEnv(o options) upgrade.Env {
 		}
 		return nil
 	}
+	env.Settle = func() error {
+		if _, err := o.Run("osbc-settle"); err != nil {
+			return errors.New("the ownership, the folders or the units could not be put right")
+		}
+		return nil
+	}
 	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
 	env.Restart = func() error {
+		// the packages were changed with systemd told nothing: without this the services come up again with the units and drop-ins of the other release
+		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
+			return errors.New("systemd did not read the units again")
+		}
 		units, err := activeUnits(o)
 		if err != nil {
 			return err
@@ -154,6 +164,20 @@ func newEnv(o options) upgrade.Env {
 			return errors.New("the signalling service did not restart")
 		}
 		restarted = append(append([]string{}, units...), "rtpengine.service", "kamailio.service")
+		again, start, err := enabledUnits(o)
+		if err != nil {
+			return err
+		}
+		if len(again) > 0 {
+			if _, err := o.Run("systemctl", append([]string{"restart"}, again...)...); err != nil {
+				return errors.New("the timers and paths did not restart")
+			}
+		}
+		if len(start) > 0 {
+			if _, err := o.Run("systemctl", append([]string{"start"}, start...)...); err != nil {
+				return errors.New("the services that start at boot did not start")
+			}
+		}
 		return nil
 	}
 	env.Health = func() error {
@@ -185,6 +209,39 @@ func render(o options) error {
 }
 
 // activeUnits are the services of the SBC that run now (the one-shot setup units too: they apply the new binaries), in the order systemd lists them.
+// enabledUnits are the units the release starts at boot, for a host that is up already: the timers and paths to restart (their definition may be another one, and a new one is
+// started), and the sockets and services to start (nothing happens to one that runs or whose condition is not met). A service that runs once is not among them: it did
+// its work at the boot, or a timer or path starts it, and the recovery of an upgrade must not be started by one. A unit that an operator masked is left out.
+func enabledUnits(o options) (again, start []string, err error) {
+	b, err := os.ReadFile(filepath.Join(o.Root, "usr/share/osbc/units-enabled")) //nolint:gosec // a file of the package
+	if err != nil {
+		return nil, nil, errors.New("the list of the units of this release cannot be read")
+	}
+	for _, u := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(u, "osbc-") || strings.ContainsAny(u, "/ ") {
+			continue
+		}
+		if to, err := os.Readlink(filepath.Join(o.Root, "etc/systemd/system", u)); err == nil && to == "/dev/null" {
+			continue
+		}
+		switch filepath.Ext(u) {
+		case ".timer", ".path":
+			again = append(again, u)
+		case ".socket":
+			start = append(start, u)
+		case ".service":
+			def, err := os.ReadFile(filepath.Join(o.Root, "usr/lib/systemd/system", u)) //nolint:gosec // a unit of the package, a name with no slash
+			if err != nil {
+				return nil, nil, errors.New("a unit of this release is missing")
+			}
+			if !strings.Contains(string(def), "\nType=oneshot\n") {
+				start = append(start, u)
+			}
+		}
+	}
+	return again, start, nil
+}
+
 func activeUnits(o options) ([]string, error) {
 	return listUnits(o, "active")
 }
