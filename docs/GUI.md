@@ -73,6 +73,8 @@ name or the files of the audit collector. Otherwise whoever has `files.manage` c
 remove them (it compares the files themselves, so a link does not help, and changes nothing when the arguments cannot be read); the API answers `400` for the three names. They stay in the listing, with the end date of the certificate.
 Change them on the host ([OPERATIONS.md](OPERATIONS.md#the-certificate-of-the-web-interface-and-the-api)). A file that the channels file names cannot be removed either (`409 in_use`): the service does not start without it.
 
+**A restart from the page** (`POST /v1/channels/restart`) is refused (`422`, with the reason and nothing changed) when the service would not start with its channels. The service first loads them in the way it does at its start: the channels file, every file it names (a certificate and a key that do not match are found here), the SNMP engine states, and the name `syslog`, which is the audit collector's when there is one. Saving the channels refuses that name too. Only the channels are checked: a certificate of the service that was replaced on the host is checked with `osbc-api cert check`. The check cannot help when something else restarts the service (a reboot, an upgrade) after a file of a channel was replaced by a wrong one.
+
 **Every configuration field that holds a file path** and what it does now:
 
 | Field | Upload | Area, kind |

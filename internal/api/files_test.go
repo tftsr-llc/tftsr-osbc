@@ -4,8 +4,10 @@ package api
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"os"
 	"strings"
@@ -489,5 +491,130 @@ func TestAPutThatWaitsForItsPairSaysSo(t *testing.T) {
 	r := h.do("PUT", "/v1/files/tls/s.crt", h.login("alice"), body)
 	if r.status != 200 || r.json(t)["waiting"] != true || !strings.Contains(string(r.body), "s.key") || !strings.Contains(h.auditText(), "waits_for") {
 		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
+// A restart with channels the service does not start with would take the web interface and the API away until somebody comes to the host.
+func TestARestartIsRefusedWhenTheServiceWouldNotStartWithItsChannels(t *testing.T) {
+	const good = `{"channels":[{"name":"g","type":"otlp","url":"https://o.example.org","bearer_file":"DIR/otel.token"}]}`
+	const secret = "hunter2-not-in-an-answer"
+	for name, c := range map[string]struct {
+		doc       string
+		spoil     func(dir string) error
+		collector bool
+		want      string // "" is a restart
+	}{
+		"good":             {doc: good},
+		"no channels file": {},
+		"a file outside the area": {doc: `{"channels":[{"name":"g","type":"otlp","url":"https://o.example.org","bearer_file":"DIR/sub/otel.token"}]}`, spoil: func(d string) error {
+			if err := os.Mkdir(d+"/sub", 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(d+"/sub/otel.token", []byte("t"), 0o600)
+		}},
+		"a token that is gone":             {doc: good, spoil: func(d string) error { return os.Remove(d + "/otel.token") }, want: `channel "g"`},
+		"a file that is no document":       {doc: `{"channels":[`, want: "channels file"},
+		"a token others can read":          {doc: good, spoil: func(d string) error { return os.WriteFile(d+"/otel.token", []byte(secret+"\n"+secret), 0o600) }, want: `channel "g"`},
+		"the collector's name":             {doc: strings.Replace(good, `"g"`, `"syslog"`, 1), collector: true, want: "syslog"},
+		"the same name with no collector":  {doc: strings.Replace(good, `"g"`, `"syslog"`, 1)},
+		"an SNMP state that is damaged":    {doc: `{"channels":[{"name":"n","type":"snmpv3","addr":"192.0.2.9:162","user":"u","auth":"sha256","auth_password_file":"DIR/p","priv":"aes128","priv_password_file":"DIR/p2"}]}`, spoil: func(d string) error { return os.WriteFile(d+"/snmpv3-n.json", []byte("{"), 0o600) }, want: "engine state"},
+		"an SNMP channel that starts well": {doc: `{"channels":[{"name":"n","type":"snmpv3","addr":"192.0.2.9:162","user":"u","auth":"sha256","auth_password_file":"DIR/p","priv":"aes128","priv_password_file":"DIR/p2"}]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for n, b := range map[string]string{"otel.token": "t\n", "p": secret, "p2": secret + "-2", "alarms.json": strings.ReplaceAll(c.doc, "DIR", dir)} {
+				if n == "alarms.json" && c.doc == "" {
+					continue
+				}
+				if err := os.WriteFile(dir+"/"+n, []byte(b), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.spoil != nil {
+				if err := c.spoil(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeHelper{res: filesweb.Result{OK: true}}
+			h := newHarnessWith(t, func(d *Deps) {
+				d.Files, d.ChannelsFile, d.ChannelsDir, d.ChannelsState = f, dir+"/alarms.json", dir, dir
+				if c.collector {
+					d.AuditForward = func() ForwardStatus { return ForwardStatus{} }
+				}
+			})
+			r := h.do("POST", "/v1/channels/restart", h.login("alice"), nil)
+			if strings.Contains(string(r.body), secret) || strings.Contains(h.auditText(), secret) {
+				t.Errorf("a secret is in the answer: %s", r.body)
+			}
+			if c.want == "" {
+				if r.status != 204 || len(f.got) != 1 {
+					t.Errorf("%d %s", r.status, r.body)
+				}
+			} else if r.status != 422 || !strings.Contains(strings.ReplaceAll(string(r.body), `\"`, `"`), c.want) || len(f.got) != 0 {
+				t.Errorf("%d %s, the helper was asked %d times", r.status, r.body, len(f.got))
+			}
+			if after, err := os.ReadDir(dir); err != nil || len(after) != len(before) {
+				t.Errorf("the check left files: %v %v", after, err)
+			}
+		})
+	}
+}
+
+// The file helper checks that a key is a key, not whose it is: another one put over the key of a channel is found before the restart.
+func TestARestartIsRefusedWhenTheKeyOfAChannelWasReplaced(t *testing.T) {
+	h, f, dir := channelsHarness(t, "")
+	pair := func() (cert, key []byte) {
+		c := servedCert(t, time.Now().Add(time.Hour))
+		kd, err := x509.MarshalPKCS8PrivateKey(c.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd})
+	}
+	cert, key := pair()
+	_, other := pair()
+	doc := `{"channels":[{"name":"log","type":"syslog","addr":"logs.example.org:6514","cert_file":"` + dir + `/c.crt","key_file":"` + dir + `/c.key"}]}`
+	tok := h.login("alice")
+	for _, k := range [][]byte{key, other} {
+		for n, b := range map[string][]byte{"c.crt": cert, "c.key": k, "alarms.json": []byte(doc)} {
+			if err := os.WriteFile(dir+"/"+n, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := 204
+		if &k[0] == &other[0] {
+			want = 422
+		}
+		if r := h.do("POST", "/v1/channels/restart", tok, nil); r.status != want {
+			t.Errorf("%d %s, want %d", r.status, r.body, want)
+		}
+	}
+	if len(f.got) != 1 {
+		t.Errorf("the helper was asked %d times", len(f.got))
+	}
+}
+
+func TestTheNameOfTheAuditCollectorsChannelIsRefusedWhenThereIsOne(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/otel.token", []byte("t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{"channels": []any{map[string]any{"name": "syslog", "type": "otlp", "url": "https://o.example.org", "bearer_file": dir + "/otel.token"}}}
+	for _, collector := range []bool{true, false} {
+		f := &fakeHelper{res: filesweb.Result{OK: true}}
+		h := newHarnessWith(t, func(d *Deps) {
+			d.Files, d.ChannelsFile, d.ChannelsDir = f, dir+"/alarms.json", dir
+			if collector {
+				d.AuditForward = func() ForwardStatus { return ForwardStatus{} }
+			}
+		})
+		r := h.do("PUT", "/v1/channels", h.login("alice"), doc)
+		if refused := r.status == 422 && len(f.got) == 0; refused != collector {
+			t.Errorf("collector %v: %d %s", collector, r.status, r.body)
+		}
 	}
 }

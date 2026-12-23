@@ -29,6 +29,7 @@ A pair can have a management address (`ha.management_vip`) on which the active n
   - The apply step now compares every pair of the new profile after Kamailio's check and before any restart or reload, and undoes the change when one does not match or a file is missing.
   - The file helper keeps an uploaded file aside when it would leave a pair in use not matching, and puts the whole pair in place when the rest has come. The API and the page say that a file waits.
   - The alarm `tls.cert.pair` (critical) covers files that are copied onto the host by hand.
+- `POST /v1/channels/restart` first loads the channels as the service does at its start (the files they name, the SNMP engine states, the name of the audit collector's channel) and answers 422, with nothing changed, when that fails.
 
 ## Testing Needed
 

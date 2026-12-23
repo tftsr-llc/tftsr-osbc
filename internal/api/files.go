@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -98,7 +99,7 @@ func (s *Server) filesRoutes() []Route {
 			Auth: AuthPermission, Permission: perm, Response: alarm.ChannelsFile{}, Handler: s.channelsGet},
 		{Method: http.MethodPut, Path: "/v1/channels", OperationID: "channels.put", Summary: "Replace the channels file; it is checked and built as the service builds it at its start, and takes effect when the service is restarted",
 			Auth: AuthPermission, Permission: perm, Request: alarm.ChannelsFile{}, Status: http.StatusNoContent, Audited: true, Handler: s.channelsPut},
-		{Method: http.MethodPost, Path: "/v1/channels/restart", OperationID: "channels.restart", Summary: "Restart the management service so that it reads the channels file; it is away for a few seconds",
+		{Method: http.MethodPost, Path: "/v1/channels/restart", OperationID: "channels.restart", Summary: "Restart the management service so that it reads the channels file; it is away for a few seconds. Refused, with nothing changed, when it would not start with its channels",
 			Auth: AuthPermission, Permission: perm, Status: http.StatusNoContent, Audited: true, Handler: s.channelsRestart},
 		{Method: http.MethodGet, Path: "/v1/host/interfaces", OperationID: "hostinfo.interfaces", Summary: "The network links of this host",
 			Auth: AuthPermission, Permission: auth.PermConfigRead, Response: HostInterfacesResponse{}, Handler: s.hostInterfaces},
@@ -345,15 +346,18 @@ func (s *Server) channelsDir() string {
 	return fileAreaDirs[filesweb.AreaChannels]
 }
 
+func (s *Server) channelsPath() string {
+	if s.deps.ChannelsFile != "" {
+		return s.deps.ChannelsFile
+	}
+	return filepath.Join(s.channelsDir(), alarm.ChannelsFileName)
+}
+
 func (s *Server) channelsGet(*Call) (any, error) {
 	if s.deps.Files == nil {
 		return nil, errf(http.StatusNotFound, "not_available", "this host has no file helper")
 	}
-	path := s.deps.ChannelsFile
-	if path == "" {
-		path = filepath.Join(s.channelsDir(), alarm.ChannelsFileName)
-	}
-	b, err := os.ReadFile(path) //nolint:gosec // the channels file the service itself reads at its start
+	b, err := os.ReadFile(s.channelsPath()) //nolint:gosec // the channels file the service itself reads at its start
 	if errors.Is(err, os.ErrNotExist) {
 		return alarm.ChannelsFile{Channels: []alarm.ChannelConfig{}}, nil
 	}
@@ -388,6 +392,9 @@ func (s *Server) channelsPut(c *Call) (any, error) {
 	if err := alarm.ValidateChannels(doc, s.channelsDir(), host, s.deps.Version); err != nil {
 		return nil, errf(http.StatusUnprocessableEntity, "rejected", "%s", clipError(err))
 	}
+	if s.deps.AuditForward != nil && slices.ContainsFunc(cf.Channels, func(ch alarm.ChannelConfig) bool { return ch.Name == alarm.CollectorChannel }) {
+		return nil, errf(http.StatusUnprocessableEntity, "rejected", "%s", alarm.ErrCollectorName)
+	}
 	names := make([]string, 0, len(cf.Channels))
 	for _, ch := range cf.Channels {
 		names = append(names, ch.Name)
@@ -402,6 +409,14 @@ func (s *Server) channelsPut(c *Call) (any, error) {
 
 func (s *Server) channelsRestart(c *Call) (any, error) {
 	c.Target("osbc-api")
+	if _, err := s.filesHelper(); err != nil {
+		return nil, err
+	}
+	// a file that a channel names may have been replaced since the channels were saved: a service that does not start again cannot be put right from here
+	host, _ := os.Hostname()
+	if err := alarm.CheckStart(s.channelsPath(), host, s.deps.Version, s.deps.ChannelsState, s.deps.AuditForward != nil); err != nil {
+		return nil, errf(http.StatusUnprocessableEntity, "rejected", "the service would not start with its channels, so it is not restarted: %s", clipError(err))
+	}
 	if _, err := s.askHelper(filesweb.Request{Op: filesweb.OpRestartAPI}); err != nil {
 		return nil, err
 	}

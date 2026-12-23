@@ -200,6 +200,8 @@ type Deps struct {
 	// ChannelsFile is the channels file the service reads at its start, and ChannelsDir the folder its files are in (/etc/osbc-api when empty).
 	ChannelsFile string
 	ChannelsDir  string
+	// ChannelsState is the folder where the channels keep what lasts over a restart (the SNMP engine states).
+	ChannelsState string
 	// Role, when set, gives the role this node has in its pair ("active", "standby", ...) and whether the running configuration has a pair at all; an error says the
 	// role is not known (no current status). The overview shows it.
 	Role func() (role string, configured bool, err error)
