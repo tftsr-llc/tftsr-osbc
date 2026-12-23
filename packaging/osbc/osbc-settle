@@ -32,6 +32,9 @@ if [ -d /run/systemd/system ]; then
 	systemd-tmpfiles --create /usr/lib/tmpfiles.d/osbc.conf /etc/tmpfiles.d/kamailio.conf /etc/tmpfiles.d/valkey.conf
 fi
 
+# The start links of units that only another release has: they point to nothing now. (A masked unit is a link to /dev/null, which is there.)
+find /etc/systemd/system -mindepth 2 -name 'osbc-*' -xtype l -delete
+
 # A unit that an operator masked stays masked (it cannot be enabled); one that was only disabled is enabled again.
 # shellcheck disable=SC2013 # one name a line, with no space
 for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do
