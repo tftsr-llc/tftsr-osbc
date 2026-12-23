@@ -96,7 +96,14 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - A restore beside the same configuration loads the certificates without a restart (`osbc-api config load-tls`); files that do not match are refused, and everything goes back.
   - A change of a heartbeat path is refused when the pair service runs and gives no answer; with no service it is made after one wait, with `ha_paths=unchecked` in the audit record of the console and of the web interface.
   - While `system.close.unchecked` is up, the closing runs again at each start (`osbc-console-lockdown-again.service`). A capture says what its filter leaves out, and shows ICMP with a port.
-  - The timer that cannot take a change back raises `config.takeback.failed` after five tries. The journal stays until the change is back or another configuration is committed.
+- **After the third look**:
+  - Certificates that only a backup had stay until the configuration that names them has gone back (`osbc-api config state` lists them); a new key of the pair still goes before the pair service starts.
+  - A restore repairs a signalling service that is down: the pairs are checked, the files stay, the service is started. A service that is only stopped stays so when it is not enabled, on a quiesced node, and on a node of a pair that is not known to be active.
+  - While a change waits, no other command with the lock for changes runs, except `config confirm`, `network revert`, `service restart`, `ha switchover`, `ha takeover` and the clock; the web interface refuses files and channels with 409 `console_change_waits`.
+  - The journal has a format number. A journal that is damaged or of another format is not guessed at: nothing is touched, no change is made, the alarm is raised, and `network revert` ends it.
+  - After five tries `config.takeback.failed` is raised, and the console tries again each hour. The journal stays until the change is back or another configuration is committed.
+  - A take-back that began is in the journal: nobody can confirm the change after that. The way back waits 11 seconds and tries once more when the helper refuses.
+  - The end of a journal is on the disk before the earlier files go. What a cut left (`.was-*`, half-written files) is removed at the next change and at each start. `certificate install` uses the journal.
 - **New alarms of this branch**, for the MIB of the SNMP module (none has a key beside its id):
 
   | Id | Severity | Raised while |
@@ -178,12 +185,14 @@ From the second look at the network and the configuration (on a real system):
 
 1. `network web-allow` with a list that leaves out the SBC itself: it stays, and the web interface answers from the list.
 2. `backup restore` over SSH without `config confirm`: after 12 minutes the configuration and the checksums of all files are as before, and there is no `.was-` file.
-3. The same with a restart of the SBC after 2 minutes: as before, soon after the start.
+3. The same with a restart of the SBC after 2 minutes: as before, soon after the start. Then on a new installation, with a backup that has TLS files: after the restart the signalling service runs at once, and the change is taken back.
 4. The power cut during a restore, then a restore that is refused: the files are the original ones.
 5. A change over SSH confirmed in the web interface, and at once a commit there with 30 minutes: it is still waiting after 12 minutes, and `config confirm` does not touch it.
 6. Two SSH logins open, a change from one of them: the other one cannot confirm, a new one can.
 7. A pair with the BMC power-off DISABLED, or with a test BMC: osbc-ha stopped on the standby, the second path unplugged, and a wrong peer address: what is refused, what is made with `ha_paths=unchecked`, and which node would be powered off.
 8. The alarm `system.close.unchecked` up, its cause removed, a restart: the alarm is gone. With the cause still there the start is as quick and complete as ever.
 9. `backup restore` of other certificates beside the same configuration during a call: the call goes on, a new TLS connection has the new certificate; with a key that does not match, everything is as before.
+10. A damaged certificate, the signalling service down, `backup restore` with the good one: the service runs, and the console says that it was started.
+11. During a restore that waits: an upload of a certificate in the web interface and `license install` are refused, with the time.
 
 Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after nine minutes, and at once when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.

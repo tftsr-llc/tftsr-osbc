@@ -236,7 +236,7 @@ func TestTheUnitsAgree(t *testing.T) {
 	for name, lines := range map[string][]string{
 		"osbc-console-wait.timer": {"ConditionPathExists=" + waitFile},
 		// the files are back before a service reads them, and nothing waits for more than its end
-		"osbc-console-boot.service": {"ConditionPathExists=" + waitFile, "ExecStart=/usr/libexec/osbc-console-helper waits boot", "WantedBy=multi-user.target",
+		"osbc-console-boot.service": {"TimeoutStartSec=30", "ExecStart=/usr/libexec/osbc-console-helper waits boot", "WantedBy=multi-user.target",
 			"Before=osbc-license-publish.service kamailio.service osbc-ha.service osbc-firstboot.service osbc-api.service osbc-logfwd.service osbc-upgrade-recover.service"},
 		// while the alarm is up, at each start, and nothing waits for it
 		"osbc-console-lockdown-again.service": {"ConditionPathExists=" + spool.TroubleFile, "ExecStart=/usr/libexec/osbc-console-helper lockdown now", "WantedBy=multi-user.target"},
@@ -246,6 +246,9 @@ func TestTheUnitsAgree(t *testing.T) {
 			if !strings.Contains(s, "\n"+l+"\n") {
 				t.Errorf("%s has no %s", name, l)
 			}
+		}
+		if name == "osbc-console-boot.service" && strings.Contains(s, "\nCondition") {
+			t.Error("it does not sweep what a change left whose journal has ended")
 		}
 		if strings.Contains(s, "RequiredBy=") || name == "osbc-console-lockdown-again.service" && strings.Contains(s, "\nBefore=") {
 			t.Errorf("a failure of %s can stop the start", name)

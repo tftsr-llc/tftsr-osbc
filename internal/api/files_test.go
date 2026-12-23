@@ -618,3 +618,29 @@ func TestTheNameOfTheAuditCollectorsChannelIsRefusedWhenThereIsOne(t *testing.T)
 		}
 	}
 }
+
+// The earlier files of a change of the console may still go back: what is uploaded meanwhile would be lost with them.
+func TestNoFileIsTakenWhileAChangeOfTheConsoleWaits(t *testing.T) {
+	f, waits := &fakeHelper{res: filesweb.Result{OK: true}}, "a change waits until 10:09 UTC"
+	h := newHarnessWith(t, func(d *Deps) { d.Files, d.ConsoleWaits = f, func() string { return waits } })
+	admin := h.login("alice")
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("x"))}
+	try := func(want int) {
+		t.Helper()
+		for _, c := range []struct {
+			m, p string
+			b    any
+		}{{"PUT", "/v1/files/tls/a.pem", body}, {"PUT", "/v1/files/ha/fence.cred", body}, {"PUT", "/v1/files/capture/ops.secret", body}, {"PUT", "/v1/files/sso/ca.pem", body}, {"DELETE", "/v1/files/tls/a.pem", nil}, {"PUT", "/v1/channels", map[string]any{"channels": []any{}}}} {
+			r := h.do(c.m, c.p, admin, c.b)
+			if want == 409 && (r.status != 409 || r.errCode(t) != "console_change_waits" || !strings.Contains(string(r.body), "until 10:09 UTC")) || want == 200 && r.status/100 != 2 {
+				t.Errorf("%s %s: %d %s", c.m, c.p, r.status, r.body)
+			}
+		}
+	}
+	try(409)
+	if len(f.got) != 0 {
+		t.Error("the helper was asked:", f.got)
+	}
+	waits = ""
+	try(200)
+}

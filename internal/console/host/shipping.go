@@ -45,9 +45,6 @@ func (j *job) withoutCollector() (s string, old []byte, err error) {
 }
 
 func collectorSet(ctx context.Context, j *job) error {
-	if err := j.finished(ctx); err != nil {
-		return err
-	}
 	s, old, err := j.withoutCollector()
 	if err != nil {
 		return err
@@ -84,7 +81,7 @@ func collectorSet(ctx context.Context, j *job) error {
 	}
 	undo := func() error { return j.filesBack(w) }
 	if err := j.aside(w); err != nil {
-		return errors.Join(err, undo(), j.forget(w))
+		return errors.Join(err, undo(), j.forget())
 	}
 	if err = j.place(files); err != nil {
 		err = errors.Join(err, undo())
@@ -94,7 +91,7 @@ func collectorSet(ctx context.Context, j *job) error {
 	if errors.Is(err, errFiles) {
 		return err // the journal stays, and the timer tries again
 	}
-	if err := errors.Join(err, j.forget(w)); err != nil {
+	if err := errors.Join(err, j.forget()); err != nil {
 		return err
 	}
 	j.say("The audit log goes to the collector. show logs api says why, when it does not arrive.")
@@ -133,9 +130,6 @@ func checkCollectorFiles(ca, crt, key []byte, now time.Time) error {
 }
 
 func collectorOff(ctx context.Context, j *job) error {
-	if err := j.finished(ctx); err != nil {
-		return err
-	}
 	s, old, err := j.withoutCollector()
 	if err != nil {
 		return err

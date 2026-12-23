@@ -47,6 +47,7 @@ type confState struct {
 	Deadline  time.Time `json:"deadline"`
 	By        string    `json:"by"`
 	Reverted  []int     `json:"reverted"`
+	Files     []string  `json:"files"` // under /etc/osbc/tls that it names
 }
 
 func (e *Env) confState(ctx context.Context) (confState, error) {
@@ -198,15 +199,11 @@ type change struct {
 // configChange makes a change in the place of the web interface, moves the web interface with it, and starts it again. When anything goes wrong on the way, or the web interface
 // answers no more, everything goes back: the files, the configuration and its settings.
 func (j *job) configChange(ctx context.Context, c change) error {
-	left, err := j.unfinished(ctx)
-	if err != nil {
-		return err
-	}
 	made := false
-	if left != nil {
+	if j.left != nil {
 		defer func() {
 			if !made {
-				j.leftAgain(ctx, *left)
+				j.leftAgain(ctx, *j.left)
 			}
 		}()
 	}
@@ -221,7 +218,7 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	if old.Pending {
 		return errors.New("a change of the web interface waits for its confirmation: confirm it there, or take it back with network revert, first")
 	}
-	conf, w := string(b), journal{Conf: string(b), Version: old.Version, Prior: left}
+	conf, w := string(b), journal{Conf: string(b), Version: old.Version, Prior: j.left}
 	worked := j.answers(ctx, conf) == nil
 	if err := j.stopAPI(ctx, j.out); err != nil {
 		return err
@@ -243,11 +240,11 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	}
 	st, conf, failed := j.makeChange(ctx, c, &w, old)
 	if failed == nil {
-		use := j.toUse(w, st.Version == old.Version)
+		use := j.toUse(w, st.Version == old.Version, st.Pending)
 		err := j.startAPI(ctx, "start", conf, j.out)
 		if made = err == nil || !worked; made { // with a web interface that did not run before it is a repair that is not done yet: taking it back would help nobody
 			if !st.Pending {
-				if ferr := j.forget(w); ferr != nil {
+				if ferr := j.confirmed(ctx, w); ferr != nil {
 					j.say("The journal of this change cannot be removed (%v): look at the disk, or the change is taken back.", ferr)
 				}
 			}
@@ -305,7 +302,7 @@ func (j *job) makeChange(ctx context.Context, c change, w *journal, old confStat
 		if err := j.keepJournal(*w); err != nil {
 			return st, "", err
 		}
-		if err := j.loadTLS(ctx); err != nil {
+		if err := j.useTLS(ctx); err != nil {
 			return st, "", errors.New("the signalling service does not take the certificates")
 		}
 	}
@@ -323,15 +320,20 @@ func (j *job) makeChange(ctx context.Context, c change, w *journal, old confStat
 	return st, conf, err
 }
 
-// toUse says what the operator has to do for files that no service reads by itself. same is a change that left the configuration as it was.
-func (j *job) toUse(w journal, same bool) (l []string) {
+// toUse says what the operator has to do for files that no service reads by itself. same is a change that left the configuration as it was. While the change waits, a service that
+// uses its files would have to be restarted once more when it is taken back.
+func (j *job) toUse(w journal, same, waits bool) (l []string) {
+	when := ""
+	if waits {
+		when = " Do that only after config confirm."
+	}
 	for _, u := range []struct{ dir, text string }{
 		{haDir, "The key of the pair, or the password for the power-off of the peer, is another one now. The pair service uses it after service restart ha: use that when both nodes have the same key."},
 		{"/etc/osbc-logfwd", "The files for the collector of the logs changed. They are used after service restart logfwd."},
 		{"/etc/osbc-capture", "The password of a capture receiver changed. It is used from the next change of the configuration on."},
 	} {
 		if slices.ContainsFunc(j.changed(w, u.dir), func(f wasFile) bool { return same || !f.New && u.dir != "/etc/osbc-capture" }) {
-			l = append(l, u.text)
+			l = append(l, u.text+when)
 		}
 	}
 	return l

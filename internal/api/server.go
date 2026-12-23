@@ -239,6 +239,8 @@ type Deps struct {
 	NotChecked func() []string
 	// NotTakenBack, when set, gives what is left of a change of the console that could not be taken back: the alarm config.takeback.failed.
 	NotTakenBack func() []string
+	// ConsoleWaits, when set, says which change of the console has not come to its end ("": none). Its earlier files may go back, so nobody else changes them meanwhile.
+	ConsoleWaits func() string
 	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
 	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.

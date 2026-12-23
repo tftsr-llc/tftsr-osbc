@@ -200,29 +200,32 @@ func (j *job) useCert(ctx context.Context, crt, key []byte) error {
 	if err := j.run(ctx, "osbc-api", check...); err != nil {
 		return errors.New("the certificate was refused: nothing was changed")
 	}
-	oldCrt, _ := j.readFile(apiCert, 1<<20)
-	oldKey, _ := j.readFile(apiKey, 64<<10)
-	put := func(c, k []byte) error {
-		if k != nil {
-			if err := j.writeFile(apiKey, k, 0o600, "osbc:osbc"); err != nil {
-				return err
-			}
-		}
-		return j.writeFile(apiCert, c, 0o644, "osbc:osbc")
+	files := []placed{{apiCert, crt, 0o644, "osbc:osbc"}}
+	if key != nil {
+		files = append(files, placed{apiKey, key, 0o600, "osbc:osbc"})
 	}
-	if err := put(crt, key); err != nil {
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.path)
+	}
+	w := journal{Conf: string(conf)}
+	if err := j.begin(ctx, &w, paths, j.out); err != nil {
+		return fmt.Errorf("nothing was changed: %w", err)
+	}
+	if err = j.aside(w); err == nil {
+		err = j.place(files)
+	}
+	if err == nil {
+		err = j.startAPI(ctx, "restart", string(conf), j.out)
+	}
+	if err != nil {
+		_ = j.stopAPI(ctx, j.out)
+		c, _, berr := j.takeBack(ctx, w)
+		_ = j.startAPI(ctx, "start", c, j.out)
+		return errors.Join(fmt.Errorf("the web interface did not start with this certificate (%w): the earlier one is in place again", err), berr)
+	}
+	if err := j.forget(); err != nil {
 		return err
-	}
-	restart := func() error { return j.startAPI(ctx, "restart", string(conf), j.out) }
-	if err := restart(); err != nil {
-		if oldCrt == nil || oldKey == nil {
-			return errors.New("the web interface did not start with this certificate")
-		}
-		if err := put(oldCrt, oldKey); err != nil {
-			return err
-		}
-		_ = restart()
-		return errors.New("the web interface did not start with this certificate: the earlier one is in place again")
 	}
 	j.say("The web interface uses the certificate.")
 	return nil

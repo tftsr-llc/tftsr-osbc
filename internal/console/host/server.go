@@ -87,6 +87,7 @@ type job struct {
 	who    who
 	source string // where the login comes from: an address, or the screen
 	out    io.Writer
+	left   *journal // an earlier change that could not be taken back, and that this command may repair
 }
 
 func (j *job) say(format string, a ...any) { _, _ = fmt.Fprintf(j.out, format+"\n", a...) }
@@ -107,6 +108,8 @@ type action struct {
 	do    func(ctx context.Context, j *job) error
 	lock  string
 	first bool
+	// during is an action that may run while a change waits for its confirmation, and repairs one that may run after a change that could not be taken back.
+	during, repairs bool
 	// takes says that it hands out data of callers or a secret without changing the SBC: it needs its record like a change.
 	takes bool
 	// plain is a document that is taken as it is: a line of it with *** in the place of a value would be another document.
@@ -415,7 +418,14 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	} else {
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
 	}
-	err = act.do(ctx, &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out})
+	j := &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out}
+	err = nil
+	if act.lock == lockChange && !act.during {
+		j.left, err = j.settled(ctx, act.repairs)
+	}
+	if err == nil {
+		err = act.do(ctx, j)
+	}
 	code := exitOK
 	if ended := c.WithLogin && errors.Is(err, context.Canceled); err != nil && !ended {
 		ev.Result, code = audit.ResultError, exitFailed

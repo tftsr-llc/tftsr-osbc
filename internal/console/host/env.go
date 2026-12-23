@@ -77,6 +77,8 @@ type Env struct {
 	APIWait time.Duration
 	// Pause replaces the waits between two tries (nil: they are as long as they have to be).
 	Pause *time.Duration
+	// Cut is where the tests let the power go, before each change of a file (nil: on an SBC).
+	Cut func(op, path string) error
 	// Free is the room on the disk of a folder (nil: it is asked).
 	Free func(dir string) (uint64, error)
 	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
@@ -211,7 +213,7 @@ func (e *Env) writeFile(path string, b []byte, mode os.FileMode, owner string) e
 	done := false
 	defer func() {
 		if !done {
-			_ = os.Remove(tmp)
+			_ = e.remove(tmp)
 		}
 	}()
 	uid, gid := 0, 0
@@ -230,7 +232,7 @@ func (e *Env) writeFile(path string, b []byte, mode os.FileMode, owner string) e
 	if err == nil {
 		err = e.Chown(f, uid, gid)
 	}
-	if err == nil {
+	if err == nil && e.Cut == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -239,14 +241,11 @@ func (e *Env) writeFile(path string, b []byte, mode os.FileMode, owner string) e
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := e.rename(tmp, p); err != nil {
 		return err
 	}
 	done = true
-	if d, err := os.Open(filepath.Dir(p)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	e.syncDir(filepath.Dir(p))
 	return nil
 }
 

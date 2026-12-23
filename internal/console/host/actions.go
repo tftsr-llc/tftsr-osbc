@@ -50,7 +50,7 @@ func init() {
 		"show media":     {do: showMedia},
 		"show notices":   {do: showNotices},
 
-		"service restart": {do: serviceRestart, lock: lockChange, first: true},
+		"service restart": {do: serviceRestart, lock: lockChange, first: true, during: true},
 
 		"maintenance status":  {do: maintenanceStatus},
 		"maintenance quiesce": {do: quiesce, lock: lockMaint},
@@ -69,8 +69,8 @@ func init() {
 		"license install usb":   {do: licenseUSB, lock: lockChange},
 
 		"ha status":     {do: haStatus},
-		"ha switchover": {do: haSwitchover, lock: lockChange, first: true},
-		"ha takeover":   {do: haTakeover, lock: lockChange, first: true},
+		"ha switchover": {do: haSwitchover, lock: lockChange, first: true, during: true},
+		"ha takeover":   {do: haTakeover, lock: lockChange, first: true, during: true},
 		"ha key create": {do: haKey("create"), lock: lockChange},
 		"ha key show":   {do: haKey("show"), takes: true},
 		"ha key enter":  {do: haKey("enter"), lock: lockChange},
@@ -90,18 +90,18 @@ func init() {
 		"config versions":      {do: configRead("versions")},
 		"config export screen": {do: configRead("export"), plain: true},
 		"config export usb":    {do: configExportUSB, lock: lockChange},
-		"config import paste":  {do: configImportPaste, lock: lockChange},
-		"config import usb":    {do: configImportUSB, lock: lockChange},
-		"config confirm":       {do: configConfirm, lock: lockChange, first: true},
-		"config rollback":      {do: configRollback, lock: lockChange, first: true},
+		"config import paste":  {do: configImportPaste, lock: lockChange, repairs: true},
+		"config import usb":    {do: configImportUSB, lock: lockChange, repairs: true},
+		"config confirm":       {do: configConfirm, lock: lockChange, first: true, during: true},
+		"config rollback":      {do: configRollback, lock: lockChange, first: true, repairs: true},
 
 		"backup create":  {do: backupCreate, lock: lockChange},
-		"backup restore": {do: backupRestore, lock: lockChange},
+		"backup restore": {do: backupRestore, lock: lockChange, repairs: true},
 
-		"network revert":      {do: networkRevert, lock: lockChange, first: true},
-		"network set-address": {do: setAddress, lock: lockChange, first: true},
-		"network web-address": {do: webAddress, lock: lockChange, first: true},
-		"network web-allow":   {do: webAllow, lock: lockChange, first: true},
+		"network revert":      {do: networkRevert, lock: lockChange, first: true, during: true},
+		"network set-address": {do: setAddress, lock: lockChange, first: true, repairs: true},
+		"network web-address": {do: webAddress, lock: lockChange, first: true, repairs: true},
+		"network web-allow":   {do: webAllow, lock: lockChange, first: true, repairs: true},
 
 		"net ping":            {do: netTool("ping"), lock: lockNet},
 		"net trace-route":     {do: netTool("trace-route"), lock: lockNet},
@@ -116,8 +116,8 @@ func init() {
 		"net capture-delete":  {do: captureDelete, takes: true},
 
 		"time show": {do: timeShow},
-		"time sync": {do: tool("chronyc", "makestep"), lock: lockChange, first: true},
-		"time set":  {do: timeSet, lock: lockChange, first: true},
+		"time sync": {do: tool("chronyc", "makestep"), lock: lockChange, first: true, during: true},
+		"time set":  {do: timeSet, lock: lockChange, first: true, during: true},
 
 		"logdisk list":       {do: logdiskList},
 		"logdisk use":        {do: logdiskUse, lock: lockChange},
@@ -239,8 +239,10 @@ func showStatus(ctx context.Context, j *job) error {
 	if l := spool.ReadTrouble(j.path(spool.StuckFile)); len(l) != 0 {
 		j.say("NOT TAKEN BACK  %s", console.CleanLine(strings.Join(l, " "), 500))
 	}
-	if w, ok := j.journal(); ok && w.Made != 0 && !w.GaveUp {
-		j.say("CHANGE WAITS  a change of the network waits for config confirm from a new login, and is taken back without it")
+	if w, there, err := j.journal(); there && err == nil && w.Made != 0 && !w.Undo {
+		j.say("CHANGE WAITS  a change waits for config confirm from a new login until %s, and is taken back without it", w.Deadline.UTC().Format("15:04 UTC"))
+	} else if there && !j.exists(spool.StuckFile) {
+		j.say("CHANGE        an earlier change has not come to its end: the console takes it back within some minutes")
 	}
 	if out, err := j.output(ctx, "osbc-api", "version"); err == nil {
 		first, _, _ := strings.Cut(out, "\n")

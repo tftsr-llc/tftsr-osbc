@@ -60,15 +60,17 @@ func (m *machine) store(t *testing.T, refuse func(p Proc) bool) {
 			next.Port, _ = strconv.Atoi(arg("-port"))
 		case "web-allow":
 			next.Allow = strings.Split(arg("-sources"), ",")
+		case "import":
+			next.Files = []string{"/etc/osbc/tls/sip.key", "/etc/osbc/tls/new.key"}
 		case "rollback":
 			n, _ := strconv.Atoi(arg("-version"))
-			next.Addresses, next.Port, next.Allow = old[n].Addresses, old[n].Port, old[n].Allow
+			next.Addresses, next.Port, next.Allow, next.Files = old[n].Addresses, old[n].Port, old[n].Allow, old[n].Files
 		case "confirm":
 			next = m.state
 			next.Pending = false
 		case "back":
 			b := old[m.state.Version-1]
-			next.Addresses, next.Port, next.Allow, next.Pending = b.Addresses, b.Port, b.Allow, false
+			next.Addresses, next.Port, next.Allow, next.Files, next.Pending = b.Addresses, b.Port, b.Allow, b.Files, false
 			next.By, next.Reverted = "system", append(slices.Clone(m.state.Reverted), m.state.Version)
 		}
 		if slices.Contains(p.Args, "-wait") {

@@ -172,6 +172,30 @@ const (
 	StuckFile = "/var/lib/osbc-console/not-taken-back"
 )
 
+// WaitFile is the journal of a change of the console that has not come to its end. The console writes it and is the only one that reads all of it.
+const WaitFile = "/var/lib/osbc-console/waits.json"
+
+// Waits says for the web interface what a change of the console is waiting for ("": there is none). What cannot be read is a change that has not come to its end.
+func Waits(path string) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the file of the console
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	var w struct {
+		Made     int       `json:"made"`
+		Undo     bool      `json:"undo"`
+		Deadline time.Time `json:"deadline"`
+	}
+	if err == nil {
+		defer func() { _ = f.Close() }()
+		err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&w)
+	}
+	if err != nil || w.Made == 0 || w.Undo || w.Deadline.IsZero() {
+		return "a change made in the console of the SBC is not finished, or is being taken back: show status in the console says how far it is"
+	}
+	return "a change made in the console of the SBC waits for config confirm there until " + w.Deadline.UTC().Format("15:04 UTC") + ", and is taken back without it"
+}
+
 // ReadTrouble reads the reasons. A file that is there and says nothing is one too.
 func ReadTrouble(path string) []string {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the file of the helper

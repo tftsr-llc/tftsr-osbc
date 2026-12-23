@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,7 +173,10 @@ type hostState struct {
 	Deadline  time.Time `json:"deadline,omitzero"`
 	By        string    `json:"by"`                 // who made the version in force
 	Reverted  []int     `json:"reverted,omitempty"` // the versions that nobody confirmed, and that were taken back
+	Files     []string  `json:"files,omitempty"`    // under /etc/osbc/tls that it names
 }
+
+var tlsNamed = regexp.MustCompile(`"(/etc/osbc/tls/[^"\\]+)"`)
 
 func (h hostConfig) printState() error {
 	run, vs, err := cfgstore.ReadOnly(h.dir)
@@ -188,6 +192,15 @@ func (h hostConfig) printState() error {
 	}
 	last := vs[len(vs)-1]
 	st := hostState{Version: last.N, By: last.Actor, Reverted: cfgstore.Reverted(vs), Digest: cfgstore.Digest(*run)}
+	b, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	for _, m := range tlsNamed.FindAllSubmatch(b, -1) {
+		if f := string(m[1]); !slices.Contains(st.Files, f) {
+			st.Files = append(st.Files, f)
+		}
+	}
 	if _, i, err := managementLink(*run); err == nil {
 		m := run.Interfaces[i]
 		st.Port, st.Allow = m.HTTPSPortOrDefault(), m.AllowedSources

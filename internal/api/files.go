@@ -139,6 +139,16 @@ func (s *Server) askHelperOf(h FileHelper, req filesweb.Request) (filesweb.Resul
 	return res, nil
 }
 
+// consoleWaits refuses a change of a file while a change of the console has not come to its end: its earlier files may go back over it.
+func (s *Server) consoleWaits() error {
+	if s.deps.ConsoleWaits != nil {
+		if why := s.deps.ConsoleWaits(); why != "" {
+			return errf(http.StatusConflict, "console_change_waits", "nothing was changed: %s", why)
+		}
+	}
+	return nil
+}
+
 func validArea(a string) bool {
 	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels || a == filesweb.AreaCapture || a == filesweb.AreaSSO
 }
@@ -155,6 +165,9 @@ func (s *Server) filesList(*Call) (any, error) {
 }
 
 func (s *Server) filesPut(c *Call) (any, error) {
+	if err := s.consoleWaits(); err != nil {
+		return nil, err
+	}
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
@@ -189,6 +202,9 @@ func (s *Server) filesPut(c *Call) (any, error) {
 }
 
 func (s *Server) filesDelete(c *Call) (any, error) {
+	if err := s.consoleWaits(); err != nil {
+		return nil, err
+	}
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
 		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
@@ -376,6 +392,9 @@ func (s *Server) channelsGet(*Call) (any, error) {
 }
 
 func (s *Server) channelsPut(c *Call) (any, error) {
+	if err := s.consoleWaits(); err != nil {
+		return nil, err
+	}
 	if s.deps.Files == nil {
 		return nil, errf(http.StatusNotFound, "not_available", "this host has no file helper")
 	}

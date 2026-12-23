@@ -491,3 +491,35 @@ func TestTheAnswerOnThePathsDecides(t *testing.T) {
 		}
 	}
 }
+
+func TestTheStateNamesTheCertificatesOfTheConfiguration(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	files := func() []string {
+		var st hostState
+		if _, s := run("", "state"); json.Unmarshal([]byte(s), &st) != nil {
+			t.Fatal(s)
+		}
+		return st.Files
+	}
+	if l := files(); len(l) != 0 {
+		t.Error(l)
+	}
+	cs, err := cfgstore.Open(filepath.Join(d, "config"), ap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := cs.Running()
+	c.TLSContexts = []config.TLSContext{{Name: "a", CertificateFile: "/etc/osbc/tls/a.pem", PrivateKeyFile: "/etc/osbc/tls/a.key", CAFile: "/etc/osbc/tls/ca.pem"}, {Name: "b", CAFile: "/etc/osbc/tls/ca.pem"}}
+	if _, _, err := put(cs, "vera", c, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l := files()
+	slices.Sort(l)
+	if !slices.Equal(l, []string{"/etc/osbc/tls/a.key", "/etc/osbc/tls/a.pem", "/etc/osbc/tls/ca.pem"}) {
+		t.Error(l)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +104,26 @@ func TestTheFolderHasALimit(t *testing.T) {
 	}
 	if n, bad, err := Collect(dir, os.Getuid(), func(audit.Event) error { return nil }); n != 4 || bad != 0 || err != nil {
 		t.Error(n, bad, err)
+	}
+}
+
+func TestWhatTheWebInterfaceSaysOfAChangeThatWaits(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "waits.json")
+	if s := Waits(p); s != "" {
+		t.Error("there is none:", s)
+	}
+	for doc, want := range map[string]string{
+		`{"format":2,"conf":"x","made":8,"deadline":"2026-12-23T10:09:00Z"}`:             "until 10:09 UTC",
+		`{"format":2,"conf":"x","made":8,"undo":true,"deadline":"2026-12-23T10:09:00Z"}`: "being taken back",
+		`{"format":2,"conf":"x"}`: "not finished",
+		`{`:                       "not finished",
+		``:                        "not finished",
+	} {
+		if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if s := Waits(p); !strings.Contains(s, want) {
+			t.Errorf("%s: %s", doc, s)
+		}
 	}
 }
