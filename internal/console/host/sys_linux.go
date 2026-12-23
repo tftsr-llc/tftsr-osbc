@@ -7,6 +7,9 @@ package host
 import (
 	"errors"
 	"net"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -37,22 +40,25 @@ func attributes(p Proc) (*syscall.SysProcAttr, error) {
 	return a, nil
 }
 
-// PeerUID is the user at the other end of a unix connection, as the kernel recorded it.
-func PeerUID(c *net.UnixConn) (int, error) {
+// Peer is the user at the other end of a unix connection, and the login that user's program belongs to, both as the kernel recorded them ("": the login is not known).
+func Peer(c *net.UnixConn) (uid int, session string, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return -1, err
+		return -1, "", err
 	}
-	uid, cerr := -1, error(nil)
+	uid, pid, cerr := -1, 0, error(nil)
 	if err := raw.Control(func(fd uintptr) {
 		var u *syscall.Ucred
 		if u, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED); cerr == nil { //nolint:gosec // a file descriptor fits an int
-			uid = int(u.Uid)
+			uid, pid = int(u.Uid), int(u.Pid)
 		}
 	}); err != nil {
-		return -1, err
+		return -1, "", err
 	}
-	return uid, cerr
+	if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/sessionid"); err == nil {
+		session = strings.TrimSpace(string(b))
+	}
+	return uid, session, cerr
 }
 
 func setClock(t time.Time) error {

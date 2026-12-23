@@ -18,7 +18,9 @@ func attributes(p Proc) (*syscall.SysProcAttr, error) {
 	return &syscall.SysProcAttr{Setpgid: true}, nil
 }
 
-// PeerUID is for the SBC.
-func PeerUID(*net.UnixConn) (int, error) { return -1, errors.New("only on the SBC") }
+// Peer is for the SBC.
+func Peer(*net.UnixConn) (uid int, session string, err error) {
+	return -1, "", errors.New("only on the SBC")
+}
 
 func setClock(time.Time) error { return errors.New("only on the SBC") }

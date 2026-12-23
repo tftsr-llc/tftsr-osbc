@@ -1,0 +1,14 @@
+# Installed as /usr/lib/systemd/system/osbc-console-wait.service, started by osbc-console-wait.timer. Looks after a change of the network that was made over SSH and waits for its
+# confirmation (docs/CONSOLE.md): when it was taken back, the web interface goes back with it. It runs as root, as the commands of the console do, because it restarts a service.
+[Unit]
+Description=OSBC console: a change that waits for its confirmation
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/osbc-console-helper waits
+TimeoutStartSec=3600
+UMask=0077
+LimitCORE=0
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native

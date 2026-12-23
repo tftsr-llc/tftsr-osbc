@@ -75,6 +75,7 @@ type job struct {
 	secret string
 	paste  string
 	who    who
+	source string // where the login comes from: an address, or the screen
 	out    io.Writer
 }
 
@@ -401,7 +402,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 	} else {
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
 	}
-	err = act.do(ctx, &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, out: out})
+	err = act.do(ctx, &job{Env: e, args: call.Args, secret: q.Secret, paste: q.Paste, who: w, source: source, out: out})
 	code := exitOK
 	if ended := c.WithLogin && errors.Is(err, context.Canceled); err != nil && !ended {
 		ev.Result, code = audit.ResultError, exitFailed

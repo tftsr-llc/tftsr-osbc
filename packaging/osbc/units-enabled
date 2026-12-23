@@ -32,4 +32,5 @@ osbc-trace.service
 osbc-console.socket
 osbc-console-keys.path
 osbc-console-keys.service
+osbc-console-wait.timer
 chronyd.service

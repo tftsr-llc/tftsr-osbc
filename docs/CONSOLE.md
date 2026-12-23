@@ -81,12 +81,13 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `config import paste [host-settings]` | put a configuration into force; host-settings takes the addresses of the document too | admin | yes |
 | `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
 | `config rollback VERSION` | go back to an earlier configuration, its network too | admin | yes |
+| `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after ten minutes | admin |  |
 | `backup create` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase | admin |  |
-| `backup restore FILE [host-settings]` | put a backup back on a system that was installed again; host-settings takes the addresses of the backup too | admin | yes |
-| `network revert` | take back a change of the network that waits for its confirmation | admin | yes |
+| `backup restore FILE [host-settings] [other-node]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer | admin | yes |
+| `network revert` | take back at once a change of the network that waits for its confirmation | admin | yes |
 | `network set-address LINK ADDRESS [gateway ADDRESS]` | change the address of the management link | admin | yes |
-| `network web-address ADDRESS [port PORT]` | the address and port the web interface listens on | admin | yes |
-| `network web-allow SOURCES` | the networks that may open the web interface and SSH | admin | yes |
+| `network web-address ADDRESS [port PORT]` | the address (one of the management link) and the port the web interface listens on | admin | yes |
+| `network web-allow SOURCES [without-me]` | the networks that may open the web interface and SSH; without-me takes a list that leaves out the address you come from | admin | yes |
 | `net ping HOST [count COUNT] [link LINK]` | send echo requests to a host | operator, admin |  |
 | `net trace-route HOST [link LINK]` | show the routers on the way to a host | operator, admin |  |
 | `net lookup NAME [type RECORD] [server ADDRESS] [link LINK]` | ask the name servers (DNS) | operator, admin |  |

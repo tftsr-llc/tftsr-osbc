@@ -87,6 +87,8 @@
 0644 packaging/sbc/osbc-console-lockdown.service /usr/lib/systemd/system/osbc-console-lockdown.service
 0644 packaging/sbc/osbc-console-keys.path /usr/lib/systemd/system/osbc-console-keys.path
 0644 packaging/sbc/osbc-console-keys.service /usr/lib/systemd/system/osbc-console-keys.service
+0644 packaging/sbc/osbc-console-wait.service /usr/lib/systemd/system/osbc-console-wait.service
+0644 packaging/sbc/osbc-console-wait.timer /usr/lib/systemd/system/osbc-console-wait.timer
 
 # the drop-ins of the units of other packages: what confines them, and their boot order
 0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf

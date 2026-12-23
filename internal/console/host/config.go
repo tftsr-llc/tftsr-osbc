@@ -8,13 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
-	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
-	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
 )
 
 // The configuration belongs to the management service: osbc-api config does the work as that user, with the store, the checks and the audit records of the service, while the
@@ -27,12 +28,6 @@ func configRead(what string) func(context.Context, *job) error {
 	}
 }
 
-func (j *job) configChange(ctx context.Context, stdin string, args ...string) error {
-	return j.withoutAPI(ctx, func() error {
-		return j.asService(ctx, stdin, commitLimit, "osbc-api", append([]string{"config"}, args...)...)
-	})
-}
-
 func configExportUSB(ctx context.Context, j *job) error {
 	var b bytes.Buffer
 	if err := j.Run(ctx, Proc{Prog: "osbc-api", Args: []string{"config", "export"}, Out: &b, User: "osbc", Limit: time.Minute}); err != nil {
@@ -41,26 +36,27 @@ func configExportUSB(ctx context.Context, j *job) error {
 	return j.toUSB(ctx, j.fileName("config", ".json"), func(w io.Writer) error { _, err := w.Write(b.Bytes()); return err })
 }
 
-func (j *job) importConfig(ctx context.Context, doc string) error {
-	args := []string{"import"}
+func (j *job) importArgs() []string {
 	if j.args["host-settings"] != "" {
-		args = append(args, "-host-settings")
+		return []string{"import", "-host-settings"}
 	}
-	return j.configChange(ctx, doc, args...)
+	return []string{"import"}
 }
 
-func configImportPaste(ctx context.Context, j *job) error { return j.importConfig(ctx, j.paste) }
+func configImportPaste(ctx context.Context, j *job) error {
+	return j.configChange(ctx, change{stdin: j.paste, args: j.importArgs()})
+}
 
 func configImportUSB(ctx context.Context, j *job) error {
 	b, err := j.fromUSB(ctx, j.args["file"], console.MaxPaste)
 	if err != nil {
 		return err
 	}
-	return j.importConfig(ctx, string(b))
+	return j.configChange(ctx, change{stdin: string(b), args: j.importArgs()})
 }
 
 func configRollback(ctx context.Context, j *job) error {
-	return j.configChange(ctx, "", "rollback", "-version", j.args["version"])
+	return j.configChange(ctx, change{args: []string{"rollback", "-version", j.args["version"]}})
 }
 
 func setAddress(ctx context.Context, j *job) error {
@@ -68,102 +64,45 @@ func setAddress(ctx context.Context, j *job) error {
 	if g := j.args["gateway"]; g != "" {
 		args = append(args, "-gateway", g)
 	}
-	if err := j.configChange(ctx, "", args...); err != nil {
+	addr, _, _ := strings.Cut(j.args["address"], "/")
+	if err := j.configChange(ctx, change{args: args, web: addr}); err != nil {
 		return err
 	}
-	addr, _, _ := strings.Cut(j.args["address"], "/")
-	return j.changeAPI(ctx, map[string]string{"-listen": addr})
+	j.say("Check that the certificate of the web interface names the address: certificate check")
+	return nil
 }
 
 func webAddress(ctx context.Context, j *job) error {
 	port := j.args["port"]
 	if port == "" {
-		port = "8443"
-	}
-	return j.changeAPI(ctx, map[string]string{"-listen": j.args["address"], "port": port})
-}
-
-func webAllow(ctx context.Context, j *job) error {
-	if err := j.configChange(ctx, "", "web-allow", "-sources", j.args["sources"]); err != nil {
-		return err
-	}
-	return j.changeAPI(ctx, map[string]string{"-allow": j.args["sources"]})
-}
-
-const apiConf = "/etc/osbc-api/osbc-api.conf"
-
-var (
-	listenRe = regexp.MustCompile(`(^|[ =])-listen (\S+)`)
-	allowRe  = regexp.MustCompile(`(^|[ =])-allow (\S+)`)
-)
-
-// changeAPI writes the address or the clients of the web interface into its settings, and restarts it. The other settings of the file stay.
-func (j *job) changeAPI(ctx context.Context, set map[string]string) error {
-	b, err := j.readFile(apiConf, 64<<10)
-	if err != nil {
-		return errors.New("this SBC is not set up yet: use setup")
-	}
-	s := string(b)
-	swap := func(re *regexp.Regexp, name, value string) error {
-		if len(re.FindAllString(s, -1)) != 1 {
-			return fmt.Errorf("the settings of the web interface are not the ones the console knows (%s)", name)
-		}
-		s = re.ReplaceAllString(s, "${1}"+name+" "+value)
-		return nil
-	}
-	if a, ok := set["-listen"]; ok {
-		port := set["port"]
-		if port == "" {
-			port = "8443"
-			if m := listenRe.FindStringSubmatch(s); m != nil {
-				port = m[2][strings.LastIndexByte(m[2], ':')+1:]
-			}
-		}
-		if strings.Contains(a, ":") {
-			a = "[" + a + "]"
-		}
-		if err := swap(listenRe, "-listen", a+":"+port); err != nil {
+		st, err := j.confState(ctx)
+		if err != nil {
 			return err
 		}
+		port = strconv.Itoa(st.Port)
 	}
-	if a, ok := set["-allow"]; ok {
-		if err := swap(allowRe, "-allow", a); err != nil {
-			return err
-		}
-	}
-	return j.useAPIConf(ctx, s, b)
-}
-
-// useAPIConf writes the settings of the web interface and restarts it. When it does not start, the old ones come back.
-func (j *job) useAPIConf(ctx context.Context, s string, b []byte) error {
-	if err := j.writeFile(apiConf, []byte(s), 0o640, "root:osbc"); err != nil {
+	if err := j.configChange(ctx, change{args: []string{"set-web", "-address", j.args["address"], "-port", port}, web: j.args["address"]}); err != nil {
 		return err
 	}
-	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"restart", "osbc-api.service"}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
-		if werr := j.writeFile(apiConf, b, 0o640, "root:osbc"); werr != nil {
-			return werr
-		}
-		_ = j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"restart", "osbc-api.service"}, Out: j.out, Limit: 20 * time.Minute})
-		return errors.New("the web interface did not start with this: its settings are the earlier ones again")
-	}
-	if err := j.writeIssue(s); err != nil {
-		return err
-	}
-	j.say("The web interface is restarted. Check that its certificate names the address: certificate check")
+	j.say("Check that the certificate of the web interface names the address: certificate check")
 	return nil
 }
 
-// writeIssue puts the address of the web interface on the screen above the login. conf is the settings of the web interface.
-func (j *job) writeIssue(conf string) error {
-	m := listenRe.FindStringSubmatch(conf)
-	if m == nil {
-		return nil
+func webAllow(ctx context.Context, j *job) error {
+	if a, err := netip.ParseAddr(j.source); err == nil && j.args["without-me"] == "" {
+		in := func(s string) bool {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				o, err := netip.ParseAddr(s)
+				return err == nil && o == a
+			}
+			return p.Contains(a)
+		}
+		if !slices.ContainsFunc(strings.Split(j.args["sources"], ","), in) {
+			return fmt.Errorf("this would lock you out: you come from %s, and no network of the list has it. Add it, or say without-me at the end", a)
+		}
 	}
-	text := installer.Issue(m[2], "as of "+j.Now().UTC().Format("2006-01-02"))
-	if j.exists(TestMarker) {
-		text += "*** OSBC TEST IMAGE: root can log in. It must never carry real calls. ***\n\n"
-	}
-	return j.writeFile("/etc/issue", []byte(text), 0o644, "")
+	return j.configChange(ctx, change{args: []string{"web-allow", "-sources", j.args["sources"]}})
 }
 
 // ---- the certificate of the web interface --------------------------------------------------------
@@ -270,15 +209,19 @@ func (j *job) useCert(ctx context.Context, crt, key []byte) error {
 	if err := put(crt, key); err != nil {
 		return err
 	}
-	restart := Proc{Prog: "systemctl", Args: []string{"restart", "osbc-api.service"}, Out: j.out, Limit: 20 * time.Minute}
-	if err := j.Run(ctx, restart); err != nil {
+	conf, err := j.readFile(apiConf, 64<<10)
+	if err != nil {
+		return errors.New("this SBC is not set up yet: use setup")
+	}
+	restart := func() error { return j.startAPI(ctx, "restart", string(conf), j.out) }
+	if err := restart(); err != nil {
 		if oldCrt == nil || oldKey == nil {
 			return errors.New("the web interface did not start with this certificate")
 		}
 		if err := put(oldCrt, oldKey); err != nil {
 			return err
 		}
-		_ = j.Run(ctx, restart)
+		_ = restart()
 		return errors.New("the web interface did not start with this certificate: the earlier one is in place again")
 	}
 	j.say("The web interface uses the certificate.")

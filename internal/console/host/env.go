@@ -70,6 +70,11 @@ type Env struct {
 	Users    func() ([]auth.ConsoleUser, error)
 	Chown    func(f *os.File, uid, gid int) error
 	SetClock func(t time.Time) error
+	// Session is the login the request comes from, as the kernel numbers it ("": not known).
+	Session string
+	// Answers says whether the web interface answers at an address (nil: it is asked), and APIWait how long it has for it (0: two minutes).
+	Answers func(ctx context.Context, address string) error
+	APIWait time.Duration
 	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
 	WatchEvery, ReplyWait time.Duration
 }

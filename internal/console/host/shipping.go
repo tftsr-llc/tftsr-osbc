@@ -5,7 +5,10 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net"
 	"os"
@@ -45,6 +48,8 @@ func collectorSet(ctx context.Context, j *job) error {
 	if err != nil {
 		return err
 	}
+	got := map[string][]byte{}
+	var files []placed
 	s += " -syslog-addr " + net.JoinHostPort(j.args["host"], j.args["port"])
 	for _, f := range collectorFiles {
 		if j.args[f.arg] == "" {
@@ -58,15 +63,53 @@ func collectorSet(ctx context.Context, j *job) error {
 		if f.arg == "key" {
 			mode = 0o600
 		}
-		if err := j.writeFile(f.file, b, mode, f.owner); err != nil {
-			return err
-		}
+		got[f.arg] = b
+		files = append(files, placed{f.file, b, mode, f.owner})
 		s += " " + f.option + " " + f.file
 	}
-	if err := j.useAPIConf(ctx, s+"\n", old); err != nil {
+	if err := checkCollectorFiles(got["ca"], got["certificate"], got["key"], j.Now()); err != nil {
+		return err
+	}
+	defer j.forget(files)
+	undo, err := j.place(files)
+	if err != nil {
+		return errors.Join(err, undo())
+	}
+	if err := j.useAPIConf(ctx, s+"\n", old, undo); err != nil {
 		return err
 	}
 	j.say("The audit log goes to the collector. show logs api says why, when it does not arrive.")
+	return nil
+}
+
+// checkCollectorFiles says what is wrong with the files of a collector before anything is changed: the web interface does not start with files it cannot use.
+func checkCollectorFiles(ca, crt, key []byte, now time.Time) error {
+	if ca != nil {
+		n := 0
+		for rest := ca; ; n++ {
+			var p *pem.Block
+			if p, rest = pem.Decode(rest); p == nil {
+				break
+			}
+			c, err := x509.ParseCertificate(p.Bytes)
+			if p.Type != "CERTIFICATE" || err != nil || !c.IsCA {
+				return errors.New("the file of the authority holds something that is not the certificate of an authority: nothing was changed")
+			}
+		}
+		if n == 0 {
+			return errors.New("the file of the authority holds no certificate: nothing was changed")
+		}
+	}
+	if crt == nil && key == nil {
+		return nil
+	}
+	p, err := tls.X509KeyPair(crt, key)
+	if err != nil {
+		return errors.New("the certificate and the key are not a pair that can be used: nothing was changed")
+	}
+	if p.Leaf != nil && now.After(p.Leaf.NotAfter) {
+		return errors.New("the certificate is not valid any more: nothing was changed")
+	}
 	return nil
 }
 
@@ -78,7 +121,7 @@ func collectorOff(ctx context.Context, j *job) error {
 	if s+"\n" == string(old) {
 		return errors.New("the audit log goes to no collector")
 	}
-	if err := j.useAPIConf(ctx, s+"\n", old); err != nil {
+	if err := j.useAPIConf(ctx, s+"\n", old, nil); err != nil {
 		return err
 	}
 	for _, f := range collectorFiles {

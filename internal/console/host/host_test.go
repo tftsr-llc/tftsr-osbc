@@ -41,7 +41,10 @@ type machine struct {
 	// say answers a program: what it prints, and how it ends
 	say       func(p Proc) (string, error)
 	recordErr error
-	dir       string
+	// state is what osbc-api says of the configuration, and api what the web interface answers at an address
+	state confState
+	api   func(address string) error
+	dir   string
 }
 
 func newMachine(t *testing.T) *machine {
@@ -58,6 +61,14 @@ func newMachine(t *testing.T) *machine {
 		Chown:    func(*os.File, int, int) error { return nil },
 		SetClock: func(time.Time) error { return nil },
 		Users:    func() ([]auth.ConsoleUser, error) { return m.users, nil },
+	}
+	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
+	m.Session, m.APIWait = "12", 20*time.Millisecond
+	m.Answers = func(_ context.Context, address string) error {
+		if m.api != nil {
+			return m.api(address)
+		}
+		return nil
 	}
 	m.Record = func(ev audit.Event) error {
 		m.mu.Lock()
@@ -77,6 +88,11 @@ func newMachine(t *testing.T) *machine {
 		m.mu.Unlock()
 		if _, ok := programs[p.Prog]; !ok {
 			t.Errorf("%q is not in the list of programs", p.Prog)
+		}
+		if p.Prog == "osbc-api" && slices.Equal(p.Args, []string{"config", "state"}) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return json.NewEncoder(p.Out).Encode(m.state)
 		}
 		if m.say != nil {
 			s, err := m.say(p)
@@ -549,53 +565,6 @@ func TestAHostileFileOnAMedium(t *testing.T) {
 
 // ---- the backup ---------------------------------------------------------------------------------
 
-func TestABackupGoesAndComesBack(t *testing.T) {
-	m := newMachine(t)
-	const phrase = "a long passphrase"
-	m.say = func(p Proc) (string, error) {
-		switch {
-		case p.Prog == "lsblk":
-			return lsblkOf(stick), nil
-		case p.Prog == "osbc-api" && p.Args[1] == "export":
-			return `{"the":"configuration"}`, nil
-		}
-		return "", nil
-	}
-	m.put(t, "/etc/osbc/tls/sip.key", "PRIVATE")
-	m.put(t, apiKeyForTest, "NOT IN IT")
-	if err := os.MkdirAll(m.path(mediumDir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if out, code := m.ask(t, console.Request{Words: []string{"backup", "create"}, Secret: phrase}); code != 0 {
-		t.Fatal(out)
-	}
-	l, err := filepath.Glob(filepath.Join(m.path(mediumDir), "osbc-backup-*.osbc"))
-	if err != nil || len(l) != 1 {
-		t.Fatal(l, err)
-	}
-	b, err := os.ReadFile(l[0])
-	if err != nil || bytes.Contains(b, []byte("PRIVATE")) {
-		t.Fatal("the backup is not encrypted", err)
-	}
-	name := filepath.Base(l[0])
-	m.put(t, "/etc/osbc/tls/sip.key", "ANOTHER")
-	m.put(t, apiKeyForTest, "NEW")
-	if out, code := m.ask(t, console.Request{Words: []string{"backup", "restore", name}, Secret: "a wrong passphrase", Confirmed: true}); code != exitFailed || !strings.Contains(out, "passphrase is wrong") {
-		t.Fatal(out)
-	}
-	if out, code := m.ask(t, console.Request{Words: []string{"backup", "restore", name}, Secret: phrase, Confirmed: true}); code != 0 {
-		t.Fatal(out)
-	}
-	if m.get(t, "/etc/osbc/tls/sip.key") != "PRIVATE" || m.get(t, apiKeyForTest) != "NEW" {
-		t.Error("the files are not the right ones")
-	}
-	if !slices.ContainsFunc(m.procs, func(p Proc) bool {
-		return p.Prog == "osbc-api" && p.Args[1] == "import" && p.Stdin == `{"the":"configuration"}`
-	}) {
-		t.Error("the configuration did not come back")
-	}
-}
-
 const apiKeyForTest = "/etc/osbc-api/api.key" //nolint:gosec // a path
 
 func TestABackupPutsFilesOnlyWhereTheyBelong(t *testing.T) {
@@ -615,15 +584,15 @@ func TestABackupPutsFilesOnlyWhereTheyBelong(t *testing.T) {
 		_, _ = w.Close(), z.Close()
 		return b.Bytes()
 	}
-	if _, f, err := readBackup(make("config.json", "etc/osbc/tls/a.pem")); err != nil || len(f) != 1 {
+	if _, _, f, err := readBackup(make("config.json", "etc/osbc/tls/a.pem")); err != nil || len(f) != 1 {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"etc/shadow", "../etc/shadow", "etc/osbc/tls/../../shadow", "etc/osbc/tls/.hidden", "/etc/sudoers.d/x", "etc/osbc-api/osbc-api.conf", "etc/osbc-console/osbcadmin.keys", "@etc/osbc/tls/a.pem", "etc/osbc/tls/sub/a", "etc/osbc/tls/a b"} {
-		if _, _, err := readBackup(make("config.json", n)); err == nil {
+		if _, _, _, err := readBackup(make("config.json", n)); err == nil {
 			t.Errorf("%s was taken", n)
 		}
 	}
-	if _, _, err := readBackup(make("etc/osbc/tls/a.pem")); err == nil {
+	if _, _, _, err := readBackup(make("etc/osbc/tls/a.pem")); err == nil {
 		t.Error("a backup without a configuration was taken")
 	}
 	b, err := sealBackup("a long passphrase", []byte("x"), 1000)
@@ -727,35 +696,6 @@ func TestTheKeyOfThePairIsTyped(t *testing.T) {
 }
 
 // ---- the network --------------------------------------------------------------------------------
-
-func TestTheAddressOfTheWebInterface(t *testing.T) {
-	m := newMachine(t)
-	if out, code := m.line(t, "network web-address 2001:db8::5 port 443"); code != 0 {
-		t.Fatal(out)
-	}
-	if s := m.get(t, apiConf); s != "OSBC_API_ARGS=-listen [2001:db8::5]:443 -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow 10.0.0.0/24\n" {
-		t.Fatal(s)
-	}
-	if out, code := m.line(t, "network set-address eth0 10.9.0.5/16 gateway 10.9.0.1"); code != 0 || !strings.Contains(m.get(t, apiConf), "-listen 10.9.0.5:443 ") {
-		t.Fatal(out, m.get(t, apiConf))
-	}
-	if out, code := m.line(t, "network web-allow 10.9.0.0/16,198.51.100.7/32"); code != 0 || !strings.Contains(m.get(t, apiConf), "-allow 10.9.0.0/16,198.51.100.7/32\n") {
-		t.Fatal(out)
-	}
-	if s := m.get(t, "/etc/issue"); !strings.Contains(s, "https://10.9.0.5:443 (as of ") || !strings.Contains(s, "Host name       \\n\n") || strings.Contains(s, "TEST") {
-		t.Fatalf("the screen above the login: %q", s)
-	}
-	before := m.get(t, apiConf)
-	m.say = func(p Proc) (string, error) {
-		if p.Prog == "systemctl" && p.Args[0] == "restart" {
-			return "", errExit
-		}
-		return "", nil
-	}
-	if _, code := m.line(t, "network web-address 192.0.2.99"); code != exitFailed || m.get(t, apiConf) != before {
-		t.Fatal("settings the service does not start with stay")
-	}
-}
 
 func TestTheForwardingOfTheAuditLogStartsAgain(t *testing.T) {
 	m := newMachine(t)

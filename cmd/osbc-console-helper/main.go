@@ -37,6 +37,8 @@ func run(args []string) error {
 		return serve(ctx)
 	case len(args) == 1 && args[0] == "sync-keys" && root:
 		return host.NewEnv().SyncKeys()
+	case len(args) == 1 && args[0] == "waits" && root: // by its timer
+		return host.NewEnv().Waits(ctx, os.Stdout)
 	case len(args) == 1 && args[0] == "lockdown" && root: // by osbc-settle
 		return host.NewEnv().StartLockdown(ctx, os.Stdout)
 	case len(args) == 2 && args[0] == "lockdown" && args[1] == "now" && root: // by its unit
@@ -83,12 +85,14 @@ func serve(ctx context.Context) error {
 	if !ok {
 		return errUsage
 	}
-	uid, err := host.PeerUID(u)
+	uid, session, err := host.Peer(u)
 	if err != nil {
 		return err
 	}
+	env := host.NewEnv()
+	env.Session = session
 	// what goes wrong here is for the journal: the output of the unit is no answer
-	if err := host.NewEnv().Serve(ctx, u, uid); err != nil {
+	if err := env.Serve(ctx, u, uid); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "osbc-console:", err)
 	}
 	return nil

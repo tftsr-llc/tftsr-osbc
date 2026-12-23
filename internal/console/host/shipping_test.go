@@ -3,10 +3,19 @@
 package host
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func (m *machine) stick(t *testing.T, files map[string]string) {
@@ -22,9 +31,39 @@ func (m *machine) stick(t *testing.T, files map[string]string) {
 	}
 }
 
+// testPair is an authority, and a certificate of it with its key.
+func testPair(t *testing.T) (ca, crt, key string) {
+	t.Helper()
+	cak, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"}, NotBefore: from, NotAfter: to, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	a, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &cak.PublicKey, cak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "sbc"}, NotBefore: from, NotAfter: to}, tmpl, &k.PublicKey, cak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := func(typ string, b []byte) string { return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b})) }
+	return enc("CERTIFICATE", a), enc("CERTIFICATE", l), enc("PRIVATE KEY", d)
+}
+
 func TestTheAuditLogGoesToACollector(t *testing.T) {
 	m := newMachine(t)
-	m.stick(t, map[string]string{"ca.pem": "CA", "c.crt": "CRT", "c.key": "KEY"})
+	ca, crt, key := testPair(t)
+	m.stick(t, map[string]string{"ca.pem": ca, "c.crt": crt, "c.key": key})
 	const base = "OSBC_API_ARGS=-listen 10.0.0.5:8443 -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow 10.0.0.0/24"
 	m.put(t, apiConf, base+" -syslog-addr old.example:6514 -syslog-server-name x\n")
 	if out, code := m.line(t, "audit collector set logs.example.org 6514 ca ca.pem certificate c.crt key c.key confirm"); code != 0 {
@@ -34,7 +73,7 @@ func TestTheAuditLogGoesToACollector(t *testing.T) {
 	if s := m.get(t, apiConf); s != want {
 		t.Fatalf("%q", s)
 	}
-	if m.get(t, "/etc/osbc-api/audit-collector.key") != "KEY" {
+	if m.get(t, "/etc/osbc-api/audit-collector.key") != key {
 		t.Error("the key is not there")
 	}
 	for _, bad := range []string{"a 6514 certificate c.crt", "-x 6514", "a;b 6514", "a 0", "a 6514 ca ../../etc/shadow", "a 6514 ca -rf"} {
@@ -42,6 +81,27 @@ func TestTheAuditLogGoesToACollector(t *testing.T) {
 			t.Errorf("taken: %s", bad)
 		}
 	}
+	// a file that cannot be used is seen before anything is changed, and settings with which the web interface does not run go back with their files
+	_, _, other := testPair(t)
+	m.stick(t, map[string]string{"text.pem": "no certificate", "leaf.pem": crt, "other.key": other, "ca2.pem": ca + ca})
+	for _, bad := range []string{"ca text.pem", "ca leaf.pem", "certificate c.crt key other.key", "certificate text.pem key c.key"} {
+		if _, code := m.line(t, "audit collector set b.example 6514 "+bad+" confirm"); code != exitFailed || m.get(t, apiConf) != want || m.get(t, "/etc/osbc-api/audit-collector-ca.pem") != ca {
+			t.Errorf("taken: %s", bad)
+		}
+	}
+	m.api = func(string) error {
+		if m.get(t, apiConf) != want {
+			return errors.New("no answer")
+		}
+		return nil
+	}
+	if _, code := m.line(t, "audit collector set b.example 6514 ca ca2.pem confirm"); code != exitFailed || m.get(t, apiConf) != want || m.get(t, "/etc/osbc-api/audit-collector-ca.pem") != ca {
+		t.Error("settings the web interface does not run with stay")
+	}
+	if l, _ := filepath.Glob(filepath.Join(m.path("/etc/osbc-api"), ".*")); len(l) != 0 {
+		t.Error("files are left:", l)
+	}
+	m.api = nil
 	if out, code := m.line(t, "audit collector off confirm"); code != 0 || m.get(t, apiConf) != base+"\n" || m.exists("/etc/osbc-api/audit-collector.key") {
 		t.Fatal(out, m.get(t, apiConf))
 	}

@@ -90,12 +90,13 @@ func init() {
 		"config export usb":    {do: configExportUSB, lock: lockChange},
 		"config import paste":  {do: configImportPaste, lock: lockChange},
 		"config import usb":    {do: configImportUSB, lock: lockChange},
+		"config confirm":       {do: configConfirm, lock: lockChange, first: true},
 		"config rollback":      {do: configRollback, lock: lockChange, first: true},
 
 		"backup create":  {do: backupCreate, lock: lockChange},
 		"backup restore": {do: backupRestore, lock: lockChange},
 
-		"network revert":      {do: tool("osbc-apply", "hostnet-revert"), lock: lockChange, first: true},
+		"network revert":      {do: networkRevert, lock: lockChange, first: true},
 		"network set-address": {do: setAddress, lock: lockChange, first: true},
 		"network web-address": {do: webAddress, lock: lockChange, first: true},
 		"network web-allow":   {do: webAllow, lock: lockChange, first: true},
@@ -672,15 +673,14 @@ func auditForwardAgain(ctx context.Context, j *job) error {
 
 // withoutAPI stops the management service, which owns the user store, the configuration and the audit log while it runs, and starts it again whatever happened.
 func (j *job) withoutAPI(ctx context.Context, f func() error) (err error) {
-	const unit = "osbc-api.service"
-	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", unit}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
+	if err := j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", apiUnit}, Out: j.out, Limit: 20 * time.Minute}); err != nil {
 		return errors.New("the web interface could not be stopped: nothing was changed")
 	}
 	defer func() {
-		if !j.exists("/etc/osbc-api/osbc-api.conf") {
+		if !j.exists(apiConf) {
 			return
 		}
-		if serr := j.Run(context.WithoutCancel(ctx), Proc{Prog: "systemctl", Args: []string{"start", unit}, Out: j.out, Limit: 5 * time.Minute}); serr != nil {
+		if serr := j.Run(context.WithoutCancel(ctx), Proc{Prog: "systemctl", Args: []string{"start", apiUnit}, Out: j.out, Limit: 5 * time.Minute}); serr != nil {
 			err = errors.Join(err, errors.New("the web interface did not start again: see show logs api"))
 		}
 	}()

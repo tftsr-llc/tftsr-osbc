@@ -246,7 +246,7 @@ guest_agent_limited() {
     grep -q '^ExecStart=/usr/bin/qemu-ga .*--allow-rpcs=' "$f" 2>/dev/null && ! grep '^ExecStart=' "$f" | grep -Eq 'exec|file|password|ssh'
 }
 console_ready() {
-    enabled_at_boot osbc-console.socket && enabled_at_boot osbc-console-keys.path && enabled_at_boot osbc-console-keys.service &&
+    enabled_at_boot osbc-console.socket && enabled_at_boot osbc-console-keys.path && enabled_at_boot osbc-console-keys.service && enabled_at_boot osbc-console-wait.timer &&
         [ -x "$root/usr/sbin/osbc-console" ] && [ -x "$root/usr/libexec/osbc-console-helper" ]
 }
 
