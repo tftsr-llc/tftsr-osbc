@@ -24,6 +24,7 @@ func (l *lifePeers) LastSign() time.Time { return l.sign }
 // bmc is the controller of the peer: whether the peer is on, and whether it answers.
 type bmc struct {
 	on, dead bool
+	stuck    bool   // the order to power off has no effect
 	during   func() // what happens while it is asked
 	asked    int    // for the state alone
 	offs     int    // the orders to power off
@@ -47,6 +48,9 @@ func (b *bmc) fence(ctx context.Context) error {
 		return err
 	}
 	b.offs++
+	if b.stuck && b.on {
+		return fmt.Errorf("%w: still on", errPeerOn)
+	}
 	b.on = false
 	return nil
 }
@@ -233,6 +237,106 @@ func TestAWorkingFenceIsTriedBeforeTheStatementCounts(t *testing.T) {
 	r.run(5 * time.Second)
 	if b.asked != 2 || b.offs != 0 || r.n.State().Role != Active || !strings.Contains(r.detail("ha.failover"), "its controller confirms it") {
 		t.Errorf("%d questions, %d power offs, %v, %q", b.asked, b.offs, r.n.State().Role, r.detail("ha.failover"))
+	}
+}
+
+// Both paths are cut, the active node is healthy and its controller says so, but the power off has no effect: the words of a person do not count against that. Once
+// the peer is really off they do, at once, without the wait between two tries of the fence.
+func TestAPairThatFormedDoesNotTakeOverWhileTheControllerSaysOn(t *testing.T) {
+	for _, id := range []int{1, 2} {
+		b := &bmc{on: true, stuck: true}
+		r := handNode(t, id, true, b)
+		r.run(10 * time.Second)
+		if r.n.Pair().Takeover.State != "offered" {
+			t.Fatalf("an end of a takeover that nobody asked for: %+v", r.n.Pair().Takeover)
+		}
+		for range 3 { // said again and again
+			before := b.offs
+			must(t, r.n.RequestTakeover())
+			r.run(5 * time.Second)
+			if tk := r.n.Pair().Takeover; r.n.State().Role != Standby || r.vip.held || tk == nil || tk.State != "failed" || !strings.Contains(tk.Reason, "says that it is powered on") {
+				t.Fatalf("node %d: %v %+v", id, r.n.State().Role, tk)
+			}
+			if b.offs == before {
+				t.Fatalf("node %d: the controller was not asked for this statement", id)
+			}
+			if !r.al.has("ha.fence.failed") || !r.al.has("ha.fence.hold") {
+				t.Errorf("node %d: %+v", id, r.al.conds)
+			}
+		}
+		b.on = false
+		must(t, r.n.RequestTakeover())
+		r.run(5 * time.Second)
+		if r.n.State().Role != Active || !strings.Contains(r.detail("ha.failover"), "its controller confirms it") {
+			t.Errorf("node %d, really off: %v %q", id, r.n.State().Role, r.detail("ha.failover"))
+		}
+	}
+}
+
+// Without a statement the node goes on trying by itself (it is not left in the middle of a fence), and takes over when the power off works.
+func TestAControllerThatSaysOnIsTriedAgainWithoutAPerson(t *testing.T) {
+	b := &bmc{on: true, stuck: true}
+	r := handNode(t, 1, true, b)
+	r.run(10 * time.Second)
+	must(t, r.n.RequestTakeover())
+	r.run(5 * time.Second)
+	b.stuck = false
+	r.run(40 * time.Second)
+	if r.n.State().Role != Active || b.on {
+		t.Errorf("%v, %d orders", r.n.State().Role, b.offs)
+	}
+}
+
+// The controller said "on" and then died with its node: the statement counts, after one more try.
+func TestAControllerThatSaidOnAndIsGoneLeavesItToThePerson(t *testing.T) {
+	b := &bmc{on: true, stuck: true}
+	r := handNode(t, 1, true, b)
+	r.run(10 * time.Second)
+	b.dead = true
+	must(t, r.n.RequestTakeover())
+	r.run(5 * time.Second)
+	if r.n.State().Role != Active || !strings.Contains(r.detail("ha.failover"), "a person said") {
+		t.Errorf("%v %q", r.n.State().Role, r.detail("ha.failover"))
+	}
+}
+
+// With the real IPMI fencer, from end to end.
+func TestTheIPMIFenceStopsAWrongStatement(t *testing.T) {
+	f := &fakeIPMI{status: []string{"Chassis Power is on"}}
+	r := handNode(t, 1, true, nil)
+	r.n.Fence = newFencer(t, f).Fence
+	r.run(10 * time.Second)
+	must(t, r.n.RequestTakeover())
+	r.run(time.Minute)
+	if r.n.State().Role != Standby || r.vip.held {
+		t.Fatalf("two active nodes: %v", r.n.State())
+	}
+	f.status = []string{"Chassis Power is off"}
+	must(t, r.n.RequestTakeover())
+	r.run(5 * time.Second)
+	if r.n.State().Role != Active {
+		t.Error("the peer is off")
+	}
+}
+
+// A second request while one stands changes nothing: neither the listening nor the end begins again.
+func TestASecondRequestDoesNotMoveTheEndOfTheFirst(t *testing.T) {
+	r := handNode(t, 1, true, nil)
+	r.run(10 * time.Second)
+	at := r.now
+	must(t, r.n.RequestTakeover())
+	r.gw = false
+	r.run(80 * time.Second)
+	r.gw = true
+	_ = r.step(time.Second)
+	must(t, r.n.RequestTakeover())
+	if s := r.n.Pair().Takeover.Since; !s.Equal(at) {
+		t.Errorf("begun again: %v, first %v", s, at)
+	}
+	r.gw = false
+	r.run(14 * time.Second)
+	if tk := r.n.Pair().Takeover; tk.State != "failed" || !strings.Contains(tk.Reason, "in time") {
+		t.Errorf("%+v", tk)
 	}
 }
 

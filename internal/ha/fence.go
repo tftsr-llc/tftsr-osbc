@@ -296,7 +296,7 @@ func (f *Fencer) Fence(ctx context.Context) error {
 	}
 	// the power off may fail or time out and the chassis may be off all the same (it was off before, or the answer was lost): the status is what decides
 	_, offErr := do("chassis", "power", "off")
-	last := offErr
+	last, on := offErr, false
 	for i := 0; i < fenceChecks; i++ {
 		out, err := do("chassis", "power", "status")
 		switch {
@@ -305,13 +305,14 @@ func (f *Fencer) Fence(ctx context.Context) error {
 		case strings.TrimSpace(out) == "Chassis Power is off":
 			return nil
 		default:
+			on = on || strings.TrimSpace(out) == "Chassis Power is on"
 			last = fmt.Errorf("ha: the peer is not off: %q", strings.TrimSpace(out))
 		}
 		if err := pause(ctx); err != nil {
-			return errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last)
+			return peerStillOn(on, errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last))
 		}
 	}
-	return fmt.Errorf("ha: the peer could not be confirmed powered off: %w", last)
+	return peerStillOn(on, fmt.Errorf("ha: the peer could not be confirmed powered off: %w", last))
 }
 
 // guidOf is the GUID in the answer of "mc guid" ("System GUID  : ..."); empty when the answer has no such line.
@@ -341,8 +342,18 @@ func beforePowerOff(ctx context.Context) error {
 
 type askOnlyKey struct{}
 
-// errPeerOn is the answer of a fence that was asked only: the machine is the peer, and it is powered on.
+// errPeerOn is the answer of a fence whose controller says that the machine is the peer's and is powered on: one that was asked only, or whose order had no effect.
+// A person who says that the peer is powered off is not believed against it.
 var errPeerOn = errors.New("ha: the controller of the peer says that it is powered on")
+
+// peerStillOn is the error of a fence that did not power the peer off: on says that the last power state it could read was "on". A read that failed later, or
+// that gave no known state, does not take that back.
+func peerStillOn(on bool, err error) error {
+	if on {
+		return fmt.Errorf("%w: %w", errPeerOn, err)
+	}
+	return err
+}
 
 // withAskOnly makes a fence read the identity and the power state of the peer and give no order: nil is a peer that is off, errPeerOn one that is on, anything
 // else says nothing about it. A fence that does not know the question is stopped before its order by the check that every fence makes.

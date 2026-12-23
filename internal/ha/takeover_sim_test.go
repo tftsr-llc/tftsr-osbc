@@ -25,7 +25,10 @@ type world struct {
 	nodes  [2]*worldNode
 	cut    [2][2]bool // [path][the node that sends]
 	log    []string
-	wrong  bool // a person said that a node that runs is powered off
+	wrong  bool // a person said that a node that runs is powered off, and the pair has not healed since
+	chose  bool // a node took over because its site chose to when the fence fails ("promote"), and the pair has not healed since
+	calm   time.Duration
+	healed int // how often a pair that this happened to was one again
 	both   time.Duration
 	orders int // power off orders carried out
 	taken  int // takeovers by hand that made a node active
@@ -37,6 +40,8 @@ type worldNode struct {
 	on     bool // powered
 	gw     bool
 	bmc    bool // its controller answers
+	stuck  bool // an order to power it off has no effect
+	saidOn bool // the controller of the other node, when last asked, said that it is on
 	fence  bool // the other node has a way to power this one off
 	policy FencePolicy
 	key    byte
@@ -104,6 +109,7 @@ func (x *worldNode) boot() {
 // powerOffOther is the fence of this node: the controller of the other one.
 func (x *worldNode) powerOffOther(ctx context.Context) error {
 	o := x.other()
+	x.saidOn = o.bmc && o.on && (askOnly(ctx) || o.stuck)
 	if !o.bmc {
 		return errors.New("no answer")
 	}
@@ -120,7 +126,12 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 		return err
 	}
 	x.w.orders++
+	if o.on && o.stuck {
+		x.w.note("the power off of node %d has no effect", o.id)
+		return peerStillOn(true, errors.New("no effect"))
+	}
 	o.powerOff()
+	x.saidOn = false
 	return nil
 }
 
@@ -168,11 +179,19 @@ func (w *world) tick() {
 			if is := x.n.State().Role; is != was {
 				w.note("node %d is %s, was %s", x.id, roleName(is), roleName(was))
 				if is == Active && strings.Contains(x.n.failoverText, "a person said") {
-					w.taken++
+					if w.taken++; x.saidOn {
+						w.fail("node %d takes over on the word of a person although the controller says that node %d is on", x.id, x.other().id)
+					}
+				}
+				if is == Active && strings.Contains(x.n.failoverText, "the site chose") {
+					if w.chose = true; x.policy != PromoteOnFenceFailure {
+						w.fail("node %d takes over without a confirmation, and nobody chose that", x.id)
+					}
 				}
 			}
 		}
 	}
+	w.heals()
 	// Two that hear each other and took the role in the same moment are settled by the terms within a round of heartbeats, as before this work. Two that do not hear
 	// each other stay two, and that is what must never be.
 	if w.nodes[0].vip.held && w.nodes[1].vip.held {
@@ -180,8 +199,22 @@ func (w *world) tick() {
 	} else {
 		w.both = 0
 	}
-	if w.both > 1500*time.Millisecond && !w.wrong && w.nodes[0].policy == HoldOnFenceFailure {
+	if w.both > 1500*time.Millisecond && !w.wrong && !w.chose {
 		w.fail("two active nodes, and nobody said anything wrong")
+	}
+}
+
+// heals forgets what a person or a choice of the site did once the two nodes hear each other and one is active: from then on the rules hold again.
+func (w *world) heals() {
+	a, b := w.nodes[0], w.nodes[1]
+	pa, pb := a.tr.Peer(w.now), b.tr.Peer(w.now)
+	if !a.on || !b.on || !pa.OnLink || !pb.OnLink || !pa.OnSecond || !pb.OnSecond || a.vip.held == b.vip.held {
+		w.calm = 0
+		return
+	}
+	if w.calm += worldTick; w.calm >= 2*time.Second && (w.wrong || w.chose) {
+		w.wrong, w.chose = false, false
+		w.healed++
 	}
 }
 
@@ -216,8 +249,8 @@ func (w *world) something(liar bool) {
 		x.gw = w.rng.Intn(4) != 0
 		w.note("node %d gateway %v", x.id, x.gw)
 	case 7:
-		x.bmc = w.rng.Intn(3) != 0
-		w.note("controller of node %d %v", x.id, x.bmc)
+		x.bmc, x.stuck = w.rng.Intn(3) != 0, w.rng.Intn(3) == 0
+		w.note("controller of node %d %v, stuck %v", x.id, x.bmc, x.stuck)
 	case 8:
 		if x.on { // the service is killed and comes back
 			x.boot()
@@ -248,7 +281,7 @@ func (w *world) heal() {
 	w.cut = [2][2]bool{}
 	for range 2 { // twice: a node that starts in the very moment in which the other one acts on its silence is powered off once more
 		for _, x := range w.nodes {
-			x.gw, x.bmc = true, true
+			x.gw, x.bmc, x.stuck = true, true, false
 			if !x.on || x.key != 0 {
 				x.on, x.key = true, 0
 				x.boot()
@@ -261,14 +294,15 @@ func (w *world) heal() {
 	}
 }
 
-// Whatever happens to a pair: no node powers off a peer that it never heard, there are never two active nodes that nobody lied for (with "hold"), and once all is put
+// Whatever happens to a pair: no node powers off a peer that it never heard, there are never two active nodes unless a person made a wrong statement that nothing
+// contradicted or a site that chose "promote" took over after a fence that failed, no statement counts against a controller that says "on", and once all is put
 // right there is one.
 func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 	seeds := int64(150)
 	if testing.Short() {
 		seeds = 30
 	}
-	orders, taken := 0, 0
+	orders, taken, healed := 0, 0, 0
 	for seed := int64(1); seed <= seeds; seed++ {
 		policy := HoldOnFenceFailure
 		if seed%5 == 0 {
@@ -279,14 +313,15 @@ func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
 			w.nodes[1].powerOff() // a pair of which only one node was ever started
 		}
 		for range 120 {
-			w.something(seed%7 == 0)
+			w.something(seed%3 == 1)
 			w.run(time.Duration(w.rng.Intn(16)) * worldTick * 2)
 		}
 		w.heal()
 		orders += w.orders
 		taken += w.taken
+		healed += w.healed
 	}
-	if t.Logf("%d power offs, %d takeovers by hand", orders, taken); orders < 50 || taken < 50 {
+	if t.Logf("%d power offs, %d takeovers by hand, %d pairs healed", orders, taken, healed); orders < 30 || taken < 30 || healed < 3 {
 		t.Error("the runs show little")
 	}
 }

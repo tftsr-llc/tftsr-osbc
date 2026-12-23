@@ -52,7 +52,7 @@ func (n *Node) RequestTakeover() error {
 	case !n.pub.Gateway:
 		return errors.New("this node does not reach its gateway, so it could not carry calls: repair its network first")
 	}
-	if n.tkAt.IsZero() { // one that stands is not begun again
+	if n.tkAt.IsZero() { // one that stands is not begun again: it listens and ends as it would have
 		n.tkAt, n.tkFailed, n.tkWhy = now, time.Time{}, ""
 	}
 	return nil
@@ -86,6 +86,12 @@ func (n *Node) endTakeover(now time.Time, why string) {
 		n.fence, n.fenceFails, n.fenceCause = FenceNotTried, 0, "" // what the controller said was an answer to this statement
 	}
 	n.logf("osbc-ha: node %d does not take over by hand: %s", n.ID, why)
+}
+
+func (n *Node) takeoverStands() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.tkAt.IsZero()
 }
 
 // takeoverDue says whether a statement stands and this node has listened for the dead time since, with its gateway there: a node whose network was away was deaf.

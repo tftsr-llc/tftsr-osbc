@@ -112,6 +112,8 @@ type Node struct {
 	changeAt     time.Time // the last change of role this node made, and why
 	changeWhy    string
 
+	fenceOn bool // the last try failed because the controller says that the peer is on
+
 	// taking over by hand (takeover.go; under mu)
 	tkAt     time.Time // when the statement that stands was made (zero: none)
 	tkFailed time.Time // when the last one ended without the role ...
@@ -452,7 +454,8 @@ func (n *Node) Step(ctx context.Context) error {
 	if n.gw && !n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead {
 		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
 	}
-	if n.fenceDue(now) || (n.fence == FenceFailed && !now.Before(n.fenceAgain) && n.takeoverDue(now)) { // a statement does not rest on a failure of long ago
+	// A statement does not rest on a failure of long ago, and never on one in which the controller said that the peer is on: the fence is tried once more first.
+	if n.fenceDue(now) || (n.fence == FenceFailed && (n.fenceOn || !now.Before(n.fenceAgain)) && n.takeoverDue(now)) {
 		n.fence = FenceNotTried
 	}
 	in := n.input(now, p)
@@ -478,8 +481,12 @@ func (n *Node) Step(ctx context.Context) error {
 		} else {
 			fctx = withPowerOffCheck(fctx, n.powerOffCheck(n.listenFirst()))
 		}
-		if err := n.Fence(fctx); errors.Is(err, errPeerOn) {
+		err := n.Fence(fctx)
+		if n.fenceOn = errors.Is(err, errPeerOn); n.fenceOn && n.takeoverStands() {
 			n.endTakeover(n.Now(), fmt.Sprintf("the controller of node %d says that it is powered on: power it off first", n.PeerID))
+		}
+		if n.fenceOn && act == AskThenPromote {
+			n.fence = FenceNotTried // that was an answer to the person, not a fence that failed
 		} else if errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
 			// nothing failed: with "promote" a failed fence is followed by taking the role, which a peer that was just heard must not see
 			n.fence, n.fenceHeard = FenceNotTried, true

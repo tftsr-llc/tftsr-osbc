@@ -153,6 +153,56 @@ func TestAFenceThatIsAskedOnlyPowersNothingOff(t *testing.T) {
 	}
 }
 
+// A power off that has no effect: when the controller last said that the peer is on, the error says so, whatever else went wrong around it. When no power state could
+// be read after the order, or it was none of the known ones, it does not.
+func TestAFailedPowerOffSaysWhetherTheControllerSawThePeerOn(t *testing.T) {
+	stop := errors.New("no more time")
+	pauses := func(n int) func(context.Context) error { // ends the fence at the pause after n
+		return func(context.Context) error {
+			if n--; n < 0 {
+				return stop
+			}
+			return nil
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		im, rf, pv []string
+		after      int
+		on         bool
+	}{
+		{"always on", []string{"Chassis Power is on"}, []string{"On"}, []string{"running"}, 1000, true},
+		{"cut off while it is on", []string{"Chassis Power is on"}, []string{"On"}, []string{"running"}, 1, true},
+		{"on, then states that say nothing", []string{"Chassis Power is on", "gibberish"}, []string{"On", "On", ""}, []string{"running", ""}, 3, true},
+		{"no state at all", []string{"gibberish"}, []string{""}, []string{""}, 1000, false},
+	} {
+		im, rf, pv := &fakeIPMI{status: c.im}, &fakeRedfish{states: c.rf}, &fakePVE{states: c.pv}
+		ime := newFencer(t, im)
+		rfe, _ := newRedfishFencer(t, rf)
+		pve, _ := newPVEFencer(t, pv)
+		ime.Pause, rfe.Pause, pve.Pause = pauses(c.after), pauses(c.after), pauses(c.after)
+		for name, f := range map[string]func(context.Context) error{"ipmi": ime.Fence, "redfish": rfe.Fence, "proxmox": pve.Fence} {
+			if err := f(context.Background()); err == nil || errors.Is(err, errPeerOn) != c.on {
+				t.Errorf("%s, %s: %v", name, c.name, err)
+			}
+		}
+		if len(rf.resets) != 1 || pv.stops != 1 {
+			t.Errorf("%s: %v %d orders", c.name, rf.resets, pv.stops)
+		}
+	}
+	// a read that fails after one that said "on" does not take that back
+	im := &fakeIPMI{status: []string{"Chassis Power is on"}}
+	f := newFencer(t, im)
+	f.Pause = func(context.Context) error { im.statErr = errors.New("no route"); return nil }
+	if err := f.Fence(context.Background()); !errors.Is(err, errPeerOn) || !strings.Contains(err.Error(), "no route") {
+		t.Errorf("%v", err)
+	}
+	im = &fakeIPMI{statErr: errors.New("no route")}
+	if err := newFencer(t, im).Fence(context.Background()); err == nil || errors.Is(err, errPeerOn) {
+		t.Errorf("no answer: %v", err)
+	}
+}
+
 // Life is any authentic heartbeat of the peer, also one that does not prove a round trip (the peer does not hear this node); a recording that is played again, and
 // what is made with another key, is not.
 func TestASignOfLifeIsAnAuthenticHeartbeatEvenWithoutARoundTrip(t *testing.T) {

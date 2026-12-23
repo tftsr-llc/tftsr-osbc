@@ -272,7 +272,7 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 	reset := u
 	reset.Path += "/Actions/ComputerSystem.Reset"
 	_, resetErr := do(http.MethodPost, reset.String(), []byte(redfishResetPayload))
-	last := resetErr
+	last, on := resetErr, now != "" && now != "Off" // what it said before the order stands until it says something else
 	for i := 0; i < fenceChecks; i++ {
 		st, err := read()
 		switch {
@@ -283,13 +283,14 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 		case st == "Off":
 			return nil
 		default:
+			on = on || st != "" // on, paused, or on its way up or down
 			last = fmt.Errorf("ha: the peer is not off: its power state is %q", clip(st))
 		}
 		if err := pause(ctx); err != nil {
-			return errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last)
+			return peerStillOn(on, errors.Join(fmt.Errorf("ha: the fence was stopped: %w", err), last))
 		}
 	}
-	return fmt.Errorf("ha: the peer could not be confirmed powered off: %w", last)
+	return peerStillOn(on, fmt.Errorf("ha: the peer could not be confirmed powered off: %w", last))
 }
 
 // clip is a text from the network cut and cleaned for a log line.
