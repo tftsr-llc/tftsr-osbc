@@ -17,6 +17,11 @@ mkdir -p "$out/medium/repo"
 cp "$RELEASE_PUB" "$out/release.pub"
 build() { docker build -q --platform linux/amd64 --network=none "$@"; }
 
+# The checks of the appliance on the very system that goes on the ISO (/.dockerenv is the running container's and is looked for in the image by the Containerfile; /proc is for an emulated x86-64; as a child of the container's first process: the script wants a mount namespace of its own): the container's own root, without what the engine mounts over it.
+tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --rm -i --privileged --platform linux/amd64 --network none --entrypoint /bin/sh osbc-appliance:dev -c \
+    'mkdir -p /run/chk/src /run/chk/root && tar -xf - -C /run/chk/src && rm -f /.dockerenv && mount --bind / /run/chk/root && mount --bind /proc /run/chk/root/proc && { sh /run/chk/src/packaging/appliance/check-appliance.sh /run/chk/root; rc=$?; exit $rc; }' > "$out/check.log" 2>&1 ||
+    { grep -v '^ok' "$out/check.log" | tail -n 20 >&2; die "the image does not pass the checks of the appliance ($out/check.log)"; }
+
 build --target installer-export --output "type=local,dest=$out" \
     --build-arg OSBC_RELEASE=1 --build-arg "OSBC_VERSION=$OSBC_VERSION" --build-arg "OSBC_RELEASE_DATE=$OSBC_RELEASE_DATE" -f packaging/sbc/Containerfile .
 build --target repo --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
@@ -30,7 +35,9 @@ else
 fi
 
 build --target iso --output "type=local,dest=$out" -f packaging/iso/Containerfile packaging
-mv "$out/osbc.iso" "$out/osbc-$OSBC_VERSION.iso"
-sed "s/osbc\.iso/osbc-$OSBC_VERSION.iso/" "$out/osbc.iso.sha256" > "$out/osbc-$OSBC_VERSION.iso.sha256"
+name=osbc-$OSBC_VERSION.iso
+[ -n "${SIGN_VAULT_KEY:-}" ] || name=osbc-$OSBC_VERSION-test.iso # signed with a key in a file: not a release
+mv "$out/osbc.iso" "$out/$name"
+sed "s/osbc\.iso/$name/" "$out/osbc.iso.sha256" > "$out/$name.sha256"
 rm "$out/osbc.iso.sha256"
 ls -l "$out"

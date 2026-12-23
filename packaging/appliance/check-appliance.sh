@@ -153,6 +153,8 @@ product_enabled() {
 api_not_enabled() { ! enabled_at_boot osbc-api.service; }
 
 # No host identity and no secrets: the disk is the same for every machine that boots it.
+no_random_seed() { [ ! -e "$root/var/lib/systemd/random-seed" ]; }
+no_auto_connection() { grep -qx 'no-auto-default=\*' "$root/usr/lib/NetworkManager/conf.d/50-osbc-appliance.conf" 2>/dev/null; }
 machine_id_empty() { [ -f "$root/etc/machine-id" ] && [ ! -s "$root/etc/machine-id" ]; }
 no_ssh_host_keys() { set -- "$root"/etc/ssh/ssh_host_*; [ ! -e "$1" ]; }
 no_authorized_keys() {
@@ -331,6 +333,8 @@ check "sshd runs at boot" sshd_enabled
 check "sshd takes keys only and no root login" sshd_keys_only
 check "a serial getty unit is installed" serial_getty_unit
 check "machine-id is present and empty" machine_id_empty
+check "no random seed of the build is in the image" no_random_seed
+check "a port without a setting of its own gets no address by itself" no_auto_connection
 check "no SSH host keys" no_ssh_host_keys
 check "no authorized_keys file in etc, root, home, usr, opt, srv" no_authorized_keys
 check "no private key material in etc, root, home, var, usr, opt, srv" no_private_keys

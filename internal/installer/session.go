@@ -15,6 +15,7 @@ type Session struct {
 	Console *Console
 	Env     Env
 	Version string
+	Key     string // the id of the key the new system will trust for upgrades
 	// Claim takes the installation for this console; false: another console has it.
 	Claim func() (bool, error)
 	Find  func() (Host, error)
@@ -26,6 +27,9 @@ func (s Session) Go(ctx context.Context) error {
 	c := s.Console
 	c.Say("\nOSBC installer %s", clean(s.Version))
 	c.Say("This puts the Session Border Controller on a disk of this machine. Nothing is changed before you have seen a summary and confirmed it.")
+	if s.Key != "" {
+		c.Say("Its packages are signed with the release key %s.", clean(s.Key))
+	}
 	if _, err := ask(c, "Press Enter to install from this console", func(string) (string, error) { return "", nil }); err != nil {
 		return err
 	}

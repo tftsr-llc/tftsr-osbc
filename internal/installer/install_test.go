@@ -92,8 +92,8 @@ func TestTheStepsAreInTheOrderThatIsSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := -1
-	for _, c := range []string{"sfdisk ", "mkfs.vfat ", "mkfs.xfs ", "mount /dev/sda3 ", "cp -a", "mount --bind /dev ", "chroot " + r.Target + " systemd-tmpfiles ", "grub2-install ", "setfiles ", "sync", "umount "} {
-		i := r.at(t, c)
+	for _, c := range []string{"sfdisk ", "mkfs.vfat ", "mkfs.xfs ", "mount /dev/sda3 ", "cp -a", "mount --bind /dev ", "chroot " + r.Target + " systemd-tmpfiles ", "chroot " + r.Target + " chpasswd", "chroot " + r.Target + " systemctl enable ", "umount " + r.Target + "/sys", "setfiles ", "sync", "grub2-install ", "install -D ", "umount " + r.ESP, "umount " + r.Target} {
+		i := last + 1 + slices.IndexFunc(r.calls[last+1:], func(l string) bool { return strings.HasPrefix(l, c) })
 		if i <= last {
 			t.Errorf("%q runs too early", c)
 		}
@@ -230,8 +230,11 @@ func TestAFailedStepStopsAndCleansUp(t *testing.T) {
 			t.Errorf("%s: the installation went on", f)
 			continue
 		}
-		if f != "grub2-install" && f != "setfiles" && f != "sync" && slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "grub2-install") }) {
+		if f != "grub2-install" && slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "grub2-install") }) {
 			t.Errorf("%s: the disk was made bootable all the same", f)
+		}
+		if f != "sfdisk" && r.calls[len(r.calls)-1] != "wipefs --all --force /dev/sda" {
+			t.Errorf("%s: a disk with half a system is left: %s", f, r.calls[len(r.calls)-1])
 		}
 		mounted, un := 0, 0
 		for _, c := range r.calls {
@@ -254,5 +257,45 @@ func TestAFailedUnmountIsAFailure(t *testing.T) {
 	r.fail = "umount"
 	if err := Install(context.Background(), r.Env, answers(t), nil); err == nil {
 		t.Error("it was called finished")
+	}
+}
+
+// The firewall must be there at the first start, before any link is up: it does not wait for the first configuration to be applied.
+func TestTheFirewallIsThereFromTheFirstStart(t *testing.T) {
+	r := newRig(t)
+	if err := Install(context.Background(), r.Env, answers(t), nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.file(t, "etc/osbc-firewall/osbc.nft", 0o600); !strings.Contains(s, "eno1") || !strings.Contains(s, "eno2") || !strings.Contains(s, "10.0.0.0/24") {
+		t.Error(s)
+	}
+}
+
+// The name of a disk can go to another one while the operator answers.
+func TestADiskThatChangedIsNotErased(t *testing.T) {
+	r := newRig(t)
+	r.CheckDisk = func(d Disk) error {
+		if d.Path != "/dev/sda" {
+			t.Error(d)
+		}
+		return errors.New("it is another disk now")
+	}
+	if err := Install(context.Background(), r.Env, answers(t), nil); err == nil || len(r.calls) != 0 {
+		t.Errorf("%v %v", err, r.calls)
+	}
+	ds, err := parseDisks([]byte(lsblk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SameDisk([]byte(lsblk), ds[0]); err != nil {
+		t.Error(err)
+	}
+	other := ds[0]
+	other.Serial = "another"
+	if SameDisk([]byte(lsblk), other) == nil {
+		t.Error("a disk with another serial number was taken for the one that was chosen")
+	}
+	if SameDisk([]byte(strings.Replace(lsblk, `"label":null,"mountpoints":[null]},`, `"label":null,"mountpoints":["/mnt"]},`, 1)), ds[0]) == nil {
+		t.Error("a disk that is in use now was taken")
 	}
 }

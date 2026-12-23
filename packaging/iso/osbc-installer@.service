@@ -16,4 +16,5 @@ TTYReset=yes
 TTYVHangup=yes
 Restart=always
 RestartSec=3
-KillMode=process
+# with all it started: a second installer must not write to a disk the first one's programs still write to
+KillMode=control-group

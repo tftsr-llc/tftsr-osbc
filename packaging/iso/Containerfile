@@ -52,6 +52,7 @@ COPY iso/grub.cfg /iso/boot/grub/grub.cfg
 COPY iso/out/medium/ /iso/
 COPY --from=live /out/ /iso/boot/
 RUN --mount=type=bind,from=appliance,target=/image set -eu; \
+    [ ! -e /image/.dockerenv ] && [ ! -e /image/run/.containerenv ]; \
     mkdir -p /iso/images /out /layer/etc/cloud; \
     chmod 0755 /layer/usr/sbin/osbc-installer; \
     : > /layer/etc/fstab; : > /layer/etc/cloud/cloud-init.disabled; echo osbc-installer > /layer/etc/hostname; \
@@ -59,6 +60,12 @@ RUN --mount=type=bind,from=appliance,target=/image set -eu; \
     mksquashfs /image /iso/images/root.sqfs -comp zstd -xattrs -noappend -no-progress -quiet; \
     mksquashfs /layer /iso/images/installer.sqfs -comp zstd -all-root -noappend -no-progress -quiet; \
     (cd /iso/images && sha256sum root.sqfs installer.sqfs > SHA256SUMS); \
+    sed -i "s/@MEDIUM@/$(sha256sum /iso/images/SHA256SUMS | cut -c1-32)/" /iso/boot/grub/grub.cfg; \
+    ! grep -q '@MEDIUM@' /iso/boot/grub/grub.cfg; \
+    for f in /iso/repo/*.rpm; do \
+        want="$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f")"; \
+        [ "$(rpm --root /image -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || { echo "$f is not the package of this image" >&2; exit 1; }; \
+    done; \
     /layer/usr/sbin/osbc-installer check /iso /layer/etc/osbc/upgrade-keys; \
     grub2-mkrescue -o /out/osbc.iso /iso -- -volid OSBC_INSTALL; \
     (cd /out && sha256sum osbc.iso > osbc.iso.sha256)

@@ -10,7 +10,7 @@ depends() { echo base; }
 installkernel() { instmods squashfs overlay loop isofs cdrom sr_mod sd_mod uas usb_storage ahci ata_piix; }
 
 install() {
-    inst_multiple mount losetup mkdir
+    inst_multiple mount umount losetup mkdir blkid sha256sum cut sleep
     inst_hook cmdline 90 "$moddir/osbc-iso-cmdline.sh"
     inst_hook mount 99 "$moddir/osbc-iso-mount.sh"
 }

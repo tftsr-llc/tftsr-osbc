@@ -75,6 +75,7 @@ FROM ${KAMAILIO_IMAGE} AS osbc-rpm
 ARG RPMS_STRICT=1
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE=
+ARG OSBC_RELEASE_DATE=
 COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
 COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
@@ -84,12 +85,16 @@ COPY packaging/licenses /build/tree/packaging/licenses
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
+# installed in the image, and the two can come of two builds.
 RUN set -eu; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "a build with OSBC_VERSION is a release build (OSBC_RELEASE=1): its package would not have the version of its programs" >&2; exit 1; fi; \
     version=0.0.0; release=0.dev; \
     if [ "$OSBC_RELEASE" = 1 ]; then version="$OSBC_VERSION"; release=1; fi; \
     printf '%s' "$version" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; \
-    rpmbuild -bb --define "_topdir /build/rpm" --define "_sourcedir /build" --define "osbc_version $version" --define "osbc_release $release" /build/tree/packaging/osbc/osbc.spec; \
+    SOURCE_DATE_EPOCH="$(date -u -d "${OSBC_RELEASE_DATE:-2026-01-01}" +%s)"; export SOURCE_DATE_EPOCH; \
+    find /build/tree -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +; \
+    rpmbuild -bb --define "_buildhost osbc" --define "use_source_date_epoch_as_buildtime 1" --define "clamp_mtime_to_source_date_epoch 1" --define "_topdir /build/rpm" --define "_sourcedir /build" --define "osbc_version $version" --define "osbc_release $release" /build/tree/packaging/osbc/osbc.spec; \
     mkdir /rpms; cp /build/rpm/RPMS/*/osbc-"$version-$release".*.rpm /rpms/; \
     [ "$(ls /rpms | wc -l)" -eq 1 ]
 

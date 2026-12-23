@@ -22,16 +22,22 @@ const MinDisk = 20 << 30
 
 const maxDNS = 3
 
-// Disk is a disk of the machine. Holds says what is on it, empty for a blank one.
+// Disk is a disk of the machine. Holds says what is on it, empty for a blank one. Serial and WWN tell two disks of the same kind apart.
 type Disk struct {
 	Path, Model, Holds string
 	Size               uint64
+	Serial, WWN, Tran  string
+	Array              bool   // it is a part of a RAID array or a volume group
+	Refused            string // why it cannot be chosen
 }
+
+func (d Disk) usable() bool { return d.Refused == "" && d.Size >= MinDisk }
 
 // NIC is a network port of the machine.
 type NIC struct {
 	Name, MAC string
 	Up        bool // it has a link
+	Unknown   bool // whether it has a link cannot be read
 }
 
 // Host is what the installer found.
@@ -92,8 +98,8 @@ func Ask(c *Console, h Host) (Answers, error) {
 	if len(h.NICs) == 0 {
 		return Answers{}, errors.New("this machine has no network port that the installer knows")
 	}
-	if !slices.ContainsFunc(h.Disks, func(d Disk) bool { return d.Size >= MinDisk }) {
-		return Answers{}, fmt.Errorf("this machine has no disk of at least %d GB", MinDisk>>30)
+	if !slices.ContainsFunc(h.Disks, Disk.usable) {
+		return Answers{}, fmt.Errorf("this machine has no free disk of at least %d GB that the installer can use", MinDisk>>30)
 	}
 	for {
 		a, err := questions(c, h)
@@ -127,6 +133,9 @@ func questions(c *Console, h Host) (a Answers, err error) {
 		i, err := number(s, len(h.Disks))
 		if err != nil {
 			return Disk{}, err
+		}
+		if r := h.Disks[i].Refused; r != "" {
+			return Disk{}, fmt.Errorf("the disk cannot be used: %s", r)
 		}
 		if h.Disks[i].Size < MinDisk {
 			return Disk{}, fmt.Errorf("the disk must have at least %d GB", MinDisk>>30)
@@ -205,8 +214,19 @@ func questions(c *Console, h Host) (a Answers, err error) {
 
 func describe(d Disk) string {
 	s := fmt.Sprintf("%s  %d GB  %s", clean(d.Path), d.Size>>30, clean(d.Model))
+	if d.Tran != "" {
+		s += "  " + clean(d.Tran)
+	}
+	if d.Serial != "" {
+		s += "  serial " + clean(d.Serial)
+	} else if d.WWN != "" {
+		s += "  id " + clean(d.WWN)
+	}
 	if d.Holds != "" {
 		s += "  holds: " + clean(d.Holds)
+	}
+	if d.Refused != "" {
+		s += "  CANNOT BE USED: " + clean(d.Refused)
 	}
 	return s
 }
@@ -236,6 +256,9 @@ func confirm(c *Console, a Answers) (again bool, err error) {
 	}
 	c.Say("Disk           %s", describe(a.Disk))
 	c.Say("\nEVERYTHING ON %s WILL BE ERASED.", clean(a.Disk.Path))
+	if a.Disk.Array {
+		c.Say("THIS DISK IS PART OF A RAID ARRAY OR A VOLUME GROUP: erasing it can destroy the data on the other disks of the array too.")
+	}
 	name := strings.TrimPrefix(a.Disk.Path, "/dev/")
 	for {
 		w, err := ask(c, "Type install, change or cancel", func(s string) (string, error) {

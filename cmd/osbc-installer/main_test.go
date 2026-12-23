@@ -42,7 +42,8 @@ func testMedium(t *testing.T) (dir, keys string) {
 	put(t, filepath.Join(keys, "release.pub"), hex.EncodeToString(pub)+"\n")
 	put(t, filepath.Join(dir, "repo/osbc.rpm"), "a package")
 	put(t, filepath.Join(dir, "images/root.sqfs"), "the system")
-	put(t, filepath.Join(dir, "images/SHA256SUMS"), sum("the system")+"  root.sqfs\n")
+	put(t, filepath.Join(dir, "images/installer.sqfs"), "the installer")
+	put(t, filepath.Join(dir, "images/SHA256SUMS"), sum("the system")+"  root.sqfs\n"+sum("the installer")+"  installer.sqfs\n")
 	b, err := json.Marshal(upgrade.Manifest{Format: 1, Product: "osbc", Version: "1.1.0", MinFrom: "1.0.0", Arch: "x86_64", Released: "2026-12-23",
 		Files: []upgrade.File{{Path: "repo/osbc.rpm", SHA256: sum("a package"), Size: 9}}})
 	if err != nil {
@@ -61,6 +62,7 @@ func TestADamagedOrUnsignedMediumIsRefused(t *testing.T) {
 	for name, spoil := range map[string]func(d, k string){
 		"an image":  func(d, _ string) { put(t, filepath.Join(d, "images/root.sqfs"), "the systen") },
 		"a package": func(d, _ string) { put(t, filepath.Join(d, "repo/osbc.rpm"), "b package") },
+		"one sum":   func(d, _ string) { put(t, filepath.Join(d, "images/SHA256SUMS"), sum("the system")+"  root.sqfs\n") },
 		"no sums":   func(d, _ string) { put(t, filepath.Join(d, "images/SHA256SUMS"), "") },
 		"a sum's path": func(d, _ string) {
 			put(t, filepath.Join(d, "images/SHA256SUMS"), sum("a package")+"  ../repo/osbc.rpm\n")

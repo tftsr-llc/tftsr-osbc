@@ -5,6 +5,7 @@ package installer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,7 +67,57 @@ func TestOnlyRealNetworkPortsAreOffered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ns) != 2 || ns[0] != (NIC{"eno1", "ac:1f:6b:00:00:01", true}) || ns[1] != (NIC{"eno2", "ac:1f:6b:00:00:02", false}) {
+	if len(ns) != 2 || ns[0] != (NIC{Name: "eno1", MAC: "ac:1f:6b:00:00:01", Up: true}) || ns[1] != (NIC{Name: "eno2", MAC: "ac:1f:6b:00:00:02"}) {
 		t.Errorf("%+v", ns)
+	}
+}
+
+func TestDisksOfArraysAndPathsAreTold(t *testing.T) {
+	ds, err := parseDisks([]byte(`{"blockdevices":[
+ {"path":"/dev/sda","type":"disk","size":68719476736,"model":"MR9460","serial":"0001","wwn":"0x1","tran":"sas","fstype":null,"mountpoints":[null]},
+ {"path":"/dev/sdb","type":"disk","size":68719476736,"model":"MR9460","serial":"0002","wwn":"0x2","tran":"sas","fstype":"linux_raid_member","mountpoints":[null]},
+ {"path":"/dev/sdc","type":"disk","size":68719476736,"model":"SAN","wwn":"0x3","tran":"fc","mountpoints":[null]},
+ {"path":"/dev/sdd","type":"disk","size":68719476736,"model":"SAN","wwn":"0x3","tran":"fc","mountpoints":[null]},
+ {"path":"/dev/sde","type":"disk","size":68719476736,"fstype":"mpath_member","mountpoints":[null]},
+ {"path":"/dev/sdf","type":"disk","size":68719476736,"mountpoints":[null],"children":[{"path":"/dev/md0","type":"raid1","size":1,"mountpoints":[null]}]}]}`))
+	if err != nil || len(ds) != 6 {
+		t.Fatal(ds, err)
+	}
+	if describe(ds[0]) == strings.ReplaceAll(describe(ds[1]), "sdb", "sda") || !strings.Contains(describe(ds[0]), "serial 0001") {
+		t.Error("two disks of the same kind cannot be told apart: " + describe(ds[0]))
+	}
+	for i, want := range []bool{true, true, false, false, false, false} {
+		if ds[i].usable() != want {
+			t.Errorf("%+v", ds[i])
+		}
+	}
+	if ds[0].Array || !ds[1].Array {
+		t.Error("the member of an array is not told")
+	}
+}
+
+// A port that is down does not say whether it has a link: the ports are switched on first.
+func TestThePortsAreSwitchedOnToReadTheirLink(t *testing.T) {
+	d := t.TempDir()
+	for _, f := range []string{"eno1/address", "eno1/type", "eno1/device/uevent"} {
+		p := filepath.Join(d, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ns, _ := findNICs(d); !ns[0].Unknown || ns[0].Up {
+		t.Errorf("%+v", ns)
+	}
+	waits := 0
+	PortsUp(d, d, func(n string) error { return os.WriteFile(filepath.Join(d, n, "carrier"), []byte("0\n"), 0o600) }, func() {
+		if waits++; waits == 3 { // the link takes its time
+			_ = os.WriteFile(filepath.Join(d, "eno1/carrier"), []byte("1\n"), 0o600)
+		}
+	})
+	if ns, _ := findNICs(d); !ns[0].Up || ns[0].Unknown || waits != 3 {
+		t.Errorf("%+v after %d", ns, waits)
 	}
 }

@@ -24,6 +24,8 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/hostnet"
+	"github.com/tftsr-llc/tftsr-osbc/internal/license"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 const (
@@ -46,6 +48,8 @@ type Env struct {
 	// CheckMedium finds a damaged or unsigned medium before anything is erased, and KeepRelease puts the signed packages of this release into the new
 	// system, for the way back of its first upgrade. Nil does nothing.
 	CheckMedium func() error
+	// CheckDisk says that the disk is still the one that was chosen, right before it is erased.
+	CheckDisk   func(d Disk) error
 	KeepRelease func(root string) error
 }
 
@@ -90,18 +94,33 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 		mounts = append(mounts, on)
 		return nil
 	}
-	defer func() {
-		for i := len(mounts) - 1; i >= 0; i-- { // also when ctx is over
-			if uerr := e.Run(context.WithoutCancel(ctx), "", "umount", mounts[i]); uerr != nil && err == nil {
+	unmount := func(keep int) (err error) { // also when ctx is over
+		for len(mounts) > keep {
+			on := mounts[len(mounts)-1]
+			mounts = mounts[:len(mounts)-1]
+			if uerr := e.Run(context.WithoutCancel(ctx), "", "umount", on); uerr != nil && err == nil {
 				err = fmt.Errorf("the new system cannot be unmounted: %w", uerr)
 			}
 		}
+		return err
+	}
+	disk := a.Disk.Path
+	erased := false
+	defer func() {
+		if uerr := unmount(0); err == nil {
+			err = uerr
+		}
+		if err != nil && erased { // a disk with half a system must not start: without its partition table no firmware finds anything on it
+			_ = e.Run(context.WithoutCancel(ctx), "", "wipefs", "--all", "--force", disk)
+		}
 	}()
 
-	disk := a.Disk.Path
 	esp, root := partition(disk, 2), partition(disk, 3)
 	inside := func(stdin string, argv ...string) error {
 		return e.Run(ctx, stdin, append([]string{"chroot", e.Target}, argv...)...)
+	}
+	label := func(below string) error {
+		return run("setfiles", "-r", e.Target, filepath.Join(e.Target, "etc/selinux/targeted/contexts/files/file_contexts"), filepath.Join(e.Target, below))
 	}
 	steps := []struct {
 		what string
@@ -114,6 +133,12 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			return e.CheckMedium()
 		}},
 		{"Partitioning " + disk, func() error {
+			if e.CheckDisk != nil {
+				if err := e.CheckDisk(a.Disk); err != nil {
+					return err
+				}
+			}
+			erased = true
 			if err := e.Run(ctx, layout, "sfdisk", "--quiet", "--wipe", "always", "--wipe-partitions", "always", disk); err != nil {
 				return err
 			}
@@ -140,7 +165,7 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			return run("cp", "-a", "--one-file-system", e.Source+"/.", e.Target)
 		}},
 		{"Writing the settings of this node", func() error {
-			if err := e.ownDisk(ctx, id); err != nil {
+			if err := e.ownDisk(id); err != nil {
 				return err
 			}
 			for _, b := range []string{"/dev", "/proc", "/sys"} {
@@ -174,13 +199,28 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			}
 			return inside("", "systemctl", "enable", "osbc-firstboot.service", "osbc-apply.path", "osbc-api.service")
 		}},
+		{"Labelling the files", func() error {
+			if err := unmount(2); err != nil { // the kernel's folders: what is below them on the disk gets its label too
+				return err
+			}
+			if err := label(""); err != nil {
+				return err
+			}
+			return run("sync")
+		}},
+		// last: a disk that is not finished has nothing that starts
 		{"Making the disk bootable", func() error {
 			if err := run("grub2-install", "--target=i386-pc", "--boot-directory="+filepath.Join(e.Target, "boot"), disk); err != nil {
 				return err
 			}
-			return run("setfiles", "-r", e.Target, filepath.Join(e.Target, "etc/selinux/targeted/contexts/files/file_contexts"), e.Target)
+			if err := label("boot"); err != nil { // what GRUB wrote
+				return err
+			}
+			if err := e.bootUEFI(ctx, id); err != nil {
+				return err
+			}
+			return run("sync")
 		}},
-		{"Finishing", func() error { return run("sync") }},
 	}
 	for _, s := range steps {
 		say(s.what)
@@ -195,7 +235,7 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 }
 
 // ownDisk makes the new system look for its own file system by its id: another OSBC disk in the machine has the same label.
-func (e Env) ownDisk(ctx context.Context, id string) error {
+func (e Env) ownDisk(id string) error {
 	for _, f := range []struct {
 		path string
 		mode os.FileMode
@@ -220,7 +260,12 @@ func (e Env) ownDisk(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	// UEFI: the loader of the image looks for its settings in EFI/rocky, and a machine without a boot entry starts EFI/BOOT/BOOTX64.EFI
+	return nil
+}
+
+// bootUEFI makes the EFI partition start the new system.
+func (e Env) bootUEFI(ctx context.Context, id string) error {
+	// the loader of the image looks for its settings in EFI/rocky, and a machine without a boot entry starts EFI/BOOT/BOOTX64.EFI
 	if err := write(filepath.Join(e.ESP, "EFI/rocky/grub.cfg"), "search --no-floppy --fs-uuid "+id+" --set=root\nconfigfile /boot/grub2/grub.cfg\n", 0o644); err != nil {
 		return err
 	}
@@ -252,6 +297,15 @@ func (e Env) files(a Answers, conf config.Config) error {
 	if err != nil {
 		return err
 	}
+	// the rules of the first configuration are there from the first start: no link is ever up without them, also when that configuration cannot be applied
+	rendered, err := render.KamailioWith(conf, license.Free(), render.Runtime{})
+	if err != nil {
+		return err
+	}
+	rules, ok := rendered["osbc.nft"]
+	if !ok {
+		return errors.New("there are no firewall rules for this configuration")
+	}
 	doc, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
 		return err
@@ -271,6 +325,7 @@ func (e Env) files(a Answers, conf config.Config) error {
 		{"/etc/osbc-api/api.crt", crt, 0o644, "osbc:osbc"},
 		{"/etc/osbc-api/api.key", key, 0o600, "osbc:osbc"},
 		{"/etc/osbc-api/osbc-api.conf", "OSBC_API_ARGS=-listen " + listen + " -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow " + strings.Join(m.AllowedSources, ",") + "\n", 0o640, "root:osbc"},
+		{render.FirewallPath, rules, 0o600, ""},
 		{FirstBootConfig, string(doc) + "\n", 0o600, "osbc:osbc"},
 	}
 	if err := hostnet.NewManager(e.Target, filepath.Join(e.Target, hostnet.DefaultStateDir)).WriteFirst(conf.NetworkLinks()); err != nil {

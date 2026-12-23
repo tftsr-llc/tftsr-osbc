@@ -71,14 +71,20 @@ func start() error {
 		signal.Ignore(syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP) // a Ctrl-C while the disk is written would leave half a system
 		c.EchoOff = func() (func(), error) { return cli.EchoOff(os.Stdin) }
 	}
+	lsblk := func() ([]byte, error) {
+		var out bytes.Buffer
+		err := command(ctx, "", &out, installer.LsblkArgs...)
+		return out.Bytes(), err
+	}
 	return installer.Session{
-		Console: c, Version: buildinfo.Version, Claim: claim,
+		Console: c, Version: buildinfo.Version, Key: keyIDs(), Claim: claim,
 		Find: func() (installer.Host, error) {
-			var out bytes.Buffer
-			if err := command(ctx, "", &out, installer.LsblkArgs...); err != nil {
+			installer.PortsUp(sysNet, "/proc/sys/net/ipv6/conf", func(n string) error { return command(ctx, "", nil, "ip", "link", "set", "dev", n, "up") }, func() { time.Sleep(time.Second) })
+			b, err := lsblk()
+			if err != nil {
 				return installer.Host{}, err
 			}
-			return installer.FindHost(out.Bytes(), sysNet)
+			return installer.FindHost(b, sysNet)
 		},
 		End: func(how string) error { return command(context.WithoutCancel(ctx), "", nil, "systemctl", how) },
 		Env: installer.Env{
@@ -90,9 +96,25 @@ func start() error {
 				return command(ctx, "", nil, "chroot", target, "chown", "-h", owner, strings.TrimPrefix(path, target))
 			},
 			CheckMedium: func() error { return checkMedium(medium, keyDir) },
+			CheckDisk: func(d installer.Disk) error {
+				b, err := lsblk()
+				if err != nil {
+					return err
+				}
+				return installer.SameDisk(b, d)
+			},
 			KeepRelease: func(root string) error { return keepRelease(medium, keyDir, root) },
 		},
 	}.Go(ctx)
+}
+
+func keyIDs() string {
+	keys, _ := upgrade.LoadKeys(keyDir)
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, upgrade.KeyID(k))
+	}
+	return strings.Join(ids, ", ")
 }
 
 // claim is held until the process ends: nobody closes the descriptor.
@@ -163,19 +185,20 @@ func checkMedium(medium, keyDir string) error {
 		return errors.New("the medium has no sums of its images")
 	}
 	defer func() { _ = f.Close() }()
-	n := 0
-	for sc := bufio.NewScanner(f); sc.Scan(); n++ {
+	left := map[string]bool{"root.sqfs": true, "installer.sqfs": true}
+	for sc := bufio.NewScanner(f); sc.Scan(); {
 		sum, name, ok := strings.Cut(sc.Text(), "  ")
-		if !ok || name != filepath.Base(name) {
+		if !ok || !left[name] {
 			return errors.New("the sums of the images cannot be read")
 		}
 		got, err := hash(filepath.Join(medium, "images", name))
 		if err != nil || got != sum {
 			return fmt.Errorf("the medium is damaged: %s is not what it was when the medium was made", name)
 		}
+		delete(left, name)
 	}
-	if n == 0 {
-		return errors.New("the medium has no sums of its images")
+	if len(left) != 0 {
+		return errors.New("the medium does not have the sums of all its images")
 	}
 	return nil
 }

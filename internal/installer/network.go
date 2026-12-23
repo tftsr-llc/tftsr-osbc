@@ -69,6 +69,8 @@ func (n *network) one(role string) ([]config.Interface, error) {
 		state := "no link"
 		if p.Up {
 			state = "link up"
+		} else if p.Unknown {
+			state = "link unknown"
 		}
 		n.c.Say("  %d  %-10s %s  %s", i+1, clean(p.Name), clean(p.MAC), state)
 	}
