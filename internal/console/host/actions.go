@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -224,12 +225,15 @@ func showStatus(ctx context.Context, j *job) error {
 	if j.exists(bootOpen) {
 		j.say("BOOT MENU     it is not the one of the SBC and can be edited: whoever sits at the machine can become root. Install the SBC again from the ISO")
 	}
+	for _, t := range spool.ReadTrouble(j.path(spool.TroubleFile)) {
+		j.say("NOT CHECKED   the system is closed, but the last upgrade could not check all of it: %s", console.CleanLine(t, 500))
+	}
 	if j.exists(untilRestart) {
 		j.say("RESTART       the system was closed by an upgrade: what was started before, a shell too, goes on with its old rights until the SBC is restarted")
 	}
 	for _, k := range j.keyList().Keys {
 		if k.User != "" {
-			j.say("SSH KEY       one key is with osbcadmin and with the user %s: see console key list", k.User)
+			j.say("SSH KEY       one key is with osbcadmin and with the user %s: it opens as osbcadmin, with every right. See console key list", k.User)
 		}
 	}
 	if _, ok := j.waits(); ok {

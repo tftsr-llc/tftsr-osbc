@@ -24,8 +24,11 @@ const (
 	slowestRate = 64 << 10
 )
 
-// send writes the file. Each piece has a time of its own to be taken, so that a slow line can take a large file, and one that stands still cannot hold it for ever.
-func (st Stream) send(w http.ResponseWriter) {
+// streamCheck is how often the right to a file is looked at again while it goes out.
+var streamCheck = 3 * time.Second
+
+// send writes the file, as long as allowed says so. Each piece has a time of its own to be taken, so that a slow line can take a large file, and one that stands still cannot hold it for ever.
+func (st Stream) send(w http.ResponseWriter, allowed func() bool) {
 	w.Header().Set("Content-Type", st.ContentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(st.Size, 10))
 	if safeFilename.MatchString(st.Filename) {
@@ -34,8 +37,15 @@ func (st Stream) send(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	start := time.Now()
+	checked := start
 	end := start.Add(writeTimeout + time.Duration(st.Size)*time.Second/slowestRate)
 	for sent := int64(0); ; {
+		if allowed != nil && time.Since(checked) >= streamCheck {
+			if !allowed() {
+				return // the length says that something is missing
+			}
+			checked = time.Now()
+		}
 		next := time.Now().Add(writeTimeout)
 		if next.After(end) {
 			next = end

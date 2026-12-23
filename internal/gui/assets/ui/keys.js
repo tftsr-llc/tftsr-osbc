@@ -128,7 +128,7 @@ export function adminKeysPanel(ctx) {
     box.replaceChildren(table(['Comment', 'Type', 'Fingerprint', 'Added', 'Added by', 'Last login on this node', 'Actions'], keys.map(k => h('tr', null, h('td', null, plain(k.comment) || '(none)'), h('td', null, plain(k.type)),
       h('td', { class: 'wrap' }, plain(k.fingerprint)), h('td', null, formatTime(k.added)), h('td', null, plain(k.added_by)), h('td', null, k.last_use ? formatTime(k.last_use) : 'never'),
       h('td', null, h('button', { type: 'button', class: 'secondary', 'aria-label': `Remove the key ${plain(k.comment) || plain(k.fingerprint)} of osbcadmin`, on: { click: () => remove(k) } }, 'Remove…')))), 'osbcadmin has no SSH key.'),
-    ...keys.filter(k => k.user).map(k => notice('notice warn', `The key ${plain(k.fingerprint)} is with the user ${plain(k.user)} too: it opens the console as ${plain(k.user)}. Remove it in one of the two places.`)));
+    ...keys.filter(k => k.user).map(k => notice('notice warn', `The key ${plain(k.fingerprint)} is with the user ${plain(k.user)} too: it opens the console as osbcadmin, with every right, and not as ${plain(k.user)}. Remove it in one of the two places.`)));
   };
   load();
   return h('div', null, h('p', { class: 'help' }, 'osbcadmin is the operator account that this node was installed with. Whoever has one of these keys opens the console of this node as an administrator. The list is of this node only: the other node of a pair has its own. A key is added in the console: console key add.'), msg, box);

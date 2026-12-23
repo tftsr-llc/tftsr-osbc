@@ -87,7 +87,28 @@ Open: the boot layer of the appliance (kernel, GRUB, the journal and log drive s
 
 Nobody is root on an SBC, so an operator never runs the programs above by hand. In the [console](CONSOLE.md), with the release ISO on a USB stick, a DVD or the virtual drive of the machine: `upgrade verify usb`, then `upgrade apply usb`; `upgrade verify upload` and `upgrade apply upload` do the same with the ISO that was uploaded on the page Upgrade. The console mounts the medium read-only by itself. `upgrade status` and `upgrade recover` complete them. An upgrade goes on when the login ends.
 
-**The upgrade from a release that still had a shell** closes the system as its last step (`osbc-settle`, in a unit of its own): the SSH keys of `osbcadmin` are taken over, the console is tried, and only when it answers do the shell, `sudo` and the other ways to root go. If one of these steps fails the upgrade is undone. When the node goes back to the older release, by itself or by hand, its shell and its `sudo` come back with it, because that release has no console. A login that was open during the upgrade stays as it was until the next restart: restart the node when the upgrade is done. `show status` reminds of it until then. After a way back, a key that is removed in the older release stays removed at the next upgrade: the home of `osbcadmin` counts. On a machine with UEFI the start file on the EFI partition is closed too, and the upgrade is undone when that cannot be done.
+**The upgrade from a release that still had a shell** closes the system as its last step (`osbc-settle`, in a unit of its own): the SSH keys of `osbcadmin` are taken over, the console is tried, and only when it answers do the shell, `sudo` and the other ways to root go. If one of these steps fails the upgrade is undone. When the node goes back to the older release, by itself or by hand, its shell and its `sudo` come back with it, because that release has no console. A login that was open during the upgrade stays as it was until the next restart: restart the node when the upgrade is done. `show status` reminds of it until then. After a way back, a key that is removed in the older release stays removed at the next upgrade: the home of `osbcadmin` counts. On a machine with UEFI the start file on the EFI partition is closed too, and the upgrade is undone when that cannot be done. The message of the upgrade, on the page Upgrade too, says what was in the way.
+
+Look at these things **before** that upgrade, while the older release still has its shell:
+
+- **The SSH service.** No file of your own in `/etc/ssh/sshd_config.d` may have a `Match` block, an `Include`, or one of `AllowUsers`, `AllowGroups`, `DenyUsers`, `DenyGroups`, `AuthenticationMethods`, `ForceCommand`, `ChrootDirectory` or `MaxSessions 0`. The account `osbcadmin` leaves the group `wheel`, so `AllowGroups wheel` would let nobody in. Look with:
+
+  ```
+  sudo grep -riE '^[[:space:]]*"?(match|include|allow(users|groups)|deny|authenticationmethods|forcecommand|chrootdirectory|maxsessions)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+  ```
+
+- **The keys of `osbcadmin`.** At least one key in `~/.ssh/authorized_keys` must be ed25519, ECDSA, or RSA from 3072 bits, without options in front of it, or `osbcadmin` must have a password for the screen of the machine.
+- **The EFI partition**, on a machine with UEFI. It has the label `OSBC-EFI`, is on the disk of the system, and must open:
+
+  ```
+  lsblk -o NAME,FSTYPE,LABEL,MOUNTPOINTS
+  sudo mount -o ro /dev/disk/by-label/OSBC-EFI /mnt && ls /mnt/EFI/rocky/grub.cfg; sudo umount /mnt
+  ```
+
+- **Other accounts.** Each account in `/etc/passwd` needs a plain name, home and shell. All of them are closed.
+- **The backup.** Take one: a system that nobody can log in to is installed again.
+
+On an SBC that is closed already, a later upgrade is not undone for one of these reasons, and neither is its way back: the alarm `system.close.unchecked` and `show status` say what could not be checked.
 
 ## Built: the rolling upgrade of a pair (M4.8g)
 

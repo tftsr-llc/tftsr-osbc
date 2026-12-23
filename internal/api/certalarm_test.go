@@ -185,3 +185,27 @@ func TestTheWebCertificateAlarmStaysBesideTheSignallingOnesAndEndsWithANewCertif
 		t.Fatalf("the restart with a new certificate: %v", got)
 	}
 }
+
+func TestTheAlarmOfAClosedSystemThatCouldNotBeChecked(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"the start file on the EFI partition cannot be closed", "\"allowgroups\"\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.NotChecked = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, a := range e.Active() {
+			if a.ID == "system.close.unchecked" {
+				found = strings.Contains(a.Detail, "EFI partition") && strings.Contains(a.Detail, "allowgroups") && !strings.Contains(a.Detail, "\x1b")
+			}
+		}
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
+	}
+}

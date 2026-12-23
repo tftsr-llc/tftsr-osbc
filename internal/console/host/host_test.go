@@ -637,7 +637,7 @@ func TestTheFileOfSSHOpensOnlyTheConsole(t *testing.T) {
 			lines = append(lines, l)
 		}
 	}
-	want := []string{`restrict,pty,command="/usr/sbin/osbc-console -osbcadmin" ` + mine, `restrict,pty,command="/usr/sbin/osbc-console -key ` + fp + `" ` + hers}
+	want := []string{`restrict,pty,command="/usr/sbin/osbc-console -osbcadmin ` + printOf(t, mine) + `" ` + mine, `restrict,pty,command="/usr/sbin/osbc-console -key ` + fp + `" ` + hers}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("%q", lines)
 	}
@@ -654,6 +654,7 @@ func TestTheFileOfSSHOpensOnlyTheConsole(t *testing.T) {
 			t.Errorf("%.40q was taken", p)
 		}
 	}
+	m.put(t, "/etc/shadow", "osbcadmin:$6$a$b:1::::::\n")
 	if _, code := m.line(t, "console key remove 1"); code != 0 || strings.Contains(m.get(t, sshdKeys), mine) {
 		t.Error("the key is still there")
 	}
@@ -931,33 +932,117 @@ func TestTheRealRunnerIsClosed(t *testing.T) {
 	}
 }
 
-func TestAKeyThatIsWithTwoOpensForTheUser(t *testing.T) {
+// A user of the web interface adds a public key without a proof, also through the other node of the pair: that must not take the login of osbcadmin away.
+func TestAKeyThatIsWithTwoStaysTheOneOfOsbcadmin(t *testing.T) {
 	m := newMachine(t)
 	key, fp := sshKeyOf(t)
 	if _, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: key + " bench"}); code != 0 {
 		t.Fatal("not added")
 	}
 	vera := person("vera", auth.RoleViewer, key, fp)
-	for _, must := range []bool{false, true} { // the user has it too, by the other node of the pair or a backup
+	for _, must := range []bool{false, true} { // with a first password that was not changed, no line at all was written once
 		vera.MustChange = must
 		m.users = []auth.ConsoleUser{vera}
 		if err := m.SyncKeys(); err != nil {
 			t.Fatal(err)
 		}
 		l := m.get(t, sshdKeys)
-		if strings.Contains(l, console.ArgInstaller) || strings.Contains(l, console.ArgKey+" "+fp) == must {
+		if strings.Count(l, "restrict,") != 1 || !strings.Contains(l, console.ArgInstaller+" "+fp) || strings.Contains(l, console.ArgKey+" "+fp) {
 			t.Errorf("must change %v: %s", must, l)
 		}
-		if out, _ := m.line(t, "console key list"); !strings.Contains(out, "ALSO A KEY OF THE USER vera") {
+		if out, _ := m.line(t, "console key list"); !strings.Contains(out, "ALSO A KEY OF THE USER vera") || !strings.Contains(out, "opens as osbcadmin") {
 			t.Error(out)
 		}
-		if out, _ := m.line(t, "show status"); !strings.Contains(out, "SSH KEY") {
+		if out, _ := m.line(t, "show status"); !strings.Contains(out, "SSH KEY") || !strings.Contains(out, "opens as osbcadmin") {
 			t.Error(out)
 		}
 	}
-	m.users = nil
-	if err := m.SyncKeys(); err != nil || !strings.Contains(m.get(t, sshdKeys), console.ArgInstaller) {
-		t.Error("osbcadmin does not get it back:", err)
+	// it is the one of the user when osbcadmin has it no more
+	vera.MustChange = false
+	m.users = []auth.ConsoleUser{vera}
+	if err := m.setAdminKeys("x", nil); err != nil || strings.Contains(m.get(t, sshdKeys), console.ArgInstaller) || !strings.Contains(m.get(t, sshdKeys), console.ArgKey+" "+fp) {
+		t.Error("the user does not get it back:", err)
+	}
+}
+
+// A key of osbcadmin that was removed ends what is open with it, as for a user.
+func TestAKeyOfOsbcadminThatWasRemovedEndsItsLogin(t *testing.T) {
+	m := newMachine(t)
+	m.WatchEvery = 5 * time.Millisecond
+	line, fp := sshKeyOf(t)
+	k, err := sshkey.Parse(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.setAdminKeys("x", []sshkey.Key{k}); err != nil {
+		t.Fatal(err)
+	}
+	q := console.Request{Words: []string{"show", "version"}, Key: fp, Installer: true, Source: "192.0.2.7"}
+	if out, code := m.ask(t, q); code != 0 {
+		t.Fatal(out)
+	}
+	if e := m.events[len(m.events)-1]; e.Actor != "host:osbcadmin" || e.Detail["ssh"] != fp || e.Role != "admin" {
+		t.Errorf("the record does not say which key: %+v", e)
+	}
+	// while a command runs
+	m.say = func(p Proc) (string, error) { return "", nil }
+	run := m.Run
+	m.Run = func(ctx context.Context, p Proc) error {
+		if p.Prog != "journalctl" {
+			return run(ctx, p)
+		}
+		if err := m.setAdminKeys("x", nil); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("the command goes on")
+		}
+	}
+	if out, _ := m.ask(t, console.Request{Words: []string{"show", "logs", "api", "follow"}, Key: fp, Installer: true, Source: "192.0.2.7"}); strings.Contains(out, "goes on") {
+		t.Error(out)
+	}
+	// and at the next one
+	for name, q := range map[string]console.Request{"removed": q, "without a key": {Words: q.Words, Installer: true}, "as a user": {Words: q.Words, Key: fp}, "not a key": {Words: q.Words, Key: "x", Installer: true}} {
+		if _, code := m.ask(t, q); code != ExitEnded {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	if e := m.events[len(m.events)-1]; e.Result != audit.ResultDenied {
+		t.Errorf("%+v", e)
+	}
+	if _, code := m.line(t, "show version"); code != 0 {
+		t.Error("the screen of the SBC needs no key")
+	}
+}
+
+// The lockdown asks whether the console answers at all: that gives no right and is no login.
+func TestTheCheckOfTheConsoleRunsNothing(t *testing.T) {
+	m := newMachine(t)
+	if out, code := m.ask(t, console.Request{Check: true, Words: []string{"poweroff"}, Confirmed: true}); code != 0 || out != "" || len(m.procs) != 0 || len(m.events) != 0 {
+		t.Errorf("%d %q %+v", code, out, m.procs)
+	}
+}
+
+func TestTheLastKeyStaysWithoutAPassword(t *testing.T) {
+	m := newMachine(t)
+	line, _ := sshKeyOf(t)
+	k, err := sshkey.Parse(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.setAdminKeys("x", []sshkey.Key{k}); err != nil {
+		t.Fatal(err)
+	}
+	m.put(t, "/etc/shadow", "osbcadmin:!:1::::::\n")
+	if out, code := m.line(t, "console key remove 1"); code == 0 || !strings.Contains(out, "only key") || !strings.Contains(m.get(t, sshdKeys), line) {
+		t.Errorf("nobody can log in as osbcadmin: %s", out)
+	}
+	m.put(t, "/etc/shadow", "osbcadmin:$6$a$b:1::::::\n")
+	if out, code := m.line(t, "console key remove 1"); code != 0 {
+		t.Error(out)
 	}
 }
 

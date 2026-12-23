@@ -13,9 +13,11 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
-const goodSSHD = "allowusers osbcadmin\npermitrootlogin no\nauthorizedprincipalsfile none\nauthorizedprincipalscommand none\ntrustedusercakeys none\nhostbasedauthentication no\ngssapiauthentication no\nkerberosauthentication no\nauthorizedkeysfile /etc/osbc-console/authorized_keys\nauthorizedkeyscommand none\npasswordauthentication no\nkbdinteractiveauthentication no\ndisableforwarding yes\npermituserrc no\npermituserenvironment no\npubkeyauthentication yes\n"
+const goodSSHD = "allowusers osbcadmin\npermitrootlogin no\nauthorizedprincipalsfile none\nauthorizedprincipalscommand none\ntrustedusercakeys none\nhostbasedauthentication no\ngssapiauthentication no\nkerberosauthentication no\nauthorizedkeysfile /etc/osbc-console/authorized_keys\nauthorizedkeyscommand none\npasswordauthentication no\nkbdinteractiveauthentication no\ndisableforwarding yes\npermituserrc no\npermituserenvironment no\npubkeyauthentication yes\nauthenticationmethods any\nforcecommand none\nchrootdirectory none\nmaxsessions 10\n"
 
 const oldGRUB = `# Installed as /boot/grub2/grub.cfg
 set default=0
@@ -51,8 +53,11 @@ func oldHost(t *testing.T) (m *machine, key string) {
 		t.Fatal(err)
 	}
 	m.say = func(p Proc) (string, error) {
-		if p.Prog == "sshd" {
+		switch p.Prog {
+		case "sshd":
 			return goodSSHD, nil
+		case "lsblk":
+			return lsblkOf(inner), nil
 		}
 		return "", nil
 	}
@@ -86,7 +91,7 @@ func TestAnUpgradeClosesTheSystem(t *testing.T) {
 			t.Errorf("%s is still there", p)
 		}
 	}
-	if l := m.get(t, sshdKeys); strings.Count(l, "restrict,pty,command=\"/usr/sbin/osbc-console -osbcadmin\" "+key) != 1 || strings.Contains(l, "/bin/sh") {
+	if l := m.get(t, sshdKeys); strings.Count(l, "restrict,pty,command=\"/usr/sbin/osbc-console -osbcadmin "+printOf(t, key)+"\" "+key) != 1 || strings.Contains(l, "/bin/sh") {
 		t.Error(l)
 	}
 	if g := m.get(t, "/boot/grub2/grub.cfg"); !strings.HasPrefix(g, superusers) || !strings.Contains(g, "menuentry 'OSBC appliance' --unrestricted {\n") || !strings.Contains(g, "console=tty0 rd.shell=0 rd.emergency=reboot panic=30\n") || !strings.Contains(g, "initrd /boot/initramfs-5.14.img") {
@@ -504,5 +509,314 @@ func TestALeftoverOfAMediumGoesFirst(t *testing.T) {
 	}
 	if !slices.Equal(got, []string{"umount", "mount", "umount"}) {
 		t.Error(got)
+	}
+}
+
+func printOf(t *testing.T, line string) string {
+	t.Helper()
+	k, err := sshkey.Parse(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.Fingerprint()
+}
+
+func TestASettingOfSSHThatLetsNobodyInStopsTheLockdown(t *testing.T) {
+	for _, l := range []string{"allowgroups wheel", "denyusers osbcadmin", "denygroups osbcadmin", "authenticationmethods publickey,password", "forcecommand /bin/true", "chrootdirectory /srv", "maxsessions 0"} {
+		t.Run(l, func(t *testing.T) {
+			m, _ := oldHost(t)
+			good, name := m.say, strings.Fields(l)[0]
+			m.say = func(p Proc) (string, error) {
+				if p.Prog == "sshd" {
+					return regexp.MustCompile(`(?m)^`+name+` .*\n`).ReplaceAllString(goodSSHD, "") + l + "\n", nil
+				}
+				return good(p)
+			}
+			err := m.Lockdown(t.Context(), false, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), name) || len(m.ran("usermod")) != 0 || m.exists(closedMark) {
+				t.Fatalf("nobody could log in any more: %v", err)
+			}
+			// the page Upgrade shows it: nobody can read the journal
+			if b := m.get(t, failedWhy); !strings.Contains(b, name) {
+				t.Errorf("the reason is not kept: %q", b)
+			}
+		})
+	}
+}
+
+// closedHost is an SBC that was closed before.
+func closedHost(t *testing.T) *machine {
+	t.Helper()
+	m, _ := oldHost(t)
+	m.uefi(t, oldStub)
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	m.put(t, "/etc/passwd", "root:x:0:0:root:/root:/usr/sbin/nologin\nosbcadmin:x:1000:1000::/home/osbcadmin:"+console.Program+"\n")
+	m.procs = nil
+	return m
+}
+
+// The way back runs the lockdown too: a failure that lasts must not leave the node on neither release.
+func TestAClosedSystemGoesOnAndTellsWhatFailed(t *testing.T) {
+	fails := func(prog string, arg string) func(t *testing.T, m *machine) {
+		return func(_ *testing.T, m *machine) {
+			good := m.say
+			m.say = func(p Proc) (string, error) {
+				if p.Prog == prog && (arg == "" || slices.Contains(p.Args, arg)) {
+					return "", errExit
+				}
+				return good(p)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		spoil func(t *testing.T, m *machine)
+		say   string
+	}{
+		"the EFI partition does not mount": {fails("mount", ""), "EFI partition"},
+		"the disks cannot be listed":       {fails("lsblk", ""), "EFI partition"},
+		"another start file":               {func(t *testing.T, m *machine) { m.put(t, espDir+"/"+espStub, "chainloader x\n") }, "EFI partition"},
+		"sshd refuses the settings":        {fails("sshd", ""), "SSH service"},
+		"another file of sshd wins": {func(_ *testing.T, m *machine) {
+			good := m.say
+			m.say = func(p Proc) (string, error) {
+				if p.Prog == "sshd" {
+					return goodSSHD + "denyusers osbcadmin\n", nil
+				}
+				return good(p)
+			}
+		}, "denyusers"},
+		"systemd does not read the units": {fails("systemctl", "daemon-reload"), "console does not start"},
+		"the console does not answer":     {fails("osbc-console", ""), "does not answer"},
+		"the keys are not watched":        {fails("systemctl", "osbc-console-keys.path"), "SSH keys"},
+		"sshd does not load":              {fails("systemctl", "reload"), "SSH service"},
+		"an account that cannot be read": {func(t *testing.T, m *machine) {
+			m.put(t, "/etc/passwd", m.get(t, "/etc/passwd")+"we ird:x:0:0::/:/bin/sh\n")
+		}, "we ird"},
+		"osbcadmin is gone":                 {func(t *testing.T, m *machine) { m.put(t, "/etc/passwd", "root:x:0:0:root:/root:/usr/sbin/nologin\n") }, "no account"},
+		"an account that cannot be changed": {fails("usermod", ""), "cannot be changed"},
+		"a unit that cannot be masked": {func(t *testing.T, m *machine) {
+			_ = os.Remove(m.path(unitDir + "/debug-shell.service"))
+			m.put(t, unitDir+"/debug-shell.service/x", "")
+		}, "debug-shell.service"},
+		"a file of ours is a folder": {func(t *testing.T, m *machine) {
+			_ = os.Remove(m.path(sshdDropIn))
+			m.put(t, sshdDropIn+"/x", "")
+		}, "00-osbc-console.conf"},
+		"the boot menu is a folder": {func(t *testing.T, m *machine) {
+			_ = os.Remove(m.path("/boot/grub2/grub.cfg"))
+			m.put(t, "/boot/grub2/grub.cfg/x", "")
+		}, "boot menu"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := closedHost(t)
+			good := m.say
+			c.spoil(t, m)
+			spoilt := m.say
+			m.say = func(p Proc) (string, error) {
+				if !m.exists(closedMark) {
+					t.Errorf("a power loss at %s would make an open system of it", p.Prog)
+				}
+				return spoilt(p)
+			}
+			var out bytes.Buffer
+			if err := m.Lockdown(t.Context(), false, &out); err != nil {
+				t.Fatalf("no upgrade and no way back any more: %v", err)
+			}
+			if !m.exists(closedMark) || strings.Contains(out.String(), "is closed now") {
+				t.Error("the system does not count as closed any more")
+			}
+			if l := spool.ReadTrouble(m.path(spool.TroubleFile)); !strings.Contains(strings.Join(l, "\n"), c.say) {
+				t.Errorf("it is not told: %q", l)
+			}
+			// one failure does not keep the others from their work
+			for _, w := range []string{"console", "keys.path"} {
+				if !slices.ContainsFunc(m.procs, func(p Proc) bool { return strings.Contains(p.Prog+" "+strings.Join(p.Args, " "), w) }) {
+					t.Errorf("it stopped before %s", w)
+				}
+			}
+			m.say = good
+			if s, _ := m.line(t, "show status"); !strings.Contains(s, "NOT CHECKED") || !strings.Contains(s, c.say) || strings.Contains(s, "BOOT MENU") {
+				t.Errorf("show status: %s", s)
+			}
+		})
+	}
+	// it ends with a lockdown that finds nothing
+	m := closedHost(t)
+	good := m.say
+	fails("mount", "")(t, m)
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil || !m.exists(spool.TroubleFile) {
+		t.Fatal(err)
+	}
+	m.say = good
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil || m.exists(spool.TroubleFile) {
+		t.Error("the alarm stays:", err)
+	}
+}
+
+// With settings that sshd does not take, or that let nobody in, the running one goes on with the good ones.
+func TestSSHIsNotLoadedWithSettingsThatAreWrong(t *testing.T) {
+	m := closedHost(t)
+	good := m.say
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "sshd" {
+			return goodSSHD + "allowgroups wheel\n", nil
+		}
+		return good(p)
+	}
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(m.ran("systemctl"), func(p Proc) bool { return slices.Contains(p.Args, "reload") }) {
+		t.Error("the SSH service got settings that let nobody in")
+	}
+}
+
+func TestTheReasonOfAFailureReachesTheOperator(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		m, _ := oldHost(t)
+		if closed {
+			m = closedHost(t)
+		}
+		if err := os.MkdirAll(m.path("/run/systemd/system"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		m.put(t, failedWhy, "of the last time\n")
+		m.say = func(p Proc) (string, error) {
+			if slices.Contains(p.Args, "start") {
+				if m.exists(failedWhy) {
+					t.Error("an old reason is still there")
+				}
+				m.put(t, failedWhy, "another file changes \"allowgroups\"\n")
+				return "", errExit
+			}
+			return "", nil
+		}
+		err := m.StartLockdown(t.Context(), &bytes.Buffer{})
+		if closed {
+			if err != nil || !strings.Contains(strings.Join(spool.ReadTrouble(m.path(spool.TroubleFile)), ""), "allowgroups") {
+				t.Errorf("closed: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "allowgroups") {
+			t.Errorf("open: %v", err)
+		}
+	}
+}
+
+func TestTheStartFileOfUEFIOnAMachineStartedByTheBIOS(t *testing.T) {
+	m, _ := oldHost(t)
+	m.uefi(t, oldStub)
+	if err := os.RemoveAll(m.path("/sys/firmware/efi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(m.get(t, espDir+"/"+espStub), superusers) || !strings.Contains(m.get(t, restoreScript), "12AB-34CD") {
+		t.Error("whoever switches the machine to UEFI has a command line")
+	}
+	// what goes wrong there stops nothing, and is told
+	m, _ = oldHost(t)
+	m.uefi(t, "chainloader x\n")
+	if err := os.RemoveAll(m.path("/sys/firmware/efi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil || !m.exists(closedMark) || !m.exists(spool.TroubleFile) {
+		t.Error(err)
+	}
+	// without the partition there is nothing to tell
+	m, _ = oldHost(t)
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil || m.exists(spool.TroubleFile) {
+		t.Error(err)
+	}
+}
+
+// Without a key there is only the screen: the console is tried all the same.
+func TestTheConsoleIsTriedAsSSHWouldStartIt(t *testing.T) {
+	m, key := oldHost(t)
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if p := m.ran("osbc-console"); len(p) != 1 || p[0].Args[1] != console.Program+" -osbcadmin "+printOf(t, key) {
+		t.Errorf("%+v", p)
+	}
+	m, _ = oldHost(t)
+	_ = os.RemoveAll(m.path("/home/osbcadmin/.ssh"))
+	m.put(t, "/etc/shadow", "osbcadmin:$6$a$b:1::::::\n")
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if p := m.ran("osbc-console"); len(p) != 1 || p[0].Args[1] != console.Program+" "+console.ArgCheck {
+		t.Errorf("%+v", p)
+	}
+}
+
+// The power goes at each of the programs the lockdown starts, one after the other.
+func TestAPowerLossAtEveryStep(t *testing.T) {
+	type cut struct{}
+	cuts := 0
+	for n := range 60 {
+		m, key := oldHost(t)
+		m.uefi(t, oldStub)
+		base := m.say
+		i, armed := 0, true
+		m.say = func(p Proc) (string, error) {
+			if armed && i == n {
+				panic(cut{})
+			}
+			i++
+			if p.Prog == "usermod" {
+				name := p.Args[len(p.Args)-1]
+				var l []string
+				for a := range strings.SplitSeq(m.get(t, "/etc/passwd"), "\n") {
+					f := strings.Split(a, ":")
+					if f[0] == name {
+						f[6] = p.Args[1]
+					}
+					l = append(l, strings.Join(f, ":"))
+				}
+				m.put(t, "/etc/passwd", strings.Join(l, "\n"))
+			}
+			return base(p)
+		}
+		was := false
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					if _, ok := r.(cut); !ok {
+						panic(r)
+					}
+					was = true
+				}
+			}()
+			if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		if !was {
+			break
+		}
+		cuts++
+		half := m.exists(closedMark)
+		armed = false
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+			t.Errorf("cut %d: the next time: %v", n, err)
+			continue
+		}
+		s := m.get(t, restoreScript)
+		for what, ok := range map[string]bool{
+			"half of it counts as done": !half, "it is not done": m.exists(closedMark), "the home is still there": !m.exists("/home/osbcadmin/.config"), "the home is not kept": m.exists(beforeDir + "/home/.config"),
+			"sudo is still there": !m.exists("/etc/sudoers.d/90-osbcadmin"), "the rules are not kept": m.exists(beforeDir + "/sudoers.d/90-osbcadmin"), "the key is lost": strings.Contains(m.get(t, sshdKeys), key),
+			"the way back is lost": strings.Contains(s, "chmod 4511 /usr/bin/sudo") && strings.Contains(s, "--shell /bin/bash --groups 'wheel' osbcadmin") && strings.Contains(s, "usermod --shell /bin/zsh 'helper'"),
+			"the old menu is lost": m.get(t, beforeDir+"/grub.cfg") == oldGRUB && m.get(t, beforeDir+"/esp-1.cfg") == oldStub, "the start file is open": strings.HasPrefix(m.get(t, espDir+"/"+espStub), superusers),
+		} {
+			if !ok {
+				t.Errorf("cut %d: %s", n, what)
+			}
+		}
+	}
+	if cuts < 10 {
+		t.Errorf("only %d places", cuts)
 	}
 }

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 )
@@ -182,6 +184,12 @@ func (s *Server) SyncAlarms() error {
 			conds = append(conds, alarm.Condition{ID: "system.boot.open", Detail: "the boot menu is not the one of the SBC: install the SBC again from the ISO, and restore a backup"})
 		}
 		managed = append(managed, "system.boot.open")
+	}
+	if s.deps.NotChecked != nil {
+		if l := s.deps.NotChecked(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "system.close.unchecked", Detail: console.CleanLine(strings.Join(l, "; "), 500)})
+		}
+		managed = append(managed, "system.close.unchecked")
 	}
 	if s.deps.CertLacks != nil {
 		if a := s.deps.CertLacks(); a != "" {

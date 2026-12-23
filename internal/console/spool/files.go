@@ -82,6 +82,9 @@ func (d Files) Open(name string, now time.Time) (*os.File, File, error) {
 		return nil, File{}, os.ErrNotExist
 	}
 	f, err := os.OpenFile(filepath.Join(d.dirs()[m[1]], name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the name is one of ours, without a slash
+	if errors.Is(err, syscall.ELOOP) {                                                                               // a link is none of our files
+		return nil, File{}, os.ErrNotExist
+	}
 	if err != nil {
 		return nil, File{}, err
 	}

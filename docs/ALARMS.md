@@ -103,6 +103,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
 | `tls.cert.pair` | critical | A TLS certificate the signalling service uses and its private key do not match, or one of the files is missing or empty: the service runs on the pair it has loaded and will not start again |
 | `system.boot.open` | major | The boot menu of the SBC can be edited: whoever sits at the machine, or at its console in the hypervisor, can become root |
+| `system.close.unchecked` | major | The SBC is closed, but the last upgrade could not check or close all of it again: show status in the console says what |
 | `tls.cert.name` | minor | The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there |
 | `tls.cert.web.expiring` | major | The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended |
 | `tls.cert.web.expired` | critical | The certificate the web interface and the API serve has ended: clients that verify it refuse the connection |
@@ -195,6 +196,10 @@ with an error, is `tls.cert.unreadable` whatever its start. The clock is this ho
 
 `system.boot.open` is raised when an installation or an upgrade found a boot menu that is not the one of the SBC, and left it as it is ([CONSOLE.md](CONSOLE.md)): `show status` says the same. It ends with the next
 installation or upgrade that finds the menu it knows; a system whose menu was changed by hand is installed again from the ISO, and its backup restored.
+
+`system.close.unchecked` is raised on an SBC that was closed before, when an upgrade (or its way back) could not check or close a part of the system again: an EFI partition that does not open, a setting of the SSH service in another file, an
+account that cannot be read. The upgrade goes on, because the node would otherwise be left on neither release, and what was closed stays closed. It is raised too on a machine that was started by the BIOS and whose start file for UEFI could not be
+closed: keep such a machine on the BIOS. The detail has the reasons, and `show status` has them as `NOT CHECKED`. It ends with the next upgrade that finds nothing; a cause that stays is a system to install again from the ISO.
 
 `tls.cert.name` is about another certificate: the one of the web interface and the API (`-cert` of `osbc-api`). It is raised within half a minute while the running configuration has `ha.management_vip` and the certificate
 **in use** on this node does not have that address as an IP address in its subject alternative names. Both nodes of a pair raise it, each for its own certificate: the standby too, since it answers on the address after a failover.

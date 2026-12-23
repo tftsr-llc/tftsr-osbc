@@ -19,7 +19,7 @@ const (
 	RemoveKeyLife = 10 * time.Minute                           // an older request is not carried out: a key that was added again since would go
 )
 
-// AdminKey is one key of osbcadmin. User is the user of the web interface who has the same key: it opens the console as them.
+// AdminKey is one key of osbcadmin. User is the user of the web interface who has the same key: it opens the console as osbcadmin.
 type AdminKey struct {
 	Fingerprint string    `json:"fingerprint"`
 	Type        string    `json:"type"`

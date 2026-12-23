@@ -235,6 +235,8 @@ type Deps struct {
 	CertLacks func() string
 	// BootOpen, when set, says that the lockdown of the system found a boot menu it does not know and left it open: the alarm system.boot.open.
 	BootOpen func() bool
+	// NotChecked, when set, gives what the last lockdown of a closed system could not check or close: the alarm system.close.unchecked.
+	NotChecked func() []string
 	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
 	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.
@@ -961,7 +963,13 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			return
 		}
 		if st, ok := res.(Stream); ok {
-			st.send(w)
+			st.send(w, func() bool { // the session, the user and their role as they are now
+				if rt.Auth == AuthNone {
+					return true
+				}
+				p, err := s.deps.Auth.Authenticate(c.Token)
+				return err == nil && (rt.Auth != AuthPermission || !p.MustChange && p.Role.Has(rt.Permission))
+			})
 			return
 		}
 		if t, ok := res.(Text); ok {

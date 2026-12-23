@@ -53,9 +53,11 @@ type how struct {
 	key, source string
 	command     string
 	once        bool
+	installer   bool // the key is one of osbcadmin
+	check       bool // no login: the lockdown asks whether the console answers
 }
 
-var forcedRe = regexp.MustCompile(`^` + regexp.QuoteMeta(console.Program) + ` (?:` + console.ArgInstaller + `|` + console.ArgKey + ` (SHA256:[A-Za-z0-9+/]{43}))$`)
+var forcedRe = regexp.MustCompile(`^` + regexp.QuoteMeta(console.Program) + ` (?:(` + console.ArgInstaller + `|` + console.ArgKey + `) (SHA256:[A-Za-z0-9+/]{43})|` + console.ArgCheck + `)$`)
 
 var errForm = errors.New("this login is not one of the console")
 
@@ -74,7 +76,7 @@ func form(args []string, env func(string) (string, bool), tty string) (how, erro
 		if m == nil {
 			return how{}, errForm
 		}
-		h := how{key: m[1]}
+		h := how{key: m[2], installer: m[1] == console.ArgInstaller, check: m[1] == ""}
 		h.source, _, _ = strings.Cut(conn, " ")
 		h.command, h.once = env("SSH_ORIGINAL_COMMAND")
 		return h, nil
@@ -136,6 +138,9 @@ func main() {
 }
 
 func end() {
+	if cli.IsTerminal(os.Stdout) {
+		_, _ = io.WriteString(os.Stdout, marksOff)
+	}
 	cli.RestoreTerminal()
 	os.Exit(1)
 }
@@ -166,7 +171,7 @@ func (s *session) say(format string, a ...any) { _, _ = fmt.Fprintf(s.out, forma
 
 // ask sends a request and shows the answer. A command that ends with the login ends with Ctrl-C too.
 func (s *session) ask(q console.Request, who func(console.Reply)) int {
-	q.Key, q.Source = s.key, s.source
+	q.Key, q.Installer, q.Source = s.key, s.installer, s.source
 	ctx, stop := s.interrupted()
 	defer stop()
 	c, err := s.dial(ctx)
@@ -206,6 +211,9 @@ func (s *session) ask(q console.Request, who func(console.Reply)) int {
 }
 
 func (s *session) run() int {
+	if s.check {
+		return s.ask(console.Request{Check: true}, nil)
+	}
 	test := false
 	code := s.ask(console.Request{Who: true}, func(r console.Reply) { s.name, s.role, test = r.Name, auth.Role(r.Role), r.Test })
 	if s.name == "" {
@@ -405,8 +413,70 @@ func (s *session) secret(a console.Asks) (string, error) {
 	return one, nil
 }
 
+// A terminal that is asked to marks where a pasted text begins and ends. The local screen does not, and shows nothing of the question.
+const (
+	marksOn, marksOff    = "\x1b[?2004h", "\x1b[?2004l"
+	pasteBegin, pasteEnd = "\x1b[200~", "\x1b[201~"
+)
+
+// marks follows them through the lines of a text.
+type marks struct {
+	in, ended bool
+	behind    bool // something was typed behind the end of a paste that is not the dot
+}
+
+// strip gives the part of the line that belongs to the text. After the end of a paste that is only another paste, or the dot.
+func (m *marks) strip(l string) string {
+	var out strings.Builder
+	for {
+		mark := pasteBegin
+		if m.in {
+			mark = pasteEnd
+		}
+		part, rest, found := strings.Cut(l, mark)
+		if !m.in && m.ended && strings.TrimSpace(part) != "" && (part != "." || found || out.Len() > 0) {
+			m.behind = true
+		}
+		out.WriteString(part)
+		if !found {
+			return out.String()
+		}
+		m.ended = m.ended || m.in
+		m.in = !m.in
+		l = rest
+	}
+}
+
+// toMark reads up to the end of the paste, however slowly it comes, and says whether there was any text.
+func (s *session) toMark() (some bool) {
+	if s.raw != nil { // the mark has no line end
+		if back, err := s.raw(); err == nil {
+			defer back()
+		}
+	}
+	last := ""
+	for {
+		b, err := s.in.ReadByte()
+		if err != nil {
+			return true
+		}
+		if b == 3 { // Ctrl-C, as everywhere else at a text: a mark that got lost must not keep the terminal
+			end()
+		}
+		last += string(rune(b))
+		if strings.HasSuffix(last, pasteEnd) {
+			return some || strings.TrimSpace(strings.TrimSuffix(last, pasteEnd)) != ""
+		}
+		if n := len(last) - len(pasteEnd); n > 0 {
+			some = some || strings.TrimSpace(last[:n]) != ""
+			last = last[n:]
+		}
+	}
+}
+
 // paste reads a text: from a terminal up to a line with only a dot, otherwise all of the input (ssh host COMMAND < FILE).
 func (s *session) paste(c *console.Command) (text string, err error) {
+	var m marks
 	if c.Name == "console key add" {
 		defer func() {
 			if err == nil {
@@ -415,8 +485,13 @@ func (s *session) paste(c *console.Command) (text string, err error) {
 		}()
 	}
 	if s.term {
+		if c.Name != "setup" {
+			_, _ = io.WriteString(s.out, marksOn)
+			defer func() { _, _ = io.WriteString(s.out, marksOff) }()
+		}
 		defer func() { // whatever comes behind the text, or behind a mistake in it, is no command
-			if s.settle() && err == nil {
+			late := m.in && s.toMark()
+			if late = s.settle() || late || m.behind; late && err == nil {
 				text, err = "", errors.New("something came behind the end of the text (the line with a dot): it was not read, and nothing was done")
 			}
 		}()
@@ -430,8 +505,14 @@ func (s *session) paste(c *console.Command) (text string, err error) {
 	var b strings.Builder
 	for {
 		l, err := cli.ReadLine(s.in)
-		if s.term && err == nil && l == "." {
-			break
+		if s.term {
+			l = m.strip(l)
+			if err == nil && (l == "." || m.behind) {
+				break
+			}
+			if err == nil && l == "" && m.ended && !m.in {
+				continue // the line end behind a paste
+			}
 		}
 		if b.Len()+len(l) > console.MaxPaste {
 			return "", errors.New("the text is too long: nothing was done")

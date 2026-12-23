@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,13 +47,22 @@ type who struct {
 // errEnded is the answer to a login whose right is gone. It does not say why.
 var errEnded = errors.New("this login is not valid any more: the user, the key or the role was changed, or the password has to be changed in the web interface first")
 
-// identify finds the person now, not at the login: a user who was deleted, whose key was removed or whose role is lower has lost the right at their next command.
-func (e *Env) identify(key string) (who, error) {
-	if key == "" {
-		return who{name: "host:" + AdminUser, plain: AdminUser, role: auth.RoleAdmin}, nil
+// identify finds the person now, not at the login: a user who was deleted, whose key was removed or whose role is lower has lost the right at their next command, and so has
+// whoever came with a key that osbcadmin has no more.
+func (e *Env) identify(key string, installer bool) (who, error) {
+	admin := who{name: "host:" + AdminUser, plain: AdminUser, role: auth.RoleAdmin, key: key}
+	if key == "" && !installer {
+		return admin, nil
 	}
 	if !sshkey.ValidFingerprint(key) {
 		return who{}, errEnded
+	}
+	if installer {
+		l, err := e.adminKeys()
+		if err != nil || !slices.ContainsFunc(l, func(k sshkey.Key) bool { return k.Fingerprint() == key }) {
+			return who{}, errEnded
+		}
+		return admin, nil
 	}
 	users, err := e.Users()
 	if err != nil {
@@ -293,7 +303,10 @@ func (e *Env) Serve(ctx context.Context, conn net.Conn, peer int) error {
 }
 
 func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Request, out *replies) int {
-	w, werr := e.identify(q.Key)
+	if q.Check {
+		return exitOK
+	}
+	w, werr := e.identify(q.Key, q.Installer)
 	source := cleanSource(q.Source)
 	ev := audit.Event{Actor: w.name, Role: string(w.role), Source: source, Action: "console.login", Result: audit.ResultOK, Detail: map[string]string{"at": e.Now().UTC().Format(time.RFC3339)}}
 	if q.Key != "" {
@@ -316,7 +329,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 		return exitOK
 	}
 	if !q.Refused {
-		free, err := e.slot(q.Key, source)
+		free, err := e.slot(q.Key, q.Installer, source)
 		if err != nil {
 			ev.Action, ev.Result = "console.refused", audit.ResultDenied
 			ev.Detail["reason"] = "too many commands at once"
@@ -397,7 +410,7 @@ func (e *Env) answer(ctx context.Context, gone <-chan struct{}, q console.Reques
 			}
 		}()
 		if q.Key != "" {
-			go e.watch(ctx, q.Key, c, cancel)
+			go e.watch(ctx, q.Key, q.Installer, c, cancel)
 		}
 	} else {
 		ctx = context.WithoutCancel(ctx) // an upgrade or a commit goes on to its end when the login is lost
@@ -436,7 +449,7 @@ func (e *Env) lastUse(fingerprint, source string) {
 }
 
 // watch ends a command that runs for long when its user loses the right to it.
-func (e *Env) watch(ctx context.Context, key string, c *console.Command, cancel func()) {
+func (e *Env) watch(ctx context.Context, key string, installer bool, c *console.Command, cancel func()) {
 	every := e.WatchEvery
 	if every == 0 {
 		every = 5 * time.Second
@@ -448,7 +461,7 @@ func (e *Env) watch(ctx context.Context, key string, c *console.Command, cancel 
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if w, err := e.identify(key); err != nil || !c.Allowed(w.role) {
+			if w, err := e.identify(key, installer); err != nil || !c.Allowed(w.role) {
 				cancel()
 				return
 			}
@@ -478,7 +491,7 @@ const (
 )
 
 // slot takes one of the places for a command, and gives it back when the command has ended (or its process, however it ends).
-func (e *Env) slot(key, source string) (func(), error) {
+func (e *Env) slot(key string, installer bool, source string) (func(), error) {
 	take := func(name string, n int) (func(), error) {
 		for i := range n {
 			if free, err := e.lock(name + "-" + strconv.Itoa(i)); err == nil {
@@ -486,6 +499,9 @@ func (e *Env) slot(key, source string) (func(), error) {
 			}
 		}
 		return nil, errors.New("too many commands run at once: end one first")
+	}
+	if installer {
+		return take("run-admin", adminSlots)
 	}
 	if key == "" {
 		if source == "unknown" || strings.HasPrefix(source, "console") || strings.HasPrefix(source, "serial") {

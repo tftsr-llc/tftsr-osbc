@@ -163,9 +163,32 @@ func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
 	return ev, nil
 }
 
-// LastUseFile says when each key was last used and from where. Root writes it; the management service reads it.
-const BootOpenFile = "/var/lib/osbc-console/boot-open" // it is there when the boot menu can be edited
+// What the lockdown of the system tells the management service. BootOpenFile is there when the boot menu can be edited, and TroubleFile when a system that is closed could not be
+// checked, or closed again, as a whole: a line for each reason.
+const (
+	BootOpenFile = "/var/lib/osbc-console/boot-open"
+	TroubleFile  = "/var/lib/osbc-console/not-checked"
+)
 
+// ReadTrouble reads the reasons. A file that is there and says nothing is one too.
+func ReadTrouble(path string) []string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the file of the helper
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	unknown := []string{"the reason cannot be read"}
+	if err != nil {
+		return unknown
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 8<<10))
+	if err != nil || strings.TrimSpace(string(b)) == "" {
+		return unknown
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// LastUseFile says when each key was last used and from where. Root writes it; the management service reads it.
 const LastUseFile = "/var/lib/osbc-console/last-use.json"
 
 // Use is the last use of a key.

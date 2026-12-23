@@ -27,7 +27,7 @@ type ErrAdminKeyRefused struct{ Why string }
 
 func (e *ErrAdminKeyRefused) Error() string { return e.Why }
 
-// AdminKeyInfo is a key of osbcadmin. User is the user who has the same key: it opens the console as them.
+// AdminKeyInfo is a key of osbcadmin. User is the user who has the same key: it opens the console as osbcadmin.
 type AdminKeyInfo struct {
 	Type        string     `json:"type"`
 	Comment     string     `json:"comment,omitempty"`

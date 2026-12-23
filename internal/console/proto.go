@@ -19,9 +19,11 @@ const Socket = "/run/osbc-console/helper.sock"
 // The login program and the forms in which sshd starts it.
 const (
 	Program = "/usr/sbin/osbc-console"
-	// ArgKey and ArgInstaller come from /etc/osbc-console/authorized_keys, which only root writes.
+	// ArgKey and ArgInstaller come from /etc/osbc-console/authorized_keys, which only root writes. The fingerprint of the key follows them.
 	ArgKey       = "-key"
 	ArgInstaller = "-osbcadmin"
+	// ArgCheck is for the lockdown of a system on which osbcadmin has no key: it asks whether the console answers, and gives no login.
+	ArgCheck = "-check"
 )
 
 // Bounds of a request.
@@ -34,15 +36,18 @@ const (
 // Request is what the login program sends, once for each connection.
 type Request struct {
 	Words []string `json:"words"`
-	// Key is the fingerprint of the SSH key of a user of the web interface; empty for osbcadmin.
-	Key    string `json:"key,omitempty"`
-	Source string `json:"source"`
+	// Key is the fingerprint of the SSH key: of osbcadmin when Installer is set, otherwise of a user of the web interface. At the screen of the SBC there is none.
+	Key       string `json:"key,omitempty"`
+	Installer bool   `json:"osbcadmin,omitempty"`
+	Source    string `json:"source"`
 	// Confirmed says that the operator answered the warning with yes.
 	Confirmed bool   `json:"confirmed,omitempty"`
 	Secret    string `json:"secret,omitempty"`
 	Paste     string `json:"paste,omitempty"`
 	// Who asks only who this is, and runs nothing.
 	Who bool `json:"who,omitempty"`
+	// Check asks only for an answer: it is no login.
+	Check bool `json:"check,omitempty"`
 	// Refused is a line that the login program refused, for the audit log. It is never read as a command.
 	Refused bool `json:"refused,omitempty"`
 }

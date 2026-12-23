@@ -124,19 +124,24 @@ func (e *Env) removeAsked() *spool.AdminKeys {
 	}
 	err = e.changeAdminKeys(byInstall, func(l []sshkey.Key) ([]sshkey.Key, error) {
 		i := slices.IndexFunc(l, func(k sshkey.Key) bool { return k.Fingerprint() == r.Fingerprint })
-		switch {
-		case i < 0:
+		if i < 0 {
 			return nil, errors.New("osbcadmin has no such key any more")
-		case len(l) == 1 && !e.hasPassword():
-			return nil, errors.New("this is the only key of osbcadmin, and they have no password for the screen: add another key first")
 		}
-		return slices.Delete(l, i, i+1), nil
+		return e.without(l, i)
 	})
 	out := &spool.AdminKeys{Answer: r.ID}
 	if err != nil {
 		out.Error = console.CleanLine(err.Error(), 200)
 	}
 	return out
+}
+
+// without takes one key out of the list, unless nobody could log in as osbcadmin then.
+func (e *Env) without(l []sshkey.Key, i int) ([]sshkey.Key, error) {
+	if len(l) == 1 && !e.hasPassword() {
+		return nil, errors.New("this is the only key of osbcadmin, and they have no password for the screen: add another key first, or set a password with console password")
+	}
+	return slices.Delete(l, i, i+1), nil
 }
 
 var requestID = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
@@ -150,12 +155,16 @@ func (e *Env) keyList() spool.AdminKeys {
 	return l
 }
 
-// syncKeys writes the file of sshd, and the list for the web interface. The caller holds the lock. A key that is with osbcadmin and with a user too opens the console as the
-// user: with their name in the records, and with no more than their role allows.
+// syncKeys writes the file of sshd, and the list for the web interface. The caller holds the lock. A key that is with osbcadmin and with a user too opens the console as
+// osbcadmin: a user adds a public key without a proof, and must not take the login of osbcadmin away with it.
 func (e *Env) syncKeys(by string, answer *spool.AdminKeys) error {
 	l, err := e.adminKeys()
 	if err != nil {
 		return err
+	}
+	admins := map[string]bool{}
+	for _, k := range l {
+		admins[k.Fingerprint()] = true
 	}
 	owner := map[string]string{}
 	var theirs strings.Builder
@@ -170,7 +179,7 @@ func (e *Env) syncKeys(by string, answer *spool.AdminKeys) error {
 				continue
 			}
 			owner[s.Fingerprint] = u.Name
-			if !u.MustChange && u.Role.Valid() {
+			if !admins[s.Fingerprint] && !u.MustChange && u.Role.Valid() {
 				theirs.WriteString(forced(console.ArgKey+" "+s.Fingerprint, k.Line()))
 			}
 		}
@@ -193,10 +202,9 @@ func (e *Env) syncKeys(by string, answer *spool.AdminKeys) error {
 		}
 		m.Fingerprint, m.Type, m.Comment, m.User = k.Fingerprint(), k.Type, sshkey.CleanComment(k.Comment), owner[k.Fingerprint()]
 		now.Keys = append(now.Keys, m)
-		if m.User == "" {
-			b.WriteString(forced(console.ArgInstaller, k.Line()))
-		} else {
-			_, _ = fmt.Fprintf(os.Stderr, "osbc-console: the SSH key %s is with osbcadmin and with the user %s: it opens the console as %s\n", m.Fingerprint, m.User, m.User)
+		b.WriteString(forced(console.ArgInstaller+" "+m.Fingerprint, k.Line()))
+		if m.User != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "osbc-console: the SSH key %s is with osbcadmin and with the user %s: it opens as osbcadmin\n", m.Fingerprint, m.User)
 		}
 	}
 	b.WriteString(theirs.String())
@@ -269,7 +277,7 @@ func consoleKeyList(_ context.Context, j *job) error {
 		}
 		j.say("%2d  %-28s %s  %s  %s%s", i+1, k.Type, k.Fingerprint(), sshkey.CleanComment(k.Comment), used, added)
 		if u := j.keyUser(k); u != "" {
-			j.say("    ALSO A KEY OF THE USER %s: it opens the console as %s and not as osbcadmin. Remove it here or there.", u, u)
+			j.say("    ALSO A KEY OF THE USER %s: it opens as osbcadmin, with every right, and not as %s. Remove it here or there.", u, u)
 		}
 	}
 	return nil
@@ -306,7 +314,7 @@ func consoleKeyRemove(_ context.Context, j *job) error {
 			return nil, errors.New("there is no key of this number: console key list")
 		}
 		gone = l[n-1]
-		return slices.Delete(l, n-1, n), nil
+		return j.without(l, n-1)
 	}); err != nil {
 		return err
 	}

@@ -81,13 +81,14 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - **Texts**: alarms, errors, pages, OPERATIONS, INSTALL, UPGRADE, README of the appliance and the other documents name the commands of the console; new: [CONSOLE.md](../CONSOLE.md). For the User's Manual the inventory above is the table old to new; chapter 3 also needs the new sentence of the installer about the SSH key.
 - **After the first two reviews** (the ids of the commits are in the history of the branch):
   - A pasted text ends only when nothing more comes; what follows it is never a command or an answer. Adding a key asks, with its fingerprint. Every read has the limit of 15 minutes.
-  - On UEFI the start file on the EFI partition is closed too, or the closing fails. A closing that was cut off is completed, a removed key stays removed after a way back, every account is closed or named, the settings of sshd are compared as a whole, an unknown boot menu is an alarm (`system.boot.open`) and a line in `show status`.
+  - The start file on the EFI partition is closed too, or the closing fails (on a machine started by the BIOS, and on a system that is closed already, it is told instead). A closing that was cut off is completed, a removed key stays removed after a way back, every account is closed or named, the settings of sshd are compared as a whole, an unknown boot menu is an alarm (`system.boot.open`) and a line in `show status`.
   - A role that is lowered ends a running command. A reader who stands still is dropped after 30 seconds and holds up no change; places at once for each key, for all users, and kept free for osbcadmin and the screen.
   - Commits from the console have every gate of the service, and the store refuses when a gate is not set. A configuration, a backup, a certificate and the files of the collector are checked first and put back when the web interface does not answer. The listen address and the networks allowed follow the configuration. A change of the network over SSH waits for `config confirm` from a new login. An open edit of the web interface stays.
   - A backup names its machine; the present valid license stays; another machine's needs `other-node`.
   - No UDP to a port of a peer that can have audio, by any tool, and nothing when the peers are not known. `sip-check trunk` refuses on a standby. Captures have a filter in the kernel, a check of the free space and a timer that deletes them.
   - A key is one login's, in the API, the console, `setup` and the drive of the hypervisor. The page Users and tokens lists the keys of osbcadmin and removes one.
   - Captures and encrypted backups can be downloaded on the page Maintenance (one at a time, 10 MB a second, audited). `show alarms`.
+- **After the second look at the closing**: a setting of the SSH service that lets nobody in stops the closing as well. On a system that is closed already no check of it can fail an upgrade or its way back: it goes on, with the alarm `system.close.unchecked` and the line `NOT CHECKED` in `show status`; settings of SSH that are wrong are not loaded. A key that is with osbcadmin and with a user opens as osbcadmin. The forced command of a key of osbcadmin has its fingerprint, which is looked up for every command and is in the records; removing the key ends an open login. The last key is not removed without a password, in the console too. The reason of a failed closing is in the message of the upgrade. A download ends with the session or the permission. A terminal that marks a paste says where it ends.
 - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
 
 ## Testing Needed
@@ -108,19 +109,36 @@ From the first review (console, closing of the system):
 
 1. Paste a license or a certificate with further lines behind the dot, in one piece and with pauses of 400 ms, on the screen, the serial line and over SSH: nothing of it runs.
 2. UEFI, installed by the ISO of the release before: after the upgrade press Esc and `c` and `e` in the menu; look at EFI/rocky/grub.cfg on the EFI partition.
-3. The same on a machine with a second disk that has a partition OSBC-EFI, and with an EFI partition that cannot be mounted: the upgrade is undone.
+3. The EFI partition, three cases:
+   - A second disk that has a partition OSBC-EFI too: the one on the disk of the system is closed, the other one is not touched.
+   - The first upgrade, with an EFI partition that cannot be mounted: undone, and the page Upgrade says why.
+   - The same on an SBC that is closed already: the upgrade goes through, and so does a forced way back, with the alarm `system.close.unchecked` and `NOT CHECKED` in `show status`.
 4. Way back to the release before on UEFI and BIOS: shell, sudo and the old start file are there again.
 5. Upgrade, way back, remove a key in the home, upgrade: the key is not back.
 6. Cut the power during the closing, at several moments: it is completed at the next upgrade, and the old home is not in use.
 7. Lower a role, delete a user and remove a key during `show logs follow` and `net capture`: the command ends within seconds.
-8. A terminal stopped with Ctrl-S, and four and more logins of one key: `maintenance resume` works on the screen and over SSH as osbcadmin.
-9. A key that is with osbcadmin and a user (from the other node of a pair): it opens the console as the user, and `show status` says so.
+8. A terminal stopped with Ctrl-S, and four and more logins of one key: `maintenance resume` works on the screen and over SSH as osbcadmin. Then 32 sessions of a viewer that do not read: `show status` at the screen answers.
+9. A key that is with osbcadmin and a user (from the other node of a pair): it opens the console as osbcadmin, `show status`, `console key list` and the page say so, also while the user has to change their password. Removed from osbcadmin, it opens as the user.
 10. Accounts with names such as john.doe and Support before the upgrade: locked after it.
-11. A file with `Match`, `AllowUsers` or `PermitRootLogin yes` in sshd_config.d before the upgrade: the upgrade is undone and names the file.
+11. A file with `Match`, `AllowUsers` or `PermitRootLogin yes` in sshd_config.d before the upgrade: the upgrade is undone and names the file. One after the other `AllowGroups wheel`, `DenyUsers osbcadmin`, `AuthenticationMethods publickey,password` and `ForceCommand /bin/true`: undone, and the page Upgrade names the setting. With the files that Rocky has itself it goes through.
 12. A changed boot menu before the upgrade: the line in `show status` and the alarm.
 13. A full disk: what changes the SBC is refused, the repairs work, osbc-api stopped for a day of commands does not fill the spool.
 14. `config export screen` over SSH: the document can be imported again.
 15. A stick that is pulled out during a command, then another one: the second one is read. Each record is in the journal once.
+
+From the second look at the closing:
+
+1. SSH: `ssh host id` is refused and recorded; `scp` and `sftp` fail; `-N` with `-L`, `-R` and `-D` passes nothing; `-A`, `-X` and `-w` give nothing.
+2. SELinux enforcing: every command once, among them `console password`, `time set` and `logdisk use`; an upgrade on UEFI; a key removed on the page. `ausearch -m avc -ts boot` shows no denial.
+3. tty1 to tty6 and the serial line: osbcadmin gets the console, root and the accounts of the services are refused.
+4. The guest agent: `guest-exec`, `guest-file-open`, `guest-set-user-password` and `guest-ssh-add-authorized-keys` are refused; ping and shutdown work.
+5. A `cidata` drive on an SBC that is set up changes nothing.
+6. `osbc-api` stopped, then an allowed, a refused and an invalid command, then started: three records in the audit log.
+7. An image made with `OSBC_TEST_ACCESS=1` is refused in a release.
+8. An upgrade on a machine started by the BIOS, then switched to UEFI: Esc and `c` give no command line.
+9. A key of osbcadmin removed while a login with it is open, at the prompt and during `show logs follow`: the login ends.
+10. A role that is lowered, and a logout, during a download: the download ends within seconds.
+11. A paste over a slow line with a terminal that marks it and one that does not (the screen of the machine).
 
 From the second review (network tools, commits, backup):
 

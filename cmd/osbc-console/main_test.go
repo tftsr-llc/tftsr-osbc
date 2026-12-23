@@ -35,7 +35,10 @@ func TestTheTwoWaysIn(t *testing.T) {
 	}{
 		"the local console":              {[]string{"-osbc-console"}, nil, "tty1", how{source: "console tty1"}, true},
 		"a user over SSH":                {[]string{"osbc-console", "-c", forced}, ssh, "pts/0", how{key: key, source: "192.0.2.7"}, true},
-		"osbcadmin over SSH":             {[]string{"osbc-console", "-c", "/usr/sbin/osbc-console -osbcadmin"}, ssh, "", how{source: "192.0.2.7"}, true},
+		"osbcadmin over SSH":             {[]string{"osbc-console", "-c", "/usr/sbin/osbc-console -osbcadmin " + key}, ssh, "", how{key: key, installer: true, source: "192.0.2.7"}, true},
+		"osbcadmin without a key":        {[]string{"osbc-console", "-c", "/usr/sbin/osbc-console -osbcadmin"}, ssh, "", how{}, false},
+		"the check of the lockdown":      {[]string{"osbc-console", "-c", "/usr/sbin/osbc-console -check"}, ssh, "", how{check: true, source: "192.0.2.7"}, true},
+		"the check with a key":           {[]string{"osbc-console", "-c", "/usr/sbin/osbc-console -check " + key}, ssh, "", how{}, false},
 		"one command":                    {[]string{"osbc-console", "-c", forced}, with("show status"), "", how{key: key, source: "192.0.2.7", command: "show status", once: true}, true},
 		"no terminal on the console":     {[]string{"-osbc-console"}, nil, "", how{}, false},
 		"SSH without a forced command":   {[]string{"-osbc-console"}, ssh, "pts/0", how{}, false},
@@ -301,5 +304,83 @@ func TestEveryReadHasItsEnd(t *testing.T) {
 	case <-ended:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a login that stands still in a question stays")
+	}
+}
+
+func TestTheKeyOfOsbcadminGoesWithEveryRequest(t *testing.T) {
+	f := &fake{role: "admin"}
+	s, _ := f.session(t, "", how{key: key, installer: true, source: "192.0.2.7", command: "show status", once: true})
+	if code := s.run(); code != 0 || len(f.got) != 2 || !f.got[0].Installer || !f.got[1].Installer || f.got[1].Key != key {
+		t.Errorf("%d %+v", code, f.got)
+	}
+	f = &fake{role: "admin"}
+	s, _ = f.session(t, "", how{check: true, command: "poweroff confirm", once: true})
+	if code := s.run(); code != 0 || len(f.got) != 1 || !f.got[0].Check || len(f.got[0].Words) != 0 {
+		t.Errorf("the check is a login: %d %+v", code, f.got)
+	}
+}
+
+// A terminal that marks what is pasted says where the paste ends, however slowly it comes: nothing of it is a command.
+func TestAPasteEndsWhereTheTerminalSaysSo(t *testing.T) {
+	const on, off = "\x1b[200~", "\x1b[201~"
+	run := func(pieces ...string) (*fake, *session, string, int) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = r.Close(), w.Close() })
+		f := &fake{role: "admin"}
+		s, out := f.session(t, "", how{})
+		s.in, s.role, s.term, s.calm = bufio.NewReader(r), "admin", true, 20*time.Millisecond
+		s.pending = func() int { return cli.PendingInput(r) }
+		s.flush = func() {
+			if n := cli.PendingInput(r); n > 0 {
+				_, _ = r.Read(make([]byte, n))
+			}
+		}
+		go func() {
+			for i, p := range pieces {
+				if i > 0 {
+					time.Sleep(100 * time.Millisecond) // far longer than the calm
+				}
+				_, _ = w.WriteString(p)
+			}
+		}()
+		code := s.line("license install paste")
+		return f, s, out.String(), code
+	}
+	for name, pieces := range map[string][]string{
+		"the dot in the paste":           {on + "LICENSE\nTEXT\n.\n" + off},
+		"the dot in the paste, slowly":   {on + "LICENSE\n", "TEXT\n.\n", off},
+		"the dot typed":                  {on + "LICENSE\nTEXT\n" + off, ".\n"},
+		"no line end, and the dot typed": {on + "LICENSE\nTEXT" + off, "\n", ".\n"},
+		"two pastes":                     {on + "LICENSE\n" + off, on + "TEXT\n" + off, ".\n"},
+		"a terminal without marks":       {"LICENSE\nTEXT\n.\n"},
+	} {
+		f, s, out, code := run(pieces...)
+		if code != 0 || len(f.got) != 1 || f.got[0].Paste != "LICENSE\nTEXT\n" {
+			t.Errorf("%s: %d %+v %s", name, code, f.got, out)
+		}
+		if !strings.Contains(out, "\x1b[?2004h") || !strings.HasSuffix(out, "\x1b[?2004l") {
+			t.Errorf("%s: the terminal is not asked for the marks, or goes on with them: %q", name, out)
+		}
+		if s.in.Buffered() != 0 || s.pending() != 0 {
+			t.Errorf("%s: something is left", name)
+		}
+	}
+	for name, pieces := range map[string][]string{
+		"a command behind the dot, late":      {on + "LICENSE\n.\n", "console key add\nssh-ed25519 AAAA\n.\n" + off},
+		"a command behind the dot, very late": {on + "LICENSE\n.\n", "", "", "poweroff confirm\n", off},
+		"typed behind the end":                {on + "LICENSE\n" + off, "poweroff confirm\n", ".\n"},
+		"on the line of the end":              {on + "LICENSE\n" + off + "poweroff confirm\n", ".\n"},
+		"a text too long":                     {on + strings.Repeat(strings.Repeat("x", 1000)+"\n", console.MaxPaste/1000+2), "poweroff confirm\n", off},
+	} {
+		f, s, _, code := run(pieces...)
+		if code == 0 || len(f.got) != 0 {
+			t.Errorf("%s: the text was taken", name)
+		}
+		if s.in.Buffered() != 0 || s.pending() != 0 {
+			t.Errorf("%s: something is left for the prompt", name)
+		}
 	}
 }

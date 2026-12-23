@@ -43,6 +43,8 @@ const (
 	// bootOpen says that the boot menu can be edited, and until the next start untilRestart says that programs of before may still run with their rights.
 	bootOpen     = spool.BootOpenFile
 	untilRestart = "/run/osbc-console/until-restart"
+	// failedWhy is the reason why the last lockdown stopped, for whoever started it.
+	failedWhy = "/run/osbc-console/lockdown-failed"
 )
 
 // masked are units that open a shell or end the SBC without a command.
@@ -102,135 +104,209 @@ func (e *Env) groupsOf(name string) ([]string, error) {
 	return out, nil
 }
 
-// StartLockdown closes the system through its unit, and waits for it.
+// StartLockdown closes the system through its unit, and waits for it. Its error is what the page Upgrade shows: nobody can read the journal there.
 func (e *Env) StartLockdown(ctx context.Context, out io.Writer) error {
 	if !e.exists(applianceMark) || !e.exists("/run/systemd/system") {
 		return nil
 	}
+	if err := os.Remove(e.path(failedWhy)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	for _, a := range [][]string{{"daemon-reload"}, {"start", "osbc-console-lockdown.service"}} {
 		if err := e.Run(ctx, Proc{Prog: "systemctl", Args: a, Out: out}); err != nil {
-			return errors.New("the system is not closed: the journal of osbc-console-lockdown.service says why")
+			why := "its service did not start, or did not come to its end"
+			if b, err := e.readFile(failedWhy, 8<<10); err == nil && len(b) > 0 {
+				why = console.CleanLine(strings.TrimSpace(string(b)), 1000)
+			}
+			if !e.exists(closedMark) {
+				return errors.New("the system is not closed: " + why)
+			}
+			_, _ = fmt.Fprintln(out, "osbc-console: the system was closed before and stays so, but was not checked:", why)
+			return e.writeTrouble([]string{why})
 		}
 	}
 	return nil
 }
 
-// Lockdown closes the system. image is the build of an image, where nothing runs.
-func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
-	if !image && !e.exists(applianceMark) {
+func (e *Env) writeTrouble(l []string) error {
+	if len(l) == 0 {
+		if err := os.Remove(e.path(spool.TroubleFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		return nil
 	}
-	test := e.exists(TestMarker)
-	accounts, err := e.accounts()
-	if err != nil {
+	return e.writeFile(spool.TroubleFile, []byte(strings.Join(l, "\n")+"\n"), 0o644, "")
+}
+
+// Lockdown closes the system. image is the build of an image, where nothing runs.
+func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
+	if image {
+		return (&lockdown{Env: e, out: out}).run(ctx, true)
+	}
+	if !e.exists(applianceMark) {
+		return nil
+	}
+	l := &lockdown{Env: e, out: out}
+	if err := l.run(ctx, false); err != nil {
+		if werr := os.MkdirAll(filepath.Dir(e.path(failedWhy)), 0o755); werr == nil { //nolint:gosec // the folder of the socket
+			_ = e.writeFile(failedWhy, []byte(console.CleanLine(err.Error(), 1000)+"\n"), 0o600, "")
+		}
 		return err
 	}
+	if err := e.writeTrouble(l.trouble); err != nil {
+		_, _ = fmt.Fprintln(out, "osbc-console: what could not be checked is not noted:", err)
+	}
+	return nil
+}
+
+// lockdown is one run of it. The first one stops at the first failure, and the upgrade is undone. On a system that is closed already nothing is gained by that: the release that
+// comes back runs it too, and a failure that lasts would leave the node on neither. There it does what it can, and tells the rest (an alarm, and show status).
+type lockdown struct {
+	*Env
+	out     io.Writer
+	closed  bool
+	trouble []string
+}
+
+func (l *lockdown) tell(err error) {
+	s := console.CleanLine(err.Error(), 500)
+	l.trouble = append(l.trouble, s)
+	_, _ = fmt.Fprintln(l.out, "osbc-console: this part of the system could not be checked or closed:", s)
+}
+
+// check gives an error back when it ends the run.
+func (l *lockdown) check(err error) error {
+	if err != nil && l.closed {
+		l.tell(err)
+		return nil
+	}
+	return err
+}
+
+func (l *lockdown) run(ctx context.Context, image bool) error {
+	out := l.out
+	test := l.exists(TestMarker)
+	mark := !image && l.exists(closedMark)
+	accounts, err := l.accounts()
 	i := slices.IndexFunc(accounts, func(a account) bool { return a.name == AdminUser })
-	if i < 0 {
-		return errors.New("there is no account " + AdminUser)
+	if err == nil && i < 0 {
+		err = errors.New("there is no account " + AdminUser)
 	}
-	admin := accounts[i]
-	begun := e.exists(beganMark)
-	// a new system has the console from its package, and nothing of a time before
-	first := !image && (admin.shell != console.Program || !e.exists(closedMark) && e.exists(beforeDir))
-	if err := os.Remove(e.path(closedMark)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	admin := account{AdminUser, oldHome, console.Program}
+	if err == nil {
+		admin = accounts[i]
+	}
+	l.closed = mark && admin.shell == console.Program
+	if err := l.check(err); err != nil {
 		return err
 	}
-	for _, d := range []struct {
-		path string
-		mode os.FileMode
-	}{{keysDir, 0o755}, {"/var/lib/osbc-console", 0o755}} {
-		if err := os.MkdirAll(e.path(d.path), d.mode); err != nil { //nolint:gosec // it holds public keys, and sshd reads it as the user
+	begun := l.exists(beganMark)
+	// a new system has the console from its package, and nothing of a time before
+	first := !image && !l.closed && (admin.shell != console.Program || l.exists(beforeDir))
+	if !l.closed {
+		if err := os.Remove(l.path(closedMark)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	setuid, err := e.setuid()
-	if err != nil {
+	for _, d := range []string{keysDir, "/var/lib/osbc-console"} {
+		if err := l.check(os.MkdirAll(l.path(d), 0o755)); err != nil { //nolint:gosec // it holds public keys, and sshd reads it as the user
+			return err
+		}
+	}
+	setuid, err := l.setuid()
+	if err := l.check(err); err != nil {
 		return err
 	}
 	shell := first && admin.shell != console.Program
 	if shell && !begun {
-		if err := e.remember(ctx, accounts, admin, setuid); err != nil {
+		if err := l.remember(ctx, accounts, admin, setuid); err != nil {
 			return fmt.Errorf("the state of this system cannot be kept, and without it there is no way back: %w", err)
 		}
 	}
-	if shell && !e.exists(beforeDir+"/home") {
-		if err := e.takeKeys(admin.home, out); err != nil {
+	if shell && !l.exists(beforeDir+"/home") {
+		if err := l.takeKeys(admin.home, out); err != nil {
 			return err
 		}
 	}
-	if err := e.SyncKeys(); err != nil {
+	if err := l.SyncKeys(); err != nil {
 		_, _ = fmt.Fprintln(out, "osbc-console: the keys of the users wait:", err)
 	}
-	put, err := e.putFiles(test)
+	put, err := l.putFiles(test)
 	if err != nil {
 		return err
 	}
+	sshOK := true
 	if !image { // nothing is taken away before the console is seen to work
-		if err := e.tryConsole(ctx, test, out); err != nil {
+		err := l.trySSH(ctx, test)
+		sshOK = err == nil
+		if err := l.check(err); err != nil {
+			return err
+		}
+		if err := l.check(l.tryConsole(ctx)); err != nil {
 			return err
 		}
 	}
 	if first && !begun {
-		if err := e.writeFile(beganMark, nil, 0o600, ""); err != nil {
+		if err := l.writeFile(beganMark, nil, 0o600, ""); err != nil {
 			return err
 		}
 	}
-	if err := e.lockBoot(ctx, image, out); err != nil {
+	if err := l.lockBoot(ctx, image); err != nil {
 		return err
 	}
-	if err := e.closeAccounts(ctx, accounts, test, out); err != nil {
+	if err := l.closeAccounts(ctx, accounts, test); err != nil {
 		return err
 	}
 	for _, p := range setuid {
-		if err := e.dropBits(p.path); err != nil {
+		if err := l.check(l.dropBits(p.path)); err != nil {
 			return err
 		}
 	}
-	if err := e.dropSudo(); err != nil {
+	if err := l.check(l.dropSudo()); err != nil {
 		return err
 	}
 	if first {
-		if err := e.emptyHome(admin.home); err != nil {
+		if err := l.emptyHome(admin.home); err != nil {
 			return err
 		}
 	}
 	if image {
-		return e.writeFile(closedMark, nil, 0o644, "")
+		return l.writeFile(closedMark, nil, 0o644, "")
 	}
-	if e.exists("/usr/bin/cloud-init") { // it runs what the hypervisor gives it, as root
-		if err := os.MkdirAll(e.path("/etc/cloud"), 0o755); err != nil { //nolint:gosec // as the package makes it
-			return err
-		}
-		if err := e.writeFile("/etc/cloud/cloud-init.disabled", nil, 0o644, ""); err != nil {
-			return err
-		}
+	if err := l.check(l.stopCloudInit()); err != nil {
+		return err
 	}
 	for _, p := range [][]string{
 		append([]string{"restorecon", "-F", "-R", "--", keysDir, "/var/lib/osbc-console", "/home"}, put...),
 		{"sysctl", "--quiet", "--load=/etc/sysctl.d/99-osbc-console.conf"},
 		{"systemctl", "try-restart", "qemu-guest-agent.service"},
 	} {
-		if err := e.Run(ctx, Proc{Prog: p[0], Args: p[1:], Out: out}); err != nil {
+		if err := l.Run(ctx, Proc{Prog: p[0], Args: p[1:], Out: out}); err != nil {
 			_, _ = fmt.Fprintf(out, "osbc-console: %s: %v (it holds from the next start)\n", p[0], err)
 		}
 	}
-	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"start", "osbc-console-keys.path"}, Out: out}); err != nil {
-		return errors.New("the service that takes the SSH keys of the users does not start")
+	if err := l.Run(ctx, Proc{Prog: "systemctl", Args: []string{"start", "osbc-console-keys.path"}, Out: out}); err != nil {
+		if err := l.check(errors.New("the service that takes the SSH keys of the users does not start")); err != nil {
+			return err
+		}
 	}
-	// sessions that are open stay; a new one gets the console
-	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"reload", "sshd.service"}, Out: out}); err != nil {
-		return errors.New("the SSH service did not take its settings")
+	// sessions that are open stay; a new one gets the console. Settings that are wrong are not loaded: the service goes on with those it has
+	if sshOK {
+		if err := l.Run(ctx, Proc{Prog: "systemctl", Args: []string{"reload", "sshd.service"}, Out: out}); err != nil {
+			if err := l.check(errors.New("the SSH service did not take its settings")); err != nil {
+				return err
+			}
+		}
 	}
 	if first {
-		if err := os.MkdirAll(filepath.Dir(e.path(untilRestart)), 0o755); err != nil { //nolint:gosec // the folder of the socket
+		if err := os.MkdirAll(filepath.Dir(l.path(untilRestart)), 0o755); err != nil { //nolint:gosec // the folder of the socket
 			return err
 		}
-		if err := e.writeFile(untilRestart, nil, 0o644, ""); err != nil {
+		if err := l.writeFile(untilRestart, nil, 0o644, ""); err != nil {
 			return err
 		}
 	}
-	if err := e.writeFile(closedMark, nil, 0o644, ""); err != nil {
+	if err := l.check(l.writeFile(closedMark, nil, 0o644, "")); err != nil {
 		return err
 	}
 	if first {
@@ -240,6 +316,17 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 		_, _ = fmt.Fprintln(out, "osbc-console: THIS IS A TEST IMAGE: root can log in. It must never carry real calls.")
 	}
 	return nil
+}
+
+// stopCloudInit: it runs what the hypervisor gives it, as root.
+func (e *Env) stopCloudInit() error {
+	if !e.exists("/usr/bin/cloud-init") {
+		return nil
+	}
+	if err := os.MkdirAll(e.path("/etc/cloud"), 0o755); err != nil { //nolint:gosec // as the package makes it
+		return err
+	}
+	return e.writeFile("/etc/cloud/cloud-init.disabled", nil, 0o644, "")
 }
 
 type bits struct {
@@ -301,14 +388,14 @@ func (e *Env) dropBits(path string) error {
 }
 
 // remember keeps what the lockdown changes, and writes the script that puts it back. The script is a text of its own because the package that made it is gone when it is needed.
-func (e *Env) remember(ctx context.Context, accounts []account, admin account, setuid []bits) error {
-	if err := os.RemoveAll(e.path(beforeDir)); err != nil {
+func (l *lockdown) remember(ctx context.Context, accounts []account, admin account, setuid []bits) error {
+	if err := os.RemoveAll(l.path(beforeDir)); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(e.path(beforeDir+"/sudoers.d"), 0o700); err != nil {
+	if err := os.MkdirAll(l.path(beforeDir+"/sudoers.d"), 0o700); err != nil {
 		return err
 	}
-	groups, err := e.groupsOf(AdminUser)
+	groups, err := l.groupsOf(AdminUser)
 	if err != nil {
 		return err
 	}
@@ -317,23 +404,23 @@ func (e *Env) remember(ctx context.Context, accounts []account, admin account, s
 	line("#!/bin/sh\n# Puts back what the console of the SBC took away. The package osbc runs it when an upgrade is undone and the release that comes back has no console.\nset -u\nb=%s", beforeDir)
 	line("rm -f %s %s", sshdDropIn, testDropIn)
 	line("rm -f %s %s %s %s %s", closedMark, bootOpen, adminKeys, sshdKeys, adminMeta) // the keys are those of the home again: what is removed there stays removed
-	if err := e.eachFile(func(p string, _ []byte) error { line("rm -f %s", p); return nil }); err != nil {
+	if err := l.eachFile(func(p string, _ []byte) error { line("rm -f %s", p); return nil }); err != nil {
 		return err
 	}
 	for _, u := range masked {
 		line("rm -f %s/%s", unitDir, u)
 	}
-	if !e.exists("/etc/cloud/cloud-init.disabled") {
+	if !l.exists("/etc/cloud/cloud-init.disabled") {
 		line("rm -f /etc/cloud/cloud-init.disabled")
 	}
-	es, err := os.ReadDir(e.path("/etc/sudoers.d"))
+	es, err := os.ReadDir(l.path("/etc/sudoers.d"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	for _, d := range es {
 		p := "/etc/sudoers.d/" + d.Name()
-		if b, err := e.readFile(p, 1<<20); err == nil && plainPath.MatchString(p) {
-			if err := e.writeFile(beforeDir+"/sudoers.d/"+d.Name(), b, 0o440, ""); err != nil {
+		if b, err := l.readFile(p, 1<<20); err == nil && plainPath.MatchString(p) {
+			if err := l.writeFile(beforeDir+"/sudoers.d/"+d.Name(), b, 0o440, ""); err != nil {
 				return err
 			}
 			line("cp -p $b/sudoers.d/%s /etc/sudoers.d/", d.Name())
@@ -344,25 +431,25 @@ func (e *Env) remember(ctx context.Context, accounts []account, admin account, s
 			line("chmod %04o %s", octal(m.mode), m.path)
 		}
 	}
-	if b, err := e.readFile("/boot/grub2/grub.cfg", 1<<20); err == nil {
-		if err := e.writeFile(beforeDir+"/grub.cfg", b, 0o600, ""); err != nil {
+	if b, err := l.readFile("/boot/grub2/grub.cfg", 1<<20); err == nil {
+		if err := l.writeFile(beforeDir+"/grub.cfg", b, 0o600, ""); err != nil {
 			return err
 		}
 		line("[ ! -f $b/grub.cfg ] || { cp $b/grub.cfg /boot/grub2/grub.cfg.osbc && mv -f /boot/grub2/grub.cfg.osbc /boot/grub2/grub.cfg; }")
 	}
 	i := 0
-	if err := e.onESP(ctx, func(uuid, dir string) error {
+	if err := l.unlessBIOS(l.onESP(ctx, func(uuid, dir string) error {
 		b, err := readPlain(filepath.Join(dir, espStub), 1<<16)
 		if err != nil {
 			return err
 		}
 		i++
-		if err := e.writeFile(fmt.Sprintf("%s/esp-%d.cfg", beforeDir, i), b, 0o600, ""); err != nil {
+		if err := l.writeFile(fmt.Sprintf("%s/esp-%d.cfg", beforeDir, i), b, 0o600, ""); err != nil {
 			return err
 		}
 		line("mkdir -p /run/osbc-esp && mount -t vfat -o rw,nodev,nosuid,noexec /dev/disk/by-uuid/%s /run/osbc-esp && { cp $b/esp-%d.cfg /run/osbc-esp/%s; umount /run/osbc-esp; }", uuid, i, espStub)
 		return nil
-	}); err != nil {
+	}), false); err != nil {
 		return err
 	}
 	for _, a := range accounts {
@@ -374,7 +461,7 @@ func (e *Env) remember(ctx context.Context, accounts []account, admin account, s
 	line("usermod --shell %s --groups '%s' %s", admin.shell, strings.Join(groups, ","), AdminUser)
 	line("restorecon -R /etc/sudoers.d /etc/ssh %s 2>/dev/null", admin.home)
 	line("systemctl daemon-reload\nenv -u SYSTEMD_OFFLINE systemctl reload sshd.service\nmv $b $b.used.$$")
-	return e.writeFile(restoreScript, []byte(s.String()), 0o700, "")
+	return l.writeFile(restoreScript, []byte(s.String()), 0o700, "")
 }
 
 // takeKeys takes the SSH keys that osbcadmin had into the file of the console. A key with options is refused, as everywhere: they could be a limit that the console does not keep.
@@ -430,65 +517,85 @@ func (e *Env) eachFile(do func(path string, b []byte) error) error {
 	})
 }
 
-func (e *Env) putFiles(test bool) ([]string, error) {
+func (l *lockdown) putFiles(test bool) ([]string, error) {
 	var put []string
-	write := func(p string, b []byte) error {
-		put = append(put, p)
-		if err := os.MkdirAll(filepath.Dir(e.path(p)), 0o755); err != nil { //nolint:gosec // folders of settings that everybody may read
+	try := func(p string, b []byte) error {
+		if err := os.MkdirAll(filepath.Dir(l.path(p)), 0o755); err != nil { //nolint:gosec // folders of settings that everybody may read
 			return err
 		}
-		if old, err := e.readFile(p, 1<<20); err == nil && string(old) == string(b) {
+		if old, err := l.readFile(p, 1<<20); err == nil && string(old) == string(b) {
 			return nil
 		}
-		return e.writeFile(p, b, 0o644, "")
+		return l.writeFile(p, b, 0o644, "")
 	}
-	if err := e.eachFile(write); err != nil {
+	write := func(p string, b []byte) error {
+		put = append(put, p)
+		if err := try(p, b); err != nil {
+			return l.check(fmt.Errorf("the file %s cannot be written: %w", p, err))
+		}
+		return nil
+	}
+	if err := l.eachFile(write); err != nil {
 		return nil, err
 	}
 	if test {
 		if err := write(testDropIn, []byte(testSSH)); err != nil {
 			return nil, err
 		}
-	} else if err := os.Remove(e.path(testDropIn)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	} else if err := os.Remove(l.path(testDropIn)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := l.check(err); err != nil {
+			return nil, err
+		}
 	}
 	for _, u := range masked {
-		p := e.path(unitDir + "/" + u)
-		if to, err := os.Readlink(p); err == nil && to == "/dev/null" {
-			continue
-		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		if err := os.Symlink("/dev/null", p); err != nil {
-			return nil, err
+		if err := l.mask(l.path(unitDir + "/" + u)); err != nil {
+			if err := l.check(fmt.Errorf("%s cannot be switched off: %w", u, err)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return put, nil
 }
 
-// tryConsole logs in the way sshd would, and reads the settings of sshd as sshd reads them.
-func (e *Env) tryConsole(ctx context.Context, test bool, out io.Writer) error {
-	eff, err := e.output(ctx, "sshd", "-T", "-C", "user="+AdminUser+",host=localhost,addr=127.0.0.1")
+func (e *Env) mask(p string) error {
+	if to, err := os.Readlink(p); err == nil && to == "/dev/null" {
+		return nil
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Symlink("/dev/null", p)
+}
+
+// trySSH reads the settings of sshd as sshd reads them.
+func (l *lockdown) trySSH(ctx context.Context, test bool) error {
+	eff, err := l.output(ctx, "sshd", "-T", "-C", "user="+AdminUser+",host=localhost,addr=127.0.0.1")
 	if err != nil {
 		return errors.New("the SSH service does not take the settings of the console")
 	}
-	if err := e.checkSSHD(eff, test); err != nil {
-		return err
-	}
+	return l.checkSSHD(eff, test)
+}
+
+// tryConsole logs in the way sshd would.
+func (l *lockdown) tryConsole(ctx context.Context) error {
 	for _, a := range [][]string{{"daemon-reload"}, {"start", "osbc-console.socket"}} {
-		if err := e.Run(ctx, Proc{Prog: "systemctl", Args: a, Out: out}); err != nil {
+		if err := l.Run(ctx, Proc{Prog: "systemctl", Args: a, Out: l.out}); err != nil {
 			return errors.New("the service of the console does not start")
 		}
 	}
-	if err := e.Run(ctx, Proc{Prog: "osbc-console", Args: []string{"-c", console.Program + " " + console.ArgInstaller}, User: AdminUser, Out: out,
+	form := console.ArgCheck // without a key only the screen is left, and that cannot be tried from here
+	if k, err := l.adminKeys(); err == nil && len(k) > 0 {
+		form = console.ArgInstaller + " " + k[0].Fingerprint()
+	}
+	if err := l.Run(ctx, Proc{Prog: "osbc-console", Args: []string{"-c", console.Program + " " + form}, User: AdminUser, Out: l.out,
 		Env: []string{"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 22", "SSH_ORIGINAL_COMMAND=show version"}}); err != nil {
-		return errors.New("the console does not answer: nothing was taken away")
+		return errors.New("the console does not answer")
 	}
 	return nil
 }
 
-// checkSSHD reads what the SSH service makes of all its files. Another file must not open what ours closes, and a block for some users or addresses is not in that answer.
+// checkSSHD reads what the SSH service makes of all its files. Another file must not open what ours closes, nor keep osbcadmin out: without a password only a
+// new installation would be left. A block for some users or addresses is not in that answer.
 func (e *Env) checkSSHD(eff string, test bool) error {
 	have := map[string][]string{}
 	for l := range strings.SplitSeq(eff, "\n") {
@@ -499,6 +606,7 @@ func (e *Env) checkSSHD(eff string, test bool) error {
 		"allowusers": {AdminUser}, "authorizedkeysfile": {sshdKeys}, "authorizedkeyscommand": {"none"}, "authorizedprincipalsfile": {"none"}, "authorizedprincipalscommand": {"none"}, "trustedusercakeys": {"none"},
 		"passwordauthentication": {"no"}, "kbdinteractiveauthentication": {"no"}, "hostbasedauthentication": {"no"}, "gssapiauthentication": {"no"}, "kerberosauthentication": {"no"}, "pubkeyauthentication": {"yes"},
 		"disableforwarding": {"yes"}, "permituserrc": {"no"}, "permituserenvironment": {"no"}, "permitrootlogin": {"no"},
+		"allowgroups": nil, "denyusers": nil, "denygroups": nil, "authenticationmethods": {"any"}, "forcecommand": {"none"}, "chrootdirectory": {"none"},
 	}
 	if test {
 		want["allowusers"], want["permitrootlogin"] = []string{"root", AdminUser}, []string{"without-password"}
@@ -513,6 +621,9 @@ func (e *Env) checkSSHD(eff string, test bool) error {
 		if !slices.Equal(got, w) {
 			return fmt.Errorf("another file of settings of the SSH service changes %q: remove it from /etc/ssh/sshd_config.d", k)
 		}
+	}
+	if n := have["maxsessions"]; len(n) != 1 || len(n[0]) > 9 || strings.Trim(n[0], "0") == "" || strings.Trim(n[0], "0123456789") != "" {
+		return errors.New(`another file of settings of the SSH service changes "maxsessions": remove it from /etc/ssh/sshd_config.d`)
 	}
 	files, err := filepath.Glob(filepath.Join(e.path("/etc/ssh/sshd_config.d"), "*.conf"))
 	if err != nil {
@@ -549,10 +660,10 @@ func (e *Env) checkSSHD(eff string, test bool) error {
 	return nil
 }
 
-func (e *Env) closeAccounts(ctx context.Context, accounts []account, test bool, out io.Writer) error {
+func (l *lockdown) closeAccounts(ctx context.Context, accounts []account, test bool) error {
 	mod := func(args ...string) error {
-		if err := e.Run(ctx, Proc{Prog: "usermod", Args: args, Out: out}); err != nil {
-			return fmt.Errorf("the account %s cannot be changed", args[len(args)-1])
+		if err := l.Run(ctx, Proc{Prog: "usermod", Args: args, Out: l.out}); err != nil {
+			return l.check(fmt.Errorf("the account %s cannot be changed", args[len(args)-1]))
 		}
 		return nil
 	}
@@ -647,37 +758,15 @@ func lockStub(b string) (string, bool) {
 }
 
 // lockBoot closes the command line and the editor of the boot loader. On UEFI there are two files of settings, and Esc in the menu goes back to the first one.
-func (e *Env) lockBoot(ctx context.Context, image bool, out io.Writer) error {
-	const menu = "/boot/grub2/grub.cfg"
-	b, err := e.readFile(menu, 1<<20)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (l *lockdown) lockBoot(ctx context.Context, image bool) error {
+	known, err := l.lockMenu(image)
+	if err := l.check(err); err != nil {
 		return err
-	}
-	s, ok := lockGRUB(string(b))
-	if !ok && image {
-		return errors.New("the boot menu of the image is not the one the lockdown knows")
-	}
-	if !ok {
-		_, _ = fmt.Fprintln(out, "osbc-console: THE BOOT MENU IS NOT THE ONE OF THE SBC and stays as it is: whoever sits at the machine can change it and become root")
-		return e.writeFile(bootOpen, nil, 0o644, "")
-	}
-	if s != string(b) {
-		if err := e.writeFile(menu, []byte(s), 0o600, ""); err != nil {
-			return err
-		}
-	}
-	// the image has a copy in its own tree
-	if b, err := e.readFile("/boot/efi/"+espStub, 1<<16); err == nil {
-		if s, ok := lockStub(string(b)); ok && s != string(b) {
-			if err := e.writeFile("/boot/efi/"+espStub, []byte(s), 0o644, ""); err != nil {
-				return err
-			}
-		}
 	}
 	if image {
 		return nil
 	}
-	if err := e.onESP(ctx, func(_, dir string) error {
+	if err := l.unlessBIOS(l.onESP(ctx, func(_, dir string) error {
 		b, err := readPlain(filepath.Join(dir, espStub), 1<<16)
 		if err != nil {
 			return err
@@ -690,23 +779,69 @@ func (e *Env) lockBoot(ctx context.Context, image bool, out io.Writer) error {
 			return nil
 		}
 		return writeSynced(filepath.Join(dir, espStub), []byte(s))
-	}); err != nil {
+	}), true); err != nil {
 		return err
 	}
-	if err := os.Remove(e.path(bootOpen)); !errors.Is(err, os.ErrNotExist) {
-		return err
+	if known {
+		if err := os.Remove(l.path(bootOpen)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return l.check(err)
+		}
 	}
 	return nil
 }
 
+// lockMenu closes the menu, and says whether it is the one of the SBC.
+func (l *lockdown) lockMenu(image bool) (bool, error) {
+	const menu = "/boot/grub2/grub.cfg"
+	b, err := l.readFile(menu, 1<<20)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("the boot menu cannot be read: %w", err)
+	}
+	s, ok := lockGRUB(string(b))
+	if !ok && image {
+		return false, errors.New("the boot menu of the image is not the one the lockdown knows")
+	}
+	if !ok {
+		_, _ = fmt.Fprintln(l.out, "osbc-console: THE BOOT MENU IS NOT THE ONE OF THE SBC and stays as it is: whoever sits at the machine can change it and become root")
+		return false, l.writeFile(bootOpen, nil, 0o644, "")
+	}
+	if s != string(b) {
+		if err := l.writeFile(menu, []byte(s), 0o600, ""); err != nil {
+			return false, fmt.Errorf("the boot menu cannot be closed: %w", err)
+		}
+	}
+	// the image has a copy of the start file in its own tree
+	if b, err := l.readFile("/boot/efi/"+espStub, 1<<16); err == nil {
+		if s, ok := lockStub(string(b)); ok && s != string(b) {
+			if err := l.writeFile("/boot/efi/"+espStub, []byte(s), 0o644, ""); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// unlessBIOS takes a failure at the EFI partition for one of the run only on a machine that started with UEFI. Another one does not use the file, but may be switched to UEFI:
+// there it is told.
+func (l *lockdown) unlessBIOS(err error, tell bool) error {
+	switch {
+	case err == nil:
+		return nil
+	case l.exists(efiMark):
+		return l.check(err)
+	case tell:
+		l.tell(err)
+	}
+	return nil
+}
+
+const efiMark = "/sys/firmware/efi" // the machine started with UEFI
+
 var fatID = regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`)
 
-// onESP mounts the EFI partition of the disk the system runs from, on a machine that started with UEFI, and gives its folder to f. Whatever goes wrong is an error: a start file
-// that nobody looked at leaves an open command line.
+// onESP mounts the EFI partition of the disk the system runs from and gives its folder to f, however the machine was started: it can be switched to UEFI the next time. Whatever
+// goes wrong is an error: a start file that nobody looked at leaves an open command line.
 func (e *Env) onESP(ctx context.Context, f func(uuid, dir string) error) error {
-	if !e.exists("/sys/firmware/efi") {
-		return nil
-	}
 	fail := func(err error) error {
 		return fmt.Errorf("the start file on the EFI partition cannot be closed: %w", err)
 	}
@@ -725,6 +860,9 @@ func (e *Env) onESP(ctx context.Context, f func(uuid, dir string) error) error {
 				esp = append(esp, b)
 			}
 		}
+	}
+	if len(esp) == 0 && !e.exists(efiMark) {
+		return nil
 	}
 	if len(esp) == 0 {
 		return fail(errors.New("there is no partition " + espLabel + " on the disk of the system"))
