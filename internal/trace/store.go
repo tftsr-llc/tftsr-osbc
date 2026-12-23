@@ -35,6 +35,7 @@ const MaxMinutes = 60
 var (
 	numberRe = regexp.MustCompile(`^\+?[0-9]{3,15}$`)
 	callIDRe = regexp.MustCompile(`^[\x21-\x7e]{1,256}$`)
+	callKey  = regexp.MustCompile(`^[0-9a-f]{24}$`)
 	trunkRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 )
 
@@ -82,8 +83,15 @@ func endpoint(s string) bool {
 	return err == nil
 }
 
-// ParseCopy reads the key the script gives a message: seconds.microseconds|in or out|from|to|Call-ID. The Call-ID is last because it can hold anything.
-func ParseCopy(key, text string) (Copy, error) {
+// errOther is a copy of another trace, that was still in the queue.
+var errOther = errors.New("trace: a message of another trace")
+
+// ParseCopy reads the key the script gives a message: token|seconds.microseconds|in or out|from|to|Call-ID. The Call-ID is last because it can hold anything.
+func ParseCopy(token, key, text string) (Copy, error) {
+	t, key, _ := strings.Cut(key, "|")
+	if token == "" || t != token {
+		return Copy{}, errOther
+	}
 	bad := errors.New("trace: a message of the queue has a key that cannot be read")
 	f := strings.SplitN(key, "|", 5)
 	if len(f) != 5 || f[4] == "" || (f[1] != "in" && f[1] != "out") || !endpoint(f[2]) || !endpoint(f[3]) {

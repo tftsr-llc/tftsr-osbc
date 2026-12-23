@@ -150,7 +150,7 @@ func captureHead(c config.Config, rt Runtime, hosts bool) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("# The capture feed (docs/CAPTURE.md): the SIP copied to the receivers of the feeds. The copy is built by the script (route[CAPTURE_SIP]); the module only sends it.\n")
-	b.WriteString("loadmodule \"siptrace.so\"\nloadmodule \"mqueue.so\"\nloadmodule \"cfgutils.so\"\n")
+	b.WriteString("loadmodule \"siptrace.so\"\nloadmodule \"cfgutils.so\"\n")
 	if !hosts && captureConn(sinks) {
 		b.WriteString("loadmodule \"exec.so\"\n")
 	}
@@ -194,23 +194,16 @@ func captureSecretFile(c config.Config, rt Runtime) string {
 }
 
 // captureRoutes are the routes of the copy: what a process that handles a message calls, and what the process of each sink runs.
-func captureRoutes(c config.Config, rt Runtime, withPreRouting, i3 bool) string {
+func captureRoutes(c config.Config, rt Runtime) string {
 	sinks := captureSinksFor(c, rt)
 	if len(sinks) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString(`
-# route[CAPTURE_RX] and onsend_route: every SIP message received, and every one this SBC forwards or answers by its transactions, is copied. The messages the SBC
+# route[CAPTURE_RX] and route[CAPTURE_TX]: every SIP message received, and every one this SBC forwards or answers by its transactions, is copied. The messages the SBC
 # answers by itself (sl_send_reply) are not sent by a path the script can see: the request they answer is in the feed, they are not.
 `)
-	if withPreRouting {
-		b.WriteString("event_route[core:pre-routing] {\n\troute(CAPTURE_RX);\n")
-		if i3 {
-			b.WriteString("\troute(I3_RX);\n")
-		}
-		b.WriteString("}\n")
-	}
 	b.WriteString(`route[CAPTURE_RX] {
 	$var(caf) = $si;
 	$var(cat) = $Ri;
@@ -225,12 +218,8 @@ func captureRoutes(c config.Config, rt Runtime, withPreRouting, i3 bool) string 
 	route(CAPTURE_SIP);
 }
 
-onsend_route {
-`)
-	if i3 {
-		b.WriteString("\troute(I3_TX);\n")
-	}
-	b.WriteString(`	$var(caf) = $sndfrom(ip);
+route[CAPTURE_TX] {
+	$var(caf) = $sndfrom(ip);
 	$var(cat) = $sndto(ip);
 	if ($var(caf) =~ ":") {
 		$var(caf) = "[" + $var(caf) + "]";

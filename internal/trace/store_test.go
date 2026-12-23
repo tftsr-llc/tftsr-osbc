@@ -3,6 +3,7 @@
 package trace
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -93,13 +94,16 @@ func TestTheStoreIsBounded(t *testing.T) {
 }
 
 func TestACopyIsReadFromTheKeyOfTheQueue(t *testing.T) {
-	c, err := ParseCopy("1800000001.000250|in|udp:192.0.2.1:5060|tls:[2001:db8::1]:5061|a|b@c", "INVITE x SIP/2.0\r\n\r\n")
+	c, err := ParseCopy("tk", "tk|1800000001.000250|in|udp:192.0.2.1:5060|tls:[2001:db8::1]:5061|a|b@c", "INVITE x SIP/2.0\r\n\r\n")
 	if err != nil || c.CallID != "a|b@c" || c.Out || c.From != "udp:192.0.2.1:5060" || c.To != "tls:[2001:db8::1]:5061" || !c.Time.Equal(at(1).Add(250*time.Microsecond)) {
 		t.Fatalf("%+v %v", c, err)
 	}
+	if _, err := ParseCopy("tk", "old|1800000001.1|in|udp:192.0.2.1:5060|udp:192.0.2.1:5060|a", "x"); !errors.Is(err, errOther) {
+		t.Errorf("a copy of another trace: %v", err)
+	}
 	for _, k := range []string{"", "x|in|udp:1.1.1.1:1|udp:1.1.1.1:1|a", "1.1|up|udp:1.1.1.1:1|udp:1.1.1.1:1|a", "1.1|in|1.1.1.1|udp:1.1.1.1:1|a", "1.1|in|udp:1.1.1.1:1|udp:1.1.1.1:1", "1.1|in|udp:1.1.1.1:1|udp:1.1.1.1:1|",
 		"1.1|in|udp:<b>:1|udp:1.1.1.1:1|a"} {
-		if _, err := ParseCopy(k, ""); err == nil {
+		if _, err := ParseCopy("tk", "tk|"+k, ""); err == nil {
 			t.Errorf("%q was taken", k)
 		}
 	}

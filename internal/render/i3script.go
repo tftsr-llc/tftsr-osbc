@@ -36,19 +36,9 @@ func i3Head(capture, dmq bool, keep int) string {
 	return b.String()
 }
 
-// i3Routes are the routes of the copies. A capture feed or LoST routing already has the event routes, which then call these.
-func i3Routes(c config.Config, capture, lost, dmq bool, dmqPort int) string {
+// i3Routes are the routes of the copies (messageHooks calls them).
+func i3Routes(c config.Config, lost bool) string {
 	var b strings.Builder
-	if !capture && !lost {
-		b.WriteString("\nevent_route[core:pre-routing] {\n")
-		if dmq {
-			fmt.Fprintf(&b, "\tif ($Rp == %d) {\n\t\treturn;\n\t}\n", dmqPort)
-		}
-		b.WriteString("\troute(I3_RX);\n}\n")
-	}
-	if !capture {
-		b.WriteString("\nonsend_route {\n\troute(I3_TX);\n}\n")
-	}
 	cause := ""
 	if lost {
 		cause = `
