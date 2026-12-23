@@ -29,4 +29,7 @@ osbc-siprec.service
 osbc-dialog.service
 osbc-cdr.service
 osbc-trace.service
+osbc-console.socket
+osbc-console-keys.path
+osbc-console-keys.service
 chronyd.service

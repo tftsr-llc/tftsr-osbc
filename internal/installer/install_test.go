@@ -215,7 +215,6 @@ func TestTheFilesOfTheHost(t *testing.T) {
 	if err != nil || c.VerifyHostname("10.0.0.5") != nil || c.VerifyHostname("sbc-east-1") != nil || c.IsCA {
 		t.Errorf("%v %+v", err, c)
 	}
-	r.file(t, "etc/cloud/cloud-init.disabled", 0o644)
 	if s := r.file(t, "var/lib/osbc-firstboot/config.json", 0o600); !strings.Contains(s, "192.0.2.10") {
 		t.Error(s)
 	}

@@ -40,6 +40,9 @@ endif
 GOLANGCI_LINT ?= go tool -modfile=tools/go.mod golangci-lint
 GOVULNCHECK ?= go tool -modfile=tools/go.mod govulncheck
 
+# 1 makes a test image and a test ISO, in which root can log in (packaging/appliance/README.md). Never for a release.
+OSBC_TEST_ACCESS ?= 0
+
 .PHONY: osbc-rpm test lint vulncheck
 test:
 	go test -race -count=1 -timeout 25m $(TEST_FLAGS) ./...
@@ -98,12 +101,12 @@ osbc-rpm: kamailio-image rtpengine-rpm
 # The installer ISO (packaging/iso, docs/INSTALL.md), always strict. OSBC_VERSION, OSBC_RELEASE_DATE, OSBC_MIN_FROM, RELEASE_PUB, and SIGN_KEY or SIGN_VAULT_KEY
 # (with VAULT_ADDR and VAULT_TOKEN in the environment).
 iso: appliance-image osbc-rpm
-	OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" sh packaging/iso/build.sh
+	OSBC_TEST_ACCESS="$(OSBC_TEST_ACCESS)" OSBC_VERSION="$(OSBC_VERSION)" OSBC_RELEASE_DATE="$(OSBC_RELEASE_DATE)" OSBC_MIN_FROM="$(OSBC_MIN_FROM)" RELEASE_PUB="$(RELEASE_PUB)" SIGN_KEY="$(SIGN_KEY)" SIGN_VAULT_KEY="$(SIGN_VAULT_KEY)" sh packaging/iso/build.sh
 
 # The boot layer of the appliance (packaging/appliance) on the product image: builds the kernel module for the kernel the image carries and
 # checks it. The disk itself is written by packaging/appliance/build.sh (root, loop devices). x86_64, the architecture the module is for.
 appliance-image: sbc-image
-	docker build -q --platform linux/amd64 $(NETWORK_ARG) --build-arg PRODUCT_IMAGE=osbc-sbc:dev --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging
+	docker build -q --platform linux/amd64 $(NETWORK_ARG) --build-arg PRODUCT_IMAGE=osbc-sbc:dev --build-arg OSBC_TEST_ACCESS=$(OSBC_TEST_ACCESS) --build-arg RPMS_IMAGE=$(RPMS_IMAGE_USED) $(RPMS_ARGS) -t osbc-appliance:dev -f packaging/appliance/Containerfile packaging
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image

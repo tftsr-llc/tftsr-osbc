@@ -1,0 +1,13 @@
+# Installed as /usr/lib/systemd/system/osbc-console-lockdown.service, never enabled. osbc-settle starts it (through osbc-console-helper lockdown) after an installation or an upgrade:
+# the login gives the console of the SBC and nothing else (docs/CONSOLE.md). It is a unit because the upgrade may run in one that does not see /home, where the SSH keys of an older
+# release are.
+[Unit]
+Description=OSBC console: close the system
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/osbc-console-helper lockdown now
+TimeoutStartSec=300
+UMask=0022
+LimitCORE=0

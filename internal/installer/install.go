@@ -316,7 +316,7 @@ func (e Env) ownDisk(id string) error {
 // bootUEFI makes the EFI partition start the new system.
 func (e Env) bootUEFI(ctx context.Context, id string) error {
 	// the loader of the image looks for its settings in EFI/rocky, and a machine without a boot entry starts EFI/BOOT/BOOTX64.EFI
-	if err := write(filepath.Join(e.ESP, "EFI/rocky/grub.cfg"), "search --no-floppy --fs-uuid "+id+" --set=root\nconfigfile /boot/grub2/grub.cfg\n", 0o644); err != nil {
+	if err := write(filepath.Join(e.ESP, "EFI/rocky/grub.cfg"), "set superusers=\"nobody\"\nsearch --no-floppy --fs-uuid "+id+" --set=root\nconfigfile /boot/grub2/grub.cfg\n", 0o644); err != nil {
 		return err
 	}
 	src := filepath.Join(e.Target, "boot/efi/EFI/rocky/grubx64.efi")
@@ -369,8 +369,6 @@ func (e Env) files(a Answers, conf config.Config) error {
 	fs := []file{
 		{"/etc/hostname", a.Hostname + "\n", 0o644, ""},
 		{"/etc/NetworkManager/conf.d/90-osbc-dns.conf", "# written by the installer: the links of the SBC take no name server from the network\n[global-dns-domain-*]\nservers=" + strings.Join(a.DNS, ",") + "\n", 0o644, ""},
-		// cloud-init is for the virtual machine image: here it would look for a drive and set the name and the network again
-		{"/etc/cloud/cloud-init.disabled", "", 0o644, ""},
 		{"/etc/osbc-api/api.crt", crt, 0o644, "osbc:osbc"},
 		{"/etc/osbc-api/api.key", key, 0o600, "osbc:osbc"},
 		{"/etc/osbc-api/osbc-api.conf", "OSBC_API_ARGS=-listen " + listen + " -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow " + strings.Join(m.AllowedSources, ",") + "\n", 0o640, "root:osbc"},

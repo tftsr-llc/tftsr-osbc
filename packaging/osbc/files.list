@@ -24,6 +24,8 @@
 0755 bin/osbc-dialog /usr/sbin/osbc-dialog
 0755 bin/osbc-cdr /usr/sbin/osbc-cdr
 0755 bin/osbc-trace /usr/sbin/osbc-trace
+0755 bin/osbc-console /usr/sbin/osbc-console
+0755 bin/osbc-console-helper /usr/libexec/osbc-console-helper
 
 # the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
 0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
@@ -80,6 +82,11 @@
 0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
 0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
+0644 packaging/sbc/osbc-console.socket /usr/lib/systemd/system/osbc-console.socket
+0644 packaging/sbc/osbc-console@.service /usr/lib/systemd/system/osbc-console@.service
+0644 packaging/sbc/osbc-console-lockdown.service /usr/lib/systemd/system/osbc-console-lockdown.service
+0644 packaging/sbc/osbc-console-keys.path /usr/lib/systemd/system/osbc-console-keys.path
+0644 packaging/sbc/osbc-console-keys.service /usr/lib/systemd/system/osbc-console-keys.service
 
 # the drop-ins of the units of other packages: what confines them, and their boot order
 0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf

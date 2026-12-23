@@ -8,7 +8,7 @@
 # the file system was written to (a loop device): its partition table, its boot code and the SELinux labels under ROOT are checked too.
 #
 # Exits 0 when every check passes, 1 when one fails (each check prints its result), 2 on a usage error. Run on the product image alone
-# it fails: the image has no kernel, no bootloader and no cloud-init, so a build that leaves one of them out stops here.
+# it fails: the image has no kernel, no bootloader and no sshd, so a build that leaves one of them out stops here.
 set -u
 # Scripts are run from anywhere: CDPATH must not make cd print or change the directory.
 unset CDPATH
@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-console; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -157,8 +157,10 @@ no_random_seed() { [ ! -e "$root/var/lib/systemd/random-seed" ]; }
 no_auto_connection() { grep -qx 'no-auto-default=\*' "$root/usr/lib/NetworkManager/conf.d/50-osbc-appliance.conf" 2>/dev/null; }
 machine_id_empty() { [ -f "$root/etc/machine-id" ] && [ ! -s "$root/etc/machine-id" ]; }
 no_ssh_host_keys() { set -- "$root"/etc/ssh/ssh_host_*; [ ! -e "$1" ]; }
+# The file that sshd reads is there from the start, with no key in it.
 no_authorized_keys() {
-    ! find "$root/etc" "$root/root" "$root/home" "$root/usr" "$root/opt" "$root/srv" -name authorized_keys 2>/dev/null | grep -q .
+    [ ! -e "$root/etc/osbc-console/osbcadmin.keys" ] || return 1
+    ! find "$root/etc" "$root/root" "$root/home" "$root/usr" "$root/opt" "$root/srv" -name 'authorized_keys*' -exec grep -lv '^#' {} + 2>/dev/null | grep -q .
 }
 # Private key material anywhere the image holds files (a key in /usr or /opt is as much a secret as one in /etc).
 no_private_keys() {
@@ -190,23 +192,64 @@ hostname_empty() { [ ! -s "$root/etc/hostname" ]; }
 hosts_default() { [ -f "$root/etc/hosts" ] && ! grep -Eqv '^(#|[[:space:]]*$|.*localhost)' "$root/etc/hosts"; }
 resolv_empty() { [ ! -f "$root/etc/resolv.conf" ] || ! grep -q '^nameserver' "$root/etc/resolv.conf"; }
 dbus_id_is_link() { [ ! -e "$root/var/lib/dbus/machine-id" ] || [ -L "$root/var/lib/dbus/machine-id" ]; }
-no_cloud_state() {
-    [ ! -e "$root/var/lib/cloud/instance" ] && [ -z "$(ls -A "$root/var/lib/cloud/instances" 2>/dev/null)" ]
+
+# The first start of a virtual machine: the reader of the hypervisor's drive (address, host name, SSH key) and the growth of the root file system. Nothing that runs what
+# such a drive names is there.
+first_start_units() { enabled_at_boot osbc-seed.service && enabled_at_boot osbc-grow-root.service && [ -x "$root/usr/sbin/osbc-grow-root" ] && [ -x "$root/usr/bin/growpart" ]; }
+no_cloud_init() { [ ! -e "$root/usr/bin/cloud-init" ] && [ ! -e "$root/etc/cloud/cloud.cfg" ]; }
+
+# ---- the closed system (docs/CONSOLE.md) ----
+# A test image has root access and says so. It passes only when the caller says that it is one (OSBC_TEST_ACCESS=1): a release never does.
+test_image=${OSBC_TEST_ACCESS:-0}
+marker="$root/etc/osbc/TEST-IMAGE"
+right_kind_of_image() {
+    case "$test_image" in
+        0) [ ! -e "$marker" ] && [ ! -L "$marker" ] && [ ! -e "$root/etc/ssh/sshd_config.d/00-a-osbc-test-image.conf" ] ;;
+        1) [ -f "$marker" ] && grep -q 'TEST IMAGE' "$root/etc/issue" ;;
+        *) return 1 ;;
+    esac
+}
+# The shell of every account: the console for osbcadmin, none for the others (in a test image root has one).
+only_the_console() {
+    grep -Eq '^osbcadmin:[^:]*:[0-9]+:[0-9]+:[^:]*:/usr/share/osbc/console-home:/usr/sbin/osbc-console$' "$root/etc/passwd" || return 1
+    awk -F: -v t="$test_image" '
+        $1 == "osbcadmin" { next }
+        $1 == "root" && t == 1 { next }
+        $7 !~ /\/(nologin|false)$/ { bad = 1 }
+        $3 == 0 && $1 != "root" { bad = 1 }
+        END { exit bad }' "$root/etc/passwd"
+}
+# osbcadmin is in no group but its own.
+no_groups() { ! awk -F: '{ n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == "osbcadmin") print $1 }' "$root/etc/group" | grep -q .; }
+home_is_empty() { [ -d "$root/usr/share/osbc/console-home" ] && [ -z "$(ls -A "$root/usr/share/osbc/console-home")" ] && [ ! -e "$root/home/osbcadmin" ]; }
+no_way_to_root() {
+    [ ! -e "$root/usr/bin/sudo" ] && [ ! -e "$root/etc/sudoers" ] && [ -z "$(ls -A "$root/etc/sudoers.d" 2>/dev/null)" ] || return 1
+    # programs with the right of their owner or group: the check of a password and the start of a service by the message bus, and no other
+    ! find "$root/usr" "$root/opt" "$root/srv" "$root/etc" "$root/var" -xdev -type f -perm /6000 ! -name unix_chkpwd ! -name dbus-daemon-launch-helper 2>/dev/null | grep -q .
+}
+masked() { [ "$(readlink "$root/etc/systemd/system/$1" 2>/dev/null)" = /dev/null ]; }
+no_shell_at_boot() {
+    masked debug-shell.service && masked ctrl-alt-del.target || return 1
+    for u in emergency rescue; do
+        grep -qx 'ExecStart=' "$root/etc/systemd/system/$u.service.d/90-osbc-console.conf" 2>/dev/null || return 1
+    done
+    grub_cfg_has ' rd.shell=0 ' && grub_cfg_has 'rd.emergency=reboot' &&
+        ! find "$root/etc/systemd/system" "$root/usr/lib/systemd/system" -path '*getty*' -name '*.conf' -exec grep -l -- '--autologin\|-a ' {} + 2>/dev/null | grep -q .
+}
+# A name with no password: the entry starts by itself, and there is nothing to type that would let somebody edit it.
+boot_menu_locked() {
+    grub_cfg_has '^set superusers="nobody"$' && ! grub_cfg_has 'password' && ! grep '^menuentry ' "$root/boot/grub2/grub.cfg" | grep -qv -- ' --unrestricted '
+}
+sysrq_off() { grep -qx 'kernel.sysrq = 0' "$root/etc/sysctl.d/99-osbc-console.conf" 2>/dev/null; }
+guest_agent_limited() {
+    f="$root/etc/systemd/system/qemu-guest-agent.service.d/90-osbc-console.conf"
+    grep -q '^ExecStart=/usr/bin/qemu-ga .*--allow-rpcs=' "$f" 2>/dev/null && ! grep '^ExecStart=' "$f" | grep -Eq 'exec|file|password|ssh'
+}
+console_ready() {
+    enabled_at_boot osbc-console.socket && enabled_at_boot osbc-console-keys.path && enabled_at_boot osbc-console-keys.service &&
+        [ -x "$root/usr/sbin/osbc-console" ] && [ -x "$root/usr/libexec/osbc-console-helper" ]
 }
 
-# cloud-init: the Proxmox cloud-init drive is read through NoCloud, sshd takes keys only, and the units run at boot.
-cloud_init_installed() { [ -x "$root/usr/bin/cloud-init" ]; }
-cloud_init_nocloud() { grep -Eq '^datasource_list: \[ *NoCloud' "$root/etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg" 2>/dev/null; }
-# cloud-init's ntp module writes /etc/chrony.conf (and installs chrony) unless it is switched off: the product's chrony.conf, with the
-# two sources the license needs, must stay.
-cloud_init_no_ntp() {
-    grep -A1 '^ntp:' "$root/etc/cloud/cloud.cfg.d/90-osbc-appliance.cfg" 2>/dev/null | grep -qx '  enabled: false'
-}
-cloud_init_units() {
-    for u in cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service; do
-        enabled_at_boot "$u" || return 1
-    done
-}
 # sshd -T refuses to run without host keys, and the image has none (the first boot makes them). For the one query a temporary key is
 # bound over the image's /var/tmp, and the host's /dev over its /dev (the image has no /dev/null node yet: the build binds /dev only
 # later). Both are unmounted again: the image is not written, and a read-only mount can be checked.
@@ -225,7 +268,7 @@ sshd_effective() {
         rm -rf "$kd"
         return 1
     fi
-    out=$(chroot "$root" /usr/sbin/sshd -T -o HostKey=/var/tmp/hostkey 2>/dev/null)
+    out=$(chroot "$root" /usr/sbin/sshd -T -C user=osbcadmin,host=localhost,addr=127.0.0.1 -o HostKey=/var/tmp/hostkey 2>/dev/null)
     rc=$?
     umount "$root/var/tmp" || rc=1
     umount "$root/dev" || rc=1
@@ -240,7 +283,12 @@ sshd_keys_only() {
     eff=$(sshd_effective) || return 1
     printf '%s\n' "$eff" | grep -qx 'passwordauthentication no' &&
         printf '%s\n' "$eff" | grep -qx 'kbdinteractiveauthentication no' &&
-        printf '%s\n' "$eff" | grep -qx 'permitrootlogin no' &&
+        { [ "$test_image" = 1 ] || printf '%s\n' "$eff" | grep -qx 'permitrootlogin no'; } &&
+        { [ "$test_image" = 1 ] || [ "$(printf '%s\n' "$eff" | grep '^allowusers ')" = 'allowusers osbcadmin' ]; } &&
+        printf '%s\n' "$eff" | grep -qx 'authorizedkeysfile /etc/osbc-console/authorized_keys' &&
+        printf '%s\n' "$eff" | grep -qx 'disableforwarding yes' &&
+        printf '%s\n' "$eff" | grep -qx 'permituserrc no' &&
+        printf '%s\n' "$eff" | grep -qx 'permituserenvironment no' &&
         printf '%s\n' "$eff" | grep -qx 'permitemptypasswords no' &&
         printf '%s\n' "$eff" | grep -qx 'pubkeyauthentication yes'
 }
@@ -321,10 +369,18 @@ check "the product's unit drop-ins are the repository's" product_dropins_match
 check "the product's sysctl.d, modules-load.d and tmpfiles.d settings are the repository's" product_settings_match
 check "the product's units that run at boot are enabled" product_enabled
 check "osbc-api is left for the operator to enable" api_not_enabled
-check "cloud-init's units run at boot" cloud_init_units
-check "cloud-init is installed" cloud_init_installed
-check "cloud-init reads the Proxmox cloud-init drive (NoCloud)" cloud_init_nocloud
-check "cloud-init's ntp module is off (the product's chrony.conf stays)" cloud_init_no_ntp
+check "the image is a release, or a test image that the caller asked for (OSBC_TEST_ACCESS)" right_kind_of_image
+check "the first start reads the hypervisor's drive and grows the root file system" first_start_units
+check "cloud-init, which runs what a drive names, is not installed" no_cloud_init
+check "the console of the SBC runs at boot" console_ready
+check "osbcadmin has the console, and no other account has a shell" only_the_console
+check "osbcadmin is in no group" no_groups
+check "the home of osbcadmin is empty" home_is_empty
+check "there is no sudo, and no program with the right to become another user" no_way_to_root
+check "no shell at boot: debug, emergency, rescue, autologin" no_shell_at_boot
+check "the boot menu cannot be edited and starts without a password" boot_menu_locked
+check "SysRq is off" sysrq_off
+check "the guest agent runs nothing, writes no file and sets no password or key" guest_agent_limited
 check "the journal is sealed and kept on disk (99-osbc-enforce.conf), and checked after every start of journald" journal_sealed_on_disk
 check "the retention unit is installed, the drop-in of journald is no link and no retention is set in the image" journal_retention_unit
 check "no ACL gives adm or wheel read access to the journal" journal_has_no_group_acls
@@ -347,7 +403,6 @@ check "no host name in /etc/hostname" hostname_empty
 check "/etc/hosts has only the defaults" hosts_default
 check "/etc/resolv.conf has no nameserver of the build" resolv_empty
 check "/var/lib/dbus/machine-id is absent or a link" dbus_id_is_link
-check "no cloud-init state from a previous boot" no_cloud_state
 
 if [ -n "$disk" ]; then
     echo "disk: $disk"
@@ -358,5 +413,6 @@ if [ -n "$disk" ]; then
     check "every file under the root carries the SELinux label the policy gives it" selinux_labels
 fi
 
+[ "$test_image" = 0 ] || echo "*** TEST IMAGE: root can log in. It must never be released and never carry real calls. ***"
 echo "checks: $checks, failed: $failed"
 [ "$failed" -eq 0 ]
