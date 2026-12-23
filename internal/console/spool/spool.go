@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package spool brings the records of the console (docs/CONSOLE.md) from its root helper into the audit log, which the management service holds.
+package spool
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+)
+
+// Dir is where the records of the console wait for the management service, which holds the audit log: it takes them within seconds, or when it runs again. Each record is
+// also a line of the journal, written by root.
+const Dir = "/var/spool/osbc-console"
+
+const (
+	maxRecord  = 16 << 10
+	maxWaiting = 20000
+)
+
+// Write leaves a record in dir, whole or not at all.
+func Write(dir string, now time.Time, ev audit.Event) error {
+	if err := audit.Check(ev); err != nil {
+		return err
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "osbc-console: audit %s\n", b)
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%020d-%s", now.UnixNano(), hex.EncodeToString(id))
+	f, err := r.OpenFile("."+name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = r.Rename("."+name, name+".json")
+	}
+	if err != nil {
+		_ = r.Remove("." + name)
+		return err
+	}
+	if d, err := r.Open("."); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// Collect gives the waiting records to the audit log, oldest first, and removes each one that it took. owner is the user whose files are believed (root). A file that is not a
+// record is removed and counted, so that it cannot hold up the others.
+func Collect(dir string, owner int, record func(audit.Event) error) (taken, bad int, err error) {
+	r, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = r.Close() }()
+	d, err := r.Open(".")
+	if err != nil {
+		return 0, 0, err
+	}
+	names, err := d.Readdirnames(maxWaiting)
+	_ = d.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, 0, err
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
+			continue
+		}
+		ev, rerr := readRecord(r, n, owner)
+		if rerr != nil {
+			bad++
+			_ = r.Remove(n)
+			continue
+		}
+		if err := record(ev); err != nil {
+			return taken, bad, err // it stays, and is tried again
+		}
+		taken++
+		if err := r.Remove(n); err != nil {
+			return taken, bad, err
+		}
+	}
+	return taken, bad, nil
+}
+
+func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
+	bad := errors.New("not a record of the console")
+	f, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return audit.Event{}, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return audit.Event{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.Mode().IsRegular() || int(st.Uid) != owner || fi.Size() > maxRecord {
+		return audit.Event{}, bad
+	}
+	var ev audit.Event
+	dec := json.NewDecoder(io.LimitReader(f, maxRecord))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ev); err != nil || !strings.HasPrefix(ev.Action, "console.") || audit.Check(ev) != nil {
+		return audit.Event{}, bad
+	}
+	return ev, nil
+}
+
+// LastUseFile says when each key was last used and from where. Root writes it; the management service reads it.
+const LastUseFile = "/var/lib/osbc-console/last-use.json"
+
+// Use is the last use of a key.
+type Use struct {
+	At   time.Time `json:"at"`
+	From string    `json:"from"`
+}
+
+// ReadLastUse reads the file; without a good one nothing is known.
+func ReadLastUse(path string) map[string]Use {
+	uses := map[string]Use{}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the path of the file of the helper
+	if err != nil {
+		return uses
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil || json.Unmarshal(b, &uses) != nil || uses == nil {
+		return map[string]Use{}
+	}
+	return uses
+}

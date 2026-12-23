@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package spool
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
+)
+
+func event(action string) audit.Event {
+	return audit.Event{Actor: "vera", Role: "admin", Source: "192.0.2.7", Action: action, Result: audit.ResultOK, Detail: map[string]string{"at": "2026-12-23T10:00:00Z"}}
+}
+
+func TestRecordsReachTheAuditLogOnceAndInOrder(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Unix(1700000000, 0)
+	for i, a := range []string{"console.login", "console.show.status", "console.restart"} {
+		if err := Write(dir, at.Add(time.Duration(i)), event(a)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	full := errors.New("the disk is full")
+	n, bad, err := Collect(dir, os.Getuid(), func(e audit.Event) error {
+		if len(got) == 1 {
+			return full
+		}
+		got = append(got, e.Action)
+		return nil
+	})
+	if n != 1 || bad != 0 || !errors.Is(err, full) {
+		t.Fatal(n, bad, err)
+	}
+	n, bad, err = Collect(dir, os.Getuid(), func(e audit.Event) error { got = append(got, e.Action); return nil })
+	if n != 2 || bad != 0 || err != nil || got[1] != "console.show.status" || got[2] != "console.restart" {
+		t.Fatal(n, bad, err, got)
+	}
+	if n, _, err := Collect(dir, os.Getuid(), nil); n != 0 || err != nil {
+		t.Fatal("a record came twice")
+	}
+	if n, _, err := Collect(filepath.Join(dir, "none"), 0, nil); n != 0 || err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAForgedRecordIsNotTaken(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, s string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const good = `{"actor":"vera","source":"console","action":"console.login","result":"ok"}`
+	put("1.json", good)
+	take := func(audit.Event) error { t.Error("it was taken"); return nil }
+	if _, bad, err := Collect(dir, os.Getuid()+1, take); bad != 1 || err != nil {
+		t.Fatal("a file of another user:", bad, err)
+	}
+	put("1.json", `{"actor":"vera","source":"console","action":"users.create","result":"ok"}`)
+	put("2.json", good[:20])
+	put("3.json", string(make([]byte, maxRecord+1)))
+	put("4.json", `{"actor":"vera","source":"console","action":"console.login","result":"ok","seq":1}`)
+	put(".5.json", good)
+	put("6", good)
+	secret := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(secret, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "7.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "8.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, bad, err := Collect(dir, os.Getuid(), take); bad != 6 || err != nil {
+		t.Fatal(bad, err)
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Error("the target of a link is gone")
+	}
+}

@@ -79,6 +79,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 	usage := func() int {
 		out(stderr, "usage: osbc-maint run -spool DIR -owner USER [-root DIR] [-state-dir DIR]")
 		out(stderr, "       osbc-maint resume [-root DIR] [-state-dir DIR]   (as root: take calls again without the management service)")
+		out(stderr, "       osbc-maint quiesce [-code 480|503] [-root DIR] [-state-dir DIR]   (as root: refuse new calls)")
 		return 2
 	}
 	helper := func(root, stateDir string) journal {
@@ -86,21 +87,29 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run) int {
 		socket := binrpc.Socket(strings.TrimPrefix(sigstatus.ControlSocket, "unix:"), 5*time.Second)
 		return journal{&maint.Helper{Root: root, StateDir: stateDir, Run: runner, RPC: socket, Now: time.Now, Sleep: time.Sleep, Logf: logf, HAOwner: haOwnerFor(root, stateDir)}, stdout}
 	}
-	if len(args) > 0 && args[0] == "resume" {
-		fs := flag.NewFlagSet("osbc-maint resume", flag.ContinueOnError)
+	if len(args) > 0 && (args[0] == "resume" || args[0] == "quiesce") {
+		fs := flag.NewFlagSet("osbc-maint "+args[0], flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		root := fs.String("root", "/", "the directory the state is kept under")
 		stateDir := fs.String("state-dir", maint.DefaultStateDir, "where the helper records what was asked")
+		code := 503
+		if args[0] == "quiesce" {
+			fs.IntVar(&code, "code", code, "the answer to new calls: 480 or 503")
+		}
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			return usage()
 		}
 		if geteuid() != 0 {
-			out(stderr, "osbc-maint: resume is run as root")
+			out(stderr, "osbc-maint: "+args[0]+" is run as root")
 			return 1
 		}
 		h := helper(*root, *stateDir)
 		h.LockWait = hostLockWait
-		if h.Resume() != nil {
+		do := h.Resume
+		if args[0] == "quiesce" {
+			do = func() error { return h.Quiesce(code) }
+		}
+		if do() != nil {
 			return 1
 		}
 		return 0

@@ -40,6 +40,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/crl"
 	"github.com/tftsr-llc/tftsr-osbc/internal/filesweb"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
@@ -85,6 +86,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		out(stderr, "       osbc-api first-config -file FILE   (what the installer left; run by osbc-firstboot.service)")
 		out(stderr, "       osbc-api cert request|self-signed [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]   (the request or the certificate on standard output)")
 		out(stderr, "       osbc-api cert check [-cert FILE] [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]")
+		out(stderr, "       osbc-api config export|versions|import [-host-settings]|rollback -version N|set-address -link LINK -address ADDRESS/LENGTH [-gateway ADDRESS]|web-allow -sources NETWORKS   (for the console of the SBC)")
 		out(stderr, "       osbc-api version")
 		return 2
 	}
@@ -128,6 +130,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return userCommand(args[1:], stdin, stdout, stderr, usage)
 	case "cert":
 		return certCommand(args[1:], stdout, stderr, usage)
+	case "config":
+		return configCommand(args[1:], stdin, stdout, stderr, usage)
 	}
 	return usage()
 }
@@ -225,6 +229,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	licenseStatus := fs.String("license-status", license.DefaultStatusFile, "the license state the root publisher writes (shown by the status route; the service cannot work out the host id itself)")
 	clockAckDir := fs.String("clock-ack-spool", license.DefaultAckDir, "the directory in which requests to acknowledge a license clock rollback are left for the root helper (osbc-license publish)")
 	ssoDir := fs.String("sso-dir", "/etc/osbc-api/sso", "the directory that holds the files the single sign-on settings name (client secret, service account password, CA certificates); the settings themselves are in the state directory (docs/SSO.md)")
+	consoleSpool := fs.String("console-spool", spool.Dir, "the directory in which the console of the SBC leaves its records for the audit log")
 	filesNetSpool := fs.String("files-net-spool", "/var/spool/osbc-files-net", "the directory in which requests are left for the root helper that reads the peer's BMC over the network (osbc-files -net); a host without it cannot read a GUID that way")
 	filesSpool := fs.String("files-spool", "/var/spool/osbc-files", "the directory in which requests are left for the root helper that puts certificates, keys and credentials on the host (osbc-files); a host without it has no file upload")
 	upgradeSpool := fs.String("upgrade-spool", "/var/spool/osbc-upgrade", "the directory in which release images are staged and requests are left for the root helper (osbc-upgrade-web); a host without it has no upgrade from the web")
@@ -494,8 +499,14 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	ticking = cs.Run(ctx, time.Second) // reverts a commit that was not confirmed in time, also at the start
 	synced := make(chan struct{})
 	syncing = synced
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		consoleRecords(ctx, *consoleSpool, 0, 2*time.Second, func(e audit.Event) error { _, err := st.log.Append(e); return err }, stderr)
+	}()
 	go func() { // the alarms that follow the license and the audit log
 		defer close(synced)
+		defer func() { <-recorded }()
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
