@@ -90,17 +90,19 @@ func TestAMarkedCallFollowsTheRulesOfAnOrdinaryOneAndStaysAnEmergency(t *testing
 	}
 }
 
-func TestATrunksDialledEmergencyCallsFollowTheRulesInsteadOfTheLocation(t *testing.T) {
-	own := func(byRules bool) func(*config.Config) {
-		return func(c *config.Config) {
-			for i := range c.Trunks {
-				c.Trunks[i].Sources = []string{fmt.Sprintf("192.0.2.%d", i+1)}
-			}
-			c.Trunks = append(c.Trunks, config.Trunk{Name: "own", Host: c.Listen.Address, Port: 5094, Transport: "udp", EmergencyByRules: byRules})
-			c.Security.AllowedSources = nil
-			c.Routing = []config.RoutingRule{{Name: "sos-out", Prefix: "911", FromTrunks: []string{"own"}, To: []string{"psap-r"}}}
+// lostFromOwn adds the trunk own to those of startLoST, and a rule that sends its calls to 911 to psap-r.
+func lostFromOwn(byRules bool) func(*config.Config) {
+	return func(c *config.Config) {
+		for i := range c.Trunks {
+			c.Trunks[i].Sources = []string{fmt.Sprintf("192.0.2.%d", i+1)}
 		}
+		c.Trunks = append(c.Trunks, config.Trunk{Name: "own", Host: c.Listen.Address, Port: 5094, Transport: "udp", EmergencyByRules: byRules})
+		c.Security.AllowedSources = nil
+		c.Routing = []config.RoutingRule{{Name: "sos-out", Prefix: "911", FromTrunks: []string{"own"}, To: []string{"psap-r"}}}
 	}
+}
+
+func TestATrunksDialledEmergencyCallsFollowTheRulesInsteadOfTheLocation(t *testing.T) {
 	for _, tc := range []struct {
 		byRules bool
 		call    string
@@ -110,17 +112,113 @@ func TestATrunksDialledEmergencyCallsFollowTheRulesInsteadOfTheLocation(t *testi
 		{false, "911", "psap-b", 1}, // by the location
 		{true, "911", "psap-r", 0},
 		{true, "urn", "psap-b", 1},
+		// a number with parameters is the number, and the trunk gets it as it was sent
+		{false, "911;phone-context=+1", "psap-b", 1},
+		{true, "911;phone-context=+1", "psap-r", 0},
 	} {
 		t.Run(fmt.Sprintf("%v %s", tc.byRules, tc.call), func(t *testing.T) {
-			s := startLoST(t, 16, "", nil, own(tc.byRules))
+			s := startLoST(t, 16, "", nil, lostFromOwn(tc.byRules))
 			got := s.probe("sos-from:" + tc.call)
 			if first, _, _ := strings.Cut(field(got, "seen"), ","); first != tc.first {
 				t.Errorf("got %q, want %s first", got, tc.first)
+			}
+			if as := field(got, "as"); as != "" {
+				t.Errorf("the trunks were asked for %s", as)
 			}
 			if n := strings.Count(s.read("lost.log"), "findService"); (n > 0) != (tc.queries > 0) {
 				t.Errorf("%d location queries, want %d", n, tc.queries)
 			}
 		})
+	}
+}
+
+// Mutation: without the check of the setting the call is looked up.
+func TestTheProbeSeesACallThatIsLookedUpInSpiteOfTheSetting(t *testing.T) {
+	s := startLoST(t, 16, "", func(f Files) { weaken(t, f, "if ($var(byrules) == 1) {", "if ($var(byrules) == 7) {") }, lostFromOwn(true))
+	if first, _, _ := strings.Cut(field(s.probe("sos-from:911"), "seen"), ","); first != "psap-b" {
+		t.Errorf("the probe does not see it: %q first", first)
+	}
+}
+
+// Without location routing and without the emergency class, too: every site has the guarantee.
+func TestA911CallWithParametersReachesTheTrunksAsItWasSent(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(), nil)
+	for _, call := range []string{"911;phone-context=+1", "+911;x=y"} {
+		if got := s.probe("sos-from:" + call); got != "seen=one,two,own final=500" {
+			t.Errorf("%s: %q", call, got)
+		}
+	}
+	if got := s.probe("sos-from:911%3Bx=y"); got != "seen= final=404" {
+		t.Errorf("an escaped parameter is no parameter: %q", got)
+	}
+}
+
+// Mutation: without the reading of the number the call finds nobody.
+func TestTheProbeSeesA911CallWithParametersToNobody(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(), func(f Files) { weakenRoutes(t, f, `$var(num) =~ "^911;"`, `$var(num) =~ "^nobody;"`) })
+	if got := s.probe("sos-from:911;phone-context=+1"); got != "seen= final=404" {
+		t.Errorf("the probe does not see it: %q", got)
+	}
+}
+
+// markedSBC has the emergency class, no route, and general rules and number rules.
+func markedSBC(c *config.Config) {
+	c.Emergency = &config.Emergency{Numbers: []string{"911"}, MaxInvitePerSec: 100, MaxPerSourcePerSec: 100}
+	// every place of trunk one is kept for emergency calls
+	c.Trunks[1].MaxCalls, c.Trunks[1].EmergencyReserved = 1, 1
+	c.Routing = []config.RoutingRule{
+		{Name: "full", Prefix: "1555", To: []string{"one"}},
+		{Name: "us", Prefix: "1", To: []string{"two", "own"}},
+	}
+	c.NumberRules = []config.NumberRule{
+		{Name: "ten", Stage: config.NumberInbound, Pattern: "[2-9]xxxxxxxxx", AddPrefix: "1"},
+		{Name: "out", Stage: config.NumberOutbound, ToTrunks: []string{"own"}, Pattern: "1xxxxxxxxxx", RemoveLeft: 1, AddPrefix: "00"},
+	}
+}
+
+func TestAMarkedCallKeepsItsPriorityAtTheTrunkOfAGeneralRule(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(markedSBC), nil)
+	if got := s.probe("sos-from:15551234567"); got != "seen= final=503" {
+		t.Errorf("an ordinary call finds no place: %q", got)
+	}
+	if got := s.probe("sos-from:15551234567:marked"); got != "seen=one final=500" {
+		t.Errorf("a marked call has one: %q", got)
+	}
+}
+
+// Mutation: without the second reading of the rules the marked call finds nobody.
+func TestTheProbeSeesAMarkedCallThatNoRuleTakes(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(markedSBC), func(f Files) {
+		weakenRoutes(t, f, "if ($var(found) == 0 && isflagset(2) && !(", "if ($var(found) == 7 && isflagset(2) && !(")
+	})
+	if got := s.probe("sos-from:15551234567:marked"); got != "seen= final=404" {
+		t.Errorf("the probe does not see it: %q", got)
+	}
+}
+
+// The number rules edit the number of a marked call only when nothing takes it as it was dialled. The second trunk is asked from the failure route: its outbound
+// rule applies to the call of the last try there too, and to no other marked call.
+func TestTheNumberRulesAreTheLastTryOfAMarkedCallInARunningSBC(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(markedSBC), nil)
+	for _, tc := range []struct{ call, want string }{
+		{"2025550123:marked", "seen=two,own final=500 as=12025550123,002025550123"},
+		{"2025550123", "seen=two,own final=500 as=12025550123,002025550123"},
+		{"12025550123:marked", "seen=two,own final=500"},
+		{"12025550123", "seen=two,own final=500 as=12025550123,002025550123"},
+		{"777:marked", "seen= final=404"},
+		{"911:marked", "seen=one,two,own final=500"},
+	} {
+		if got := s.probe("sos-from:" + tc.call); strings.TrimSuffix(got, " ") != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.call, got, tc.want)
+		}
+	}
+}
+
+// An ESInet that sends the call back as a proxy does (the same Call-ID): the SBC answers 482, and the 482 that comes back for the first call ends it.
+func TestA911CallThatComesBackWithItsCallIDIsRefusedAsALoop(t *testing.T) {
+	s := startSBCConfig(t, fromOwn(func(c *config.Config) { c.Routes = []config.Route{{Name: "sos", Prefix: "911", Trunk: "two"}} }), nil)
+	if got := s.probe("sos-loop"); got != "back=482 final=482 others=" {
+		t.Errorf("got %q", got)
 	}
 }
 
