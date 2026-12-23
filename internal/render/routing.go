@@ -21,6 +21,20 @@ func selectsOnSource(plan config.Plan) bool {
 		slices.ContainsFunc(plan.Numbers, func(r config.NumberRule) bool { return len(r.FromTrunks)+len(r.FromRules) > 0 })
 }
 
+// emergencyParameters are the statements that read an emergency number without the parameters of the user part, as the checks for one do (route[GUARANTEE]):
+// "sip:911;phone-context=+1@host" is a call to 911, and no rule or route is written for the longer text. $rU is as it was, so the trunk gets what the caller sent.
+func emergencyParameters(plan config.Plan) string {
+	if len(plan.EmergencyNumbers) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\t# an emergency number is the number without the parameters of the user part (911;phone-context=+1)\n")
+	for _, n := range plan.EmergencyNumbers {
+		fmt.Fprintf(&b, "\tif ($var(num) =~ \"^%[1]s;\") {\n\t\t$var(num) = \"%[1]s\";\n\t}\n", n)
+	}
+	return b.String()
+}
+
 // ruleTests are the statements of the rules. $var(found) is 0 before them and $var(num) is the number asked for. marked says whether the script
 // knows calls marked as emergencies (flag 2), and grouped that the groups were worked out already (number rules).
 func ruleTests(plan config.Plan, marked, grouped bool) string {
@@ -37,6 +51,28 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 	}
 	fmt.Fprintf(&b, "\t# an emergency call goes where a rule that names its number sends it, else by the route table\n\t$var(sos) = 0;\n\tif (%s) {\n\t\t$var(sos) = 1;\n\t}\n", sos)
 	b.WriteString(ruleStatements(plan, marked, false))
+	return b.String()
+}
+
+// byNumber are the statements that look for the destination of the number in $rU: the rules, the route table (prefixes of the lengths lens, longest first), and
+// the rules again for a call that is only marked as an emergency.
+func byNumber(c config.Config, plan config.Plan, lens []int) string {
+	var b strings.Builder
+	b.WriteString("\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
+	b.WriteString(emergencyParameters(plan))
+	b.WriteString(ruleTests(plan, c.Emergency != nil, numberSources(c) || hasLastTry(c)))
+	if len(lens) > 0 {
+		b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
+		for i, l := range lens {
+			guard := ""
+			if i > 0 || len(plan.Rules) > 0 {
+				guard = "$var(found) == 0 && "
+			}
+			fmt.Fprintf(&b, "\t\tif (%s$var(nl) >= %d) {\n\t\t\t$var(pfx) = $(var(num){s.substr,0,%d});\n\t\t\tif ($sht(routes=>$var(pfx)) != $null) {\n\t\t\t\t$var(rt) = $sht(routes=>$var(pfx));\n\t\t\t\t$var(found) = 1;\n\t\t\t}\n\t\t}\n", guard, l, l)
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString(markedTests(plan))
 	return b.String()
 }
 

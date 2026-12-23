@@ -134,7 +134,7 @@ func TestDestinations(t *testing.T) {
 // cannot quietly interpolate free text.
 func TestNoUnexpectedQuotedContent(t *testing.T) {
 	r := mustRender(t, base())["routes.cfg"]
-	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\([a-z][a-z0-9_-]*\)\$|trunk [a-z][a-z0-9_-]* cannot take the call from \$si, it goes to the next destination\\n|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
+	allowed := regexp.MustCompile(`^([0-9a-fA-F:.]*|[a-z][a-z0-9_-]*|\^\[\+\]\.|\^[a-z][a-z0-9_-]*\$|\^\([a-z][a-z0-9_-]*\)\$|trunk [a-z][a-z0-9_-]* cannot take the call from \$si, it goes to the next destination\\n|\^\[0-9\]\+\$|\^\(?[0-9|]+\)?\$|\^[0-9]+;|sip:|transport-protocol=RTP/AVP|@[A-Za-z0-9.:\[\]-]+|sip:[A-Za-z0-9.:\[\]-]+;transport=(udp|tcp)|404|No route|[a-z0-9.-]+\.[a-z0-9-]+|sh /etc/kamailio/osbc-dns\.sh|\$avp\(dnsn\)|L_WARN|no trusted host name resolved to an address\\n)$`)
 	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(r, -1) {
 		if !allowed.MatchString(m[1]) {
 			t.Errorf("unexpected quoted content %q", m[1])

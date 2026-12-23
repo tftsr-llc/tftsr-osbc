@@ -4237,28 +4237,17 @@ func routes(c config.Config) string {
 			b.WriteString("\tif ($var(lostcall) == 0) {\n")
 		}
 		b.WriteString("\t$var(rt) = \"\";\n\t$var(found) = 0;\n\tif ($rU == $null) {\n\t\tsl_send_reply(\"404\", \"No route\");\n\t\texit;\n\t}\n")
-		inbound := numberEdits(c, config.NumberInbound)
-		b.WriteString(inbound)
-		if listFailover(c) && inbound != "" {
-			// the destinations that follow are sent the number as the inbound rules left it
-			b.WriteString("\t$var(oru) = $ru;\n")
-		}
-		b.WriteString("\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n")
-		b.WriteString(ruleTests(plan, c.Emergency != nil, numberSources(c)))
-		if len(rs) > 0 {
-			b.WriteString("\tif ($var(num) =~ \"^[0-9]+$\") {\n\t\t$var(nl) = $(var(num){s.len});\n")
-		}
-		for i, l := range lens {
-			guard := ""
-			if i > 0 || len(plan.Rules) > 0 {
-				guard = "$var(found) == 0 && "
+		if hasLastTry(c) {
+			b.WriteString(lastTry(c, plan))
+		} else {
+			inbound := numberEdits(c, config.NumberInbound)
+			b.WriteString(inbound)
+			if listFailover(c) && inbound != "" {
+				// the destinations that follow are sent the number as the inbound rules left it
+				b.WriteString("\t$var(oru) = $ru;\n")
 			}
-			fmt.Fprintf(&b, "\t\tif (%s$var(nl) >= %d) {\n\t\t\t$var(pfx) = $(var(num){s.substr,0,%d});\n\t\t\tif ($sht(routes=>$var(pfx)) != $null) {\n\t\t\t\t$var(rt) = $sht(routes=>$var(pfx));\n\t\t\t\t$var(found) = 1;\n\t\t\t}\n\t\t}\n", guard, l, l)
+			b.WriteString(byNumber(c, plan, lens))
 		}
-		if len(rs) > 0 {
-			b.WriteString("\t}\n")
-		}
-		b.WriteString(markedTests(plan))
 		if c.LoST != nil {
 			b.WriteString("\t}\n")
 		}
@@ -4377,6 +4366,10 @@ func routes(c config.Config) string {
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
 	b.WriteString(byRulesRoute(c, plan))
+	if hasLastTry(c) {
+		b.WriteString("\n# route[BY_NUMBER]: the routing rules and the route table for the number in $rU as it is now; $var(found) is 0 before it.\nroute[BY_NUMBER] {\n" + byNumber(c, plan, lens) + "}\n")
+	}
+	b.WriteString(numberInRoute(c))
 	b.WriteString(numberOutRoute(c))
 	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {

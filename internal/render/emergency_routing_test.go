@@ -3,6 +3,7 @@
 package render
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -112,6 +113,179 @@ func TestTheSettingKnowsATrunkOnItsOwnListenerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantIn(t, "route[BY_RULES]", routeOf(f["routes.cfg"], "BY_RULES"), `if ($Ri == "`+c.Trunks[0].Local(c.Listen)+`" && $si == "`)
+}
+
+// askedFor runs route[DISPATCH] of the script for a call to the Request-URI from an address that no trunk has.
+func askedFor(t *testing.T, script, uri string, flags ...string) string {
+	t.Helper()
+	r := &scriptRun{t: t, script: script, src: "198.51.100.7", local: "192.0.2.10", uri: uri, tables: map[string]string{}, bodies: map[string][]string{}, flags: map[string]bool{}, vars: map[string]string{"lostcall": "0"}}
+	for _, f := range flags {
+		r.flags[f] = true
+	}
+	if r.route("DISPATCH") == runExit {
+		return r.reply
+	}
+	if r.vars["found"] != "1" {
+		return "404"
+	}
+	return r.destinations()
+}
+
+// The user part of a Request-URI may have parameters: "sip:911;phone-context=+1@host" is a call to 911 and goes where one goes.
+func TestAnEmergencyNumberWithParametersIsRoutedAsTheNumber(t *testing.T) {
+	c := base()
+	c.Emergency = &config.Emergency{Numbers: []string{"112"}}
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, err := KamailioFor(base(), license.Free())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := "[carrier-a pbx]"
+	for _, script := range []string{f["routes.cfg"], free["routes.cfg"]} {
+		for _, uri := range []string{"sip:911@h", "sip:911;phone-context=+1@h", "sip:911;PHONE-Context=+1;x=y@h", "SIP:911;x@h", "sips:911;x=y@h", "sip:911;@h", "sip:+911;x=y@h", "tel:911;phone-context=+1", "sip:911;x=y:pw@h"} {
+			if got := askedFor(t, script, uri); got != all {
+				t.Errorf("%s goes to %s, want %s", uri, got, all)
+			}
+		}
+		// an escaped ";" is part of the name of a user, who is not 911: the marker does not match it either
+		for _, uri := range []string{"sip:911%3Bx=y@h", "sip:9111;x=y@h", "sip:0911;x=y@h", "sip:15551234;x=y@h"} {
+			if got := askedFor(t, script, uri); got != "404" {
+				t.Errorf("%s goes to %s: only an emergency number is read without its parameters", uri, got)
+			}
+		}
+	}
+	if got := askedFor(t, f["routes.cfg"], "sip:112;x=y@h"); got != all {
+		t.Errorf("a number of emergency.numbers: %s", got)
+	}
+	if got := askedFor(t, free["routes.cfg"], "sip:112;x=y@h"); got != "404" {
+		t.Errorf("112 is no emergency number here: %s", got)
+	}
+}
+
+// The one thing every configuration with a trunk got: the number is read without its parameters, one statement for each emergency number. It is only read so: the
+// request keeps them.
+func TestOnlyTheReadingOfAnEmergencyNumberIsNewEverywhere(t *testing.T) {
+	d := dispatchOf(t, base())
+	want := "\t$var(num) = $rU;\n\tif ($var(num) =~ \"^[+].\") {\n\t\t$var(num) = $(var(num){s.substr,1,0});\n\t}\n" +
+		"\t# an emergency number is the number without the parameters of the user part (911;phone-context=+1)\n" +
+		"\tif ($var(num) =~ \"^911;\") {\n\t\t$var(num) = \"911\";\n\t}\n"
+	if strings.Count(d, want) != 1 || strings.Count(d, ";\")") != 1 {
+		t.Errorf("route[DISPATCH] does not read the number so:\n%s", d)
+	}
+	wantIn(t, "the trunk", d, `$ru = "sip:" + $rU + "@`)
+}
+
+// A number rule edits digits only, so it cannot edit an emergency number that has parameters either.
+func TestNoNumberRuleTakesANumberWithParameters(t *testing.T) {
+	c := base()
+	c.NumberRules = []config.NumberRule{{Name: "any", Stage: config.NumberInbound, Pattern: "*", AddPrefix: "1"}, {Name: "out", Stage: config.NumberOutbound, Pattern: "*", AddPrefix: "1"}}
+	f := mustRender(t, c)
+	found := regexp.MustCompile(`\$var\(nedit\) == 0 .*\$var\(nd\) =~ "([^"]+)"`).FindAllStringSubmatch(f["routes.cfg"], -1)
+	if len(found) != 2 {
+		t.Fatalf("%d number rules", len(found))
+	}
+	for _, m := range found {
+		if e := regexp.MustCompile(m[1]); !e.MatchString("5551234") || e.MatchString("911;phone-context=+1") {
+			t.Errorf("the rule takes numbers by %s", m[1])
+		}
+	}
+}
+
+// The rule with no limit takes every call to 911, so the condition that keeps 911 out of the rules for marked calls is a second lock. Here the first one is gone.
+func TestAnEmergencyNumberIsKeptOutOfTheRulesForMarkedCallsByTheirOwnCondition(t *testing.T) {
+	c := emergencyConfig()
+	c.Routes = nil
+	c.Routing = []config.RoutingRule{{Name: "all", Prefix: "9", To: []string{"carrier-a"}}}
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := regexp.MustCompile(`(# routing rule emergency-net-911(?:-from-[a-z-]+)?\n\tif \()`).ReplaceAllString(f["routes.cfg"], `${1}$$var(found) == 7 && `)
+	if open == f["routes.cfg"] {
+		t.Fatal("no last rule for 911")
+	}
+	unlocked := strings.Replace(open, ` && !($var(num) =~ "^(911|933)$")) {`, ") {", 1)
+	for _, uri := range []string{"sip:911@h", "sip:+911@h", "sip:911;x=y@h"} {
+		if got := askedFor(t, open, uri, "2"); got != "404" {
+			t.Errorf("%s follows a rule for ordinary numbers: %s", uri, got)
+		}
+		if got := askedFor(t, unlocked, uri, "2"); got != "[carrier-a]" {
+			t.Errorf("%s: the condition decides nothing here: %s", uri, got)
+		}
+	}
+	if got := askedFor(t, f["routes.cfg"], "sip:9420@h", "2"); got != "[carrier-a]" {
+		t.Errorf("an ordinary number: %s", got)
+	}
+}
+
+// The number rules are a last try for a marked call: its number as dialled goes through every rule and route first.
+func TestTheNumberRulesAreTheLastTryOfAMarkedCall(t *testing.T) {
+	c := emergencyConfig()
+	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "carrier-a"}, {Name: "seven", Prefix: "7", Trunk: "carrier-a"}}
+	c.Routing = []config.RoutingRule{{Name: "uk", Prefix: "44", To: []string{"psap"}}}
+	c.NumberRules = []config.NumberRule{
+		{Name: "ten", Stage: config.NumberInbound, Pattern: "[2-7]xxxxxxxxx", AddPrefix: "1"},
+		{Name: "short", Stage: config.NumberInbound, Pattern: "20", RemoveLeft: 1, AddPrefix: "44"},
+		{Name: "out", Stage: config.NumberOutbound, Pattern: "1xxxxxxxxxx", RemoveLeft: 1},
+	}
+	f, err := KamailioFor(c, licenseWith(license.FeatureNENA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := map[string]string{"routes=>1": "carrier-a", "routes=>7": "carrier-a", "emergsrc=>" + c.Trunks[0].StaticAddresses()[0]: "1"}
+	from := call{from: &c.Trunks[0], src: c.Trunks[0].StaticAddresses()[0], local: "192.0.2.10"}
+	for _, tc := range []struct{ number, marked, ordinary string }{
+		{"5551234567", "[carrier-a] as 5551234567", "[carrier-a] as 5551234567"},    // edited, and the outbound rule takes the 1 off again
+		{"+5551234567", "[carrier-a] as +5551234567", "[carrier-a] as +5551234567"}, // the "+" stays where it was
+		{"7551234567", "[carrier-a] as 7551234567", "[carrier-a] as 7551234567"},    // a route has it as dialled
+		{"15551234567", "[carrier-a] as 15551234567", "[carrier-a] as 5551234567"},  // so does another: no number rule edits it, as before
+		{"20", "[psap] as 440", "[psap] as 440"},                                    // a general rule, for the edited number
+		{"8", "404", "404"},
+		{"8;x=y", "404", "404"},
+	} {
+		k := from
+		k.number = tc.number
+		for _, k.marked = range []bool{true, false} {
+			want := tc.ordinary
+			if k.marked {
+				want = tc.marked
+			}
+			if got := offered(t, c, f, tables, map[string][]string{}, k); got != want {
+				t.Errorf("%s (marked %v) goes to %s, want %s", tc.number, k.marked, got, want)
+			}
+		}
+	}
+	r := f["routes.cfg"]
+	if n := strings.Count(r, "# routing rule uk\n"); n != 1 {
+		t.Errorf("the rules are written %d times", n)
+	}
+	// The configuration check refuses a rule that could make an emergency number. The script holds that too: the number is left, and nothing is edited twice.
+	if n := strings.Count(routeOf(r, "DISPATCH"), "route(NUM_IN);"); n != 2 {
+		t.Errorf("the inbound rules are read in %d places: before the routing of an ordinary call, and in the last try of a marked one", n)
+	}
+	wantIn(t, "route[NUM_IN]", routeOf(r, "NUM_IN"), `if (!($var(nn) =~ "^(911|933)$")) {`)
+}
+
+// Without inbound number rules, or without calls that may be marked, there is no last try in the script.
+func TestTheLastTryIsOnlyWrittenWhereItCanHappen(t *testing.T) {
+	in := []config.NumberRule{{Name: "ten", Stage: config.NumberInbound, Pattern: "xxxxxxxxxx", AddPrefix: "1"}}
+	free, marked, both := base(), emergencyConfig(), emergencyConfig()
+	free.NumberRules, both.NumberRules = in, in
+	for name, tc := range map[string]struct {
+		c    config.Config
+		want bool
+	}{"no emergency section": {free, false}, "no number rules": {marked, false}, "both": {both, true}} {
+		f, err := KamailioFor(tc.c, licenseWith(license.FeatureNENA))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(f["routes.cfg"], "route[BY_NUMBER]"); got != tc.want {
+			t.Errorf("%s: last try %v", name, got)
+		}
+	}
 }
 
 // Nothing of the three is in the script of a configuration that none of them touches.

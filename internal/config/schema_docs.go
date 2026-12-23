@@ -330,7 +330,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `true`,
 	},
 	"number_rules": {
-		Help:    "Rules that edit the number asked for. Inbound rules run before routing reads the number; outbound rules run just before the call is sent to the trunk. Within a stage the first rule whose pattern takes the number is the only one applied. The number of an emergency call is never edited. Up to 128.",
+		Help:    "Rules that edit the number asked for. Inbound rules run before routing reads the number; outbound rules run just before the call is sent to the trunk. Within a stage the first rule whose pattern takes the number is the only one applied. A call to an emergency number is never edited, and one that is only marked as an emergency is edited as a last try, when nothing takes its number as dialled. Up to 128.",
 		Example: `[{"name": "strip-ten-digit", "stage": "inbound", "pattern": "1xxxxxxxxxx", "remove_left": 1}]`,
 	},
 	"number_rules[].name": {

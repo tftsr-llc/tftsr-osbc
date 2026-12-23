@@ -39,6 +39,8 @@ var (
 	setLine   = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\) = (.+);$`)
 	replyCall = regexp.MustCompile(`^sl_send_reply\("([0-9]+)", "[^"]*"\);$`)
 	ifLine    = regexp.MustCompile(`^if \((.*)\) \{$`)
+	flagSet   = regexp.MustCompile(`^setflag\(([0-9]+)\);$`)
+	userLine  = regexp.MustCompile(`^\$rU = (.+);$`)
 )
 
 func (r *scriptRun) route(name string) runEnd {
@@ -103,6 +105,17 @@ func (r *scriptRun) run(lines []string) runEnd {
 			}
 			continue
 		}
+		if m := flagSet.FindStringSubmatch(s); m != nil {
+			r.flags[m[1]] = true
+			continue
+		}
+		if m := userLine.FindStringSubmatch(s); m != nil {
+			v, _ := r.read(m[1])
+			scheme, rest, _ := strings.Cut(r.uri, ":")
+			_, host, _ := strings.Cut(rest, "@")
+			r.uri = scheme + ":" + v + "@" + host
+			continue
+		}
 		switch m := replyCall.FindStringSubmatch(s); {
 		case m != nil:
 			r.reply = m[1]
@@ -119,7 +132,7 @@ func (r *scriptRun) run(lines []string) runEnd {
 
 var (
 	plainVar  = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\)$`)
-	substrVar = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.substr,([0-9]+),([0-9]+)\}\)$`)
+	substrVar = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.substr,([0-9]+),([0-9]+|\$var\([a-z0-9_]+\))\}\)$`)
 	lenVar    = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.len\}\)$`)
 	tableVar  = regexp.MustCompile(`^\$sht\(([a-z]+)=>(.+)\)$`)
 )
@@ -139,10 +152,28 @@ func (r *scriptRun) read(e string) (string, bool) {
 	case e == "$(ru{s.tolower})":
 		return strings.ToLower(r.uri), true
 	case e == "$rU":
-		user, _, ok := strings.Cut(strings.TrimPrefix(r.uri, "sip:"), "@")
+		// as Kamailio reads it: all before the "@" of a sip URI, its parameters too, and the number alone of a tel URI
+		scheme, rest, _ := strings.Cut(r.uri, ":")
+		if strings.EqualFold(scheme, "tel") {
+			user, _, _ := strings.Cut(rest, ";")
+			return user, true
+		}
+		user, _, ok := strings.Cut(rest, "@")
+		user, _, _ = strings.Cut(user, ":")
 		return user, ok
 	case e == `$si + "@" + $Ri`:
 		return r.src + "@" + r.local, true
+	case strings.Contains(e, " + "):
+		var all string
+		for _, p := range strings.Split(e, " + ") {
+			v, _ := r.read(p)
+			all += v
+		}
+		return all, true
+	case strings.Contains(e, " - "):
+		a, b, _ := strings.Cut(e, " - ")
+		v, _ := r.read(a)
+		return strconv.Itoa(number(v) - number(b)), true
 	case strings.HasPrefix(e, `"`):
 		return strings.Trim(e, `"`), true
 	case strings.Trim(e, "0123456789") == "":
@@ -153,7 +184,8 @@ func (r *scriptRun) read(e string) (string, bool) {
 		return v, ok
 	}
 	if m := substrVar.FindStringSubmatch(e); m != nil {
-		v, from, n := r.vars[m[1]], number(m[2]), number(m[3])
+		length, _ := r.read(m[3])
+		v, from, n := r.vars[m[1]], number(m[2]), number(length)
 		if n == 0 {
 			n = len(v) - from
 		}
@@ -215,7 +247,7 @@ func (c *condition) and() bool {
 var (
 	flagTest   = regexp.MustCompile(`^isflagset\(([0-9]+)\)`)
 	subnetTest = regexp.MustCompile(`^is_in_subnet\(\$si, "([^"]+)"\)`)
-	comparison = regexp.MustCompile(`^(\$[A-Za-z]+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?|\$\([^()]*(?:\([^()]*\))?[^()]*\)) (==|!=|=~|>=) ("[^"]*"|[0-9]+|\$null)`)
+	comparison = regexp.MustCompile(`^(\$[A-Za-z]+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?|\$\([^()]*(?:\([^()]*\))?[^()]*\)) (==|!=|=~|>=|<=) ("[^"]*"|[0-9]+|\$null)`)
 )
 
 var patterns = map[string]*regexp.Regexp{} // compiled once
@@ -225,7 +257,7 @@ func (c *condition) test() bool {
 		return !c.test()
 	}
 	if c.skip("uri == myself") {
-		return strings.HasPrefix(c.run.uri, "sip:")
+		return strings.HasPrefix(strings.ToLower(c.run.uri), "sip:")
 	}
 	if c.skip("(") {
 		v := c.or()
@@ -266,7 +298,7 @@ func (c *condition) test() bool {
 	default:
 		a, _ := strconv.Atoi(left)
 		b, _ := strconv.Atoi(right)
-		return a >= b
+		return (m[2] == ">=" && a >= b) || (m[2] == "<=" && a <= b)
 	}
 }
 

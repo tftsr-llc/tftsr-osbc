@@ -24,13 +24,16 @@ func numberedByRules() config.Config {
 
 func TestInboundNumberRulesEditTheNumberBeforeRouting(t *testing.T) {
 	f := mustRender(t, numberedByRules())
-	body := routeBody(t, f, "DISPATCH")
+	// a call that is marked as an emergency is edited in the last try only (TestTheNumberRulesAreTheLastTryOfAMarkedCall)
+	body := routeBody(t, f, "DISPATCH") + routeBody(t, f, "NUM_IN") + routeBody(t, f, "BY_NUMBER")
 	at := 0
 	for _, want := range []string{
 		"if ($rU == $null) {",
-		"# number rules (inbound)",
 		"route(SRC_GROUP);",
-		"$var(nsos) = 0;\n\tif (isflagset(2) || $var(nd) =~ \"^(112|911)$\") {\n\t\t$var(nsos) = 1;\n\t}",
+		"if (!isflagset(2)) {\n\t\troute(NUM_IN);",
+		"\troute(BY_NUMBER);",
+		"# number rules (inbound)",
+		"$var(nsos) = 0;\n\tif ($var(nd) =~ \"^(112|911)$\") {\n\t\t$var(nsos) = 1;\n\t}",
 		"# number rule us-in\n\tif ($var(nedit) == 0 && $var(nsos) == 0 && $var(grpt) =~ \"^(carrier-a)$\" && $var(nd) =~ \"^1",
 		"$var(nn) = \"\" + $(var(nd){s.substr,1,0});",
 		"# number rule lab-in\n\tif ($var(nedit) == 0 && $var(nsos) == 0 && $var(grpr) =~ \"^(lab)$\" && $var(nd) =~ \"^0",
@@ -75,7 +78,7 @@ func TestOutboundNumberRulesAreOneRouteCalledFromTheTrunksTheyApplyTo(t *testing
 		t.Errorf("rules are not in one route, or a trunk with no rule calls it:\n%s", spare)
 	}
 	out := routeBody(t, f, "NUM_OUT")
-	for _, want := range []string{"# number rules (outbound)", "# number rule psap-out\n\tif ($var(nedit) == 0 && $var(nsos) == 0 && $var(otrunk) =~ \"^(psap)$\"", "isflagset(2) || $var(nd) =~ \"^(112|911)$\""} {
+	for _, want := range []string{"# number rules (outbound)", "# number rule psap-out\n\tif ($var(nedit) == 0 && $var(nsos) == 0 && $var(otrunk) =~ \"^(psap)$\"", "(isflagset(2) && !isflagset(6)) || $var(nd) =~ \"^(112|911)$\""} {
 		if !strings.Contains(out, want) {
 			t.Errorf("route[NUM_OUT] lacks %q:\n%s", want, out)
 		}
@@ -103,7 +106,7 @@ func TestARuleThatTakesTheNumberEndsTheStageEvenWhenItIsLeftAlone(t *testing.T) 
 		{Name: "long", Stage: config.NumberInbound, Pattern: "5x*", AddPrefix: "1111111111111111"},
 		{Name: "later", Stage: config.NumberInbound, Pattern: "5*", AddPrefix: "9"},
 	}
-	body := routeBody(t, mustRender(t, c), "DISPATCH")
+	body := routeBody(t, mustRender(t, c), "NUM_IN")
 	_, rule, _ := strings.Cut(body, "# number rule long\n")
 	rule, _, _ = strings.Cut(rule, "# number rule later")
 	cond, inner, _ := strings.Cut(rule, ") {\n")
@@ -114,7 +117,7 @@ func TestARuleThatTakesTheNumberEndsTheStageEvenWhenItIsLeftAlone(t *testing.T) 
 
 // An edit that would give a number of an emergency call is not done.
 func TestNumberRulesNeverMakeAnEmergencyNumber(t *testing.T) {
-	body := routeBody(t, mustRender(t, numberedByRules()), "DISPATCH")
+	body := routeBody(t, mustRender(t, numberedByRules()), "NUM_IN")
 	if n := strings.Count(body+routeBody(t, mustRender(t, numberedByRules()), "NUM_OUT"), "if (!($var(nn) =~ \"^(112|911)$\")) {"); n < 4 {
 		t.Errorf("%d of the rules check the result; want all of them", n)
 	}
@@ -135,7 +138,7 @@ func TestNumberRulesWithoutTheEmergencyClassDoNotReadTheFlag(t *testing.T) {
 	c := numberedByRules()
 	c.Emergency = nil
 	body := routeBody(t, mustRender(t, c), "DISPATCH")
-	if strings.Contains(body, "isflagset(2) || $var(nd)") || !strings.Contains(body, "if ($var(nd) =~ \"^(911)$\") {") {
+	if strings.Contains(body, "isflagset(2)") || !strings.Contains(body, "if ($var(nd) =~ \"^(911)$\") {") {
 		t.Errorf("guard not as expected:\n%s", body)
 	}
 }
@@ -145,8 +148,17 @@ func TestAMovedCallKeepsTheInboundEdit(t *testing.T) {
 	c := numberedByRules()
 	c.Routing = []config.RoutingRule{{Name: "two", Prefix: "9", To: []string{"psap", "spare"}}}
 	body := routeBody(t, mustRender(t, c), "DISPATCH")
-	i, j := strings.Index(body, "# number rule us-in"), strings.LastIndex(body, "$var(oru) = $ru;")
-	k := strings.Index(body, "$var(num) = $rU;")
+	at := 0
+	for _, want := range []string{"route(NUM_IN);", "$var(oru) = $ru;", "route(BY_NUMBER);", "route(NUM_IN);", "$var(oru) = $ru;", "route(BY_NUMBER);"} { // and again in the last try of a marked call
+		i := strings.Index(body[at:], want)
+		if i < 0 {
+			t.Fatalf("the call to move on is not taken after the edit: no %q after offset %d in\n%s", want, at, body)
+		}
+		at += i + len(want)
+	}
+	c.Emergency = nil
+	body = routeBody(t, mustRender(t, c), "DISPATCH")
+	i, j, k := strings.Index(body, "# number rule us-in"), strings.LastIndex(body, "$var(oru) = $ru;"), strings.Index(body, "$var(num) = $rU;")
 	if i < 0 || j < i || k < j {
 		t.Errorf("the call to move on is not taken after the edit (%d, %d, %d):\n%s", i, j, k, body)
 	}

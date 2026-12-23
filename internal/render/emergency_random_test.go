@@ -79,6 +79,22 @@ func randomRouting(r *rand.Rand) config.Config {
 		}
 		c.Routing = append(c.Routing, rr)
 	}
+	if r.IntN(2) == 0 {
+		for i := range 1 + r.IntN(3) {
+			n := []config.NumberRule{{Pattern: "4*", AddPrefix: "1"}, {Pattern: "1555*", RemoveLeft: 1}, {Pattern: "xxx", AddPrefix: "1555"}, {Pattern: "4420", RemoveLeft: 1, RemoveRight: 1, AddPrefix: "9", AddSuffix: "7"},
+				{Pattern: "15*", RemoveLeft: 4, AddPrefix: "44"}}[r.IntN(5)]
+			n.Name, n.Stage = fmt.Sprintf("n%d", i), config.NumberInbound
+			if r.IntN(3) == 0 {
+				n.Stage = config.NumberOutbound
+				if r.IntN(2) == 0 {
+					n.ToTrunks = []string{names[r.IntN(len(names))]}
+				}
+			} else if r.IntN(3) == 0 {
+				n.FromTrunks = []string{names[r.IntN(len(names))]}
+			}
+			c.NumberRules = append(c.NumberRules, n)
+		}
+	}
 	return c
 }
 
@@ -87,7 +103,7 @@ type call struct {
 	from   *config.Trunk // whose address it comes from; nil for another source
 	src    string
 	local  string
-	number string // "" asks for urn:service:sos
+	number string // the user part, with its parameters; "" asks for urn:service:sos
 	marked bool   // Resource-Priority: esnet.1
 }
 
@@ -98,12 +114,82 @@ func (k call) uri() string {
 	return "sip:" + k.number + "@192.0.2.10"
 }
 
-// expected is where the documents send the call, in the words of scriptRun.destinations.
+// readAs is the number the documents see in a user part: an emergency number may have parameters after it, any other user part is taken as it is.
+func readAs(user string, numbers []string) string {
+	n, _, params := strings.Cut(user, ";")
+	if params && slices.Contains(numbers, strings.TrimPrefix(n, "+")) {
+		return n
+	}
+	return user
+}
+
+// origin is the classification rule that admits the call, and whether its trunk is known: by an address no other trunk has.
+func origin(c config.Config, k call) (class string, known bool) {
+	for _, r := range c.Classification {
+		if _, n, err := net.ParseCIDR(r.Sources[0]); r.Sources[0] == k.src || (err == nil && n.Contains(net.ParseIP(k.src))) {
+			class = r.Name
+		}
+	}
+	return class, k.from != nil && !slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool {
+		return t.Name != k.from.Name && t.Local(c.Listen) == k.from.Local(c.Listen) && slices.ContainsFunc(t.StaticAddresses(), func(a string) bool { return slices.Contains(k.from.StaticAddresses(), a) })
+	})
+}
+
+// edited is the number as the first rule of the stage that takes it leaves it. to is the trunk an outbound rule is for.
+func edited(c config.Config, k call, stage, to string) string {
+	plus, n := "", k.number
+	if strings.HasPrefix(n, "+") {
+		plus, n = "+", n[1:]
+	}
+	_, known := origin(c, k)
+	for _, r := range c.NumberRules {
+		e := regexp.MustCompile("^" + strings.NewReplacer("x", "[0-9]", "*", "[0-9]*").Replace(r.Pattern) + "$")
+		if r.Stage != stage || !e.MatchString(n) || (len(r.FromTrunks) > 0 && (!known || r.FromTrunks[0] != k.from.Name)) || (len(r.ToTrunks) > 0 && r.ToTrunks[0] != to) {
+			continue
+		}
+		return plus + r.AddPrefix + n[r.RemoveLeft:len(n)-r.RemoveRight] + r.AddSuffix
+	}
+	return k.number
+}
+
+// expected is where the documents send the call, in the words of scriptRun.destinations, and the number its first destination gets.
 func expected(c config.Config, k call) string {
+	numbers := []string{"911"}
+	if c.Emergency != nil {
+		numbers = append(numbers, c.Emergency.Numbers...)
+	}
+	asked := k.number
+	where := routedAs(c, k)
+	if where == "by location" || k.number == "" {
+		return where
+	}
+	if slices.Contains(numbers, strings.TrimPrefix(readAs(k.number, numbers), "+")) {
+		return where + " as " + asked // never edited
+	}
+	marked := c.Emergency != nil && k.from != nil && k.marked
+	if marked && where != "404" {
+		return where + " as " + asked
+	}
+	// an ordinary call, or the last try of a marked one
+	k.number = edited(c, k, config.NumberInbound, "")
+	if where = routedAs(c, k); where == "404" {
+		return where
+	}
+	if !strings.HasPrefix(where, "[") { // several trunks at once: each has a number of its own
+		return where
+	}
+	first, _, _ := strings.Cut(strings.Trim(where, "[]"), " ")
+	return where + " as " + edited(c, k, config.NumberOutbound, first)
+}
+
+// routedAs is where a call for exactly this number goes, whatever the number rules say.
+func routedAs(c config.Config, k call) string {
 	var configured []string
 	if c.Emergency != nil {
 		configured = c.Emergency.Numbers
 	}
+	numbers := append([]string{"911"}, configured...)
+	k.number = readAs(k.number, numbers)
 	may := c.Emergency != nil && k.from != nil // an address written for a trunk
 	if c.LoST != nil && may && (k.number == "" || (slices.Contains(configured, k.number) && !k.from.EmergencyByRules)) {
 		return "by location"
@@ -111,21 +197,15 @@ func expected(c config.Config, k call) string {
 	if k.number == "" {
 		return "404"
 	}
-	numbers := append([]string{"911"}, configured...)
-	emergency := slices.Contains(numbers, k.number)
 	marked := may && (k.marked || slices.Contains(configured, k.number))
 	strong := c.Emergency != nil && (k.marked || slices.Contains(configured, k.number))
-
-	class := ""
-	for _, r := range c.Classification {
-		if _, n, err := net.ParseCIDR(r.Sources[0]); r.Sources[0] == k.src || (err == nil && n.Contains(net.ParseIP(k.src))) {
-			class = r.Name
-		}
+	k.number = strings.TrimPrefix(k.number, "+") // no marker with it, but the same number to the rules and routes
+	emergency := slices.Contains(numbers, k.number)
+	if strings.Trim(k.number, "0123456789") != "" {
+		return "404"
 	}
-	// a trunk is known by an address no other trunk has
-	known := k.from != nil && !slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool {
-		return t.Name != k.from.Name && t.Local(c.Listen) == k.from.Local(c.Listen) && slices.ContainsFunc(t.StaticAddresses(), func(a string) bool { return slices.Contains(k.from.StaticAddresses(), a) })
-	})
+
+	class, known := origin(c, k)
 	written := func(r config.RoutingRule, n string) bool { // digit for digit
 		return strings.HasPrefix(r.Prefix, n) || strings.HasPrefix(r.Pattern, n)
 	}
@@ -234,7 +314,7 @@ func offered(t *testing.T, c config.Config, f Files, tables map[string]string, b
 			return "by location"
 		}
 	}
-	if c.Emergency != nil && (k.marked || k.number == "" || slices.Contains(c.Emergency.Numbers, k.number)) {
+	if c.Emergency != nil && (k.marked || k.number == "" || slices.Contains(c.Emergency.Numbers, readAs(k.number, c.Emergency.Numbers))) {
 		r.flags["4"] = true
 		r.route("EMERG_SRC")
 		r.flags["2"] = r.vars["esrc"] == "1"
@@ -245,7 +325,16 @@ func offered(t *testing.T, c config.Config, f Files, tables map[string]string, b
 	if r.vars["rt"] == "" {
 		return "404"
 	}
-	return r.destinations()
+	where := r.destinations()
+	if r.vars["fork"] == "1" {
+		return where
+	}
+	if strings.Contains(f["routes.cfg"], "$var(otrunk) = \""+r.vars["rt"]+"\";") {
+		r.vars["otrunk"] = r.vars["rt"]
+		r.route("NUM_OUT")
+	}
+	user, _ := r.read("$rU")
+	return where + " as " + user
 }
 
 var tableEntry = regexp.MustCompile(`\$sht\((emergsrc=>[^)]+)\) = 1;`)
@@ -253,7 +342,7 @@ var tableEntry = regexp.MustCompile(`\$sht\((emergsrc=>[^)]+)\) = 1;`)
 func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 	r := rand.New(rand.NewPCG(911, 2026)) //nolint:gosec // a fixed seed: the same configurations at every run
 	seen := map[string]int{}
-	for range 3000 {
+	for range 4000 {
 		c := randomRouting(r)
 		if c.Validate() != nil {
 			continue
@@ -270,6 +359,15 @@ func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 		for _, rt := range c.Routes {
 			tables["routes=>"+rt.Prefix] = rt.Trunk
 		}
+		// the same configuration without inbound number rules: where a marked call went before they had a say
+		plain, plainBodies := c, map[string][]string{}
+		plain.NumberRules = slices.DeleteFunc(slices.Clone(c.NumberRules), func(n config.NumberRule) bool { return n.Stage == config.NumberInbound })
+		var pf Files
+		if len(plain.NumberRules) < len(c.NumberRules) {
+			if pf, err = KamailioFor(plain, licenseWith(license.FeatureNENA, license.FeatureLoST)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		calls := []call{{src: "198.51.100.7", local: "192.0.2.10"}}
 		for i, tr := range c.Trunks {
 			for _, a := range tr.StaticAddresses() {
@@ -277,12 +375,26 @@ func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 			}
 		}
 		for _, k := range calls {
-			for _, k.number = range []string{"911", "112", "9110", "9111", "933", "15551234", "4420", ""} {
+			for _, k.number = range []string{"911", "112", "9110", "9111", "933", "444", "15551234", "4420", "", "911;phone-context=+1", "+911", "+911;x=y", "911;", "112;X=Y",
+				"911%3Bx=y", "9111;x=y", "15551234;x=y"} {
 				for _, k.marked = range []bool{false, true} {
 					want, got := expected(c, k), offered(t, c, f, tables, bodies, k)
 					if want != got {
 						text, _ := json.MarshalIndent(c, "", " ")
 						t.Fatalf("a call from %s to %q (marked %v): the script says %s, the documents %s\n%s\n%s", k.src, k.number, k.marked, got, want, text, routeOf(f["routes.cfg"], "DISPATCH"))
+					}
+					if pf != nil && k.marked && c.Emergency != nil && k.from != nil {
+						before := offered(t, plain, pf, tables, plainBodies, k)
+						if before != "404" && before != got {
+							t.Fatalf("a marked call to %q went to %s and goes to %s", k.number, before, got)
+						}
+						if before == "404" && got != "404" {
+							seen["last try"]++
+						}
+						ordinary := k
+						if ordinary.marked = false; got == "404" && offered(t, c, f, tables, bodies, ordinary) != "404" {
+							t.Fatalf("a marked call to %q from %s gets 404 and one that is not marked goes through", k.number, k.src)
+						}
 					}
 					seen[strings.Split(want, " ")[0]]++
 					seen["calls"]++
@@ -290,8 +402,8 @@ func TestEveryCallGoesWhereTheDocumentsSay(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d calls in %d configurations", seen["calls"], seen["configurations"])
-	if seen["configurations"] < 1000 || seen["404"] < 500 || seen["by"] < 500 || seen["all"] < 100 {
+	t.Logf("%d calls in %d configurations, %d by the last try", seen["calls"], seen["configurations"], seen["last try"])
+	if seen["configurations"] < 1000 || seen["404"] < 500 || seen["by"] < 500 || seen["all"] < 100 || seen["last try"] < 100 {
 		t.Errorf("the test shows little: %v", seen)
 	}
 }
