@@ -131,6 +131,11 @@ func (j *job) changeAPI(ctx context.Context, set map[string]string) error {
 			return err
 		}
 	}
+	return j.useAPIConf(ctx, s, b)
+}
+
+// useAPIConf writes the settings of the web interface and restarts it. When it does not start, the old ones come back.
+func (j *job) useAPIConf(ctx context.Context, s string, b []byte) error {
 	if err := j.writeFile(apiConf, []byte(s), 0o640, "root:osbc"); err != nil {
 		return err
 	}

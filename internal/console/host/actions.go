@@ -120,9 +120,18 @@ func init() {
 		"logdisk key show":   {do: logdiskKeyShow},
 		"logdisk key delete": {do: logdiskKeyDelete, lock: lockChange},
 
-		"audit verify":   {do: auditRead("verify")},
-		"audit segments": {do: auditRead("segments")},
-		"audit prune":    {do: auditPrune, lock: lockChange},
+		"audit verify":        {do: auditRead("verify")},
+		"audit segments":      {do: auditRead("segments")},
+		"audit anchor":        {do: auditRead("head")},
+		"audit forward-again": {do: auditForwardAgain, lock: lockChange},
+		"audit prune":         {do: auditPrune, lock: lockChange},
+
+		"audit collector set": {do: collectorSet, lock: lockChange},
+		"audit collector off": {do: collectorOff, lock: lockChange},
+
+		"logship show":        {do: logshipShow},
+		"logship install usb": {do: logshipInstall, lock: lockChange},
+		"logship off":         {do: logshipOff, lock: lockChange},
 
 		"support bundle": {do: supportBundle, lock: lockChange},
 
@@ -645,6 +654,19 @@ func auditPrune(ctx context.Context, j *job) error {
 	return j.withoutAPI(ctx, func() error {
 		return j.asService(ctx, "", 10*time.Minute, "osbc-audit", "prune", "-keep", j.args["keep"], "-yes")
 	})
+}
+
+// auditForwardAgain drops the position of the forwarder, with which it refuses a log that is not the one it knew.
+func auditForwardAgain(ctx context.Context, j *job) error {
+	const state = "/var/lib/osbc/forward.state"
+	if !j.exists(state) {
+		return errors.New("nothing was forwarded yet")
+	}
+	if err := j.withoutAPI(ctx, func() error { return os.Remove(j.path(state)) }); err != nil {
+		return err
+	}
+	j.say("The audit log is sent again from its oldest record. The collector gets records twice: their numbers tell them apart.")
+	return nil
 }
 
 // withoutAPI stops the management service, which owns the user store, the configuration and the audit log while it runs, and starts it again whatever happened.

@@ -280,6 +280,9 @@ func checkNames(s string) (string, error) {
 	return strings.Join(out, ","), nil
 }
 
+// CheckKind checks one value as the console checks an argument of that kind.
+func CheckKind(name, s string) (string, error) { return kinds[name].check(s) }
+
 var kinds = map[string]kind{
 	"service":  oneOf("a service", serviceNames(func(Service) bool { return true })...),
 	"restarts": oneOf("a service", serviceNames(func(s Service) bool { return s.Restart })...),
@@ -384,6 +387,13 @@ func checkGateway(a map[string]string) error {
 	}
 	if gw := netip.MustParseAddr(g); !p.Contains(gw) || gw == p.Addr() {
 		return errors.New("the gateway must be another address of the same network")
+	}
+	return nil
+}
+
+func checkCollector(a map[string]string) error {
+	if (a["certificate"] == "") != (a["key"] == "") {
+		return errors.New("a client certificate and its key go together")
 	}
 	return nil
 }

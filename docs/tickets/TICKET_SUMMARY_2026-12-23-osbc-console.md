@@ -29,7 +29,7 @@ Places: M = the User's Manual (chapter:line), D = docs, C = texts in the code. "
 | editing `/etc/osbc-api/osbc-api.conf` | listen address, clients | M 05:90-93 | `network web-address`, `network web-allow` |
 | `systemctl stop osbc-api; runuser -u osbc -- osbc-api user reset` | lost password of a web administrator | M 05:126-136; API 73-113 | `user reset NAME`, `user list` |
 | `osbc-logdisk /dev/sdb` | log disk | M 05:161; README | `logdisk list`, `logdisk use DISK` |
-| `cat /root/journal-verification-key` | key that proves the journal | README | `logdisk key` |
+| `cat /root/journal-verification-key`, `rm` | key that proves the journal | README | `logdisk key show`, `logdisk key delete` |
 | `osbc-audit verify`, `segments`, `prune` | audit log | M 05:179; OPERATIONS; C routes.go, auditfwd | `audit verify`, `audit segments`, `audit prune N` |
 | `nft list table inet osbc` | firewall rules | M 06:100, 14:86; CONFIG | `show firewall` |
 | `nft delete table inet osbc` | a wrong rule locked everybody out | M 06:106; C hostnet | `network web-allow`, `config rollback N`. Removing the firewall is not offered |
@@ -43,7 +43,11 @@ Places: M = the User's Manual (chapter:line), D = docs, C = texts in the code. "
 | `osbc-upgrade recover` | finish an interrupted upgrade | M 12:116; UPGRADE | `upgrade recover`, `upgrade status` |
 | copies of /etc/osbc/tls, /etc/osbc-api, /etc/osbc-ha, /etc/osbc-capture | backup | M 12:141-156 | `backup create`, `backup restore FILE` (USB, encrypted with a passphrase) |
 | `osbc-api first-config`, files under /var/lib/osbc | configuration by hand | OPERATIONS, CONFIG 486, 537 | `setup`, `config export`, `import`, `versions`, `rollback` |
-| `logship.json`, `osbc-logfwd check` | sending the journal away | M 13:104-119; MONITORING 156, 238 | web, `service restart logfwd`, `show logs logfwd` |
+| `logship.json`, `osbc-logfwd check` | sending the journal away | M 13:104-119; MONITORING 156, 238 | `logship install usb`, `logship show`, `logship off`, `show logs logfwd` |
+| `-syslog-addr ...` in `/etc/osbc-api/osbc-api.conf` | sending the audit log away | OPERATIONS | `audit collector set HOST PORT [ca FILE] [certificate FILE key FILE]`, `audit collector off` |
+| `rm /var/lib/osbc/forward.state` | the forwarding stopped at a log that was put back | OPERATIONS; C auditfwd | `audit forward-again` |
+| `osbc-audit head` | an anchor of the audit log | OPERATIONS, API | `audit anchor` |
+| `localectl`, `/etc/vconsole.conf` | the keyboard of the machine | the installer | `console keyboard list`, `console keyboard set LAYOUT` |
 | BMC credentials in /etc/osbc-ha | fencing | M 11:64 | web (Files) |
 | `osbc-api user create`, `osbc-audit keygen` | first setup | OPERATIONS | the installer, `setup` |
 | `kamcmd` | look into the signalling service | EMERGENCY:48 | `show status`, `net sip-check`; direct access is not offered |
@@ -65,8 +69,28 @@ Commands of branches that merge later have their place in the table: `ha takeove
 
 ## Work Implemented
 
-In progress.
+- **The console** (`cmd/osbc-console`, `internal/console`): the login shell of osbcadmin and the forced command of every SSH key. It has no rights, starts no program, parses a line into a command of the fixed table with typed arguments, and asks the root helper over a local socket. A signal or a crash ends the login.
+- **The root helper** (`cmd/osbc-console-helper`, `internal/console/host`): one process for one command, started by systemd from `osbc-console.socket`. Its own table, its own check of every argument, programs by fixed paths with arguments made here. Who the caller is and what they may do is looked up for each command, and every five seconds for one that runs. Why a socket and not sudo or a setuid program: the caller hands over a checked document and nothing else, no environment, no descriptors, no terminal, no working folder.
+- **Audit**: every command goes through a spool into the audit log of the product, also while the management service is down (`internal/console/spool`).
+- **Network tools** (`internal/console/nettool`), written for this product and run as a user whose one right is raw packets: ping, trace-route, lookup, port check (TCP, UDP, TLS), scan, SIP check, capture without media.
+- **Configuration and maintenance without the management service**: `osbc-api config ...`, `osbc-maint quiesce`; backup with a passphrase; collectors of the audit log and the journal; keyboard; the address on the screen above the login.
+- **SSH keys of the users**: own parser (`internal/sshkey`), store beside the users, API, `osbc-cli`, the pages Users and tokens and Account, copy to the standby in a message of its own. One SSH account and one file of keys that root writes, each key with its forced command: no account of the system for a user, no program that sshd asks at a login, and it works when the management service is down.
+- **The system is closed** (`internal/console/host/lockdown.go`, the package `osbc`, image, ISO): no sudo, no cloud-init, no setuid program that helps, locked accounts, no emergency shell, no debug shell, locked boot menu, Ctrl-Alt-Del and SysRq without effect, a guest agent that runs nothing. An upgraded SBC keeps its keys and is closed only after the console was seen to answer; what was changed is kept so that an older release gets its login back.
+- **First start of the image** (`internal/console/seed`): host name, address, name servers and SSH keys from the drive of the hypervisor, by a strict reader.
+- **Test images**: `OSBC_TEST_ACCESS=1`, `-test` in the name, a text at login and in `show status`; `check-appliance.sh` and the ISO build refuse one as a release.
+- **Texts**: alarms, errors, pages, OPERATIONS, INSTALL, UPGRADE, README of the appliance and the other documents name the commands of the console; new: [CONSOLE.md](../CONSOLE.md). For the User's Manual the inventory above is the table old to new; chapter 3 also needs the new sentence of the installer about the SSH key.
+- Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
 
 ## Testing Needed
 
-In progress.
+Done here: unit tests of every part, among them attempts to break out (metacharacters, options, control characters, NUL, very long lines, command strings of ssh, environment, links, hostile media, answers with terminal codes, forged records, keys with options), formatting, vet, lint, shellcheck. **Nothing was run on a real system yet.** To do:
+
+1. Build the image and the ISO, `check-appliance.sh` on both; the same for a test image, and that each release check refuses it.
+2. In a VM, BIOS and UEFI: login on the screen, the serial line and SSH; `ssh host COMMAND`, `scp`, `sftp`, `-L`, `-R`, `-D`, `-A`, `-X`, `-w`; SELinux enforcing with no denial (the console as a login shell and the helper are the parts to watch).
+3. The boot: edit the menu, a damaged root file system, a unit that fails, Ctrl-Alt-Del, SysRq, `init=/bin/bash`.
+4. Installation from the ISO, no shell on any terminal; the first start of the qcow2 on Proxmox with a cloud-init drive, also with `runcmd` and users in it; `setup`.
+5. Upgrade of an SBC of the release before this one: keys taken over, sudo and shell gone; a forced failure and its rollback; back to the older release with its shell; an SBC whose osbcadmin has no key.
+6. Every command once on a single SBC and on a pair, with the management service stopped too; the audit log of each.
+7. Network tools while calls run: load, ping, scan and capture at their limits, no lost packet of a call.
+8. SSH keys of users: each role, deleted user, removed key, lowered role during a session; the pair, with a standby of the older release; the dialog in a browser (keyboard and screen reader too).
+9. Backup on a USB stick, reinstallation, restore.

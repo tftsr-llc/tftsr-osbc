@@ -556,7 +556,7 @@ func (s *Server) auditList(c *Call) (any, error) {
 	rs, err := audit.Read(s.deps.AuditDir, s.deps.AuditKey, limit)
 	if err != nil {
 		s.deps.Logf("api: reading the audit log: %v", err)
-		return nil, errf(http.StatusInternalServerError, "audit_unreadable", "the audit log does not verify, see osbc-audit verify")
+		return nil, errf(http.StatusInternalServerError, "audit_unreadable", "the audit log does not verify: audit verify in the console of the SBC says where")
 	}
 	return AuditResponse{Records: rs}, nil
 }

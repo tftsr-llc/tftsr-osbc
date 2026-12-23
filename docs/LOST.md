@@ -62,7 +62,7 @@ resolve cannot block an unrelated change. A change that concerns only the sideca
 - `osbc-lost check` loads the configuration and TLS files. `osbc-lost dropin` prints the unit drop-in that adds the LoST servers' addresses (and, for a server
   written as a name, the name servers of `/etc/resolv.conf`) to `IPAddressAllow`; `osbc-lost-setup.service` writes it to
   `/etc/systemd/system/osbc-lost.service.d/10-servers.conf`. Addresses of a name are those at that moment: when its DNS answer changes, run
-  `systemctl restart osbc-lost-setup`, or write the servers as IP addresses. Without the drop-in no server can be reached.
+  commit the configuration again or restart the SBC, or write the servers as IP addresses. Without the drop-in no server can be reached.
 
 ### Request
 

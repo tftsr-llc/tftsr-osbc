@@ -757,6 +757,20 @@ func TestTheAddressOfTheWebInterface(t *testing.T) {
 	}
 }
 
+func TestTheForwardingOfTheAuditLogStartsAgain(t *testing.T) {
+	m := newMachine(t)
+	if out, code := m.line(t, "audit forward-again confirm"); code == 0 {
+		t.Fatal(out)
+	}
+	m.put(t, "/var/lib/osbc/forward.state", "{}")
+	if out, code := m.line(t, "audit forward-again confirm"); code != 0 || len(m.ran("systemctl")) != 2 {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(filepath.Join(m.Root, "var/lib/osbc/forward.state")); err == nil {
+		t.Fatal("the position is there still")
+	}
+}
+
 func TestTheKeyboard(t *testing.T) {
 	m := newMachine(t)
 	m.put(t, keymapDir+"/xkb/de.map.gz", "")

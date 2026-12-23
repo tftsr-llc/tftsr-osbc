@@ -1,0 +1,187 @@
+# The console of the SBC
+
+An SBC is a closed system. Its one login, `osbcadmin`, on the screen of the machine, on a serial line and over SSH, gives **the commands on this page and nothing else**. There is no Linux shell, no `sudo` and no root, for anybody. The operating system and the services below the SBC (Kamailio, rtpengine and the others) are not open to direct access. A system that is damaged beyond these commands is installed again from the ISO, and its configuration comes back from a backup.
+
+```
+ssh osbcadmin@192.0.2.10
+osbc> show status
+osbc> help net
+osbc> net sip-check trunk carrier-a
+```
+
+`help` lists the commands of your role, `help GROUP` or `help COMMAND` says more, and Tab completes a word. A command can be given with `ssh` too, and its output saved on your own computer:
+
+```
+ssh osbcadmin@192.0.2.10 config export screen > sbc.json
+```
+
+A command that ends calls or cuts a connection says what it does and asks first. In a line for `ssh`, write the word `confirm` at its end instead. Passwords and passphrases are asked for and never part of a line. A login at whose prompt nobody types for 15 minutes ends. Commands that show or measure something end with Ctrl-C and with the login; one that changes something goes on to its end, also when the connection breaks.
+
+## Who may log in
+
+- **`osbcadmin`**: on the screen and the serial line with its password, over SSH with a key only. It has the rights of an administrator. The installer sets its password and its first key; `console password` and `console key add` change them.
+- **The users of the web interface**: each can have up to five SSH keys. An administrator adds them on the page Users and tokens (or with `osbc-cli user key add NAME FILE`); everybody can change their own on the page Account, after typing their password again. With such a key the person logs in as `osbcadmin@SBC` **and is themselves**: they have the permissions of their role, and the audit log has their name. Give every person their own key, and use the one of `osbcadmin` for repair only.
+
+Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (`sk-`). Options, certificates and private keys are refused. A key belongs to one user. A user has to have changed their first password before their key works. When a user is deleted, their key removed or their role lowered, new logins see it within seconds, a login that is open loses the right at its next command, and a command that runs is ended. A password that an administrator reset takes the keys of that user with it. Users of single sign-on cannot have a key, because their account ends elsewhere and the SBC would not know. The keys work when the web interface is down. On a pair they are copied from the active node to the standby with the users; a standby of an earlier release does not know them and goes on without them.
+
+## The commands
+
+"Asks" says that the command wants a confirmation. The role is the lowest one of the web interface that may use it; `osbcadmin` is an administrator.
+
+| Command | What it does | Roles | Asks |
+|---|---|---|---|
+| `help` | the commands; help GROUP or help COMMAND shows more | everybody |  |
+| `exit` | end the login | everybody |  |
+| `setup` | set up an SBC that was started from the virtual machine image and has no configuration yet | admin |  |
+| `show status` | the state of the SBC: release, role, services, calls, disk, clock | everybody |  |
+| `show services` | every service and its state | everybody |  |
+| `show logs SERVICE [lines LINES] [since MOMENT] [until MOMENT] [follow]` | the log of a service; follow shows new lines until Ctrl-C | admin |  |
+| `show version` | the release | everybody |  |
+| `show links` | the network links | everybody |  |
+| `show addresses` | the addresses of the links | everybody |  |
+| `show routes` | the routes | everybody |  |
+| `show ports` | the ports the SBC listens on | everybody |  |
+| `show firewall` | the firewall rules that are loaded | everybody |  |
+| `show disk` | the room on the disks | everybody |  |
+| `show media` | the USB media and discs the SBC sees | admin |  |
+| `show notices [of NOTICE] [file NOTICE]` | the licenses and notices of the open source software in this product, and where its source is offered | everybody |  |
+| `service restart SERVICE` | restart a service | admin | yes |
+| `maintenance status` | whether the SBC takes calls | everybody |  |
+| `maintenance quiesce [answer CODE]` | refuse new calls and let the ones that are up go on (drain) | admin | yes |
+| `maintenance resume` | take calls again | admin |  |
+| `upgrade status` | the release that runs, and what the last upgrade did | everybody |  |
+| `upgrade verify usb` | check the release on the USB medium or disc; changes nothing | admin |  |
+| `upgrade verify upload` | check the release that was uploaded in the web interface; changes nothing | admin |  |
+| `upgrade apply usb` | install the release from the USB medium or disc | admin | yes |
+| `upgrade apply upload` | install the release that was uploaded in the web interface | admin | yes |
+| `upgrade recover` | finish or take back an upgrade that was interrupted | admin | yes |
+| `license show` | the license and what it allows | everybody |  |
+| `license host-id` | the id a license is made for | everybody |  |
+| `license install paste` | put a license in place: paste the text of the file | admin |  |
+| `license install usb FILE` | put a license in place from a USB medium | admin |  |
+| `ha status` | the role of this node and what it knows of the other one | everybody |  |
+| `ha switchover` | hand the active role to the other node | admin | yes |
+| `ha takeover` | make this node active when the other one is dead and cannot be powered off by the SBC | admin | yes |
+| `ha key create` | make a new key of the pair on this node | admin | yes |
+| `ha key show` | show the key of the pair once, to enter it on the other node | admin | yes |
+| `ha key enter` | enter the key that the other node shows | admin |  |
+| `ha leave` | stop the pair service of this node, so that it stays off | admin | yes |
+| `ha join` | start the pair service of this node again | admin |  |
+| `certificate show` | the certificate of the web interface, as text to import in a browser or in osbc-cli | everybody |  |
+| `certificate check` | whether the certificate fits its key, its names and the date | everybody |  |
+| `certificate request [names NAMES]` | make a request for your certificate authority | admin |  |
+| `certificate self-signed [names NAMES]` | make a certificate signed by itself and use it | admin | yes |
+| `certificate install paste` | use a certificate: paste its text and the text of its issuers (its key stays the one of the request) | admin | yes |
+| `certificate install usb CERTIFICATE [key FILE]` | use a certificate, and its key, from a USB medium | admin | yes |
+| `user list` | the users of the web interface | admin | yes |
+| `user reset USER` | give a user a new password when nobody can log in to do it | admin | yes |
+| `config versions` | the configurations this SBC had | everybody |  |
+| `config export screen` | show the configuration as a document (no secrets are in it); ssh osbcadmin@SBC config export screen > FILE saves it | everybody |  |
+| `config export usb` | write the configuration to a USB medium | admin |  |
+| `config import paste [host-settings]` | put a configuration into force; host-settings takes the addresses of the document too | admin | yes |
+| `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
+| `config rollback VERSION` | go back to an earlier configuration, its network too | admin | yes |
+| `backup create` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase | admin |  |
+| `backup restore FILE [host-settings]` | put a backup back on a system that was installed again; host-settings takes the addresses of the backup too | admin | yes |
+| `network revert` | take back a change of the network that waits for its confirmation | admin | yes |
+| `network set-address LINK ADDRESS [gateway ADDRESS]` | change the address of the management link | admin | yes |
+| `network web-address ADDRESS [port PORT]` | the address and port the web interface listens on | admin | yes |
+| `network web-allow SOURCES` | the networks that may open the web interface and SSH | admin | yes |
+| `net ping HOST [count COUNT] [link LINK]` | send echo requests to a host | operator, admin |  |
+| `net trace-route HOST [link LINK]` | show the routers on the way to a host | operator, admin |  |
+| `net lookup NAME [type RECORD] [server ADDRESS] [link LINK]` | ask the name servers (DNS) | operator, admin |  |
+| `net port-check HOST PORT [udp] [tls] [sip] [link LINK]` | see whether a port of a host answers (TCP; udp, or tls with its certificate) | operator, admin |  |
+| `net sip-check trunk TRUNK` | send one SIP OPTIONS to a trunk of the configuration | operator, admin |  |
+| `net sip-check host HOST [port PORT] [transport TRANSPORT] [link LINK]` | send one SIP OPTIONS to a host (UDP unless told otherwise) | operator, admin |  |
+| `net scan TARGET PORTS [udp] [link LINK]` | see which ports of a host or a small network answer | admin | yes |
+| `net capture LINK [host ADDRESS] [port PORT] [protocol PROTOCOL] [seconds SECONDS] [save]` | show the packets of a link: headers and SIP, never the audio or a key; save keeps a file | admin |  |
+| `net capture-list` | the captures that were saved (each is deleted after 24 hours) | admin |  |
+| `net capture-export FILE` | copy a saved capture to a USB medium | admin |  |
+| `net capture-delete FILE` | delete a saved capture | admin |  |
+| `time show` | the clock and its time servers (which are fixed by the license) | everybody |  |
+| `time sync` | set the clock from the time servers at once | admin | yes |
+| `time set TIME` | set the clock by hand (UTC), when no time server can be reached | admin | yes |
+| `logdisk list` | the disks, and which one holds the logs | admin |  |
+| `logdisk use DISK` | put the logs on a disk of their own | admin | yes |
+| `logdisk key show` | show the key that proves that the journal was not changed, to keep it elsewhere | admin | yes |
+| `logdisk key delete` | delete that key from the SBC, once it is kept elsewhere | admin | yes |
+| `audit verify` | check that the audit log was not changed | auditor, admin |  |
+| `audit segments` | the files of the audit log | auditor, admin |  |
+| `audit anchor` | the number and the mark of the newest record: kept elsewhere, they show later that the log was not put back | auditor, admin |  |
+| `audit forward-again` | send the audit log to its collector from the oldest record on, after the forwarding stopped because the log was put back or replaced | admin | yes |
+| `audit prune KEEP` | delete the oldest files of the audit log and keep this many | admin | yes |
+| `audit collector set HOST PORT [ca FILE] [certificate FILE] [key FILE]` | send every audit record to a syslog collector over TLS; the files of its authority and of a client certificate come from a USB medium | admin | yes |
+| `audit collector off` | stop sending the audit log to a collector | admin | yes |
+| `logship show` | where the logs are sent | admin |  |
+| `logship install usb` | send the logs to a collector: takes logship.json and the files it names from a USB medium | admin | yes |
+| `logship off` | stop sending the logs, and delete the settings and the secret of the collector | admin | yes |
+| `support bundle` | write the state, the logs and the configuration to a USB medium, without passwords and keys | admin |  |
+| `console password` | change the password of osbcadmin on the local console | admin |  |
+| `console keyboard list` | the keyboard layouts there are, and the one in use | admin |  |
+| `console keyboard set LAYOUT` | change the layout of the keyboard of this machine | admin | yes |
+| `console key list` | the SSH keys of osbcadmin | admin |  |
+| `console key add` | add an SSH key of osbcadmin: paste one public key | admin |  |
+| `console key remove NUMBER` | remove an SSH key of osbcadmin | admin | yes |
+| `restart` | restart the SBC | admin | yes |
+| `poweroff` | power the SBC off | admin | yes |
+
+`support bundle` has its place, but this release has no bundle yet.
+
+## When something is wrong
+
+| What happened | What to do |
+|---|---|
+| The web interface cannot be opened | `show status`, `show services`, `show logs api`; `service restart api`; `show addresses`, `network web-address`, `network web-allow`; `certificate check` |
+| A change of the network cut the connection | on the screen of the machine: `network revert`, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
+| Nobody knows the password of an administrator | `user list`, `user reset NAME` |
+| New calls are refused | `maintenance status`, `maintenance resume` |
+| A trunk does not answer | `net ping`, `net sip-check trunk NAME`, `net port-check HOST PORT`, `net capture LINK host ADDRESS` |
+| An upgrade was interrupted | `upgrade status`, `upgrade recover` |
+| The system is damaged | install it again from the ISO, then `backup restore FILE` |
+
+## Media
+
+A USB medium has a FAT file system, and its files are in the top folder. The console finds it, mounts it without the right to run anything on it, follows no link, and unmounts it after the command. With two media in the machine it asks you to take one out. An upgrade can also come from a DVD or from the virtual drive of the machine.
+
+**A backup** has the running configuration, the certificates and keys of the trunks, the passwords the SBC uses (BMC, directory, collectors), the key of the pair and the license, encrypted with your passphrase (AES-256-GCM, key by PBKDF2). Without the passphrase nobody can open it, and neither can we. It does not have the users of the web interface, the certificate of the web interface, the collector of the audit log, the call history and the audit log.
+
+## Network tools
+
+They do one thing each, are part of this product and start no other program. All leave by the link you name (`link NAME`), end with Ctrl-C, run one at a time and at a low priority, and are written into the audit log with their target.
+
+- **A scan can alarm the security systems of the network it goes to, and of networks between.** Ask before you scan a network that is not yours.
+- `net scan` connects by TCP and nothing more: at most 256 addresses, 1024 ports and 4096 connections in a run, 32 at a time and 100 in a second.
+- UDP (`udp`) sends one real request where the port has a known protocol (SIP, DNS, NTP) and a tiny datagram elsewhere, and once more when nothing came. **answers**: a reply came. **closed**: the host said so. **no answer: open, filtered or lost**: nobody can tell which. SNMP and syslog do not answer strangers. Hosts limit how often they say "closed", so a UDP scan sends about one datagram a second, to at most 32 ports in 256 requests; it says beforehand how long it can take. A UDP datagram to a port that could have the audio of a call with one of the SBC's own peers is refused.
+- `net sip-check` sends one SIP OPTIONS and shows the answer, its time, and for TLS the check of the certificate. For a trunk it uses the service address that the SBC uses, and shows what the SBC's own probes know of it. It leaves from a port of its own, not from the SIP port of the SBC: a far end that filters by port can answer differently.
+- `net capture` shows headers and SIP (with SDP, without the keys in it). **Audio and other media are cut off and cannot be captured**, and neither can the keys of TLS or SRTP. At most 10 minutes and 32 MB. With `save` a file is kept for a day; `net capture-export` copies it to a USB medium. It has the numbers and addresses of callers: treat it like a call record.
+
+## The audit log
+
+Every command is in the audit log of the SBC (page Audit log, `audit verify`) with the person, the address they came from or the word console, the time and the result; a refused command and a line that is no command too, without what was typed. Passwords, passphrases, keys and pasted texts are never in it. When a record cannot be written (a full disk, say), a command that asks for a confirmation, a password or a pasted text is not carried out, except the ones that repair an SBC: `service restart`, `maintenance resume`, `upgrade recover`, `ha switchover`, `ha takeover`, `config rollback`, the `network` commands, the time, `restart` and `poweroff`.
+
+## A virtual machine from the disk image
+
+The image has no address and no configuration. At its first start it takes the host name, the address, the name servers and the SSH keys of `osbcadmin` from the cloud-init drive of the hypervisor (label `cidata`), and nothing else: commands, users, passwords and files of that drive are ignored. Log in with the key (`ssh -t`) or, once it has a password, on the screen, and type `setup`: it asks the questions of the installer and restarts the SBC.
+
+## What closes the system
+
+- The login shell of `osbcadmin` is the console itself. It starts no program. Each command goes over a local socket to a helper that runs as root, knows a fixed table, checks every argument again and starts programs by fixed paths with arguments of its own; nothing is ever put together as text for a shell.
+- SSH takes the user `osbcadmin` only, by key only. Each key is tied to the console. Copying files, forwarding of ports, agent, X11 and tunnels, variables and personal settings are off.
+- `sudo` and cloud-init are not in the image, and no program is left that gives the rights of another user. Root and every service account are locked and have no shell.
+- A start that fails shows a text and starts again after a minute; there is no rescue or emergency shell. The boot menu starts the SBC and cannot be edited. Ctrl-Alt-Del and the magic keys of the kernel do nothing.
+- The guest agent of the hypervisor can shut the machine down and ask for its state, and cannot run commands or read files.
+- An SBC that is upgraded from a release with a shell is closed at the end of the upgrade ([UPGRADE.md](UPGRADE.md#built-from-the-console)). What somebody did as root before then stays (a program, a service of their own): install the SBC again when you need to be certain.
+
+### What this cannot stop
+
+**Whoever has the disk or the hypervisor has the system.** The disk is not encrypted and Secure Boot is off, so somebody who can open the machine, start it from another medium, or read the virtual disk can read and change everything on it, the keys too. Protect the room, the remote console (BMC) and the hypervisor, and set a password for the firmware and its boot order.
+
+What would close this, and is **not built**: a disk encrypted with a key in the TPM of the machine (LUKS2, bound to the measured start), and Secure Boot with a kernel module of the media relay that is signed. Both need a decision about machines without a TPM, about recovery when the board is changed, and about who keeps the signing key.
+
+### Test images
+
+The tests of this product need root. An image that was built with `OSBC_TEST_ACCESS=1` has `-test` in its name, says at every login and in `show status` that root can log in, cannot be signed as a release, and must never carry real calls.
+
+## Licenses
+
+The SBC contains open source software (Kamailio, rtpengine, Rocky Linux and others). `show notices` lists it with its licenses, `show notices of NAME` shows a license text, and `show version` names the address where the source is offered. That the login is closed takes nothing away from those licenses.

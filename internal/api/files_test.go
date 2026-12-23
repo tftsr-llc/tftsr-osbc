@@ -473,7 +473,7 @@ func TestTheFilesOfTheServiceItselfAreRefusedWithAReason(t *testing.T) {
 			if m == "PUT" {
 				b = body
 			}
-			if r := h.do(m, "/v1/files/channels/"+n, tok, b); r.status != 400 || !strings.Contains(string(r.body), "on the host") {
+			if r := h.do(m, "/v1/files/channels/"+n, tok, b); r.status != 400 || !strings.Contains(string(r.body), "in the console") {
 				t.Errorf("%s %s: %d %s", m, n, r.status, r.body)
 			}
 		}

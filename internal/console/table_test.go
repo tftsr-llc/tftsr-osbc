@@ -3,6 +3,7 @@
 package console
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestRoles(t *testing.T) {
 	}
 	auditor := may(auth.RoleAuditor)
 	for _, c := range auditor {
-		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "certificate show", "audit verify", "audit segments"}, c) {
+		if !slices.Contains([]string{"help", "exit", "show version", "show notices", "maintenance status", "certificate show", "audit verify", "audit segments", "audit anchor"}, c) {
 			t.Errorf("an auditor may use %s", c)
 		}
 	}
@@ -93,5 +94,39 @@ func TestComplete(t *testing.T) {
 	}
 	if _, got := Complete("power", auth.RoleViewer); len(got) != 0 {
 		t.Errorf("a viewer is offered %v", got)
+	}
+}
+
+// The table in the document is the one of the program, line by line.
+func TestTheDocumentHasEveryCommand(t *testing.T) {
+	b, err := os.ReadFile("../../docs/CONSOLE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, c := range Table {
+		role := "viewer"
+		for _, r := range []auth.Role{auth.RoleViewer, auth.RoleAuditor, auth.RoleOperator, auth.RoleAdmin} {
+			if role = string(r); c.Allowed(r) {
+				break
+			}
+		}
+		if c.Allowed(auth.RoleViewer) {
+			role = "everybody"
+		} else if c.Allowed(auth.RoleAuditor) && c.Allowed(auth.RoleOperator) {
+			role = "auditor, operator, admin"
+		} else if c.Allowed(auth.RoleAuditor) {
+			role = "auditor, admin"
+		} else if c.Allowed(auth.RoleOperator) {
+			role = "operator, admin"
+		}
+		ask := ""
+		if c.Warning != "" {
+			ask = "yes"
+		}
+		want = append(want, "| `"+c.Usage()+"` | "+c.Help+" | "+role+" | "+ask+" |")
+	}
+	if !strings.Contains(string(b), strings.Join(want, "\n")+"\n") {
+		t.Errorf("docs/CONSOLE.md does not have this table of commands:\n%s", strings.Join(want, "\n"))
 	}
 }

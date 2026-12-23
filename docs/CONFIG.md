@@ -230,7 +230,7 @@ the call's peers and are not classified again.
 ## Installing the generated files (`osbc-render`)
 
 ```sh
-osbc-render -config /etc/osbc/osbc.json -root /          # install
+osbc-render -config /etc/osbc/osbc.json -root /          # install (a development host: on an SBC a commit does this)
 osbc-render -config osbc.json -root / -dry-run            # validate and list, write nothing
 kamailio -M 32 -c -f /etc/kamailio/kamailio.cfg && systemctl restart kamailio   # calls up lose their signalling
 ```
@@ -483,7 +483,7 @@ Proxmox has no Redfish service of its own, so a small emulator sits between the 
 
 1. Run the emulator on a host in the management network, not on either SBC. Give it a Proxmox API token that may only power the peer's VM (`VM.PowerMgmt` on that VM) and a Redfish user and password of its own for the SBCs. Serve it on HTTPS with a certificate that names the emulator's IP address, signed by a CA you control.
 2. Find the id and UUID: `curl --cacert ca.pem -u fence https://<emulator>/redfish/v1/Systems` lists the systems; then `curl --cacert ca.pem -u fence https://<emulator>/redfish/v1/Systems/<id>` and note `UUID` (lower case it). For a Proxmox VM this is normally the SMBIOS UUID of the VM (`qm config <vmid>` shows it as `smbios1: uuid=...`). Use the UUID the endpoint reports, since that is what the fence compares.
-3. On each node, as root: put the password alone in `/etc/osbc-ha/redfish.cred` (`install -m 0600 -o root -g root /dev/null`, then write it; the folder is mode 0700) and the CA certificate in `/etc/osbc-ha/redfish-ca.pem` (mode 0644 or 0600). On the node that fences the other, `system_id` and `system_uuid` are those of the other node's VM: each node's configuration names its peer.
+3. On each node, in the web interface: upload the password alone as `/etc/osbc-ha/redfish.cred` and the CA certificate as `/etc/osbc-ha/redfish-ca.pem` (the buttons beside the fields of the fence). On the node that fences the other, `system_id` and `system_uuid` are those of the other node's VM: each node's configuration names its peer.
 4. Set the section, on each node, with the peer's values:
 
 ```json
@@ -534,7 +534,7 @@ pveum acl modify /vms/101 --tokens 'fence@pve!osbc' --roles OsbcFence
 
    The third command prints the token secret once: put it alone in the credentials file. `VM.PowerMgmt` is the right to stop the VM and `VM.Audit` the right to read its configuration and status, both on `/vms/101` only. Give each node of the pair a token that reaches only its peer's VM (the VM id differs on each side), and nothing on `/` or on any other VM. Check it: `pveum user token permissions fence@pve osbc --path /vms/101`.
 2. Find the VM's SMBIOS UUID: `qm config 101 | grep smbios1` shows `smbios1: uuid=...`. A VM made without a fixed one gets one when it is created; copy it in lower case as `system_uuid`.
-3. On each node, as root: put the secret alone in `/etc/osbc-ha/pve.cred` (`install -m 0600 -o root -g root /dev/null /etc/osbc-ha/pve.cred`, then write it; the folder is mode 0700) and the CA certificate in `/etc/osbc-ha/pve-ca.pem` (mode 0644 or 0600). Each node's configuration names its peer: `node`, `vmid` and `system_uuid` are those of the other node's VM.
+3. On each node, in the web interface: upload the secret alone as `/etc/osbc-ha/pve.cred` and the CA certificate as `/etc/osbc-ha/pve-ca.pem` (the buttons beside the fields of the fence). Each node's configuration names its peer: `node`, `vmid` and `system_uuid` are those of the other node's VM.
 4. Set the section, on each node, with the peer's values:
 
 ```json
@@ -649,4 +649,4 @@ section, must keep importing); a document of a newer version is refused. Every s
 document holds no secret; the private keys, API tokens and the license file are not part of it and are moved by hand until an encrypted bundle exists.
 The sections `listen` and `rtpengine` are host-bound and are not taken by an import unless asked.
 
-**Logging.** The media relay logs warnings and errors only (`log-level = 4` in the packaged `rtpengine.conf`): at the default level it wrote a line for every call event, thousands a second at 6,000 calls, and the journal discarded most of them. The appliance keeps its journal on disk (`/usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf`): at most 1 GB, always leaving 2 GB of the disk free, kept 30 days (`logging.retention_days` changes that, see above), and a burst of 20,000 messages per 30 seconds per service (journald raises this with the free disk space) before any is dropped. Only root reads the journal: `sudo journalctl` (see `docs/OPERATIONS.md`). The journal of an appliance upgraded from an earlier image stays in memory until the next boot after the new image is installed. A relay's own call lines are no longer in the journal: the signalling log and the dialog list (`osbc-sigstatus`) are the record of a call. A drive of its own for the journal (longer retention) and the sealing of the journal are described in `packaging/appliance/README.md`: `osbc-logdisk`, `osbc-journal-seal`.
+**Logging.** The media relay logs warnings and errors only (`log-level = 4` in the packaged `rtpengine.conf`): at the default level it wrote a line for every call event, thousands a second at 6,000 calls, and the journal discarded most of them. The appliance keeps its journal on disk (`/usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf`): at most 1 GB, always leaving 2 GB of the disk free, kept 30 days (`logging.retention_days` changes that, see above), and a burst of 20,000 messages per 30 seconds per service (journald raises this with the free disk space) before any is dropped. Administrators read it with `show logs` in the console (`docs/CONSOLE.md`). The journal of an appliance upgraded from an earlier image stays in memory until the next boot after the new image is installed. A relay's own call lines are no longer in the journal: the signalling log and the dialog list (`osbc-sigstatus`) are the record of a call. A drive of its own for the journal (longer retention) and the sealing of the journal are described in `packaging/appliance/README.md`: `osbc-logdisk`, `osbc-journal-seal`.

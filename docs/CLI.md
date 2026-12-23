@@ -49,6 +49,7 @@ osbc# login alice                (asks for the password without showing it)
 | `show users` / `show tokens` | the users and the API tokens | `users.manage` |
 | `show alarms [HISTORY]` / `alarm ack NUMBER` | the active alarms and the newest cleared ones / say you have seen an alarm (it stays active until its condition goes); `show status` counts them by severity | `status.read` / `alarms.ack` |
 | `show audit [COUNT]` / `show audit verify` | the newest audit records / check the whole log | `audit.read` |
+| `user key list NAME`, `user key add NAME FILE [LABEL]`, `user key remove NAME FINGERPRINT` | the SSH keys with which a user opens the [console](CONSOLE.md) of the SBC; FILE is the public key (`.pub`), a private key is refused before anything is sent; your own password is asked for when it is your own account | your own, or `users.manage` |
 | `user create NAME ROLE`, `user role NAME ROLE`, `user reset NAME`, `user delete NAME` | manage users (the first password is asked twice) | `users.manage` |
 | `token create NAME ROLE HOURS`, `token revoke ID` | API tokens | `users.manage` |
 | `password` | change your own password (the session is renewed) | any |

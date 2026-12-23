@@ -60,7 +60,7 @@ var Groups = []struct{ Name, What string }{
 	{"show", "what the SBC is and does"}, {"service", "restart a service"}, {"maintenance", "refuse new calls, take calls again"}, {"upgrade", "a new release"},
 	{"license", "the license"}, {"ha", "the pair of nodes"}, {"certificate", "the certificate of the web interface"}, {"user", "the users of the web interface"},
 	{"config", "the configuration of the SBC"}, {"backup", "an encrypted backup on a USB medium"}, {"network", "repair when the web interface cannot be reached"},
-	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"},
+	{"net", "network tools"}, {"time", "the clock"}, {"logdisk", "a disk of its own for the logs"}, {"audit", "the audit log"}, {"logship", "the logs of the system to a collector (OpenTelemetry)"},
 	{"support", "a bundle for the support"}, {"console", "the password, the SSH keys and the keyboard of osbcadmin"},
 }
 
@@ -164,7 +164,16 @@ var Table = []*Command{
 
 	{Name: "audit verify", Help: "check that the audit log was not changed", Perm: auth.PermAuditRead},
 	{Name: "audit segments", Help: "the files of the audit log", Perm: auth.PermAuditRead},
+	{Name: "audit anchor", Help: "the number and the mark of the newest record: kept elsewhere, they show later that the log was not put back", Perm: auth.PermAuditRead},
+	{Name: "audit forward-again", Help: "send the audit log to its collector from the oldest record on, after the forwarding stopped because the log was put back or replaced", Perm: adminOnly, Warning: "Use audit verify first: the forwarding stops when somebody changed the log. The web interface is stopped for a few seconds."},
 	{Name: "audit prune", Params: ps(p("keep", "segments")), Help: "delete the oldest files of the audit log and keep this many", Perm: adminOnly, Warning: "The oldest records are deleted for good, and the web interface is stopped for a few seconds."},
+
+	{Name: "audit collector set", Params: ps(p("host", "host"), p("port", "port"), o("ca", "file"), o("certificate", "file"), o("key", "file")), Help: "send every audit record to a syslog collector over TLS; the files of its authority and of a client certificate come from a USB medium", Perm: adminOnly, Warning: "The web interface restarts.", Check: checkCollector},
+	{Name: "audit collector off", Help: "stop sending the audit log to a collector", Perm: adminOnly, Warning: "The web interface restarts."},
+
+	{Name: "logship show", Help: "where the logs are sent", Perm: adminOnly},
+	{Name: "logship install usb", Help: "send the logs to a collector: takes logship.json and the files it names from a USB medium", Perm: adminOnly, Warning: "The logs can hold numbers and addresses of callers. Send them only to a collector of yours."},
+	{Name: "logship off", Help: "stop sending the logs, and delete the settings and the secret of the collector", Perm: adminOnly, Warning: "The logs stay on this SBC only."},
 
 	{Name: "support bundle", Help: "write the state, the logs and the configuration to a USB medium, without passwords and keys", Perm: adminOnly},
 

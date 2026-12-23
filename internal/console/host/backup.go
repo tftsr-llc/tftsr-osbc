@@ -42,10 +42,11 @@ var saved = []struct {
 	skip       []string
 }{
 	{"/etc/osbc/tls", "root:kamailio", 0o640, nil},
-	{"/etc/osbc-api", "root:osbc", 0o640, []string{"osbc-api.conf", "api.crt", "api.key"}},
+	{"/etc/osbc-api", "root:osbc", 0o640, []string{"osbc-api.conf", "api.crt", "api.key", "audit-collector-ca.pem", "audit-collector.crt", "audit-collector.key"}},
 	{"/etc/osbc-api/sso", "root:osbc", 0o640, nil},
 	{"/etc/osbc-capture", "", 0o600, nil},
 	{"/etc/osbc-ha", "osbc-ha:osbc-ha", 0o600, nil},
+	{"/etc/osbc-logfwd", "osbc-logfwd:osbc-logfwd", 0o600, nil},
 	{"/etc/osbc-license", "", 0o644, nil},
 }
 

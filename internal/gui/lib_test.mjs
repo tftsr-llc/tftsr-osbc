@@ -272,7 +272,7 @@ test('what stands in the way of an upgrade is said before anyone starts one', ()
 
 test('the steps name the tool, and never a remote trigger', () => {
   const all = UPGRADE_STEPS.join('\n');
-  assert.match(all, /osbc-upgrade apply/);
+  assert.match(all, /upgrade apply usb/);
   assert.match(all, /standby/);
   assert.ok(UPGRADE_STEPS.length >= 5);
 });

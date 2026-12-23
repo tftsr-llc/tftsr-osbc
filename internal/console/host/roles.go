@@ -26,7 +26,7 @@ func AsAPI(ctx context.Context, what string, out io.Writer) error {
 		s := &upgradeweb.Stager{Dir: uploadSpool}
 		m, err := s.Medium()
 		if err != nil {
-			return errors.New("no release was uploaded: use the page Maintenance of the web interface, or a USB medium")
+			return errors.New("no release was uploaded: use the page Upgrade of the web interface, or a USB medium")
 		}
 		r := upgradeweb.Request{Op: op, SHA256: m.SHA256}
 		if op == upgradeweb.OpApply {

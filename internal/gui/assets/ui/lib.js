@@ -268,15 +268,15 @@ export function maintenanceText(r) {
   return text + d;
 }
 
-// ---- the upgrade page: what is read and said here; the upgrade itself is made on the host (a package upgrade as root is not started from the web)
+// ---- the upgrade page: what is read and said here
 
 export const UPGRADE_STEPS = [
-  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or on the host: mount the release ISO read-only and check it with osbc-upgrade verify -iso <folder>.',
-  'In a pair, start with the standby (this page refuses the active node; on the host: osbc-upgrade apply -iso <folder>). The standby is quiesced, installed, checked, restarted and taken back into service.',
+  'From the web (administrators): stage the ISO on this page, check it, then upgrade. Or in the console of the SBC, with the release on a USB medium or disc: upgrade verify usb.',
+  'In a pair, start with the standby (this page refuses the active node; in the console: upgrade apply usb). The standby is quiesced, installed, checked, restarted and taken back into service.',
   'On the active node, hand over the role (Maintenance, Pair switchover, or osbc-cli). The upgraded node takes it. There is no switch back, so the pair has one glitch only.',
-  'On the node that is now standby: osbc-upgrade apply -iso <folder>.',
+  'On the node that is now standby: the same, on this page or with upgrade apply usb in its console.',
   'Look at the alarms and at this page: both nodes must show the new release.',
-  'After a power loss or a failed run, the node recovers by itself at boot (osbc-upgrade recover).',
+  'After a power loss or a failed run, the node recovers by itself at boot (in the console: upgrade recover).',
 ];
 
 // What stands in the way of an upgrade of this node: the release, a quiesce that was made on purpose, a critical alarm, an unknown state.

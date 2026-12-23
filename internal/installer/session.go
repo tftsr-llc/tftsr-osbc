@@ -92,5 +92,5 @@ func (s Session) done(a Answers) {
 				net.JoinHostPort(p.Addr().String(), strconv.Itoa(m.HTTPSPortOrDefault())), a.Admin)
 		}
 	}
-	s.Console.Say("The user osbcadmin has the same password on this console.")
+	s.Console.Say("The user osbcadmin has the same password on this console, which takes the commands of the SBC only: type help.")
 }

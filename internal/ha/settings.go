@@ -244,14 +244,14 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 	why := n.setWhy
 	switch {
 	case !seen && (n.setLink || n.setSecond):
-		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back, or change the addresses back; do not restart osbc-ha while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off and its BMC answers, systemctl restart osbc-ha takes them at once (with a BMC that does not answer and the policy hold, no node would be active)"
+		why = "the peer is not heard and the addresses of a heartbeat path changed: bring the peer or the network back, or change the addresses back; do not restart the HA service while the peer may be running, or this node takes a healthy peer that it does not hear for dead and powers it off; only if the peer is known to be off and its BMC answers, service restart ha in the console of the SBC takes them at once (with a BMC that does not answer and the policy hold, no node would be active)"
 	case !seen:
-		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with systemctl restart osbc-ha"
+		why = "the peer is not heard, and a restart could leave the pair with no active node: it is taken when the peer is back, or at once with service restart ha in the console of the SBC"
 	case (n.setLink && n.setSecond) || (n.setLink && !p.OnSecond) || (n.setSecond && !p.OnLink):
-		why = errSettingsPaths.Error() + "; bring the other path back, or change one of the two back, and do not restart osbc-ha before"
+		why = errSettingsPaths.Error() + "; bring the other path back, or change one of the two back, and do not restart the HA service before"
 	case n.setFailed != "":
 		// a node that starts again forgets that it handed the role over, and with it the way to take it back from a peer that cannot take it
-		why = n.setFailure.Error() + "; do not restart osbc-ha on this node; when the fault is put right, "
+		why = n.setFailure.Error() + "; do not restart the HA service on this node; when the fault is put right, "
 		switch { // a switchover needs both paths, and one may be down until the addresses are taken
 		case n.setLink: // the replication uses the link: with the nodes on different addresses the standby cannot say what it holds
 			return pending(why + "commit the addresses of before on both nodes, wait until ha.replica.behind has cleared, and then commit the new ones again, on the standby first")
@@ -263,7 +263,7 @@ func (n *Node) settingsAlarm(now time.Time, p Peer) string {
 		why = "the management service has not said that the standby holds the configuration (a commit that waits for its confirmation, or a standby that refuses it)"
 	}
 	if (n.setLink && !n.setSecond && p.OnSecond) || (n.setSecond && !n.setLink && p.OnLink) {
-		why += "; when the new addresses are committed on both nodes and the standby holds the shared configuration of the active node, systemctl restart osbc-ha on the standby, and then on the other node, takes them at once"
+		why += "; when the new addresses are committed on both nodes and the standby holds the shared configuration of the active node, service restart ha in the console of the standby, and then on the other node, takes them at once"
 	}
 	return pending(why)
 }
