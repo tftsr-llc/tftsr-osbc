@@ -303,6 +303,15 @@ removed. While the status is missing or older than two minutes only `siprec.stat
 - `siprec.unrecorded` (critical): an emergency call went on with no recording because no recording server answered. The call itself was not touched. Held for 30 minutes after the last.
 - `siprec.no_server` (major): a recording that an administrator asked for was not made (no server answered, or the limit of recordings was reached). Held for 30 minutes after the last.
 
+## SNMPv3 agent
+
+Raised while the configuration has an `snmp` section, from the status the agent publishes ([MONITORING.md](MONITORING.md#snmpv3-polling)); they end when the section is removed. None of them is about calls. While the status is missing or old only `snmp.status.unknown` is decided.
+
+- `snmp.status.unknown` (minor): the agent does not say anything; it may not be running. The monitoring system gets no answer.
+- `snmp.address.unavailable` (minor): the agent cannot listen on one of its addresses. It tries again, and the alarm ends when it can. The address of the pair that the other node holds is not one of them.
+- `snmp.users.missing` (minor): the password files of a user are not on this node, or cannot be used (shorter than 8 characters, or both the same). The user cannot ask this node; the others can. Upload the two files on this node: they are taken by themselves.
+- `snmp.auth.failed` (warning): an allowed source sent five or more messages in half a minute with a user or a password that the agent does not know, or without encryption. Held for 30 minutes after the last. An old password in the monitoring system is the usual reason. The address is not in the alarm.
+
 ## Call detail records
 
 Raised from the status `osbc-cdr` writes every 5 seconds (`/var/lib/osbc-cdr/status.json`: counts and flags only; [CDR.md](CDR.md)) while the running configuration keeps records (the `cdr` section is not switched off). They end when it is. While the status is
