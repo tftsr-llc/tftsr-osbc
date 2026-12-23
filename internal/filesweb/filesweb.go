@@ -603,6 +603,9 @@ func put(env Env, req Request) error {
 	if err != nil {
 		return err
 	}
+	if err := guardStart(env, req.Area, dir, req.Name); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -684,6 +687,9 @@ func remove(env Env, req Request) error {
 	}
 	dir, _, _, err := areaDir(env, req.Area)
 	if err != nil {
+		return err
+	}
+	if err := guardStart(env, req.Area, dir, req.Name); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(dir)

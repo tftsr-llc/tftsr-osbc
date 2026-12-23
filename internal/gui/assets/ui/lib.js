@@ -1243,6 +1243,8 @@ export function listedPath(info) {
   return info && typeof info === 'object' && Object.hasOwn(AREA_DIRS, info.area) && typeof info.name === 'string' ? `${AREA_DIRS[info.area]}/${info.name}` : null;
 }
 
+// The files that decide how the management service starts: the host refuses to replace them (internal/filesweb, StartFile).
+const START_FILE = /^(osbc-api\.conf|api\.key|api\.crt)$/i;
 const CERT_END = /\.(pem|crt)$/;
 
 // What the host's helper takes as a name in an area, and how to make a chosen file's name into one: the same rules as the helper (internal/filesweb), so that the
@@ -1269,7 +1271,7 @@ function nameRule(spec) {
       const ends = key || cert;
       return {
         re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
-        keepOk: n => n !== 'alarms.json' && (!ends || key === n.endsWith('.key')),
+        keepOk: n => n !== 'alarms.json' && !START_FILE.test(n) && (!ends || key === n.endsWith('.key')),
         fix: b => {
           if (!ends) return (b.slice(0, 64) || 'credential').replace(/^alarms\.json$/, 'credential');
           b = b.slice(0, 90);
@@ -1287,7 +1289,8 @@ export function uploadTarget(spec, current, chosen, suggested) {
   const keep = typeof current === 'string' && current.startsWith(`${dir}/`) ? current.slice(dir.length + 1) : '';
   if (keep && rule.re.test(keep) && rule.keepOk(keep)) return { area: spec.area, name: keep, path: `${dir}/${keep}` };
   const base = String(suggested || chosen || '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '');
-  const name = rule.fix(base);
+  let name = rule.fix(base);
+  if (spec.area === 'channels' && START_FILE.test(name)) name = `channel-${name}`;
   return { area: spec.area, name, path: `${dir}/${name}` };
 }
 

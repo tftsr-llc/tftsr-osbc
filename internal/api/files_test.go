@@ -460,3 +460,23 @@ func TestBMCGUIDOverTheNetworkCipherDefaultsTo17(t *testing.T) {
 		t.Errorf("%d %+v", r.status, f.got)
 	}
 }
+
+func TestTheFilesOfTheServiceItselfAreRefusedWithAReason(t *testing.T) {
+	h, f := filesHarness(t)
+	tok := h.login("alice")
+	body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("x"))}
+	for _, n := range []string{"osbc-api.conf", "api.key", "api.crt", "API.crt"} {
+		for _, m := range []string{"PUT", "DELETE"} {
+			var b any
+			if m == "PUT" {
+				b = body
+			}
+			if r := h.do(m, "/v1/files/channels/"+n, tok, b); r.status != 400 || !strings.Contains(string(r.body), "on the host") {
+				t.Errorf("%s %s: %d %s", m, n, r.status, r.body)
+			}
+		}
+	}
+	if len(f.got) != 0 {
+		t.Errorf("the helper was asked: %v", f.got)
+	}
+}

@@ -154,6 +154,9 @@ func (s *Server) filesPut(c *Call) (any, error) {
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
 	}
+	if filesweb.StartFile(area, name) { // the helper refuses it too, and is the one that counts
+		return nil, errf(http.StatusBadRequest, "invalid", "%s", filesweb.ErrStartFile)
+	}
 	body := c.Body.(*FilePut)
 	raw, err := base64.StdEncoding.DecodeString(body.Content)
 	if err != nil {
@@ -180,6 +183,9 @@ func (s *Server) filesDelete(c *Call) (any, error) {
 	}
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
+	}
+	if filesweb.StartFile(area, name) { // the helper refuses it too, and is the one that counts
+		return nil, errf(http.StatusBadRequest, "invalid", "%s", filesweb.ErrStartFile)
 	}
 	c.Target(area + "/" + name)
 	if s.deps.FileInUse != nil && s.deps.FileInUse(fileAreaDirs[area]+"/"+name) {

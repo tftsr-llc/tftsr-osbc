@@ -62,9 +62,14 @@ The login page offers "Sign in with <name>" (OpenID Connect) and a choice of the
 |---|---|---|---|---|
 | `tls` | `/etc/osbc/tls` | `*.pem` `*.crt` `*.key` | 0640, folder's owner and group | certificate chain / one unencrypted private key |
 | `ha` | `/etc/osbc-ha` | `*.cred`, `*.pem` | 0600, folder's owner and group | credential (text up to 4096 bytes) / certificate chain |
-| `channels` | `/etc/osbc-api` | the alarm channels' files | 0600, the service's | by extension |
+| `channels` | `/etc/osbc-api` | the alarm channels' files; not the service's own (below) | 0600, the service's | by extension |
 | `capture` | `/etc/osbc-capture` | `[A-Za-z0-9][A-Za-z0-9._-]{0,57}.secret` | 0600, folder's owner and group (root: the apply program, which runs as root, is the only reader) | UTF-8 text up to 4096 bytes, no NUL |
 | `sso` | `/etc/osbc-api/sso` | any valid name, `.pem` and `.crt` are certificates | 0640, folder's owner and group (root:osbc) | secret text / certificate chain |
+
+**Files that decide how the management service starts** are not changed here: `osbc-api.conf`, `api.key` and `api.crt` (in any case of letters), and every file the arguments in `osbc-api.conf` name, such as a certificate under another
+name or the files of the audit collector. Otherwise whoever has `files.manage` could take the forwarding of the audit log out of the arguments, open the access list, or stop the service from starting. The helper refuses to write or
+remove them (it compares the files themselves, so a link does not help, and changes nothing when the arguments cannot be read); the API answers `400` for the three names. They stay in the listing, with the end date of the certificate.
+Change them on the host ([OPERATIONS.md](OPERATIONS.md#the-certificate-of-the-web-interface-and-the-api)). A file that the channels file names cannot be removed either (`409 in_use`): the service does not start without it.
 
 **Every configuration field that holds a file path** and what it does now:
 

@@ -632,6 +632,11 @@ test('the file a channel field uploads goes under a name made from the channel a
   assert.deepEqual(t, { area: 'channels', name: 'grafana-bearer', path: '/etc/osbc-api/grafana-bearer' });
   assert.equal(uploadTarget({ area: 'channels', kind: 'secret' }, '/etc/osbc-api/old', 'x', 'grafana-bearer').path, '/etc/osbc-api/old');
   assert.equal(uploadTarget({ area: 'channels', kind: 'certificate' }, '', 'x.crt', 'g-ca.pem').name, 'g-ca.pem');
+  // the service's own files are never the target: the host refuses them
+  assert.equal(uploadTarget({ area: 'channels', kind: 'certificate' }, '/etc/osbc-api/api.crt', 'x.crt', 'g-ca.pem').name, 'g-ca.pem');
+  assert.equal(uploadTarget({ area: 'channels', kind: 'certificate' }, '', 'API.crt').name, 'channel-API.crt');
+  assert.equal(uploadTarget({ area: 'channels', kind: 'key' }, '', 'api.pem').name, 'channel-api.key');
+  assert.equal(uploadTarget({ area: 'channels', kind: 'secret' }, '', 'osbc-api.conf').name, 'channel-osbc-api.conf');
 });
 
 test('what the page can say about the files of a channel', () => {
