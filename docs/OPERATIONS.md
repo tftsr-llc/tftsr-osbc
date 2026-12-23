@@ -48,6 +48,41 @@ What starts when a node boots, and who decides it:
 - For a configuration with an `ha` section the applier enables `osbc-ha` and `valkey` the same way, and disables them when the section goes. `osbc-ha.service` has an `[Install]` section (`WantedBy=multi-user.target`): without it the unit is static and `systemctl enable` would link nothing. It starts after the network, `osbc-hostnet-boot` and the firewall, and only when `/etc/osbc-ha-runtime/runtime.json` exists.
 - A node that boots always starts as a standby, with no virtual address and with no memory of having been active: it listens for the dead interval before it judges anything, and it never takes the active role while its peer says it is active (the active node keeps the addresses; a returning node never takes them back). It takes the role only by the rules of the pair: its peer is silent on both paths and the gateway answers (the peer is fenced first), or neither is active and it is the one that reaches the gateway, the lower id when both do.
 
+## A pair: forming it, and taking over by hand
+
+The rules behind these steps are in [HA-REPLICATION.md](HA-REPLICATION.md#forming-a-pair-and-taking-over-by-hand).
+
+### Form a pair: the fence comes last
+
+1. Make the key on one node, as the user of the HA service (`runuser -u osbc-ha -- osbc-ha genkey /etc/osbc-ha/key`), and copy it to the same place on the other node over a channel you trust (owner `osbc-ha`, mode 0600). Both nodes need the same key.
+2. Commit the `ha` section on both nodes **without `fence`** and with `on_fence_failure: hold`. The lower id becomes the active node.
+3. Look at the Pair panel of the dashboard on **both** nodes: the other node must be `online` with both heartbeat paths up. `ha.heartbeat.refused` means that the keys differ or that both nodes have the same `node_id`.
+4. Now add `fence` on each node, with the controller of the **other** one, and commit.
+5. Check on both nodes that `ha.pair.unformed` is not raised. From then on a node that goes silent is powered off and the other one takes over by itself.
+6. Test it once before calls run: switch the active node off, and see the standby become active.
+
+If the order is not kept, nothing is lost: a node does not power off a peer that it never heard, and says so with `ha.pair.unformed`.
+
+### Take over by hand
+
+When: the active node is dead, and the standby raises `ha.fence.hold` or `ha.pair.unformed` and stays a standby.
+
+1. **Make sure that the other node is off.** Switch it off at its controller, or pull its power. A node that is only silent may still run: a cut cable looks the same from here. If it runs, two nodes are active and calls fail, 911 calls too.
+2. Open the standby's **own** management address (the management address of the pair was on the dead node) and log in as an administrator.
+3. Maintenance, **Take over by hand**: type `THE OTHER NODE IS POWERED OFF` and press the button. From the CLI: `api ha takeover {"confirm":"THE OTHER NODE IS POWERED OFF"}`.
+4. If the management service does not run: `osbc-ha takeover` as root on the host. It asks for the same words.
+5. The node listens for the other one once more (3 seconds by default), tries the fence if there is one (up to 45 seconds), and becomes the active node. The page and the command say so, or say why not.
+6. Keep the other node off until it is repaired. Check its heartbeat cables before you switch it on. It comes back as the standby.
+
+| The answer | What to do |
+|---|---|
+| node N is heard, or heartbeats of node N still arrive | it runs. If it is healthy, ask for a switchover; if not, power it off first |
+| the controller of node N says that it is powered on | power it off, then take over again |
+| this node is quiesced | Take calls again (`osbc-maint resume` on the host), then take over |
+| this node does not reach its gateway | repair its network: it could not carry calls |
+
+If `osbc-ha` starts again on this node while the other one is still off, take over again: the statement is not kept.
+
 ## The audit log: segments, retention, pruning
 
 The active file `/var/lib/osbc/audit/audit.log` becomes a segment (`audit-<first record number>.log`) at 32 MiB; `osbc-audit verify` checks

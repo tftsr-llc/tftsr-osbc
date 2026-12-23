@@ -33,6 +33,46 @@ An ordinary payload is not encrypted, only authenticated. `config.Shared` must c
 
 An operator on the standby may ask the pair to hand the role to it. The management service of the standby calls the control socket of its `osbc-ha`; `osbc-ha` (not the management service, which never holds the key) sends one request over the channel above whose payload is the fixed string `osbc-ha/switchover-request/v1`. It carries no term or role: who sent it is proved by the handshake (the ids and the fresh nonce of the receiver are in every proof, so a recording cannot be played again, and a node cannot be made to answer its own request), and whether the sender is a standby is what the receiver sees in its own heartbeats from the peer (both paths, role standby, ready, reaching the gateway). The receiving `osbc-ha` answers it itself (`Node.RequestSwitchoverFromPeer`) and never passes it to the management service. It is refused, with the reason, by a node that is not the active node, one that changed role in the last 2 minutes, a peer that is not seen as a standby (two nodes that both claim the role never switch over), a standby that is not ready or does not reach the gateway, and any request within 10 seconds of the previous one of the peer. An accepted request is the same request an operator makes on the active node (it stands 30 s and is spent by the hand-over). A quiesced standby does not send it. The answer is `asked` or a refusal with the reason, which the API gives to the caller (409 `refused`); an unreachable peer is 503.
 
+## Forming a pair, and taking over by hand
+
+Decided by the owner on 2026-12-23. The rules below follow one order: two active nodes are the worst that can happen to a 911 site, no active node is the next worst. The steps for the operator are in [OPERATIONS.md](OPERATIONS.md#a-pair-forming-it-and-taking-over-by-hand).
+
+### The guard: no power off of a peer that was never heard
+
+A node powers a silent peer off only when the two nodes of this pair are known to have heard each other once. A peer that was never heard may be a healthy node that is still being set up, whose HA service does not run yet, or that has another key.
+
+- **Heard** is a round trip proved with the key of the pair, on either path: this node heard the peer, and the peer heard this node. A packet with another key, a replay, or a heartbeat that only arrives in one direction does not count.
+- **It is remembered** in `/var/lib/osbc-ha/peer-heard` (the folder is closed to all but the HA service; the file is written whole and synced). It holds a code made with the key of the pair over the node id and the identity of the machine the fence powers off (`system_guid` or `system_uuid`). So a new key, or another machine behind the fence, starts it again; a change of an address, a port or a user does not. It is not part of the configuration and is never replicated. With the peer running it is written again within about a second.
+- **While it is not known**, a silent peer is not powered off, with either value of `on_fence_failure`, the node does not take over, and `ha.pair.unformed` says why and what to do. A site with no fence is not changed by the guard: `hold` waits (as before), `promote` takes over (as before).
+- **A lost or damaged file** counts as not known. It powers nothing off. If the peer runs the file is written again; if it does not, the alarm is there and a person can take over by hand. A file that cannot be written raises the same alarm while the peer is heard, and is tried again every 10 seconds.
+- **After a power failure of the whole site** a node that has the record fences the silent peer and becomes active by itself, as before.
+- **An existing pair at the upgrade** has no file. The nodes hear each other within about a second of the start of the new release, and automatic failover is there from then on. A new release that starts **for the first time while its peer is dead** cannot tell an old pair from one that is being set up: it waits, with the alarm, and a person takes over by hand. The other rule (take a missing file for an old pair) would power off healthy nodes of new pairs and after every loss of the file, so it was not chosen. Upgrade while both nodes run.
+
+### Taking over by hand
+
+A standby that waits because nothing confirms that its silent peer is off becomes active when a person says so. The person types `THE OTHER NODE IS POWERED OFF`: on the Maintenance page of the standby, with `POST /v1/ha/takeover` or `api ha takeover` (administrators; audited), or with `osbc-ha takeover` as root on the host, which does not need the management service. The command on the host is recorded in the journal of `osbc-ha`, not in the audit log. **A wrong statement gives two active nodes.** The node does what it can to find that out:
+
+1. It is refused, with the reason, on the active node, on a node that has not listened for a dead time since its start, on a quiesced node (resume it first), without the gateway, and while there is any sign of life of the peer: a path that is up, or one authentic heartbeat within the last dead time, also one that arrives in one direction only.
+2. It listens for one more dead time, counted again when the gateway was away meanwhile. One authentic heartbeat ends it.
+3. **The fence comes first.** If there is one and the pair has formed, it is tried (also when it failed before), and the statement counts only when it fails. If the pair has not formed, the controller is only **asked**: "off" is a confirmation, "on" ends the takeover ("power it off first"), and no answer leaves it to the statement. Nothing is powered off.
+4. The service addresses are taken as at every promotion. `ha.failover` says that it was done by hand.
+
+The statement is about this loss of the peer. It is kept in memory only and ends when the peer is heard, when the role changes, when the node is quiesced, when `osbc-ha` starts again, and 90 seconds after the dead time. `on_fence_failure` does not change. `ha.takeover` in `GET /v1/overview` says `offered`, `in_progress` or `failed` with the reason.
+
+When the other node comes back it starts as a standby, hears the active node, and stays the standby. If the statement was wrong and two are active, they settle it when they hear each other, as every split brain: the higher term stays, then the lower id.
+
+### Heartbeats that are refused
+
+`ha.heartbeat.refused` is raised when packets from the peer's own address and port go on for 30 seconds and none is authentic: another key, or the id of this node (a copied configuration). A single packet or a burst raises nothing, nor does anything that comes while the peer is heard. It clears when the peer is heard, or after a minute without such packets. A host on the heartbeat network that forges the address of the peer for half a minute can raise it while the peer is silent; it changes nothing but the alarm.
+
+### Known limits
+
+- **Two nodes that start at the same time with both paths cut** can each power the other off when the power off is slow. The node with the higher id waits one dead time longer (3 s by default), and a power off may take up to 45 s. To close it, that wait would have to be longer than the slowest power off: about 45 s more. The price is that a site whose node 1 is dead has no active node for those 45 s more at every cold start. Not decided.
+- **A restart of `osbc-ha` on the node that was taken over on**, while the other node is still dead and nothing can confirm that it is off, makes it a standby that waits again: the statement is not kept. Take over again.
+- **A node that comes back with both paths cut** and a fence that works powers off the node that was taken over on, after one dead time: it knows the pair, and hears nobody. Look at the cables before the repaired node is switched on.
+- **`promote` with no fence** still takes over from a peer that was never heard, as the site chose.
+- **Heartbeats recorded earlier and played back** by a host on the heartbeat network can hold a takeover up after a restart of `osbc-ha`. They cannot cause one.
+
 ## Push (active node)
 
 After a commit is applied and confirmed, the management service sends `offer` = `{digest, revision, shared JSON}` and waits for the answer; then `apply` with
