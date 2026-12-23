@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 )
 
 // SyslogConfig says where alarms go: a syslog collector over TLS (RFC 5425), the same way the audit log is forwarded. There is no
@@ -42,8 +44,8 @@ type Syslog struct {
 
 const (
 	appName     = "osbc-alarm"
-	sdID        = "osbc@32473" // an enterprise number reserved for documentation (RFC 5612)
-	facility    = 16           // local0
+	sdID        = "osbc@" + pen.Number
+	facility    = 16 // local0
 	dialTimeout = 10 * time.Second
 	sendTimeout = 15 * time.Second
 	maxCertFile = 1 << 20

@@ -48,6 +48,8 @@ const (
 	DefaultTimeout = 16 * time.Minute
 	// MaintTimeout is how long it waits for a quiesce or a resume: longer than the helper's own limit (osbc-maint.service).
 	MaintTimeout = 6 * time.Minute
+	// SNMPTimeout is how long it waits for the SNMPv3 agent to be set up (the set-up itself has 35 s).
+	SNMPTimeout = 2 * time.Minute
 )
 
 // ErrNoRequest is what Handle returns when there is nothing to do. ErrSpool marks a fault of the spool itself (its directory is not what
@@ -82,7 +84,7 @@ type Applier interface {
 // Request is the document the service writes.
 type Request struct {
 	ID string `json:"id"`
-	// Op is empty for an apply of Config, or OpConfirmNetwork for the confirmation of the change of the host's network with the tag Tag (the
+	// Op is empty for an apply of Config, OpSNMP to set up the SNMPv3 agent alone from Config, or OpConfirmNetwork for the confirmation of the change of the host's network with the tag Tag (the
 	// digest of its configuration); the two never mix.
 	Op     string          `json:"op,omitempty"`
 	Tag    string          `json:"tag,omitempty"`
@@ -91,6 +93,14 @@ type Request struct {
 
 // OpConfirmNetwork is the operation that confirms the change of the host's network that waits for it.
 const OpConfirmNetwork = "confirm-network"
+
+// OpSNMP is the operation that makes the SNMPv3 agent what Config and the password files say, and touches nothing else.
+const OpSNMP = "snmp"
+
+// SNMPApplier is what the helper's Applier offers when it can set up the agent alone (cfgstore.SystemApplier).
+type SNMPApplier interface {
+	ApplySNMP(config.Config) error
+}
 
 // OpQuiesce (Tag: the refusal), OpResume and OpForce (end the calls that are left) are the operations of maintenance (docs/MAINTENANCE.md). They have a spool of their own,
 // so that they never wait behind an apply.
@@ -203,6 +213,22 @@ func (c *Client) send(op string, cfg config.Config) error {
 		return fmt.Errorf("applyspool: %w", err)
 	}
 	return c.do(Request{Op: op, Config: doc}, timeout, poll)
+}
+
+// ApplySNMP asks the helper to set up the SNMPv3 agent alone.
+func (c *Client) ApplySNMP(cfg config.Config) error {
+	timeout, poll := c.Timeout, c.Poll
+	if timeout <= 0 {
+		timeout = SNMPTimeout
+	}
+	if poll <= 0 {
+		poll = 200 * time.Millisecond
+	}
+	doc, err := json.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("applyspool: %w", err)
+	}
+	return c.do(Request{Op: OpSNMP, Config: doc}, timeout, poll)
 }
 
 // ConfirmNetwork asks the helper to confirm the change of the host's network that belongs to the configuration with this digest.
@@ -408,6 +434,9 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 	if req.Op == OpQuiesce || req.Op == OpResume || req.Op == OpForce {
 		return handleMaintenance(root, ap, req)
 	}
+	if req.Op == OpSNMP {
+		return handleSNMP(root, ap, req)
+	}
 	apply := ap.Apply
 	if req.Op == OpReapply && req.Tag == "" {
 		apply = func(config.Config) error {
@@ -416,6 +445,8 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 		if r, ok := ap.(Reapplier); ok {
 			apply = r.Reapply
 		}
+	} else if req.Op != "" && req.Op != OpReapply && req.Op != OpConfirmNetwork {
+		return handleUnknown(root, req)
 	} else if req.Op != "" || req.Tag != "" {
 		return handleConfirm(root, ap, req)
 	}
@@ -483,6 +514,49 @@ func handleMaintenance(root *os.Root, ap Applier, req Request) (Result, error) {
 	}
 	if werr := writeResult(root, res); werr != nil {
 		return res, werr
+	}
+	return res, nil
+}
+
+// handleSNMP answers a request for the agent alone. A helper that cannot do that says so: it never applies the whole configuration instead.
+func handleSNMP(root *os.Root, ap Applier, req Request) (Result, error) {
+	if req.Tag != "" {
+		return Result{}, errors.New("applyspool: the request for the SNMPv3 agent is not valid")
+	}
+	res := Result{ID: req.ID}
+	cfg, perr := config.Parse(bytes.NewReader(req.Config))
+	err := perr
+	if perr == nil {
+		if a, ok := ap.(SNMPApplier); ok {
+			err = a.ApplySNMP(cfg)
+		} else {
+			err = errors.New("this helper cannot set up the SNMPv3 agent alone")
+		}
+	}
+	res.OK = err == nil
+	if err != nil {
+		res.Error = clip(err.Error())
+	}
+	if werr := writeResult(root, res); werr != nil {
+		return res, werr
+	}
+	if perr != nil {
+		return res, fmt.Errorf("applyspool: the configuration in the request is not valid: %w", perr)
+	}
+	return res, nil
+}
+
+var opRE = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// handleUnknown answers a request of a service that is newer than this helper. Nothing is done, and the service learns it at once: without an answer it would wait
+// until its patience is at an end, and not know whether something was done.
+func handleUnknown(root *os.Root, req Request) (Result, error) {
+	if !opRE.MatchString(req.Op) {
+		return Result{}, errors.New("applyspool: the request has no valid operation")
+	}
+	res := Result{ID: req.ID, Error: "this helper does not know the operation " + req.Op}
+	if err := writeResult(root, res); err != nil {
+		return res, err
 	}
 	return res, nil
 }

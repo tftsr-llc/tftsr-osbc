@@ -64,6 +64,7 @@ The login page offers "Sign in with <name>" (OpenID Connect) and a choice of the
 | `ha` | `/etc/osbc-ha` | `*.cred`, `*.pem` | 0600, folder's owner and group | credential (text up to 4096 bytes) / certificate chain |
 | `channels` | `/etc/osbc-api` | the alarm channels' files; not the service's own (below) | 0600, the service's | by extension |
 | `capture` | `/etc/osbc-capture` | `[A-Za-z0-9][A-Za-z0-9._-]{0,57}.secret` | 0600, folder's owner and group (root: the apply program, which runs as root, is the only reader) | UTF-8 text up to 4096 bytes, no NUL |
+| `snmp` | `/etc/osbc-snmp-keys` | `*.secret`, as for `capture` | 0600, folder's owner and group (root) | one line of UTF-8 text, 12 to 256 characters, no byte order mark, no space at the start or the end |
 | `sso` | `/etc/osbc-api/sso` | any valid name, `.pem` and `.crt` are certificates | 0640, folder's owner and group (root:osbc) | secret text / certificate chain |
 
 **A certificate and a key that the signalling service uses are replaced together.** It does not start with a pair that does not match ([CONFIG.md](CONFIG.md#listen-tls-tls_contexts)), and a renewal under the same names is two uploads. The helper reads the pairs in use from `/etc/kamailio/tls.cfg`. A file that matches the other one on the disk is put in place at once (a renewed certificate for the same key). Otherwise it is kept aside in the same folder (`.held-<name>`, mode 0600, root only) and the answer says so: `{"waiting": true, "waits_for": ["server.key"]}`. When the rest of the pair has come, all of its files are put in place. The order does not matter, a new upload of a name replaces the one kept aside, and the listing marks the name with `waiting`. A file that waits is removed when the pair in place is put again and matches without it, and after 7 days. When a file of the pair cannot be put in place after another one was, the answer names both: upload the missing one again before anything restarts the signalling service. A file that no pair in use names is written at once, as before.
@@ -87,6 +88,7 @@ Change them on the host ([OPERATIONS.md](OPERATIONS.md#the-certificate-of-the-we
 | `ha.fence.credentials_file` | yes | ha, secret |
 | `ha.fence.ca_file` | yes | ha, certificate |
 | `capture.feeds[].auth_key_file` | yes | capture, secret |
+| `snmp.users[].auth_password_file` / `.priv_password_file` | yes | snmp, secret |
 | Single sign-on page: `client_secret_file`, `ca_file` (OIDC), `ca_file` and `bind_password_file` (LDAP) | yes, when the folder is `/etc/osbc-api/sso` | sso |
 | Alarm channels (channels page): the CA, client certificate, client key and secret files of each channel | yes | channels |
 

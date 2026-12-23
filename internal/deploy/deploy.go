@@ -72,6 +72,8 @@ var targets = map[string]target{
 	render.SIPRECCAFile:     {path: "etc/osbc-siprec/" + render.SIPRECCAFile, optional: true, group: siprecGroup},   // a tls transport: the authorities of the recording servers,
 	render.SIPRECCertFile:   {path: "etc/osbc-siprec/" + render.SIPRECCertFile, optional: true, group: siprecGroup}, // the certificate it presents
 	render.SIPRECKeyFile:    {path: "etc/osbc-siprec/" + render.SIPRECKeyFile, optional: true, group: siprecGroup},  // and its key, and no other key of the SBC's
+	// the SNMPv3 agent's configuration with the passwords of its users (osbc-snmp may read it and nothing else of the SBC's)
+	render.SNMPConfigFile: {path: "etc/osbc-snmp/osbc.json", optional: true, group: snmpGroup},
 	// the call detail record service's limits (osbc-cdr may read them and nothing else of the SBC's)
 	render.CDRConfigFile: {path: "etc/osbc-cdr/osbc.json", optional: true, group: cdrGroup},
 	// the logging service's configuration and its copies of the files of its TLS context and signing key (osbc-i3log may read these and no other key)
@@ -91,6 +93,9 @@ const msrpGroup = "osbc-msrp"
 
 // siprecGroup is the group of the recording service.
 const siprecGroup = "osbc-siprec"
+
+// snmpGroup is the group of the SNMPv3 agent.
+const snmpGroup = "osbc-snmp"
 
 // cdrGroup is the group of the call detail record service.
 const cdrGroup = "osbc-cdr"
@@ -424,6 +429,35 @@ func Install(root string, files render.Files) ([]string, error) {
 	}
 	sort.Strings(changed)
 	return changed, nil
+}
+
+// InstallOne writes one generated file where Install would, and leaves every other alone. It says whether the file changed. Only a file that a file set may lack can be
+// installed like this: the others belong together.
+func InstallOne(root, name, content string) (bool, error) {
+	t, ok := targets[name]
+	if !ok || !t.optional || t.keep || t.once {
+		return false, fmt.Errorf("deploy: %q is not a file that is installed alone", name)
+	}
+	if root == "" {
+		return false, errors.New("deploy: no root directory")
+	}
+	if _, err := ensureDirs(root, filepath.ToSlash(filepath.Dir(t.path))); err != nil {
+		return false, err
+	}
+	dest := filepath.Join(root, t.path)
+	if same(root, dest, name, content) {
+		return false, nil
+	}
+	tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
+	if err != nil {
+		return false, err
+	}
+	if err := rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return false, fmt.Errorf("deploy: %w", err)
+	}
+	syncDir(filepath.Dir(dest))
+	return true, nil
 }
 
 // keptBackup refuses to go on when a backup of dest from an earlier run is still there and is not simply a

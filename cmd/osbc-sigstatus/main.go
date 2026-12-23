@@ -44,6 +44,7 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 	fs.SetOutput(stderr)
 	outFile := fs.String("out", sigstatus.DefaultFile, "where the state is written")
 	dialogsFile := fs.String("dialogs-out", sigstatus.DialogsFile, "where the call IDs of the dialogs are written (for the relay reaper)")
+	agentDir := fs.String("snmp-agent-dir", "/run/osbc-snmp-agent", "the folder that is there while the SNMPv3 agent runs: only then is asked for what only it shows")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
 	}
@@ -65,8 +66,12 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 			if d.Up != nil { // the dialogs that were ended and are not yet removed are listed, and are no calls
 				n = *d.Up
 			}
-			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs)}
+			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs), Early: &d.Early}
 		}
+	}
+	if fi, err := os.Stat(*agentDir); err == nil && fi.IsDir() { // the agent runs: systemd makes the folder with its service, and removes it
+		prev, _ := sigstatus.Read(*outFile, now())
+		sigstatus.CollectTrunks(runner, rpc, &st, prev)
 	}
 	if err := sigstatus.Publish(*outFile, st); err != nil {
 		_, _ = fmt.Fprintln(stderr, "osbc-sigstatus:", err)

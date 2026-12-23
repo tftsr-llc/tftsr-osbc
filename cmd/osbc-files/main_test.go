@@ -161,7 +161,7 @@ func TestNetworkGUIDRunnerCapsItsOutput(t *testing.T) {
 }
 
 func TestNetworkHelperTakesOnlyTheNetworkRead(t *testing.T) {
-	d := dirs{tls: "/t", ha: "/h", channels: "/c", sso: "/s", capture: "/p"}
+	d := dirs{tls: "/t", ha: "/h", channels: "/c", sso: "/s", capture: "/p", snmp: "/n"}
 	n := helperEnv(1000, true, d, nil)
 	if len(n.Ops) != 1 || !n.Ops[filesweb.OpGUIDNet] || n.GUIDNet == nil || len(n.Areas) != 1 || n.Areas[filesweb.AreaHA] != "/h" {
 		t.Errorf("%+v", n)
@@ -170,7 +170,7 @@ func TestNetworkHelperTakesOnlyTheNetworkRead(t *testing.T) {
 		t.Error("the network helper can do more than read a BMC")
 	}
 	m := helperEnv(1000, false, d, nil)
-	if m.Ops != nil || m.GUIDNet != nil || len(m.Areas) != 5 || m.GUID == nil || m.SystemUUID == nil || m.Restart == nil {
+	if m.Ops != nil || m.GUIDNet != nil || len(m.Areas) != 6 || m.Areas[filesweb.AreaSNMP] != "/n" || m.GUID == nil || m.SystemUUID == nil || m.Restart == nil {
 		t.Errorf("%+v", m)
 	}
 }

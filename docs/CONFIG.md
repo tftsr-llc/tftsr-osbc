@@ -161,6 +161,27 @@ An optional section for the management interface only: it changes nothing about 
 ```json
 "monitoring": { "grafana_url": "https://grafana.example.com:3000", "demo_history": false }
 ```
+## `snmp` (the SNMPv3 agent)
+
+An optional section: a monitoring system may read the state of the SBC over SNMPv3. **Absent (the default), there is no agent and no open port.** What it answers, what to poll in a pair, and the thresholds are in [MONITORING.md](MONITORING.md#snmpv3-polling). A change restarts the agent only; no call notices.
+
+| Field | Default | Bounds | Effect |
+|---|---|---|---|
+| `allowed_sources` | required | 1 to 64 addresses or CIDRs, not wider than /8 (IPv4) or /32 (IPv6) | Who may ask. The firewall opens the port to these only, and the agent checks again. Entries may overlap. The management link must have an address of the same family. |
+| `users[]` | required | 1 to 8 | `name` (letters, digits and `. _ @ -`, at most 32 characters), `auth` (`sha256`, the default, `sha384` or `sha512`), `auth_password_file` and `priv_password_file`. Always encrypted with AES-128. Every user may read everything the agent has. |
+| `port` | 161 | 161, or 1024 to 65535 without 7911 | The UDP port. |
+| `shared_address` | `false` | needs `ha.management_vip` | The active node of a pair answers on the shared management address too, with its own engine ID ([why this is off](MONITORING.md#a-pair)). |
+| `contact`, `location` | none | plain ASCII, at most 128 characters | `sysContact` and `sysLocation`. `sysName` is the host name. |
+
+It listens on the `management` link of `interfaces`, which it needs. The password files are uploaded (area `snmp`, names ending in `.secret`) to `/etc/osbc-snmp-keys`, which only root reads; the configuration has their paths, and an export has no password. A password has 12 to 256 characters, no space at the start or the end, and the two of a user must differ.
+
+**The section is the pair's, the password files are each node's.** A node that lacks a file, or has one that cannot be used, still takes the configuration (a missing password for monitoring must not hold up a change of the call routing): that user is left out there, and the alarm `snmp.users.missing` names them. An agent that does not start never undoes a commit either: `snmp.status.unknown` and `snmp.setup.failed` say so, and the SBC goes on trying.
+
+```json
+"snmp": {"allowed_sources": ["198.51.100.20"], "location": "Data center 1",
+  "users": [{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]}
+```
+
 ## `cdr` (call detail records, [CDR.md](CDR.md))
 
 An optional section: without it records are made with the defaults.
