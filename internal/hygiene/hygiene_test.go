@@ -19,6 +19,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/clacheck"
 	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
+	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 )
 
 const root = "../.."
@@ -248,6 +249,9 @@ func TestReleaseBlockers(t *testing.T) {
 				t.Errorf("%s still contains %q", f, bad)
 			}
 		}
+	}
+	if !pen.Registered() {
+		t.Errorf("the enterprise number is %s, which is reserved for documentation (RFC 5612): a release needs the product's own number from IANA in internal/pen/pen.go", pen.Number)
 	}
 	if strings.Contains(read(t, "CONTRIBUTING.md"), "Outside contributions are not being accepted") {
 		t.Error("CONTRIBUTING.md still says outside contributions are not accepted")

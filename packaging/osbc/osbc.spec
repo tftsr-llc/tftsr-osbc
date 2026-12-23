@@ -73,6 +73,7 @@ fi
 
 %files -f files.rpm
 %dir %attr(0755,root,root) /usr/share/osbc
+%dir %attr(0755,root,root) /usr/share/osbc/mibs
 %dir %attr(0755,root,root) /usr/share/licenses/osbc
 # where the operator places certificates and private keys: readable by root and the group of the signalling service only
 %dir %attr(0710,root,kamailio) /etc/osbc

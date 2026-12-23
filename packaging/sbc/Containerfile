@@ -57,7 +57,7 @@ RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_SOURCE_URL" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.SourceURL=$OSBC_SOURCE_URL"; fi; \
     if [ -n "$OSBC_VERSION" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=$OSBC_VERSION"; fi; \
     if [ -n "$OSBC_RELEASE_DATE" ]; then flags="$flags -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.ReleaseDate=$OSBC_RELEASE_DATE"; fi; \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace; \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$flags" -o /out/ ./cmd/osbc-render ./cmd/osbc-audit ./cmd/osbc-api ./cmd/osbc-apply ./cmd/osbc-license ./cmd/osbc-cli ./cmd/osbc-sigstatus ./cmd/osbc-reaper ./cmd/osbc-crl ./cmd/osbc-ha ./cmd/osbc-maint ./cmd/osbc-upgrade ./cmd/osbc-upgrade-web ./cmd/osbc-files ./cmd/osbc-logfwd ./cmd/osbc-lost ./cmd/osbc-i3log ./cmd/osbc-msrp ./cmd/osbc-siprec ./cmd/osbc-dialog ./cmd/osbc-cdr ./cmd/osbc-trace ./cmd/osbc-snmp; \
     built=$(/out/osbc-api version); \
     if [ -n "$OSBC_SOURCE_URL" ]; then echo "$built" | grep -qxF "source code: $OSBC_SOURCE_URL" || { echo "the build does not offer $OSBC_SOURCE_URL as its source" >&2; exit 1; }; fi; \
     if [ -n "$OSBC_VERSION" ]; then echo "$built" | grep -qxF "osbc-api $OSBC_VERSION" || { echo "the build does not carry the version $OSBC_VERSION" >&2; exit 1; }; fi; \
@@ -82,6 +82,7 @@ COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
 RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh osbc-build && rm -rf /tmp/osbc-rpms
 COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /build/tree/
 COPY packaging/licenses /build/tree/packaging/licenses
+COPY docs/OSBC-ALARM-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin

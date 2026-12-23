@@ -24,6 +24,7 @@
 0755 bin/osbc-dialog /usr/sbin/osbc-dialog
 0755 bin/osbc-cdr /usr/sbin/osbc-cdr
 0755 bin/osbc-trace /usr/sbin/osbc-trace
+0755 bin/osbc-snmp /usr/sbin/osbc-snmp
 
 # the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
 0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
@@ -102,6 +103,9 @@
 0644 packaging/sbc/osbc-msrp-guard.nft /usr/share/osbc/osbc-msrp-guard.nft
 0644 packaging/sbc/osbc-siprec-guard.nft /usr/share/osbc/osbc-siprec-guard.nft
 0644 packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf
+
+# the MIB modules, for the monitoring system of the customer (a test keeps them the same as what the SBC sends)
+0644 docs/OSBC-ALARM-MIB.txt /usr/share/osbc/mibs/OSBC-ALARM-MIB.txt
 
 # the license texts of what the SBC ships (the package kamailio installs none, and the Duktape engine in its JavaScript module needs its notice to accompany copies)
 0644 packaging/licenses/README.md /usr/share/licenses/osbc/README.md

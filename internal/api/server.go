@@ -468,7 +468,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.mibRoutes()...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {

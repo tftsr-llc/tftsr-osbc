@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-snmp; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -138,6 +138,19 @@ product_settings_match() {
         cmp -s "$repo/packaging/sbc/kamailio-tmpfiles.conf" "$root/etc/tmpfiles.d/kamailio.conf" &&
         cmp -s "$repo/packaging/sbc/valkey-tmpfiles.conf" "$root/etc/tmpfiles.d/valkey.conf" &&
         cmp -s "$repo/packaging/sbc/chrony.conf" "$root/etc/chrony.conf"
+}
+
+# The MIB modules of the package are there, and a release does not have them under the enterprise number that is reserved for documentation (RFC 5612). A build without
+# a version (0.0.0) is no release; a test medium with a version is checked with OSBC_DOCUMENTATION_NUMBER=allowed.
+product_mibs() {
+    list=$(sed -n 's/^0644 docs\/[^ ]* \(\/usr\/share\/osbc\/mibs\/.*\)$/\1/p' "$repo/packaging/osbc/files.list")
+    [ -n "$list" ] || return 1
+    for m in $list; do [ -s "$root$m" ] || return 1; done
+}
+product_enterprise_number() {
+    [ "${OSBC_DOCUMENTATION_NUMBER:-}" != allowed ] || return 0
+    [ "$(chroot "$root" rpm -q --qf '%{VERSION}' osbc)" != 0.0.0 ] || return 0
+    ! grep -Eq 'enterprises[[:space:]]+32473([^0-9]|$)' "$root"/usr/share/osbc/mibs/*.txt
 }
 
 # Enabled at boot: a symbolic link to the unit under /etc/systemd/system (systemctl enable makes one).
@@ -320,6 +333,8 @@ check "the product's units are the repository's (packaging/sbc)" product_units_m
 check "the product's unit drop-ins are the repository's" product_dropins_match
 check "the product's sysctl.d, modules-load.d and tmpfiles.d settings are the repository's" product_settings_match
 check "the product's units that run at boot are enabled" product_enabled
+check "the MIB modules are installed" product_mibs
+check "a release has its own enterprise number" product_enterprise_number
 check "osbc-api is left for the operator to enable" api_not_enabled
 check "cloud-init's units run at boot" cloud_init_units
 check "cloud-init is installed" cloud_init_installed

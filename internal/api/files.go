@@ -357,17 +357,26 @@ func (s *Server) channelsGet(*Call) (any, error) {
 	if s.deps.Files == nil {
 		return nil, errf(http.StatusNotFound, "not_available", "this host has no file helper")
 	}
+	cf, err := s.readChannels()
+	if err != nil {
+		return nil, err
+	}
+	return cf, nil
+}
+
+// readChannels reads the channels file: none is no channels.
+func (s *Server) readChannels() (alarm.ChannelsFile, error) {
+	cf := alarm.ChannelsFile{Channels: []alarm.ChannelConfig{}}
 	b, err := os.ReadFile(s.channelsPath()) //nolint:gosec // the channels file the service itself reads at its start
 	if errors.Is(err, os.ErrNotExist) {
-		return alarm.ChannelsFile{Channels: []alarm.ChannelConfig{}}, nil
+		return cf, nil
 	}
 	if err != nil || len(b) > alarm.MaxChannelsDocument {
 		s.deps.Logf("api: channels file: %v", err)
-		return nil, errf(http.StatusInternalServerError, "failed", "the channels file cannot be read")
+		return cf, errf(http.StatusInternalServerError, "failed", "the channels file cannot be read")
 	}
-	var cf alarm.ChannelsFile
 	if err := json.Unmarshal(b, &cf); err != nil {
-		return nil, errf(http.StatusInternalServerError, "failed", "the channels file is not in the form this service reads")
+		return cf, errf(http.StatusInternalServerError, "failed", "the channels file is not in the form this service reads")
 	}
 	if cf.Channels == nil {
 		cf.Channels = []alarm.ChannelConfig{}

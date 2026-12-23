@@ -216,6 +216,9 @@ func (v objID) encode() []byte {
 	return tlv(0x06, b)
 }
 
+// Tag is the first octet of a value on the wire: its type.
+func Tag(v Value) byte { return v.encode()[0] }
+
 // VarBind is a name and a value.
 type VarBind struct {
 	OID   string
