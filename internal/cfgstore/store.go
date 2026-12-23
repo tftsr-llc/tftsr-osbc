@@ -154,6 +154,7 @@ type Store struct {
 	lastFailAt      time.Time
 	suppressedFails int                                 // failures not told since
 	lastReplicaFail string                              // the last failure told of a version from the active node (replica.go)
+	frozen          func(paired bool) bool              // says whether changes are refused because of an upgrade (replica.go)
 	standby         func() bool                         // says whether this node is the standby of its pair (replica.go)
 	release         string                              // the release this node runs; an offer from a peer more than one release away is refused (replica.go)
 	callsAdopter    func(n int) error                   // takes the count of dialogs of the active node (replica.go)
@@ -663,6 +664,9 @@ func (s *Store) SetCandidate(actor string, baseRev int, c config.Config) (int, e
 	if err := s.standbyGateLocked(c, false); err != nil {
 		return 0, err
 	}
+	if s.frozenLocked() {
+		return 0, ErrFrozen
+	}
 	return s.setLocked(actor, c)
 }
 
@@ -740,6 +744,9 @@ func (s *Store) importLocked(actor string, baseRev int, store bool, merge func(b
 	}
 	if err == nil && store {
 		err = s.standbyGateLocked(c, false)
+	}
+	if err == nil && store && s.frozenLocked() {
+		err = ErrFrozen
 	}
 	if err != nil {
 		return ImportOutcome{}, nil, err
@@ -1014,6 +1021,10 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	if err := s.standbyGateLocked(*s.cand, replicated); err != nil {
 		s.mu.Unlock()
 		return Version{}, err
+	}
+	if !replicated && s.frozenLocked() { // the standby still takes what the active node runs
+		s.mu.Unlock()
+		return Version{}, ErrFrozen
 	}
 	if !replicated { // what comes from the active node was checked there, and a standby that is far behind must still be able to take it
 		if err := s.stepGateLocked(*s.cand); err != nil {
@@ -1290,6 +1301,10 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	if err := s.standbyGateLocked(c, false); err != nil { // the history holds what the node ran as the active one or alone
 		s.mu.Unlock()
 		return Version{}, err
+	}
+	if s.frozenLocked() {
+		s.mu.Unlock()
+		return Version{}, ErrFrozen
 	}
 	if err := s.stepGateLocked(c); err != nil {
 		s.mu.Unlock()

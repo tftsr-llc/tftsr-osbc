@@ -26,7 +26,9 @@ import (
 
 // The errors of the standby.
 var (
-	ErrStandby    = errors.New("cfgstore: this node is the standby of the pair")
+	ErrStandby = errors.New("cfgstore: this node is the standby of the pair")
+	// ErrFrozen refuses a change while this node, or the pair, is upgraded (internal/freeze). A commit that waits can still be confirmed, and goes back by itself.
+	ErrFrozen     = errors.New("cfgstore: the configuration is frozen while the SBC is upgraded")
 	ErrNotStandby = errors.New("cfgstore: this node is not the standby of its pair")
 
 	errNotStaged = errors.New("cfgstore: that version is not staged on this node")
@@ -41,6 +43,24 @@ func (s *Store) SetStandby(f func() bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.standby = f
+}
+
+// SetFrozen sets the question that says whether changes are refused because of an upgrade; paired says whether the running configuration has a pair. It is asked as
+// the one of SetStandby.
+func (s *Store) SetFrozen(f func(paired bool) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frozen = f
+}
+
+func (s *Store) frozenLocked() bool {
+	return s.frozen != nil && s.frozen(s.run != nil && s.run.HA != nil)
+}
+
+// PeerNews is what the two nodes tell each other of their releases: Own is this node's, told to the active node with every answer; Heard takes the release of an offer.
+type PeerNews interface {
+	Own() (release string, upgrading bool)
+	Heard(release string, upgrading bool)
 }
 
 // SetAlarmAdopter sets what takes the alarm state of the active node ("alarms" requests): it is given the state as the active node sent it and refuses what is
@@ -389,12 +409,28 @@ type replicaMsg struct {
 	Code   *int   `json:"code,omitempty"`
 }
 
+// ReplicaAnswer is the answer of the standby. A node of before Release and Upgrading leaves them out, and one that asks reads no more than the status.
+type ReplicaAnswer struct {
+	Status    string `json:"status"`
+	Release   string `json:"release,omitempty"`
+	Upgrading bool   `json:"upgrading,omitempty"`
+}
+
 // ReplicaHandler is what answers the active node's requests as they come from the HA program: an offer (the shared part and its digest) is staged, an apply
 // (the digest) makes the staged version run. The answer is {"status": "staged"} or {"status": "applied"}; a refusal is an error whose text goes back to the
 // active node, so it says why and nothing more.
-func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any)) func(ctx context.Context, req []byte) ([]byte, error) {
+//
+// news, when it is not nil, puts this node's release and whether it is being upgraded into each answer.
+func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any), news PeerNews) func(ctx context.Context, req []byte) ([]byte, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
+	}
+	answer := func(status string) ([]byte, error) {
+		a := ReplicaAnswer{Status: status}
+		if news != nil {
+			a.Release, a.Upgrading = news.Own()
+		}
+		return json.Marshal(a)
 	}
 	return func(_ context.Context, req []byte) ([]byte, error) {
 		// the first byte tells how the request came: the sealed class is put there by osbc-ha alone, for a frame it decrypted (internal/ha/sealed.go)
@@ -431,7 +467,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				logf("replication: the users: %v", err)
 				return nil, errors.New("the users were not taken (see the standby's log)")
 			}
-			return json.Marshal(map[string]string{"status": "adopted"})
+			return answer("adopted")
 		case "cdr":
 			if len(m.CDR) == 0 {
 				return nil, errors.New("a cdr request holds the records")
@@ -449,7 +485,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				logf("replication: the records of calls: %v", err)
 				return nil, errors.New("the records of calls were not taken (see the standby's log)")
 			}
-			return json.Marshal(map[string]string{"status": "adopted"})
+			return answer("adopted")
 		case "offer":
 			s.mu.Lock()
 			own := s.release
@@ -459,6 +495,9 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 					return nil, errors.New("release: the active node runs a release more than one release away from this node's: upgrade the nodes one after the other")
 				}
 				return nil, errors.New("release: a release of the pair is not three numbers (X.Y.Z)")
+			}
+			if news != nil {
+				news.Heard(m.Release, false) // an active node is never the one that is upgraded
 			}
 			status, err = "staged", s.Stage(m.Shared, m.Digest)
 		case "apply":
@@ -477,7 +516,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				logf("replication: the alarm state: %v", err)
 				return nil, errors.New("the alarm state was not taken (see the standby's log)")
 			}
-			return json.Marshal(map[string]string{"status": "adopted"})
+			return answer("adopted")
 		case "calls":
 			if m.Dialogs == nil {
 				return nil, errors.New("a calls request holds the count of dialogs")
@@ -489,7 +528,7 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				logf("replication: the count of dialogs: %v", err)
 				return nil, errors.New("the count of dialogs was not taken (see the standby's log)")
 			}
-			return json.Marshal(map[string]string{"status": "adopted"})
+			return answer("adopted")
 		case "maint":
 			code := 0
 			switch {
@@ -509,14 +548,14 @@ func ReplicaHandler(s *Store, actor string, logf func(format string, args ...any
 				logf("replication: the maintenance command: %v", err)
 				return nil, errors.New("maint: the command failed on the standby (see its log)")
 			}
-			return json.Marshal(map[string]string{"status": "done"})
+			return answer("done")
 		default:
 			return nil, errors.New("the request is of a kind this node does not know")
 		}
 		if err != nil {
 			return nil, replicaReason(err, logf)
 		}
-		return json.Marshal(map[string]string{"status": status})
+		return answer(status)
 	}
 }
 

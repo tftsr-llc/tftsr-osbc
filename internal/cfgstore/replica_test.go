@@ -301,7 +301,7 @@ func replicaCall(t *testing.T, h func(context.Context, []byte) ([]byte, error), 
 
 func TestTheReplicaHandler(t *testing.T) {
 	s, _, _, on := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	b, d := offerOf(t, sharedChanged())
 	r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)})
 	if err != nil || r["status"] != "staged" {
@@ -411,7 +411,7 @@ func TestDroppingTheStagedVersionIsOfThatVersionOnly(t *testing.T) {
 func TestTheHandlerKeepsTheHostsWordsInItsLog(t *testing.T) {
 	s, fa, _, _ := standbyStore(t)
 	var logged []string
-	h := ReplicaHandler(s, "replica", func(f string, a ...any) { logged = append(logged, f) })
+	h := ReplicaHandler(s, "replica", func(f string, a ...any) { logged = append(logged, f) }, nil)
 	b, d := offerOf(t, sharedChanged())
 	if _, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err != nil {
 		t.Fatal(err)
@@ -555,7 +555,7 @@ func TestTheReplicaHandlerTakesTheAlarmStateOnlyOnTheStandbyAndOnlyWhenItIsRight
 	var got [][]byte
 	var adoptErr error
 	s.SetAlarmAdopter(func(b []byte) error { got = append(got, append([]byte(nil), b...)); return adoptErr })
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	doc := json.RawMessage(`{"next":9,"acks":[{"id":"license.grace","by":"ann","at":"2026-12-05T12:00:00Z"}]}`)
 	r, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": doc})
 	if err != nil || r["status"] != "adopted" || len(got) != 1 || string(got[0]) != string(doc) {
@@ -584,7 +584,7 @@ func TestTheReplicaHandlerTakesTheAlarmStateOnlyOnTheStandbyAndOnlyWhenItIsRight
 
 func TestWithNoAdopterTheAlarmsOpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if _, err := replicaCall(t, h, map[string]any{"op": "alarms", "alarms": json.RawMessage(`{"next":1}`)}); err == nil {
 		t.Fatal("taken")
 	}
@@ -852,7 +852,7 @@ func TestTheReplicaHandlerTakesTheCountOfDialogsOnlyOnTheStandbyAndOnlyWhenItIsR
 	var got []int
 	var callsErr error
 	s.SetCallsAdopter(func(n int) error { got = append(got, n); return callsErr })
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	r, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 42})
 	if err != nil || r["status"] != "adopted" || len(got) != 1 || got[0] != 42 {
 		t.Fatalf("%v %v %v", r, err, got)
@@ -883,7 +883,7 @@ func TestTheReplicaHandlerTakesTheCountOfDialogsOnlyOnTheStandbyAndOnlyWhenItIsR
 
 func TestWithNoCallsAdopterTheCallsOpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if _, err := replicaCall(t, h, map[string]any{"op": "calls", "dialogs": 1}); err == nil {
 		t.Fatal("taken")
 	}
@@ -894,7 +894,7 @@ func TestWithNoCallsAdopterTheCallsOpIsUnknown(t *testing.T) {
 func TestTheStandbyRefusesAnOfferFromAPeerMoreThanOneReleaseAway(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
 	s.SetRelease("1.5.0")
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	b, d := offerOf(t, sharedChanged())
 	for _, rel := range []string{"1.5.0", "1.4.7", "1.6.0"} {
 		r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": rel})
@@ -917,7 +917,7 @@ func TestTheStandbyRefusesAnOfferFromAPeerMoreThanOneReleaseAway(t *testing.T) {
 	// what the apply names is what was staged: a refused offer staged nothing
 	s2, _, _, _ := standbyStore(t)
 	s2.SetRelease("1.5.0")
-	h2 := ReplicaHandler(s2, "replica", nil)
+	h2 := ReplicaHandler(s2, "replica", nil, nil)
 	if _, err := replicaCall(t, h2, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b), "release": "1.9.0"}); err == nil {
 		t.Fatal("taken")
 	}
@@ -950,7 +950,7 @@ func TestTheStandbyAppliesAnOfferWithTheManagementAddressWithoutATimeToConfirm(t
 	c := base
 	c.HA.ManagementVIP = "10.0.0.20/24"
 	b, d := offerOf(t, c)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if r, err := replicaCall(t, h, map[string]any{"op": "offer", "digest": d, "shared": json.RawMessage(b)}); err != nil || r["status"] != "staged" {
 		t.Fatalf("offer: %v %v", r, err)
 	}
@@ -984,7 +984,7 @@ func TestTheUsersAreTakenOnlyWhenTheyCameSealedAndOnlyByTheStandby(t *testing.T)
 	var got [][]byte
 	var adoptErr error
 	s.SetAuthAdopter(func(b []byte) error { got = append(got, append([]byte(nil), b...)); return adoptErr })
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	doc := json.RawMessage(`{"inc":"0123456789abcdef","rev":3}`)
 	r, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": doc})
 	if err != nil || r["status"] != "adopted" || len(got) != 1 || string(got[0]) != string(doc) {
@@ -1022,7 +1022,7 @@ func TestTheUsersAreTakenOnlyWhenTheyCameSealedAndOnlyByTheStandby(t *testing.T)
 
 func TestWithNoAdopterTheAuthOpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if _, err := sealedCall(t, h, map[string]any{"op": "auth", "auth": json.RawMessage(`{}`)}); err == nil {
 		t.Fatal("taken")
 	}
@@ -1039,7 +1039,7 @@ func TestTheReplicaHandlerTakesAMaintenanceCommandOnlyOnTheStandbyAndOnlyWhenItI
 	var got []asked
 	var doErr error
 	s.SetMaintAdopter(func(action string, code int) error { got = append(got, asked{action, code}); return doErr })
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	r, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "quiesce", "code": 486})
 	if err != nil || r["status"] != "done" || len(got) != 1 || got[0] != (asked{"quiesce", 486}) {
 		t.Fatalf("%v %v %v", r, err, got)
@@ -1095,7 +1095,7 @@ func TestTheReplicaHandlerTakesAMaintenanceCommandOnlyOnTheStandbyAndOnlyWhenItI
 
 func TestWithNoAdopterTheMaintOpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if _, err := replicaCall(t, h, map[string]any{"op": "maint", "action": "resume"}); err == nil {
 		t.Fatal("taken")
 	}
@@ -1106,7 +1106,7 @@ func TestCDRsAreTakenOnlyWhenSealedAndOnlyByTheStandby(t *testing.T) {
 	var got [][]cdr.Record
 	var adoptErr error
 	s.SetCDRAdopter(func(r []cdr.Record) error { got = append(got, r); return adoptErr })
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	doc := json.RawMessage(`[{"id":"000000000000000000000001","call_id":"c","start_time":"2026-12-05T11:00:00Z","end_time":"2026-12-05T11:00:01Z"}]`)
 	r, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": doc})
 	if err != nil || r["status"] != "adopted" || len(got) != 1 || got[0][0].CallID != "c" {
@@ -1144,8 +1144,87 @@ func TestCDRsAreTakenOnlyWhenSealedAndOnlyByTheStandby(t *testing.T) {
 
 func TestWithNoAdopterTheCDROpIsUnknown(t *testing.T) {
 	s, _, _, _ := standbyStore(t)
-	h := ReplicaHandler(s, "replica", nil)
+	h := ReplicaHandler(s, "replica", nil, nil)
 	if _, err := sealedCall(t, h, map[string]any{"op": "cdr", "cdr": json.RawMessage(`[]`)}); err == nil {
 		t.Fatal("taken")
+	}
+}
+
+type fakeNews struct {
+	release   string
+	upgrading bool
+	heard     []string
+}
+
+func (f *fakeNews) Own() (string, bool)    { return f.release, f.upgrading }
+func (f *fakeNews) Heard(r string, _ bool) { f.heard = append(f.heard, r) }
+
+// While an upgrade is under way an operator changes nothing; what the active node runs still reaches the standby, and a commit that waits can be kept.
+func TestAFrozenConfigurationIsNotChanged(t *testing.T) {
+	s, _, _, on := standbyStore(t)
+	*on = false
+	c, _ := s.Running()
+	frozen := false
+	s.SetFrozen(func(paired bool) bool { return paired && frozen })
+	c.Trunks[0].Host = "192.0.2.77"
+	rev, err := s.SetCandidate("alice", s.CandidateRevision(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen = true
+	if _, err := s.SetCandidate("alice", rev, c); !errors.Is(err, ErrFrozen) {
+		t.Errorf("an edit: %v", err)
+	}
+	same := func(b config.Config) (config.Config, error) { return b, nil }
+	if _, err := s.Import("alice", rev, true, same); !errors.Is(err, ErrFrozen) {
+		t.Errorf("an import: %v", err)
+	}
+	if _, err := s.Import("alice", rev, false, same); err != nil {
+		t.Errorf("an import that is only looked at: %v", err)
+	}
+	if _, err := s.Commit("alice", rev, 0); !errors.Is(err, ErrFrozen) {
+		t.Errorf("a commit: %v", err)
+	}
+	if _, err := s.Rollback("alice", 1); !errors.Is(err, ErrFrozen) {
+		t.Errorf("a rollback: %v", err)
+	}
+	frozen = false
+	if _, err := s.Commit("alice", rev, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	frozen = true
+	if err := s.Confirm("alice"); err != nil {
+		t.Errorf("a commit that waited is kept: %v", err)
+	}
+}
+
+func TestAFrozenStandbyStillTakesWhatTheActiveNodeRuns(t *testing.T) {
+	s, _, _, _ := standbyStore(t)
+	s.SetFrozen(func(bool) bool { return true })
+	n := &fakeNews{release: "1.3.0", upgrading: true}
+	h := ReplicaHandler(s, "replica", nil, n)
+	c, _ := s.Running()
+	c.Trunks[0].Host = "192.0.2.78"
+	sh, _, err := config.Split(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := json.Marshal(sh)
+	for _, m := range []map[string]any{{"op": "offer", "digest": sh.Digest(), "shared": json.RawMessage(doc), "release": "1.2.0"}, {"op": "apply", "digest": sh.Digest()}} {
+		req, _ := json.Marshal(m)
+		b, err := h(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%v: %v", m["op"], err)
+		}
+		var a ReplicaAnswer
+		if err := json.Unmarshal(b, &a); err != nil || a.Release != "1.3.0" || !a.Upgrading || a.Status == "" {
+			t.Errorf("%s: %v", b, err)
+		}
+	}
+	if got, _ := s.Running(); got.Trunks[0].Host != "192.0.2.78" {
+		t.Errorf("it runs %q", got.Trunks[0].Host)
+	}
+	if len(n.heard) != 1 || n.heard[0] != "1.2.0" {
+		t.Errorf("heard %q", n.heard)
 	}
 }

@@ -1981,3 +1981,22 @@ export function traceLeftOut(s) {
   if (messages) parts.push(`${messages} message${messages === 1 ? '' : 's'}`);
   return parts.length ? `Not everything was kept: ${parts.join(' and ')} went over the limits of a trace. Choose a narrower filter.` : '';
 }
+
+// ---- The freeze of the configuration during an upgrade (docs/UPGRADE.md) ----
+
+export const LIFT_PHRASE = 'CHANGE DURING UPGRADE';
+
+// What the configuration page says of the freeze: null when there is none, else the text, and whether changes are refused now.
+export function freezeNote(st) {
+  if (!isObj(st) || !st.reason) return null;
+  const peer = plain(st.peer_release, 40);
+  const own = plain(st.release, 40);
+  const why = {
+    this_node: 'this node is being upgraded, or its upgrade did not end',
+    peer: 'the other node of the pair is being upgraded, or its upgrade did not end',
+    releases: `the nodes of the pair run different releases (this one ${own || 'unknown'}, the other ${peer || 'unknown'})`,
+  }[st.reason] || 'the SBC is being upgraded';
+  if (st.frozen === true) return { frozen: true, text: `The configuration is frozen: ${why}. Changes are refused until both nodes run the same release.` };
+  if (!st.lifted_until) return null;
+  return { frozen: false, text: `${plain(st.lifted_by, 64) || 'An administrator'} lifted the freeze until ${formatTime(st.lifted_until)}: ${why}. A change made now can be lost if the upgrade is undone.` };
+}

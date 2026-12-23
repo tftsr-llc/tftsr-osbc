@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,11 +31,17 @@ type host struct {
 	installed map[string]string
 	skip      string // a package that a transaction leaves alone (an exclude in dnf.conf)
 	crashAt   string // a command at which the host loses power
+	frozen    bool
 }
 
 type crash struct{}
 
-func (h *host) note(s string) { h.log = append(h.log, s) }
+func (h *host) note(s string) {
+	h.log = append(h.log, s)
+	if !h.frozen && (s == "quiesce" || s == "save-config" || s == "restore-config" || strings.Contains(s, "dnf")) {
+		h.t.Errorf("%q with the configuration not frozen", s)
+	}
+}
 
 // repoVersions is what the rpm files of a repository folder hold: name -> version-release.
 func repoVersions(t *testing.T, repo string) map[string]string {
@@ -62,6 +69,12 @@ func newHost(t *testing.T) *host {
 	if err := os.Mkdir(h.stage, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { // whatever happened to the upgrade: frozen while it did not end, and only then
+		_, err := os.Lstat(filepath.Join(h.stage, journalFile))
+		if touched := slices.Contains(h.log, "quiesce"); touched && h.frozen != (err == nil) {
+			t.Errorf("frozen %v, and the journal of an unfinished upgrade: %v", h.frozen, err)
+		}
+	})
 	h.iso = newRig(t)
 	h.mounts = "36 1 7:0 / " + h.iso.root + " ro,nodev,nosuid,noexec,relatime - iso9660 /dev/loop0 ro\n"
 	// the release that runs now: kept as the real run keeps it, a staged copy of its own signed medium
@@ -132,6 +145,7 @@ func (h *host) env() Env {
 		Resolve:   func(p string) (string, error) { return p, nil },
 		Free:      func(string) (uint64, error) { return h.free, nil },
 		Lock:      func() (func(), error) { h.locked++; return func() { h.locked-- }, nil },
+		Freeze:    func(on bool) error { h.frozen = on; return h.fail["freeze"] },
 		Quiesce:   func() error { h.note("quiesce"); return h.fail["quiesce"] },
 		Drain:     func() error { h.note("drain"); return h.fail["drain"] },
 		Resume:    func() error { h.note("resume"); h.resumed++; return h.fail["resume"] },
@@ -309,6 +323,7 @@ func TestEveryRefusalIsOnRecordWithAReasonAndNoMessageText(t *testing.T) {
 		"a full disk":          {func(h *host) { h.free = 10 }, "2.0.0", "space"},
 		"no way back":          {func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) }, "2.0.0", "previous"},
 		"a running lock":       {func(h *host) {}, "2.0.0", "lock"},
+		"a freeze refused":     {func(h *host) { h.fail["freeze"] = errors.New("no room at /secret/path") }, "2.0.0", "freeze"},
 		"a quiesce refused":    {func(h *host) { h.fail["quiesce"] = errors.New("the active node of a pair at /secret/path") }, "2.0.0", "quiesce"},
 		"a configuration lost": {func(h *host) { h.fail["save-config"] = errors.New("disk") }, "2.0.0", "config"},
 	} {

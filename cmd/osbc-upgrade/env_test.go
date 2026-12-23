@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -277,5 +279,29 @@ func TestEveryEventIsOneCleanLineWithEveryValueQuoted(t *testing.T) {
 	}
 	if strings.Count(lines[0], `error="`) != 1 || strings.Contains(lines[0], "\n") {
 		t.Errorf("a value made a pair or a line of its own: %q", lines[0])
+	}
+}
+
+// The file the management service looks at is made and taken away, each as often as it is asked.
+func TestTheConfigurationIsFrozenByAFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "run"), 0o755); err != nil { //nolint:gosec // as on a host
+		t.Fatal(err)
+	}
+	env := newEnv(options{Root: root, Out: io.Discard})
+	p := filepath.Join(root, freeze.File)
+	for _, on := range []bool{true, true, false, false, true} {
+		if err := env.Freeze(on); err != nil {
+			t.Fatal(err)
+		}
+		if freeze.FileThere(p) != on {
+			t.Errorf("asked %v", on)
+		}
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm()&0o022 != 0 {
+		t.Errorf("%v %v", fi, err)
+	}
+	if err := newEnv(options{Root: filepath.Join(root, "none"), Out: io.Discard}).Freeze(true); err == nil {
+		t.Error("a file that cannot be made is an error")
 	}
 }

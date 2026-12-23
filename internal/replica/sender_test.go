@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -395,5 +396,21 @@ func TestAnOfferIsMadeAgainWithoutTheReleaseToAStandbyThatDoesNotKnowIt(t *testi
 	r.step()
 	if r.ops() != "offer" || len(r.s.Conditions()) == 0 {
 		t.Errorf("%s %v", r.ops(), r.s.Conditions())
+	}
+}
+
+func TestWhatTheStandbySaysOfItselfIsHeard(t *testing.T) {
+	r := newRig(t)
+	var got []string
+	r.s.Heard = func(rel string, up bool) { got = append(got, fmt.Sprint(rel, " ", up)) }
+	r.answer = func(op string) ([]byte, error) {
+		if op == "offer" {
+			return []byte(`{"status":"staged","release":"1.3.0","upgrading":true}`), nil
+		}
+		return []byte(`{"status":"applied"}`), nil // a standby of before
+	}
+	r.step()
+	if strings.Join(got, ",") != "1.3.0 true, false" {
+		t.Errorf("%q", got)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/replica"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
@@ -43,6 +44,7 @@ type replicationOpts struct {
 	maint       *api.Maintenance                                    // this node's own maintenance helper, which carries out the quiesce or resume the active node asks of the standby; nil: none is carried out
 	cdrSource   func(afterEnd int64, max int) ([]cdr.Record, error) // the records of calls this node made that ended at or after the time, oldest first; nil keeps them out of the replication
 	cdrAdopt    func(recs []cdr.Record) error                       // takes the records the active node tells (adoptPeerCDRs); nil refuses them
+	freeze      *freeze.Gate                                        // hears the release of the other node and tells this one's; nil: neither
 	uidOf       func(name string) (int, error)
 	logf        func(format string, args ...any)
 }
@@ -335,6 +337,14 @@ func replicationOffConds(running func() (config.Config, bool)) func() []alarm.Co
 
 const replicationRetry = 10 * time.Second
 
+// news is what the other node is told of this one's release; nil when nobody asks (a nil gate in the interface would not be nil).
+func news(g *freeze.Gate) cfgstore.PeerNews {
+	if g == nil {
+		return nil
+	}
+	return g
+}
+
 // startReplication starts the node's side of the replication: the receiver (the standby's store opened to the active node's offers), the sender (the active
 // node's pushes) and the drop of a version that was never applied. It returns the alarms of the sender, and a function that stops it all and waits. With no
 // service user to trust it does nothing and says so (conds gives the alarm `ha.replica.off` when the node is in a pair).
@@ -358,6 +368,9 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		Call: func(ctx context.Context, req []byte) ([]byte, error) {
 			return ha.LocalCall(ctx, o.syncSock, uid, req, ha.ForwardWait)
 		},
+	}
+	if o.freeze != nil {
+		snd.Heard = o.freeze.Heard
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
@@ -463,7 +476,7 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		for ctx.Err() == nil {
 			ln, err := ha.ListenLocal(o.replicaSock, 0o660) //nolint:contextcheck // made once per try
 			if err == nil {
-				srv := &ha.LocalServer{UID: uid, Handle: cfgstore.ReplicaHandler(cs, "replica", o.logf), Logf: o.logf}
+				srv := &ha.LocalServer{UID: uid, Handle: cfgstore.ReplicaHandler(cs, "replica", o.logf, news(o.freeze)), Logf: o.logf}
 				_ = srv.Serve(ctx, ln) // closing the listener removes the socket
 			} else {
 				o.logf("osbc-api: replication: the receiving socket: %v", err)

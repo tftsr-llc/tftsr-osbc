@@ -43,8 +43,9 @@ type Env struct {
 	Resolve       func(path string) (string, error)
 	Free          func(dir string) (uint64, error) // bytes free for the state folder
 	Lock          func() (unlock func(), err error)
-	Quiesce       func() error // refuses new calls; refuses the active node of a pair (decision 5)
-	Drain         func() error // waits for calls to end, up to a limit
+	Freeze        func(on bool) error // no configuration change from the start until the node is upgraded or back (internal/freeze)
+	Quiesce       func() error        // refuses new calls; refuses the active node of a pair (decision 5)
+	Drain         func() error        // waits for calls to end, up to a limit
 	Resume        func() error
 	SaveConfig    func() error // exports the configuration to a durable place of the host
 	RestoreConfig func() error // imports the last export again
@@ -197,6 +198,11 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	if err := sameVersions(have, prevWant); err != nil {
 		return refuse(refusal("previous", fmt.Errorf("upgrade: the kept copy is not what is installed: %w", err)))
 	}
+	// it stays while the journal says that the upgrade did not end; every other way out of here lifts it
+	if err := env.Freeze(true); err != nil {
+		return refuse(refusal("freeze", errors.New("upgrade: the configuration cannot be frozen, nothing was changed")))
+	}
+	defer unfreeze(env)
 	env.Audit("upgrade-start", append([]string{"from=" + host}, info...)...)
 	if err := env.Quiesce(); err != nil {
 		return refuse(refusal("quiesce", fmt.Errorf("upgrade: the node is not quiesced, nothing was changed: %w", err)))
@@ -247,6 +253,16 @@ func apply(iso string, keys []ed25519.PublicKey, host, arch string, env Env) err
 	return finish(env, m.Version)
 }
 
+// unfreeze lets the configuration be changed again, unless the upgrade did not end.
+func unfreeze(env Env) {
+	if _, err := os.Lstat(filepath.Join(env.StageRoot, journalFile)); err == nil {
+		return
+	}
+	if err := env.Freeze(false); err != nil {
+		env.Audit("unfreeze-failed")
+	}
+}
+
 // finish keeps the new release to go back to next time, says so, resumes the node and ends the journal. It is the same after a power loss.
 func finish(env Env, version string) error {
 	rotErr := finishRotate(env.StageRoot)
@@ -281,6 +297,10 @@ func Recover(keys []ed25519.PublicKey, env Env) error {
 		}
 		return err
 	}
+	if err := env.Freeze(true); err != nil { // the file of it is gone after a power loss; the recovery matters more
+		env.Audit("freeze-failed")
+	}
+	defer unfreeze(env)
 	env.Audit("upgrade-recover", "phase="+j.Phase, "to="+j.To, "manifest="+j.Manifest)
 	if j.Phase == "healthy" {
 		return finish(env, j.To)

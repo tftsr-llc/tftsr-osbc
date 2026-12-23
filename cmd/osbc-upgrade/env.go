@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -61,6 +64,16 @@ func newEnv(o options) upgrade.Env {
 	env.Resolve = filepath.EvalSymlinks
 	env.Free = upgrade.FreeBytes
 	env.Lock = func() (func(), error) { return upgrade.FlockFile(filepath.Join(o.StageRoot, "lock")) }
+	env.Freeze = func(on bool) error {
+		p := filepath.Join(o.Root, freeze.File)
+		if !on {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		return os.WriteFile(p, nil, 0o644) //nolint:gosec // the management service looks at whether it is there; there is nothing in it
+	}
 	env.Quiesce = func() error {
 		// a node that an operator quiesced on purpose would come back taking calls: it is not upgraded until they resume it
 		if code, err := deploy.ReadMaintenance(o.Root); err != nil || code != 0 {

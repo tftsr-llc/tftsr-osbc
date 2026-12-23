@@ -50,6 +50,12 @@ func CompatiblePeer(own, peer string) error {
 	return nil
 }
 
+// IsRelease says whether s is the name of a release, three numbers; a development build has none.
+func IsRelease(s string) bool {
+	_, err := releaseOf(s)
+	return err == nil
+}
+
 func releaseOf(s string) (v [3]int, err error) {
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 {
