@@ -359,6 +359,17 @@ func TestOnlyTheAnswerCounts(t *testing.T) {
 	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") {
 		t.Fatal(err, out)
 	}
+	// over a connection too, an answer to somebody else is none
+	tcp = listen(t, func(c net.Conn) {
+		b := make([]byte, 4096)
+		n, _ := c.Read(b)
+		_, _ = c.Write([]byte("SIP/2.0 403 No\r\nCall-ID: another\r\nContent-Length: 0\r\n\r\n"))
+		_, _ = c.Write([]byte(line("SIP/2.0 486 Busy", string(b[:n]))))
+	})
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: tcp, Transport: "tcp"})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") || strings.Contains(out.String(), "403") {
+		t.Fatal(err, out)
+	}
 }
 
 func TestWhatIsSentLeavesWhereItWasAsked(t *testing.T) {
@@ -668,7 +679,7 @@ func kernel(t *testing.T, prog []instr, b []byte) int {
 
 var captures = []Request{
 	{}, {Host: "192.0.2.1"}, {Host: "192.0.2.2"}, {Host: "192.0.2.3"}, {Host: "2001:db8::1"}, {Host: "2001:db8::2"}, {Host: "2001:db8::3"}, {Port: 5060}, {Port: 4000}, {Port: 443}, {Protocol: "udp"}, {Protocol: "tcp"},
-	{Protocol: "icmp"}, {Host: "192.0.2.1", Port: 4000, Protocol: "udp"}, {Host: "2001:db8::2", Port: 5060, Protocol: "tcp"}, {SIPPorts: []int{5070, 4000, 6000, 7000}},
+	{Protocol: "icmp"}, {Host: "192.0.2.1", Port: 4000, Protocol: "udp"}, {Port: 5060, Protocol: "icmp"}, {Host: "2001:db8::2", Port: 5060, Protocol: "tcp"}, {SIPPorts: []int{5070, 4000, 6000, 7000}},
 }
 
 // agree says whether the kernel and this program want the same of a packet.
@@ -778,6 +789,34 @@ func TestWhatAPacketIs(t *testing.T) {
 	p, _ = parse(b)
 	if want := trace.Redact("INVITE sip:x@y;token=SECRET9?Authorization=SECRET9 SIP/2.0"); !strings.Contains(tl.line(time.Now(), b, p), safe(want)) {
 		t.Error("the first line is not the one of the trace:", tl.line(time.Now(), b, p))
+	}
+}
+
+// "Port unreachable" is the answer of a peer whose SIP service does not run: whoever asks for the port has to see it.
+func TestTheErrorsOfAPortAreShownWithIt(t *testing.T) {
+	inner := frame(false, udpProto, udpSeg(40000, 5060, "x"))[14:]
+	for _, c := range []struct {
+		q    Request
+		b    []byte
+		want bool
+	}{
+		{Request{Port: 5060}, frame(false, icmpProto, append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, inner...)), true},
+		{Request{Port: 5060}, frame(true, icmp6, append([]byte{1, 4, 0, 0, 0, 0, 0, 0}, inner...)), true},
+		{Request{Port: 5060, Protocol: "udp"}, frame(false, icmpProto, append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, inner...)), false},
+		{Request{Port: 5060}, frame(false, 47, inner), false},
+	} {
+		tl, _ := newTool(c.q)
+		p, ok := parse(c.b)
+		if got := ok && kernel(t, tl.filter(), c.b) > 0 && tl.wanted(p); got != c.want {
+			t.Errorf("%+v % x: %v", c.q, c.b[:24], got)
+		}
+	}
+	for text, q := range map[string]Request{"later fragments": {Link: "no-such-link", Port: 5060}, "IPv6 with extension headers": {Link: "no-such-link", Protocol: "udp"}, "not IP": {Link: "no-such-link"}} {
+		tl, out := newTool(q)
+		_ = tl.capture(t.Context(), nil)
+		if !strings.Contains(out.String(), text) || q.Port == 0 && q.Protocol == "" && strings.Contains(out.String(), "fragments") {
+			t.Errorf("%+v: %s", q, out)
+		}
 	}
 }
 

@@ -226,7 +226,7 @@ func showStatus(ctx context.Context, j *job) error {
 		j.say("BOOT MENU     it is not the one of the SBC and can be edited: whoever sits at the machine can become root. Install the SBC again from the ISO")
 	}
 	for _, t := range spool.ReadTrouble(j.path(spool.TroubleFile)) {
-		j.say("NOT CHECKED   the system is closed, but the last upgrade could not check all of it: %s", console.CleanLine(t, 500))
+		j.say("NOT CHECKED   the system is closed, but not all of it could be checked. It is checked again at each start, and at each upgrade: %s", console.CleanLine(t, 500))
 	}
 	if j.exists(untilRestart) {
 		j.say("RESTART       the system was closed by an upgrade: what was started before, a shell too, goes on with its old rights until the SBC is restarted")
@@ -236,7 +236,7 @@ func showStatus(ctx context.Context, j *job) error {
 			j.say("SSH KEY       one key is with osbcadmin and with the user %s: it opens as osbcadmin, with every right. See console key list", k.User)
 		}
 	}
-	if _, ok := j.waits(); ok {
+	if w, ok := j.journal(); ok && w.Made != 0 {
 		j.say("CHANGE WAITS  a change of the network waits for config confirm from a new login, and is taken back without it")
 	}
 	if out, err := j.output(ctx, "osbc-api", "version"); err == nil {
@@ -574,6 +574,14 @@ func upgradeUpload(op string) func(context.Context, *job) error {
 const licenseFile = "/etc/osbc-license/license.lic"
 
 func (j *job) installLicense(ctx context.Context, b []byte) error {
+	if err := j.takeLicense(ctx, b); err != nil {
+		return err
+	}
+	j.say("The license is in place. It counts at once for new calls, and for the configuration at the next commit.")
+	return nil
+}
+
+func (j *job) takeLicense(ctx context.Context, b []byte) error {
 	// the file is checked by the program that uses it, before it takes the place of the one that is there
 	const try = "/etc/osbc-license/.new.lic"
 	if err := j.writeFile(try, b, 0o644, ""); err != nil {
@@ -583,11 +591,7 @@ func (j *job) installLicense(ctx context.Context, b []byte) error {
 	if err := j.run(ctx, "osbc-license", "show", "-file", j.path(try)); err != nil {
 		return errors.New("this license was refused: nothing was changed")
 	}
-	if err := j.writeFile(licenseFile, b, 0o644, ""); err != nil {
-		return err
-	}
-	j.say("The license is in place. It counts at once for new calls, and for the configuration at the next commit.")
-	return nil
+	return j.writeFile(licenseFile, b, 0o644, "")
 }
 
 func licensePaste(ctx context.Context, j *job) error {

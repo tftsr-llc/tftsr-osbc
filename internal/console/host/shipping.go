@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path"
@@ -44,6 +45,9 @@ func (j *job) withoutCollector() (s string, old []byte, err error) {
 }
 
 func collectorSet(ctx context.Context, j *job) error {
+	if err := j.unfinished(ctx); err != nil {
+		return err
+	}
 	s, old, err := j.withoutCollector()
 	if err != nil {
 		return err
@@ -70,12 +74,27 @@ func collectorSet(ctx context.Context, j *job) error {
 	if err := checkCollectorFiles(got["ca"], got["certificate"], got["key"], j.Now()); err != nil {
 		return err
 	}
-	defer j.forget(files)
-	undo, err := j.place(files)
-	if err != nil {
-		return errors.Join(err, undo())
+	w := journal{Conf: string(old)}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.path)
 	}
-	if err := j.useAPIConf(ctx, s+"\n", old, undo); err != nil {
+	if err := j.begin(ctx, &w, paths, j.out); err != nil {
+		return fmt.Errorf("nothing was changed: %w", err)
+	}
+	undo := func() error { return j.filesBack(w) }
+	if err := j.aside(w); err != nil {
+		return errors.Join(err, undo(), j.forget(w))
+	}
+	if err = j.place(files); err != nil {
+		err = errors.Join(err, undo())
+	} else {
+		err = j.useAPIConf(ctx, s+"\n", old, undo)
+	}
+	if errors.Is(err, errFiles) {
+		return err // the journal stays, and the timer tries again
+	}
+	if err := errors.Join(err, j.forget(w)); err != nil {
 		return err
 	}
 	j.say("The audit log goes to the collector. show logs api says why, when it does not arrive.")
@@ -114,6 +133,9 @@ func checkCollectorFiles(ca, crt, key []byte, now time.Time) error {
 }
 
 func collectorOff(ctx context.Context, j *job) error {
+	if err := j.unfinished(ctx); err != nil {
+		return err
+	}
 	s, old, err := j.withoutCollector()
 	if err != nil {
 		return err

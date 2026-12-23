@@ -108,7 +108,7 @@ Look at these things **before** that upgrade, while the older release still has 
 - **Other accounts.** Each account in `/etc/passwd` needs a plain name, home and shell. All of them are closed.
 - **The backup.** Take one: a system that nobody can log in to is installed again.
 
-On an SBC that is closed already, a later upgrade is not undone for one of these reasons, and neither is its way back: the alarm `system.close.unchecked` and `show status` say what could not be checked.
+On an SBC that is closed already, a later upgrade is not undone for one of these reasons, and neither is its way back: the alarm `system.close.unchecked` and `show status` say what could not be checked, and each start of the SBC checks it again until nothing is found.
 
 ## Built: the rolling upgrade of a pair (M4.8g)
 

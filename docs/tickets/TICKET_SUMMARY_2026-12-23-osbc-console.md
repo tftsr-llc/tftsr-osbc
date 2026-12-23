@@ -89,6 +89,13 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - A key is one login's, in the API, the console, `setup` and the drive of the hypervisor. The page Users and tokens lists the keys of osbcadmin and removes one.
   - Captures and encrypted backups can be downloaded on the page Maintenance (one at a time, 10 MB a second, audited). `show alarms`.
 - **After the second look at the closing**: a setting of the SSH service that lets nobody in stops the closing as well. On a system that is closed already no check of it can fail an upgrade or its way back: it goes on, with the alarm `system.close.unchecked` and the line `NOT CHECKED` in `show status`; settings of SSH that are wrong are not loaded. A key that is with osbcadmin and with a user opens as osbcadmin. The forced command of a key of osbcadmin has its fingerprint, which is looked up for every command and is in the records; removing the key ends an open login. The last key is not removed without a password, in the console too. The reason of a failed closing is in the message of the upgrade. A download ends with the session or the permission. A terminal that marks a paste says where it ends.
+- **After the second look at the network and the configuration**:
+  - One journal (`/var/lib/osbc-console/waits.json`) for every change of the console: the settings of the web interface, the version, and each file with whether there was one before. It is on the disk before anything is changed; without it nothing is changed. A change that waits, that was cut off by a crash or a loss of power, or that failed after its commit is taken back by the same code: the files first, then the configuration, then the web interface. `osbc-console-boot.service` puts the files back before the services start; the timer does the rest.
+  - A restart takes a change that waits back at once; only a login with a number above the highest one at the time of the change confirms; a commit of the web interface is never confirmed or taken back by the console, except by `network revert`.
+  - The web interface takes a connection from its own address, so the check of the console works with every access list (a request from there still needs to be in the list).
+  - A restore beside the same configuration loads the certificates without a restart (`osbc-api config load-tls`); files that do not match are refused, and everything goes back.
+  - A change of a heartbeat path is refused when the pair service runs and gives no answer; with no service it is made after one wait, with `ha_paths=unchecked` in the audit record of the console and of the web interface.
+  - While `system.close.unchecked` is up, the closing runs again at each start (`osbc-console-lockdown-again.service`). A capture says what its filter leaves out, and shows ICMP with a port.
 - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
 
 ## Testing Needed
@@ -156,4 +163,16 @@ From the second review (network tools, commits, backup):
 12. A role that is lowered during `show logs follow`.
 13. `/proc/PID/status` of a network tool: its user, no right but raw packets, no new privileges.
 
-Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after ten minutes, also when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.
+From the second look at the network and the configuration (on a real system):
+
+1. `network web-allow` with a list that leaves out the SBC itself: it stays, and the web interface answers from the list.
+2. `backup restore` over SSH without `config confirm`: after 12 minutes the configuration and the checksums of all files are as before, and there is no `.was-` file.
+3. The same with a restart of the SBC after 2 minutes: as before, soon after the start.
+4. The power cut during a restore, then a restore that is refused: the files are the original ones.
+5. A change over SSH confirmed in the web interface, and at once a commit there with 30 minutes: it is still waiting after 12 minutes, and `config confirm` does not touch it.
+6. Two SSH logins open, a change from one of them: the other one cannot confirm, a new one can.
+7. A pair with the BMC power-off DISABLED, or with a test BMC: osbc-ha stopped on the standby, the second path unplugged, and a wrong peer address: what is refused, what is made with `ha_paths=unchecked`, and which node would be powered off.
+8. The alarm `system.close.unchecked` up, its cause removed, a restart: the alarm is gone. With the cause still there the start is as quick and complete as ever.
+9. `backup restore` of other certificates beside the same configuration during a call: the call goes on, a new TLS connection has the new certificate; with a key that does not match, everything is as before.
+
+Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after ten minutes, and at once when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.

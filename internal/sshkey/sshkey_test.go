@@ -119,6 +119,9 @@ func TestCommentIsHarmless(t *testing.T) {
 	if len(CleanComment(strings.Repeat("a", 500))) > maxComment {
 		t.Error("a long comment is kept")
 	}
+	if k, err := Parse("ssh-ed25519 " + blob([]byte("ssh-ed25519"), ed(t)) + ` me",command="/bin/sh`); err != nil || k.Comment != CleanComment(`me",command="/bin/sh`) {
+		t.Errorf("a key keeps the comment as it came: %q %v", k.Comment, err)
+	}
 }
 
 // The fingerprint and the line are those of ssh-keygen, where there is one.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
 func (m *machine) is(users ...auth.ConsoleUser) {
@@ -224,6 +225,35 @@ func TestWhatNeedsItsRecord(t *testing.T) {
 }
 
 func TestTheUnitsAgree(t *testing.T) {
+	unit := func(p string) string {
+		b, err := os.ReadFile("../../../packaging/" + p) //nolint:gosec // files of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	list, enabled := unit("osbc/files.list"), unit("osbc/units-enabled")
+	for name, lines := range map[string][]string{
+		"osbc-console-wait.timer": {"ConditionPathExists=" + waitFile},
+		// the files are back before a service reads them, and nothing waits for more than its end
+		"osbc-console-boot.service": {"ConditionPathExists=" + waitFile, "ExecStart=/usr/libexec/osbc-console-helper waits boot", "WantedBy=multi-user.target",
+			"Before=osbc-license-publish.service kamailio.service osbc-ha.service osbc-firstboot.service osbc-api.service osbc-logfwd.service osbc-upgrade-recover.service"},
+		// while the alarm is up, at each start, and nothing waits for it
+		"osbc-console-lockdown-again.service": {"ConditionPathExists=" + spool.TroubleFile, "ExecStart=/usr/libexec/osbc-console-helper lockdown now", "WantedBy=multi-user.target"},
+	} {
+		s := unit("sbc/" + name)
+		for _, l := range lines {
+			if !strings.Contains(s, "\n"+l+"\n") {
+				t.Errorf("%s has no %s", name, l)
+			}
+		}
+		if strings.Contains(s, "RequiredBy=") || name == "osbc-console-lockdown-again.service" && strings.Contains(s, "\nBefore=") {
+			t.Errorf("a failure of %s can stop the start", name)
+		}
+		if !strings.Contains(enabled, "\n"+name+"\n") || !strings.Contains(list, " /usr/lib/systemd/system/"+name+"\n") {
+			t.Errorf("%s is not installed, or not enabled", name)
+		}
+	}
 	b, err := os.ReadFile("../../../packaging/sbc/osbc-console.socket")
 	if err != nil || !strings.Contains(string(b), "\nMaxConnections=32\n") {
 		t.Error("the places in server.go are counted for 32 connections:", err)

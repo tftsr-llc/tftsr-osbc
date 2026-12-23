@@ -116,7 +116,7 @@ func (t *tool) wanted(p packet) bool {
 			return false
 		}
 	}
-	if t.Port != 0 && (p.part || (p.sport != t.Port && p.dport != t.Port)) {
+	if t.Port != 0 && p.proto != icmpProto && p.proto != icmp6 && (p.part || (p.sport != t.Port && p.dport != t.Port)) {
 		return false
 	}
 	switch t.Protocol {
@@ -291,6 +291,11 @@ func (t *tool) capture(ctx context.Context, file io.Writer) error {
 		}
 	}
 	t.say("The packets of %s for %d seconds. Ctrl-C ends it. What the packets carry is not shown.", t.Link, t.Seconds)
+	if t.Port != 0 || t.Protocol != "" {
+		t.say("Not shown with a port or a protocol: the later fragments of a packet, and IPv6 with extension headers. ICMP is shown with a port. What is not IP is never shown.")
+	} else {
+		t.say("What is not IP (ARP, for example) is not shown.")
+	}
 	lost, err := packets(end, t.Link, t.filter(), func(b []byte, wire int) {
 		v.take(time.Now(), b, wire)
 		if v.full || v.err != nil {

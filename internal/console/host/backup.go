@@ -15,7 +15,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -275,37 +274,38 @@ func backupRestore(ctx context.Context, j *job) error {
 			rest = append(rest, placed{p, f.body, saved[f.dir].mode, saved[f.dir].owner})
 		}
 	}
-	defer j.forget(rest)
-	defer j.forget([]placed{{path: licenseFile}})
-	args := j.importArgs()
-	return j.configChange(ctx, change{stdin: string(conf), args: args, dry: append(slices.Clone(args), "-check"), place: func() (func() error, error) {
-		undoLicense, err := j.restoreLicense(ctx, lic)
-		if err != nil {
-			return undoLicense, err
+	if lic != nil {
+		if state, ok := j.licenseState(ctx); ok {
+			lic = nil
+			j.say("The license of this SBC stays, and the one of the backup is not used.")
+			if state == "expired" || state == "grace" {
+				j.say("THE LICENSE OF THIS SBC HAS EXPIRED: put a valid one in place with license install.")
+			}
 		}
-		undoFiles, err := j.place(rest)
-		j.say("%d files are back.", len(rest))
-		return func() error { return errors.Join(undoFiles(), undoLicense()) }, err
-	}})
+	}
+	args := j.importArgs()
+	if err := j.configChange(ctx, change{stdin: string(conf), args: args, dry: append(slices.Clone(args), "-check"), files: rest, license: lic}); err != nil {
+		return err
+	}
+	j.say("%d files are back.", len(rest))
+	return nil
 }
 
-// restoreLicense puts the license of a backup in place, through the check of every license. One that is there and counts stays: it is newer than the backup.
-func (j *job) restoreLicense(ctx context.Context, b []byte) (undo func() error, err error) {
-	if b == nil {
-		return none, nil
+// licenseState is the state of the license that is there; ok says that it is one of this machine. It stays then: it is newer than a backup.
+func (j *job) licenseState(ctx context.Context) (state string, ok bool) {
+	if !j.exists(licenseFile) {
+		return "", false
 	}
-	if j.exists(licenseFile) && j.Run(ctx, Proc{Prog: "osbc-license", Args: []string{"show", "-file", j.path(licenseFile)}, Out: io.Discard, Limit: time.Minute}) == nil {
-		j.say("The license of this SBC stays, and the one of the backup is not used.")
-		return none, nil
+	var b bytes.Buffer
+	if err := j.Run(ctx, Proc{Prog: "osbc-license", Args: []string{"show", "-file", j.path(licenseFile)}, Out: &capped{w: &b, left: 64 << 10}, Limit: time.Minute}); err != nil {
+		return "", false
 	}
-	undo, err = j.aside(licenseFile)
-	if err != nil {
-		return none, err
+	for l := range strings.Lines(b.String()) {
+		if s, is := strings.CutPrefix(l, "state:"); is {
+			return strings.TrimSpace(s), true
+		}
 	}
-	if err := j.installLicense(ctx, b); err != nil {
-		j.say("The license of the backup is refused on this machine, and is left out: put the right one in place with license install.")
-	}
-	return undo, nil
+	return "", true
 }
 
 // machine is the id of this machine, which stays when the system is installed again ("": it has none).
@@ -315,63 +315,4 @@ func (e *Env) machine() string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(string(b)))
-}
-
-// ---- files that can go back ----------------------------------------------------------------------
-
-type placed struct {
-	path  string
-	b     []byte
-	mode  os.FileMode
-	owner string
-}
-
-// was is where the earlier file waits, with its owner and its label, until the change is done.
-func (e *Env) was(p string) string {
-	return filepath.Join(filepath.Dir(e.path(p)), ".was-"+filepath.Base(p))
-}
-
-// aside keeps the file at p, and gives what puts it back (or removes what came there, when there was none).
-func (e *Env) aside(p string) (undo func() error, err error) {
-	_ = os.Remove(e.was(p))
-	err = os.Link(e.path(p), e.was(p))
-	if errors.Is(err, os.ErrNotExist) {
-		return func() error {
-			if err := os.Remove(e.path(p)); !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
-		}, nil
-	}
-	return func() error { return os.Rename(e.was(p), e.path(p)) }, err
-}
-
-// place puts files in place. undo puts back what was there, also when it failed half way.
-func (e *Env) place(files []placed) (undo func() error, err error) {
-	var back []func() error
-	undo = func() error {
-		var err error
-		for _, f := range back {
-			err = errors.Join(err, f())
-		}
-		return err
-	}
-	for _, f := range files {
-		u, err := e.aside(f.path)
-		if err != nil {
-			return undo, fmt.Errorf("%s: %w", filepath.Base(f.path), err)
-		}
-		back = append(back, u)
-		if err := e.writeFile(f.path, f.b, f.mode, f.owner); err != nil {
-			return undo, fmt.Errorf("%s: %w", filepath.Base(f.path), err)
-		}
-	}
-	return undo, nil
-}
-
-// forget removes the earlier files once nothing can go back any more.
-func (e *Env) forget(files []placed) {
-	for _, f := range files {
-		_ = os.Remove(e.was(f.path))
-	}
 }

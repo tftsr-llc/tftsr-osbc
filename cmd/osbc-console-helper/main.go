@@ -41,6 +41,8 @@ func run(args []string) error {
 		return host.NewEnv().Clean()
 	case len(args) == 1 && args[0] == "waits" && root: // by its timer
 		return host.NewEnv().Waits(ctx, os.Stdout)
+	case len(args) == 2 && args[0] == "waits" && args[1] == "boot" && root: // by its unit, before the services
+		return host.NewEnv().WaitsBoot(ctx)
 	case len(args) == 1 && args[0] == "lockdown" && root: // by osbc-settle
 		return host.NewEnv().StartLockdown(ctx, os.Stdout)
 	case len(args) == 2 && args[0] == "lockdown" && args[1] == "now" && root: // by its unit

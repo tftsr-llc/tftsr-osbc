@@ -85,6 +85,8 @@
 0644 packaging/sbc/osbc-console.socket /usr/lib/systemd/system/osbc-console.socket
 0644 packaging/sbc/osbc-console@.service /usr/lib/systemd/system/osbc-console@.service
 0644 packaging/sbc/osbc-console-lockdown.service /usr/lib/systemd/system/osbc-console-lockdown.service
+0644 packaging/sbc/osbc-console-lockdown-again.service /usr/lib/systemd/system/osbc-console-lockdown-again.service
+0644 packaging/sbc/osbc-console-boot.service /usr/lib/systemd/system/osbc-console-boot.service
 0644 packaging/sbc/osbc-console-keys.path /usr/lib/systemd/system/osbc-console-keys.path
 0644 packaging/sbc/osbc-console-keys.service /usr/lib/systemd/system/osbc-console-keys.service
 0644 packaging/sbc/osbc-console-clean.service /usr/lib/systemd/system/osbc-console-clean.service

@@ -44,7 +44,11 @@ func (m *machine) store(t *testing.T, refuse func(p Proc) bool) {
 		defer m.mu.Unlock()
 		old[m.state.Version] = m.state
 		next := m.state
+		if p.Args[1] == "load-tls" {
+			return "", nil
+		}
 		next.Version++
+		next.By = "host:osbcadmin"
 		switch p.Args[1] {
 		case "set-address":
 			a, _, _ := strings.Cut(arg("-address"), "/")
@@ -65,6 +69,7 @@ func (m *machine) store(t *testing.T, refuse func(p Proc) bool) {
 		case "back":
 			b := old[m.state.Version-1]
 			next.Addresses, next.Port, next.Allow, next.Pending = b.Addresses, b.Port, b.Allow, false
+			next.By, next.Reverted = "system", append(slices.Clone(m.state.Reverted), m.state.Version)
 		}
 		if slices.Contains(p.Args, "-wait") {
 			next.Pending, next.Deadline = true, m.Now().Add(10*time.Minute)

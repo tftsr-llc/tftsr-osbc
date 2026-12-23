@@ -1,0 +1,21 @@
+# Installed as /usr/lib/systemd/system/osbc-console-boot.service and enabled in the image. A change of the console that a restart of the machine cut off is taken back
+# (docs/CONSOLE.md): its files go back here, before the services read them, and osbc-console-wait.timer takes the configuration back once the services run. Without the journal of a
+# change it does not run. When it fails, the services start all the same.
+[Unit]
+Description=OSBC console: put back the files of a change that did not come to its end
+ConditionPathExists=/var/lib/osbc-console/waits.json
+After=local-fs.target
+Before=osbc-license-publish.service kamailio.service osbc-ha.service osbc-firstboot.service osbc-api.service osbc-logfwd.service osbc-upgrade-recover.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/osbc-console-helper waits boot
+TimeoutStartSec=120
+UMask=0077
+LimitCORE=0
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

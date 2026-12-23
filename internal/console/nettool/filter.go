@@ -90,6 +90,9 @@ func (t *tool) filter() []instr {
 		m.to("no")
 	}
 	m.label("proto4")
+	if t.Port != 0 { // the errors of a port come as ICMP
+		m.when(jumpEq, icmpProto, "headers")
+	}
 	m.when(jumpEq, udpProto, "ports4")
 	m.when(jumpEq, tcpProto, "ports4")
 	m.to("noports")
@@ -131,6 +134,9 @@ func (t *tool) filter() []instr {
 		m.to("no")
 	}
 	m.label("proto6")
+	if t.Port != 0 {
+		m.when(jumpEq, icmp6, "headers")
+	}
 	m.when(jumpEq, udpProto, "ports6")
 	m.when(jumpEq, tcpProto, "ports6")
 	m.to("noports")
@@ -144,6 +150,7 @@ func (t *tool) filter() []instr {
 	if t.Port != 0 {
 		m.to("no")
 	}
+	m.label("headers")
 	m.do(give, headers)
 	m.label("all")
 	m.do(give, whole)

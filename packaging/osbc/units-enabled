@@ -34,4 +34,6 @@ osbc-console-keys.path
 osbc-console-keys.service
 osbc-console-clean.timer
 osbc-console-wait.timer
+osbc-console-boot.service
+osbc-console-lockdown-again.service
 chronyd.service

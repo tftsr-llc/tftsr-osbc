@@ -46,6 +46,7 @@ type machine struct {
 	recordErr error
 	// state is what osbc-api says of the configuration, and api what the web interface answers at an address
 	state confState
+	kept  confState
 	api   func(address string) error
 	dir   string
 }
@@ -66,7 +67,7 @@ func newMachine(t *testing.T) *machine {
 		Users:    func() ([]auth.ConsoleUser, error) { return m.users, nil },
 	}
 	m.state = confState{Version: 7, Addresses: []string{"10.0.0.5"}, Port: 8443, Allow: []string{"10.0.0.0/24"}}
-	m.Session, m.APIWait = "12", 20*time.Millisecond
+	m.Session, m.APIWait, m.Pause = "12", 20*time.Millisecond, new(time.Duration)
 	m.Answers = func(_ context.Context, address string) error {
 		if m.api != nil {
 			return m.api(address)

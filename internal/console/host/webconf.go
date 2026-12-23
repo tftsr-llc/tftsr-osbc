@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,9 +30,6 @@ const (
 	apiUnit = "osbc-api.service"
 	// apiWait is how long the web interface has to answer after a start: it reads its settings, its users and the end of the audit log first.
 	apiWait = 2 * time.Minute
-	// waitFile is a change that waits for its confirmation, for as long as it does. waitTimer looks after it, also after a restart of the machine.
-	waitFile  = "/var/lib/osbc-console/waits.json"
-	waitTimer = "osbc-console-wait.timer"
 )
 
 var (
@@ -49,6 +45,8 @@ type confState struct {
 	Allow     []string  `json:"allow"`
 	Pending   bool      `json:"pending"`
 	Deadline  time.Time `json:"deadline"`
+	By        string    `json:"by"`
+	Reverted  []int     `json:"reverted"`
 }
 
 func (e *Env) confState(ctx context.Context) (confState, error) {
@@ -178,28 +176,31 @@ func (j *job) useAPIConf(ctx context.Context, s string, b []byte, undo func() er
 			return nil
 		}
 	}
-	back := j.putAPIConf(string(b))
+	var back error
 	if undo != nil {
-		back = errors.Join(back, undo())
+		back = undo()
 	}
+	back = errors.Join(back, j.putAPIConf(string(b)))
 	_ = j.startAPI(ctx, "restart", string(b), j.out)
 	return errors.Join(fmt.Errorf("the web interface does not run with this (%w): its settings are the earlier ones again. show logs api says why", err), back)
 }
 
 // change is one change of the configuration.
 type change struct {
-	stdin string
-	args  []string // of osbc-api config
-	web   string   // the address the web interface is wanted on ("": where it is)
-	dry   []string // what is asked first, before place runs
-	place func() (undo func() error, err error)
+	stdin   string
+	args    []string // of osbc-api config
+	web     string   // the address the web interface is wanted on ("": where it is)
+	dry     []string // what is asked first, before the files are put in place
+	files   []placed
+	license []byte
 }
 
-func none() error { return nil }
-
-// configChange makes a change in the place of the web interface, moves the web interface with it, and starts it again. When it answers no more, everything goes back: the
-// configuration, its settings and the files.
+// configChange makes a change in the place of the web interface, moves the web interface with it, and starts it again. When anything goes wrong on the way, or the web interface
+// answers no more, everything goes back: the files, the configuration and its settings.
 func (j *job) configChange(ctx context.Context, c change) error {
+	if err := j.unfinished(ctx); err != nil {
+		return err
+	}
 	b, err := j.readFile(apiConf, 64<<10)
 	if err != nil {
 		return errors.New("this SBC is not set up yet: use setup")
@@ -208,208 +209,129 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	if err != nil {
 		return err
 	}
-	conf := string(b)
+	if old.Pending {
+		return errors.New("a change of the web interface waits for its confirmation: confirm it there, or take it back with network revert, first")
+	}
+	conf, w := string(b), journal{Conf: string(b), Version: old.Version}
 	worked := j.answers(ctx, conf) == nil
 	if err := j.stopAPI(ctx, j.out); err != nil {
 		return err
 	}
-	undo := none
-	made := func() error {
-		if c.dry != nil {
-			if err := j.asService(ctx, c.stdin, commitLimit, "osbc-api", append([]string{"config"}, c.dry...)...); err != nil {
-				return errors.New("this is refused: nothing was changed")
-			}
+	if c.dry != nil {
+		if err := j.asService(ctx, c.stdin, commitLimit, "osbc-api", append([]string{"config"}, c.dry...)...); err != nil {
+			return j.startAgain(ctx, conf, errors.New("this is refused: nothing was changed"))
 		}
-		if c.place != nil {
-			u, err := c.place()
-			if u != nil {
-				undo = u
+	}
+	var paths []string
+	for _, f := range c.files {
+		paths = append(paths, f.path)
+	}
+	if c.license != nil {
+		paths = append(paths, licenseFile)
+	}
+	if err := j.begin(ctx, &w, paths, j.out); err != nil {
+		return j.startAgain(ctx, conf, fmt.Errorf("nothing was changed: %w", err))
+	}
+	st, conf, failed := j.makeChange(ctx, c, &w, old)
+	if failed == nil {
+		use := j.toUse(w, st.Version == old.Version)
+		err := j.startAPI(ctx, "start", conf, j.out)
+		if err == nil || !worked { // with a web interface that did not run before it is a repair that is not done yet: taking it back would help nobody
+			if !st.Pending {
+				if ferr := j.forget(w); ferr != nil {
+					j.say("The journal of this change cannot be removed (%v): look at the disk, or the change is taken back.", ferr)
+				}
 			}
 			if err != nil {
-				return errors.Join(err, undo())
+				return fmt.Errorf("the change is in force, and the web interface still does not run (%w): show logs api says why", err)
 			}
-		}
-		args := append([]string{"config"}, c.args...)
-		if j.remote() {
-			args = append(args, "-wait")
-		}
-		if err := j.asService(ctx, c.stdin, commitLimit, "osbc-api", args...); err != nil {
-			return errors.Join(errors.New("the configuration was not changed"), undo())
-		}
-		return nil
-	}()
-	st := old
-	if made == nil {
-		if st, err = j.confState(ctx); err == nil {
-			conf, err = follow(string(b), st, c.web)
-		}
-		if err == nil && conf != string(b) {
-			err = j.putAPIConf(conf)
-		}
-		if err == nil && st.Pending {
-			err = j.waitForNewLogin(ctx, st)
-		}
-		if err == nil {
-			err = j.startAPI(ctx, "start", conf, j.out)
-		}
-		if err == nil {
+			for _, l := range use {
+				j.say("%s", l)
+			}
 			return nil
-		}
-		if !worked { // it is a repair that is not done yet: taking it back would help nobody
-			return fmt.Errorf("the change is in force, and the web interface still does not run (%w): show logs api says why", err)
 		}
 		j.say("The web interface does not run with this (%v): everything goes back.", err)
 		if err := j.stopAPI(ctx, j.out); err != nil {
 			return errors.New("the web interface could not be stopped: the change is still in force")
 		}
-		made = errors.New("the web interface did not answer with this change, so it was taken back. show logs api says why")
-		switch {
-		case st.Pending:
-			err = j.asService(ctx, "", commitLimit, "osbc-api", "config", "back")
-			_ = os.Remove(j.path(waitFile))
-		case st.Version != old.Version:
-			err = j.asService(ctx, "", commitLimit, "osbc-api", "config", "rollback", "-version", strconv.Itoa(old.Version))
-		default:
-			err = nil
-		}
-		if err != nil {
-			made = errors.New("the web interface did not answer with this change, and the change could not be taken back: use config rollback " + strconv.Itoa(old.Version))
-		} else {
-			made = errors.Join(made, undo())
-		}
-		made = errors.Join(made, j.putAPIConf(string(b)))
+		failed = errors.New("the web interface did not answer with this change. show logs api says why")
 	}
-	if err := j.startAPI(ctx, "start", string(b), j.out); err != nil {
-		made = errors.Join(made, errors.New("the web interface did not start again: see show logs api"))
+	conf, was, err := j.takeBack(ctx, w)
+	switch {
+	case err != nil:
+		failed = errors.Join(failed, err)
+	case was == never:
+		failed = errors.Join(failed, errors.New("the configuration was not changed, and the files are the earlier ones"))
+	default:
+		failed = errors.Join(failed, errors.New("the change was taken back"))
 	}
-	return made
+	return j.startAgain(ctx, conf, failed)
+}
+
+// makeChange does the work between the journal and the start of the web interface.
+func (j *job) makeChange(ctx context.Context, c change, w *journal, old confState) (st confState, conf string, err error) {
+	if err := j.aside(*w); err != nil {
+		return old, "", err
+	}
+	if err := j.place(c.files); err != nil {
+		return old, "", err
+	}
+	if c.license != nil {
+		if err := j.takeLicense(ctx, c.license); err != nil {
+			j.say("The license of the backup is refused on this machine, and is left out: put the right one in place with license install.")
+		}
+	}
+	args := append([]string{"config"}, c.args...)
+	if j.remote() {
+		args = append(args, "-wait")
+	}
+	if err := j.asService(ctx, c.stdin, commitLimit, "osbc-api", args...); err != nil {
+		return old, "", errors.New("the command did not succeed")
+	}
+	if st, err = j.confState(ctx); err != nil {
+		return st, "", err
+	}
+	if st.Version == old.Version && len(j.changed(*w, tlsDir)) != 0 { // nothing was applied, so nothing has read them
+		w.Loaded = true
+		if err := j.keepJournal(*w); err != nil {
+			return st, "", err
+		}
+		if err := j.loadTLS(ctx); err != nil {
+			return st, "", errors.New("the signalling service does not take the certificates")
+		}
+	}
+	if conf, err = follow(w.Conf, st, c.web); err != nil {
+		return st, "", err
+	}
+	if conf != w.Conf {
+		if err := j.putAPIConf(conf); err != nil {
+			return st, "", err
+		}
+	}
+	if st.Pending {
+		err = j.waitForNewLogin(w, st)
+	}
+	return st, conf, err
+}
+
+// toUse says what the operator has to do for files that no service reads by itself. same is a change that left the configuration as it was.
+func (j *job) toUse(w journal, same bool) (l []string) {
+	for _, u := range []struct{ dir, text string }{
+		{haDir, "The key of the pair, or the password for the power-off of the peer, is another one now. The pair service uses it after service restart ha: use that when both nodes have the same key."},
+		{"/etc/osbc-logfwd", "The files for the collector of the logs changed. They are used after service restart logfwd."},
+		{"/etc/osbc-capture", "The password of a capture receiver changed. It is used from the next change of the configuration on."},
+	} {
+		if slices.ContainsFunc(j.changed(w, u.dir), func(f wasFile) bool { return same || !f.New && u.dir != "/etc/osbc-capture" }) {
+			l = append(l, u.text)
+		}
+	}
+	return l
 }
 
 // remote says that the operator is at the other end of the network that a change may cut.
 func (j *job) remote() bool {
 	_, err := netip.ParseAddr(j.source)
 	return err == nil
-}
-
-// ---- a change that waits for a new login ---------------------------------------------------------
-
-type waiting struct {
-	Session  string    `json:"session"`
-	Deadline time.Time `json:"deadline"`
-}
-
-func (j *job) waitForNewLogin(ctx context.Context, st confState) error {
-	b, err := json.Marshal(waiting{j.Session, st.Deadline})
-	if err == nil {
-		err = j.writeFile(waitFile, b, 0o600, "")
-	}
-	if err == nil {
-		err = j.Run(ctx, Proc{Prog: "systemctl", Args: []string{"start", waitTimer}, Out: j.out, Limit: time.Minute})
-	}
-	if err != nil {
-		return err
-	}
-	j.say("THIS CHANGE WAITS. Log in again now, from where you will work, and use config confirm there. Without it the change is taken back at %s.", st.Deadline.UTC().Format("15:04 UTC"))
-	return nil
-}
-
-func (e *Env) waits() (w waiting, ok bool) {
-	b, err := e.readFile(waitFile, 4<<10)
-	return w, err == nil && json.Unmarshal(b, &w) == nil
-}
-
-// noSession is what the kernel gives a process that belongs to no login.
-const noSession = "4294967295"
-
-func configConfirm(ctx context.Context, j *job) error {
-	w, ok := j.waits()
-	if !ok {
-		return errors.New("no change of the console waits. One of the web interface is confirmed there")
-	}
-	if j.remote() && (j.Session == "" || j.Session == noSession || j.Session == w.Session) {
-		return errors.New("this login was there before the change, so it does not show that you can still get in: log in again, and confirm there")
-	}
-	return j.settle(ctx, "confirm")
-}
-
-// networkRevert takes back the change that waits. With none in the store it is the one the host itself keeps, for a system whose management service does not run.
-func networkRevert(ctx context.Context, j *job) error {
-	if st, err := j.confState(ctx); err == nil && st.Pending {
-		return j.settle(ctx, "back")
-	}
-	return j.run(ctx, "osbc-apply", "hostnet-revert")
-}
-
-func (j *job) settle(ctx context.Context, how string) error {
-	b, err := j.readFile(apiConf, 64<<10)
-	if err != nil {
-		return err
-	}
-	if err := j.stopAPI(ctx, j.out); err != nil {
-		return err
-	}
-	err = j.asService(ctx, "", commitLimit, "osbc-api", "config", how)
-	conf := string(b)
-	if err == nil {
-		_ = os.Remove(j.path(waitFile))
-		if st, serr := j.confState(ctx); serr == nil {
-			if c, ferr := follow(conf, st, ""); ferr == nil && c != conf && j.putAPIConf(c) == nil {
-				conf = c
-			}
-		}
-	}
-	if serr := j.startAPI(ctx, "start", conf, j.out); serr != nil {
-		err = errors.Join(err, errors.New("the web interface did not start again: see show logs api"))
-	}
-	return err
-}
-
-// Waits is what the timer runs while a change waits: when it was confirmed, or was taken back in time, the web interface goes where the configuration says; and a change whose
-// time is over is taken back here when the management service did not do it.
-func (e *Env) Waits(ctx context.Context, out io.Writer) error {
-	stop := func() error {
-		return e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"stop", waitTimer}, Out: out, Limit: time.Minute})
-	}
-	w, ok := e.waits()
-	if !ok {
-		return stop()
-	}
-	free, err := e.lock(lockChange)
-	if err != nil {
-		return nil //nolint:nilerr // a command is at work: the timer comes again
-	}
-	defer free()
-	st, err := e.confState(ctx)
-	if err != nil {
-		return err
-	}
-	j := &job{Env: e, out: out, who: who{plain: AdminUser}}
-	if st.Pending {
-		if e.Now().Before(w.Deadline.Add(time.Minute)) {
-			return nil
-		}
-		return j.settle(ctx, "back")
-	}
-	b, err := e.readFile(apiConf, 64<<10)
-	if err != nil {
-		return err
-	}
-	conf, err := follow(string(b), st, "")
-	if err != nil {
-		return err
-	}
-	if conf != string(b) {
-		if err := e.putAPIConf(conf); err != nil {
-			return err
-		}
-		if err := e.startAPI(ctx, "restart", conf, out); err != nil {
-			return err // the timer comes again
-		}
-	}
-	if err := os.Remove(e.path(waitFile)); err != nil {
-		return err
-	}
-	return stop()
 }
 
 // writeIssue puts the address of the web interface on the screen above the login. conf is the settings of the web interface.
