@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpv3"
@@ -104,12 +105,13 @@ func (c Config) check() error {
 // Check says whether the agent can use the user. The passwords are in no error.
 func (u User) Check() error {
 	switch plain := func(p string) bool {
-		return len(p) >= snmpv3.MinPasswordLen && len(p) <= 256 && !strings.ContainsFunc(p, func(r rune) bool { return r < ' ' || r == 0x7f })
+		return len(p) >= snmpv3.MinPasswordLen && len(p) <= 256 && utf8.ValidString(p) && strings.TrimSpace(p) == p && !strings.HasPrefix(p, "\ufeff") &&
+			!strings.ContainsFunc(p, func(r rune) bool { return r < ' ' || r == 0x7f })
 	}; {
 	case u.Name == "" || !slices.Contains(Auths, u.Auth):
 		return fmt.Errorf("snmp: the user %q needs a name and sha256, sha384 or sha512", u.Name)
 	case !plain(u.AuthPassword) || !plain(u.PrivPassword) || u.AuthPassword == u.PrivPassword:
-		return fmt.Errorf("snmp: the user %q needs two different passwords of %d to 256 characters on one line", u.Name, snmpv3.MinPasswordLen)
+		return fmt.Errorf("snmp: the user %q needs two different passwords of %d to 256 characters on one line, without a space at an end", u.Name, snmpv3.MinPasswordLen)
 	}
 	return nil
 }
@@ -118,16 +120,21 @@ func (u User) Check() error {
 type engineState struct {
 	EngineID string `json:"engine_id"`
 	Boots    uint32 `json:"boots"`
+	// Machine is a hash of the ID of the machine the engine is on.
+	Machine string `json:"machine,omitempty"`
 }
 
 // startEngine reads the state, counts this start and writes it to the disk before the engine says anything. A state that is lost or damaged makes a new engine with a
-// new ID: with the old ID and a smaller count, messages recorded before would be fresh again. said is "" or what the log is to say.
-func startEngine(path string) (id []byte, boots uint32, said string, err error) {
+// new ID: with the old ID and a smaller count, messages recorded before would be fresh again. So does a state that came from another machine (machine is "" when that is
+// not known). A machine that is set back to an earlier state of its own cannot be told from one that was not. said is "" or what the log is to say.
+func startEngine(path, machine string) (id []byte, boots uint32, said string, err error) {
 	var st engineState
 	switch rerr := readJSON(path, &st); {
 	case errors.Is(rerr, os.ErrNotExist):
 	case rerr != nil:
 		st, said = engineState{}, "the state of the engine cannot be used, so there is a new engine ID: "+rerr.Error()
+	case machine != "" && st.Machine != "" && st.Machine != machine:
+		st, said = engineState{}, "the state of the engine is from another machine, so there is a new engine ID"
 	}
 	id, derr := hex.DecodeString(st.EngineID)
 	if derr != nil || len(id) < 5 || len(id) > 32 || id[0]&0x80 == 0 || st.Boots == 0 || st.Boots >= 1<<31-2 {
@@ -139,7 +146,10 @@ func startEngine(path string) (id []byte, boots uint32, said string, err error) 
 		}
 		st.Boots = 0
 	}
-	st = engineState{EngineID: hex.EncodeToString(id), Boots: st.Boots + 1}
+	if machine == "" {
+		machine = st.Machine
+	}
+	st = engineState{EngineID: hex.EncodeToString(id), Boots: st.Boots + 1, Machine: machine}
 	if err := writeJSON(path, st, 0o600, true); err != nil {
 		return nil, 0, "", fmt.Errorf("snmp: the count of the starts cannot be kept: %w", err)
 	}

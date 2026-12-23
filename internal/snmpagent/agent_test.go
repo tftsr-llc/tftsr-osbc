@@ -26,7 +26,7 @@ func ptr[T any](v T) *T { return &v }
 var now = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
 func fullSnapshot() Snapshot {
-	return Snapshot{Version: fileVersion, Time: now, Product: "1.4.0", Paired: true, Role: "active", PeerRole: "standby", PeerState: "degraded", TakingCalls: "yes", Calls: ptr(7), CallsEarly: ptr(2), Attempts: ptr(int64(1) << 33),
+	return Snapshot{Version: fileVersion, Time: now, Product: "1.4.0", Paired: true, Role: "active", PeerRole: "standby", PeerState: "degraded", TakingCalls: "yes", Calls: ptr(7), CallsEarly: ptr(2), Attempts: ptr(int64(1) << 33), AttemptsSince: now.Add(-time.Hour),
 		MemoryPercent: ptr(12), PortsPercent: ptr(3), License: &License{State: "active", MaxCalls: 100, Expires: now.AddDate(1, 0, 0)},
 		Trunks:   []Trunk{{Name: "carrier-a", State: "up", Calls: ptr(4), LastAnswer: now}, {Name: "b", State: "not_checked"}},
 		Alarms:   &Alarms{Major: 1, Unacknowledged: 1, Active: []Alarm{{Seq: 42, ID: "trunk.tls", Key: "b", Severity: "major", Title: "A trunk", Raised: now}}},
@@ -175,6 +175,7 @@ func TestTheEnumerationsAreThoseOfTheMIB(t *testing.T) {
 
 func TestTheValues(t *testing.T) {
 	h := ReadHost(hostRoot(t))
+	h.Links = steady(nil, h.Links)
 	s := fullSnapshot()
 	got := built(t, h, &CPUTime{Busy: 100, Total: 500}, &s)
 	date := func(x time.Time) snmpv3.Value {
@@ -183,7 +184,7 @@ func TestTheValues(t *testing.T) {
 	const carrier = ".99.97.114.114.105.101.114.45.97"
 	for n, want := range map[string]snmpv3.Value{
 		"sysDescr.0": snmpv3.String("OSBC session border controller 1.4.0"), "sysName.0": snmpv3.String("sbc-1"), "osbcHealth.0": snmpv3.Integer(3), "osbcPairRole.0": snmpv3.Integer(2), "osbcPeerRole.0": snmpv3.Integer(3),
-		"osbcPeerState.0": snmpv3.Integer(3), "osbcCallsUp.0": snmpv3.Unsigned(7), "osbcCallAttempts.0": snmpv3.Counter64(1 << 33), "osbcLicenseState.0": snmpv3.Integer(3), "osbcLicenseExpires.0": date(now.AddDate(1, 0, 0)),
+		"osbcPeerState.0": snmpv3.Integer(3), "osbcCallsUp.0": snmpv3.Unsigned(7), "osbcCallAttempts.0": snmpv3.Counter64(1 << 33), "osbcCallAttemptsSince.0": date(now.Add(-time.Hour)), "osbcLicenseState.0": snmpv3.Integer(3), "osbcLicenseExpires.0": date(now.AddDate(1, 0, 0)),
 		"osbcTrunkCalls" + carrier: snmpv3.Unsigned(4), "osbcTrunkLastAnswer" + carrier: date(now), "osbcTrunkState.98": snmpv3.Integer(5), "osbcActiveAlarmSeverity.42": snmpv3.Integer(2), "osbcServiceState.9": snmpv3.Integer(1),
 		"osbcServiceState.1": snmpv3.Integer(2), "osbcCertificateDaysLeft.1": snmpv3.Integer(1), "osbcCertificateUse.2": snmpv3.Integer(2), "osbcHostUptime.0": snmpv3.TimeTicks(100050),
 		"osbcCpuPercent.0": snmpv3.Unsigned(30), "osbcMemoryPercent.0": snmpv3.Unsigned(25), "osbcMemoryUsed.0": snmpv3.Unsigned(2000000), "osbcDiskPercent.1": snmpv3.Unsigned(67), "osbcDiskSize.3": snmpv3.Unsigned(1000),
@@ -234,7 +235,7 @@ func TestStrangeValuesDoNotSpoilTheTree(t *testing.T) {
 			n++
 		}
 	}
-	if n != MaxAlarmRows || got["osbcCallsUp.0"] != nil || got["osbcCallAttempts.0"] != nil || got["osbcTrunkState.195.188"] != snmpv3.Integer(1) || got["osbcServiceName.99"] != nil {
+	if n != MaxAlarmRows || got["osbcCallsUp.0"] != nil || got["osbcCallAttempts.0"] != nil || got["osbcCallAttemptsSince.0"] != nil || got["osbcTrunkState.195.188"] != snmpv3.Integer(1) || got["osbcServiceName.99"] != nil {
 		t.Errorf("%d alarms", n)
 	}
 }
@@ -242,11 +243,11 @@ func TestStrangeValuesDoNotSpoilTheTree(t *testing.T) {
 // A lost, damaged or used up state makes a new engine; else the ID stays and the count goes up.
 func TestTheEngineStateLastsOverARestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine.json")
-	a, n, said, err := startEngine(path)
+	a, n, said, err := startEngine(path, "")
 	if err != nil || n != 1 || said != "" || len(a) != 13 {
 		t.Fatalf("%x %d %q %v", a, n, said, err)
 	}
-	b, n, _, err := startEngine(path)
+	b, n, _, err := startEngine(path, "")
 	if err != nil || n != 2 || string(a) != string(b) {
 		t.Fatalf("%x %d %v", b, n, err)
 	}
@@ -254,12 +255,12 @@ func TestTheEngineStateLastsOverARestart(t *testing.T) {
 		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		c, n, said, err := startEngine(path)
+		c, n, said, err := startEngine(path, "")
 		if err != nil || n != 1 || said == "" || string(c) == string(a) || len(c) != 13 {
 			t.Errorf("%s: %x %d %q %v", bad, c, n, said, err)
 		}
 	}
-	if _, _, _, err := startEngine(filepath.Join(t.TempDir(), "none", "engine.json")); err == nil {
+	if _, _, _, err := startEngine(filepath.Join(t.TempDir(), "none", "engine.json"), ""); err == nil {
 		t.Error("an engine whose starts are not counted runs")
 	}
 }

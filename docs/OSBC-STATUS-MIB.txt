@@ -131,7 +131,9 @@ osbcCallAttempts OBJECT-TYPE
     UNITS       "calls"
     MAX-ACCESS  read-only
     STATUS      current
-    DESCRIPTION "New calls that came in, the refused ones too. It starts again at zero with the signalling service."
+    DESCRIPTION "New calls that came in, the refused ones too. It starts again at zero with the signalling service:
+                 osbcCallAttemptsSince says when that was, and a value that is another one than before means
+                 that the two readings cannot be compared."
     ::= { osbcCalls 4 }
 
 osbcCallMemoryPercent OBJECT-TYPE
@@ -149,6 +151,14 @@ osbcMediaPortsPercent OBJECT-TYPE
     STATUS      current
     DESCRIPTION "How much of the port range for media is in use."
     ::= { osbcCalls 6 }
+
+osbcCallAttemptsSince OBJECT-TYPE
+    SYNTAX      DateAndTime
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "When the signalling service was started, from which on osbcCallAttempts counts, in UTC. Not
+                 there when it is not known."
+    ::= { osbcCalls 7 }
 
 osbcLicense OBJECT IDENTIFIER ::= { osbcStatusObjects 4 }
 
@@ -607,7 +617,8 @@ osbcCallsGroup OBJECT-GROUP
                   osbcCallsSettingUp,
                   osbcCallAttempts,
                   osbcCallMemoryPercent,
-                  osbcMediaPortsPercent }
+                  osbcMediaPortsPercent,
+                  osbcCallAttemptsSince }
     STATUS      current
     DESCRIPTION "The objects under osbcCalls."
     ::= { osbcStatusGroups 3 }

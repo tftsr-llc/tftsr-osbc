@@ -44,12 +44,14 @@ type Snapshot struct {
 	PeerRole  string `json:"peer_role,omitempty"`
 	PeerState string `json:"peer_state,omitempty"`
 
-	TakingCalls   string `json:"taking_calls,omitempty"`
-	Calls         *int   `json:"calls,omitempty"`
-	CallsEarly    *int   `json:"calls_early,omitempty"`
-	Attempts      *int64 `json:"attempts,omitempty"`
-	MemoryPercent *int   `json:"memory_percent,omitempty"`
-	PortsPercent  *int   `json:"ports_percent,omitempty"`
+	TakingCalls string `json:"taking_calls,omitempty"`
+	Calls       *int   `json:"calls,omitempty"`
+	CallsEarly  *int   `json:"calls_early,omitempty"`
+	Attempts    *int64 `json:"attempts,omitempty"`
+	// AttemptsSince is when Attempts was zero: the start of the signalling service.
+	AttemptsSince time.Time `json:"attempts_since,omitzero"`
+	MemoryPercent *int      `json:"memory_percent,omitempty"`
+	PortsPercent  *int      `json:"ports_percent,omitempty"`
 
 	License      *License      `json:"license,omitempty"`
 	Trunks       []Trunk       `json:"trunks,omitempty"`

@@ -3,8 +3,10 @@
 package snmpagent
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,6 +52,7 @@ type Link struct {
 	In, Out             uint64 // octets
 	InPkts, OutPkts     uint64
 	InMulticast         uint64
+	InUcast             uint64 // the others of InPkts, as they are shown (steady)
 	InDrops, OutDrops   uint64
 	InErrors, OutErrors uint64
 }
@@ -178,4 +181,88 @@ func readLinks(dir string) ([]Link, bool) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
 	return out, true
+}
+
+// steady fills in the unicast packets, given the links of the reading before. The kernel gives all packets and the multicast ones, in counts that are not read at the
+// same moment, so the difference can be a little smaller than before: a counter that goes back would look like a restart, and is held until the difference is
+// larger again. When the count of all packets itself goes back, the link counts anew.
+func steady(before, links []Link) []Link {
+	for i := range links {
+		l := &links[i]
+		l.InUcast = l.InPkts - min(l.InMulticast, l.InPkts)
+		for _, b := range before {
+			if b.Index == l.Index && b.Name == l.Name && l.InPkts >= b.InPkts {
+				l.InUcast = max(l.InUcast, b.InUcast)
+			}
+		}
+	}
+	return links
+}
+
+// hostAddresses are the addresses the host has now, when they are known.
+type hostAddresses struct {
+	known bool
+	of    map[netip.Addr]bool
+}
+
+func (h hostAddresses) has(s string) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && h.of[a]
+}
+
+// addresses reads them from the kernel's lists: the agent has no socket to ask it with, and binding tells nothing, because the hosts of a pair can bind to an address
+// that the other has.
+func addresses(root string) hostAddresses {
+	h := hostAddresses{of: map[netip.Addr]bool{}}
+	v4, ok := whole(filepath.Join(root, "proc/net/fib_trie"))
+	if !ok {
+		return h
+	}
+	h.known = true
+	last := ""
+	for _, line := range strings.Split(v4, "\n") {
+		line = strings.TrimSpace(line)
+		if s, ok := strings.CutPrefix(line, "|-- "); ok {
+			last = s
+		} else if line == "/32 host LOCAL" {
+			if a, err := netip.ParseAddr(last); err == nil {
+				h.of[a] = true
+			}
+		}
+	}
+	v6, _ := whole(filepath.Join(root, "proc/net/if_inet6")) // not there on a host without IPv6
+	for _, line := range strings.Split(v6, "\n") {
+		f := strings.Fields(line) // address, link, prefix, scope, flags, name
+		if len(f) != 6 {
+			continue
+		}
+		const failed, tentative = 0x08, 0x40 // of the check for duplicates
+		b, err := hex.DecodeString(f[0])
+		flags, ferr := strconv.ParseUint(f[4], 16, 32)
+		if a, ok := netip.AddrFromSlice(b); err == nil && ferr == nil && ok && flags&(failed|tentative) == 0 {
+			h.of[a] = true
+		}
+	}
+	return h
+}
+
+// whole reads a file of the kernel, and is false when it cannot be read to its end.
+func whole(path string) (string, bool) {
+	f, err := os.Open(path) //nolint:gosec // files of the kernel
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	return string(b), err == nil && len(b) <= maxFile
+}
+
+// machineOf is a hash of the ID of the machine, "" when it has none that can be read.
+func machineOf(root string) string {
+	id := strings.TrimSpace(small(filepath.Join(root, "etc/machine-id")))
+	if b, err := hex.DecodeString(id); err != nil || len(b) != 16 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("osbc-snmp engine\n" + id)) // the ID itself is not for others (machine-id(5))
+	return hex.EncodeToString(sum[:])
 }

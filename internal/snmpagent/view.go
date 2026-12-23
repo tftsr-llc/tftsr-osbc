@@ -222,13 +222,12 @@ func (v *view) links(h Host) {
 		v.ticks("ifCounterDiscontinuityTime", i, 0) // none since the agent started
 		v.truth("ifPromiscuousMode", i, l.Promiscuous)
 		v.truth("ifConnectorPresent", i, l.Physical)
-		ucast := l.InPkts - min(l.InMulticast, l.InPkts)
 		v.c32("ifInOctets", i, l.In)
 		v.c64("ifHCInOctets", i, l.In)
 		v.c32("ifOutOctets", i, l.Out)
 		v.c64("ifHCOutOctets", i, l.Out)
-		v.c32("ifInUcastPkts", i, ucast)
-		v.c64("ifHCInUcastPkts", i, ucast)
+		v.c32("ifInUcastPkts", i, l.InUcast)
+		v.c64("ifHCInUcastPkts", i, l.InUcast)
 		v.c32("ifInMulticastPkts", i, l.InMulticast)
 		v.c64("ifHCInMulticastPkts", i, l.InMulticast)
 		v.c32("ifOutUcastPkts", i, l.OutPkts)
@@ -288,6 +287,7 @@ func (v *view) status(s *Snapshot, now time.Time) {
 	v.known("osbcCallsSettingUp", s.CallsEarly)
 	if s.Attempts != nil && *s.Attempts >= 0 {
 		v.c64("osbcCallAttempts", "0", uint64(*s.Attempts))
+		v.date("osbcCallAttemptsSince", "0", s.AttemptsSince)
 	}
 	v.known("osbcCallMemoryPercent", s.MemoryPercent)
 	v.known("osbcMediaPortsPercent", s.PortsPercent)

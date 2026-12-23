@@ -40,6 +40,7 @@ type service struct {
 	tree    atomic.Pointer[snmpv3.Tree]
 	refused atomic.Uint64
 	cpu     *CPUTime
+	links   []Link
 
 	mu    sync.Mutex
 	bound map[string]string // the address, and the error of the last try to listen on it ("" while it listens)
@@ -56,7 +57,7 @@ func Run(ctx context.Context, o Options) error {
 	if err := o.Config.check(); err != nil {
 		return err
 	}
-	id, boots, said, err := startEngine(o.Engine)
+	id, boots, said, err := startEngine(o.Engine, machineOf(o.Root))
 	if err != nil {
 		return err
 	}
@@ -110,6 +111,7 @@ func Run(ctx context.Context, o Options) error {
 func (s *service) refresh() error {
 	now := time.Now()
 	h := ReadHost(s.o.Root)
+	h.Links = steady(s.links, h.Links)
 	if s.o.Synced != nil {
 		b := s.o.Synced()
 		h.Synced = &b
@@ -126,24 +128,38 @@ func (s *service) refresh() error {
 		return fmt.Errorf("the values were not renewed: %w", err)
 	}
 	s.cpu = h.CPU
-	s.tree.Store(t)
-	st := Status{Version: fileVersion, Time: now, Listening: []string{}, MissingUsers: s.o.Config.Missing, EngineID: hex.EncodeToString(s.id), Boots: s.boots, Answered: c.Answered, Refused: c.Refused + s.refused.Load(),
-		BadAuth: c.UnknownUserNames + c.WrongDigests + c.UnsupportedSecLevels + c.Decryption, Limited: c.Limited, Dropped: c.Malformed + c.BadVersions + c.Replayed}
-	s.mu.Lock()
-	for a, e := range s.bound {
-		if e == "" {
-			st.Listening = append(st.Listening, a)
-		} else if a != s.o.Config.Shared { // the other node has it
-			st.Failed = append(st.Failed, a+": "+e)
-		}
+	if h.LinksOK {
+		s.links = h.Links
 	}
+	s.tree.Store(t)
+	st := Status{Version: fileVersion, Time: now, MissingUsers: s.o.Config.Missing, EngineID: hex.EncodeToString(s.id), Boots: s.boots, Answered: c.Answered, Refused: c.Refused + s.refused.Load(),
+		BadAuth: c.UnknownUserNames + c.WrongDigests + c.UnsupportedSecLevels + c.Decryption, Limited: c.Limited, Dropped: c.Malformed + c.BadVersions + c.Replayed}
+	here := addresses(s.o.Root)
+	s.mu.Lock()
+	st.Listening, st.Failed = listens(s.bound, s.o.Config.Shared, here)
 	s.mu.Unlock()
-	sort.Strings(st.Listening)
-	sort.Strings(st.Failed)
 	if err := writeJSON(s.o.Status, st, 0o644, false); err != nil {
 		return fmt.Errorf("the status was not published: %w", err)
 	}
 	return nil
+}
+
+// listens gives the addresses that are listened on, and those that should be and are not with the reason. The shared address is with the other node when it is not here.
+func listens(bound map[string]string, shared string, here hostAddresses) (listening, failed []string) {
+	listening = []string{}
+	for a, e := range bound {
+		if e == "" && here.known && !here.has(a) {
+			e = "this node does not have the address"
+		}
+		if e == "" {
+			listening = append(listening, a)
+		} else if a != shared {
+			failed = append(failed, a+": "+e)
+		}
+	}
+	sort.Strings(listening)
+	sort.Strings(failed)
+	return listening, failed
 }
 
 // listen answers on one address. An address that is not there (yet, or because the other node of the pair has it) is tried again.

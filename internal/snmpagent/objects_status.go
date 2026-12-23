@@ -19,6 +19,7 @@ var statusObjects = map[string]object{
 	"osbcCallAttempts":            {"1.3.4", count64},
 	"osbcCallMemoryPercent":       {"1.3.5", gauge},
 	"osbcMediaPortsPercent":       {"1.3.6", gauge},
+	"osbcCallAttemptsSince":       {"1.3.7", str},
 	"osbcLicenseState":            {"1.4.1", integer},
 	"osbcLicenseMaxCalls":         {"1.4.2", gauge},
 	"osbcLicenseExpires":          {"1.4.3", str},
