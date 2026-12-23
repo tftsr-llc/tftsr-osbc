@@ -125,6 +125,11 @@ func TestWhatWasHeardOutlivesTheService(t *testing.T) {
 	if st := start().State(true); st.Frozen {
 		t.Errorf("both run the same: %+v", st)
 	}
+	g.Heard("1.3.0", true)
+	g.State(false)
+	if st := start().State(true); st.Frozen {
+		t.Errorf("the pair was taken apart, and there is a new one: %+v", st)
+	}
 	for _, bad := range []string{"", "{", `{"release":"<b>","upgrading":false}`, `[]`} {
 		if err := os.WriteFile(file, []byte(bad), 0o600); err != nil {
 			t.Fatal(err)

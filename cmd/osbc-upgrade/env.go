@@ -55,6 +55,8 @@ type options struct {
 	Out       io.Writer
 }
 
+var errStopped = errors.New("the upgrade was stopped")
+
 // newEnv makes the Env of a real host out of the pieces of options.
 func newEnv(o options) upgrade.Env {
 	helper := &maint.Helper{Root: o.Root, StateDir: maint.DefaultStateDir, Run: sigstatus.Run(o.Run), RPC: o.RPC, Now: o.Now, Sleep: o.Sleep,
@@ -96,7 +98,7 @@ func newEnv(o options) upgrade.Env {
 		count := func() (int, error) {
 			select {
 			case <-stop:
-				return 0, errors.New("the upgrade was stopped")
+				return 0, errStopped
 			default:
 			}
 			if out, err := o.Run("systemctl", "show", "kamailio", "-p", "ActiveState"); err == nil {
@@ -107,6 +109,13 @@ func newEnv(o options) upgrade.Env {
 			return sigstatus.DialogCount(o.RPC)
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
+		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
+			select {
+			case <-stop: // it came during the last look at the calls
+				return errStopped
+			default:
+			}
+		}
 		if err != nil && o.DropCalls && !errors.Is(err, upgrade.ErrCalls) {
 			env.Audit("upgrade-dropping-calls", "reason="+shortReason(err))
 			return nil

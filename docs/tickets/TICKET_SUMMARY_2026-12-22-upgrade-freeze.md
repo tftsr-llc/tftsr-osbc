@@ -25,3 +25,7 @@ The two nodes of a pair are upgraded one after the other and can run different r
 
 - Unit tests: the whole roll as each node sees it; every test of the upgrade checks that the configuration is frozen exactly while an upgrade did not end.
 - Live on the lab pair: two releases that differ, a change refused on the active node, the freeze lifted, the change on both nodes, and the end of the freeze when the releases match.
+
+## Security review
+
+Two rounds. Fixed: an upgrade killed or stopped while it waited for the calls left the configuration of both nodes frozen and the node quiesced (also when the service of the web interface was stopped, which took the reader of its output away); a restart of the management service, or a power loss, ended the freeze early; a peer replaced by a development build, or a pair taken apart, kept what was known of the old one.

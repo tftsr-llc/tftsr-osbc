@@ -121,7 +121,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	switch verb {
 	case "apply":
-		signal.Ignore(syscall.SIGHUP) // a dropped terminal must not end an upgrade half way
+		goOnAlone()
 		if err := upgrade.Apply(iso, trusted, h.version, h.arch, h.newEnv(stateDir, wait, drop)); err != nil {
 			_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", err)
 			return 1
@@ -129,7 +129,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stdout, "the upgrade is done and the node takes calls again")
 		return 0
 	case "recover":
-		signal.Ignore(syscall.SIGHUP)
+		goOnAlone()
 		err := upgrade.Recover(trusted, h.newEnv(stateDir, 0, false))
 		if errors.Is(err, upgrade.ErrOnlyStarted) {
 			_, _ = fmt.Fprintln(stdout, "osbc-upgrade:", err)
@@ -154,3 +154,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	_, _ = fmt.Fprintf(stdout, "the medium is signed, its %d packages are as the manifest says, and it upgrades this host from %s to %s\n", len(m.Files), h.version, m.Version)
 	return 0
 }
+
+// goOnAlone keeps an upgrade going when whoever started it is gone: a dropped terminal, or a reader of the output that ended (the helper of the web interface, when its
+// service is stopped). A program that writes to a pipe nobody reads is killed otherwise, and the node would stay quiesced.
+func goOnAlone() { signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE) }

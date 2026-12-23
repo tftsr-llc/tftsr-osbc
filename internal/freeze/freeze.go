@@ -126,10 +126,11 @@ func (g *Gate) State(paired bool) State {
 	upgrading := g.upgrading()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	st := State{Release: g.own}
-	if paired {
-		st.Peer = g.peer
+	if !paired && (g.peer != "" || g.peerUpgrading) { // the pair was taken apart: a node that comes later is another one
+		g.peer, g.peerUpgrading = "", false
+		g.keep()
 	}
+	st := State{Release: g.own, Peer: g.peer}
 	switch {
 	case upgrading:
 		st.Reason = ThisNode
