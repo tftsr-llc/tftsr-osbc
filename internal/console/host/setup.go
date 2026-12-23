@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -54,7 +55,14 @@ func setup(ctx context.Context, j *job) error {
 		return err
 	}
 	if a.SSHKey != "" { // the keys the machine was started with stay
-		if err := j.writeAdminKeys(AdminKeyLines(a.SSHKey + "\n" + adminLines(old))); err != nil {
+		l := AdminKeyLines(a.SSHKey + "\n" + adminLines(old))
+		if len(l) == 0 {
+			return errors.New("the SSH key cannot be used")
+		}
+		if u := j.keyUser(l[0]); u != "" {
+			return fmt.Errorf("the SSH key belongs to %s, a user of the web interface: a key opens the console for one person", u)
+		}
+		if err := j.setAdminKeys("the installation", l); err != nil {
 			return err
 		}
 	}

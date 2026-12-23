@@ -3,7 +3,7 @@
 import { h, table } from './dom.js';
 import { accountsBanner } from './overview.js';
 import { refreshNow } from './pair.js';
-import { openKeys } from './keys.js';
+import { openKeys, adminKeysPanel } from './keys.js';
 import { ROLES, plain, filterRecords, detailText, listOf, errorText, formatTime, parseScalar } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
@@ -178,6 +178,7 @@ export async function usersView(ctx) {
       h('p', { class: 'help' }, 'These users are not kept here: they sign in at OpenID Connect or a directory, and their role comes from their groups there. A change of role is made in the settings of single sign-on or at the provider. The list is of those who signed in since the service started.'),
       table(['Name', 'Provider', 'Role', 'Role came from', 'Last signed in'], external.map(x => h('tr', null, h('td', null, plain(x.name)), h('td', null, plain(x.realm)), h('td', null, plain(x.role)), h('td', { class: 'wrap' }, plain(x.role_source)), h('td', null, formatTime(x.last_login)))), 'Nobody.'));
   }
+  body.push(h('h2', null, 'SSH keys of osbcadmin'), adminKeysPanel(ctx));
   const addUser = h('div', null, h('h3', null, 'Add a user'), createUserForm(ctx, msg));
   body.push(h('h2', null, 'API tokens'));
   if (t.status !== 200 || !t.body) body.push(notice('error', errorText(t.status, t.body)));

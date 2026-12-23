@@ -15,6 +15,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console/seed"
 	"github.com/tftsr-llc/tftsr-osbc/internal/installer"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
 const (
@@ -68,7 +69,14 @@ func (e *Env) Seed(ctx context.Context, nics []installer.NIC, out io.Writer) err
 		_, _ = fmt.Fprintf(out, "osbc-console: the drive asks for more than an SBC takes from it: %s\n", strings.Join(s.Ignored, ", "))
 	}
 	if keys := AdminKeyLines(strings.Join(s.Keys, "\n")); len(keys) > 0 {
-		if err := e.writeAdminKeys(keys); err != nil {
+		keys = slices.DeleteFunc(keys, func(k sshkey.Key) bool {
+			u := e.keyUser(k)
+			if u != "" {
+				_, _ = fmt.Fprintf(out, "osbc-console: the SSH key %s of the drive belongs to the user %s and is left out\n", k.Fingerprint(), u)
+			}
+			return u != ""
+		})
+		if err := e.setAdminKeys("the drive of the hypervisor", keys); err != nil {
 			return err
 		}
 	} else {

@@ -400,7 +400,7 @@ func (e *Env) takeKeys(home string, out io.Writer) error {
 	if n := lines - len(have); n > 0 {
 		_, _ = fmt.Fprintf(out, "osbc-console: %d of the SSH keys of osbcadmin are left out (an old kind, too short, with options, or there twice)\n", n)
 	}
-	return e.writeAdminKeys(have)
+	return e.setAdminKeys("an upgrade, from the home of osbcadmin", have)
 }
 
 // hasPassword says whether osbcadmin can log in at the local console.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
 // SSHKeyAddRequest is the body of POST /v1/users/{name}/ssh-keys. Password is the caller's own, asked for when they add a key to their own account.
@@ -110,6 +111,10 @@ func (s *Server) sshKeyAdd(c *Call) (any, error) {
 	name, err := s.sshKeyUser(c, true, req.Password)
 	if err != nil {
 		return nil, err
+	}
+	// a key is one person's: with osbcadmin's a user would open the console as osbcadmin, and nobody would know who it was
+	if p, err := sshkey.Parse(req.Key); err == nil && s.adminKey(p.Fingerprint()) {
+		return nil, errf(http.StatusConflict, "key_taken", "this SSH key is one of osbcadmin, the operator account of the SBC: a key belongs to one login. Remove it there first")
 	}
 	k, err := s.deps.Auth.AddSSHKey(c.P, name, req.Name, req.Key)
 	if errors.Is(err, auth.ErrKeyTaken) {

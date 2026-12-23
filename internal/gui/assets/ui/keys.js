@@ -95,6 +95,45 @@ export function sshKeysPanel(ctx, name, changed) {
   return h('div', null, h('p', { class: 'help' }, `With such a key ${own ? 'you open' : `${name} opens`} the console of this SBC: ssh osbcadmin@ADDRESS. The key names the person, and the console allows what their role allows.`), msg, box, form);
 }
 
+// adminKeysPanel lists the keys of osbcadmin, the operator account of this node, for administrators. A key is added in the console of the SBC only.
+export function adminKeysPanel(ctx) {
+  const box = h('div');
+  const msg = h('div');
+  const my = ctx.state.epoch;
+  const remove = k => {
+    const out = h('div');
+    const yes = h('button', {
+      type: 'button', on: {
+        click: async () => {
+          yes.disabled = true;
+          const r = await ctx.api('POST', '/v1/console/keys/remove', {}, { fingerprint: k.fingerprint });
+          yes.disabled = false;
+          if (my !== ctx.state.epoch) return;
+          if (r.status !== 204 && r.status !== 200) { out.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+          msg.replaceChildren(notice('good', 'The key was removed: nobody logs in as osbcadmin with it any more.'));
+          await load();
+        },
+      },
+    }, 'Remove the key');
+    msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Remove the key ${plain(k.comment) || plain(k.fingerprint)} of osbcadmin on this node? Whoever has only this key can no longer log in.`), yes, ' ',
+      h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel'), out));
+    yes.focus();
+  };
+  const load = async () => {
+    const r = await ctx.api('GET', '/v1/console/keys', {});
+    if (my !== ctx.state.epoch) return;
+    if (r.status === 404) { box.replaceChildren(h('p', { class: 'help' }, 'This SBC has no console with SSH keys.')); return; }
+    if (r.status !== 200 || !r.body) { box.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+    const keys = listOf(r.body.keys);
+    box.replaceChildren(table(['Comment', 'Type', 'Fingerprint', 'Added', 'Added by', 'Last login on this node', 'Actions'], keys.map(k => h('tr', null, h('td', null, plain(k.comment) || '(none)'), h('td', null, plain(k.type)),
+      h('td', { class: 'wrap' }, plain(k.fingerprint)), h('td', null, formatTime(k.added)), h('td', null, plain(k.added_by)), h('td', null, k.last_use ? formatTime(k.last_use) : 'never'),
+      h('td', null, h('button', { type: 'button', class: 'secondary', 'aria-label': `Remove the key ${plain(k.comment) || plain(k.fingerprint)} of osbcadmin`, on: { click: () => remove(k) } }, 'Remove…')))), 'osbcadmin has no SSH key.'),
+    ...keys.filter(k => k.user).map(k => notice('notice warn', `The key ${plain(k.fingerprint)} is with the user ${plain(k.user)} too: it opens the console as ${plain(k.user)}. Remove it in one of the two places.`)));
+  };
+  load();
+  return h('div', null, h('p', { class: 'help' }, 'osbcadmin is the operator account that this node was installed with. Whoever has one of these keys opens the console of this node as an administrator. The list is of this node only: the other node of a pair has its own. A key is added in the console: console key add.'), msg, box);
+}
+
 // openKeys shows the panel over the page. Esc and the close button end it.
 export function openKeys(ctx, root, name, back) {
   let dirty = false;

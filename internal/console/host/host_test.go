@@ -28,6 +28,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
@@ -926,5 +927,110 @@ func TestTheRealRunnerIsClosed(t *testing.T) {
 		if err := run(t.Context(), p); err == nil {
 			t.Errorf("%+v ran", p)
 		}
+	}
+}
+
+func TestAKeyThatIsWithTwoOpensForTheUser(t *testing.T) {
+	m := newMachine(t)
+	key, fp := sshKeyOf(t)
+	if _, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: key + " bench"}); code != 0 {
+		t.Fatal("not added")
+	}
+	vera := person("vera", auth.RoleViewer, key, fp)
+	for _, must := range []bool{false, true} { // the user has it too, by the other node of the pair or a backup
+		vera.MustChange = must
+		m.users = []auth.ConsoleUser{vera}
+		if err := m.SyncKeys(); err != nil {
+			t.Fatal(err)
+		}
+		l := m.get(t, sshdKeys)
+		if strings.Contains(l, console.ArgInstaller) || strings.Contains(l, console.ArgKey+" "+fp) == must {
+			t.Errorf("must change %v: %s", must, l)
+		}
+		if out, _ := m.line(t, "console key list"); !strings.Contains(out, "ALSO A KEY OF THE USER vera") {
+			t.Error(out)
+		}
+		if out, _ := m.line(t, "show status"); !strings.Contains(out, "SSH KEY") {
+			t.Error(out)
+		}
+	}
+	m.users = nil
+	if err := m.SyncKeys(); err != nil || !strings.Contains(m.get(t, sshdKeys), console.ArgInstaller) {
+		t.Error("osbcadmin does not get it back:", err)
+	}
+}
+
+func TestTheWebInterfaceTakesAKeyOfOsbcadminAway(t *testing.T) {
+	m := newMachine(t)
+	a, fpA := sshKeyOf(t)
+	b, fpB := sshKeyOf(t)
+	for _, k := range []string{a + " one", b + " two"} {
+		if out, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: k}); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	list := func() spool.AdminKeys {
+		t.Helper()
+		l, err := spool.ReadAdminKeys(m.path(spool.AdminKeysFile), os.Getuid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	if l := list().Keys; len(l) != 2 || l[0].Fingerprint != fpA || l[0].Comment != "one" || l[0].Added != m.Now() || l[0].By == "" || l[0].By == byInstall {
+		t.Fatalf("%+v", l)
+	}
+	ask := func(id, fp string, at time.Time) spool.AdminKeys {
+		t.Helper()
+		j, err := json.Marshal(spool.RemoveKey{ID: id, Fingerprint: fp, By: "alice", At: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.put(t, spool.RemoveKeyFile, string(j))
+		if err := m.SyncKeys(); err != nil {
+			t.Fatal(err)
+		}
+		return list()
+	}
+	id := strings.Repeat("a1", 16)
+	for name, r := range map[string][2]string{"no id": {"../x", fpA}, "no fingerprint": {id, "SHA256:*"}} {
+		if l := ask(r[0], r[1], m.Now()); len(l.Keys) != 2 || l.Answer != "" {
+			t.Errorf("%s: %+v", name, l)
+		}
+	}
+	if l := ask(id, fpA, m.Now().Add(-time.Hour)); len(l.Keys) != 2 || l.Answer != "" {
+		t.Errorf("an old request: %+v", l)
+	}
+	if l := ask(id, fpA, m.Now()); len(l.Keys) != 1 || l.Answer != id || l.Error != "" || strings.Contains(m.get(t, sshdKeys), a) || strings.Contains(m.get(t, adminKeys), a) {
+		t.Errorf("%+v", l)
+	}
+	// the same request counts once
+	if _, code := m.ask(t, console.Request{Words: []string{"console", "key", "add"}, Confirmed: true, Paste: a}); code != 0 {
+		t.Fatal("not added again")
+	}
+	if err := m.SyncKeys(); err != nil || len(list().Keys) != 2 {
+		t.Error("a request was carried out twice")
+	}
+	id2 := strings.Repeat("b2", 16)
+	if l := ask(id2, fpA, m.Now()); len(l.Keys) != 1 {
+		t.Fatalf("%+v", l)
+	}
+	id3 := strings.Repeat("c3", 16)
+	if l := ask(id3, fpB, m.Now()); len(l.Keys) != 1 || l.Answer != id3 || !strings.Contains(l.Error, "only key") {
+		t.Errorf("nobody can log in as osbcadmin: %+v", l)
+	}
+	m.put(t, "/etc/shadow", "osbcadmin:$6$a$b:1::::::\n")
+	if l := ask(strings.Repeat("d4", 16), fpB, m.Now()); len(l.Keys) != 0 || l.Error != "" {
+		t.Errorf("%+v", l)
+	}
+	// a request of somebody else is none
+	m.UID = func(n string) (int, int, error) {
+		if n == "osbc" {
+			return os.Getuid() + 1, os.Getgid(), nil
+		}
+		return os.Getuid(), os.Getgid(), nil
+	}
+	if l := ask(strings.Repeat("e5", 16), fpB, m.Now()); l.Answer == strings.Repeat("e5", 16) {
+		t.Error("a file that is not the service's was believed")
 	}
 }

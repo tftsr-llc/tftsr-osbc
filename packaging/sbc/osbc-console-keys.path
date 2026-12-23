@@ -6,6 +6,8 @@ Description=OSBC console: a user or an SSH key has changed
 TriggerLimitIntervalSec=0
 PathChanged=/var/lib/osbc/auth/auth.json
 PathChanged=/var/lib/osbc/auth/auth.json.sshkeys
+# an administrator removes a key of osbcadmin in the web interface
+PathChanged=/var/lib/osbc/auth/osbcadmin-remove.json
 Unit=osbc-console-keys.service
 
 [Install]

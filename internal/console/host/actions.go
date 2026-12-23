@@ -226,6 +226,11 @@ func showStatus(ctx context.Context, j *job) error {
 	if j.exists(untilRestart) {
 		j.say("RESTART       the system was closed by an upgrade: what was started before, a shell too, goes on with its old rights until the SBC is restarted")
 	}
+	for _, k := range j.keyList().Keys {
+		if k.User != "" {
+			j.say("SSH KEY       one key is with osbcadmin and with the user %s: see console key list", k.User)
+		}
+	}
 	if _, ok := j.waits(); ok {
 		j.say("CHANGE WAITS  a change of the network waits for config confirm from a new login, and is taken back without it")
 	}
