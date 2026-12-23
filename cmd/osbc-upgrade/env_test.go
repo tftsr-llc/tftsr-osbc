@@ -4,14 +4,18 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -277,5 +281,97 @@ func TestEveryEventIsOneCleanLineWithEveryValueQuoted(t *testing.T) {
 	}
 	if strings.Count(lines[0], `error="`) != 1 || strings.Contains(lines[0], "\n") {
 		t.Errorf("a value made a pair or a line of its own: %q", lines[0])
+	}
+}
+
+// The file the management service looks at is made and taken away, each as often as it is asked.
+func TestTheConfigurationIsFrozenByAFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "var/lib"), 0o755); err != nil { //nolint:gosec // as on a host
+		t.Fatal(err)
+	}
+	env := newEnv(options{Root: root, Out: io.Discard})
+	p := filepath.Join(root, freeze.File)
+	for _, on := range []bool{true, true, false, false, true} {
+		if err := env.Freeze(on); err != nil {
+			t.Fatal(err)
+		}
+		if freeze.FileThere(p) != on {
+			t.Errorf("asked %v", on)
+		}
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm()&0o022 != 0 {
+		t.Errorf("%v %v", fi, err)
+	}
+	if err := newEnv(options{Root: filepath.Join(root, "none"), Out: io.Discard}).Freeze(true); err == nil {
+		t.Error("a file that cannot be made is an error")
+	}
+}
+
+// Stopped while it waits for the calls, the upgrade ends in the ordinary way (the node is resumed), also when it was told to end the calls that are left.
+func TestTheWaitForTheCallsCanBeStopped(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		r := newEnvRig(t)
+		r.calls = 3
+		env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, DropCalls: drop, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out,
+			RPC: func(string, ...any) ([]any, error) {
+				return []any{"dialog:active_dialogs = 3", "dialog:early_dialogs = 0"}, nil
+			},
+			Sleep: func(d time.Duration) {
+				r.now = r.now.Add(d)
+				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}})
+		if err := env.Drain(); err == nil || !strings.Contains(err.Error(), "stopped") {
+			t.Errorf("drop %v: %v", drop, err)
+		}
+	}
+}
+
+func TestAStopDuringTheLastLookAtTheCallsCounts(t *testing.T) {
+	r := newEnvRig(t)
+	env := newEnv(options{Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Hour, Run: r.run, Now: func() time.Time { return r.now }, Out: &r.out, Sleep: func(time.Duration) {},
+		RPC: func(string, ...any) ([]any, error) {
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			return []any{"dialog:active_dialogs = 0", "dialog:early_dialogs = 0"}, nil
+		}})
+	if err := env.Drain(); !errors.Is(err, errStopped) {
+		t.Errorf("%v", err)
+	}
+}
+
+// The reader of the output is gone (the helper of the web interface was stopped): a write fails, and the program goes on. It is run as a program of its own,
+// because only a write to the real standard output kills one.
+func TestAnUpgradeGoesOnWithNobodyToReadItsOutput(t *testing.T) {
+	if os.Getenv("OSBC_TEST_PIPE") != "" {
+		goOnAlone()
+		for range 3 {
+			_, _ = os.Stdout.WriteString("a line\n")
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := os.WriteFile(os.Getenv("OSBC_TEST_PIPE"), nil, 0o600); err != nil { //nolint:gosec // the name is from this test
+			t.Fatal(err)
+		}
+		return
+	}
+	done := filepath.Join(t.TempDir(), "done")
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAnUpgradeGoesOnWithNobodyToReadItsOutput$") //nolint:gosec // this test itself
+	cmd.Env, cmd.Stdout = append(os.Environ(), "OSBC_TEST_PIPE="+done), wr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rd.Close(), wr.Close()
+	_ = cmd.Wait() // the test program itself fails to print its result
+	if _, err := os.Stat(done); err != nil {
+		t.Error("it did not get past the write")
 	}
 }

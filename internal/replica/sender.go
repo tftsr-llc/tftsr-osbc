@@ -64,6 +64,8 @@ type Sender struct {
 	Call func(ctx context.Context, req []byte) ([]byte, error)
 	// Release is the release this node runs, told to the standby with every offer (it refuses a peer more than one release away); empty: not told.
 	Release string
+	// Heard is told what the standby says of itself with each answer: its release and whether it is being upgraded. Nil: nobody asks.
+	Heard func(release string, upgrading bool)
 	// Alarms is the alarm state to tell the standby (the acknowledgements and the next number); nil sends none.
 	Alarms func() alarm.ReplicaState
 	// Calls gives the count of dialogs this node holds, as published, and whether it is known; the active node tells it to the standby (CallWatch). Nil: not told.
@@ -391,8 +393,18 @@ func (s *Sender) send(ctx context.Context, m map[string]any) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.Call(ctx, b)
-	return err
+	res, err := s.Call(ctx, b)
+	if err != nil {
+		return err
+	}
+	var a struct {
+		Release   string `json:"release"`
+		Upgrading bool   `json:"upgrading"`
+	}
+	if s.Heard != nil && json.Unmarshal(res, &a) == nil {
+		s.Heard(a.Release, a.Upgrading)
+	}
+	return nil
 }
 
 func (s *Sender) failWith(now time.Time, err error) {

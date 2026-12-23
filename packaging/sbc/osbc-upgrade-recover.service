@@ -1,8 +1,9 @@
 # Installed as /usr/lib/systemd/system/osbc-upgrade-recover.service. At boot, finishes or undoes an upgrade that did not end (a power loss in the middle of one:
-# docs/UPGRADE.md). It does nothing unless the journal of an upgrade is there. It never reaches the network: the SBC does not fetch software.
+# docs/UPGRADE.md). It does nothing unless the journal of an upgrade is there, or the mark of one that was started. It never reaches the network: the SBC does not fetch software.
 [Unit]
 Description=OSBC finish or undo an upgrade that did not end
-ConditionPathExists=/var/lib/osbc-upgrade/upgrade.journal
+ConditionPathExists=|/var/lib/osbc-upgrade/upgrade.journal
+ConditionPathExists=|/var/lib/osbc-upgrading
 # after the services it restarts have had their start (a recovery that ran before them would wait for services that it queued itself behind)
 After=local-fs.target kamailio.service rtpengine.service osbc-ha.service
 

@@ -3,7 +3,7 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead } from './lib.js';
+import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -605,9 +605,31 @@ function pendingBanner(ctx, versions) {
   return h('div', { class: 'notice warn' }, h('strong', null, 'A commit waits for your confirmation. '), 'The SBC goes back by itself in ', left, ' seconds. ', keep, ' ', msg);
 }
 
+// freezeBanner says that an upgrade freezes the configuration, and lets an administrator lift that by typing the words.
+function freezeBanner(ctx, st) {
+  const note = freezeNote(st);
+  if (!note) return null;
+  const parts = [h('p', null, note.text)];
+  if (note.frozen && can(ctx.state, 'upgrade.manage')) {
+    const words = h('input', { type: 'text', id: 'lift-words', autocomplete: 'off', spellcheck: 'false' });
+    const msg = h('div');
+    parts.push(h('form', {
+      class: 'cdr-filters', on: {
+        submit: async ev => {
+          ev.preventDefault();
+          if (words.value !== LIFT_PHRASE) { msg.replaceChildren(notice('error', `Type ${LIFT_PHRASE} exactly to lift the freeze.`)); return; }
+          const r = await ctx.api('POST', '/v1/config/freeze/lift', {}, { confirm: words.value });
+          if (r.status === 200) ctx.redraw(); else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+        },
+      },
+    }, h('div', { class: 'cdr-field' }, h('label', { for: 'lift-words' }, `For a change that cannot wait, type ${LIFT_PHRASE}`), words), h('div', { class: 'cdr-actions' }, h('button', { type: 'submit', class: 'secondary' }, 'Lift the freeze for an hour'))), msg);
+  }
+  return h('div', { class: 'notice warn', role: 'status' }, parts);
+}
+
 export async function configView(ctx) {
   const my = ctx.state.epoch;
-  const v = await ctx.api('GET', '/v1/config/versions', {});
+  const [v, fr] = await Promise.all([ctx.api('GET', '/v1/config/versions', {}), ctx.api('GET', '/v1/config/freeze', {})]);
   if (my !== ctx.state.epoch) return;
   const versions = v.status === 200 && v.body ? v.body : {};
   const box = h('div');
@@ -615,7 +637,7 @@ export async function configView(ctx) {
     type: 'button', role: 'tab', class: id === page.tab ? 'tab active' : 'tab', 'aria-selected': id === page.tab ? 'true' : 'false', on: { click: () => { page.tab = id; ctx.redraw(); } },
   }, title)));
   const banner = pendingBanner(ctx, versions);
-  ctx.shell('config', [h('h1', null, 'Configuration'), v.status !== 200 ? notice('error', errorText(v.status, v.body)) : null, versions.revert_error ? notice('error', 'The last automatic go-back failed. Check the SBC.') : null, tabs, box]);
+  ctx.shell('config', [h('h1', null, 'Configuration'), v.status !== 200 ? notice('error', errorText(v.status, v.body)) : null, versions.revert_error ? notice('error', 'The last automatic go-back failed. Check the SBC.') : null, fr.status === 200 ? freezeBanner(ctx, fr.body) : null, tabs, box]);
   if (page.tab === 'edit') await editTab(ctx, box, banner);
   else if (page.tab === 'review') await reviewTab(ctx, box, banner);
   else if (page.tab === 'history') await historyTab(ctx, box, banner, versions);

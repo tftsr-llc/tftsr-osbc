@@ -221,6 +221,8 @@ gives each role exactly the permissions it names, and the document and the table
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
 | `GET /v1/config`, `GET /v1/config/candidate`, `GET /v1/config/diff`, `GET /v1/config/versions`, `GET /v1/config/export` | `config.read` | the running configuration, the candidate and its revision, the diff, the history, the configuration as an exchange document |
+| `GET /v1/config/freeze` | `config.read` | whether an upgrade freezes the configuration, why, and until when that is lifted; see [UPGRADE.md](UPGRADE.md) |
+| `POST /v1/config/freeze/lift` | `upgrade.manage` (admin) | lift it for an hour: `{"confirm": "CHANGE DURING UPGRADE"}`; 409 `not_frozen`, 422 `invalid`; audited. While frozen, a change answers 409 `frozen` |
 | `PUT /v1/config/candidate`, `DELETE /v1/config/candidate`, `POST /v1/config/import` | `config.edit` | an import only loads the candidate |
 | `POST /v1/config/commit`, `POST /v1/config/confirm`, `POST /v1/config/rollback` | `config.commit` | |
 

@@ -6,16 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/binrpc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
+	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
 	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
@@ -50,6 +55,8 @@ type options struct {
 	Out       io.Writer
 }
 
+var errStopped = errors.New("the upgrade was stopped")
+
 // newEnv makes the Env of a real host out of the pieces of options.
 func newEnv(o options) upgrade.Env {
 	helper := &maint.Helper{Root: o.Root, StateDir: maint.DefaultStateDir, Run: sigstatus.Run(o.Run), RPC: o.RPC, Now: o.Now, Sleep: o.Sleep,
@@ -61,6 +68,17 @@ func newEnv(o options) upgrade.Env {
 	env.Resolve = filepath.EvalSymlinks
 	env.Free = upgrade.FreeBytes
 	env.Lock = func() (func(), error) { return upgrade.FlockFile(filepath.Join(o.StageRoot, "lock")) }
+	env.Frozen = func() bool { return freeze.FileThere(filepath.Join(o.Root, freeze.File)) }
+	env.Freeze = func(on bool) error {
+		p := filepath.Join(o.Root, freeze.File)
+		if !on {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		return os.WriteFile(p, nil, 0o644) //nolint:gosec // the management service looks at whether it is there; there is nothing in it
+	}
 	env.Quiesce = func() error {
 		// a node that an operator quiesced on purpose would come back taking calls: it is not upgraded until they resume it
 		if code, err := deploy.ReadMaintenance(o.Root); err != nil || code != 0 {
@@ -73,7 +91,16 @@ func newEnv(o options) upgrade.Env {
 		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
 	}
 	env.Drain = func() error {
+		// this can take hours, and nothing is installed yet: whoever stops it here gets the node back as it was
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(stop)
 		count := func() (int, error) {
+			select {
+			case <-stop:
+				return 0, errStopped
+			default:
+			}
 			if out, err := o.Run("systemctl", "show", "kamailio", "-p", "ActiveState"); err == nil {
 				if s := strings.TrimSpace(string(out)); s == "ActiveState=inactive" || s == "ActiveState=failed" {
 					return 0, nil // nothing runs: there are no calls
@@ -82,6 +109,13 @@ func newEnv(o options) upgrade.Env {
 			return sigstatus.DialogCount(o.RPC)
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
+		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
+			select {
+			case <-stop: // it came during the last look at the calls
+				return errStopped
+			default:
+			}
+		}
 		if err != nil && o.DropCalls && !errors.Is(err, upgrade.ErrCalls) {
 			env.Audit("upgrade-dropping-calls", "reason="+shortReason(err))
 			return nil
