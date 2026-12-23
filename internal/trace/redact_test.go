@@ -165,6 +165,19 @@ func TestNothingSecretGetsThroughAHeader(t *testing.T) {
 		"P-Access-Network-Info: 3GPP-UTRAN ;utran-cell-id-3gpp=SECRET",
 		"Call-Info: <https://adr.example/SECRET>;purpose=EmergencyCallData.ProviderInfo",
 		"Call-Info: https://adr.example/SECRET;purpose=x",
+		"From: <sip:alice:SECRET@example.net>;tag=1",
+		"From: sips:alice:SECRET:SECRET@example.net",
+		"From: <sip:alice:x?SECRET@example.net>",
+		"Contact: <sip:a@b;x=\"y\"?X=SECRET>",
+		"Contact: <sip:a@b\r\n ?X=SECRET>",
+		"Contact: <sip:a@b?X=SECRET",
+		"History-Info: <sip:911@x?Reason=SIP%3Bcause%3D302%3Btext%3D%22SECRET%22&X=SECRET>",
+		"History-Info: <sip:911@x?Reason=SECRET>",
+		"P-Last-Access-Network-Info: 3GPP; utran-cell-id-3gpp=SECRET",
+		"X-Other: a;utran-cell-id-3gpp=\"SECRET 1\";b",
+		"X-Geo: 38.1234,-90.4567",
+		"X-GPS: 38.1234 -90.4567",
+		"X-Position: 38.1234 -90.4567",
 	} {
 		out := Redact(msg([]string{"INVITE sip:a SIP/2.0", l, "Call-ID: kept"}, ""))
 		mustNot(t, out, "SECRET", "38.12", "90.45")
@@ -173,7 +186,7 @@ func TestNothingSecretGetsThroughAHeader(t *testing.T) {
 			t.Fatalf("in the case %q", l)
 		}
 	}
-	for _, first := range []string{"INVITE geo:38.1234,-90.4567 SIP/2.0", "INVITE sip:a@b?Geolocation=SECRET SIP/2.0", "INVITE https://lis.example/SECRET SIP/2.0"} {
+	for _, first := range []string{"INVITE geo:38.1234,-90.4567 SIP/2.0", "INVITE sip:a@b?Geolocation=SECRET SIP/2.0", "INVITE https://lis.example/SECRET SIP/2.0", "INVITE sip:911:SECRET@b SIP/2.0", "INVITE sip:a b?X=SECRET SIP/2.0"} {
 		mustNot(t, Redact(msg([]string{first, "Call-ID: a"}, "")), "SECRET", "38.12", "90.45")
 	}
 	must(t, Redact(msg([]string{"SIP/2.0 401 Unauthorized", `WWW-Authenticate: Digest realm="r", algorithm=MD5, nonce="n"`}, "")), `realm="r"`, "algorithm=MD5", "Digest")
@@ -191,5 +204,19 @@ func TestNothingSecretGetsThroughTheSDP(t *testing.T) {
 		if t.Failed() {
 			t.Fatalf("in the case %q", l)
 		}
+	}
+}
+
+func TestWhatHelpsToFindAFaultStays(t *testing.T) {
+	for l, want := range map[string]string{
+		`Warning: 399 sbc "sip:a@x failed, why? no codec"`:                           `"sip:a@x failed, why? no codec"`,
+		"History-Info: <sip:911@x?Reason=SIP%3Bcause%3D302>;index=1":                 "<sip:911@x?Reason=SIP;cause=302>;index=1",
+		"History-Info: <sip:911@x?Privacy=none&Reason=Q.850%3Bcause%3D16>;index=1.1": "<sip:911@x?Reason=Q.850;cause=16&[removed]>;index=1.1",
+		"Contact: <sip:a@192.0.2.1:5060;transport=tcp>":                              "<sip:a@192.0.2.1:5060;transport=tcp>",
+		"Route: <sip:192.0.2.1:5060;lr>, <sip:sbc.example:5061;lr>":                  "<sip:192.0.2.1:5060;lr>, <sip:sbc.example:5061;lr>",
+		"Content-Disposition: session":                                               "session",
+		"Via: SIP/2.0/UDP [2001:db8::1]:5060;branch=z9hG4bK1;rport":                  "SIP/2.0/UDP [2001:db8::1]:5060;branch=z9hG4bK1;rport",
+	} {
+		must(t, Redact(msg([]string{"INVITE sip:a SIP/2.0", l}, "")), want)
 	}
 }

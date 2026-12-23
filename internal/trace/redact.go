@@ -204,7 +204,11 @@ func sdpAttribute(a string) string {
 var (
 	geoURI     = regexp.MustCompile(`(?i)geo:[^>]*`)
 	webURI     = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*)://([^<>]*)`)
-	uriHeaders = regexp.MustCompile(`(?i)((?:sips?|tel|pres|im):[^<>?]*)\?[^<>]*`)
+	uriSecret  = regexp.MustCompile(`(?i)(sips?:[^:@<>\s]*):[^@<>]*@`) // the password of a SIP address
+	uriHeaders = regexp.MustCompile(`(?i)(<(?:sips?|tel|pres|im):[^<>?]*)\?([^<>]*)`)
+	uriBare    = regexp.MustCompile(`(?i)((?:sips?|tel|pres|im):[^<>?\s"]*)\?([^<>\s"]*)`) // with no brackets it ends at a space or a quote
+	uriReason  = regexp.MustCompile(`(?i)^reason=((?:SIP|Q\.850)\s*;\s*cause\s*=\s*[0-9]{1,3})(?:\s*;.*)?$`)
+	cellID     = regexp.MustCompile(`(?i)([a-z0-9-]*cell-?id[a-z0-9-]*\s*=\s*)(?:"[^"]*"|[^;,>]+)`)
 	percent    = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
 	angleURI   = regexp.MustCompile(`<([^<>]*)>`)
 	partURI    = regexp.MustCompile(`(?i)^(?:cid|urn):[a-z0-9.@:_~+%-]+$`)
@@ -214,7 +218,7 @@ var (
 	authScheme = regexp.MustCompile(`(?is)^(digest|bearer|basic)\s+(.*)$`)
 	authParam  = regexp.MustCompile(`^\s*([A-Za-z-]+)\s*=\s*("[^"\\]*"|[A-Za-z0-9._-]+)\s*$`)
 	secretName = regexp.MustCompile(`(?i)auth|token|secret|passw|key|cookie|user-to-user`)
-	placeName  = regexp.MustCompile(`(?i)location|latitude|longitude|cell-?id|civic|pidf`)
+	placeName  = regexp.MustCompile(`(?i)location|latitude|longitude|cell-?id|civic|pidf|gps|coord|(?:^|[-_])(?:geo|position|pos|lat|lon|long)(?:[-_]|$)`)
 )
 
 // startLine keeps the method and the version, and the address as any other.
@@ -227,24 +231,21 @@ func startLine(l string) string {
 	if !ok || i < 0 {
 		return noPlace(l)
 	}
-	return noPlace(method) + " " + noPlace(rest[:i]) + noPlace(rest[i:])
+	uri := strings.TrimSuffix(strings.TrimPrefix(noPlace("<"+rest[:i]+">"), "<"), ">") // the address ends where the version starts, whatever is in it
+	return noPlace(method) + " " + uri + noPlace(rest[i:])
 }
 
 // noPlace is a text without what can be, or lead to, the location of the caller wherever it stands: a geo address, the path of a web address, and the headers
 // inside a SIP address. When one is there in an encoded form, nothing of the text is shown.
 func noPlace(v string) string {
-	v = uriHeaders.ReplaceAllString(v, "${1}?"+removed)
+	v = uriSecret.ReplaceAllString(v, "${1}:"+removed+"@")
+	v = cutURIHeaders(uriBare, cutURIHeaders(uriHeaders, v))
+	v = cellID.ReplaceAllString(v, "${1}"+removed)
 	v = geoURI.ReplaceAllString(v, "[a place, not shown]")
 	v = webURI.ReplaceAllStringFunc(v, cutWeb)
 	plain := v
 	for range 5 {
-		next := percent.ReplaceAllStringFunc(plain, func(s string) string {
-			b, err := strconv.ParseUint(s[1:], 16, 8)
-			if err != nil {
-				return s
-			}
-			return string([]byte{byte(b)})
-		})
+		next := unescape(plain)
 		if next == plain {
 			return v
 		}
@@ -254,6 +255,36 @@ func noPlace(v string) string {
 		plain = next
 	}
 	return removed
+}
+
+func unescape(s string) string {
+	return percent.ReplaceAllStringFunc(s, func(e string) string {
+		b, err := strconv.ParseUint(e[1:], 16, 8)
+		if err != nil {
+			return e
+		}
+		return string([]byte{byte(b)})
+	})
+}
+
+// cutURIHeaders takes the headers out of the SIP addresses that uri finds. The cause of a diversion stays, as numbers only.
+func cutURIHeaders(uri *regexp.Regexp, v string) string {
+	return uri.ReplaceAllStringFunc(v, func(m string) string {
+		f := uri.FindStringSubmatch(m)
+		var kept []string
+		cut := false
+		for _, h := range strings.Split(f[2], "&") {
+			if r := uriReason.FindStringSubmatch(unescape(h)); r != nil {
+				kept = append(kept, "Reason="+r[1])
+			} else {
+				cut = true
+			}
+		}
+		if cut {
+			kept = append(kept, removed)
+		}
+		return f[1] + "?" + strings.Join(kept, "&")
+	})
 }
 
 // cutWeb keeps the scheme and the host of an address: what follows can be a key to what it leads to.
@@ -270,6 +301,17 @@ func cutWeb(s string) string {
 }
 
 func headerValue(name, v string) string {
+	if strings.HasSuffix(name, "network-info") { // P-Access-Network-Info and its kin: the parameters hold the cell the caller is in
+		access, _, more := strings.Cut(v, ";")
+		access = strings.TrimSpace(access)
+		if !accessType.MatchString(access) {
+			return removed
+		}
+		if more {
+			return access + "; " + removed
+		}
+		return access
+	}
 	switch name {
 	case "authorization", "proxy-authorization":
 		return authValue(v, "username", "realm", "uri", "algorithm", "qop", "nc")
@@ -281,16 +323,6 @@ func headerValue(name, v string) string {
 		return v
 	case "call-info":
 		return cutPlaces(v)
-	case "p-access-network-info", "cellular-network-info":
-		access, _, more := strings.Cut(v, ";") // the parameters hold the cell the caller is in
-		access = strings.TrimSpace(access)
-		if !accessType.MatchString(access) {
-			return removed
-		}
-		if more {
-			return access + "; " + removed
-		}
-		return access
 	}
 	switch {
 	case secretName.MatchString(name):

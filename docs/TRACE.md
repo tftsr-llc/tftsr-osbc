@@ -41,7 +41,7 @@ One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default)
 - **Bodies:** only `application/sdp` is kept, also as a part of a `multipart` body. Of any other body (PIDF-LO, ADR, ISUP, a message text) the type and the size are shown. A body that cannot be read safely is left out whole.
 - **SDP:** the known lines and attributes are shown. Of an `a=crypto` line the number and the cipher suite stay; `k=` and the free text and contact lines (`i=`, `u=`, `e=`, `p=`) lose their value; of an attribute that is not known only the name is shown, because it can hold a key.
 - **Headers:** of the authentication headers, in both directions, only the parameters that hold no secret (user name, realm, algorithm and the like); nothing of a header whose name says it holds a key, a token or a cookie, and nothing of `User-to-User`; of `Geolocation`, `Call-Info` and headers named after a location, each address with its scheme and host only.
-- **Everywhere, the first line and the SDP too:** a `geo:` address, the path of a web address, and the headers inside a SIP address (`?...`: a `Refer-To` with `Replaces` is cut there). A text that holds one of them in an encoded form is left out whole.
+- **Everywhere, the first line and the SDP too:** a `geo:` address, the path of a web address, and the headers inside a SIP address (`?...`: a `Refer-To` with `Replaces` is cut there; the cause of a diversion stays), its password, and the cell of a mobile caller. A text that holds one of them in an encoded form is left out whole.
 - What is left still names people: numbers, names and addresses of the caller. That is why a trace is for two roles, ends by itself and is audited.
 
 - A message whose lines or parts cannot be read for sure is shown without them.
