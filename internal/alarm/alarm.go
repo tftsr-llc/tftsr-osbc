@@ -78,6 +78,7 @@ var Catalogue = []Def{
 	{"tls.cert.notyet", Major, "A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs"},
 	{"tls.cert.unreadable", Major, "A TLS certificate or CA file cannot be read, or holds no certificate"},
 	{"tls.cert.pair", Critical, "A TLS certificate the signalling service uses and its private key do not match, or one of the files is missing or empty: the service runs on the pair it has loaded and will not start again"},
+	{"system.boot.open", Major, "The boot menu of the SBC can be edited: whoever sits at the machine, or at its console in the hypervisor, can become root"},
 	{"tls.cert.name", Minor, "The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there"},
 	{"tls.cert.web.expiring", Major, "The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended"},
 	{"tls.cert.web.expired", Critical, "The certificate the web interface and the API serve has ended: clients that verify it refuse the connection"},

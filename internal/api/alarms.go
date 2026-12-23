@@ -177,6 +177,12 @@ func (s *Server) SyncAlarms() error {
 	}
 	conds = append(conds, webCertConditions(s.deps.ServedCert, s.deps.Now())...)
 	managed = append(managed, webCertIDs...)
+	if s.deps.BootOpen != nil {
+		if s.deps.BootOpen() {
+			conds = append(conds, alarm.Condition{ID: "system.boot.open", Detail: "the boot menu is not the one of the SBC: install the SBC again from the ISO, and restore a backup"})
+		}
+		managed = append(managed, "system.boot.open")
+	}
 	if s.deps.CertLacks != nil {
 		if a := s.deps.CertLacks(); a != "" {
 			conds = append(conds, alarm.Condition{ID: "tls.cert.name", Detail: "the certificate of the web interface and the API does not name the management address " + a +

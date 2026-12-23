@@ -15,7 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
 )
 
-const goodSSHD = "allowusers osbcadmin\nauthorizedkeysfile /etc/osbc-console/authorized_keys\nauthorizedkeyscommand none\npasswordauthentication no\nkbdinteractiveauthentication no\ndisableforwarding yes\npermituserrc no\npermituserenvironment no\npubkeyauthentication yes\n"
+const goodSSHD = "allowusers osbcadmin\npermitrootlogin no\nauthorizedprincipalsfile none\nauthorizedprincipalscommand none\ntrustedusercakeys none\nhostbasedauthentication no\ngssapiauthentication no\nkerberosauthentication no\nauthorizedkeysfile /etc/osbc-console/authorized_keys\nauthorizedkeyscommand none\npasswordauthentication no\nkbdinteractiveauthentication no\ndisableforwarding yes\npermituserrc no\npermituserenvironment no\npubkeyauthentication yes\n"
 
 const oldGRUB = `# Installed as /boot/grub2/grub.cfg
 set default=0
@@ -127,7 +127,7 @@ func TestTheWayBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := m.get(t, restoreScript)
-	for _, w := range []string{"usermod --shell /bin/bash --groups 'wheel' osbcadmin\n", "usermod --shell /bin/bash root\n", "chmod 4755 /usr/bin/su\n", "chmod 4511 /usr/bin/sudo\n", "chmod 2755 /usr/bin/write\n", "rm -f " + sshdDropIn} {
+	for _, w := range []string{"usermod --shell /bin/bash --groups 'wheel' osbcadmin\n", "usermod --shell /bin/bash 'root'\n", "chmod 4755 /usr/bin/su\n", "chmod 4511 /usr/bin/sudo\n", "chmod 2755 /usr/bin/write\n", "rm -f " + sshdDropIn} {
 		if !strings.Contains(s, w) {
 			t.Errorf("no %q in\n%s", w, s)
 		}
@@ -236,6 +236,9 @@ func TestATestImageSaysSoAndOnlyItHasRoot(t *testing.T) {
 	}
 	m, _ = oldHost(t)
 	m.put(t, TestMarker, "")
+	m.say = func(Proc) (string, error) {
+		return strings.Replace(goodSSHD, "permitrootlogin no", "allowusers root\npermitrootlogin without-password", 1), nil
+	}
 	var out bytes.Buffer
 	if err := m.Lockdown(t.Context(), false, &out); err != nil {
 		t.Fatal(err)
@@ -246,6 +249,7 @@ func TestATestImageSaysSoAndOnlyItHasRoot(t *testing.T) {
 	if err := os.Remove(m.path(TestMarker)); err != nil {
 		t.Fatal(err)
 	}
+	m.say = func(Proc) (string, error) { return goodSSHD, nil }
 	if err := m.Lockdown(t.Context(), false, &out); err != nil || m.exists(testDropIn) {
 		t.Error("root stays without the marker")
 	}
@@ -256,5 +260,249 @@ func TestABootMenuThatIsNotOursIsLeftAlone(t *testing.T) {
 		if got, ok := lockGRUB(s); ok || got != s {
 			t.Errorf("%q", got)
 		}
+	}
+}
+
+// uefi makes the old host one that started with UEFI: its EFI partition is not mounted, as the installer leaves it.
+func (m *machine) uefi(t *testing.T, stub string) (esp string) {
+	t.Helper()
+	esp = m.path(espDir) // what mount would show there
+	m.put(t, "/sys/firmware/efi/fw_platform_size", "64")
+	if stub != "" {
+		m.put(t, espDir+"/"+espStub, stub)
+	}
+	m.say = func(p Proc) (string, error) {
+		switch p.Prog {
+		case "sshd":
+			return goodSSHD, nil
+		case "lsblk":
+			return lsblkOf(
+				`{"name":"sdb","path":"/dev/sdb","type":"disk","children":[{"name":"sdb1","path":"/dev/sdb1","type":"part","fstype":"vfat","label":"OSBC-EFI","uuid":"0000-0001","mountpoints":[null]}]}`,
+				`{"name":"sda","path":"/dev/sda","type":"disk","children":[{"name":"sda2","path":"/dev/sda2","type":"part","fstype":"vfat","label":"OSBC-EFI","uuid":"12AB-34CD","mountpoints":[null]},{"name":"sda3","path":"/dev/sda3","type":"part","children":[{"name":"r","path":"/dev/mapper/r","type":"crypt","fstype":"xfs","label":"osbc-root","mountpoints":["/"]}]}]}`), nil
+		}
+		return "", nil
+	}
+	return esp
+}
+
+const oldStub = "search --no-floppy --fs-uuid 1 --set=root\nconfigfile /boot/grub2/grub.cfg\n"
+
+func TestTheStartFileOfUEFIIsClosedToo(t *testing.T) {
+	m, _ := oldHost(t)
+	m.uefi(t, oldStub)
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if g := m.get(t, espDir+"/"+espStub); g != superusers+oldStub {
+		t.Error(g)
+	}
+	n := 0
+	for _, p := range m.ran("mount") {
+		n++
+		if a := strings.Join(p.Args, " "); a != "-t vfat -o rw,nodev,nosuid,noexec -- /dev/sda2 "+m.path(espDir) {
+			t.Error(a)
+		}
+	}
+	if n == 0 || len(m.ran("umount")) != n {
+		t.Errorf("%d mounts, %d unmounts", n, len(m.ran("umount")))
+	}
+	if s := m.get(t, restoreScript); !strings.Contains(s, "/dev/disk/by-uuid/12AB-34CD /run/osbc-esp && { cp $b/esp-1.cfg /run/osbc-esp/EFI/rocky/grub.cfg;") || m.get(t, beforeDir+"/esp-1.cfg") != oldStub {
+		t.Error("no way back for the start file:", s)
+	}
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil || m.get(t, espDir+"/"+espStub) != superusers+oldStub {
+		t.Error("the second time is another one:", err)
+	}
+}
+
+func TestAStartFileThatCannotBeClosedStopsTheLockdown(t *testing.T) {
+	for name, spoil := range map[string]func(m *machine, old func(Proc) (string, error)) func(Proc) (string, error){
+		"no partition": func(_ *machine, old func(Proc) (string, error)) func(Proc) (string, error) {
+			return func(p Proc) (string, error) {
+				if p.Prog == "lsblk" {
+					return lsblkOf(inner), nil
+				}
+				return old(p)
+			}
+		},
+		"it does not mount": func(_ *machine, old func(Proc) (string, error)) func(Proc) (string, error) {
+			return func(p Proc) (string, error) {
+				if p.Prog == "mount" {
+					return "", errExit
+				}
+				return old(p)
+			}
+		},
+		"no start file": func(m *machine, old func(Proc) (string, error)) func(Proc) (string, error) {
+			_ = os.Remove(m.path(espDir + "/" + espStub))
+			return old
+		},
+		"another start file": func(m *machine, old func(Proc) (string, error)) func(Proc) (string, error) {
+			_ = os.WriteFile(m.path(espDir+"/"+espStub), []byte("chainloader x\n"), 0o600)
+			return old
+		},
+	} {
+		m, _ := oldHost(t)
+		m.uefi(t, oldStub)
+		m.say = spoil(m, m.say)
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err == nil || len(m.ran("usermod")) != 0 || m.exists(closedMark) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestAKeyThatWasRemovedStaysRemoved(t *testing.T) {
+	m, key := oldHost(t)
+	gone, _ := sshKeyOf(t)
+	m.put(t, adminKeys, gone+" of before the upgrade that was undone\n")
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if l := m.get(t, sshdKeys); strings.Contains(l, gone) || !strings.Contains(l, key) {
+		t.Error(l)
+	}
+	s := m.get(t, restoreScript)
+	for _, p := range []string{adminKeys, sshdKeys, closedMark} {
+		if !strings.Contains(s, " "+p) {
+			t.Errorf("%s stays after the way back", p)
+		}
+	}
+}
+
+func TestALockdownThatWasCutOffIsCompleted(t *testing.T) {
+	// every program it starts, and then every step after the last of them, is a place where it can end
+	for n := range 14 {
+		m, key := oldHost(t)
+		good, count := m.say, 0
+		m.say = func(p Proc) (string, error) {
+			if count++; count > n && p.Prog != "restorecon" && p.Prog != "sysctl" {
+				return "", errExit
+			}
+			// what usermod did is there the next time
+			if p.Prog == "usermod" && p.Args[len(p.Args)-1] == AdminUser {
+				m.put(t, "/etc/passwd", strings.Replace(m.get(t, "/etc/passwd"), "/home/osbcadmin:/bin/bash", "/home/osbcadmin:"+console.Program, 1))
+			}
+			return good(p)
+		}
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err == nil {
+			if n < 5 {
+				t.Fatalf("%d: it did not end early", n)
+			}
+			continue
+		}
+		if m.exists(closedMark) {
+			t.Errorf("%d: it says that it is done", n)
+		}
+		kept := m.exists(beganMark)
+		back := ""
+		if kept {
+			back = m.get(t, restoreScript)
+		}
+		m.say = good
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%d: %v", n, err)
+		}
+		if m.exists("/home/osbcadmin/.config") || !m.exists(beforeDir+"/home/.ssh/authorized_keys") || !m.exists(closedMark) || !strings.Contains(m.get(t, sshdKeys), key) || m.exists("/etc/sudoers.d/90-osbcadmin") {
+			t.Errorf("%d: not completed", n)
+		}
+		if kept && m.get(t, restoreScript) != back || !strings.Contains(m.get(t, restoreScript), "usermod --shell /bin/bash --groups 'wheel' osbcadmin") {
+			t.Errorf("%d: the way back is lost", n)
+		}
+	}
+}
+
+func TestEveryAccountIsClosedOrNamed(t *testing.T) {
+	m, _ := oldHost(t)
+	m.put(t, "/etc/passwd", m.get(t, "/etc/passwd")+"john.doe:x:1002:1002::/home/john:/bin/bash\nSupport:x:0:0::/root:/bin/sh\nhost$:x:1003:1003::/:/tmp/nologin\n")
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range m.ran("usermod") {
+		names = append(names, p.Args[len(p.Args)-1])
+	}
+	for _, n := range []string{"john.doe", "Support", "host$"} {
+		if !slices.Contains(names, n) {
+			t.Errorf("%s is open", n)
+		}
+	}
+	for _, l := range []string{"we ird:x:0:0::/:/bin/sh\n", "-x:x:0:0::/:/bin/sh\n", "short:x:0\n", "sh:x:0:0::/:/bin/sh -x\n"} {
+		m, _ := oldHost(t)
+		m.put(t, "/etc/passwd", m.get(t, "/etc/passwd")+l)
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), strings.Split(l, ":")[0]) || len(m.ran("usermod")) != 0 {
+			t.Errorf("%q: %v", l, err)
+		}
+	}
+}
+
+func TestNoOtherFileOpensSSH(t *testing.T) {
+	for _, l := range []string{"allowusers support", "permitrootlogin yes", "trustedusercakeys /etc/ssh/ca.pub", "authorizedprincipalsfile /etc/p", "hostbasedauthentication yes", "gssapiauthentication yes", "kerberosauthentication yes"} {
+		m, _ := oldHost(t)
+		m.say = func(Proc) (string, error) {
+			k, _, _ := strings.Cut(l, " ")
+			if k == "allowusers" {
+				return goodSSHD + l + "\n", nil
+			}
+			return regexp.MustCompile(`(?m)^`+k+` .*$`).ReplaceAllString(goodSSHD, l), nil
+		}
+		if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err == nil || len(m.ran("usermod")) != 0 {
+			t.Errorf("%s: %v", l, err)
+		}
+	}
+	for l, ok := range map[string]bool{
+		"Match User support\n  PermitRootLogin yes\n": false, "  mAtCh\tall\n": false, "\"Match\" all\n": false, "Match=all\n": false, "Include /etc/ssh/more\n": false, "# Match all\n": true, "MatchMe\n": true,
+		"Include /etc/ssh/sshd_config.d/*.conf\n": true, "Include /etc/crypto-policies/back-ends/opensshserver.config\n": true, "Include /etc/ssh/sshd_config.d/*.conf /tmp/x\n": false,
+	} {
+		for _, p := range []string{"/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/99-site.conf"} {
+			m, _ := oldHost(t)
+			m.put(t, p, "Port 22\n"+l)
+			if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); (err == nil) != ok {
+				t.Errorf("%s: %q: %v", p, l, err)
+			}
+		}
+	}
+}
+
+func TestWhatIsStillOpenIsToldInTheStatus(t *testing.T) {
+	m, _ := oldHost(t)
+	m.put(t, "/boot/grub2/grub.cfg", oldGRUB+"submenu 'y' {\n}\n")
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := m.line(t, "show status")
+	if !strings.Contains(out, "BOOT MENU") || !strings.Contains(out, "RESTART") {
+		t.Error(out)
+	}
+	m.put(t, "/boot/grub2/grub.cfg", oldGRUB)
+	m.put(t, "/etc/passwd", "root:x:0:0:root:/root:/usr/sbin/nologin\nosbcadmin:x:1000:1000::/home/osbcadmin:"+console.Program+"\n")
+	_ = os.Remove(m.path(untilRestart)) // it is in /run
+	if err := m.Lockdown(t.Context(), false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ = m.line(t, "show status"); strings.Contains(out, "BOOT MENU") || strings.Contains(out, "RESTART") {
+		t.Error(out)
+	}
+}
+
+func TestALeftoverOfAMediumGoesFirst(t *testing.T) {
+	m := newMachine(t)
+	m.plug(inner, stick)
+	m.put(t, "/proc/self/mountinfo", "1 2 8:1 / "+m.path(mediumDir)+" rw - vfat /dev/sdz1 rw\n")
+	good := m.say
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "umount" {
+			m.put(t, "/proc/self/mountinfo", "")
+		}
+		return good(p)
+	}
+	m.put(t, mediumDir+"/x.lic", "x")
+	m.line(t, "license install usb x.lic")
+	var got []string
+	for _, p := range m.procs {
+		if p.Prog == "mount" || p.Prog == "umount" {
+			got = append(got, p.Prog)
+		}
+	}
+	if !slices.Equal(got, []string{"umount", "mount", "umount"}) {
+		t.Error(got)
 	}
 }

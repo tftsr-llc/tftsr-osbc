@@ -23,6 +23,7 @@ const (
 	mediumDir    = "/run/osbc-console/medium"
 	releaseLabel = "OSBC_INSTALL"
 	espLabel     = "OSBC-EFI"
+	espDir       = "/run/osbc-console/esp"
 )
 
 type blockDev struct {
@@ -31,6 +32,7 @@ type blockDev struct {
 	Type     string     `json:"type"`
 	FSType   string     `json:"fstype"`
 	Label    string     `json:"label"`
+	UUID     string     `json:"uuid"`
 	Tran     string     `json:"tran"`
 	RM       bool       `json:"rm"`
 	Hotplug  bool       `json:"hotplug"`
@@ -39,19 +41,33 @@ type blockDev struct {
 	Children []blockDev `json:"children"`
 }
 
-func (j *job) media(ctx context.Context) ([]blockDev, error) {
-	out, err := j.output(ctx, "lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,FSTYPE,LABEL,TRAN,RM,HOTPLUG,SIZE,MOUNTPOINTS")
-	if err != nil {
-		return nil, errors.New("the disks cannot be listed")
+// all is the disk and everything on it, at any depth.
+func (b blockDev) all() []blockDev {
+	out := []blockDev{b}
+	for _, c := range b.Children {
+		out = append(out, c.all()...)
 	}
+	return out
+}
+
+func (e *Env) disks(ctx context.Context) ([]blockDev, error) {
+	out, err := e.output(ctx, "lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,FSTYPE,LABEL,UUID,TRAN,RM,HOTPLUG,SIZE,MOUNTPOINTS")
 	var l struct {
 		Devices []blockDev `json:"blockdevices"`
 	}
-	if err := json.Unmarshal([]byte(out), &l); err != nil {
+	if err != nil || json.Unmarshal([]byte(out), &l) != nil {
 		return nil, errors.New("the disks cannot be listed")
 	}
+	return l.Devices, nil
+}
+
+func (j *job) media(ctx context.Context) ([]blockDev, error) {
+	l, err := j.disks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var found []blockDev
-	for _, d := range l.Devices {
+	for _, d := range l {
 		if d.Type != "rom" && d.Tran != "usb" && !d.RM && !d.Hotplug {
 			continue // a disk of the machine is no medium
 		}
@@ -118,10 +134,6 @@ func (j *job) findRelease(ctx context.Context) (blockDev, error) {
 
 // withMedium mounts the medium for as long as f runs.
 func (j *job) withMedium(ctx context.Context, d blockDev, readOnly bool, f func(dir string) error) (err error) {
-	dir := j.path(mediumDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	opts := "nodev,nosuid,noexec"
 	switch {
 	case readOnly:
@@ -134,17 +146,52 @@ func (j *job) withMedium(ctx context.Context, d blockDev, readOnly bool, f func(
 	if d.FSType != "iso9660" {
 		opts += ",nosymfollow"
 	}
-	if err := j.Run(ctx, Proc{Prog: "mount", Args: []string{"-t", d.FSType, "-o", opts, "--", d.Path, dir}, Out: io.Discard, Limit: time.Minute}); err != nil {
+	err = j.mounted(ctx, d.Path, d.FSType, opts, mediumDir, f)
+	if err == nil && !readOnly {
+		j.say("The medium can be removed.")
+	}
+	return err
+}
+
+// mounted mounts a file system for as long as f runs. One that a command left there when it was cut off goes first: otherwise the next medium is mounted over it.
+func (e *Env) mounted(ctx context.Context, dev, fstype, opts, at string, f func(dir string) error) (err error) {
+	dir := e.path(at)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	umount := func() error {
+		return e.Run(context.WithoutCancel(ctx), Proc{Prog: "umount", Args: []string{"--", dir}, Out: io.Discard, Limit: 5 * time.Minute})
+	}
+	for range 10 {
+		if !e.isMounted(dir) {
+			break
+		}
+		if err := umount(); err != nil {
+			return errors.New("another medium is still in use: take it out, or restart the SBC")
+		}
+	}
+	if err := e.Run(ctx, Proc{Prog: "mount", Args: []string{"-t", fstype, "-o", opts, "--", dev, dir}, Out: io.Discard, Limit: time.Minute}); err != nil {
 		return errors.New("the medium cannot be mounted: it may be damaged")
 	}
 	defer func() {
-		if uerr := j.Run(context.WithoutCancel(ctx), Proc{Prog: "umount", Args: []string{"--", dir}, Out: io.Discard, Limit: 5 * time.Minute}); uerr != nil {
+		if umount() != nil {
 			err = errors.Join(err, errors.New("the medium is still in use: do not remove it"))
-		} else if !readOnly && err == nil {
-			j.say("The medium can be removed.")
 		}
 	}()
 	return f(dir)
+}
+
+func (e *Env) isMounted(dir string) bool {
+	b, err := os.ReadFile(e.path("/proc/self/mountinfo"))
+	if err != nil {
+		return false
+	}
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 4 && f[4] == dir {
+			return true
+		}
+	}
+	return false
 }
 
 func (j *job) filesMedium(ctx context.Context, write bool) (blockDev, error) {

@@ -38,8 +38,9 @@ func packets(ctx context.Context, link string, filter []instr, f func(b []byte, 
 	for i, x := range filter {
 		prog[i] = syscall.SockFilter{Code: x.code, Jt: x.jt, Jf: x.jf, K: x.k}
 	}
-	if err := syscall.AttachLsf(fd, prog); err != nil {
-		return 0, fmt.Errorf("the filter of the capture was not taken: %w", err)
+	fprog := syscall.SockFprog{Len: uint16(len(prog)), Filter: &prog[0]}                                                                                                                  //nolint:gosec // at most 4096, as a test counts
+	if _, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET, syscall.SO_ATTACH_FILTER, uintptr(unsafe.Pointer(&fprog)), unsafe.Sizeof(fprog), 0); e != 0 { //nolint:gosec // the kernel reads the program
+		return 0, fmt.Errorf("the filter of the capture was not taken: %w", e)
 	}
 	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: swap16(syscall.ETH_P_ALL), Ifindex: i.Index}); err != nil {
 		return 0, fmt.Errorf("the link cannot be read: %w", err)

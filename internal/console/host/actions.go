@@ -220,6 +220,15 @@ func showStatus(ctx context.Context, j *job) error {
 	if j.exists(TestMarker) {
 		j.say("*** TEST SYSTEM: it has a root login. It must never carry real calls. ***")
 	}
+	if j.exists(bootOpen) {
+		j.say("BOOT MENU     it is not the one of the SBC and can be edited: whoever sits at the machine can become root. Install the SBC again from the ISO")
+	}
+	if j.exists(untilRestart) {
+		j.say("RESTART       the system was closed by an upgrade: what was started before, a shell too, goes on with its old rights until the SBC is restarted")
+	}
+	if _, ok := j.waits(); ok {
+		j.say("CHANGE WAITS  a change of the network waits for config confirm from a new login, and is taken back without it")
+	}
 	if out, err := j.output(ctx, "osbc-api", "version"); err == nil {
 		first, _, _ := strings.Cut(out, "\n")
 		j.say("Release       %s", first)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
@@ -46,4 +47,10 @@ func sshKeyUse() map[string]time.Time {
 		out[fp] = u.At
 	}
 	return out
+}
+
+// bootOpen says that the lockdown of the system left the boot menu as it found it.
+func bootOpen() bool {
+	_, err := os.Lstat(spool.BootOpenFile)
+	return err == nil
 }

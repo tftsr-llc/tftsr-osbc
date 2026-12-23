@@ -52,6 +52,30 @@ func TestACertificateThatDoesNotNameTheManagementAddressIsAnAlarmUntilItDoes(t *
 	}
 }
 
+func TestABootMenuThatCanBeEditedIsAnAlarm(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := true
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.BootOpen = e, func() bool { return open } })
+	for _, want := range []int{1, 0} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, a := range e.Active() {
+			if a.ID == "system.boot.open" {
+				n++
+			}
+		}
+		if n != want {
+			t.Errorf("%d, want %d", n, want)
+		}
+		open = false
+	}
+}
+
 // servedCert is a certificate as the service serves it: one for each end date, the node's own first, each signed by the next in name.
 func servedCert(t *testing.T, ends ...time.Time) tls.Certificate {
 	t.Helper()

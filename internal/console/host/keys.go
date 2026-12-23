@@ -24,6 +24,9 @@ const (
 	adminKeys   = keysDir + "/osbcadmin.keys"
 	sshdKeys    = keysDir + "/authorized_keys"
 	maxAdminKey = 20
+
+	// adminMeta is what the web interface shows of the keys of osbcadmin: no key can be made of it.
+	adminMeta = "/var/lib/osbc-console/admin-keys.json"
 )
 
 // AdminKeyLines are the keys of osbcadmin in a file, one a line, each read and written again; what is no key, or has options, is left out.

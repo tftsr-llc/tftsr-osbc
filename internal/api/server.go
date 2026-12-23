@@ -233,6 +233,8 @@ type Deps struct {
 	Alarms *alarm.Engine
 	// CertLacks, when set, gives the management address of the pair when the certificate in use does not name it, and "" otherwise: the alarm tls.cert.name.
 	CertLacks func() string
+	// BootOpen, when set, says that the lockdown of the system found a boot menu it does not know and left it open: the alarm system.boot.open.
+	BootOpen func() bool
 	// ServedCert is the certificate, with its chain, that the service serves until it is started again: the alarms tls.cert.web.* follow its end.
 	ServedCert tls.Certificate
 	// DiskPaths are the directories whose filesystems are watched for being full (the state directory, the log directory): see diskalarm.go.

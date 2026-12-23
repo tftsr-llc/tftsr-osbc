@@ -17,7 +17,7 @@ import (
 	"syscall"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
-	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
 // The lockdown (docs/CONSOLE.md, "What closes the system"): the console is the only thing a login gives, and nobody becomes root. The image is made with it, and osbc-settle
@@ -35,6 +35,14 @@ const (
 	testDropIn    = "/etc/ssh/sshd_config.d/00-a-osbc-test-image.conf" // read before all others
 	oldHome       = "/home/" + AdminUser
 	unitDir       = "/etc/systemd/system"
+
+	// closedMark is written when the lockdown has come to its end. Until then it is done again, whatever the account says: half a lockdown leaves ways in.
+	closedMark = "/var/lib/osbc-console/closed"
+	// beganMark is written before the first right is taken away: from there on what is kept of the time before must not be written again.
+	beganMark = beforeDir + "/began"
+	// bootOpen says that the boot menu can be edited, and until the next start untilRestart says that programs of before may still run with their rights.
+	bootOpen     = spool.BootOpenFile
+	untilRestart = "/run/osbc-console/until-restart"
 )
 
 // masked are units that open a shell or end the SBC without a command.
@@ -53,7 +61,7 @@ Match User root
 
 type account struct{ name, home, shell string }
 
-var plainName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+var plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}\$?$`)
 var plainPath = regexp.MustCompile(`^/[A-Za-z0-9/_.+-]*$`)
 
 func (e *Env) accounts() ([]account, error) {
@@ -63,16 +71,20 @@ func (e *Env) accounts() ([]account, error) {
 	}
 	var out []account
 	for l := range strings.SplitSeq(string(b), "\n") {
-		if f := strings.Split(l, ":"); len(f) == 7 && plainName.MatchString(f[0]) && plainPath.MatchString(f[5]) && (f[6] == "" || plainPath.MatchString(f[6])) {
-			out = append(out, account{f[0], f[5], f[6]})
+		if strings.TrimSpace(l) == "" {
+			continue
 		}
+		f := strings.Split(l, ":")
+		if len(f) != 7 || !plainName.MatchString(f[0]) || !plainPath.MatchString("/"+f[5]) || f[6] != "" && !plainPath.MatchString(f[6]) {
+			return nil, fmt.Errorf("the account %q cannot be closed: remove it, or give it a plain name, home and shell", console.CleanLine(f[0], 64))
+		}
+		out = append(out, account{f[0], f[5], f[6]})
 	}
 	return out, nil
 }
 
 func (a account) closed() bool {
-	b := filepath.Base(a.shell)
-	return b == "nologin" || b == "false"
+	return slices.Contains([]string{"/sbin/nologin", "/usr/sbin/nologin", "/bin/false", "/usr/bin/false"}, a.shell)
 }
 
 // groupsOf are the groups the account is a member of, besides its own.
@@ -118,7 +130,12 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 		return errors.New("there is no account " + AdminUser)
 	}
 	admin := accounts[i]
-	first := admin.shell != console.Program
+	begun := e.exists(beganMark)
+	// a new system has the console from its package, and nothing of a time before
+	first := !image && (admin.shell != console.Program || !e.exists(closedMark) && e.exists(beforeDir))
+	if err := os.Remove(e.path(closedMark)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	for _, d := range []struct {
 		path string
 		mode os.FileMode
@@ -131,10 +148,13 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if first && !image {
-		if err := e.remember(accounts, admin, setuid); err != nil {
+	shell := first && admin.shell != console.Program
+	if shell && !begun {
+		if err := e.remember(ctx, accounts, admin, setuid); err != nil {
 			return fmt.Errorf("the state of this system cannot be kept, and without it there is no way back: %w", err)
 		}
+	}
+	if shell && !e.exists(beforeDir+"/home") {
 		if err := e.takeKeys(admin.home, out); err != nil {
 			return err
 		}
@@ -147,9 +167,17 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 		return err
 	}
 	if !image { // nothing is taken away before the console is seen to work
-		if err := e.tryConsole(ctx, out); err != nil {
+		if err := e.tryConsole(ctx, test, out); err != nil {
 			return err
 		}
+	}
+	if first && !begun {
+		if err := e.writeFile(beganMark, nil, 0o600, ""); err != nil {
+			return err
+		}
+	}
+	if err := e.lockBoot(ctx, image, out); err != nil {
+		return err
 	}
 	if err := e.closeAccounts(ctx, accounts, test, out); err != nil {
 		return err
@@ -162,16 +190,13 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 	if err := e.dropSudo(); err != nil {
 		return err
 	}
-	if first && !image {
+	if first {
 		if err := e.emptyHome(admin.home); err != nil {
 			return err
 		}
 	}
-	if err := e.lockBoot(out); err != nil {
-		return err
-	}
 	if image {
-		return nil
+		return e.writeFile(closedMark, nil, 0o644, "")
 	}
 	if e.exists("/usr/bin/cloud-init") { // it runs what the hypervisor gives it, as root
 		if err := os.MkdirAll(e.path("/etc/cloud"), 0o755); err != nil { //nolint:gosec // as the package makes it
@@ -196,6 +221,17 @@ func (e *Env) Lockdown(ctx context.Context, image bool, out io.Writer) error {
 	// sessions that are open stay; a new one gets the console
 	if err := e.Run(ctx, Proc{Prog: "systemctl", Args: []string{"reload", "sshd.service"}, Out: out}); err != nil {
 		return errors.New("the SSH service did not take its settings")
+	}
+	if first {
+		if err := os.MkdirAll(filepath.Dir(e.path(untilRestart)), 0o755); err != nil { //nolint:gosec // the folder of the socket
+			return err
+		}
+		if err := e.writeFile(untilRestart, nil, 0o644, ""); err != nil {
+			return err
+		}
+	}
+	if err := e.writeFile(closedMark, nil, 0o644, ""); err != nil {
+		return err
 	}
 	if first {
 		_, _ = fmt.Fprintln(out, "osbc-console: this system is closed now: osbcadmin has the console of the SBC and no shell, and nobody is root. Sessions that are open end with the next restart.")
@@ -265,7 +301,7 @@ func (e *Env) dropBits(path string) error {
 }
 
 // remember keeps what the lockdown changes, and writes the script that puts it back. The script is a text of its own because the package that made it is gone when it is needed.
-func (e *Env) remember(accounts []account, admin account, setuid []bits) error {
+func (e *Env) remember(ctx context.Context, accounts []account, admin account, setuid []bits) error {
 	if err := os.RemoveAll(e.path(beforeDir)); err != nil {
 		return err
 	}
@@ -280,6 +316,7 @@ func (e *Env) remember(accounts []account, admin account, setuid []bits) error {
 	line := func(f string, a ...any) { fmt.Fprintf(&s, f+"\n", a...) }
 	line("#!/bin/sh\n# Puts back what the console of the SBC took away. The package osbc runs it when an upgrade is undone and the release that comes back has no console.\nset -u\nb=%s", beforeDir)
 	line("rm -f %s %s", sshdDropIn, testDropIn)
+	line("rm -f %s %s %s %s %s", closedMark, bootOpen, adminKeys, sshdKeys, adminMeta) // the keys are those of the home again: what is removed there stays removed
 	if err := e.eachFile(func(p string, _ []byte) error { line("rm -f %s", p); return nil }); err != nil {
 		return err
 	}
@@ -313,9 +350,24 @@ func (e *Env) remember(accounts []account, admin account, setuid []bits) error {
 		}
 		line("[ ! -f $b/grub.cfg ] || { cp $b/grub.cfg /boot/grub2/grub.cfg.osbc && mv -f /boot/grub2/grub.cfg.osbc /boot/grub2/grub.cfg; }")
 	}
+	i := 0
+	if err := e.onESP(ctx, func(uuid, dir string) error {
+		b, err := readPlain(filepath.Join(dir, espStub), 1<<16)
+		if err != nil {
+			return err
+		}
+		i++
+		if err := e.writeFile(fmt.Sprintf("%s/esp-%d.cfg", beforeDir, i), b, 0o600, ""); err != nil {
+			return err
+		}
+		line("mkdir -p /run/osbc-esp && mount -t vfat -o rw,nodev,nosuid,noexec /dev/disk/by-uuid/%s /run/osbc-esp && { cp $b/esp-%d.cfg /run/osbc-esp/%s; umount /run/osbc-esp; }", uuid, i, espStub)
+		return nil
+	}); err != nil {
+		return err
+	}
 	for _, a := range accounts {
 		if a.name != AdminUser && !a.closed() && a.shell != "" {
-			line("usermod --shell %s %s", a.shell, a.name)
+			line("usermod --shell %s '%s'", a.shell, a.name)
 		}
 	}
 	line("if [ -d $b/home ]; then rmdir %s; mv $b/home %s; fi", admin.home, admin.home)
@@ -331,29 +383,21 @@ func (e *Env) takeKeys(home string, out io.Writer) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("the SSH keys of osbcadmin cannot be read: %w", err)
 	}
-	have, err := e.adminKeys()
-	if err != nil {
-		return err
-	}
 	lines := 0
 	for l := range strings.SplitSeq(string(b), "\n") {
 		if l = strings.TrimSpace(l); l != "" && l[0] != '#' {
 			lines++
 		}
 	}
-	found := AdminKeyLines(string(b))
-	for _, k := range found {
-		if len(have) < maxAdminKey && !slices.ContainsFunc(have, func(o sshkey.Key) bool { return o.Fingerprint() == k.Fingerprint() }) {
-			have = append(have, k)
-		}
-	}
+	// the home is what counted until now: a key that only the console knows is from before an upgrade that was undone, and may have been removed since
+	have := AdminKeyLines(string(b))
 	if lines > 0 && len(have) == 0 {
 		return errors.New("none of the SSH keys of osbcadmin can be used with the console (ed25519, ECDSA, or RSA from 3072 bits, without options): add one, then upgrade again")
 	}
 	if len(have) == 0 && !e.hasPassword() {
 		return errors.New("osbcadmin has no SSH key and no password: nobody could log in to the console")
 	}
-	if n := lines - len(found); n > 0 {
+	if n := lines - len(have); n > 0 {
 		_, _ = fmt.Fprintf(out, "osbc-console: %d of the SSH keys of osbcadmin are left out (an old kind, too short, with options, or there twice)\n", n)
 	}
 	return e.writeAdminKeys(have)
@@ -424,20 +468,13 @@ func (e *Env) putFiles(test bool) ([]string, error) {
 }
 
 // tryConsole logs in the way sshd would, and reads the settings of sshd as sshd reads them.
-func (e *Env) tryConsole(ctx context.Context, out io.Writer) error {
+func (e *Env) tryConsole(ctx context.Context, test bool, out io.Writer) error {
 	eff, err := e.output(ctx, "sshd", "-T", "-C", "user="+AdminUser+",host=localhost,addr=127.0.0.1")
 	if err != nil {
 		return errors.New("the SSH service does not take the settings of the console")
 	}
-	have := map[string]bool{}
-	for l := range strings.SplitSeq(eff, "\n") {
-		have[strings.TrimSpace(l)] = true
-	}
-	for _, want := range []string{"allowusers " + AdminUser, "authorizedkeysfile " + sshdKeys, "authorizedkeyscommand none", "passwordauthentication no", "kbdinteractiveauthentication no",
-		"disableforwarding yes", "permituserrc no", "permituserenvironment no", "pubkeyauthentication yes"} {
-		if !have[want] {
-			return fmt.Errorf("another file of settings of the SSH service changes %q: remove it from /etc/ssh/sshd_config.d", strings.Fields(want)[0])
-		}
+	if err := e.checkSSHD(eff, test); err != nil {
+		return err
 	}
 	for _, a := range [][]string{{"daemon-reload"}, {"start", "osbc-console.socket"}} {
 		if err := e.Run(ctx, Proc{Prog: "systemctl", Args: a, Out: out}); err != nil {
@@ -447,6 +484,67 @@ func (e *Env) tryConsole(ctx context.Context, out io.Writer) error {
 	if err := e.Run(ctx, Proc{Prog: "osbc-console", Args: []string{"-c", console.Program + " " + console.ArgInstaller}, User: AdminUser, Out: out,
 		Env: []string{"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 22", "SSH_ORIGINAL_COMMAND=show version"}}); err != nil {
 		return errors.New("the console does not answer: nothing was taken away")
+	}
+	return nil
+}
+
+// checkSSHD reads what the SSH service makes of all its files. Another file must not open what ours closes, and a block for some users or addresses is not in that answer.
+func (e *Env) checkSSHD(eff string, test bool) error {
+	have := map[string][]string{}
+	for l := range strings.SplitSeq(eff, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
+		have[k] = append(have[k], v)
+	}
+	want := map[string][]string{
+		"allowusers": {AdminUser}, "authorizedkeysfile": {sshdKeys}, "authorizedkeyscommand": {"none"}, "authorizedprincipalsfile": {"none"}, "authorizedprincipalscommand": {"none"}, "trustedusercakeys": {"none"},
+		"passwordauthentication": {"no"}, "kbdinteractiveauthentication": {"no"}, "hostbasedauthentication": {"no"}, "gssapiauthentication": {"no"}, "kerberosauthentication": {"no"}, "pubkeyauthentication": {"yes"},
+		"disableforwarding": {"yes"}, "permituserrc": {"no"}, "permituserenvironment": {"no"}, "permitrootlogin": {"no"},
+	}
+	if test {
+		want["allowusers"], want["permitrootlogin"] = []string{"root", AdminUser}, []string{"without-password"}
+	}
+	for k, w := range want {
+		got := have[k]
+		if len(got) == 0 && (k == "kerberosauthentication" || k == "gssapiauthentication") {
+			continue // this SSH service is built without it
+		}
+		slices.Sort(got)
+		slices.Sort(w)
+		if !slices.Equal(got, w) {
+			return fmt.Errorf("another file of settings of the SSH service changes %q: remove it from /etc/ssh/sshd_config.d", k)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(e.path("/etc/ssh/sshd_config.d"), "*.conf"))
+	if err != nil {
+		return err
+	}
+	for _, p := range append(files, e.path("/etc/ssh/sshd_config")) {
+		if p == e.path(testDropIn) && test {
+			continue
+		}
+		b, err := readPlain(p, 1<<20)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("the settings of the SSH service in %s cannot be read: %w", filepath.Base(p), err)
+		}
+		for l := range strings.SplitSeq(string(b), "\n") {
+			f := strings.FieldsFunc(l, func(r rune) bool { return strings.ContainsRune(" \t\r\f\"=", r) })
+			if len(f) == 0 {
+				continue
+			}
+			switch strings.ToLower(f[0]) {
+			case "match":
+				return fmt.Errorf("the settings of the SSH service in %s have a Match block, which can open what the console closes: remove it", filepath.Base(p))
+			case "include":
+				for _, i := range f[1:] {
+					if i != "/etc/ssh/sshd_config.d/*.conf" && filepath.Clean(i) != "/etc/crypto-policies/back-ends/opensshserver.config" {
+						return fmt.Errorf("the settings of the SSH service in %s take in %s: remove that line", filepath.Base(p), console.CleanLine(i, 100))
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -494,13 +592,23 @@ func (e *Env) dropSudo() error {
 
 // emptyHome puts an empty folder of root in the place of the home of osbcadmin: what lies in it (a key file, a unit of the user, a profile) counts for nothing any more.
 func (e *Env) emptyHome(home string) error {
-	if home != oldHome || !e.exists(home) {
+	if home != oldHome {
 		return nil
+	}
+	if !e.exists(home) {
+		if !e.exists(beforeDir + "/home") {
+			return nil
+		}
+		return os.Mkdir(e.path(home), 0o755) //nolint:gosec // empty, and root's
 	}
 	if fi, err := os.Lstat(e.path(home)); err != nil || !fi.IsDir() {
 		return errors.New("the home of osbcadmin is not a folder")
 	}
-	if err := os.Rename(e.path(home), e.path(beforeDir+"/home")); err != nil {
+	if e.exists(beforeDir + "/home") { // a lockdown that did not come to its end had done it, and what is here now came later
+		if err := os.RemoveAll(e.path(home)); err != nil {
+			return err
+		}
+	} else if err := os.Rename(e.path(home), e.path(beforeDir+"/home")); err != nil {
 		return fmt.Errorf("the home of osbcadmin cannot be put aside: %w", err)
 	}
 	_ = os.Remove(e.path("/var/lib/systemd/linger/" + AdminUser))
@@ -529,28 +637,117 @@ func lockGRUB(cfg string) (string, bool) {
 	return superusers + kernelRe.ReplaceAllString(cfg, "${1}"+bootArgs), true
 }
 
-func (e *Env) lockBoot(out io.Writer) error {
+const espStub = "EFI/rocky/grub.cfg" // what the boot loader of UEFI reads first: it finds the menu on the root file system
+
+func lockStub(b string) (string, bool) {
+	if strings.Contains(b, "superusers=") {
+		return b, true
+	}
+	return superusers + b, strings.Contains(b, "configfile /boot/grub2/grub.cfg")
+}
+
+// lockBoot closes the command line and the editor of the boot loader. On UEFI there are two files of settings, and Esc in the menu goes back to the first one.
+func (e *Env) lockBoot(ctx context.Context, image bool, out io.Writer) error {
 	const menu = "/boot/grub2/grub.cfg"
 	b, err := e.readFile(menu, 1<<20)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	s, ok := lockGRUB(string(b))
+	if !ok && image {
+		return errors.New("the boot menu of the image is not the one the lockdown knows")
+	}
 	if !ok {
-		_, _ = fmt.Fprintln(out, "osbc-console: the boot menu is not the one of the SBC and stays as it is: whoever sits at the console can edit it")
-		return nil
+		_, _ = fmt.Fprintln(out, "osbc-console: THE BOOT MENU IS NOT THE ONE OF THE SBC and stays as it is: whoever sits at the machine can change it and become root")
+		return e.writeFile(bootOpen, nil, 0o644, "")
 	}
 	if s != string(b) {
 		if err := e.writeFile(menu, []byte(s), 0o600, ""); err != nil {
 			return err
 		}
 	}
-	const stub = "/boot/efi/EFI/rocky/grub.cfg" // of UEFI: it finds the menu above
-	if b, err := e.readFile(stub, 1<<16); err == nil && !strings.Contains(string(b), "superusers=") && strings.Contains(string(b), "configfile /boot/grub2/grub.cfg") {
-		return e.writeFile(stub, []byte(superusers+string(b)), 0o644, "")
+	// the image has a copy in its own tree
+	if b, err := e.readFile("/boot/efi/"+espStub, 1<<16); err == nil {
+		if s, ok := lockStub(string(b)); ok && s != string(b) {
+			if err := e.writeFile("/boot/efi/"+espStub, []byte(s), 0o644, ""); err != nil {
+				return err
+			}
+		}
+	}
+	if image {
+		return nil
+	}
+	if err := e.onESP(ctx, func(_, dir string) error {
+		b, err := readPlain(filepath.Join(dir, espStub), 1<<16)
+		if err != nil {
+			return err
+		}
+		s, ok := lockStub(string(b))
+		if !ok {
+			return errors.New("it is not the one of the SBC")
+		}
+		if s == string(b) {
+			return nil
+		}
+		return writeSynced(filepath.Join(dir, espStub), []byte(s))
+	}); err != nil {
+		return err
+	}
+	if err := os.Remove(e.path(bootOpen)); !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
+}
+
+var fatID = regexp.MustCompile(`^[0-9A-F]{4}-[0-9A-F]{4}$`)
+
+// onESP mounts the EFI partition of the disk the system runs from, on a machine that started with UEFI, and gives its folder to f. Whatever goes wrong is an error: a start file
+// that nobody looked at leaves an open command line.
+func (e *Env) onESP(ctx context.Context, f func(uuid, dir string) error) error {
+	if !e.exists("/sys/firmware/efi") {
+		return nil
+	}
+	fail := func(err error) error {
+		return fmt.Errorf("the start file on the EFI partition cannot be closed: %w", err)
+	}
+	l, err := e.disks(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	var esp []blockDev
+	for _, d := range l {
+		all := d.all()
+		if !slices.ContainsFunc(all, func(b blockDev) bool { return slices.Contains(b.Mounts, "/") }) {
+			continue
+		}
+		for _, b := range all {
+			if b.FSType == "vfat" && b.Label == espLabel && fatID.MatchString(b.UUID) && strings.HasPrefix(b.Path, "/dev/") && filepath.Clean(b.Path) == b.Path {
+				esp = append(esp, b)
+			}
+		}
+	}
+	if len(esp) == 0 {
+		return fail(errors.New("there is no partition " + espLabel + " on the disk of the system"))
+	}
+	for _, b := range esp {
+		if err := e.mounted(ctx, b.Path, "vfat", "rw,nodev,nosuid,noexec", espDir, func(dir string) error { return f(b.UUID, dir) }); err != nil {
+			return fail(err)
+		}
+	}
+	return nil
+}
+
+// writeSynced puts a file of a FAT file system in place, and gives it to the disk before the name changes.
+func writeSynced(path string, b []byte) error {
+	try := path + ".new"
+	f, err := os.OpenFile(try, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // on the EFI partition
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(try)
+		return err
+	}
+	return os.Rename(try, path)
 }

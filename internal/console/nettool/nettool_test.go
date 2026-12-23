@@ -716,7 +716,7 @@ func TestTheKernelKeepsOutWhatIsNotAskedFor(t *testing.T) {
 	var file bytes.Buffer
 	v := &view{t: tl, file: &file, flows: map[string]int{}}
 	v.take(time.Unix(0, 0), frames[0][:headers], headers)
-	if !strings.Contains(out.String(), " 1000 bytes") || binary.LittleEndian.Uint32(file.Bytes()[12:]) != uint32(len(frames[0])) {
+	if !strings.Contains(out.String(), " 1000 bytes") || int(binary.LittleEndian.Uint32(file.Bytes()[12:])) != len(frames[0]) {
 		t.Error("the size is the one of the piece:", out)
 	}
 }

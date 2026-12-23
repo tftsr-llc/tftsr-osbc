@@ -164,6 +164,8 @@ func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
 }
 
 // LastUseFile says when each key was last used and from where. Root writes it; the management service reads it.
+const BootOpenFile = "/var/lib/osbc-console/boot-open" // it is there when the boot menu can be edited
+
 const LastUseFile = "/var/lib/osbc-console/last-use.json"
 
 // Use is the last use of a key.
