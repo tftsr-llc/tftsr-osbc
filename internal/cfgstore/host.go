@@ -3,6 +3,7 @@
 package cfgstore
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -36,6 +37,20 @@ func (s *Store) MayCommit(c config.Config) error {
 
 // SameNetwork says whether two configurations make the same network of the host.
 func SameNetwork(a, b config.Config) bool { return sameInterfaces(a, b) }
+
+// revertedNote is the note of the version that takes back a commit nobody confirmed.
+const revertedNote = "commit of version %d not confirmed in time: reverted"
+
+// Reverted are the versions that were taken back because nobody confirmed them.
+func Reverted(vs []Version) (out []int) {
+	for _, v := range vs {
+		var n int
+		if _, err := fmt.Sscanf(v.Note, revertedNote, &n); err == nil && v.Actor == "system" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
 
 // RevertNow takes back the commit that waits for its confirmation, as if its time were over.
 func (s *Store) RevertNow() error {

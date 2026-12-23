@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
 // hostConfirm is the time to confirm of a change of the network made on the host. It is confirmed as soon as the host has it: who types it there sees what it does.
@@ -74,6 +76,8 @@ func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		err = h.settle(ctx, "confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
 	case "back":
 		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
+	case "load-tls":
+		err = h.loadTLS(ctx)
 	case "rollback":
 		err = h.commit(ctx, "rollback", strconv.Itoa(*version), func(cs *cfgstore.Store, _ config.Config) (config.Config, error) { return cs.VersionConfig(*version) })
 	case "set-address":
@@ -166,6 +170,8 @@ type hostState struct {
 	Allow     []string  `json:"allow"`
 	Pending   bool      `json:"pending"`
 	Deadline  time.Time `json:"deadline,omitzero"`
+	By        string    `json:"by"`                 // who made the version in force
+	Reverted  []int     `json:"reverted,omitempty"` // the versions that nobody confirmed, and that were taken back
 }
 
 func (h hostConfig) printState() error {
@@ -180,7 +186,8 @@ func (h hostConfig) printState() error {
 	if err != nil {
 		return err
 	}
-	st := hostState{Version: vs[len(vs)-1].N, Digest: cfgstore.Digest(*run)}
+	last := vs[len(vs)-1]
+	st := hostState{Version: last.N, By: last.Actor, Reverted: cfgstore.Reverted(vs), Digest: cfgstore.Digest(*run)}
 	if _, i, err := managementLink(*run); err == nil {
 		m := run.Interfaces[i]
 		st.Port, st.Allow = m.HTTPSPortOrDefault(), m.AllowedSources
@@ -226,6 +233,7 @@ func record(st *stores, ev audit.Event, detail map[string]string, err error) err
 	ev.Detail = detail
 	if err != nil {
 		ev.Result, ev.Detail = audit.ResultError, map[string]string{"reason": audit.SafeText(err.Error(), 200)}
+		maps.Copy(ev.Detail, detail)
 	}
 	if _, aerr := st.log.Append(ev); aerr != nil {
 		err = errors.Join(err, fmt.Errorf("the audit log did not take the record: %w", aerr))
@@ -245,6 +253,34 @@ func (h hostConfig) settle(ctx context.Context, what string, do func(cs *cfgstor
 		return err
 	}
 	_, _ = fmt.Fprintln(h.stdout, map[string]string{"confirm": "The change is confirmed: it stays.", "back": "The change is taken back."}[what])
+	return nil
+}
+
+// loadTLS has the signalling service read the certificates and keys of the running configuration again. Nothing is applied and nothing restarts, so no call is lost; files that do
+// not belong together are refused, and the service keeps those it has.
+func (h hostConfig) loadTLS(ctx context.Context) error {
+	st, cs, ev, err := h.open(ctx, "load-tls", "")
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	defer func() { _ = cs.Close() }()
+	run, ok := cs.Running()
+	if !ok {
+		return errNoConfig
+	}
+	if p, err := render.TLSProfile(run, render.Runtime{}); err == nil && p == "" {
+		_, _ = fmt.Fprintln(h.stdout, "The signalling service uses no certificate.")
+		return nil
+	}
+	done, err := cs.Reapply("the files of the certificates changed")
+	if err == nil && !done {
+		err = cfgstore.ErrPending
+	}
+	if err := record(st, ev, nil, err); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(h.stdout, "The signalling service uses the certificates. No call was ended for it.")
 	return nil
 }
 
@@ -277,11 +313,20 @@ func (h hostConfig) commit(ctx context.Context, what, target string, change func
 	}
 	wait := h.wait && !cfgstore.SameNetwork(c, run)
 	v, warn, err := put(cs, ev.Actor, c, wait)
-	d := map[string]string{"version": strconv.Itoa(v.N)}
-	if wait {
-		d["confirm"] = "waits"
+	d := map[string]string{}
+	if v.N != 0 {
+		d["version"] = strconv.Itoa(v.N)
+		if wait {
+			d["confirm"] = "waits"
+		}
+		if v.HAPathsUnchecked {
+			d["ha_paths"] = "unchecked"
+		}
 	}
 	if err := record(st, ev, d, err); err != nil {
+		if v.N != 0 {
+			err = fmt.Errorf("the configuration is in force as version %d, but: %w", v.N, err)
+		}
 		return err
 	}
 	_, _ = fmt.Fprintf(h.stdout, "The configuration is in force as version %d.\n", v.N)

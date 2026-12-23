@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
@@ -73,12 +74,13 @@ func newStandbyGate(role func() (string, error)) func() bool {
 }
 
 // pathsWait is how long a change of the heartbeat addresses waits for an HA service that does not answer: one that starts again answers within it.
-const pathsWait = 10 * time.Second
+var pathsWait = 10 * time.Second
 
-// pathsReady says why the addresses of the heartbeat paths may not change: with them the HA service of this node would not hear its healthy peer after a restart. When it
-// does not answer for pathsWait the change is allowed, and logged: a wrong address can be what keeps it from starting.
-func pathsReady(ctx context.Context, may func() (bool, error), now func() time.Time, sleep func(time.Duration), logf func(string, ...any)) error {
-	for end := now().Add(pathsWait); ; sleep(time.Second) {
+// pathsReady says why the addresses of the heartbeat paths may not change: with them the HA service of this node would not hear its healthy peer after a restart. When there
+// is no service for pathsWait (no socket, or nobody behind it, and no fresh status) the change is allowed, and logged, with cfgstore.ErrPathsUnchecked: a wrong address can be
+// what keeps it from starting. A service that runs and gives no answer is no such reason.
+func pathsReady(ctx context.Context, may func() (bool, error), fresh func() bool, now func() time.Time, sleep func(time.Duration), logf func(string, ...any)) error {
+	for end := now().Add(pathsWait); ; sleep(pathsWait / 10) {
 		ok, err := may()
 		switch {
 		case ok:
@@ -89,11 +91,14 @@ func pathsReady(ctx context.Context, may func() (bool, error), now func() time.T
 			return errors.New("the management service is ending: commit again when it is back")
 		case !now().Before(end) && errors.Is(err, ha.ErrStarting):
 			return errors.New("the HA service of this node has just started and has not had the time to hear its peer: try again in a moment")
-		case !now().Before(end):
+		case now().Before(end):
+		case !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) || fresh():
+			return errors.New("the HA service of this node runs and does not say whether it would still hear its peer: look at its log, and commit again when it answers")
+		default:
 			if logf != nil {
-				logf("osbc-api: the addresses of a heartbeat path change without a check, because the HA service did not say whether it would still hear its peer: %v", err)
+				logf("osbc-api: the addresses of a heartbeat path change without a check, because the HA service of this node does not run: %v", err)
 			}
-			return nil
+			return cfgstore.ErrPathsUnchecked
 		}
 	}
 }
@@ -365,20 +370,9 @@ func news(g *freeze.Gate) cfgstore.PeerNews {
 }
 
 // setHAChecks sets the questions to the HA service that a commit waits for: with a change that both nodes have not taken, or that leaves this node no path on which it hears its
-// peer, a healthy peer is powered off. Everybody who commits sets them; a store without them refuses such a change.
-func setHAChecks(ctx context.Context, cs *cfgstore.Store, ctlSock string, uid int, logf func(string, ...any)) {
-	cs.SetHAPathCheck(func(to config.Config) error {
-		rt, err := ha.RuntimeFrom(to)
-		if err != nil {
-			return err
-		}
-		return pathsReady(ctx, func() (bool, error) { return ha.AskPaths(ctx, ctlSock, uid, rt.Link, rt.Second) }, time.Now, func(d time.Duration) {
-			select {
-			case <-ctx.Done():
-			case <-time.After(d):
-			}
-		}, logf)
-	})
+// peer, a healthy peer is powered off. Everybody who commits sets them; a store without them refuses such a change. fresh says whether the service wrote its status just now.
+func setHAChecks(ctx context.Context, cs *cfgstore.Store, ctlSock string, uid int, fresh func() bool, logf func(string, ...any)) {
+	cs.SetHAPathCheck(askPaths(ctx, ctlSock, uid, fresh, logf))
 	cs.SetHASettingsCheck(func(run config.Config) error {
 		rt, err := ha.RuntimeFrom(run)
 		var sum string
@@ -399,13 +393,53 @@ func setHAChecks(ctx context.Context, cs *cfgstore.Store, ctlSock string, uid in
 	})
 }
 
+// askHAPaths asks the HA service (a variable for the tests).
+var askHAPaths = ha.AskPaths
+
+// askPaths is the question of setHAChecks about the addresses of the heartbeat paths.
+func askPaths(ctx context.Context, ctlSock string, uid int, fresh func() bool, logf func(string, ...any)) func(to config.Config) error {
+	return func(to config.Config) error {
+		rt, err := ha.RuntimeFrom(to)
+		if err != nil {
+			return err
+		}
+		return pathsReady(ctx, func() (bool, error) { return askHAPaths(ctx, ctlSock, uid, rt.Link, rt.Second) }, fresh, time.Now, func(d time.Duration) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(d):
+			}
+		}, logf)
+	}
+}
+
+// once keeps a yes for the commit that follows the trial: a command makes one commit, and with nobody to ask each question takes pathsWait.
+func once(ask func(to config.Config) error) func(to config.Config) error {
+	var sum string
+	var said error
+	return func(to config.Config) error {
+		if d := cfgstore.Digest(to); d != sum {
+			if said, sum = ask(to), ""; said == nil || errors.Is(said, cfgstore.ErrPathsUnchecked) {
+				sum = d
+			}
+		}
+		return said
+	}
+}
+
 // setGates sets every gate of a commit of a person on the store of a command that runs in the place of the service. startReplication and serve set the same ones.
 func setGates(ctx context.Context, cs *cfgstore.Store, o replicationOpts) {
 	cs.SetStandby(newStandbyGate(newReplicationRole(o)))
 	cs.SetFrozen(func(paired bool) bool { return o.freeze.State(paired).Frozen })
 	if uid, err := o.uidOf(o.haUser); err == nil && uid > 0 && uid != 65534 && uid != os.Geteuid() {
-		setHAChecks(ctx, cs, o.ctlSock, uid, o.logf)
+		setHAChecks(ctx, cs, o.ctlSock, uid, o.statusFresh, o.logf)
+		cs.SetHAPathCheck(once(askPaths(ctx, o.ctlSock, uid, o.statusFresh, o.logf)))
 	}
+}
+
+// statusFresh says that the HA service wrote its status just now: it runs, whatever its socket does.
+func (o replicationOpts) statusFresh() bool {
+	_, err := newReplicationRole(o)()
+	return err == nil
 }
 
 // startReplication starts the node's side of the replication: the receiver (the standby's store opened to the active node's offers), the sender (the active
@@ -437,7 +471,7 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 	}
 	if o.ctlSock != "" {
 		snd.Settled = cs.Settled
-		setHAChecks(ctx, cs, o.ctlSock, uid, o.logf)
+		setHAChecks(ctx, cs, o.ctlSock, uid, o.statusFresh, o.logf)
 		snd.Settings = settingsTeller(cs.WhileSettled, role, func(ctx context.Context, sum string) (bool, error) { return ha.AskSettings(ctx, o.ctlSock, uid, sum) })
 	}
 	cs.SetRelease(buildinfo.Version)

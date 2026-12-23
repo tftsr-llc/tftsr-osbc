@@ -335,6 +335,19 @@ func (h *configHandlers) noteRetention(c *Call, before int, journalFailed bool) 
 	}
 }
 
+// noteVersion records what a commit or a rollback made (nothing, when it made no version).
+func (h *configHandlers) noteVersion(c *Call, retention int, v cfgstore.Version) {
+	if v.N == 0 {
+		return
+	}
+	h.noteRetention(c, retention, v.JournalRestartFailed)
+	c.Note("version", strconv.Itoa(v.N))
+	c.Note("after", short(v.Digest))
+	if v.HAPathsUnchecked {
+		c.Note("ha_paths", "unchecked")
+	}
+}
+
 func (h *configHandlers) commit(c *Call) (any, error) {
 	req := c.Body.(*CommitRequest)
 	c.Target("running")
@@ -354,13 +367,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 	}
 	retention := h.retentionDays()
 	v, err := h.cs.Commit(c.P.Name, req.Revision, time.Duration(req.ConfirmSeconds)*time.Second)
-	if v.N != 0 {
-		h.noteRetention(c, retention, v.JournalRestartFailed)
-	}
-	if v.N != 0 {
-		c.Note("version", strconv.Itoa(v.N))
-		c.Note("after", short(v.Digest))
-	}
+	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 { // live, but the state could not be written
 			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))
@@ -385,13 +392,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 	c.Note("to", strconv.Itoa(req.Version))
 	retention := h.retentionDays()
 	v, err := h.cs.Rollback(c.P.Name, req.Version)
-	if v.N != 0 {
-		h.noteRetention(c, retention, v.JournalRestartFailed)
-	}
-	if v.N != 0 {
-		c.Note("version", strconv.Itoa(v.N))
-		c.Note("after", short(v.Digest))
-	}
+	h.noteVersion(c, retention, v)
 	if err != nil {
 		if v.N != 0 {
 			return nil, errf(http.StatusInternalServerError, "state_not_saved", "%s", cleanMessage(err.Error(), maxMessage))

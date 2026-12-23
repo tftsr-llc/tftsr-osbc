@@ -288,3 +288,34 @@ func TestAChangeThatWaitsIsTakenBackAtOnce(t *testing.T) {
 		t.Error(p, err)
 	}
 }
+
+// With nobody to ask the change is made, and its version says so, also after a trial; the version of another change does not.
+func TestAPathThatNobodyCheckedIsInTheVersion(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store"), &fakeApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetHAPathCheck(func(config.Config) error { return ErrPathsUnchecked })
+	for i, c := range []struct {
+		peer      string
+		port      int
+		unchecked bool
+	}{{"172.16.0.2", 5060, false}, {"172.16.0.3", 5060, true}, {"172.16.0.3", 5061, false}} {
+		p := pairNode()
+		p.Interfaces[2].Addresses = []string{"172.16.0.1/29"}
+		p.HA.Link.Peer, p.Listen.UDPPort = c.peer, c.port
+		if err := s.MayCommit(p); err != nil {
+			t.Fatal(err)
+		}
+		rev, err := s.SetCandidate("a", s.CandidateRevision(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, err := s.Commit("a", rev, 0); err != nil || v.HAPathsUnchecked != c.unchecked {
+			t.Errorf("%d: %+v %v", i, v, err)
+		}
+	}
+	if v, err := s.Rollback("a", 1); err != nil || !v.HAPathsUnchecked {
+		t.Errorf("a rollback: %+v %v", v, err)
+	}
+}

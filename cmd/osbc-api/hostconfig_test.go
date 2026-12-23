@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
 const hostDoc = `{"interfaces":[{"name":"eth0","kind":"ethernet","role":"management","addresses":["10.0.0.5/24"],"gateway":"10.0.0.1","default_route":true,"allowed_sources":["10.0.0.0/24"]},
@@ -310,5 +313,181 @@ func TestAChangeOfTheNetworkCanWait(t *testing.T) {
 	_, doc := run("", "export")
 	if n, out := run(ringing(doc), "import", "-wait"); n != 0 || state().Pending || inForce(t, d).Timers.RingSeconds != 77 {
 		t.Fatal(n, out)
+	}
+}
+
+// auditLines are the records of the audit log of the folder.
+func auditLines(t *testing.T, dir string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "audit", "audit.log")) //nolint:gosec // a file of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// With no HA service the addresses of a path change after one wait, and the record says that nobody was asked. A "no" stays a no.
+func TestAPathWithNobodyToAskIsNotedInTheAuditLog(t *testing.T) {
+	oldUID, oldWait := hostUIDOf, pathsWait
+	defer func() { hostUIDOf, pathsWait = oldUID, oldWait }()
+	hostUIDOf = func(string) (int, error) { return os.Geteuid() + 1, nil }
+	pathsWait = 300 * time.Millisecond
+	run, d, ap := hostConfigDir(t)
+	seedPair(t, d, ap)
+	_, doc := run("", "export")
+	path := strings.Replace(doc, "172.16.0.2", "172.16.0.3", 1)
+	n, out := run(path, "import", "-host-settings", "-ha-control-socket", "/nonexistent/none.sock")
+	if n != 0 || strings.Count(out, "without a check") != 1 || inForce(t, d).HA.Link.Peer != "172.16.0.3" {
+		t.Fatal(n, out)
+	}
+	l := auditLines(t, d)
+	if !strings.Contains(l[len(l)-1], `"ha_paths":"unchecked"`) {
+		t.Error("the record does not say it:", l[len(l)-1])
+	}
+	if n, out := run(ringing(doc), "import"); n != 0 {
+		t.Fatal(out)
+	}
+	if l = auditLines(t, d); strings.Contains(l[len(l)-1], "ha_paths") {
+		t.Error("a change of something else says it too")
+	}
+}
+
+// A commit that is made, and a command that then fails, is told as what it is.
+type noConfirm struct{ *countingApplier }
+
+func (noConfirm) ConfirmNetwork(string) error { return errors.New("the helper did not answer") }
+
+func TestAnErrorAfterTheCommitSaysThatTheChangeIsInForce(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	firstApplier = func(string) (cfgstore.Applier, error) { return noConfirm{ap}, nil }
+	n, out := run("", "web-allow", "-sources", "10.9.0.0/16")
+	var st hostState
+	_, s := run("", "state")
+	if err := json.Unmarshal([]byte(s), &st); err != nil || n != 1 || !strings.Contains(out, "in force as version 2, but") || !st.Pending || st.Version != 2 || !strings.HasPrefix(st.By, "host:") {
+		t.Fatal(n, out, s)
+	}
+	if l := auditLines(t, d); !strings.Contains(l[len(l)-1], `"version":"2"`) || !strings.Contains(l[len(l)-1], "did not answer") {
+		t.Error(l[len(l)-1])
+	}
+}
+
+func TestTheStateSaysWhichChangesWereTakenBack(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	if n, out := run("", "web-allow", "-sources", "10.9.0.0/16", "-wait"); n != 0 {
+		t.Fatal(out)
+	}
+	if n, out := run("", "back"); n != 0 {
+		t.Fatal(out)
+	}
+	if n, out := run("", "web-allow", "-sources", "10.8.0.0/16"); n != 0 {
+		t.Fatal(out)
+	}
+	var st hostState
+	_, s := run("", "state")
+	if err := json.Unmarshal([]byte(s), &st); err != nil || !slices.Equal(st.Reverted, []int{2}) || st.Version != 4 {
+		t.Fatal(s)
+	}
+}
+
+type loader struct {
+	*countingApplier
+	loads int
+	err   error
+}
+
+func (l *loader) Reapply(config.Config) error { l.loads++; return l.err }
+
+// The files of a backup beside a configuration that is in force already: the TLS profile is loaded again, and nothing is applied (that would end every call).
+func TestTheCertificatesAreLoadedAgainWithoutAnApply(t *testing.T) {
+	run, d, ap := hostConfigDir(t)
+	seed(t, d, ap)
+	l := &loader{countingApplier: ap}
+	firstApplier = func(string) (cfgstore.Applier, error) { return l, nil }
+	if n, out := run("", "load-tls"); n != 0 || l.loads != 0 || !strings.Contains(out, "uses no certificate") {
+		t.Fatal("a configuration without TLS:", n, out)
+	}
+	_, doc := run("", "export")
+	tls := strings.Replace(doc, `"tls_contexts": []`, `"tls_contexts": [{"name": "sip", "certificate_file": "/etc/osbc/tls/sip.crt", "private_key_file": "/etc/osbc/tls/sip.key", "ca_file": "/etc/osbc/tls/ca.crt"}]`, 1)
+	tls = strings.Replace(tls, `"listen": {`, `"listen": {"tls_context": "sip",`, 1)
+	tls = strings.Replace(tls, `"tls_port": 0`, `"tls_port": 5061`, 1)
+	if n, out := run(tls, "import", "-host-settings"); n != 0 || tls == doc {
+		t.Fatal(out)
+	}
+	before := ap.n
+	if n, out := run("", "load-tls"); n != 0 || l.loads != 1 || ap.n != before {
+		t.Fatal(n, out, l.loads, ap.n-before)
+	}
+	l.err = errors.New("the certificate and the key do not match")
+	if n, out := run("", "load-tls"); n != 1 || !strings.Contains(out, "do not match") || ap.n != before {
+		t.Fatal(n, out)
+	}
+	a := auditLines(t, d)
+	if !strings.Contains(a[len(a)-1], "cli.config.load-tls") || !strings.Contains(a[len(a)-1], `"result":"error"`) {
+		t.Error(a[len(a)-1])
+	}
+	// the real applier of the command offers it
+	if _, ok := any(&applyspool.Client{}).(cfgstore.Reapplier); !ok {
+		t.Error("the client of the spool cannot load the certificates")
+	}
+	if n, out := run("", "web-allow", "-sources", "10.8.0.0/16", "-wait"); n != 0 {
+		t.Fatal(out)
+	}
+	if n, _ := run("", "load-tls"); n != 1 {
+		t.Error("while a change waits nothing is loaded, and that is no success")
+	}
+}
+
+// The answer of the HA service decides, in the command and in the service.
+func TestTheAnswerOnThePathsDecides(t *testing.T) {
+	oldUID, oldAsk := hostUIDOf, askHAPaths
+	defer func() { hostUIDOf, askHAPaths = oldUID, oldAsk }()
+	hostUIDOf = func(string) (int, error) { return os.Geteuid() + 1, nil }
+	run, d, ap := hostConfigDir(t)
+	seedPair(t, d, ap)
+	_, doc := run("", "export")
+	asked, may := 0, false
+	var peer string
+	askHAPaths = func(_ context.Context, _ string, _ int, link, _ ha.RuntimePath) (bool, error) {
+		asked++
+		peer = link.Peer.String()
+		return may, nil
+	}
+	path := strings.Replace(doc, "172.16.0.2", "172.16.0.3", 1)
+	if n, out := run(path, "import", "-host-settings"); n != 1 || asked != 1 || peer != "172.16.0.3" || !strings.Contains(out, "would not hear its peer") || inForce(t, d).HA.Link.Peer != "172.16.0.2" {
+		t.Fatal("a healthy peer could be powered off:", n, out, asked, peer)
+	}
+	may = true
+	if n, out := run(path, "import", "-host-settings"); n != 0 || asked != 2 || inForce(t, d).HA.Link.Peer != "172.16.0.3" {
+		t.Fatal(n, out, asked)
+	}
+	c, err := config.Parse(strings.NewReader(pairDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	may = false
+	ask := askPaths(t.Context(), "", 1, func() bool { return true }, nil)
+	if err := ask(c); err == nil {
+		t.Error("the service does not take the answer")
+	}
+	// a yes is kept for the same change only, and a no for none
+	n := 0
+	one := once(func(config.Config) error {
+		if n++; n == 2 {
+			return errors.New("no")
+		}
+		return nil
+	})
+	other := c
+	other.Listen.UDPPort = 5099
+	for i, want := range []struct {
+		c     config.Config
+		ok    bool
+		asked int
+	}{{c, true, 1}, {c, true, 1}, {other, false, 2}, {c, true, 3}, {other, true, 4}} {
+		if err := one(want.c); (err == nil) != want.ok || n != want.asked {
+			t.Errorf("%d: %v, asked %d", i, err, n)
+		}
 	}
 }

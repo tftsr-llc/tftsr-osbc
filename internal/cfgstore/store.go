@@ -95,6 +95,8 @@ type Version struct {
 	// JournalRestartFailed is set on the Version that Commit and Rollback return when the apply made the configuration live but journald did not take a new log
 	// retention. It is not part of the history (it is not written), and it belongs to this result alone: no other apply can change it.
 	JournalRestartFailed bool `json:"-"`
+	// HAPathsUnchecked is set in the same way when an address of a heartbeat path changed while there was no HA service to ask (ErrPathsUnchecked).
+	HAPathsUnchecked bool `json:"-"`
 }
 
 // Pending is a commit that waits for its confirmation.
@@ -165,7 +167,8 @@ type Store struct {
 	stagingRev      int                                 // the revision of the candidate that ApplyStaged commits (0: none)
 	cdrAdopter      func(recs []cdr.Record) error       // takes the records of calls of the active node, sealed (replica.go)
 
-	journalFailed atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
+	pathsUnchecked atomic.Bool // the commit that is made changes a heartbeat path with nobody to ask (commitMu)
+	journalFailed  atomic.Bool // the last apply could not make journald take a new log retention (see RetentionDetail)
 
 	crashAfterApply bool // tests: the process "dies" after the applier ran, before the state is saved
 	failSave        bool // tests: the state cannot be saved
@@ -587,12 +590,16 @@ func (s *Store) SetHAPathCheck(f func(to config.Config) error) {
 	s.haPaths = f
 }
 
+// ErrPathsUnchecked is the answer to the question of SetHAPathCheck when there is nobody to ask: the change is made, and the Version says so.
+var ErrPathsUnchecked = errors.New("cfgstore: there is no HA service to ask")
+
 // errNoHACheck is a store whose owner set no such question: a node that hears its peer on no path powers it off while it is healthy, so nothing is taken for granted.
 var errNoHACheck = errors.New("the HA service of this node cannot be asked whether it would still hear its peer, so this is not changed")
 
 // haReady refuses a change of the heartbeats, of their timing or of their addresses, that has to wait until the HA service has taken the last one. The caller holds
 // commitMu and not s.mu.
 func (s *Store) haReady(c config.Config) error {
+	s.pathsUnchecked.Store(false)
 	if err := s.timingReady(c); err != nil {
 		return err
 	}
@@ -608,7 +615,9 @@ func (s *Store) haReady(c config.Config) error {
 	if check == nil {
 		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, errNoHACheck)
 	}
-	if err := check(c); err != nil {
+	if err := check(c); errors.Is(err, ErrPathsUnchecked) {
+		s.pathsUnchecked.Store(true)
+	} else if err != nil {
 		return fmt.Errorf("%w: the addresses of a heartbeat path (ha.link, ha.second): %w", ErrInvalid, err)
 	}
 	return nil
@@ -1002,6 +1011,7 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	}
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	s.pathsUnchecked.Store(false)
 	s.mu.Lock()
 	cc, own := s.cand, s.stagingRev == 0 || baseRev != s.stagingRev
 	s.mu.Unlock()
@@ -1074,7 +1084,8 @@ func (s *Store) Commit(actor string, baseRev int, confirm time.Duration) (Versio
 	prevRender := s.st.NetRender
 	v := s.recordLocked(actor, "", digest, cand)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
-	if confirm > 0 {                                // the network of this commit is confirmed by Confirm
+	v.HAPathsUnchecked = s.pathsUnchecked.Load()
+	if confirm > 0 { // the network of this commit is confirmed by Confirm
 		s.st.NetRender = prevRender
 	}
 	if s.st.CandRev == baseRev { // nobody edited the candidate while it was applied
@@ -1215,7 +1226,7 @@ func (s *Store) Tick() bool {
 		}
 		return false
 	}
-	s.recordLocked("system", fmt.Sprintf("commit of version %d not confirmed in time: reverted", pc.Version), pc.Previous, prev)
+	s.recordLocked("system", fmt.Sprintf(revertedNote, pc.Version), pc.Previous, prev)
 	s.st.Pending = nil
 	s.revertErr, s.retryAt, s.revertFail = nil, time.Time{}, 0
 	s.trimLocked()
@@ -1348,6 +1359,7 @@ func (s *Store) Rollback(actor string, version int) (Version, error) {
 	}
 	v := s.recordLocked(actor, fmt.Sprintf("rollback to version %d", version), digest, c)
 	v.JournalRestartFailed = s.journalFailed.Load() // commitMu is held: this is the flag of the apply above
+	v.HAPathsUnchecked = s.pathsUnchecked.Load()
 	s.st.Intent, s.applying = nil, ""
 	s.trimLocked()
 	if err := s.saveLocked(); err != nil {
