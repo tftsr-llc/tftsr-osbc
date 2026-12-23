@@ -434,25 +434,30 @@ func TestSmallerSegmentSizeAtRestartKeepsExistingSegments(t *testing.T) {
 	}
 }
 
+// The disk stands still for the whole flood: how fast the machine that runs the test writes does not matter. The events to keep have a queue of their own, so
+// as many as it holds are taken however many SIP messages were shed before them.
 func TestIntakeFloodOfSIPDoesNotDropCriticalEvents(t *testing.T) {
 	o := opts(t)
 	o.IntakeSize = 64
 	o.SubmitWait = time.Millisecond
-	o.SyncHook = func() { time.Sleep(20 * time.Millisecond) } // a slow disk
-	s := open(t, o)
+	release := make(chan struct{})
+	o.SyncHook = func() { <-release }
+	s, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(release); _ = s.Close() })
+	const keep = 60 // fewer than the queue holds
 	crit := 0
-	for i := 0; i < 2000; i++ {
+	for i := 0; i < 20*keep; i++ {
 		s.Submit(ev(t, i3log.CallSignalingMessage, i))
-		if i%20 == 0 {
-			if s.Submit(ev(t, i3log.CallStart, i)) {
-				crit++
-			}
-			time.Sleep(time.Millisecond) // the call path is not one tight loop
+		if i%20 == 19 && s.Submit(ev(t, i3log.CallStart, i)) {
+			crit++
 		}
 	}
 	st := s.Stats()
-	if crit != 100 || st.LostCritical || st.Drops[ReasonIntake][i3log.CallStart] != 0 {
-		t.Fatalf("critical events lost at the intake: accepted %d of 100, drops %v", crit, st.Drops)
+	if crit != keep || st.LostCritical || st.Drops[ReasonIntake][i3log.CallStart] != 0 {
+		t.Fatalf("critical events lost at the intake: accepted %d of %d, drops %v", crit, keep, st.Drops)
 	}
 	if st.Drops[ReasonIntake][i3log.CallSignalingMessage] == 0 {
 		t.Fatal("the flood was not shed")

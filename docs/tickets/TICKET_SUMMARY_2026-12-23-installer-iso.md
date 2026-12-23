@@ -30,5 +30,6 @@ An SBC could be installed only as a VM, from the qcow2 image. The owner decided 
 ## Testing Needed
 
 - Done in QEMU, on BIOS and UEFI: an installation on a disk with a write error (reported, and the disk does not start afterwards).
+- Done again on the final code, after the fixes of the review: both installations, the upgrade (UEFI) and the rollback (BIOS).
 - Done in QEMU, on BIOS and UEFI: a complete installation over the serial line, the first start, an upgrade to a newer release, and a broken release that is rolled back from the kept packages.
 - Open: a physical server (RAID controller, real network cards, a USB stick, the screen instead of the serial line), bonds and VLANs, a pair made of two installed nodes, and a medium signed by the release key.

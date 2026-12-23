@@ -87,7 +87,7 @@ var Catalogue = []Def{
 	{"tls.crl.stale", Major, "The revocation list of a TLS context is running out (a quarter of its life is left) and the refresh has not brought a new one"},
 	{"tls.crl.expired", Critical, "The revocation list of a TLS context has ended: while the profile still names it its peers are refused, and once it is dropped they are not checked for revocation"},
 	{"tls.crl.fetch.failing", Major, "The revocation lists of a TLS context cannot be fetched (12 hours with no list, or no first list in an hour), or the fetcher does not report"},
-	{"tls.crl.apply.failing", Major, "The running configuration was applied again several times for the revocation lists and is still not what the lists need: no more attempts are made until the lists change"},
+	{"tls.crl.apply.failing", Major, "The TLS profile was loaded again several times for the revocation lists and still does not name the lists it should: no more attempts are made until the lists change"},
 	{"tls.crl.status.unknown", Major, "The installer of the revocation lists does not report: a list that has ended would not be noticed"},
 	{"tls.ocsp.revoked", Critical, "A pinned peer certificate is revoked according to the OCSP responder: the peer is refused"},
 	{"tls.ocsp.expired", Critical, "The OCSP answer for a pinned peer certificate has ended and none has come since: the peer is refused"},

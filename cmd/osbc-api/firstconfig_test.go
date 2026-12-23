@@ -42,7 +42,7 @@ func TestTheInstallersConfigurationIsAppliedOnce(t *testing.T) {
 	file := filepath.Join(d, "first.json")
 	put := func(s string) {
 		t.Helper()
-		if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(s), 0o600); err != nil { //nolint:gosec // the test's own temporary directory
 			t.Fatal(err)
 		}
 	}
