@@ -110,7 +110,7 @@ func TestAnUploadedPasswordRestartsNothingOfTheCalls(t *testing.T) {
 		}
 	}()
 	defer func() { cancel(); <-done }()
-	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &applyspool.Client{Dir: spool, Timeout: 20 * time.Second, Poll: 2 * time.Millisecond})
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), &applyspool.Client{Dir: spool, Timeout: patience, Poll: 2 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
