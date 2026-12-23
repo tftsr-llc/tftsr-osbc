@@ -176,3 +176,21 @@ func TestEveryFileOfTheFolderIsListed(t *testing.T) {
 		}
 	}
 }
+
+// The standby of a pair holds a copy of every call of the active node: a sum over the nodes must leave it out, or every call counts twice. With only the standby
+// chosen (or answering) there is nothing left, and its copies are the number to show.
+func TestASumOfTheCallsUpLeavesOutTheStandby(t *testing.T) {
+	const want = `sum(osbc_calls_up{instance=~\"$instance\"} unless on (job, instance) (osbc_ha_active == 0)) or sum(osbc_calls_up{instance=~\"$instance\"})`
+	found := 0
+	for _, uid := range wantUIDs {
+		raw, _ := Get(uid)
+		n := strings.Count(string(raw), "sum(osbc_calls_up{instance=~\\\"$instance\\\"} unless")
+		found += n
+		if good := strings.Count(string(raw), want); good != n {
+			t.Errorf("%s: %d of %d sums count the calls of a pair twice", uid, n-good, n)
+		}
+	}
+	if found != 4 {
+		t.Errorf("%d sums of the calls up, 4 expected", found)
+	}
+}

@@ -101,6 +101,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.expired` | critical | A TLS certificate or CA file has ended |
 | `tls.cert.notyet` | major | A TLS certificate of the SBC (or every certificate of a CA file) is not valid yet by this host's clock: peers refuse it, or this host refuses theirs |
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
+| `tls.cert.pair` | critical | A TLS certificate the signalling service uses and its private key do not match, or one of the files is missing or empty: the service runs on the pair it has loaded and will not start again |
+| `tls.cert.name` | minor | The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there |
+| `tls.cert.web.expiring` | major | The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended |
+| `tls.cert.web.expired` | critical | The certificate the web interface and the API serve has ended: clients that verify it refuse the connection |
 | `tls.crl.missing` | major | A TLS context has addresses for revocation lists and no list is kept for it: its peers' certificates are not checked for revocation |
 | `tls.crl.stale` | major | The revocation list of a TLS context is running out (a quarter of its life is left) and the refresh has not brought a new one |
 | `tls.crl.expired` | critical | The revocation list of a TLS context has ended: while the profile still names it its peers are refused, and once it is dropped they are not checked for revocation |
@@ -176,15 +180,28 @@ which cannot read that directory, raises `tls.cert.expiring` (30 days or less be
 The SBC's own certificate and its chain are one alarm for each certificate; a CA file is **one alarm for the file, and only when nothing in it is valid for more than 30 days** (a bundle a carrier supplies may hold expired
 roots that the operator cannot renew). The alarm key is a hash of the file (and of the certificate), the file name and the end date are in the detail. They end when the file is renewed, or when TLS is removed.
 
-What the helper does: opens only files of the certificate directory, never follows a symbolic link, reads only a regular file of at most 1 MiB (a FIFO is refused, not waited for), parses only the certificate blocks (a private
+What the helper does: opens only files of the certificate directory, never follows a symbolic link, reads only a regular file of at most 1 MiB (a FIFO is refused, not waited for), publishes only what the certificate blocks say (a private
 key in the same file is skipped), reads at most 64 certificates (the SBC's own files first; the rest is an `unreadable` alarm "too many certificates"), and publishes errors as fixed words (`missing`, `permission denied`,
 `not a regular file`, `too large`, `no certificate`, `malformed certificate`), since the status is readable by every local user. A `tls.cfg` the helper cannot read clears nothing.
+
+`tls.cert.pair` (critical) says that a certificate that `tls.cfg` names and its private key do not match, that the key is missing, or that one of the files is empty or cut so that no certificate or key begins in it. The helper compares them; nothing of the key is published. The service still runs on the pair it loaded when it
+started, and would not start again: put the right files in place before a restart. It ends when the pair matches. Otherwise a pair is said not to match only when both files were read and differ: a file that the helper may not or cannot read, or a key of a kind it does not know, is not judged and raises nothing here.
 
 `tls.cert.notyet` is raised for a certificate of the SBC's own (or of its chain: an intermediate that starts later is the one named) whose start date is more than two minutes ahead by this host's clock (a renewal installed early; the
 expiry alarm of the certificate it replaces ends when the new file is read, so the renewal would look done), and for a CA file in which no certificate is valid yet. A CA file is judged by the roots that are valid now: a root that
 starts later does not make up for one that ends first (the bundle is `tls.cert.expiring` until the new root starts). A date that ended before it began is `tls.cert.expired`, and an entry without a fingerprint or end date, or
 with an error, is `tls.cert.unreadable` whatever its start. The clock is this host's: with a clock that is behind, peers accept what the alarm calls early; with one that is ahead the alarm says nothing (see `license.clock` and
 `license.time_sources`). A certificate valid for less than 30 days goes from `notyet` to `expiring` when it starts. A status from an older helper has no start date, so nothing is said of it. **Not done:** revocation (CRL and OCSP) of the peers' certificates. A step of the clock raises or ends the alarms with it.
+
+`tls.cert.name` is about another certificate: the one of the web interface and the API (`-cert` of `osbc-api`). It is raised within half a minute while the running configuration has `ha.management_vip` and the certificate
+**in use** on this node does not have that address as an IP address in its subject alternative names. Both nodes of a pair raise it, each for its own certificate: the standby too, since it answers on the address after a failover.
+It ends when the service has started with a certificate that names the address ([OPERATIONS.md](OPERATIONS.md#the-certificate-of-the-web-interface-and-the-api)), or when the configuration has no such address any more. Clients that
+use a DNS name for the management address and verify that name are not affected, but the alarm stays: put the address in the certificate too.
+
+`tls.cert.web.expiring` (30 days or less before the end, major) and `tls.cert.web.expired` (critical) are about the end of that same certificate, on every node, in a pair or not. They follow the certificate **the running
+service serves**, not the file: after the file is replaced the alarm stays until `osbc-api` is restarted, because until then clients still get the old one. An intermediate that the service sends and that ends,
+or has ended, is `tls.cert.web.expiring` at most, because clients that know another way to an authority they trust still connect; a root in the file is not looked at. There is one alarm, about
+the one that ends first, and its name and date are in the text. They have names of their own because `tls.cert.expiring` and `tls.cert.expired` follow the status of the signalling service.
 
 ## Revocation lists
 

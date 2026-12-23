@@ -86,6 +86,9 @@ func newEnv(o options) upgrade.Env {
 		return os.WriteFile(p, nil, 0o644) //nolint:gosec // the management service looks at whether it is there; there is nothing in it
 	}
 	env.Quiesce = func() error {
+		if err := tlsPairs(o, env.Audit); err != nil {
+			return err
+		}
 		// a node that an operator quiesced on purpose would come back taking calls: it is not upgraded until they resume it
 		if code, err := deploy.ReadMaintenance(o.Root); err != nil || code != 0 {
 			return errors.New("the node is already quiesced, or cannot be told to be not: resume it first")
@@ -117,7 +120,7 @@ func newEnv(o options) upgrade.Env {
 					return 0, nil // nothing runs: there are no calls
 				}
 			}
-			return sigstatus.DialogCount(o.RPC)
+			return sigstatus.CallsLeft(o.RPC)
 		}
 		err := upgrade.DrainCalls(count, o.Now, o.Sleep, o.DrainWait)
 		if err == nil || !errors.Is(err, upgrade.ErrCalls) {
@@ -145,19 +148,19 @@ func newEnv(o options) upgrade.Env {
 			return err
 		}
 		if _, err := o.Run("kamailio", "-M", strconv.Itoa(config.PrivateMemoryMB), "-c", "-f", filepath.Join(o.Root, "etc/kamailio/kamailio.cfg")); err != nil {
-			return errors.New("kamailio refuses the configuration the new release made")
+			return fmt.Errorf("kamailio refuses the configuration the new release made: %w", err)
 		}
 		return nil
 	}
 	repairSteps(o, &env)
 	env.Settle = func() error {
 		if _, err := o.Run("osbc-settle"); err != nil {
-			return errors.New("the ownership, the folders or the units could not be put right")
+			return fmt.Errorf("the ownership, the folders or the units could not be put right: %w", err)
 		}
 		clearDamaged(o.Root) // the packages are whole again: the services of the calls may start
 		// the packages were changed with systemd told nothing: without this everything comes up again with the units and drop-ins of the other release
 		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
-			return errors.New("systemd did not read the units again")
+			return fmt.Errorf("systemd did not read the units again: %w", err)
 		}
 		return nil
 	}
@@ -206,10 +209,10 @@ func newEnv(o options) upgrade.Env {
 		// last to come up
 		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
 		if _, err := o.Run("systemctl", first...); err != nil {
-			return errors.New("the services did not restart")
+			return fmt.Errorf("the services did not restart: %w", err)
 		}
 		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
-			return errors.New("the signalling service did not restart")
+			return fmt.Errorf("the signalling service did not restart: %w", err)
 		}
 		restarted = append(restarted, "rtpengine.service", "kamailio.service")
 		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
@@ -273,7 +276,7 @@ func render(o options) error {
 		return err
 	}
 	if _, err := o.RunInput("osbc-apply", doc, "install-files", "-root", o.Root); err != nil {
-		return errors.New("the installed release does not accept the running configuration")
+		return fmt.Errorf("the installed release does not accept the running configuration: %w", err)
 	}
 	return nil
 }

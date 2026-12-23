@@ -17,7 +17,7 @@ import (
 )
 
 // ExecTimeouts is how long a program may run; a program that is not named here may run a minute.
-var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-apply": 5 * time.Minute, "systemctl": 5 * time.Minute, "rpm": 5 * time.Minute}
+var ExecTimeouts = map[string]time.Duration{"env": 45 * time.Minute, "osbc-apply": 5 * time.Minute, "systemctl": 20 * time.Minute, "kamailio": 5 * time.Minute, "rpm": 5 * time.Minute, "osbc-settle": 10 * time.Minute}
 
 // ErrCalls says that the number of calls cannot be known.
 var ErrCalls = errors.New("upgrade: the calls cannot be counted")
@@ -429,18 +429,21 @@ func copyTree(src, dst string, n *int, size *int64) error {
 	return setOwnerAndMode(dst, fi)
 }
 
-// DrainCalls waits until there are no calls, up to limit. An unknown number of calls is an error (ErrCalls), never none.
+// DrainCalls waits until there are no calls, up to limit. An unknown number of calls is an error (ErrCalls), never none. None must be found twice in a row: a call
+// that was let in just before the quiesce has no dialog for a moment.
 func DrainCalls(count func() (int, error), now func() time.Time, sleep func(time.Duration), limit time.Duration) error {
 	end := now().Add(limit)
+	none := false
 	for {
 		n, err := count()
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrCalls, err)
 		}
-		if n == 0 {
+		if n == 0 && none {
 			return nil
 		}
-		if !now().Before(end) {
+		none = n == 0
+		if n > 0 && !now().Before(end) {
 			return fmt.Errorf("upgrade: %d calls are still up", n)
 		}
 		sleep(5 * time.Second)

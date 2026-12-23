@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 
@@ -47,6 +48,19 @@ type HAView struct {
 	Takeover *HATakeover `json:"takeover,omitempty"`
 	// LastChange is the last change of role this node saw since its HA service started; absent when there was none.
 	LastChange *HAChange `json:"last_change,omitempty"`
+	// Accounts is what the pair does to the users this node had of its own; absent when there is nothing to tell.
+	Accounts *HAAccounts `json:"accounts,omitempty"`
+}
+
+// HAAccounts tells that the users of a node are replaced by those of the active node of its pair. State is pending (this node is the standby and has not taken
+// them yet) or taken: then Time is when, SetAside how many users that only this node had are gone, and Replaced how many of the same name are the
+// active node's now, and Kept whether those set aside are in the file auth.json.dropped. The names are in the audit log only.
+type HAAccounts struct {
+	State    string     `json:"state"`
+	Time     *time.Time `json:"time,omitempty"`
+	SetAside int        `json:"set_aside"`
+	Replaced int        `json:"replaced"`
+	Kept     bool       `json:"kept"`
 }
 
 // HAThisNode is what this node takes: TakingCalls is yes, no or unknown (as the overview's own), Quiesced whether an operator quiesced it.
@@ -126,7 +140,10 @@ type OverviewResponse struct {
 	// TakingCalls is yes, no, or unknown (the state of the quiesce is not published, or the signalling service is not known to run).
 	TakingCalls string `json:"taking_calls"`
 	// RefusingCode is the answer new calls get while the node is quiesced; absent when it takes calls (or that is not known).
-	RefusingCode  *int          `json:"refusing_code,omitempty"`
+	RefusingCode *int `json:"refusing_code,omitempty"`
+	// Drained says, while the node is quiesced, whether the last call has ended (as GET /v1/maintenance decides it: no call counted is not enough); absent when it
+	// takes calls or that is not known.
+	Drained       *bool         `json:"drained,omitempty"`
 	MemoryPercent *int          `json:"memory_percent,omitempty"`
 	PortsPercent  *int          `json:"ports_percent,omitempty"`
 	HA            HAView        `json:"ha"`
@@ -182,6 +199,12 @@ func (s *Server) overview(*Call) (any, error) {
 			}
 		}
 	}
+	if out.RefusingCode != nil && s.deps.Maintenance != nil {
+		if r, err := s.report(); err == nil {
+			d := r.State == maint.Drained
+			out.Drained = &d
+		}
+	}
 	if s.deps.Role != nil {
 		role, configured, err := s.deps.Role()
 		out.HA.Configured = configured
@@ -195,12 +218,22 @@ func (s *Server) overview(*Call) (any, error) {
 	if s.deps.HAInfo != nil {
 		if info := s.deps.HAInfo(); info.Configured {
 			fillHA(&out, info)
+			s.accountsOfThePair(&out.HA, out.HA.Role)
 		}
 	}
 	if s.deps.Alarms != nil {
 		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
 	return out, nil
+}
+
+func (s *Server) accountsOfThePair(h *HAView, role string) {
+	switch j := s.deps.Auth.Joined(); {
+	case j != nil && j.Own && role == "standby":
+		h.Accounts = &HAAccounts{State: "pending"}
+	case j != nil && !j.At.IsZero() && j.SetAside+j.Replaced > 0:
+		h.Accounts = &HAAccounts{State: "taken", Time: &j.At, SetAside: j.SetAside, Replaced: j.Replaced, Kept: j.Kept}
+	}
 }
 
 // fillHA puts the pair into the overview: the configuration's values as they are, the status as the HA service published it, and "unknown" where there is none.

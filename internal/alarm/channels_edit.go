@@ -105,3 +105,45 @@ func ValidateChannels(b []byte, secretDir, hostname, version string) error {
 	closeAll(cs)
 	return nil
 }
+
+// CollectorChannel is the name of the audit collector's channel, which the service makes itself when it has a collector.
+const CollectorChannel = "syslog"
+
+// ErrCollectorName says that the channels file uses that name.
+var ErrCollectorName = errors.New("a channel is named \"" + CollectorChannel + "\", which is the name of the audit collector's channel (-syslog-addr): give it another name")
+
+// CheckStart loads the channels file as the service does when it starts and says why it would not start with it. It changes nothing: the SNMP engine states, which a
+// start counts up, are read from stateDir and written to a folder that is thrown away. collector says whether the service forwards the audit log.
+func CheckStart(path, hostname, version, stateDir string, collector bool) error {
+	tmp, err := os.MkdirTemp("", "osbc-channels-")
+	if err != nil {
+		return errors.New("alarm: the channels cannot be checked: no temporary folder")
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	var states []string
+	if stateDir != "" {
+		states, _ = filepath.Glob(filepath.Join(stateDir, "snmpv3-*.json"))
+	}
+	for _, p := range states {
+		// one that cannot be read is left as it is for the channel that uses it: a folder in its place is refused as the state itself would be
+		if b, err := readStateFile(p); err != nil {
+			err = os.Mkdir(filepath.Join(tmp, filepath.Base(p)), 0o700)
+			if err != nil {
+				return err
+			}
+		} else if err := os.WriteFile(filepath.Join(tmp, filepath.Base(p)), b, 0o600); err != nil {
+			return err
+		}
+	}
+	cs, err := LoadChannels(path, hostname, version, tmp)
+	if err != nil {
+		return err
+	}
+	defer closeAll(cs)
+	for _, c := range cs {
+		if collector && c.Name == CollectorChannel {
+			return ErrCollectorName
+		}
+	}
+	return nil
+}

@@ -2,7 +2,7 @@
 // The node at a glance: its place in its pair, whether it takes calls and how many are up, what runs, how full it is and what is alarming. Drawn from what
 // /v1/overview says; a part that was not reported is shown as unknown, never as well.
 import { h } from './dom.js';
-import { overviewDiagram, errorText, nodeLines, quiesceStatus } from './lib.js';
+import { accountsNotice, overviewDiagram, errorText, nodeLines, quiesceStatus } from './lib.js';
 import { refreshNow, subscribe } from './pair.js';
 
 const ROLE_TEXT = { active: 'ACTIVE', standby: 'STANDBY', promoting: 'TAKING OVER', single: 'SINGLE NODE', unknown: 'ROLE UNKNOWN' };
@@ -21,7 +21,7 @@ export function nodeCard(o) {
   const d = overviewDiagram(o);
   const calls = h('div', { class: `calls ${d.takingCalls === false ? (d.role === 'standby' ? 'unknown' : 'bad') : d.takingCalls === true ? 'ok' : 'unknown'}` },
     h('div', { class: 'big' }, d.calls === null ? '—' : String(d.calls)),
-    h('div', null, d.calls === 1 ? 'call up' : 'calls up'),
+    h('div', null, d.calls === 1 ? 'call up' : 'calls up', d.role === 'standby' && d.calls > 0 ? ' on the active node (copied here)' : ''),
     h('div', { class: 'sub' }, d.takingCalls === true ? 'taking new calls' : d.takingCalls === false ? (d.refusingCode === null ? (d.role === 'standby' ? 'standby: not taking new calls' : 'refusing new calls') : `refusing new calls with ${d.refusingCode}`) : 'whether it takes calls is not known'));
   const flow = h('div', { class: 'flow', 'aria-label': 'Path of a call through this node' },
     h('div', { class: 'tile edge' }, 'Callers and trunks'), h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→'),
@@ -39,6 +39,20 @@ export function quiesceBanner(o) {
   const q = quiesceStatus(o, null);
   if (q.kind === 'off' || q.kind === 'unknown') return null;
   return h('div', { class: `notice warn quiesce ${q.kind}` }, h('p', null, h('span', { class: 'glyph', 'aria-hidden': 'true' }, '▲'), h('strong', null, q.text)), h('p', { class: 'sub' }, q.kind === 'drained' ? 'No call is left on this node. Emergency calls are refused too. Take calls again from the Maintenance page.' : 'Emergency calls are refused too. Take calls again from the Maintenance page.'));
+}
+
+const ACCOUNTS_KEY = 'osbc-accounts-notice';
+let closedNow = ''; // closed on this page, also when the browser keeps nothing
+
+// The notice that the users of this node are, or were, replaced by those of its pair. Null when there is none; closing it is remembered in this browser.
+export function accountsBanner(o) {
+  let closed = closedNow;
+  try { closed = closed || localStorage.getItem(ACCOUNTS_KEY) || ''; } catch { /* it is shown again */ }
+  const n = accountsNotice(o ? o.ha : null, closed, Date.now());
+  if (!n) return null;
+  const box = h('div', { class: 'notice warn accounts', role: 'status' }, h('p', null, h('span', { class: 'glyph', 'aria-hidden': 'true' }, '▲'), n.text),
+    n.key ? h('button', { type: 'button', class: 'secondary', on: { click: () => { closedNow = n.key; try { localStorage.setItem(ACCOUNTS_KEY, n.key); } catch { /* closed for this page only */ } box.remove(); } } }, 'Close this notice') : null);
+  return box;
 }
 
 function side(n) {
@@ -75,7 +89,7 @@ export async function overviewBox(ctx, opts = {}) {
     const on = refusing !== 'off' && refusing !== 'unknown';
     if (was !== null && on !== was && !fired && opts.onQuiesceChange) { fired = true; opts.onQuiesceChange(); }
     was = on;
-    box.replaceChildren(...[quiesceBanner(resp.body), nodeCard(resp.body), pairPanel(resp.body)].filter(Boolean));
+    box.replaceChildren(...[quiesceBanner(resp.body), accountsBanner(resp.body), nodeCard(resp.body), pairPanel(resp.body)].filter(Boolean));
   };
   draw(r);
   subscribe(box, draw);

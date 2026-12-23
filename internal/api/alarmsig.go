@@ -34,7 +34,7 @@ const (
 
 // signallingIDs are the alarms decided from the published status. They are managed only while that status is current: when it is not, what
 // they say is not known, and an alarm that was raised stays until a current status says it is over.
-var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
+var signallingIDs = []string{"signalling.down", "signalling.restarting", "media.relay.down", "emergency.refused", "invite.refused", "invite.ratelimited", "signalling.counters.unknown", "signalling.status.unknown", "signalling.memory.high", "signalling.memory.critical", "media.ports.high", "media.ports.critical", "media.reaper.stalled", "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair", "lost.unreachable", "lost.default_routing", "lost.unmapped_uri", "capture.feed_unreachable", "capture.feed_dropping", "msrp.text.declined"}
 
 // The use of the relay's ports from which the alarms are raised.
 const (
@@ -272,7 +272,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 		t.listedAt = time.Time{}
 	}
 	if st.CertsKnown { // the certificates the TLS configuration names: what ends soon, what has ended, what cannot be read
-		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable")
+		managed = append(managed, "tls.cert.expiring", "tls.cert.expired", "tls.cert.notyet", "tls.cert.unreadable", "tls.cert.pair")
 		// A CA bundle is judged as a whole, by the roots that are valid now: one alarm for the file, when nothing in it is valid for longer than the warning (a bundle a
 		// carrier supplies holds expired roots the operator cannot renew, and roots that start later), or when none is valid yet. A certificate of the SBC's own (and its
 		// chain) is one alarm for each.
@@ -320,6 +320,8 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			}
 			left := end.Sub(now)
 			switch {
+			case c.Error == sigstatus.PairMismatch, c.Error == sigstatus.PairNoKey, c.Error == sigstatus.PairNoBlock:
+				conds = append(conds, alarm.Condition{ID: "tls.cert.pair", Key: fk, Detail: fmt.Sprintf("%s: %s", c.File, c.Error)})
 			case c.Error != "":
 				conds = append(conds, alarm.Condition{ID: "tls.cert.unreadable", Key: fk, Detail: fmt.Sprintf("%s: %s", c.File, c.Error)})
 			case end.IsZero() || c.Fingerprint == "":

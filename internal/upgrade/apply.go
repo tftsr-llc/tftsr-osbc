@@ -136,7 +136,7 @@ func ended(env Env) {
 	}
 }
 
-func clip(err error) string { return shorten(err.Error()) }
+func clip(err error) string { return CleanLine(err.Error(), 200) }
 
 // Apply upgrades this host from the medium mounted at iso. In this order, and a step that fails stops what follows it:
 // nothing changes until the medium is mounted read-only with nodev, nosuid and noexec, is signed, is for this host, fits, and a verified copy of the release that

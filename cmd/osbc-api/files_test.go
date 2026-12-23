@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -65,5 +66,26 @@ func TestNamesPathFindsAFileTheSingleSignOnSettingsUse(t *testing.T) {
 	c := config.Config{Capture: &config.Capture{Feeds: []config.CaptureFeed{{Name: "a", AuthKeyFile: "/etc/osbc-capture/ops.secret"}}}}
 	if !namesPath("/etc/osbc-capture/ops.secret", c) || namesPath("/etc/osbc-capture/x.secret", c) {
 		t.Error("the file of a capture feed")
+	}
+}
+
+// The service does not start when a file its channels name is gone, so such a file is in use.
+func TestAFileTheChannelsNameIsInUse(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "alarms.json")
+	in := channelsName(p)
+	if in("/etc/osbc-api/tok") {
+		t.Error("a host with no channels uses no file")
+	}
+	if err := os.WriteFile(p, []byte(`{"channels":[{"name":"g","type":"otlp","url":"https://o.example.org","bearer_file":"\/etc\/osbc-api\/tok"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !in("/etc/osbc-api/tok") || in("/etc/osbc-api/to") {
+		t.Error("the file of a channel")
+	}
+	if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !in("/etc/osbc-api/to") {
+		t.Error("a file that cannot be read does not show that a name is free")
 	}
 }

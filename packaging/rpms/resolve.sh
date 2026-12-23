@@ -44,7 +44,7 @@ done
 
 # 2. The upstream repositories (only these; the image's own repository files are switched off) and the tools of this builder.
 cp "$ctx"/upstream/*.repo /etc/yum.repos.d/
-dnf="dnf -y --disablerepo=* --enablerepo=rocky-baseos --enablerepo=rocky-appstream --enablerepo=rocky-crb --enablerepo=epel --enablerepo=kamailio-6.1.5 --setopt=install_weak_deps=False --exclude=*.i686 --exclude=linux-firmware"
+dnf="dnf -y --disablerepo=* --enablerepo=rocky-baseos --enablerepo=rocky-appstream --enablerepo=rocky-crb --enablerepo=epel --enablerepo=kamailio-6.1.5 --setopt=install_weak_deps=False --exclude=*.i686"
 $dnf install createrepo_c dnf-plugins-core >&2
 
 # 3. The full closure of every set, with the packages the base image already has (--alldeps).

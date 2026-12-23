@@ -576,7 +576,7 @@ func TestTheRTPEngineContainerfileBuildsFromThePinnedSourceImage(t *testing.T) {
 // Every Containerfile that installs from the snapshot gets it by its pinned image, from a mount (the repository is not copied into a layer),
 // and builds with no network when the Makefile asks.
 func TestTheContainerfilesInstallFromTheMountedSnapshot(t *testing.T) {
-	for _, f := range []string{"packaging/kamailio/Containerfile", "packaging/rtpengine/Containerfile", "packaging/sbc/Containerfile", "packaging/appliance/Containerfile"} {
+	for _, f := range []string{"packaging/kamailio/Containerfile", "packaging/rtpengine/Containerfile", "packaging/sbc/Containerfile", "packaging/appliance/Containerfile", "packaging/iso/Containerfile"} {
 		cf := read(t, f)
 		for _, must := range []string{"\nFROM ${RPMS_IMAGE} AS rpms\n", "--mount=type=bind,from=rpms,target=/snap", "rpms/install.sh"} {
 			if !strings.Contains(cf, must) {

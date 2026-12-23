@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -33,22 +36,37 @@ func readPlain(r *os.Root, name string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// ErrNoRunning says that no configuration was ever committed in the store: there is none to read.
+var ErrNoRunning = errors.New("cfgstore: there is no running configuration yet")
+
 // ReadRunningDocument is the document of the running configuration in the store at dir, found from its state file without opening the store (the upgrade
-// renders it with the new release). The digest must be a digest; the files are read through the opened folder.
+// renders it with the new release); ErrNoRunning when nothing was ever committed. The digest must be a digest; the files are read through the opened folder.
 func ReadRunningDocument(dir string) ([]byte, error) {
 	r, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoRunning
+	}
 	if err != nil {
 		return nil, errors.New("cfgstore: the store cannot be opened")
 	}
 	defer func() { _ = r.Close() }()
+	if _, err := r.Lstat(stateFile); errors.Is(err, fs.ErrNotExist) && noDocuments(r) {
+		return nil, ErrNoRunning
+	}
 	b, err := readPlain(r, stateFile, maxState)
 	if err != nil {
 		return nil, errors.New("cfgstore: the state of the store cannot be read")
 	}
 	var st struct {
-		Running string `json:"running"`
+		Format   int               `json:"format"`
+		Running  string            `json:"running"`
+		Versions []json.RawMessage `json:"versions"`
 	}
-	if err := json.Unmarshal(b, &st); err != nil || !validDigest(st.Running) {
+	err = json.Unmarshal(b, &st)
+	if err == nil && st.Format != 0 && st.Running == "" && len(st.Versions) == 0 {
+		return nil, ErrNoRunning
+	}
+	if err != nil || !validDigest(st.Running) {
 		return nil, errors.New("cfgstore: the state of the store names no running configuration")
 	}
 	doc, err := readPlain(r, cfgPrefix+st.Running+".json", maxDoc)
@@ -56,4 +74,15 @@ func ReadRunningDocument(dir string) ([]byte, error) {
 		return nil, errors.New("cfgstore: the running configuration is not in the store")
 	}
 	return doc, nil
+}
+
+// noDocuments says that the store holds no configuration: with one there and no state, the state was lost.
+func noDocuments(r *os.Root) bool {
+	d, err := r.Open(".")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = d.Close() }()
+	names, err := d.Readdirnames(-1)
+	return err == nil && !slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, cfgPrefix) })
 }

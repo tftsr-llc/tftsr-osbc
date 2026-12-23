@@ -99,6 +99,7 @@ var dashboardSpecs = []Dashboard{
 		stat("license_use", "License use (%)", "percent", "osbc_license_use_percent"),
 		{ID: "refused_hour", Title: "Calls refused (per hour)", Unit: "per_hour", Kind: "stat", Scale: 3600, Own: true, Lines: []Line{{Name: "value", Metric: events, Label: "kind", Values: refusedKinds, Sum: true}}},
 		line("calls_limit", "Calls up and the license limit", "count", Line{Name: "calls up", Metric: "osbc_calls_up"}, Line{Name: "license limit", Metric: "osbc_license_limit"}),
+		line("attempts", "Call attempts (per second)", "per_second", g("call attempts", "osbc_call_attempts_total")...),
 		line("refused", "Refused calls by reason (per second)", "per_second", by(events, "kind", refusedKinds...)),
 		line("refused_emergency", "Refused emergency calls (per second)", "per_second", by(events, "kind", emergRefused...)),
 		line("emergency_ok", "Emergency calls let through (per second)", "per_second", by(events, "kind", emergAdmitted...)),

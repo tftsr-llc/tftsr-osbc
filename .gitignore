@@ -26,3 +26,6 @@ __pycache__/
 # scratch space of scripts/build-input-images.sh
 /.inputs-tmp/
 packaging/osbc/out*/
+
+# the installer ISO and its parts
+packaging/iso/out/

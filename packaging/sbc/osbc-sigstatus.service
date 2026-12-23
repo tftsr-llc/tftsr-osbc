@@ -5,7 +5,7 @@
 # It does not run as root: the control socket belongs to the signalling service's user (mode 0660, group kamailio) and the program on the other
 # end of it is the signalling service, which handles traffic from outside. It runs as the user osbc-sigstatus, in the group kamailio; `systemctl
 # show` works for anyone. (A DynamicUser would put its directory under the private /run/private, which the management service cannot reach.)
-# It also reads the end dates of the certificates the TLS configuration names (the public certificate blocks only: /etc/osbc/tls is root:kamailio, mode 0750) and lists the dialogs (`dlg.briefing`: the call IDs, for osbc-reaper) and reads the kernel's table of bound UDP ports and the relay's configuration: reads only.
+# It also reads the end dates of the certificates the TLS configuration names (/etc/osbc/tls is root:kamailio, mode 0750), and compares each with its private key, which it reads for that alone: nothing of a key is published or logged, and LimitCORE=0 keeps it out of a core dump. It lists the dialogs (`dlg.briefing`: the call IDs, for osbc-reaper) and reads the kernel's table of bound UDP ports and the relay's configuration: reads only.
 # What the group kamailio gives it is the whole control socket, not a reading of it: anyone in the group could set an entry of the tables there
 # (a TLS trunk marked as verified), and can read the private keys of the TLS contexts. That is why the group has one member besides the signalling
 # service, a user that has no shell and no network and runs this one program: "only reads" is a property of the program, not of the privilege.
@@ -27,6 +27,8 @@ ExecStart=/usr/sbin/osbc-sigstatus publish
 # the directory is made by tmpfiles (osbc.conf) and belongs to the user: a unit that is done takes its RuntimeDirectory with it
 ReadWritePaths=/run/osbc-sigstatus
 UMask=0022
+# it reads private keys (the pairs of the TLS configuration): none may end in a core file
+LimitCORE=0
 
 # what it needs: run systemctl (the bus is a Unix socket) and kamcmd (the control socket is a Unix socket). Nothing else.
 CapabilityBoundingSet=

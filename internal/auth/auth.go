@@ -146,6 +146,9 @@ func invalid(format string, args ...any) error {
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 
+// CheckName applies the rule for the names of users.
+func CheckName(n string) error { return checkName(n) }
+
 func checkName(n string) error {
 	if !nameRe.MatchString(n) {
 		return invalid("a user name is 2 to 32 characters, lower case letters, digits, '_' and '-', starting with a letter")

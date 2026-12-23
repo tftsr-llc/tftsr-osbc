@@ -39,6 +39,8 @@ type Obs struct {
 	Name, Label, LabelValue string
 	Value                   float64
 	Counter                 bool
+	// At is when a counter was read, for one that is read less often than it is sampled; zero is the time of the sample.
+	At time.Time
 }
 
 type series struct {
@@ -51,6 +53,7 @@ type series struct {
 	prev       float64
 	prevT      time.Time
 	hasPrev    bool
+	rate       float64 // the rate between the last two readings
 }
 
 // Sampler is the history. It is safe for concurrent use.
@@ -135,7 +138,7 @@ func (s *Sampler) Add(t time.Time, obs []Obs) {
 	for _, se := range s.series {
 		counts[se.metric]++
 	}
-	seen := map[string]float64{}
+	seen := map[string]Obs{}
 	for _, o := range obs {
 		if lbl, ok := textKeys[o.Name]; ok && o.Label == lbl && textRe.MatchString(o.LabelValue) {
 			s.texts[o.Name] = o.LabelValue
@@ -171,23 +174,30 @@ func (s *Sampler) Add(t time.Time, obs []Obs) {
 		} else if se := s.series[k]; se.counter != o.Counter { // a series the demo made, with a guess of what it is
 			se.counter, se.hasPrev = o.Counter, false
 		}
-		seen[k] = o.Value
+		seen[k] = o
 	}
 	pos := s.ticks % FinePoints
 	s.fineT[pos] = t.Unix()
 	for k, se := range s.series {
 		v := nan()
-		if raw, ok := seen[k]; ok {
-			if se.counter {
+		if o, ok := seen[k]; ok {
+			raw, read := o.Value, t
+			if !o.At.IsZero() {
+				read = o.At
+			}
+			switch {
+			case !se.counter:
+				v = raw
+			case se.hasPrev && read.Equal(se.prevT): // no new reading: the rate is still the last one
+				v = se.rate
+			default:
 				// a rate per second; a counter that went down was reset (the service restarted): that interval is a gap
 				if se.hasPrev {
-					if dt := t.Sub(se.prevT).Seconds(); dt > 0 && raw >= se.prev {
+					if dt := read.Sub(se.prevT).Seconds(); dt > 0 && raw >= se.prev {
 						v = (raw - se.prev) / dt
 					}
 				}
-				se.prev, se.prevT, se.hasPrev = raw, t, true
-			} else {
-				v = raw
+				se.prev, se.prevT, se.hasPrev, se.rate = raw, read, true, v
 			}
 		} else {
 			se.hasPrev = false
