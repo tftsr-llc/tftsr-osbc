@@ -1,0 +1,59 @@
+# SIP trace (on demand)
+
+**Status: design, 2026-12-22; nothing of it is built yet.** Owner decisions of that day: a trace is started by a person, with a filter and a time limit, and is held in memory only; it shows the headers and the SDP without the encryption keys, and leaves the caller's location and every other body out; it is for the operator and admin roles, and each trace is audited.
+
+## What it does
+
+An operator starts a trace for one number, one trunk or one Call-ID, for up to a time limit, and reproduces the problem. The page shows the calls that were caught, and for each the ladder of its messages (time, from, to, method or status) and the text of each message. **Clear** ends the trace and forgets it. A restart of the service, and a switchover (the other node has its own service), end it too: nothing is written to disk and nothing is copied to the other node.
+
+It does not show a call that happened before the trace was started. For that there is the call history ([CDR.md](CDR.md)), and a capture feed to a collector ([CAPTURE.md](CAPTURE.md)) for a site that wants every message kept.
+
+## How a message gets to the page
+
+1. **The signalling service** has one table (`trace`) and one queue (`trace`, 512 places). When the table says a trace runs, the script compares each message with the filter and puts a copy of one that fits into the queue. When no trace runs a message costs one look at the table. A message of a call that does not fit is never copied. The entry of the table holds the time the trace ends, and the script compares it with the clock: a trace ends on time even when nothing is there to end it.
+2. **`osbc-trace`**, a small service of its own (own user, no network, no disk), starts and ends the trace and takes the copies from the queue, both over the control socket of the signalling service, as `osbc-cdr` does. It cuts out what must not be shown **before** it keeps a message, so that its memory never holds it for longer than that takes.
+3. **`osbc-api`** asks `osbc-trace` over a unix socket and serves the page. It checks the role and writes the audit record.
+
+Why a queue and the control socket, and not a copy over loopback as the capture feeds and i3 logging make: there is no port that another program on the host could take over, and a message is in one place only. Checked on Kamailio 6.1.5: `htable.seti` arms a trace at run time, and `mqueue.fetch` gives a message back whole.
+
+## Filters
+
+| Filter | Fits |
+|---|---|
+| `call_id` | Messages with exactly this Call-ID. |
+| `number` | An INVITE whose From, To or Request-URI user ends with these digits (3 to 15), and from then on every message with its Call-ID. |
+| `trunk` | An INVITE that comes from an address of the trunk, or is sent to it, and from then on every message with its Call-ID. What was received before the trunk was chosen is not seen for a call that goes out to the trunk: the page says so. |
+
+One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default).
+
+## Limits
+
+| What | Limit | When it is reached |
+|---|---|---|
+| Calls | 200 | no new call is taken; the page says so |
+| Messages of a call | 500 | the later ones are counted, not kept |
+| One message | 16 KiB | cut out and counted |
+| All messages | 32 MiB | no more are taken; the page says so |
+| The queue | 512 messages | the script counts what does not fit, and a call never waits |
+
+## What is cut out
+
+- **Bodies:** only `application/sdp` is kept, also as a part of a `multipart` body. Of any other body (PIDF-LO, ADR, ISUP, a message text) the type and the size are shown. A body that cannot be read safely is left out whole.
+- **SDP:** the key of every `a=crypto` line, `a=key-mgmt` and `k=`. The names of the cipher suites stay.
+- **Headers:** the `response`, `nonce` and `cnonce` of `Authorization` and `Proxy-Authorization` (a password can be guessed from them); the address in `Geolocation` but for its scheme and host (a location can be fetched with it, and a `geo:` address is one).
+- What is left still names people: numbers, names and addresses of the caller. That is why a trace is for two roles, ends by itself and is audited.
+
+## API
+
+| Route | Role | |
+|---|---|---|
+| `POST /v1/trace` | operator, admin | starts a trace: `{"filter": "number", "value": "5551234", "minutes": 10}`; 409 while one runs |
+| `GET /v1/trace` | operator, admin | the state, the counters and the calls |
+| `GET /v1/trace/calls/{id}` | operator, admin | the messages of one call |
+| `DELETE /v1/trace` | operator, admin | ends the trace and forgets it |
+
+Audited: the start (who, the filter, the minutes), the end, and each call that was opened (its Call-ID), because it can be a 911 call.
+
+## Not in it
+
+Media (a recording is made by SIPREC), RTP statistics of a call (a second step: RTPEngine has them while the call is up), replies the script makes itself where Kamailio gives the script no copy, and messages between the nodes of a pair.
