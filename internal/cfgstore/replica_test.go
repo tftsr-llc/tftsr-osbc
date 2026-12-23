@@ -78,7 +78,7 @@ func TestAStandbyCanRemoveItsOwnFence(t *testing.T) {
 	s, _, _, on := standbyStore(t)
 	*on = false
 	with := pairNode()
-	with.HA.Fence = &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0001"}
+	with.HA.Fence = &config.HAFence{Method: "ipmi", Address: "10.0.0.60", User: "fence", CredentialsFile: "/etc/osbc-ha/fence.cred", SystemGUID: "1111aaaa-bbbb-cccc-dddd-eeeeffff0001"} //nolint:gosec // a path, and the name of a user in a test
 	if _, err := commitCfg(t, s, with, 0); err != nil {
 		t.Fatal(err)
 	}
