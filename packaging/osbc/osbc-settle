@@ -36,7 +36,10 @@ fi
 find /etc/systemd/system -mindepth 2 -name 'osbc-*' -xtype l -delete
 
 # A unit that an operator masked stays masked (it cannot be enabled); one that was only disabled is enabled again.
+# All in one call: each call makes systemd read every unit again, which takes seconds on a slow host.
+set --
 # shellcheck disable=SC2013 # one name a line, with no space
 for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do
-	[ "$(readlink "/etc/systemd/system/$u" || :)" = /dev/null ] || systemctl --quiet enable "$u"
+	[ "$(readlink "/etc/systemd/system/$u" || :)" = /dev/null ] || set -- "$@" "$u"
 done
+[ "$#" = 0 ] || systemctl --quiet enable "$@"

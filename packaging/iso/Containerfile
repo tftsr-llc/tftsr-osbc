@@ -1,0 +1,73 @@
+# The installer ISO (docs/INSTALL.md), in two steps with the signature between them (packaging/iso/build.sh does both):
+#   --target repo   the packages of the release, as the repository the upgrade tool reads
+#   --target iso    the ISO, of the signed medium in packaging/iso/out/medium
+# The context is packaging/. x86_64 only, like the appliance.
+ARG APPLIANCE_IMAGE=osbc-appliance:dev
+ARG KAMAILIO_IMAGE=osbc-kamailio:dev
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
+
+FROM ${RPMS_IMAGE} AS rpms
+
+FROM ${APPLIANCE_IMAGE} AS appliance
+
+FROM ${KAMAILIO_IMAGE} AS tools
+ARG RPMS_STRICT=1
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh iso && rm -rf /tmp/osbc-rpms
+
+# The packages of the product, and nothing of the operating system. Every one must be the very package that is installed in the image: the kept release of a new
+# system is what its first upgrade goes back to.
+FROM tools AS repo-build
+COPY osbc/out/ rtpengine/out/ /in/
+RUN --mount=type=bind,from=rpms,target=/snap --mount=type=bind,from=appliance,target=/image set -eu; \
+    mkdir -p /repo; \
+    cp /in/osbc-[0-9]*.rpm /in/ngcp-rtpengine-[0-9]*.rpm /in/ngcp-rtpengine-kmod-src-[0-9]*.rpm /repo/; \
+    for p in kamailio kamailio-tls kamailio-http_client; do cp "/snap/repo/$(rpm --root /image -q "$p").rpm" /repo/; done; \
+    [ "$(ls /repo | wc -l)" -eq 6 ]; \
+    for f in /repo/*.rpm; do \
+        want="$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f")"; \
+        [ "$(rpm --root /image -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || { echo "$f is not the package that is installed in the image: build both again" >&2; exit 1; }; \
+    done; \
+    createrepo_c -q /repo
+FROM scratch AS repo
+COPY --from=repo-build /repo/ /
+
+# The initramfs of the live system: the drivers of the media and our module. Everything else is the image.
+FROM appliance AS live
+COPY iso/dracut/ /usr/lib/dracut/modules.d/95osbc-iso/
+RUN set -eu; chmod 0755 /usr/lib/dracut/modules.d/95osbc-iso/*.sh; \
+    kver="$(cat /etc/osbc-appliance-kernel)"; mkdir /out; \
+    dracut --force --no-hostonly --add osbc-iso --kver "$kver" /out/initrd.img; \
+    lsinitrd /out/initrd.img > /tmp/list; \
+    for m in squashfs.ko overlay.ko loop.ko isofs.ko sr_mod.ko usb-storage.ko uas.ko osbc-iso-mount.sh osbc-iso-cmdline.sh; do grep -q "$m" /tmp/list || { echo "the initramfs has no $m" >&2; exit 1; }; done; \
+    cp "/boot/vmlinuz-$kver" /out/vmlinuz
+
+FROM tools AS iso-build
+COPY iso/osbc-installer.target iso/osbc-installer@.service /layer/usr/lib/systemd/system/
+COPY iso/out/osbc-installer /layer/usr/sbin/osbc-installer
+COPY iso/out/release.pub /layer/etc/osbc/upgrade-keys/release.pub
+COPY iso/grub.cfg /iso/boot/grub/grub.cfg
+COPY iso/out/medium/ /iso/
+COPY --from=live /out/ /iso/boot/
+RUN --mount=type=bind,from=appliance,target=/image set -eu; \
+    if [ -e /image/.dockerenv ] || [ -e /image/run/.containerenv ]; then echo "the image has the marker of a container" >&2; exit 1; fi; \
+    mkdir -p /iso/images /out /layer/etc/cloud; \
+    chmod 0755 /layer/usr/sbin/osbc-installer; \
+    : > /layer/etc/fstab; : > /layer/etc/cloud/cloud-init.disabled; echo osbc-installer > /layer/etc/hostname; \
+    chmod -R go-w /layer; chmod -R a+rX,go-w /iso; \
+    mksquashfs /image /iso/images/root.sqfs -comp zstd -xattrs -noappend -no-progress -quiet; \
+    mksquashfs /layer /iso/images/installer.sqfs -comp zstd -all-root -noappend -no-progress -quiet; \
+    (cd /iso/images && sha256sum root.sqfs installer.sqfs > SHA256SUMS); \
+    sed -i "s/@MEDIUM@/$(sha256sum /iso/images/SHA256SUMS | cut -c1-32)/" /iso/boot/grub/grub.cfg; \
+    grep -Eq 'osbc\.medium=[0-9a-f]{32} ' /iso/boot/grub/grub.cfg; \
+    for f in /iso/repo/*.rpm; do \
+        want="$(rpm -qp --nosignature --qf '%{NAME} %{SHA256HEADER}' "$f")"; \
+        [ "$(rpm --root /image -q --qf '%{NAME} %{SHA256HEADER}' "${want%% *}")" = "$want" ] || { echo "$f is not the package of this image" >&2; exit 1; }; \
+    done; \
+    /layer/usr/sbin/osbc-installer check /iso /layer/etc/osbc/upgrade-keys; \
+    grub2-mkrescue -o /out/osbc.iso /iso -- -volid OSBC_INSTALL; \
+    (cd /out && sha256sum osbc.iso > osbc.iso.sha256)
+FROM scratch AS iso
+COPY --from=iso-build /out/ /

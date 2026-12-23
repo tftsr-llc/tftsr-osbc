@@ -10,7 +10,7 @@ ARG MODULES_IMAGE=harbor.tftsr.com/osbc-build/osbc-gomod@sha256:5270f3885b2b1f7f
 # module checked against go.sum, for the public GitHub build, which cannot reach Harbor (make BUILD_INPUTS=public).
 ARG MODULES_SOURCE=harbor
 # The packages of the image come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -65,10 +65,17 @@ RUN set -eu; flags="-s -w"; \
 
 # The package osbc: every program, unit and setting of this repository that the SBC has (packaging/osbc). The image below installs it, and an upgrade from an ISO moves it
 # (docs/UPGRADE.md). A build without a version is 0.0.0-0.dev: older than every release, so a release can take its place.
+# The installer of the ISO (packaging/iso) is built like the programs of the package, and is not in the package: only the ISO carries it.
+FROM tools AS installer-build
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/tftsr-llc/tftsr-osbc/internal/buildinfo.Version=${OSBC_VERSION:-dev}" -o /installer/osbc-installer ./cmd/osbc-installer
+FROM scratch AS installer-export
+COPY --from=installer-build /installer/ /
+
 FROM ${KAMAILIO_IMAGE} AS osbc-rpm
 ARG RPMS_STRICT=1
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE=
+ARG OSBC_RELEASE_DATE=
 COPY packaging/rpms.list packaging/rpms.lock /tmp/osbc-rpms/
 COPY packaging/rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
@@ -78,12 +85,16 @@ COPY packaging/licenses /build/tree/packaging/licenses
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin
+# The same sources give the same package, byte for byte: the dates in it are the release's and not the build's. The package on the ISO must be the one that is
+# installed in the image, and the two can come of two builds.
 RUN set -eu; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "a build with OSBC_VERSION is a release build (OSBC_RELEASE=1): its package would not have the version of its programs" >&2; exit 1; fi; \
     version=0.0.0; release=0.dev; \
     if [ "$OSBC_RELEASE" = 1 ]; then version="$OSBC_VERSION"; release=1; fi; \
     printf '%s' "$version" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; \
-    rpmbuild -bb --define "_topdir /build/rpm" --define "_sourcedir /build" --define "osbc_version $version" --define "osbc_release $release" /build/tree/packaging/osbc/osbc.spec; \
+    SOURCE_DATE_EPOCH="$(date -u -d "${OSBC_RELEASE_DATE:-2026-01-01}" +%s)"; export SOURCE_DATE_EPOCH; \
+    find /build/tree -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +; \
+    rpmbuild -bb --define "_buildhost osbc" --define "use_source_date_epoch_as_buildtime 1" --define "clamp_mtime_to_source_date_epoch 1" --define "_topdir /build/rpm" --define "_sourcedir /build" --define "osbc_version $version" --define "osbc_release $release" /build/tree/packaging/osbc/osbc.spec; \
     mkdir /rpms; cp /build/rpm/RPMS/*/osbc-"$version-$release".*.rpm /rpms/; \
     [ "$(ls /rpms | wc -l)" -eq 1 ]
 

@@ -252,6 +252,16 @@ func TestAnOldSignatureDoesNotSurvive(t *testing.T) {
 		t.Fatal(out)
 	}
 	gone("a new manifest")
+	if err := os.WriteFile(sig+".new", []byte("of a run that was killed"), 0o644); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	signed()
+	if code, _ := do(t, "manifest", "-iso", iso, "-version", "bad", "-min-from", "2.0.0", "-arch", "x86_64", "-released", "2026-12-20"); code == 0 {
+		t.Error("a bad version was written")
+	}
+	if _, err := os.Stat(sig); err != nil {
+		t.Error("a manifest that was not written took the signature of the one that is there")
+	}
 	signed()
 	good := v.sign
 	v.sign = func([]byte) (int, string) { return 500, "" }

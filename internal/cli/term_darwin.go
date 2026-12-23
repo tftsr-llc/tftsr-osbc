@@ -38,6 +38,9 @@ func echoOff(f *os.File) (restore func(), err error) {
 	}, nil
 }
 
+// EchoOff switches the echo of f off and returns the function that puts the terminal back.
+func EchoOff(f *os.File) (restore func(), err error) { return echoOff(f) }
+
 // RawMode makes the terminal give every key as it is typed, without echo (the editor draws the line itself) and without the terminal's own
 // signal keys (Ctrl-C, Ctrl-\\ and Ctrl-Z are keys of the editor while a line is edited), and returns what puts the settings back. The output
 // still turns a line feed into a line break. A command runs after the settings were put back, so Ctrl-C interrupts it as usual.
