@@ -152,7 +152,7 @@ func newEnv(o options) upgrade.Env {
 	repairSteps(o, &env)
 	env.Settle = func() error {
 		if _, err := o.Run("osbc-settle"); err != nil {
-			return errors.New("the ownership, the folders or the units could not be put right")
+			return fmt.Errorf("the ownership, the folders or the units could not be put right: %w", err)
 		}
 		clearDamaged(o.Root) // the packages are whole again: the services of the calls may start
 		// the packages were changed with systemd told nothing: without this everything comes up again with the units and drop-ins of the other release

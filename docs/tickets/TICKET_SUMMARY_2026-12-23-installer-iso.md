@@ -24,6 +24,7 @@ An SBC could be installed only as a VM, from the qcow2 image. The owner decided 
 - After the security review: disks are told apart by serial number, and arrays and multipath disks are recognised; the firewall rules are there from the first start; ports are switched on to read their link; the boot loader is written last; the live system uses only the medium it was started from. After a failure only the disk that was chosen is cleared, and the operator is told when it could not be.
 - A disk that reports a write error after the copy is noticed (found with an injected error: the installer had called such an installation finished).
 - The package `osbc` is the same in every build of the same sources.
+- The rollback of an upgrade does not fail on a busy host any more: the setup step (`osbc-settle`) enabled 29 units in 29 calls, took 35 seconds on an idle test machine, and was stopped after one minute. It is one call now (about 2 seconds), may take 10 minutes, and the error says why it failed. After the restart the recovery had finished that rollback by itself.
 - `docs/INSTALL.md`.
 
 ## Testing Needed
