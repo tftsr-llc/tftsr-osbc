@@ -11,8 +11,8 @@
 // Caller contract: a process always starts as a standby, never as a persisted active; Settled is false until the node has listened for the dead interval, so a node
 // that has not yet heard its peer never takes silence for a dead peer; a fence result belongs to one loss of the peer (Episode, never zero) and is ignored for another; after FenceThenPromote the caller passes the role Standby (or Promoting) again with the result; a heartbeat field that is missing is reported as such (GatewayKnown), never as a no, and a node always sends its gateway; both heartbeat paths must be authenticated, and the caller merges them by sequence number so that an old heartbeat never overrides a newer one; Fresh, HoldDown and HandedOver are the caller duties (a probe sequence echoed by the peer, numbered with the boot epoch of the process so that a restart never makes an old heartbeat look new; a few heartbeat rounds after any change of role; set when this node hands over (gives up the role with no gateway to a peer that did not say active) and cleared only when it sees an active peer whose term is above the term this node held at the hand-over (an older active heartbeat, lagging behind a peer that has since stepped down, must not clear it); the term a node takes on promotion is the highest it has seen plus one, and it keeps its term when it gives way; a restart starts as a standby with the flag clear, so a restart in the middle of a common outage of the gateway leaves no active node until a gateway answers (persisting the flag would need the owner's agreement to a persisted claim); the peer's own HandedOver flag is carried in its heartbeat); the
 // zero values of Role, FenceState and FencePolicy are invalid and make a standby wait, so a missing setting is never a decision; two nodes must have different ids
-// (the configuration loader refuses equal ones). A pair with no BMC configured never fails over unless the owner sets PromoteOnFenceFailure for the site; under
-// that policy a one-way partition can leave two nodes active until the views heal.
+// (the configuration loader refuses equal ones). A pair with no BMC configured never fails over unless the owner sets PromoteOnFenceFailure for the site, or a person says that
+// the peer is powered off (Takeover); under that policy a one-way partition can leave two nodes active until the views heal.
 package ha
 
 // Role is what a node is, or what it says it is. The zero value is invalid.
@@ -76,6 +76,8 @@ type Input struct {
 	GatewayRecent  bool
 	Settled        bool // this process has listened for at least the dead interval
 	PeerHeard      bool // the peer has been heard at least once since this process started
+	Formed         bool // the two nodes of this pair have heard each other at least once, in this process or an earlier one: only then is a silent peer powered off
+	Takeover       bool // a person said that the peer is powered off, for this loss of the peer, and this node has listened since (takeover.go)
 	Quiesced       bool // this node is quiesced by an operator: a standby does not take over, whatever its peer does (owner decision, docs/MAINTENANCE.md)
 	Switchover     bool // an operator asked this node to hand the role to a ready standby (the request is recent)
 	SkipLink       bool // the switchover is for new addresses of the HA link, which may be down until this node starts again on them: the second path is enough
@@ -100,6 +102,7 @@ const (
 	Promote                        // become active, with the term one above the highest seen
 	Demote                         // give the address up and become a standby
 	FenceThenPromote               // fence the peer; then call Decide again with the result
+	AskThenPromote                 // ask the controller of the peer whether it is off, and power nothing off; then call Decide again with the result
 )
 
 func (a Action) String() string {
@@ -112,6 +115,8 @@ func (a Action) String() string {
 		return "demote"
 	case FenceThenPromote:
 		return "fence-then-promote"
+	case AskThenPromote:
+		return "ask-then-promote"
 	}
 	return "stay"
 }
@@ -196,13 +201,22 @@ func Decide(in Input) Action {
 	}
 	switch fence {
 	case FenceNotTried:
-		return FenceThenPromote
+		// A peer that was never heard may be a healthy node of a pair that is being set up (its service does not run yet, its key is another): it is not powered
+		// off (owner, 2026-12-23). A person who says that it is off is believed only after its controller was asked, and that asks and changes nothing.
+		switch {
+		case in.Formed:
+			return FenceThenPromote
+		case in.Takeover:
+			return AskThenPromote
+		}
 	case FenceRunning:
 		return Wait
 	case FenceDone:
 		return Promote
 	case FenceNone, FenceFailed:
-		if in.OnFenceFailure == PromoteOnFenceFailure {
+		// The statement of a person takes the place of a fence that is missing or failed. With a peer that was never heard, "failed" is only that its controller did
+		// not answer the question above: no power off was tried, so the policy of the site does not act on it.
+		if in.Takeover || (in.OnFenceFailure == PromoteOnFenceFailure && (in.Formed || fence == FenceNone)) {
 			return Promote
 		}
 	}

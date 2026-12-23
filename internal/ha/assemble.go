@@ -38,6 +38,8 @@ type Wiring struct {
 	Control *ControlSetup
 	// RuntimePath, when set, is the file the runtime was read from: the service watches it and ends with ErrSettingsChanged to start again on a change.
 	RuntimePath string
+	// RecordPath, when set, is the file that remembers that the two nodes of the pair have heard each other (heard.go).
+	RecordPath string
 }
 
 // fill puts the real thing where the wiring has nothing.
@@ -147,6 +149,13 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		ID: rt.NodeID, PeerID: 3 - rt.NodeID, Peers: tr, VIP: &Holder{VIPs: rt.HolderVIPs(), Net: w.Net}, Alarms: w.Alarms, Fence: fence, Policy: rt.Policy,
 		Gateway: w.Gateway, Now: w.Now, Dead: rt.Dead(), HoldDownFor: rt.Dead(), Quiesced: QuiesceRecord(DefaultQuiesceRecord, 0),
 	}
+	if w.RecordPath != "" {
+		rec := OpenPairRecord(w.RecordPath, w.Key, rt)
+		n.Memory = rec
+		if !rec.Formed() {
+			w.Logf("osbc-ha: node %d is not powered off before the two nodes have heard each other: %s", n.PeerID, rec.Why())
+		}
+	}
 	report := reporter(w.Logf, w.Now)
 	r := &Runner{
 		Tracker: tr, State: n.State, Interval: rt.Heartbeat(),
@@ -156,7 +165,7 @@ func Assemble(rt Runtime, w Wiring) (*Service, io.Closer, error) {
 		},
 		// a path that cannot send may still look alive through the echo of the other, and a packet that is refused is the sign of a host that is not the peer
 		OnSendError: func(p Path, err error) { report("could not be sent", p, err) },
-		OnRefused:   func(p Path, err error) { report("packet refused", p, err) },
+		OnRefused:   func(p Path, err error) { n.HeartbeatRefused(p, err); report("packet refused", p, err) },
 	}
 	if sf, ok := w.Alarms.(*StatusFile); ok && sf.State == nil {
 		sf.State = n.State // the status file says what the node is, not only what is wrong with it

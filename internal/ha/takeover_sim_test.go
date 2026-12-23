@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// world is two real nodes with real trackers and real records of the pair, on a clock of its own: machines that lose power, cables that are cut in one direction,
+// gateways and controllers that go away, services that start again, keys that are changed, and a person who takes over by hand.
+type world struct {
+	t      *testing.T
+	rng    *rand.Rand
+	now    time.Time
+	beatAt time.Time
+	epoch  uint64
+	nodes  [2]*worldNode
+	cut    [2][2]bool // [path][the node that sends]
+	log    []string
+	wrong  bool // a person said that a node that runs is powered off
+	both   time.Duration
+	orders int // power off orders carried out
+	taken  int // takeovers by hand that made a node active
+}
+
+type worldNode struct {
+	w      *world
+	id     int
+	on     bool // powered
+	gw     bool
+	bmc    bool // its controller answers
+	fence  bool // the other node has a way to power this one off
+	policy FencePolicy
+	key    byte
+	n      *Node
+	tr     *Tracker
+	vip    *fakeVIP
+	vlog   []string
+	al     *fakeAlarms
+	path   string
+	heard  map[byte]bool // the keys with which this node has heard the other: the truth, kept by the test
+}
+
+const worldTick, worldBeat = 250 * time.Millisecond, 500 * time.Millisecond
+
+func newWorld(t *testing.T, seed int64, policy FencePolicy, fence bool) *world {
+	t.Helper()
+	w := &world{t: t, rng: rand.New(rand.NewSource(seed)), now: time.Unix(1_800_000_000, 0), epoch: 100} //nolint:gosec // a simulation
+	dir := t.TempDir()
+	for i := range w.nodes {
+		w.nodes[i] = &worldNode{w: w, id: i + 1, on: true, gw: true, bmc: true, fence: fence, policy: policy, path: filepath.Join(dir, fmt.Sprint(i+1), "peer-heard"), heard: map[byte]bool{}}
+		must(t, os.Mkdir(filepath.Dir(w.nodes[i].path), 0o700))
+	}
+	for _, x := range w.nodes {
+		x.boot()
+	}
+	return w
+}
+
+func (x *worldNode) other() *worldNode { return x.w.nodes[2-x.id] }
+
+func (w *world) note(f string, a ...any) {
+	w.log = append(w.log, fmt.Sprintf("%8s ", w.now.Sub(time.Unix(1_800_000_000, 0)))+fmt.Sprintf(f, a...))
+}
+
+func worldKey(k byte) []byte {
+	b := append([]byte(nil), key...)
+	b[0] = k
+	return b
+}
+
+// boot starts the service of the node: a new process, which knows only what is on the disk.
+func (x *worldNode) boot() {
+	w := x.w
+	w.epoch++
+	tr, err := NewTracker(x.id, worldKey(x.key), w.epoch, 3*time.Second)
+	must(w.t, err)
+	if x.vip == nil {
+		x.vip = &fakeVIP{log: &x.vlog}
+	}
+	x.tr, x.al = tr, &fakeAlarms{}
+	rt := Runtime{NodeID: x.id}
+	x.n = &Node{ID: x.id, PeerID: 3 - x.id, Peers: tr, VIP: x.vip, Alarms: x.al, Dead: tr.Dead(), HoldDownFor: tr.Dead(), Policy: x.policy,
+		Gateway: func(context.Context) bool { return x.gw }, Now: func() time.Time { return w.now },
+		Listen: func(_ context.Context, d time.Duration) { w.now = w.now.Add(d); w.beat() },
+		Logf:   func(f string, a ...any) { w.note("node %d says: "+f, append([]any{x.id}, a...)...) }}
+	if x.other().fence {
+		rt.Fence = &RuntimeFence{SystemUUID: testUUID}
+		x.n.Fence = x.powerOffOther
+	}
+	x.n.Memory = OpenPairRecord(x.path, worldKey(x.key), rt)
+	must(w.t, x.n.Start(context.Background()))
+	w.note("node %d starts", x.id)
+}
+
+// powerOffOther is the fence of this node: the controller of the other one.
+func (x *worldNode) powerOffOther(ctx context.Context) error {
+	o := x.other()
+	if !o.bmc {
+		return errors.New("no answer")
+	}
+	if askOnly(ctx) {
+		if o.on {
+			return errPeerOn
+		}
+		return nil
+	}
+	if !x.heard[x.key] {
+		x.w.fail("node %d powers off a peer that it never heard with this key", x.id)
+	}
+	if err := beforePowerOff(ctx); err != nil {
+		return err
+	}
+	x.w.orders++
+	o.powerOff()
+	return nil
+}
+
+func (x *worldNode) powerOff() {
+	x.w.note("node %d is off", x.id)
+	x.on, x.vip.held = false, false
+}
+
+func (w *world) fail(f string, a ...any) {
+	w.t.Helper()
+	w.t.Fatalf("%s\n%s", fmt.Sprintf(f, a...), strings.Join(w.log[max(0, len(w.log)-60):], "\n"))
+}
+
+// beat sends the heartbeats that are due.
+func (w *world) beat() {
+	if w.now.Before(w.beatAt) {
+		return
+	}
+	w.beatAt = w.now.Add(worldBeat)
+	for _, x := range w.nodes {
+		if !x.on {
+			continue
+		}
+		for _, p := range []Path{PathLink, PathSecond} {
+			m := x.tr.BuildFor(p, x.n.State(), w.now)
+			if o := x.other(); o.on && !w.cut[p][x.id-1] {
+				_ = o.tr.Receive(p, m, w.now)
+			}
+		}
+	}
+	for _, x := range w.nodes {
+		if p := x.tr.Peer(w.now); x.on && (p.OnLink || p.OnSecond) {
+			x.heard[x.key] = true
+		}
+	}
+}
+
+func (w *world) tick() {
+	w.now = w.now.Add(worldTick)
+	w.beat()
+	for _, i := range w.rng.Perm(2) {
+		if x := w.nodes[i]; x.on {
+			was := x.n.State().Role
+			_ = x.n.Step(context.Background())
+			if is := x.n.State().Role; is != was {
+				w.note("node %d is %s, was %s", x.id, roleName(is), roleName(was))
+				if is == Active && strings.Contains(x.n.failoverText, "a person said") {
+					w.taken++
+				}
+			}
+		}
+	}
+	// Two that hear each other and took the role in the same moment are settled by the terms within a round of heartbeats, as before this work. Two that do not hear
+	// each other stay two, and that is what must never be.
+	if w.nodes[0].vip.held && w.nodes[1].vip.held {
+		w.both += worldTick
+	} else {
+		w.both = 0
+	}
+	if w.both > 1500*time.Millisecond && !w.wrong && w.nodes[0].policy == HoldOnFenceFailure {
+		w.fail("two active nodes, and nobody said anything wrong")
+	}
+}
+
+func (w *world) run(d time.Duration) {
+	for end := w.now.Add(d); w.now.Before(end); {
+		w.tick()
+	}
+}
+
+// something happens to one of the nodes or to what is between them.
+func (w *world) something(liar bool) {
+	x := w.nodes[w.rng.Intn(2)]
+	switch w.rng.Intn(14) {
+	case 0:
+		if x.on {
+			x.powerOff()
+		}
+	case 1, 2:
+		if !x.on {
+			x.on = true
+			x.boot()
+		}
+	case 3:
+		p, i := w.rng.Intn(2), w.rng.Intn(2)
+		w.cut[p][i] = !w.cut[p][i]
+		w.note("cut %v", w.cut)
+	case 4:
+		all := w.rng.Intn(2) == 0
+		w.cut = [2][2]bool{{all, all}, {all, all}}
+		w.note("cut %v", w.cut)
+	case 5, 6:
+		x.gw = w.rng.Intn(4) != 0
+		w.note("node %d gateway %v", x.id, x.gw)
+	case 7:
+		x.bmc = w.rng.Intn(3) != 0
+		w.note("controller of node %d %v", x.id, x.bmc)
+	case 8:
+		if x.on { // the service is killed and comes back
+			x.boot()
+		}
+	case 9:
+		if w.rng.Intn(4) == 0 { // the key of one node is changed, and its service starts again
+			x.key = byte(w.rng.Intn(3)) //nolint:gosec // 0 to 2
+			w.note("node %d has key %d", x.id, x.key)
+			if x.on {
+				x.boot()
+			}
+		}
+	default: // a person takes over on x
+		if !x.on || (!liar && x.other().on) {
+			return
+		}
+		err := x.n.RequestTakeover()
+		w.note("a person takes over on node %d (the other is on: %v): %v", x.id, x.other().on, err)
+		if err == nil && x.other().on {
+			w.wrong = true
+		}
+	}
+}
+
+// heal puts everything right, and there is one active node soon after.
+func (w *world) heal() {
+	w.note("all is put right")
+	w.cut = [2][2]bool{}
+	for range 2 { // twice: a node that starts in the very moment in which the other one acts on its silence is powered off once more
+		for _, x := range w.nodes {
+			x.gw, x.bmc = true, true
+			if !x.on || x.key != 0 {
+				x.on, x.key = true, 0
+				x.boot()
+			}
+		}
+		w.run(30 * time.Second)
+	}
+	if a, b := w.nodes[0], w.nodes[1]; a.vip.held == b.vip.held || !a.on || !b.on || (a.n.State().Role == Active) == (b.n.State().Role == Active) {
+		w.fail("not one active node after all was put right: %+v %+v", a.n.State(), b.n.State())
+	}
+}
+
+// Whatever happens to a pair: no node powers off a peer that it never heard, there are never two active nodes that nobody lied for (with "hold"), and once all is put
+// right there is one.
+func TestWhateverHappensToAPairTheRulesHold(t *testing.T) {
+	seeds := int64(150)
+	if testing.Short() {
+		seeds = 30
+	}
+	orders, taken := 0, 0
+	for seed := int64(1); seed <= seeds; seed++ {
+		policy := HoldOnFenceFailure
+		if seed%5 == 0 {
+			policy = PromoteOnFenceFailure
+		}
+		w := newWorld(t, seed, policy, seed%4 != 0)
+		if seed%3 == 0 {
+			w.nodes[1].powerOff() // a pair of which only one node was ever started
+		}
+		for range 120 {
+			w.something(seed%7 == 0)
+			w.run(time.Duration(w.rng.Intn(16)) * worldTick * 2)
+		}
+		w.heal()
+		orders += w.orders
+		taken += w.taken
+	}
+	if t.Logf("%d power offs, %d takeovers by hand", orders, taken); orders < 50 || taken < 50 {
+		t.Error("the runs show little")
+	}
+}

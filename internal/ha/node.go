@@ -30,7 +30,7 @@ type Alarms interface {
 	Sync(managed []string, conds []alarm.Condition) error
 }
 
-var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending"}
+var haAlarmIDs = []string{"ha.peer.lost", "ha.path.lost", "ha.gateway.lost", "ha.failover", "ha.split.brain", "ha.fence.hold", "ha.fence.failed", "ha.release.failed", "ha.sessions.unwritable", "ha.standby.quiesced", "ha.active.quiesced", "ha.settings.pending", "ha.pair.unformed", "ha.heartbeat.refused"}
 
 const (
 	noticeFor      = 10 * time.Minute // how long a failover or a split brain stays an alarm after it happened (in memory: a restart forgets it)
@@ -52,7 +52,10 @@ type Node struct {
 	Alarms     Alarms
 	Fence      func(ctx context.Context) error // nil: no way to fence is configured
 	// Quiesced says whether an operator has quiesced this node (nil: never). A quiesced standby does not take over.
-	Quiesced    func() bool
+	Quiesced func() bool
+	// Memory remembers across restarts that the two nodes of this pair have heard each other: before that no peer is powered off (nil: it is known only while this
+	// process has heard the peer).
+	Memory      PairMemory
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
@@ -69,6 +72,9 @@ type Node struct {
 	maxTerm      uint64
 	handedOver   bool
 	peerHeard    bool
+	formed       bool // the two nodes have heard each other, in this process or an earlier one (Memory)
+	keepErr      string
+	keepAt       time.Time // that could not be written down: it is tried again after this
 	silent       bool
 	episode      uint64
 	episodes     uint64
@@ -106,6 +112,13 @@ type Node struct {
 	changeAt     time.Time // the last change of role this node made, and why
 	changeWhy    string
 
+	// taking over by hand (takeover.go; under mu)
+	tkAt     time.Time // when the statement that stands was made (zero: none)
+	tkFailed time.Time // when the last one ended without the role ...
+	tkWhy    string    // ... and why
+	tkOffer  bool      // the node waits for a person
+	refused  refusals
+
 	// the settings that wait for the service to start again (settings.go; under mu)
 	setRunLink, setRunSecond RuntimePath // the heartbeat addresses the service uses
 	setLoaded                string      // the ones the service runs on (empty: the file has not been read yet)
@@ -141,6 +154,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	n.start, n.role, n.gw, n.started = n.Now(), Standby, true, true
 	n.lastHeld = n.start
+	n.formed = n.Memory != nil && n.Memory.Formed()
 	n.publish(n.role, false)
 	return nil
 }
@@ -166,7 +180,8 @@ func (n *Node) input(now time.Time, p Peer) Input {
 	skipLink, skipSecond := n.switchSkips()
 	return Input{Role: n.role, Term: n.term, Peer: p, Gateway: n.gw, Settled: now.Sub(n.start) >= n.Dead, PeerHeard: n.peerHeard, HandedOver: n.handedOver,
 		HoldDown: !n.lastChange.IsZero() && now.Sub(n.lastChange) < n.HoldDownFor, GatewayRecent: now.Before(n.holdUntil), Grace: now.Sub(n.start) >= 2*n.Dead, Fence: n.fence, FenceFor: n.fenceFor,
-		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q}
+		Episode: n.episode, OnFenceFailure: n.Policy, ID: n.ID, PeerID: n.PeerID, Switchover: n.switchAsked(now), SkipLink: skipLink, SkipSecond: skipSecond, Quiesced: n.q,
+		Formed: n.formed, Takeover: n.takeoverDue(now)}
 }
 
 // switchoverWait is how long a request for a switchover stands: a standby that does not become ready in that time leaves it unanswered, and a later moment must
@@ -263,6 +278,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 			n.fence, n.fenceHeard, n.fenceFails, n.fenceCause = FenceNotTried, true, 0, ""
 		}
 		n.peerHeard, n.silent = true, false
+		n.nowFormed(now)
 		n.maxTerm = max(n.maxTerm, p.Term)
 		if n.handedOver && p.Role == Active && p.Term > n.handoverTerm {
 			n.handedOver = false
@@ -282,6 +298,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 			}
 		}
 	}
+	n.checkTakeover(now, seen)
 	return p, seen
 }
 
@@ -435,15 +452,16 @@ func (n *Node) Step(ctx context.Context) error {
 	if n.gw && !n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead {
 		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
 	}
-	if n.fenceDue(now) {
+	if n.fenceDue(now) || (n.fence == FenceFailed && !now.Before(n.fenceAgain) && n.takeoverDue(now)) { // a statement does not rest on a failure of long ago
 		n.fence = FenceNotTried
 	}
 	in := n.input(now, p)
 	act := Decide(in)
-	if act != FenceThenPromote && n.fence == FenceNotTried && n.fenceFails > 0 {
+	fencing := act == FenceThenPromote || act == AskThenPromote
+	if !fencing && n.fence == FenceNotTried && n.fenceFails > 0 {
 		n.fence = FenceFailed // not now (no gateway, quiesced): it stays a fence that failed
 	}
-	if act == FenceThenPromote {
+	if fencing {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -454,7 +472,15 @@ func (n *Node) Step(ctx context.Context) error {
 			n.Logf("osbc-ha: the status could not be written before the fence: %s", oneLine(err.Error()))
 		}
 		// the fence has its own limits and does not stop with the step
-		if err := n.Fence(withPowerOffCheck(context.WithoutCancel(ctx), n.powerOffCheck(n.listenFirst()))); errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
+		fctx := context.WithoutCancel(ctx)
+		if act == AskThenPromote {
+			fctx = withAskOnly(fctx)
+		} else {
+			fctx = withPowerOffCheck(fctx, n.powerOffCheck(n.listenFirst()))
+		}
+		if err := n.Fence(fctx); errors.Is(err, errPeerOn) {
+			n.endTakeover(n.Now(), fmt.Sprintf("the controller of node %d says that it is powered on: power it off first", n.PeerID))
+		} else if errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
 			// nothing failed: with "promote" a failed fence is followed by taking the role, which a peer that was just heard must not see
 			n.fence, n.fenceHeard = FenceNotTried, true
 			if n.Logf != nil {
@@ -472,6 +498,7 @@ func (n *Node) Step(ctx context.Context) error {
 			}
 		} else {
 			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceDone, 0, "", false
+			n.logf("osbc-ha: node %d is powered off: its controller confirms it", n.PeerID)
 		}
 		if err := ctx.Err(); err != nil {
 			n.publish(n.role, false) // stopped during the fence: nothing is taken, and the node says what it is
@@ -505,11 +532,16 @@ func (n *Node) Step(ctx context.Context) error {
 				why = "this node takes the role back: it handed over and the peer has lost the gateway too"
 			} else if seen {
 				why = "the peer is a standby and this node takes the role"
+			} else if n.fence != FenceDone && in.Takeover {
+				why = "the peer is silent and could not be fenced: a person said that it is powered off"
+			} else if n.fence == FenceDone && in.Takeover {
+				why = "a person said that the peer is powered off, and its controller confirms it"
 			} else if n.fence != FenceDone {
 				why = "the peer is silent and could not be fenced: the site chose to take over"
 			}
 			n.mu.Lock()
 			n.switchUntil, n.setAsk = time.Time{}, "" // a request is for the node that was active when it was made
+			n.tkAt, n.tkFailed, n.tkWhy = time.Time{}, time.Time{}, ""
 			n.mu.Unlock()
 			if in.HandedOver {
 				n.settingsFailed(n.setHanded, errSettingsNotTaken)
@@ -571,6 +603,9 @@ func (n *Node) Step(ctx context.Context) error {
 	if n.role == Active && seen && p.Role == Active {
 		n.splitAt = now
 	}
+	n.mu.Lock()
+	n.tkOffer = holding && !seen
+	n.mu.Unlock()
 	errs = append(errs, n.checkAddresses(ctx, now)...)
 	n.publish(n.role, in.Settled && n.gw && (!in.Quiesced || n.role == Active)) // an active node that is quiesced can still hand over;  before the alarms are synced: the status file says what the node is now, not what it was a step ago
 	if err := n.sync(now, p, seen, in.Settled, holding); err != nil {
@@ -660,8 +695,14 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	if n.fenceFails > 0 && n.silent && n.role != Active {
 		add("ha.fence.failed", fmt.Sprintf("node %d could not confirm that node %d is powered off", n.ID, n.PeerID))
 	}
-	if holding && !seen {
-		add("ha.fence.hold", fmt.Sprintf("node %d does not take over: node %d is silent and is not confirmed powered off (or there is no fence, or the site has not chosen what to do without one)", n.ID, n.PeerID))
+	if holding && !seen && (n.formed || n.Fence == nil) { // a pair that has not formed has an alarm of its own
+		add("ha.fence.hold", fmt.Sprintf("node %d does not take over by itself: node %d is silent and is not confirmed powered off (the fence failed, or there is none, and the site chose to hold). %s", n.ID, n.PeerID, n.byHand()))
+	}
+	if why := n.unformedAlarm(seen, settled); why != "" {
+		add("ha.pair.unformed", why)
+	}
+	if why := n.refusedAlarm(now); why != "" {
+		add("ha.heartbeat.refused", why)
 	}
 	if n.role == Active && n.q {
 		add("ha.active.quiesced", fmt.Sprintf("node %d is the active node and is quiesced: it refuses new calls, 911 included; resume it, or switch over to the standby", n.ID))

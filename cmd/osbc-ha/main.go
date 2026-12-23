@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -16,9 +17,11 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 )
 
@@ -27,6 +30,7 @@ const (
 	defaultRuntime = "/etc/osbc-ha-runtime/runtime.json"
 	defaultKey     = "/etc/osbc-ha/key"
 	defaultEpoch   = "/var/lib/osbc-ha/epoch"
+	defaultRecord  = "/var/lib/osbc-ha/peer-heard"
 	defaultStatus  = "/run/osbc-ha/status.json"
 	// the sockets of the replication: this program serves the first (the management service calls it), the management service serves the second
 	defaultOutSocket = "/run/osbc-ha-sync/sync.sock"
@@ -44,14 +48,20 @@ type env struct {
 	// uidOf is the user id of a user by name (os/user in the real program)
 	uidOf func(name string) (int, error)
 	serve func(ctx context.Context, rt ha.Runtime, w ha.Wiring) error
+	// for the takeover by hand
+	euid     func() int
+	stdin    io.Reader
+	takeover func(ctx context.Context, path string, uid int) error
+	status   func(path string, now time.Time, uid int) (ha.NodeStatus, []alarm.Condition, error)
+	sleep    func(time.Duration)
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, env{now: time.Now, serve: serve, uidOf: uidOf}))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, env{now: time.Now, serve: serve, uidOf: uidOf, euid: os.Geteuid, stdin: os.Stdin, takeover: ha.AskTakeover, status: ha.ReadNode, sleep: time.Sleep}))
 }
 
 func usage(stderr io.Writer) int {
-	_, _ = fmt.Fprintln(stderr, "usage: osbc-ha run [-runtime FILE] [-key FILE] [-epoch FILE] [-status FILE]\n       osbc-ha genkey FILE   (makes the key of a pair: copy it to the peer over a channel you trust)\n       osbc-ha session-password [-key FILE] [-out FILE]   (the password of the session database, for the installer)")
+	_, _ = fmt.Fprintln(stderr, "usage: osbc-ha run [-runtime FILE] [-key FILE] [-epoch FILE] [-status FILE]\n       osbc-ha genkey FILE   (makes the key of a pair: copy it to the peer over a channel you trust)\n       osbc-ha session-password [-key FILE] [-out FILE]   (the password of the session database, for the installer)\n       osbc-ha takeover [-confirm PHRASE]   (as root on a standby whose other node is powered off: this node becomes the active node)")
 	return 2
 }
 
@@ -94,11 +104,69 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		return 0
 	case "session-password":
 		return sessionPassword(args[1:], stdout, stderr)
+	case "takeover":
+		return takeover(args[1:], stdout, stderr, e)
 	case "run":
 		return runService(args[1:], stderr, e)
 	}
 	return usage(stderr)
 }
+
+// takeover is the taking over by hand on the host itself, for when the management service does not run (docs/OPERATIONS.md): it asks for the phrase, tells the
+// running service, and says what came of it.
+func takeover(args []string, stdout, stderr io.Writer, e env) int {
+	fs := flag.NewFlagSet("takeover", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	confirm := fs.String("confirm", "", "the phrase that says that the other node is powered off (asked for when it is left out)")
+	ctlSocket := fs.String("control-socket", defaultCtlSocket, "the socket of the running service")
+	statusPath := fs.String("status", defaultStatus, "the status file of the running service")
+	haUser := fs.String("ha-user", "osbc-ha", "the user of the running service")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	fail := func(format string, a ...any) int {
+		_, _ = fmt.Fprintf(stderr, "osbc-ha: "+format+"\n", a...)
+		return 1
+	}
+	if e.euid() != 0 {
+		return fail("the takeover is for root on the host; elsewhere use Maintenance, Take over by hand")
+	}
+	uid, err := e.uidOf(*haUser)
+	if err != nil || uid <= 0 || uid == 65534 {
+		return fail("the user %q of the running service is not known, or is not one that can be trusted", *haUser)
+	}
+	if *confirm == "" {
+		_, _ = fmt.Fprintf(stdout, "This node becomes the active node and takes the service addresses.\nIF THE OTHER NODE STILL RUNS, TWO NODES ARE ACTIVE AND CALLS FAIL, 911 CALLS TOO.\nPower the other node off first and make sure that it is off.\n\nType %s to go on: ", ha.TakeoverPhrase)
+		line, _ := bufio.NewReader(io.LimitReader(e.stdin, 200)).ReadString('\n')
+		*confirm = strings.TrimSpace(line)
+	}
+	if *confirm != ha.TakeoverPhrase {
+		return fail("not done: the phrase is %q", ha.TakeoverPhrase)
+	}
+	if err := e.takeover(context.Background(), *ctlSocket, uid); err != nil {
+		var refused *ha.SyncRefused
+		if errors.As(err, &refused) {
+			return fail("not done: %s", refused.Reason)
+		}
+		return fail("the running service did not take the request (is osbc-ha.service active?): %v", err)
+	}
+	_, _ = fmt.Fprintln(stdout, "Asked. This node listens for the other one once more, and then takes over...")
+	for end := e.now().Add(followFor); e.now().Before(end); e.sleep(time.Second) {
+		ns, _, err := e.status(*statusPath, e.now(), uid)
+		switch {
+		case err != nil: // being replaced, or not written yet
+		case ns.Role == "active":
+			_, _ = fmt.Fprintln(stdout, "This node is the active node now.")
+			return 0
+		case ns.Pair != nil && ns.Pair.Takeover != nil && ns.Pair.Takeover.State == "failed":
+			return fail("not done: %s", ns.Pair.Takeover.Reason)
+		}
+	}
+	return fail("this node is not the active node after %s: look at the alarms and at journalctl -u osbc-ha", followFor)
+}
+
+// followFor is longer than a statement stands (a dead time of a minute at most, and 90 s).
+const followFor = 3 * time.Minute
 
 // sessionPassword derives the password of the session database of the pair from the key and prints it, or with -out writes it (mode 0640, to the group of the
 // user: the installer, which is a member of that group and has no other way to read it, takes it from there). The key itself is read by this program alone.
@@ -168,6 +236,7 @@ func runService(args []string, stderr io.Writer, e env) int {
 	runtimePath := fs.String("runtime", defaultRuntime, "the runtime file")
 	keyPath := fs.String("key", defaultKey, "the key of the pair")
 	epochPath := fs.String("epoch", defaultEpoch, "the file of the last epoch")
+	recordPath := fs.String("pair-record", defaultRecord, "the file that remembers that the two nodes of the pair have heard each other")
 	statusPath := fs.String("status", defaultStatus, "the status file for the management service")
 	apiUser := fs.String("api-user", defaultAPIUser, "the user of the management service, which the replication relay serves (empty: no relay)")
 	outSocket := fs.String("out-socket", defaultOutSocket, "the socket this program serves for the management service")
@@ -197,7 +266,8 @@ func runService(args []string, stderr io.Writer, e env) int {
 		return fail(fmt.Errorf("the epoch file: %w", err))
 	}
 	logf := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) } // the lines say where they come from
-	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath}
+	w := ha.Wiring{Key: key, Epoch: epoch, Now: e.now, Alarms: status, Logf: logf, RuntimePath: *runtimePath, RecordPath: *recordPath}
+	w.Control = &ha.ControlSetup{UID: 0, Socket: *ctlSocket} // without a management service the takeover by root on the host still works
 	if *apiUser != "" {
 		// the replication is not what a node fails over by: a missing user is a line in the log, and the node runs without the relay
 		if uid, err := e.uidOf(*apiUser); err != nil {

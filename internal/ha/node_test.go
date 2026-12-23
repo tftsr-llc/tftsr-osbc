@@ -88,6 +88,23 @@ func (f *fakeAlarms) has(id string) bool {
 	return false
 }
 
+// fakeMemory is the record of the pair: the rigs are pairs that formed before, as the nodes of a site are.
+type fakeMemory struct {
+	formed bool
+	err    error
+	kept   int
+}
+
+func (m *fakeMemory) Formed() bool { return m.formed }
+func (m *fakeMemory) Why() string  { return "there is no record" }
+func (m *fakeMemory) Keep() error {
+	if m.err == nil {
+		m.formed = true
+		m.kept++
+	}
+	return m.err
+}
+
 type rig struct {
 	n     *Node
 	peers *fakePeers
@@ -103,7 +120,7 @@ func newRig(t *testing.T, id int) *rig {
 	r := &rig{peers: &fakePeers{}, al: &fakeAlarms{}, now: time.Unix(1000, 0), gw: true}
 	r.vip = &fakeVIP{log: &r.log}
 	r.n = &Node{ID: id, PeerID: 3 - id, Peers: r.peers, VIP: r.vip, Alarms: r.al, Dead: 3 * time.Second, HoldDownFor: 5 * time.Second,
-		Gateway: func(context.Context) bool { return r.gw }, Now: func() time.Time { return r.now }, Policy: HoldOnFenceFailure}
+		Gateway: func(context.Context) bool { return r.gw }, Now: func() time.Time { return r.now }, Policy: HoldOnFenceFailure, Memory: &fakeMemory{formed: true}}
 	if err := r.n.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

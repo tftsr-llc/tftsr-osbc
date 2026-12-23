@@ -13,7 +13,7 @@ func seen(role Role, term uint64) Peer {
 
 // sb is a settled standby that reaches the gateway, with the fence tried for the current loss of the peer as the case says.
 func sb(p Peer, f FenceState, pol FencePolicy) Input {
-	return Input{Role: Standby, Peer: p, Gateway: true, Settled: true, PeerHeard: true, Fence: f, FenceFor: 7, Episode: 7, OnFenceFailure: pol, ID: 1, PeerID: 2}
+	return Input{Role: Standby, Peer: p, Gateway: true, Settled: true, PeerHeard: true, Formed: true, Fence: f, FenceFor: 7, Episode: 7, OnFenceFailure: pol, ID: 1, PeerID: 2}
 }
 
 func ac(term uint64, p Peer, id, peerID int) Input {
@@ -52,17 +52,17 @@ func TestTheDecisionTable(t *testing.T) {
 		{"fence state not filled in, stale episode: waits, never fences", func() Input { i := sb(gone, FenceUnknown, HoldOnFenceFailure); i.FenceFor = 0; return i }(), Wait},
 		{"episode zero: a fence result is never trusted", func() Input { i := sb(gone, FenceDone, HoldOnFenceFailure); i.FenceFor, i.Episode = 0, 0; return i }(), Wait},
 		{"a node that passes Promoting back in with the fence done promotes", func() Input { i := sb(gone, FenceDone, HoldOnFenceFailure); i.Role = Promoting; return i }(), Promote},
-		{"never heard the peer since start, higher id: does not fence at once", func() Input {
+		{"heard before, but not since start, higher id: does not fence at once", func() Input {
 			i := sb(gone, FenceNotTried, HoldOnFenceFailure)
 			i.ID, i.PeerID, i.PeerHeard = 2, 1, false
 			return i
 		}(), Stay},
-		{"never heard the peer since start, higher id, after the grace: fences", func() Input {
+		{"heard before, but not since start, higher id, after the grace: fences", func() Input {
 			i := sb(gone, FenceNotTried, HoldOnFenceFailure)
 			i.ID, i.PeerID, i.PeerHeard, i.Grace = 2, 1, false, true
 			return i
 		}(), FenceThenPromote},
-		{"never heard the peer since start, lower id: fences at once", func() Input { i := sb(gone, FenceNotTried, HoldOnFenceFailure); i.PeerHeard = false; return i }(), FenceThenPromote},
+		{"heard before, but not since start, lower id: fences at once", func() Input { i := sb(gone, FenceNotTried, HoldOnFenceFailure); i.PeerHeard = false; return i }(), FenceThenPromote},
 		{"both standby, the heartbeat has no gateway field: the lower id still decides", func() Input {
 			i := sb(Peer{OnLink: true, OnSecond: true, Role: Standby}, FenceNotTried, HoldOnFenceFailure)
 			i.ID, i.PeerID = 2, 1
@@ -224,7 +224,7 @@ func TestNoInputBreaksTheRules(t *testing.T) {
 						for _, forEp := range []uint64{6, 7} {
 							for _, pol := range []FencePolicy{PolicyUnset, HoldOnFenceFailure, PromoteOnFenceFailure} {
 								for _, ids := range [][2]int{{1, 2}, {2, 1}, {1, 1}} {
-									in := Input{Role: r, Term: 5, Peer: p, Gateway: g, Settled: settled, PeerHeard: true, Fence: f, FenceFor: forEp, Episode: 7, OnFenceFailure: pol, ID: ids[0], PeerID: ids[1]}
+									in := Input{Role: r, Term: 5, Peer: p, Gateway: g, Settled: settled, PeerHeard: true, Formed: true, Fence: f, FenceFor: forEp, Episode: 7, OnFenceFailure: pol, ID: ids[0], PeerID: ids[1]}
 									a := Decide(in)
 									n++
 									if r != Active && (!g || !settled) && (a == Promote || a == FenceThenPromote) {
@@ -276,8 +276,8 @@ func TestTwoNodesThatSeeEachOtherNeverEndUpBothActive(t *testing.T) {
 						for _, gb := range []bool{true, false} {
 							for _, fa := range []FenceState{FenceNotTried, FenceDone, FenceFailed} {
 								for _, fb := range []FenceState{FenceNotTried, FenceDone, FenceFailed} {
-									a := Input{Role: ra, Term: 4, Gateway: ga, Settled: true, Fence: fa, FenceFor: 1, Episode: 1, OnFenceFailure: HoldOnFenceFailure, ID: 1, PeerID: 2}
-									b := Input{Role: rb, Term: 4, Gateway: gb, Settled: true, Fence: fb, FenceFor: 1, Episode: 1, OnFenceFailure: HoldOnFenceFailure, ID: 2, PeerID: 1}
+									a := Input{Role: ra, Term: 4, Gateway: ga, Settled: true, Formed: true, Fence: fa, FenceFor: 1, Episode: 1, OnFenceFailure: HoldOnFenceFailure, ID: 1, PeerID: 2}
+									b := Input{Role: rb, Term: 4, Gateway: gb, Settled: true, Formed: true, Fence: fb, FenceFor: 1, Episode: 1, OnFenceFailure: HoldOnFenceFailure, ID: 2, PeerID: 1}
 									if aSeesB {
 										a.Peer = Peer{OnLink: true, OnSecond: true, Role: rb, Term: b.Term, Gateway: gb}
 									}
@@ -300,7 +300,7 @@ func TestTwoNodesThatSeeEachOtherNeverEndUpBothActive(t *testing.T) {
 }
 
 func TestTheNamesOfTheActionsAreForTheLogs(t *testing.T) {
-	for a, want := range map[Action]string{Stay: "stay", Wait: "wait", Promote: "promote", Demote: "demote", FenceThenPromote: "fence-then-promote"} {
+	for a, want := range map[Action]string{Stay: "stay", Wait: "wait", Promote: "promote", Demote: "demote", FenceThenPromote: "fence-then-promote", AskThenPromote: "ask-then-promote"} {
 		if a.String() != want {
 			t.Errorf("%d: %s", a, a.String())
 		}

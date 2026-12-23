@@ -268,8 +268,18 @@ func checkPair(p *PairStatus) error {
 	default:
 		return bad("the switchover")
 	}
-	if c := p.LastChange; c != nil && (c.Time.IsZero() || len(c.Reason) > maxPairReason || strings.ContainsFunc(c.Reason, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })) {
+	if tk := p.Takeover; tk != nil {
+		if !slices.Contains([]string{"offered", "in_progress", "failed"}, tk.State) || (tk.State == "offered") != (tk.Since == nil) || (tk.State != "failed" && tk.Reason != "") || !plainReason(tk.Reason) {
+			return bad("the takeover")
+		}
+	}
+	if c := p.LastChange; c != nil && (c.Time.IsZero() || !plainReason(c.Reason)) {
 		return bad("the last change")
 	}
 	return nil
+}
+
+// plainReason says whether a reason is short and has nothing in it that a terminal or a page would act on.
+func plainReason(s string) bool {
+	return len(s) <= maxPairReason && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })
 }
