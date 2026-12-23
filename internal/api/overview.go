@@ -42,6 +42,9 @@ type HAView struct {
 	// Switchover is the operator's request to hand the role over: idle, in_progress or failed (idle too when the status is not known). Since is when it was
 	// asked, or when it ended without a hand-over.
 	Switchover *HASwitchover `json:"switchover,omitempty"`
+	// Takeover is there on a node that waits for a person to take over by hand (offered), while it does (in_progress), and for ten minutes after it ended without the
+	// role (failed, with the reason).
+	Takeover *HATakeover `json:"takeover,omitempty"`
 	// LastChange is the last change of role this node saw since its HA service started; absent when there was none.
 	LastChange *HAChange `json:"last_change,omitempty"`
 }
@@ -76,6 +79,13 @@ type HAPathView struct {
 type HAFence struct {
 	Configured bool   `json:"configured"`
 	Method     string `json:"method,omitempty"`
+}
+
+// HATakeover is the taking over by hand (docs/HA-REPLICATION.md).
+type HATakeover struct {
+	State  string     `json:"state"`
+	Since  *time.Time `json:"since,omitempty"`
+	Reason string     `json:"reason,omitempty"`
 }
 
 // HASwitchover is the state of the operator's request for a switchover.
@@ -238,6 +248,9 @@ func fillHA(out *OverviewResponse, in HAInfo) {
 			peer.State = "degraded"
 		}
 		h.Switchover = &HASwitchover{State: p.Switchover.State, Since: p.Switchover.Since}
+		if t := p.Takeover; t != nil {
+			h.Takeover = &HATakeover{State: t.State, Since: t.Since, Reason: t.Reason}
+		}
 		if c := p.LastChange; c != nil {
 			h.LastChange = &HAChange{Time: c.Time, Reason: c.Reason}
 		}
