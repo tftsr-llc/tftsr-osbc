@@ -241,8 +241,18 @@ func (f *RedfishFencer) Fence(ctx context.Context) error {
 		}
 		return s.PowerState, nil
 	}
-	if _, err := read(); err != nil {
+	now, err := read()
+	if err != nil {
 		return fmt.Errorf("ha: the identity of the Redfish system could not be confirmed: %w", err)
+	}
+	if askOnly(ctx) {
+		switch now {
+		case "Off":
+			return nil
+		case "": // the service does not say
+			return errors.New("ha: the Redfish system does not say its power state")
+		}
+		return errPeerOn // on, paused, or on its way up or down
 	}
 	pause := f.Pause
 	if pause == nil {

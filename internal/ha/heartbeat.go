@@ -120,6 +120,27 @@ type Tracker struct {
 	conflicts int
 	provedAt  time.Time // when a heartbeat of the epoch held last proved a round trip (arrival)
 	clock     time.Time // the latest time given: a clock that goes back is not believed
+	sign      sign
+}
+
+// sign is the last authentic heartbeat of the peer that was not seen before, whether or not it proves a round trip.
+type sign struct {
+	epoch, seq uint64
+	at         time.Time
+}
+
+// What a heartbeat is refused for, where the caller tells the reasons apart.
+var (
+	errNotAuthentic = errors.New("ha: the heartbeat is not authentic")
+	errOwnID        = errors.New("ha: a heartbeat with this node's own id")
+)
+
+// LastSign is when an authentic heartbeat of the peer last arrived on either path, also one that proves no round trip or whose state is not taken (zero: none
+// has). A peer that is heard one way only is not "seen", but it is powered on, and nobody may take over by hand from it.
+func (t *Tracker) LastSign() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sign.at
 }
 
 // clamp keeps the times the tracker uses from going back: a heartbeat proved at a time is not made alive again by a clock that stepped back. The caller gives
@@ -236,7 +257,7 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		return errors.New("ha: not a heartbeat")
 	}
 	if !hmac.Equal(t.mac(b[:MessageSize-32]), b[MessageSize-32:]) {
-		return errors.New("ha: the heartbeat is not authentic")
+		return errNotAuthentic
 	}
 	node, role, flags := int(b[1]), roleOf(b[2]), b[3]
 	if flags&(flagPathLink|flagPathSecond) != pathFlag(p) {
@@ -250,11 +271,15 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 	if node == t.id {
 		if epoch != t.epoch { // a heartbeat of this node itself, sent back, is not a second node
 			t.conflicts++
+			return errOwnID
 		}
-		return errors.New("ha: a heartbeat with this node's own id")
+		return errors.New("ha: a heartbeat of this node itself, sent back")
 	}
 	if node != 3-t.id {
 		return errors.New("ha: a heartbeat of an unknown node")
+	}
+	if epoch > t.sign.epoch || (epoch == t.sign.epoch && seq > t.sign.seq) { // a recording that is played again is no sign of life
+		t.sign = sign{epoch, seq, now}
 	}
 	// an echo of a heartbeat this node did not send (a number beyond its own, or one it no longer remembers) proves nothing
 	sentAt, known := t.sentAt(echoSeq)

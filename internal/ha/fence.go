@@ -278,6 +278,19 @@ func (f *Fencer) Fence(ctx context.Context) error {
 			}
 		}
 	}
+	if askOnly(ctx) {
+		out, err := do("chassis", "power", "status")
+		switch st := strings.TrimSpace(out); {
+		case err != nil:
+			return fmt.Errorf("ha: the power state of the peer could not be read: %w", err)
+		case st == "Chassis Power is off":
+			return nil
+		case st == "Chassis Power is on":
+			return errPeerOn
+		default:
+			return fmt.Errorf("ha: the power state of the peer is not one that is known: %q", st)
+		}
+	}
 	if err := beforePowerOff(ctx); err != nil {
 		return err
 	}
@@ -325,6 +338,21 @@ func beforePowerOff(ctx context.Context) error {
 	}
 	return nil
 }
+
+type askOnlyKey struct{}
+
+// errPeerOn is the answer of a fence that was asked only: the machine is the peer, and it is powered on.
+var errPeerOn = errors.New("ha: the controller of the peer says that it is powered on")
+
+// withAskOnly makes a fence read the identity and the power state of the peer and give no order: nil is a peer that is off, errPeerOn one that is on, anything
+// else says nothing about it. A fence that does not know the question is stopped before its order by the check that every fence makes.
+func withAskOnly(ctx context.Context) context.Context {
+	return withPowerOffCheck(context.WithValue(ctx, askOnlyKey{}, true), func(context.Context) error {
+		return errors.New("ha: this fence cannot be asked for the power state alone")
+	})
+}
+
+func askOnly(ctx context.Context) bool { v, _ := ctx.Value(askOnlyKey{}).(bool); return v }
 
 // FenceResult is what the arbiter is told of a fence: done only when the peer is confirmed off.
 func FenceResult(err error) FenceState {

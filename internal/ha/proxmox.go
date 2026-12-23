@@ -223,6 +223,17 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 	if err := identity(); err != nil {
 		return fmt.Errorf("ha: the identity of the Proxmox VM could not be confirmed: %w", err)
 	}
+	if askOnly(ctx) {
+		switch st, err := status(); {
+		case err != nil:
+			return fmt.Errorf("ha: the status of the Proxmox VM could not be read: %w", err)
+		case st == "stopped":
+			return nil
+		case st == "":
+			return errors.New("ha: the Proxmox VM has no status")
+		}
+		return errPeerOn
+	}
 	pause := f.Pause
 	if pause == nil {
 		pause = func(ctx context.Context) error {
