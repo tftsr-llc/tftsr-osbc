@@ -115,7 +115,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	for _, p := range problems {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade:", p)
 	}
-	if len(trusted) == 0 {
+	// the kept release is known by what it was accepted with, also when no key is left: a host that has to come back is not kept from it
+	if len(trusted) == 0 && verb != "repair" && verb != "recover" {
 		_, _ = fmt.Fprintln(stderr, "osbc-upgrade: no key this host trusts was found: nothing can be verified")
 		return 1
 	}
@@ -132,6 +133,9 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		goOnAlone()
 		env := h.newEnv(stateDir, 0, false)
 		again, err := upgrade.Repair(trusted, env)
+		if err != nil {
+			markDamaged("/")
+		}
 		if err == nil && again {
 			_, _ = fmt.Fprintln(stdout, "the packages are repaired, the host starts again")
 			_, err = env.Run("systemctl", "--no-block", "reboot")

@@ -51,9 +51,12 @@ func newEnvRig(t *testing.T) *rig {
 		}
 	}
 	for f, body := range map[string]string{
-		"usr/share/osbc/units-enabled":             "# a comment\nosbc-new.service\nosbc-once.service\nosbc-tick.timer\nosbc-look.path\nosbc-port.socket\nosbc-masked.timer\nchronyd.service\n",
-		"usr/lib/systemd/system/osbc-new.service":  "[Service]\nType=notify\n",
-		"usr/lib/systemd/system/osbc-once.service": "[Service]\nType=oneshot\n",
+		"usr/share/osbc/units-enabled":                 "# a comment\nosbc-new.service\nosbc-once.service\nosbc-tick.timer\nosbc-look.path\nosbc-port.socket\nosbc-masked.timer\nchronyd.service\n",
+		"usr/lib/systemd/system/osbc-new.service":      "[Service]\nType=notify\n",
+		"usr/lib/systemd/system/osbc-api.service":      "[Service]\n",
+		"usr/lib/systemd/system/osbc-firewall.service": "[Service]\nType=oneshot\n",
+		"usr/lib/systemd/system/osbc-lost.service":     "[Service]\n",
+		"usr/lib/systemd/system/osbc-once.service":     "[Service]\nType=oneshot\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(r.root, f)), 0o700); err != nil {
 			t.Fatal(err)
@@ -191,7 +194,7 @@ func TestTheConfigurationIsRenderedWithTheNewReleaseFromItsOwnBytesAndCheckedBef
 func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t *testing.T) {
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing
-	if err := r.env(false).Restart(); err != nil {
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	var restarts [][]string
@@ -207,12 +210,12 @@ func TestOnlyTheServicesOfTheSBCAreRestartedAndKamailioInACommandOfItsOwnLast(t 
 	r = newEnvRig(t)
 	r.errs["systemctl restart"] = errors.New("failed")
 	r.outs["systemctl list-units"] = listing
-	if err := r.env(false).Restart(); err == nil {
+	if err := r.env(false).Restart(upgrade.Services{}); err == nil {
 		t.Error("a restart that failed was taken")
 	}
 	r = newEnvRig(t)
 	r.errs["systemctl list-units"] = errors.New("no systemd")
-	if err := r.env(false).Restart(); err == nil || r.idx("systemctl restart") >= 0 {
+	if err := r.env(false).Restart(upgrade.Services{}); err == nil || r.idx("systemctl restart") >= 0 {
 		t.Errorf("services that cannot be listed: %v", err)
 	}
 }
@@ -221,7 +224,7 @@ func TestHealthIsTheServicesThatWereRestartedUpAndTheControlSocketAnswering(t *t
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing
 	e := r.env(false)
-	if err := e.Restart(); err != nil {
+	if err := e.Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Health(); err != nil {
@@ -423,7 +426,7 @@ func TestAnUpgradeGoesOnWithNobodyToReadItsOutput(t *testing.T) {
 func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	r := newEnvRig(t)
 	r.outs["systemctl list-units"] = listing
-	if err := r.env(false).Restart(); err != nil {
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	last := r.idx("systemctl restart kamailio.service")
@@ -448,7 +451,7 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	r.errs["systemctl restart osbc-tick"] = errors.New("failed")
 	r.errs["systemctl is-failed --quiet osbc-port"] = errors.New("not failed")
 	e := r.env(false)
-	if err := e.Restart(); err != nil || r.idx("systemctl restart osbc-look.path") < 0 || r.idx("systemctl start osbc-port.socket") < 0 {
+	if err := e.Restart(upgrade.Services{}); err != nil || r.idx("systemctl restart osbc-look.path") < 0 || r.idx("systemctl start osbc-port.socket") < 0 {
 		t.Errorf("%v %v", err, r.log)
 	}
 	if err := e.Health(); err != nil {
@@ -478,7 +481,7 @@ func TestAUnitThatOnlyTheOtherReleaseHasIsStoppedAndNotRestarted(t *testing.T) {
 	r.outs["systemctl list-units --type=service,"] = "osbc-upgrade-web.service not-found activating start osbc-upgrade-web.service\nosbc-old.service not-found active running osbc-old.service\nosbc-old.timer not-found active waiting osbc-old.timer\nosbc-api.service loaded active running The API\n"
 	r.outs["systemctl list-units --type=service "] = "osbc-api.service loaded active running The API\nosbc-old.service not-found active running osbc-old.service\n"
 	r.errs["systemctl stop"] = errors.New("it hangs") // said, and the node still comes back
-	if err := r.env(false).Restart(); err != nil {
+	if err := r.env(false).Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	if a, b := r.idx("systemctl stop osbc-old.service osbc-old.timer"), r.idx("systemctl restart osbc-api.service rtpengine.service"); a < 0 || b < a {
@@ -532,7 +535,7 @@ func TestAServiceThatKeepsRestartingIsNotHealthy(t *testing.T) {
 	r.outs["systemctl list-units"] = listing
 	r.looping = map[string]time.Duration{"osbc-api.service": 6 * time.Second}
 	e := r.env(false)
-	if err := e.Restart(); err != nil {
+	if err := e.Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Health(); err == nil || !strings.Contains(err.Error(), "again and again") {
@@ -560,7 +563,7 @@ func TestAHelperThatRestartedByItselfBeforeDecidesNothingAndIsSaid(t *testing.T)
 	r.looping = map[string]time.Duration{"osbc-msrp-setup.service": 6 * time.Second}
 	r.errs["systemctl restart osbc-msrp-setup.service"] = errors.New("it is broken")
 	e := r.env(false)
-	if err := e.Restart(); err != nil {
+	if err := e.Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	if r.idx("systemctl restart osbc-api.service osbc-ha.service rtpengine.service") < 0 || r.idx("systemctl restart osbc-msrp-setup.service") < 0 {
@@ -577,7 +580,7 @@ func TestAHelperThatRestartedByItselfBeforeDecidesNothingAndIsSaid(t *testing.T)
 	r.restarts = map[string]int{"osbc-api.service": 40}
 	r.looping = map[string]time.Duration{"osbc-api.service": 6 * time.Second}
 	e = r.env(false)
-	if err := e.Restart(); err != nil {
+	if err := e.Restart(upgrade.Services{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Health(); err == nil {
@@ -699,5 +702,80 @@ func TestReinstallTakesTheEmptiedSettingsAwayFirst(t *testing.T) {
 	}
 	if r.idx("env SYSTEMD_OFFLINE=1 rpm -U --force --nosignature /x/osbc-1.0.0-1.x86_64.rpm") < 0 {
 		t.Errorf("%v", r.log)
+	}
+}
+
+func TestRunningSaysWhatDecidesAndWhatOnlyHelps(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.restarts = map[string]int{"osbc-msrp-setup.service": 3, "osbc-api.service": 3}
+	got, err := r.env(false).Running()
+	if err != nil || strings.Join(got.Units, " ") != "osbc-api.service osbc-ha.service" || strings.Join(got.Helpers, " ") != "osbc-msrp-setup.service" {
+		t.Errorf("%+v %v", got, err)
+	}
+	r.errs["systemctl list-units"] = errors.New("no systemd")
+	if _, err := r.env(false).Running(); err == nil {
+		t.Error("services that cannot be listed")
+	}
+}
+
+// The new release's firewall did not load and its management service ended for good: neither is active when the way back begins, and both have to run after it.
+func TestWhatRanBeforeIsRestartedAlsoWhenItIsDownNow(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = "osbc-new.service loaded active running New\n"
+	e := r.env(false)
+	was := upgrade.Services{Units: []string{"osbc-api.service", "osbc-firewall.service", "osbc-gone.service", "../evil.service"}, Helpers: []string{"osbc-lost.service"}}
+	if err := e.Restart(was); err != nil {
+		t.Fatal(err)
+	}
+	first := "systemctl restart osbc-api.service osbc-firewall.service rtpengine.service"
+	if a, b := r.idx("systemctl reset-failed osbc-api.service osbc-firewall.service"), r.idx(first); a < 0 || b < a {
+		t.Errorf("%v", r.log)
+	}
+	for _, c := range []string{"systemctl restart osbc-lost.service", "systemctl restart osbc-new.service"} { // one that started since only helps
+		if r.idx(c) < 0 {
+			t.Errorf("%s: %v", c, r.log)
+		}
+	}
+	if err := e.Health(); err != nil || r.idx("systemctl is-active --quiet osbc-api.service osbc-firewall.service rtpengine.service kamailio.service") < 0 {
+		t.Errorf("%v %v", err, r.log)
+	}
+}
+
+// While files are damaged and could not be repaired the services of the calls do not start: the rules of the firewall may be among what is damaged.
+func TestTheCallServicesStayDownWhileARepairFailed(t *testing.T) {
+	r := newEnvRig(t)
+	if err := os.MkdirAll(filepath.Join(r.root, "usr/libexec"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.root, "run"), 0o755); err != nil { //nolint:gosec // a test tree
+		t.Fatal(err)
+	}
+	e := r.env(false)
+	if err := e.Rescue(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"kamailio", "rtpengine"} {
+		b, err := os.ReadFile(filepath.Join(r.root, "etc/systemd/system", u+".service.d/osbc-upgrade-rescue.conf")) //nolint:gosec // a test tree
+		if err != nil || !strings.Contains(string(b), "ExecCondition=/usr/bin/test ! -e /"+damagedMark+"\n") {
+			t.Errorf("%s: %q %v", u, b, err)
+		}
+	}
+	mark := filepath.Join(r.root, damagedMark)
+	markDamaged(r.root)
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Settle(); err != nil { // the packages are whole again
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("the services cannot start after the recovery")
+	}
+	if err := e.Rescue(false); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.root, "etc/systemd/system/*.service.d/*")); len(left) != 0 {
+		t.Errorf("left: %v", left)
 	}
 }

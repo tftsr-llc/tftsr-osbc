@@ -154,6 +154,7 @@ func newEnv(o options) upgrade.Env {
 		if _, err := o.Run("osbc-settle"); err != nil {
 			return errors.New("the ownership, the folders or the units could not be put right")
 		}
+		clearDamaged(o.Root) // the packages are whole again: the services of the calls may start
 		// the packages were changed with systemd told nothing: without this everything comes up again with the units and drop-ins of the other release
 		if _, err := o.Run("systemctl", "daemon-reload"); err != nil {
 			return errors.New("systemd did not read the units again")
@@ -162,7 +163,8 @@ func newEnv(o options) upgrade.Env {
 	}
 	var restarted []string // the services this run restarted: they are the ones whose health says the upgrade worked
 	var helpers []string   // the services and sockets it started at the end
-	env.Restart = func() error {
+	env.Running = func() (upgrade.Services, error) { return running(o) }
+	env.Restart = func(was upgrade.Services) error {
 		// a unit that only the other release has still runs, with no file any more: it cannot be restarted, and would fail the restart of all the others
 		gone, err := goneUnits(o)
 		if err != nil {
@@ -173,23 +175,33 @@ func newEnv(o options) upgrade.Env {
 				env.Audit("units-not-stopped", "units="+strings.Join(gone, ","))
 			}
 		}
-		units, err := activeUnits(o)
+		now, err := running(o)
 		if err != nil {
 			return err
 		}
-		units = slices.DeleteFunc(units, func(u string) bool { return slices.Contains(gone, u) })
-		shaky, err := restartCounts(o, units) // before the restart, which sets the counts to 0
-		if err != nil {
-			return err
+		// what ran before the upgrade has to run after it, also when the other release broke it meanwhile; what was started since only helps
+		has := func(u string) bool {
+			_, err := os.Lstat(filepath.Join(o.Root, "usr/lib/systemd/system", u))
+			return unitRE.MatchString(u) && !notRestarted[u] && err == nil
 		}
 		restarted, helpers = nil, nil
-		for _, u := range units {
-			if shaky[u] > 0 && !core[u] {
-				helpers = append(helpers, u)
-			} else {
+		if len(was.Units) == 0 {
+			restarted = now.Units
+		}
+		for _, u := range was.Units {
+			if has(u) {
 				restarted = append(restarted, u)
 			}
 		}
+		for _, u := range slices.Concat(was.Helpers, now.Units, now.Helpers) {
+			if !slices.Contains(restarted, u) && !slices.Contains(helpers, u) && (has(u) || !slices.Contains(was.Helpers, u)) {
+				helpers = append(helpers, u)
+			}
+		}
+		restarted = slices.DeleteFunc(restarted, func(u string) bool { return slices.Contains(gone, u) })
+		helpers = slices.DeleteFunc(helpers, func(u string) bool { return slices.Contains(gone, u) })
+		// one that failed too often is not started again until this is forgotten
+		_, _ = o.Run("systemctl", slices.Concat([]string{"reset-failed"}, restarted, []string{"rtpengine.service", "kamailio.service"})...)
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
 		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
@@ -302,6 +314,27 @@ func enabledUnits(o options) (again, start []string, err error) {
 // activeUnits are the services of the SBC that run now (the one-shot setup units too: they apply the new binaries), in the order systemd lists them.
 func activeUnits(o options) ([]string, error) {
 	return listUnits(o, "active")
+}
+
+// running are the services of ours that run now. One that systemd had to start again by itself could not stay up: it only helps, unless it is one of the core.
+func running(o options) (upgrade.Services, error) {
+	units, err := activeUnits(o)
+	if err != nil {
+		return upgrade.Services{}, err
+	}
+	counts, err := restartCounts(o, units) // a restart on request sets them to 0
+	if err != nil {
+		return upgrade.Services{}, err
+	}
+	var s upgrade.Services
+	for _, u := range units {
+		if counts[u] > 0 && !core[u] {
+			s.Helpers = append(s.Helpers, u)
+		} else {
+			s.Units = append(s.Units, u)
+		}
+	}
+	return s, nil
 }
 
 // goneUnits are the units of ours that run and have no unit file any more.

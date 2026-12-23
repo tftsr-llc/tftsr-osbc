@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -606,8 +607,41 @@ func TestInstallFilesWritesWhatAnApplyWritesAndRestartsNothing(t *testing.T) {
 	if code, err := deploy.ReadMaintenance(root); err != nil || code != 503 {
 		t.Errorf("the quiesce of the upgrade was lifted: %d %v", code, err)
 	}
+	// a restart of the session database empties it: the calls that are up now would lose their media at a switchover, and whoever upgrades has to know
+	a.HAService = func(_ context.Context, what string) error { ha = append(ha, what); return nil }
+	if err := os.MkdirAll(filepath.Join(root, "etc/valkey"), 0o755); err != nil { //nolint:gosec // like the image's
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, databaseMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	said := captureStderr(t, func() {
+		if err := a.InstallFiles(c); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Contains(ha, "database-restart") || !strings.Contains(said, "before a switchover") {
+		t.Errorf("%v %q", ha, said)
+	}
 	a.Entitlements = nil
 	if err := a.InstallFiles(c); !errors.Is(err, render.ErrNotLicensed) {
 		t.Errorf("without a license: %v", err)
 	}
+}
+
+func captureStderr(t *testing.T, do func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+	do()
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

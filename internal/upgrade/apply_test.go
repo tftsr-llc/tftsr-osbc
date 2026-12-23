@@ -34,6 +34,7 @@ type host struct {
 	skip                          string // a package that a transaction leaves alone (an exclude in dnf.conf)
 	rescue, damaged, stillDamaged bool
 	reinstalled                   []string
+	asked                         []Services
 	crashAt                       string // a command at which the host loses power
 	frozen                        bool
 }
@@ -211,7 +212,15 @@ func (h *host) env() Env {
 			h.damaged = h.stillDamaged
 			return h.fail["reinstall"]
 		},
-		Restart: func() error { h.note("restart"); return h.fail["restart"] },
+		Running: func() (Services, error) {
+			h.note("running")
+			return Services{Units: []string{"osbc-api.service", "osbc-firewall.service"}, Helpers: []string{"osbc-lost.service"}}, h.fail["running"]
+		},
+		Restart: func(was Services) error {
+			h.note("restart")
+			h.asked = append(h.asked, was)
+			return h.fail["restart"]
+		},
 		Health: func() error {
 			h.note("health")
 			if h.crashAt == "health" {
@@ -853,7 +862,17 @@ func TestRepairNeverStartsTheHostAgainForNothing(t *testing.T) {
 		"still damaged":     func(h *host) { h.stillDamaged = true },
 		"not reinstalled":   func(h *host) { h.fail["reinstall"] = errors.New("no") },
 		"cannot be checked": func(h *host) { h.fail["damaged"] = errors.New("no") },
-		"no kept release":   func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) },
+		"three times before": func(h *host) {
+			j, err := readJournal(h.stage)
+			if err != nil {
+				panic(err)
+			}
+			j.Repairs = maxRepairs
+			if err := writeJournal(h.stage, j); err != nil {
+				panic(err)
+			}
+		},
+		"no kept release": func(h *host) { _ = os.RemoveAll(filepath.Join(h.stage, "previous")) },
 	} {
 		h := lostWrites(t)
 		set(h)
@@ -861,4 +880,71 @@ func TestRepairNeverStartsTheHostAgainForNothing(t *testing.T) {
 			t.Errorf("%s: again %v, %v (it would start again and again)", name, again, err)
 		}
 	}
+}
+
+// A service that the new release broke is not running when the way back begins: what has to run is what ran before the packages were touched.
+func TestTheWayBackStartsWhatRanBeforeTheUpgrade(t *testing.T) {
+	check := func(name string, h *host) {
+		t.Helper()
+		if len(h.asked) == 0 {
+			t.Fatalf("%s: nothing was restarted", name)
+		}
+		for _, s := range h.asked {
+			if strings.Join(s.Units, " ") != "osbc-api.service osbc-firewall.service" || strings.Join(s.Helpers, " ") != "osbc-lost.service" {
+				t.Errorf("%s: %+v", name, s)
+			}
+		}
+	}
+	h := newHost(t)
+	h.healthy = []bool{false, true}
+	if err := h.apply(); err == nil || len(h.asked) != 2 || h.idx("running") > h.idx("dnf upgrade") {
+		t.Errorf("%v %v", err, h.log)
+	}
+	check("rollback", h)
+	h = newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.healthy = []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil {
+		t.Fatal(err)
+	}
+	check("after a power loss", h)
+	h = newHost(t)
+	h.fail["running"] = errors.New("no systemd")
+	if err := h.apply(); err == nil || h.idx("dnf") >= 0 || h.resumed != 1 {
+		t.Errorf("not known what runs: %v %v", err, h.log)
+	}
+}
+
+// The record of the packages can say the kept release while the files are empty: a transaction then does nothing, and the versions are right.
+func TestTheWayBackNeverTakesCallsOnDamagedFiles(t *testing.T) {
+	h := newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.damaged, h.healthy = true, []bool{true}
+	if err := Recover(h.keys(), h.env()); err != nil || len(h.reinstalled) != len(Packages) || h.idx("settle") < h.idx("reinstall") {
+		t.Errorf("%v %v", err, h.log)
+	}
+	h = newHost(t)
+	if !h.applyCrashing("dnf upgrade") {
+		t.Fatal("no crash")
+	}
+	h.damaged, h.stillDamaged = true, true
+	if err := Recover(h.keys(), h.env()); err == nil || h.resumed != 0 || h.idx("restart") >= 0 {
+		t.Errorf("%v resumed %d", err, h.resumed)
+	}
+}
+
+func TestEveryRepairIsCountedBeforeItIsMade(t *testing.T) {
+	h := lostWrites(t)
+	env := h.env()
+	env.Reinstall = func([]string) error {
+		if j, err := readJournal(h.stage); err != nil || j.Repairs != 1 || len(j.Services.Units) == 0 {
+			t.Errorf("%+v %v", j, err)
+		}
+		return nil
+	}
+	_, _ = Repair(h.keys(), env)
 }

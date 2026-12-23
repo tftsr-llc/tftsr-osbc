@@ -21,6 +21,29 @@ const (
 	rescueLink    = "etc/systemd/system/multi-user.target.wants/osbc-upgrade-rescue.service"
 )
 
+// damagedMark is there while files of the packages are damaged and could not be repaired (it is gone with the next boot, which looks again). The services of the calls
+// do not start then: what loads the firewall, and what keeps them from starting without it, may be among those files.
+const damagedMark = "run/osbc-upgrade-damaged"
+
+const guardText = `# Written by osbc-upgrade before it changed the packages, and taken away when it ended.
+[Service]
+ExecCondition=/usr/bin/test ! -e /` + damagedMark + `
+`
+
+func guards(root string) []string {
+	var out []string
+	for _, u := range []string{"kamailio", "rtpengine"} {
+		out = append(out, filepath.Join(root, "etc/systemd/system", u+".service.d/osbc-upgrade-rescue.conf"))
+	}
+	return out
+}
+
+func markDamaged(root string) {
+	_ = os.WriteFile(filepath.Join(root, damagedMark), nil, 0o644) //nolint:gosec // whether it is there is all there is to it
+}
+
+func clearDamaged(root string) { _ = os.Remove(filepath.Join(root, damagedMark)) }
+
 const rescueText = `# Written by osbc-upgrade before it changed the packages, and taken away when it ended. In no package: those may be what is damaged.
 [Unit]
 Description=OSBC repair of the packages after a power loss in an upgrade
@@ -46,10 +69,13 @@ func rescue(root string, on bool) error {
 	prog, unit, link := filepath.Join(root, rescueProgram), filepath.Join(root, rescueUnit), filepath.Join(root, rescueLink)
 	if !on {
 		var errs []error
-		for _, p := range []string{link, unit, prog} {
+		for _, p := range append(guards(root), link, unit, prog) {
 			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, err)
 			}
+		}
+		for _, p := range guards(root) {
+			_ = os.Remove(filepath.Dir(p)) // only when nothing else is in it
 		}
 		return errors.Join(errs...)
 	}
@@ -69,6 +95,14 @@ func rescue(root string, on bool) error {
 	}
 	if err := putDurable(unit, strings.NewReader(rescueText), 0o644); err != nil {
 		return err
+	}
+	for _, p := range guards(root) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil { //nolint:gosec // a folder of systemd
+			return err
+		}
+		if err := putDurable(p, strings.NewReader(guardText), 0o644); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil { //nolint:gosec // a folder of systemd
 		return err
@@ -168,7 +202,14 @@ func reinstall(o options, rpms []string) error {
 // repairSteps gives the environment what Repair and the steps around the packages need.
 func repairSteps(o options, env *upgrade.Env) {
 	env.Sync = syncAll
-	env.Rescue = func(on bool) error { return rescue(o.Root, on) }
+	env.Rescue = func(on bool) error {
+		err := rescue(o.Root, on)
+		if !on { // systemd still knows the unit and the drop-ins
+			_, rerr := o.Run("systemctl", "daemon-reload")
+			err = errors.Join(err, rerr)
+		}
+		return err
+	}
 	env.Damaged = func() (bool, error) { d, _, err := verifyPackages(o); return d, err }
 	env.Reinstall = func(rpms []string) error { return reinstall(o, rpms) }
 }
