@@ -4,7 +4,7 @@
 import { h, table } from './dom.js';
 import { overviewBox } from './overview.js';
 import { refreshNow } from './pair.js';
-import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
+import { activeAlarms, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, upgradeReadiness, UPGRADE_STEPS, QUIESCE_CODES, FORCE_PHRASE, validCallId, maintenanceText, plain, listOf, errorText, formatTime, switchoverPlan, switchoverProgress, takeoverPlan, takeoverProgress, TAKEOVER_PHRASE, quiesceHelp, peerQuiescePlan, recordingsPlace, recordingsWhy } from './lib.js';
 
 const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
 const has = (ctx, perm) => listOf(ctx.state.me.permissions).includes(perm);
@@ -50,6 +50,44 @@ async function followSwitchover(ctx, plan, box, here) {
     if (Date.now() - t0 > 60000) { box.replaceChildren(notice('error', 'The pair has not switched over after a minute. It is as it was, or still moving: look at the pair panel above and at the alarms.')); return; }
     box.replaceChildren(notice('good', p.text));
   }
+}
+
+// Taking over by hand, on a node that waits because the other one is silent (docs/HA-REPLICATION.md): the person types that the other node is powered off, and the
+// panel follows what comes of it. Nothing is drawn on a node that does not wait.
+function takeoverSection(ctx, ha, body) {
+  const plan = takeoverPlan(ha);
+  if (!plan) return;
+  const box = h('div', plan.running ? notice('good', takeoverProgress(plan, null).text) : plan.last ? notice('error', plan.last) : null);
+  const phrase = h('input', { type: 'text', id: 'tkp', autocomplete: 'off', spellcheck: 'false' });
+  const go = h('button', {
+    type: 'button', class: 'danger', on: {
+      click: async () => {
+        if (phrase.value !== TAKEOVER_PHRASE) { box.replaceChildren(notice('error', `Type ${TAKEOVER_PHRASE} exactly to take over.`)); return; }
+        if (inflight) return;
+        inflight = true;
+        go.disabled = true;
+        const here = stillHere(ctx);
+        let a = null;
+        try { a = await ctx.api('POST', '/v1/ha/takeover', {}, { confirm: phrase.value }); } catch { /* said below */ }
+        inflight = false;
+        if (!here()) return;
+        if (!a || !okStatus(a)) { go.disabled = false; box.replaceChildren(notice('error', a ? errorText(a.status, a.body) : 'The request could not be made.')); return; }
+        for (const t0 = Date.now(); Date.now() - t0 < 180000;) {
+          box.replaceChildren(notice('good', takeoverProgress(plan, null).text));
+          await new Promise(r => setTimeout(r, 2000));
+          if (!here()) return;
+          const r = await refreshNow(ctx);
+          if (!here()) return;
+          const p = takeoverProgress(plan, r && r.body);
+          if (p.done) { box.replaceChildren(notice(p.level, p.text)); go.disabled = p.level === 'good'; return; }
+        }
+        go.disabled = false;
+        box.replaceChildren(notice('error', 'This node is not the active node after three minutes: look at the alarms.'));
+      },
+    },
+  }, 'Take over by hand');
+  body.push(h('h2', null, 'Take over by hand'), h('p', null, plan.intro), h('p', { class: 'notice warn', role: 'status' }, plan.warning),
+    h('div', { class: 'toolbar' }, h('label', { for: 'tkp' }, `Type ${TAKEOVER_PHRASE} to allow it`), phrase, go), box);
 }
 
 // The active node of a pair asks its standby to quiesce or resume (the address of the pair is always the active node's, which is never quiesced itself): the standby
@@ -151,6 +189,7 @@ export async function maintenanceView(ctx) {
       if (help.kind === 'active') peerSection(ctx, ha, help, body, msg);
     }
   }
+  if (manage) takeoverSection(ctx, ha, body);
   if (manage) {
     // from either node: on the active node the role goes to the standby, on the standby the pair is asked to hand it to this node
     const plan = ov && ov.body && typeof ov.body === 'object' ? switchoverPlan(ha) : { available: true, target: null, intro: 'Ask the pair to switch over: the active node hands the role to its standby (from the standby, the pair hands it to this node). Calls and media are not kept yet (docs/MAINTENANCE.md).', button: 'Switch over…', confirm: 'Switch the pair over now? Calls that are up are not kept.' };

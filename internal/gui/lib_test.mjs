@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
+import { takeoverPlan, takeoverProgress, TAKEOVER_PHRASE, freezeNote, LIFT_PHRASE, traceLadder, traceProblem, traceStatus, traceLeftOut, cutAtLine, parseMetrics, formatMetric, upgradeReadiness, UPGRADE_STEPS, plain, maintenanceText, QUIESCE_CODES, FORCE_PHRASE, validCallId, filterRecords, ROLES, detailText, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, startValue, newItem, placeholderOf, isOpen, toggleOpen, overviewDiagram, bytesToBase64, chunkRanges, applyPhrase, upgradeStatusText, formatBytes, validSha256, activeAlarms, ssoReasonText, parseSsoHash, roleMapToText, textToRoleMap, splitWords, loginProviders, callbackUrl, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, parentChoices, nicChoices, CHANNEL_TYPES, channelFields, newChannel, cleanChannel, channelFileName, channelFileState, peerStateLevel, pairStrip, nodeLines, pairEvents, quiesceStatus, ageText, listedPath, fenceKeys, pruneFence, FENCE_METHODS, hostIdentity, switchoverPlan, switchoverProgress, quiesceHelp, recordingsPlace, recordingsWhy, tokenise, fuzzyScore, buildIndex, search, pathToTarget, deepestPresent, SEARCH_MAX, bmcNetworkRead, referenceField, referenceNames, referenceOptions, peerQuiescePlan, cdrCause, CDR_CAUSES, cdrDirection, cdrDuration, cdrQuery, cdrExportName, cdrTrunkOf, cursorPush, cursorPop, cdrRows, cdrNote, CDR_RANGES } from './assets/ui/lib.js';
 import { niceTicks, scaleLinear, yDomain, linePath, downsample, nearestIndex, formatValue, timeTicks, timeLabel, seriesStats, cleanHistory, seriesStyle, markerPath, HISTORY_RANGES, pickRange, chartMode, HISTORY_UNITS, demoNotice, demoLineX, demoLabelX, DEMO_LABEL, measuredOnly } from './assets/ui/lib.js';
 import { grafanaOrigin, grafanaBase, grafanaFrameUrl, grafanaTheme, cleanDashboards, pickDashboard, scrapeJob, hostForScrape, METRICS_TABS, GRAFANA_SETUP, grafanaSameOrigin, frameSrcOk } from './assets/ui/lib.js';
 
@@ -923,6 +923,29 @@ test('the result of a switchover is read from the overview, not from the alarms'
   assert.equal(failed.level, 'error');
   assert.equal(switchoverProgress(act, null).done, false);
   assert.equal(switchoverProgress(act, o(HA({ role: 'active', node_id: 1, switchover: { state: 'in_progress' } }))).done, false);
+});
+
+test('taking over by hand is offered only on a node that waits for a person, and says what a wrong statement does', () => {
+  assert.equal(TAKEOVER_PHRASE, 'THE OTHER NODE IS POWERED OFF');
+  for (const none of [undefined, null, { configured: false }, HA(), HA({ role: 'standby' }), HA({ role: 'active', takeover: { state: 'offered' } })]) assert.equal(takeoverPlan(none), null);
+  const p = takeoverPlan(HA({ role: 'standby', node_id: 2, takeover: { state: 'offered' } }));
+  assert.match(p.intro, /Node 1 is silent.*power it off.*make Node 2 the active node/);
+  assert.match(p.warning, /two nodes are active.*911/);
+  assert.equal(p.last, '');
+  assert.equal(p.running, false);
+  assert.equal(takeoverPlan(HA({ role: 'promoting', takeover: { state: 'in_progress' } })).running, true);
+  assert.match(takeoverPlan(HA({ role: 'standby', takeover: { state: 'failed', reason: 'node 1 was heard' } })).last, /did not happen: node 1 was heard/);
+  assert.ok(pairStrip(HA({ role: 'standby', takeover: { state: 'offered' } }), 'x').flags.some(f => /by hand/.test(f.text) && f.level === 'bad'));
+
+  const o = ha => ({ ha });
+  assert.equal(takeoverProgress(p, null).done, false);
+  assert.equal(takeoverProgress(p, o(HA({ role: 'standby', takeover: { state: 'in_progress' } }))).done, false);
+  const done = takeoverProgress(p, o(HA({ role: 'active', node_id: 2 })));
+  assert.equal(done.level, 'good');
+  assert.match(done.text, /Node 2 is the active node now.*Node 1/);
+  const no = takeoverProgress(p, o(HA({ role: 'standby', takeover: { state: 'failed', reason: 'node 1 was heard' } })));
+  assert.equal(no.level, 'error');
+  assert.match(no.text, /did not take over: node 1 was heard/);
 });
 
 test('maintenance says what a quiesce can do on each node of a pair', () => {

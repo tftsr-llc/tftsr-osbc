@@ -863,6 +863,9 @@ export function pairStrip(ha, origin) {
   const sw = isObj(ha.switchover) ? ha.switchover.state : '';
   if (sw === 'in_progress') flag('warn', 'switchover in progress');
   else if (sw === 'failed') flag('bad', 'switchover failed');
+  const tk = isObj(ha.takeover) ? ha.takeover.state : '';
+  if (tk === 'offered' || tk === 'failed') flag('bad', 'waits for a person to take over by hand');
+  else if (tk === 'in_progress') flag('warn', 'takes over by hand');
   if (isObj(ha.fence) && ha.fence.configured === false) flag('warn', 'no fence');
   const t = termOf(ha);
   const text = `${nodeName(ha)}${nodeName(ha) === 'This node' ? '' : ' of 2'} · ${role === 'UNKNOWN' ? 'ROLE UNKNOWN' : role}${t === null ? '' : ` (term ${t})`} · peer: ${lowerRole(peer.role)}, ${pstate}`;
@@ -899,7 +902,7 @@ export function nodeLines(ha, calls) {
   let fence = 'fence: not reported';
   if (f && f.configured === true) fence = `Fence configured${plain(f.method, 40) ? `: ${plain(f.method, 40)}` : ''}.`;
   else if (f && f.configured === false) {
-    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until an operator acts).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
+    fence = h0.on_fence_failure === 'hold' ? 'No fence: on failure the standby will hold (it stays standby until a person takes over by hand).' : h0.on_fence_failure === 'promote' ? 'No fence: on failure the standby will promote itself, without knowing the other node is down.' : 'No fence is configured; what the standby does on failure is not reported.';
   }
   const lc = isObj(h0.last_change) ? h0.last_change : null;
   const lcTime = lc && typeof lc.time === 'string' && formatTime(lc.time) !== '—' ? formatTime(lc.time) : '';
@@ -960,6 +963,30 @@ export function switchoverProgress(plan, o) {
   if (now === plan.target) return { done: true, level: 'good', text: `The pair switched over: ${plan.me} is now the ${plan.target === 'active' ? 'active node' : 'standby'}${plan.target === 'active' ? `, ${plan.other} the standby` : `, ${plan.other} the active node`}.` };
   if (sw === 'failed') return { done: true, level: 'error', text: 'The switchover did not happen: the standby did not take the role in time. The pair is as it was; look at the alarms.' };
   return { done: false, level: 'info', text: sw === 'in_progress' ? 'The switchover is in progress…' : 'Asked. Waiting for the pair to switch over…' };
+}
+
+// ---- taking over by hand: this node waits because the other one is silent, and a person says that it is powered off
+
+export const TAKEOVER_PHRASE = 'THE OTHER NODE IS POWERED OFF';
+
+// What the Maintenance page offers: null when this node does not wait for a person (the usual case).
+export function takeoverPlan(ha) {
+  if (!isObj(ha) || ha.configured !== true || !isObj(ha.takeover) || roleWord(ha.role) === 'ACTIVE') return null;
+  const me = nodeName(ha), other = otherName(ha), tk = ha.takeover;
+  return {
+    me, other, running: tk.state === 'in_progress',
+    intro: `${other} is silent, and ${me} does not take over by itself: nothing confirms that ${other} is off. If ${other} is dead, power it off, go and see that it is off, and then make ${me} the active node here.`,
+    warning: `If ${other} still runs, two nodes are active at once and calls fail, 911 CALLS TOO. A node that is only silent may still run: a cut cable looks the same from here.`,
+    last: tk.state === 'failed' ? `The last takeover did not happen: ${plain(tk.reason, 300) || 'the reason is not known'}.` : '',
+  };
+}
+
+// How a takeover that was asked ends, read from the answers of /v1/overview.
+export function takeoverProgress(plan, o) {
+  const ha = isObj(o) && isObj(o.ha) && o.ha.configured === true ? o.ha : null;
+  if (ha && roleWord(ha.role) === 'ACTIVE') return { done: true, level: 'good', text: `${plan.me} is the active node now. Keep ${plan.other} off until it is repaired; when it comes back it joins as the standby.` };
+  if (ha && isObj(ha.takeover) && ha.takeover.state === 'failed') return { done: true, level: 'error', text: `${plan.me} did not take over: ${plain(ha.takeover.reason, 300) || 'the reason is not known'}.` };
+  return { done: false, level: 'info', text: `Asked. ${plan.me} listens for ${plan.other} once more, and then takes over…` };
 }
 
 // What Maintenance says about a quiesce on this node: the active node of a pair is not quiesced (it carries the calls), a standby is.
@@ -1630,6 +1657,7 @@ const SECTIONS = [
   { page: 'maintenance', title: 'Take calls again', help: 'End a quiesce and accept new calls again.', heading: 'Take calls again', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'End the calls that are left', help: 'Force every call that is still up to end. Emergency calls included. Cannot be undone.', heading: 'End the calls that are left', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'Pair switchover', help: 'Hand the active role to the standby node of a pair (failover on purpose). Calls and media are not kept yet.', heading: 'Pair switchover', act: true, needs: 'maintenance.manage' },
+  { page: 'maintenance', title: 'Take over by hand', help: 'On a standby that waits because the other node is dead: say that the other node is powered off, and make this node the active one.', heading: 'Take over by hand', act: true, needs: 'maintenance.manage' },
   { page: 'maintenance', title: 'System clock', help: 'Say that the system clock is right after a clock rollback, so that the license lock and grace are cleared.', heading: 'System clock', act: true, needs: 'license.manage' },
   { page: 'recordings', title: 'Record a call', help: 'Start recording a call that is up, by its Call-ID.', heading: 'Record a call', act: true, needs: 'recordings.manage' },
   { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },
