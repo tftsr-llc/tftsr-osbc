@@ -43,6 +43,10 @@ type Env struct {
 	// Chown gives a file below Target to a user and group of the new system ("osbc:osbc").
 	Chown   func(path, owner string) error
 	NewUUID func() (string, error)
+	// CheckMedium finds a damaged or unsigned medium before anything is erased, and KeepRelease puts the signed packages of this release into the new
+	// system, for the way back of its first upgrade. Nil does nothing.
+	CheckMedium func() error
+	KeepRelease func(root string) error
 }
 
 // partition is the name of partition n of a disk: a disk whose name ends in a digit has a p before the number.
@@ -70,8 +74,7 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 	if err != nil {
 		return err
 	}
-	keyfiles, err := hostnet.Keyfiles(conf.NetworkLinks())
-	if err != nil {
+	if _, err := hostnet.Keyfiles(conf.NetworkLinks()); err != nil {
 		return err
 	}
 	id, err := e.NewUUID()
@@ -104,6 +107,12 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 		what string
 		do   func() error
 	}{
+		{"Checking the medium", func() error {
+			if e.CheckMedium == nil {
+				return nil
+			}
+			return e.CheckMedium()
+		}},
 		{"Partitioning " + disk, func() error {
 			if err := e.Run(ctx, layout, "sfdisk", "--quiet", "--wipe", "always", "--wipe-partitions", "always", disk); err != nil {
 				return err
@@ -145,7 +154,13 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := inside("", "useradd", "--create-home", "--groups", "wheel", "--comment", "OSBC administrator", adminUser); err != nil {
 				return err
 			}
-			return e.files(a, conf, keyfiles)
+			if err := e.files(a, conf); err != nil {
+				return err
+			}
+			if e.KeepRelease == nil {
+				return nil
+			}
+			return e.KeepRelease(e.Target)
 		}},
 		{"Making the administrator", func() error {
 			if err := inside(adminUser+":"+a.Password+"\n", "chpasswd"); err != nil {
@@ -224,7 +239,7 @@ func write(path, s string, mode os.FileMode) error {
 }
 
 // files writes what makes this node: its name, its network, its web interface and its first configuration.
-func (e Env) files(a Answers, conf config.Config, keyfiles map[string]string) error {
+func (e Env) files(a Answers, conf config.Config) error {
 	m := conf.Management()
 	if m == nil {
 		return errors.New("there is no management link")
@@ -256,10 +271,10 @@ func (e Env) files(a Answers, conf config.Config, keyfiles map[string]string) er
 		{"/etc/osbc-api/api.crt", crt, 0o644, "osbc:osbc"},
 		{"/etc/osbc-api/api.key", key, 0o600, "osbc:osbc"},
 		{"/etc/osbc-api/osbc-api.conf", "OSBC_API_ARGS=-listen " + listen + " -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow " + strings.Join(m.AllowedSources, ",") + "\n", 0o640, "root:osbc"},
-		{FirstBootConfig, string(doc) + "\n", 0o600, ""},
+		{FirstBootConfig, string(doc) + "\n", 0o600, "osbc:osbc"},
 	}
-	for n, s := range keyfiles {
-		fs = append(fs, file{filepath.Join(hostnet.Dir, n), s, hostnet.FileMode, ""})
+	if err := hostnet.NewManager(e.Target, filepath.Join(e.Target, hostnet.DefaultStateDir)).WriteFirst(conf.NetworkLinks()); err != nil {
+		return err
 	}
 	if a.SSHKey != "" {
 		fs = append(fs, file{"/home/" + adminUser + "/.ssh/authorized_keys", a.SSHKey + "\n", 0o600, adminUser + ":" + adminUser})
@@ -280,9 +295,16 @@ func (e Env) files(a Answers, conf config.Config, keyfiles map[string]string) er
 		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // a folder
 			return err
 		}
-		return e.Chown(d, adminUser+":"+adminUser)
+		if err := e.Chown(d, adminUser+":"+adminUser); err != nil {
+			return err
+		}
 	}
-	return nil
+	// the service user takes the first configuration away when it is live
+	d := filepath.Join(e.Target, filepath.Dir(FirstBootConfig))
+	if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // a folder
+		return err
+	}
+	return e.Chown(d, "osbc:osbc")
 }
 
 // certificate makes the web interface's first certificate, signed by itself, for the name and the address of the node: the operator replaces it.

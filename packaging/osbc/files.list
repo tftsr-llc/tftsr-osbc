@@ -45,6 +45,7 @@
 0644 packaging/sbc/osbc-sigstatus.timer /usr/lib/systemd/system/osbc-sigstatus.timer
 0644 packaging/sbc/osbc-firewall.service /usr/lib/systemd/system/osbc-firewall.service
 0644 packaging/sbc/osbc-hostnet-boot.service /usr/lib/systemd/system/osbc-hostnet-boot.service
+0644 packaging/sbc/osbc-firstboot.service /usr/lib/systemd/system/osbc-firstboot.service
 0644 packaging/sbc/osbc-reaper.service /usr/lib/systemd/system/osbc-reaper.service
 0644 packaging/sbc/osbc-reaper.timer /usr/lib/systemd/system/osbc-reaper.timer
 0644 packaging/sbc/osbc-crl-fetch.service /usr/lib/systemd/system/osbc-crl-fetch.service

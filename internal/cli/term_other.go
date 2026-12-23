@@ -16,6 +16,9 @@ func echoOff(*os.File) (func(), error) {
 	return nil, errors.New("no password prompt on this system: give the password on standard input")
 }
 
+// EchoOff is not available on this system.
+func EchoOff(f *os.File) (func(), error) { return echoOff(f) }
+
 // RawMode is not available on this system: the shell reads plain lines.
 func RawMode(*os.File) (func(), error) { return nil, errors.New("no line editing on this system") }
 

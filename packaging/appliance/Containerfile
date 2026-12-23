@@ -8,7 +8,7 @@
 ARG PRODUCT_IMAGE
 # The packages come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
 # Build context: packaging/ (make appliance-image).
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -32,11 +32,24 @@ RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
     mkdir -p /out; \
     sh /tmp/kmod-build.sh "${kver}" /usr/src/ngcp-rtpengine-kmod-*  /out
 
+# The firmware files of network cards. The package holds those of every device there is (700 MB): only what the drivers of server network cards ask for goes
+# on, with the text that says under which license each file is (WHENCE) and the licenses.
+FROM ${PRODUCT_IMAGE} AS nicfw
+ARG RPMS_STRICT=1
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+COPY appliance/nic-firmware.sh /tmp/nic-firmware.sh
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh nic-firmware; \
+    sh /tmp/nic-firmware.sh /usr/lib/firmware /out/usr/lib/firmware /out/usr/share/licenses/linux-firmware
+
 FROM ${PRODUCT_IMAGE}
 ARG RPMS_STRICT=1
 COPY rpms.list rpms.lock /tmp/osbc-rpms/
 COPY rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+COPY --from=nicfw /out/ /
 
 COPY appliance/dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
 
