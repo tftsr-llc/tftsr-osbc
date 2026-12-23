@@ -47,8 +47,16 @@ func TestTheAlarmsOfTheSNMPAgent(t *testing.T) {
 	if got := look(time.Minute, snmpagent.Status{Boots: 1, BadAuth: 509}); !slices.Equal(got, []string{"snmp.auth.failed"}) {
 		t.Error(got)
 	}
+	if got := look(30*time.Minute+59*time.Second, snmpagent.Status{Boots: 1, BadAuth: 509}); !slices.Equal(got, []string{"snmp.auth.failed"}) {
+		t.Error("the alarm is not held", got)
+	}
 	if got := look(32*time.Minute, snmpagent.Status{Boots: 2, BadAuth: 1, Failed: []string{"10.0.0.5: cannot assign requested address"}, MissingUsers: []string{"nms"}}); !slices.Equal(got, []string{"snmp.address.unavailable", "snmp.users.missing"}) {
 		t.Error(got)
+	}
+	var again snmpRun
+	again.conditions(tc0, snmpagent.Status{Boots: 1, BadAuth: 500}, nil)
+	if c, _ := again.conditions(tc0, snmpagent.Status{Boots: 2, BadAuth: snmpAuthMany}, nil); !slices.Equal(keys(c), []string{"snmp.auth.failed"}) {
+		t.Error("the count of an agent that started again is compared with that of before", keys(c))
 	}
 	c, managed := r.conditions(tc0, snmpagent.Status{}, errors.New("gone"))
 	if !slices.Equal(keys(c), []string{"snmp.status.unknown"}) || !slices.Equal(managed, []string{"snmp.status.unknown"}) {
