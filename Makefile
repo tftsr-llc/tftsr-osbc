@@ -53,7 +53,7 @@ lint:
 vulncheck:
 	$(GOVULNCHECK) -mode=source ./...
 
-.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration bom release-check rpms-check rpms-public-image rtpengine-src-public-image
+.PHONY: kamailio-image rtpengine-rpm sbc-image appliance-image integration integration-external bom release-check rpms-check rpms-public-image rtpengine-src-public-image
 
 # Stops a strict build, with the commands to run, while the owner has not pushed the snapshot or the source image (digest=PENDING).
 rpms-check:
@@ -96,6 +96,11 @@ appliance-image: sbc-image
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
 	go test -race -p 1 -count=1 -timeout 120m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
+
+# Needs Docker and the Internet: tests against programs that are not ours (Keycloak, Samba as an Active Directory domain controller), from public
+# images and package archives. Not part of `integration`, whose strict run takes nothing from outside (docs/BUILD-INPUTS.md).
+integration-external:
+	go test -race -count=1 -timeout 40m -tags integration -run '^TestReal' -v ./internal/sso
 
 # Regenerates the image bill of materials (docs/bom) from the image: run after `make sbc-image`, review the diff.
 bom:
