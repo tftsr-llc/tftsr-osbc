@@ -491,6 +491,10 @@ func TestTheUnitsOfTheNewReleaseAreReadAndStarted(t *testing.T) {
 	if err := r.env(false).Settle(); err == nil {
 		t.Error("a host that is not settled was taken")
 	}
+	r.partial = map[string]string{"osbc-settle": "something else\nthe system is not closed: \"allowgroups\"\x1b[2J\n"}
+	if err := r.env(false).Settle(); err == nil || !strings.Contains(err.Error(), `not closed: "allowgroups"`) || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("the operator does not see the reason: %v", err)
+	}
 }
 
 // A unit of the other release that runs without its file cannot be restarted: it is stopped, and the restart of the rest does not name it.
