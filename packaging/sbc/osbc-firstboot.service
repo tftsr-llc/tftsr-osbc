@@ -1,0 +1,46 @@
+# Installed as /usr/lib/systemd/system/osbc-firstboot.service. The installer enables it (docs/INSTALL.md): the configuration made of the operator's answers is
+# committed at the first start of the new system, through the root helper, before the management service opens the stores. When it is live the file is gone and
+# the unit does not run again; when it could not be applied the management service starts all the same, and the next boot tries again.
+[Unit]
+Description=OSBC: the first configuration, from the installer
+ConditionPathExists=/var/lib/osbc-firstboot/config.json
+After=network-online.target osbc-apply.path osbc-firewall.service
+Wants=network-online.target
+Requires=osbc-apply.path
+Before=osbc-api.service
+
+[Service]
+Type=oneshot
+User=osbc
+Group=osbc
+ExecStart=/usr/sbin/osbc-api first-config -file /var/lib/osbc-firstboot/config.json
+# the helper has 16 minutes for an answer (docs/OPERATIONS.md)
+TimeoutStartSec=1140
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/osbc /var/spool/osbc-apply /var/lib/osbc-firstboot
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

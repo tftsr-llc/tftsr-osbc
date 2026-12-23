@@ -26,6 +26,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/tlspair"
 )
 
 const (
@@ -563,6 +564,11 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	cancel()
 	if cerr != nil {
 		return undo(fmt.Errorf("the kamailio check refused the configuration: %w", cerr))
+	}
+	// Kamailio's check does not read the certificates and keys, and a start with a pair that does not match ends: the way back below would be a restart too, and the
+	// files are not among those it puts back. So nothing is restarted or reloaded, and the service keeps the pair it has.
+	if err := tlspair.CheckProfile(a.Root, files["tls.cfg"], func(e error) { log.Printf("cfgstore: warning: %v", e) }); err != nil {
+		return undo(fmt.Errorf("the signalling service would not start: %w", err))
 	}
 	// firewallBack puts the firewall as it was before this change: the old file is installed again by undo, so the old rules load from it (and when
 	// the files could not be put back, the file on disk is the new one and loading it would say the opposite of what happened).

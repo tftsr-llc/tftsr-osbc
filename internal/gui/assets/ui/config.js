@@ -3,7 +3,7 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, warningNotices, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
+import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
@@ -99,6 +99,7 @@ function fileState(spec, value) {
   if (!page.files) return null;
   const info = page.files.get(value);
   if (!info) return { level: 'warn', text: 'no file of that name is on this host yet' };
+  if (info.waiting) return { level: 'warn', text: 'a new file of this name is kept aside until the other file of its pair is uploaded too' };
   if (spec.kind === 'certificate') {
     const c = certStatus(info, Date.now());
     return { level: c.level, text: `${plain(info.subject || info.name, 80)}: ${c.text}` };
@@ -131,7 +132,8 @@ function fileWidget(ctx, spec, path, input, setValue) {
     input.value = t.path;
     setValue(t.path);
     await loadExtras(ctx);
-    finish('good', `Uploaded to ${t.path}. Save the configuration to use it.`);
+    const said = uploadedText(t.path, r.body);
+    finish(said.kind === 'warn' ? 'filestate warn' : said.kind, said.text);
   };
   const pick = h('input', { type: 'file', class: 'hidden', 'aria-label': `File for ${titleOf(path[path.length - 1])}`, on: {
     change: async ev => {
@@ -146,7 +148,7 @@ function fileWidget(ctx, spec, path, input, setValue) {
         const yes = h('button', { type: 'button', on: { click: () => send(t, file) } }, 'Replace it');
         const same = t.path === input.value;
         out.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, same
-          ? `${t.path} is the file this configuration already names, and it may be in use now. Uploading replaces it at once; the services that read it take the new one at their next restart or reload. Upload a certificate and its key together, or the pair will not match.`
+          ? `${t.path} is the file this configuration already names, and it may be in use now. Uploading replaces it at once; the services that read it take the new one at their next restart or reload. A certificate and a key that the signalling service uses are put in place together, when both have come.`
           : `A file named ${t.path} is already on this host and may be used by something else. Uploading replaces it.`), yes), ...note());
         return;
       }

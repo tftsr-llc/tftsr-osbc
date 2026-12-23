@@ -82,6 +82,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	usage := func() int {
 		out(stderr, "usage: osbc-api serve -listen HOST:PORT -cert FILE -key FILE -allow CIDR[,CIDR...] [-state-dir DIR] [-audit-key-file FILE] [-syslog-addr HOST:PORT [-syslog-ca FILE] [-syslog-cert FILE -syslog-key FILE]]")
 		out(stderr, "       osbc-api user create|reset|delete|list [-name NAME] [-role ROLE] [-state-dir DIR] [-audit-key-file FILE]   (the password on standard input)")
+		out(stderr, "       osbc-api first-config -file FILE   (what the installer left; run by osbc-firstboot.service)")
+		out(stderr, "       osbc-api cert request|self-signed [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]   (the request or the certificate on standard output)")
+		out(stderr, "       osbc-api cert check [-cert FILE] [-key FILE] [-name NAME[,NAME...]] [-config-dir DIR]")
 		out(stderr, "       osbc-api version")
 		return 2
 	}
@@ -119,8 +122,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	case "serve":
 		return serve(ctx, args[1:], stdout, stderr, usage)
+	case "first-config":
+		return firstConfig(args[1:], stdout, stderr, usage)
 	case "user":
 		return userCommand(args[1:], stdin, stdout, stderr, usage)
+	case "cert":
+		return certCommand(args[1:], stdout, stderr, usage)
 	}
 	return usage()
 }
@@ -343,8 +350,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	}
 	if *sysAddr != "" {
 		for _, c := range channels {
-			if c.Name == "syslog" {
-				out(stderr, `osbc-api: the channels file names a channel "syslog", which is the name of the audit collector's channel (-syslog-addr)`)
+			if c.Name == alarm.CollectorChannel {
+				out(stderr, "osbc-api: the channels file:", alarm.ErrCollectorName)
 				return 2
 			}
 		}
@@ -353,7 +360,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 			out(stderr, "osbc-api:", err)
 			return 2
 		}
-		channels = append(channels, alarm.Channel{Name: "syslog", Sink: sl, Close: sl.Close})
+		channels = append(channels, alarm.Channel{Name: alarm.CollectorChannel, Sink: sl, Close: sl.Close})
 	}
 	names := make([]string, len(channels))
 	for i, c := range channels {
@@ -417,7 +424,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		return 1
 	}
 	api.AuditConfigEvents(cs, st.log, func(f string, a ...any) { out(stderr, fmt.Sprintf(f, a...)) })
-	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
+	srv, err := api.New(api.Deps{SSO: ssoMgr, GUI: gui.HandlerFraming(grafanaOriginOf(cs.Running)), GrafanaURL: grafanaBaseOf(cs.Running), DemoHistory: demoHistoryOf(cs.Running), CDR: cdrs.stores, Trace: trace.NewClient(*traceSock), IsTrunk: isTrunkOf(cs.Running), Freeze: freezeOf(gate, cs.Running), CDRStatus: func() (cdr.Status, error) { return cdr.ReadStatus(*cdrFile, time.Now()) }, Switchover: switchoverOf(cs.Running, *haCtlSock, *haUser, uidOf, ha.AskSwitchover), Maintenance: maintenance, PeerMaintenance: peerMaintenanceOf(*haSyncSock, *haUser, uidOf, ha.LocalCall), Upgrade: upgradeStagerOf(*upgradeSpool), Files: filesClientOf(*filesSpool), FilesNet: filesClientOf(*filesNetSpool), ChannelsFile: *alarmFile, ChannelsState: *state, FileInUse: inUseAny(func() []any { return []any{ssoMgr.Settings()} }, fileInUseBy(cs), channelsName(*alarmFile)), Auth: st.auth, Audit: st.log, AuditDir: st.auditDir, AuditKey: st.key, Allow: prefixes, Version: version, Extra: api.ConfigRoutes(cs), ConfigWarnings: api.RunningWarnings(cs, func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }), AuditForward: forwardStatus(fwd), Alarms: eng, CertLacks: unnamedManagementVIP(cs.Running, cert), ServedCert: cert, Signalling: func() (sigstatus.Status, error) { return sigstatus.Read(*sigFile, time.Now()) }, HA: haStatus(cs, *haFile), Role: overviewRoleOf(cs.Running, newReplicationRole(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), HAInfo: haInfoOf(cs.Running, nodeStatusReader(replicationOpts{statusFile: *haFile, haUser: *haUser, uidOf: uidOf})), I3: i3Status(cs, *i3File), MSRP: msrpStatus(cs, *msrpFile), SIPREC: siprecStatus(cs, *siprecFile), Recorder: recorderOf(cs, &siprec.ControlClient{Base: *siprecURL}), Replica: replConds, TLSTrunks: tlsTrunkNames(cs), CRLContexts: crlContextNames(cs), OCSPCerts: ocspCertNames(cs), OCSPInstall: func() (ocsp.InstallStatusDoc, error) { return ocsp.ReadInstallStatus(*ocspInstallFile, time.Now()) }, CRLFetch: func() (crl.FetchStatus, error) { return crl.ReadFetchStatus(*crlFetchFile, time.Now()) }, CRLInstall: func() (crl.InstallStatus, error) { return crl.ReadInstallStatus(*crlInstallFile, time.Now()) }, Reapply: cs.Reapply, License: publishedLicense(*licenseStatus), AckClock: clockAcker(*clockAckDir), DiskPaths: []api.DiskPath{{Name: "state", Path: *state}, {Name: "log", Path: "/var/log"}},
 		Logf: func(f string, a ...any) { out(stderr, "osbc-api: "+fmt.Sprintf(f, a...)) }})
 	if err != nil {
 		out(stderr, "osbc-api:", err)
@@ -434,8 +441,14 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 	// out is written; the deferred close of the stores comes after this
 	fctx, fcancel := context.WithCancel(context.WithoutCancel(ctx)) // survives ctx: it stops after the stop record is written
 	defer fcancel()
-	var flushed, ticking, forwarding <-chan struct{}
+	var flushed, ticking, forwarding, syncing <-chan struct{}
 	defer func() {
+		if syncing != nil {
+			select { // the alarms are not written, and the audit log is not read, after the stores close
+			case <-syncing:
+			case <-time.After(5 * time.Second):
+			}
+		}
 		if ticking != nil {
 			select { // the loop that reverts a commit nobody confirmed has stopped before the store closes
 			case <-ticking:
@@ -479,7 +492,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, usage f
 		forwarding = fwd.Run(fctx)
 	}
 	ticking = cs.Run(ctx, time.Second) // reverts a commit that was not confirmed in time, also at the start
-	go func() {                        // the alarms that follow the license and the audit log
+	synced := make(chan struct{})
+	syncing = synced
+	go func() { // the alarms that follow the license and the audit log
+		defer close(synced)
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
@@ -1006,6 +1022,21 @@ func fileInUseBy(cs *cfgstore.Store) func(string) bool {
 			docs = append(docs, c)
 		}
 		return namesPath(path, docs...)
+	}
+}
+
+// channelsName says whether the channels file names a path: without that file the service would not start again.
+func channelsName(file string) func(string) bool {
+	return func(path string) bool {
+		b, err := os.ReadFile(file) //nolint:gosec // the operator's path, read at the start too
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		var doc any
+		if err != nil || json.Unmarshal(b, &doc) != nil {
+			return true // what cannot be read is not shown to be unused
+		}
+		return namesPath(path, doc)
 	}
 }
 

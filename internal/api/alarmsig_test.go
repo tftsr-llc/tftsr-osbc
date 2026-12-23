@@ -654,6 +654,11 @@ func TestTheDatesOfACertificateAreJudgedInTheRightOrder(t *testing.T) {
 	if got := ids(certAlarmsOf(t, &tr, e, now, cert("nofp.crt", "", 2*day, 90*day))); got != "tls.cert.unreadable" {
 		t.Errorf("no fingerprint: %s", got)
 	}
+	for _, word := range []string{sigstatus.PairMismatch, sigstatus.PairNoKey, sigstatus.PairNoBlock} {
+		if got := ids(certAlarmsOf(t, &tr, e, now, sigstatus.CertInfo{File: "/etc/osbc/tls/p.crt", Role: "certificate", Error: word})); got != "tls.cert.pair" {
+			t.Errorf("%s: %q", word, got)
+		}
+	}
 	if got := ids(certAlarmsOf(t, &tr, e, now, sigstatus.CertInfo{File: "/etc/osbc/tls/err.crt", Role: "certificate", Error: "no certificate", NotBefore: now.Add(2 * day)})); got != "tls.cert.unreadable" {
 		t.Errorf("an error with a start date: %s", got)
 	}

@@ -75,6 +75,10 @@ sbc systemd
 
 # packaging/appliance: the boot layer on the product image.
 appliance grub2-pc
+# UEFI: the loader, the FAT file system of its partition, and the boot entry in the firmware
+appliance grub2-efi-x64
+appliance dosfstools
+appliance efibootmgr
 appliance grub2-tools
 appliance dracut
 appliance selinux-policy-targeted
@@ -85,6 +89,9 @@ appliance cloud-init
 appliance cloud-utils-growpart
 appliance xfsprogs
 appliance qemu-guest-agent
+# to find a network port by its link light (ethtool -p) and to set its rings, and the keyboard layouts of the console
+appliance ethtool
+appliance kbd
 # the kernel, installed without its scriptlets (the transaction must add nothing but kernel packages)
 appliance-kernel kernel
 appliance-kernel kernel-core
@@ -97,3 +104,18 @@ appliance-kmod elfutils-libelf-devel
 appliance-kmod kmod
 appliance-kmod kernel-core
 appliance-kmod kernel-devel
+
+# The firmware files of network cards. The package holds the firmware of every device there is: a stage of its own installs it and only the
+# files of network cards are copied into the image.
+nic-firmware linux-firmware
+
+# packaging/iso: the stage that writes the installer ISO (GRUB for BIOS and UEFI, and the ISO file system with Rock Ridge names).
+iso xorriso
+iso mtools
+iso dosfstools
+iso squashfs-tools
+iso createrepo_c
+iso grub2-tools
+iso grub2-tools-extra
+iso grub2-pc-modules
+iso grub2-efi-x64-modules

@@ -8,7 +8,7 @@
 ARG PRODUCT_IMAGE
 # The packages come from the owner's RPM snapshot, pinned by digest and mounted at build time (docs/BUILD-INPUTS.md section 7): no repository, no network.
 # Build context: packaging/ (make appliance-image).
-ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:4e43ef3f60b3f092b2cdcce51c5d0b83f298f207546b8dd6b40bc041726f8e56
+ARG RPMS_IMAGE=harbor.tftsr.com/osbc-build/osbc-rpms@sha256:a4229e7eee3739cc3aaf9adab3550f5efe958bf033d4995042427ef604541d3c
 
 FROM ${RPMS_IMAGE} AS rpms
 
@@ -32,11 +32,24 @@ RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
     mkdir -p /out; \
     sh /tmp/kmod-build.sh "${kver}" /usr/src/ngcp-rtpengine-kmod-*  /out
 
+# The firmware files of network cards. The package holds those of every device there is (700 MB): only what the drivers of server network cards ask for goes
+# on, with the text that says under which license each file is (WHENCE) and the licenses.
+FROM ${PRODUCT_IMAGE} AS nicfw
+ARG RPMS_STRICT=1
+COPY rpms.list rpms.lock /tmp/osbc-rpms/
+COPY rpm-keys /tmp/osbc-rpms/rpm-keys
+COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+COPY appliance/nic-firmware.sh /tmp/nic-firmware.sh
+RUN --mount=type=bind,from=rpms,target=/snap set -eux; \
+    RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh nic-firmware; \
+    sh /tmp/nic-firmware.sh /usr/lib/firmware /out/usr/lib/firmware /out/usr/share/licenses/linux-firmware
+
 FROM ${PRODUCT_IMAGE}
 ARG RPMS_STRICT=1
 COPY rpms.list rpms.lock /tmp/osbc-rpms/
 COPY rpm-keys /tmp/osbc-rpms/rpm-keys
 COPY rpms/install.sh /tmp/osbc-rpms/install.sh
+COPY --from=nicfw /out/ /
 
 COPY appliance/dracut-osbc-appliance.conf /etc/dracut.conf.d/90-osbc-appliance.conf
 
@@ -100,6 +113,7 @@ RUN set -eux; \
     grep -qx 'exclude=kernel\* grub2\*' /etc/dnf/dnf.conf
 
 COPY appliance/fstab-osbc-appliance /etc/fstab
+COPY appliance/networkmanager-osbc-appliance.conf /usr/lib/NetworkManager/conf.d/50-osbc-appliance.conf
 COPY appliance/sshd-00-osbc-appliance.conf /etc/ssh/sshd_config.d/00-osbc-appliance.conf
 COPY appliance/journald-osbc-appliance.conf /usr/lib/systemd/journald.conf.d/50-osbc-appliance.conf
 # The journal is for root: the vendor's tmpfiles.d/systemd.conf gives the groups adm and wheel read access to it with ACLs, which would let the administrator
@@ -143,13 +157,13 @@ RUN set -eux; \
     passwd -l root; \
     rm -f /etc/ssh/ssh_host_*; \
     rm -rf /var/lib/cloud; \
-    rm -f /var/lib/dbus/machine-id; \
+    rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed; \
     : > /etc/machine-id; \
     find /var/log -type f -delete; \
     install -d -m 2755 -o root -g systemd-journal /var/log/journal; \
     [ ! -d /var/log/journal ] || setfacl -R -b /var/log/journal; \
     [ ! -d /run/log/journal ] || setfacl -R -b /run/log/journal; \
-    rm -rf /root/.bash_history /root/.ssh /var/cache/dnf /var/tmp/* /tmp/*; \
+    rm -rf /root/.bash_history /root/.ssh /root/.gnupg /root/.cache /var/cache/dnf /var/tmp/* /tmp/*; \
     rm -f /.dockerenv
 # /run/.containerenv is a bind mount of podman during a RUN (it cannot be removed here): build.sh removes it from the exported tree.
 

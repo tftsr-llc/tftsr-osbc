@@ -29,7 +29,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid())) }
 
 func run(args []string, stdout, stderr io.Writer, euid int) int {
 	usage := func() int {
-		_, _ = fmt.Fprintln(stderr, "usage: osbc-files run -spool DIR -owner USER [-tls DIR] [-ha DIR] [-channels DIR] [-capture DIR] [-sso DIR] [-net]")
+		_, _ = fmt.Fprintln(stderr, "usage: osbc-files run -spool DIR -owner USER [-tls DIR] [-ha DIR] [-channels DIR] [-capture DIR] [-sso DIR] [-tls-profile FILE] [-net]")
 		return 2
 	}
 	if len(args) == 0 || args[0] != "run" {
@@ -43,6 +43,7 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 	ha := fs.String("ha", "/etc/osbc-ha", "the folder of the credentials of the peer's BMC")
 	channels := fs.String("channels", "/etc/osbc-api", "the folder of the channels file and the files its channels read")
 	sso := fs.String("sso", "/etc/osbc-api/sso", "the folder of the files the single sign-on settings name")
+	profile := fs.String("tls-profile", "/etc/kamailio/tls.cfg", "the TLS profile of the signalling service, which names the certificates and keys in use")
 	capture := fs.String("capture", "/etc/osbc-capture", "the folder of the passwords of the capture receivers")
 	ipmiUser := fs.String("ipmi-user", "osbc-ha", "with -net: the unprivileged user ipmitool runs as")
 	netOnly := fs.Bool("net", false, "the helper that reads a BMC over the network (the one operation it takes; it has the network, the other has none)")
@@ -78,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 		}
 		cred = &syscall.Credential{Uid: uint32(cuid), Gid: uint32(cgid), NoSetGroups: false} //nolint:gosec // a user id read from the system
 	}
-	env := helperEnv(uid, *netOnly, dirs{tls: *tls, ha: *ha, channels: *channels, sso: *sso, capture: *capture}, cred)
+	env := helperEnv(uid, *netOnly, dirs{tls: *tls, ha: *ha, channels: *channels, sso: *sso, capture: *capture, profile: *profile}, cred)
 	err = filesweb.Handle(*spool, env)
 	switch {
 	case err == nil:
@@ -93,7 +94,7 @@ func run(args []string, stdout, stderr io.Writer, euid int) int {
 	}
 }
 
-type dirs struct{ tls, ha, channels, sso, capture string }
+type dirs struct{ tls, ha, channels, sso, capture, profile string }
 
 // helperEnv is what the helper uses of the host. The ordinary helper has no network (its unit says so) and writes the folders; the network one (-net) takes
 // one operation, the read of a BMC's GUID with a credential of the HA folder, and can reach nothing else.
@@ -103,7 +104,7 @@ func helperEnv(owner int, netOnly bool, d dirs, ipmiCred *syscall.Credential) fi
 			GUIDNet: func(argv []string, pw string) (string, error) { return runIPMINet(ipmitoolPath, argv, pw, ipmiCred) }, Now: time.Now}
 	}
 	return filesweb.Env{Owner: owner, Areas: map[string]string{filesweb.AreaTLS: d.tls, filesweb.AreaHA: d.ha, filesweb.AreaChannels: d.channels, filesweb.AreaCapture: d.capture, filesweb.AreaSSO: d.sso},
-		GUID: bmcGUID, SystemUUID: func() (string, error) { return readSystemUUID(dmiProductUUID) }, Restart: restartAPI, Now: time.Now}
+		TLSConfig: d.profile, GUID: bmcGUID, SystemUUID: func() (string, error) { return readSystemUUID(dmiProductUUID) }, Restart: restartAPI, Now: time.Now}
 }
 
 // dmiProductUUID is where the kernel shows the SMBIOS system UUID (readable by root only).

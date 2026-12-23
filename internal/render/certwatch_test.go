@@ -38,6 +38,15 @@ func TestTheCertificateWatcherFindsTheFilesTheRenderedTLSConfigurationNames(t *t
 		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if base, ok := strings.CutSuffix(name, ".crt"); ok {
+			kd, err := x509.MarshalPKCS8PrivateKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, base+".key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	p := filepath.Join(dir, "tls.cfg")
 	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {

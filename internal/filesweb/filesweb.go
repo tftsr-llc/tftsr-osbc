@@ -82,6 +82,8 @@ const (
 	// MaxFilesPerArea is how many files a folder may hold through this helper: a new name over it is refused.
 	MaxFilesPerArea = 200
 	staleTemp       = 5 * time.Minute
+	// staleHeld is how long a file waits for the other file of its pair.
+	staleHeld = 7 * 24 * time.Hour
 )
 
 var (
@@ -131,6 +133,8 @@ type FileInfo struct {
 	NotAfter    *time.Time `json:"not_after,omitempty"`
 	Certs       int        `json:"certs,omitempty"`
 	Fingerprint string     `json:"fingerprint,omitempty"`
+	// Waiting says that another file was uploaded under this name and is kept aside until the rest of its pair has come (putPaired).
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // Result is the helper's answer.
@@ -141,6 +145,9 @@ type Result struct {
 	Files []FileInfo `json:"files,omitempty"`
 	GUID  string     `json:"guid,omitempty"`
 	UUID  string     `json:"uuid,omitempty"`
+	// Held says that the file that was put is kept aside and not in place, and WaitsFor which files of its pair are missing (putPaired).
+	Held     bool     `json:"held,omitempty"`
+	WaitsFor []string `json:"waits_for,omitempty"`
 }
 
 func newID() (string, error) {
@@ -291,6 +298,8 @@ type Env struct {
 	Owner int
 	// Areas maps an area to its folder.
 	Areas map[string]string
+	// TLSConfig is the TLS profile of the signalling service: a certificate and a key it uses are replaced together. Empty means none is used.
+	TLSConfig string
 	// GUID reads the system GUID of this node's BMC.
 	GUID func() (string, error)
 	// Ops, when not nil, is the only operations this helper takes (the one that reads a BMC over the network takes nothing else).
@@ -348,7 +357,8 @@ func Handle(dir string, env Env) error {
 	}
 	switch req.Op {
 	case OpPut:
-		rerr = put(env, req)
+		res.WaitsFor, rerr = put(env, req)
+		res.Held = len(res.WaitsFor) > 0
 	case OpDelete:
 		rerr = remove(env, req)
 	case OpList:
@@ -591,28 +601,31 @@ func checkKey(content []byte) error {
 	return nil
 }
 
-func put(env Env, req Request) error {
+func put(env Env, req Request) (waits []string, err error) {
 	if !nameOK(req.Area, req.Name) {
-		return errors.New("the file name is not one this area takes")
+		return nil, errors.New("the file name is not one this area takes")
 	}
 	kind := kindOf(req.Area, req.Name)
 	if err := check(kind, req.Content); err != nil {
-		return err
+		return nil, err
 	}
 	dir, uid, gid, err := areaDir(env, req.Area)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if err := guardStart(env, req.Area, dir, req.Name); err != nil {
+		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
 	sweepTemp(root, env.Now)
 	if fi, err := root.Lstat(req.Name); err == nil && !fi.Mode().IsRegular() {
-		return errors.New("that name is not a plain file in the folder: it is not replaced")
+		return nil, errors.New("that name is not a plain file in the folder: it is not replaced")
 	} else if err != nil && countFiles(root) >= MaxFilesPerArea {
-		return fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
+		return nil, fmt.Errorf("the folder already holds %d files: remove one first", MaxFilesPerArea)
 	}
 	mode := os.FileMode(0o640)
 	if req.Area != AreaTLS && req.Area != AreaSSO {
@@ -621,19 +634,45 @@ func put(env Env, req Request) error {
 	if req.Area == AreaChannels {
 		uid = env.Owner // the service reads these files, and refuses ones that are not its own or that others can read
 	}
-	return writeIn(root, req.Name, req.Content, uid, gid, mode)
+	if req.Area == AreaTLS {
+		pairs, err := pairsIn(env, dir)
+		if err != nil {
+			return nil, err
+		}
+		return putPaired(root, pairs, req.Name, req.Content, placer{
+			stage:  func(content []byte) (string, error) { return stageIn(root, content, uid, gid, mode) },
+			rename: root.Rename,
+		})
+	}
+	return nil, writeIn(root, req.Name, req.Content, uid, gid, mode)
 }
 
 // writeIn writes a file in a folder: a temporary file with the owner and mode, then a rename over the name, so that a reader sees the old file or the new one.
 func writeIn(root *os.Root, name string, content []byte, uid, gid int, mode os.FileMode) error {
-	id, err := newID()
+	tmp, err := stageIn(root, content, uid, gid, mode)
 	if err != nil {
 		return err
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
+		return errNotWritten
+	}
+	syncFolder(root)
+	return nil
+}
+
+var errNotWritten = errors.New("the file could not be written")
+
+// stageIn writes the temporary file, whole and on the disk, and gives its name.
+func stageIn(root *os.Root, content []byte, uid, gid int, mode os.FileMode) (string, error) {
+	id, err := newID()
+	if err != nil {
+		return "", err
 	}
 	tmp := ".tmp-" + id
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", errNotWritten
 	}
 	_, err = f.Write(content)
 	if err == nil {
@@ -648,14 +687,19 @@ func writeIn(root *os.Root, name string, content []byte, uid, gid int, mode os.F
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = root.Rename(tmp, name)
-	}
 	if err != nil {
 		_ = root.Remove(tmp)
-		return errors.New("the file could not be written")
+		return "", errNotWritten
 	}
-	return nil
+	return tmp, nil
+}
+
+// syncFolder makes the names of a folder durable. A failure is not told: the files are in place, and only a power loss could still undo it.
+func syncFolder(root *os.Root) {
+	if d, err := root.Open("."); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 // putChannels writes the channels file after the same check the service makes of a file it is about to read: every file it names is in the folder of the area.
@@ -686,12 +730,24 @@ func remove(env Env, req Request) error {
 	if err != nil {
 		return err
 	}
+	if err := guardStart(env, req.Area, dir, req.Name); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	held := req.Area == AreaTLS && isHeld(root, req.Name)
+	if held { // first, and also when nothing is in place under the name: it can be a key
+		if err := root.Remove(heldPrefix + req.Name); err != nil {
+			return errors.New("the file that waits under that name could not be removed")
+		}
+	}
 	fi, err := root.Lstat(req.Name)
+	if held && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return errors.New("there is no such file")
 	}
@@ -708,6 +764,9 @@ func list(env Env) ([]FileInfo, error) {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			continue
+		}
+		if area == AreaTLS {
+			sweepTemp(root, env.Now) // a file that waits too long goes even when nothing is uploaded any more
 		}
 		d, err := root.Open(".")
 		if err != nil {
@@ -728,7 +787,7 @@ func list(env Env) ([]FileInfo, error) {
 			if err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
-			info := FileInfo{Area: area, Name: e.Name(), Size: fi.Size(), Modified: fi.ModTime().UTC(), Kind: kindOf(area, e.Name())}
+			info := FileInfo{Area: area, Name: e.Name(), Size: fi.Size(), Modified: fi.ModTime().UTC(), Kind: kindOf(area, e.Name()), Waiting: isHeld(root, e.Name())}
 			if info.Kind == KindCertificate && fi.Size() <= MaxContent {
 				if b, err := readSmall(root, e.Name(), MaxContent); err == nil {
 					if cs, err := parseCerts(b); err == nil {
@@ -770,7 +829,8 @@ func countFiles(root *os.Root) int {
 	return len(ents)
 }
 
-// sweepTemp removes the temporary files an earlier run left (a helper that was stopped while it wrote): they can hold key material.
+// sweepTemp removes the temporary files an earlier run left (a helper that was stopped while it wrote), and the files whose pair did not come in time: they can hold
+// key material.
 func sweepTemp(root *os.Root, now func() time.Time) {
 	if now == nil {
 		now = time.Now
@@ -782,10 +842,14 @@ func sweepTemp(root *os.Root, now func() time.Time) {
 	ents, _ := d.ReadDir(-1)
 	_ = d.Close()
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), ".tmp-") {
+		limit := staleTemp
+		switch {
+		case strings.HasPrefix(e.Name(), heldPrefix):
+			limit = staleHeld
+		case !strings.HasPrefix(e.Name(), ".tmp-"):
 			continue
 		}
-		if fi, err := root.Lstat(e.Name()); err == nil && fi.Mode().IsRegular() && now().Sub(fi.ModTime()) > staleTemp {
+		if fi, err := root.Lstat(e.Name()); err == nil && fi.Mode().IsRegular() && now().Sub(fi.ModTime()) > limit {
 			_ = root.Remove(e.Name())
 		}
 	}

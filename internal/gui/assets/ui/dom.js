@@ -14,7 +14,7 @@ export function h(tag, attrs, ...kids) {
     else if (/^(type|name|value|id|for|autocomplete|placeholder|disabled|href|rel|target|role|aria-[a-z]+|data-[a-z]+|src|alt|title|colspan|scope|required|minlength|autofocus|checked|rows|accept|min|max|step|open|spellcheck|inputmode|multiple|tabindex|readonly)$/.test(k)) el.setAttribute(k, v === true ? '' : String(v));
     else throw new Error(`attribute ${k} is not one the page uses`);
   }
-  for (const kid of kids.flat()) {
+  for (const kid of kids.flat(Infinity)) {
     if (kid === null || kid === undefined || kid === false) continue;
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }

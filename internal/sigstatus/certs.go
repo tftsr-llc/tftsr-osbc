@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/tlspair"
 )
 
 // TLSConfig is the generated TLS configuration of the signalling service (paths only: no key material), and CertDir the directory the certificates and CA files
@@ -26,7 +28,7 @@ var (
 
 // CertInfo is one certificate of a file the TLS configuration names: when it ends, so that the management service can alarm before it does.
 // Errors are a fixed set of words (missing, permission denied, not a regular file, too large, no certificate, malformed certificate, cannot be read,
-// too many certificates): the status is readable by every local user, and a system error text names paths.
+// too many certificates, and the words of a pair, PairMismatch, PairNoKey and PairNoBlock): the status is readable by every local user, and a system error text names paths.
 type CertInfo struct {
 	File        string    `json:"file"`
 	Role        string    `json:"role"` // "certificate" (the SBC's own, and its chain) or "ca" (what it trusts)
@@ -36,6 +38,13 @@ type CertInfo struct {
 	NotAfter    time.Time `json:"not_after,omitempty"`
 	Error       string    `json:"error,omitempty"`
 }
+
+// The words of a certificate whose key is not there or is another one's, or where one of the two files is empty: the signalling service would not start with it.
+const (
+	PairMismatch = "does not match its private key"
+	PairNoKey    = "its private key is missing"
+	PairNoBlock  = "the file or that of its private key holds no certificate or key"
+)
 
 const (
 	maxCerts    = 64
@@ -86,6 +95,11 @@ func ReadCerts(cfgPath, dir string) ([]CertInfo, error) {
 		}
 	}
 	var out []CertInfo
+	for _, p := range tlspair.InUse(string(b)) { // first, so that the limit does not hide it
+		if word := pairWord(p, dir); word != "" {
+			out = append(out, CertInfo{File: p.Cert, Role: "certificate", Error: word})
+		}
+	}
 	for _, f := range append(own, trusted...) {
 		certs, word := readCertFile(f.file, maxCerts-len(out))
 		if word != "" {
@@ -122,35 +136,36 @@ func clipName(s string) string {
 	return b.String()
 }
 
+// pairWord compares a certificate with its key; a pair that cannot be judged (a key this process may not read, a form it does not know) says nothing.
+func pairWord(p tlspair.Pair, dir string) string {
+	if !strings.HasPrefix(p.Cert, dir) || !strings.HasPrefix(p.Key, dir) {
+		return ""
+	}
+	cert, word := readRaw(p.Cert)
+	if word != "" {
+		return "" // said by the entry of the file
+	}
+	key, word := readRaw(p.Key)
+	switch {
+	case word == "missing":
+		return PairNoKey
+	case word != "":
+		return ""
+	}
+	switch err := tlspair.Check(cert, key); {
+	case errors.Is(err, tlspair.ErrMismatch):
+		return PairMismatch
+	case errors.Is(err, tlspair.ErrNoBlock):
+		return PairNoBlock
+	}
+	return ""
+}
+
 // readCertFile returns the distinct certificates of a file (at most room of them), or one of the fixed words.
 func readCertFile(path string, room int) ([]*x509.Certificate, string) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		switch {
-		case errors.Is(err, syscall.ENOENT):
-			return nil, "missing"
-		case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
-			return nil, "permission denied"
-		case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
-			return nil, "not a regular file"
-		}
-		return nil, "cannot be read"
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, "not a regular file"
-	}
-	if fi.Size() > maxCertFile {
-		return nil, "too large"
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxCertFile+1))
-	if err != nil {
-		return nil, "cannot be read"
-	}
-	if len(raw) > maxCertFile {
-		return nil, "too large"
+	raw, word := readRaw(path)
+	if word != "" {
+		return nil, word
 	}
 	var certs []*x509.Certificate
 	have := map[string]bool{}
@@ -181,4 +196,37 @@ func readCertFile(path string, room int) ([]*x509.Certificate, string) {
 		return nil, "malformed certificate"
 	}
 	return nil, "no certificate"
+}
+
+// readRaw reads a regular file, without following a link or waiting, or says one of the fixed words.
+func readRaw(path string) ([]byte, string) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		switch {
+		case errors.Is(err, syscall.ENOENT):
+			return nil, "missing"
+		case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+			return nil, "permission denied"
+		case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
+			return nil, "not a regular file"
+		}
+		return nil, "cannot be read"
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, "not a regular file"
+	}
+	if fi.Size() > maxCertFile {
+		return nil, "too large"
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxCertFile+1))
+	if err != nil {
+		return nil, "cannot be read"
+	}
+	if len(raw) > maxCertFile {
+		return nil, "too large"
+	}
+	return raw, ""
 }

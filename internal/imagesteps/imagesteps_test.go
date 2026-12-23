@@ -56,7 +56,7 @@ func TestThePackageHoldsEveryFileOfTheSBC(t *testing.T) {
 	}
 }
 
-// The programs that are built are the programs of the package.
+// The programs that are built are the programs of the package. The installer erases disks: it is built for the ISO alone and must never be on an SBC.
 func TestTheProgramsBuiltAreTheProgramsPackaged(t *testing.T) {
 	c, err := os.ReadFile(filepath.Join(root, "packaging/sbc/Containerfile"))
 	if err != nil {
@@ -74,6 +74,14 @@ func TestTheProgramsBuiltAreTheProgramsPackaged(t *testing.T) {
 		if b, ok := strings.CutPrefix(f.Source, "bin/"); ok {
 			packaged = append(packaged, b)
 		}
+	}
+	if slices.Contains(packaged, "osbc-installer") {
+		t.Error("the installer is in the package")
+	}
+	if i := slices.Index(built, "osbc-installer"); i < 0 {
+		t.Error("the installer is not built")
+	} else {
+		built = slices.Delete(built, i, i+1)
 	}
 	slices.Sort(built)
 	slices.Sort(packaged)

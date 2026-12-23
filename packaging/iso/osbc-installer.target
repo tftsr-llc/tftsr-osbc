@@ -1,0 +1,7 @@
+# The live system of the installer ISO starts this and nothing else of the SBC: no network, no service of calls, no login.
+[Unit]
+Description=OSBC installer
+Requires=sysinit.target
+After=sysinit.target
+Wants=dbus.socket osbc-installer@tty1.service osbc-installer@ttyS0.service
+AllowIsolate=yes

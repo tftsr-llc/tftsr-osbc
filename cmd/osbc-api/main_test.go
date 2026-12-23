@@ -280,6 +280,11 @@ func TestAnAdministratorMadeOnTheHostCanLogInOverHTTPSAndChangeThePassword(t *te
 		cancel()
 		t.Fatalf("the service did not start: %s %s", out.String(), errb.String())
 	}
+	// the certificate it serves ends within the hour: the service says so
+	waitFor(t, func() bool {
+		b, _ := os.ReadFile(filepath.Join(e.state, "alarms.json"))
+		return bytes.Contains(b, []byte("tls.cert.web.expiring"))
+	})
 	cl := &http.Client{Timeout: patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
 	call := func(method, path, token string, body any) (int, map[string]any) {
 		var rd io.Reader

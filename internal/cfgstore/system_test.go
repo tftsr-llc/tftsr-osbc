@@ -447,6 +447,7 @@ func TestARelayBroughtUpIsNotRestartedAgainInTheRollback(t *testing.T) {
 // What the host knows (a kept revocation list) reaches the rendering: the TLS profile names the list only then, and a change of it restarts the service.
 func TestAKeptRevocationListIsNamedInTheTLSProfileAndItsArrivalRestarts(t *testing.T) {
 	a, st, root := newApplier(t)
+	writeTLSPair(t, root, "server.crt", "server.key")
 	c := cfg(5060)
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
 	c.TLSContexts = []config.TLSContext{
@@ -482,6 +483,7 @@ func TestAKeptRevocationListIsNamedInTheTLSProfileAndItsArrivalRestarts(t *testi
 // A change of the TLS profile alone (a revocation list that arrives or ends) is read by the running service on a reload: a restart would drop every call.
 func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
 	a, st, root := newApplier(t)
+	writeTLSPair(t, root, "server.crt", "server.key")
 	reloads, reloadErrs := 0, []error{}
 	a.Reload = func(context.Context) error {
 		reloads++

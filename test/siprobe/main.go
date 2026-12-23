@@ -1894,29 +1894,44 @@ func (e *env) floodGlobal() string {
 
 // retransmitAfterBurst: an INVITE is admitted, a burst follows that goes over the limit, then the first INVITE
 // is retransmitted byte for byte. The retransmission must not be answered 503 (the trunk leg is live).
+// The SBC counts per second. On a loaded host the burst can run into the next second, where the count starts again and the answer says nothing: it is then
+// done again with new calls.
 func (e *env) retransmitAfterBurst() string {
+	const tries = 6
+	for try := 0; try < tries; try++ {
+		if got, inOneSecond := e.retransmitAfterBurstOnce(try); inOneSecond || strings.HasPrefix(got, "FAIL") {
+			return got
+		}
+	}
+	return "FAIL no-burst-within-one-second"
+}
+
+func (e *env) retransmitAfterBurstOnce(try int) (got string, inOneSecond bool) {
 	alignSecond()
-	_, x := e.invite("rt0")
+	start := time.Now()
+	id := func(i int) string { return fmt.Sprintf("rt%d-%d", try, i) }
+	_, x := e.invite(id(0))
 	e.caller.send(sbcPort, x)
 	if e.trunk.recvMatching(2*time.Second, isRequest("INVITE")) == "" {
-		return "FAIL trunk-never-saw-x"
+		return "FAIL trunk-never-saw-x", false
 	}
 	for i := 1; i <= 8; i++ {
-		_, msg := e.invite(fmt.Sprintf("rt%d", i))
+		_, msg := e.invite(id(i))
 		e.caller.send(sbcPort, msg)
 	}
 	e.caller.send(sbcPort, x)
+	inOneSecond = time.Since(start) < 700*time.Millisecond // the rest of the second is for the SBC to read them
 	x503 := false
 	for {
 		m := e.caller.recvMatching(1200*time.Millisecond, func(m string) bool { return strings.HasPrefix(m, "SIP/2.0 503") })
 		if m == "" {
 			break
 		}
-		if strings.Contains(m, "Call-ID: rt0@probe") {
+		if strings.Contains(m, "Call-ID: "+id(0)+"@probe") {
 			x503 = true
 		}
 	}
-	return fmt.Sprintf("x_got_503=%v", x503)
+	return fmt.Sprintf("x_got_503=%v", x503), inOneSecond
 }
 
 // strangerFlood: an unknown address sends in-dialog requests (To tag) for dialogs that do not exist.
