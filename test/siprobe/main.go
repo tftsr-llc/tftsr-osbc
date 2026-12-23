@@ -2983,10 +2983,12 @@ func main() {
 		res = e.preemptLate(strings.TrimPrefix(os.Args[2], "preempt-late-"))
 	case "preempt-lastresort":
 		res = e.preemptLastResort()
+	case "preempt-protect-911":
+		res = e.preemptProtect("number")
 	case "preempt-tiers":
 		res = e.preemptTiers()
 	case "preempt-protect":
-		res = e.preemptProtect()
+		res = e.preemptProtect("rph")
 	case "preempt-seqstale":
 		res = e.preemptSeqStale()
 	case "preempt-seq":
@@ -3315,6 +3317,14 @@ func (e *env) emergencyInvite(id, v string) string {
 		msg = strings.Replace(msg, target, fmt.Sprintf("sip:911@%s:%d", e.ip, sbcPort), 1)
 	case "number-context":
 		msg = strings.Replace(msg, target, fmt.Sprintf("sip:911;phone-context=+1@%s:%d", e.ip, sbcPort), 1)
+	case "tel": // (these three are not emergency numbers: other forms of a Request-URI)
+		msg = strings.Replace(msg, target, "tel:912", 1)
+	case "tel-param":
+		msg = strings.Replace(msg, target, "tel:913;phone-context=+1", 1)
+	case "number-password":
+		msg = strings.Replace(msg, target, fmt.Sprintf("sip:914:pw@%s:%d", e.ip, sbcPort), 1)
+	case "long-ruri": // over the 8 kB that some of Kamailio's text functions take
+		msg = strings.Replace(msg, target, target+";x="+strings.Repeat("a", 9000), 1)
 	case "rph-second-header":
 		msg = addHeader(addHeader(msg, "Resource-Priority: wps.1"), "Resource-Priority: esnet.2")
 	case "priority-second":
@@ -3407,12 +3417,16 @@ func (e *env) emergency(v string) string {
 		// One INVITE of each marker and look-alike form from the trunk address, spread over two seconds so the
 		// regular limit is not what is tested: the point is what Kamailio logs for them.
 		n := 0
-		for _, w := range []string{"none", "urn", "rph", "rph-second-header", "rph-quoted", "priority", "priority-second", "priority-urgent", "number", "number-context", "number-host", "bad-ruri", "urn-x", "rph-other"} {
+		for _, w := range []string{"none", "urn", "rph", "rph-second-header", "rph-quoted", "priority", "priority-second", "priority-urgent", "number", "number-context", "number-host", "bad-ruri", "urn-x", "rph-other", "tel", "tel-param", "number-password", "long-ruri"} {
 			if n%5 == 0 {
 				alignSecond()
 			}
 			n++
 			e.caller.send(sbcPort, e.emergencyInvite("emq"+strings.ReplaceAll(w, "-", ""), w))
+		}
+		// and from an address that is not trusted, whose packets are dropped or refused by the limits: nothing it sends may write a line before that
+		for i, w := range []string{"long-ruri", "bad-ruri", "long-ruri", "bad-ruri"} {
+			e.attack.send(sbcPort, e.emergencyInvite(fmt.Sprintf("emu%d", i), w))
 		}
 		time.Sleep(500 * time.Millisecond)
 		return "sent"

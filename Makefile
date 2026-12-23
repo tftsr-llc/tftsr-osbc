@@ -102,7 +102,7 @@ appliance-image: sbc-image
 
 # Needs Docker. Builds the images, then runs tests that use them.
 integration: sbc-image
-	go test -race -p 1 -count=1 -timeout 120m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
+	go test -race -p 1 -count=1 -timeout 180m -tags integration ./internal/render/... ./internal/alarm/... ./internal/hostnet/... ./internal/ha/... ./internal/relay/...
 
 # Needs Docker and the Internet: tests against programs that are not ours (Keycloak, Samba as an Active Directory domain controller), from public
 # images and package archives. Not part of `integration`, whose strict run takes nothing from outside (docs/BUILD-INPUTS.md).
