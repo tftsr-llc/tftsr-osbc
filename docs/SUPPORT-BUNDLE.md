@@ -26,7 +26,7 @@ osbc-support copy -to /run/media/usb
 - One bundle at a time. A new one takes the place of the one before.
 - It is deleted after 24 hours, or by hand.
 - **A pair needs one from each node**, each made on the node's own address. Inside, `node/node.json` says which node it is (host name, node 1 or 2, address of the other one). The name of the file and its clear header do not name the node: note which file is of which node when you send them.
-- **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so. A release cannot be built with that key.
+- **A development build** seals with a test key whose private half is in the source code, so anybody can open its bundles. The page and the command line say so, also before a bundle is made. A build with a version, and a medium signed with the release key, is refused while it would carry this key or the development license key (`packaging/release-keys.sh`, on every path: ISO, package, image, appliance). The one exception is a test medium, signed with a key in a file: it is built, and its name ends in `-test`. Signing a medium by hand with `osbc-upgrade-sign` is not checked.
 
 ## What goes in
 
@@ -57,20 +57,25 @@ Sizes are before compression. A part that reaches its limit says so in the bundl
 ## How secrets are kept out
 
 1. **They are not read.** The configuration holds the names of secret files and not their contents, the trace has no keys, and no part copies a key file.
-2. **The known secrets of this node are looked for.** Before the first part, the helper reads the places where this node keeps its secrets, and cuts each of these values out of every part: as it is, in base64, in hexadecimal, and as JSON and URLs write it.
-3. **What looks like a secret is cut:** private keys (also over several journal lines), SDES keys, key logs, passwords, tokens, digest answers, cookies, password hashes, passwords in addresses, and the values of fields with names such as `password`, `secret` or `token`.
+2. **The known secrets of this node are looked for.** Before the first part, and again before the journal, the helper reads the places where this node keeps its secrets. In `/etc/osbc-api`, `/etc/osbc-capture`, `/etc/osbc-ha`, `/etc/osbc-logfwd` and `/etc/osbc-snmp-keys` every file is a secret, whatever its name is, except certificates and the settings that the product writes; so is every file that a field ending in `_file` names, wherever it is. It cuts each of these values out of every part: as it is, in base64, in hexadecimal, and as JSON and URLs write it.
+3. **What looks like a secret is cut:** private keys (also over several journal lines), SDES keys, key logs, passwords, tokens, digest answers, cookies, password hashes, passwords in addresses, the addresses of webhooks, and the values of fields with names such as `password`, `secret` or `token`.
 
-Each cut leaves `[removed]` and is counted. **When a place of secrets cannot be read**, step 2 is not complete: the parts that could hold such a secret (journal, calls, audit, trace, status and more) are left out, and the bundle says so.
+Each cut leaves `[removed]` and is counted. Lines that are nothing but the text of a private key are left out, and the bundle says how many. **When a place of secrets cannot be read** (it is no plain file, too large, or refused), step 2 is not complete: the parts that could hold such a secret (journal, calls, audit, trace, status and more) and your own words are left out, and the bundle says so.
 
-A secret that this node does not know, and that looks like an ordinary word in a log line, cannot be found by any check.
+**What is not found:**
+
+- a secret that this node does not know, and that looks like an ordinary word in a log line;
+- a value from before a change: only the values that the files hold while the bundle is made are known;
+- a value that is split over two lines (but for private keys), or that stands inside a larger piece of base64;
+- a value under 4 characters: cutting it would cut half of the journal. The bundle says how many there are.
 
 ## Calls come first
 
-The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most. The check for secrets, the slowest step, does about 22 MB a second on one core of a development machine. That calls are not disturbed is argued from these limits; it was not measured under load.
+The helper runs only when nobody else wants the processor or the disk (idle scheduling), on half a processor at most, with 512 MB of memory of its own, and is the first to be ended when memory is short. It stops after 10 minutes, begins only with 1 GiB of free disk and stops below 512 MiB. It does not ask the signalling service anything: it reads files and the journal. A download goes at 10 MB a second at most, and only one at a time. The check for secrets, the slowest step, does about 22 MB a second on one core of a development machine. That calls are not disturbed is argued from these limits; it was not measured under load.
 
 ## How it is built
 
-`osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
+`osbc-api` (user `osbc`) leaves a request in `/var/spool/osbc-support`. `osbc-support.path` starts the root helper `osbc-support`, which checks the request again, collects, and writes the sealed file and its status to `/var/lib/osbc-support`, which `osbc-api` can read and not change. `osbc-support-clean.timer` deletes the file when its time is over, and what a crash left in the two folders. The packages are `internal/support` (format, contents, check for secrets, spool) and `internal/support/collect`; the console uses the same ones.
 
 **Audit log:** `support.make` (who asked, and for which time), `support.made` (the end, with SHA-256 and size), `support.download` (who took it, with the same SHA-256; no download without this record), `support.delete`. The texts are not in the audit log. A bundle made on the console is in the journal and the status, and not in the audit log.
 
@@ -89,7 +94,7 @@ The helper runs only when nobody else wants the processor or the disk (idle sche
 osbc-support-open -info FILE.osbcsup
 export VAULT_ADDR=https://vault.example.org
 read -rs VAULT_TOKEN && export VAULT_TOKEN
-osbc-support-open -vault-key transit/osbc-support -out ./case-1234 FILE.osbcsup
+osbc-support-open -vault-key osbc-transit/osbc-support -out ./case-1234 FILE.osbcsup
 ```
 
 Vault unwraps the key of this one bundle and logs that it did. The tool checks the whole file first and then writes into a folder that must be new. It says what the bundle holds.
@@ -98,4 +103,4 @@ Vault unwraps the key of this one bundle and logs that it did. The tool checks t
 
 ## The key
 
-`internal/support/support.pub` holds the public key and its id (`Key-Id: NAME-vN`: the name and version of the transit key). `make release-check` refuses the test key. **Rotation:** rotate the key in Vault, put the new public key with the next version into the file, release. Vault keeps the old versions, so bundles of older releases can still be opened; do not raise `min_decryption_version` before no such SBC is left. The commands are in the ticket of this change.
+`internal/support/support.pub` holds the public key and its id (`Key-Id: NAME-vN`: the name and version of the key in Vault, mount `osbc-transit`). `make release-check` and every release build refuse the test key. **Rotation:** rotate the key in Vault, put the new public key with the next version into the file, release. Vault keeps the old versions, so bundles of older releases can still be opened; do not raise `min_decryption_version` before no such SBC is left. The commands are in the ticket of this change.

@@ -11,6 +11,9 @@ die() { echo "iso/build.sh: $*" >&2; exit 1; }
 cd "$(dirname "$0")/../.."
 : "${OSBC_VERSION:?}" "${OSBC_RELEASE_DATE:?}" "${OSBC_MIN_FROM:?}" "${RELEASE_PUB:?the public key the hosts will trust}"
 [ -n "${SIGN_KEY:-}${SIGN_VAULT_KEY:-}" ] || die "SIGN_KEY (a file) or SIGN_VAULT_KEY (MOUNT/KEY) signs the medium"
+[ -n "${SIGN_VAULT_KEY:-}" ] || OSBC_TEST_RELEASE=1 # signed with a key in a file: not a release
+OSBC_TEST_RELEASE=${OSBC_TEST_RELEASE:-}
+OSBC_TEST_RELEASE="$OSBC_TEST_RELEASE" SIGN_VAULT_KEY="${SIGN_VAULT_KEY:-}" sh packaging/release-keys.sh
 out=packaging/iso/out
 rm -rf "$out"
 mkdir -p "$out/medium/repo"
@@ -18,6 +21,10 @@ cp "$RELEASE_PUB" "$out/release.pub"
 build() { docker build -q --platform linux/amd64 --network=none "$@"; }
 # One image is checked, compared with the packages and put on the ISO: a tag can move between the three.
 image=$(docker image inspect --format '{{.Id}}' osbc-appliance:dev)
+if [ "$OSBC_TEST_RELEASE" != 1 ]; then
+    labels=$(docker image inspect --format '{{index .Config.Labels "com.tftsr.osbc.release"}}|{{index .Config.Labels "com.tftsr.osbc.test"}}' "$image")
+    [ "$labels" = "1|" ] || die "the image osbc-appliance:dev is not one of a release: run make iso, which builds it"
+fi
 pinned=osbc-appliance:iso-$(printf '%s' "${image#sha256:}" | cut -c1-16)
 docker tag "$image" "$pinned"
 
@@ -27,7 +34,7 @@ tar -cf - packaging scripts internal/hygiene go.mod 2>/dev/null | docker run --r
     { grep -v '^ok' "$out/check.log" | tail -n 20 >&2; die "the image does not pass the checks of the appliance ($out/check.log)"; }
 
 build --target installer-export --output "type=local,dest=$out" \
-    --build-arg OSBC_RELEASE=1 --build-arg "OSBC_VERSION=$OSBC_VERSION" --build-arg "OSBC_RELEASE_DATE=$OSBC_RELEASE_DATE" -f packaging/sbc/Containerfile .
+    --build-arg OSBC_RELEASE=1 --build-arg "OSBC_TEST_RELEASE=$OSBC_TEST_RELEASE" --build-arg "OSBC_VERSION=$OSBC_VERSION" --build-arg "OSBC_RELEASE_DATE=$OSBC_RELEASE_DATE" -f packaging/sbc/Containerfile .
 build --target repo --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out/medium/repo" -f packaging/iso/Containerfile packaging
 [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.el9.x86_64.rpm" ] || [ -f "$out/medium/repo/osbc-$OSBC_VERSION-1.x86_64.rpm" ] || die "the package osbc is not the version $OSBC_VERSION"
 
@@ -40,7 +47,7 @@ fi
 
 build --target iso --build-arg "APPLIANCE_IMAGE=$pinned" --output "type=local,dest=$out" -f packaging/iso/Containerfile packaging
 name=osbc-$OSBC_VERSION.iso
-[ -n "${SIGN_VAULT_KEY:-}" ] || name=osbc-$OSBC_VERSION-test.iso # signed with a key in a file: not a release
+[ "$OSBC_TEST_RELEASE" != 1 ] || name=osbc-$OSBC_VERSION-test.iso # signed with a key in a file: not a release
 mv "$out/osbc.iso" "$out/$name"
 sed "s/osbc\.iso/$name/" "$out/osbc.iso.sha256" > "$out/$name.sha256"
 rm "$out/osbc.iso.sha256"

@@ -20,7 +20,7 @@
 #   CONTAINER_ENGINE  docker or podman (default docker)
 #   DISK_SIZE         the virtual size of the disk (default 8G; cloud-init grows the root file system to it at first boot)
 #   OUT_DIR           where the outputs go (default packaging/appliance/out); a symbolic link in its path is refused
-#   IMAGE_NAME        the base name of the outputs (default osbc-appliance)
+#   IMAGE_NAME        the base name of the outputs (default osbc-appliance); one that is not made of a release ends in -test
 unset CDPATH
 set -eu
 
@@ -60,6 +60,20 @@ case "$work_base" in
     *[[:space:]]*) die "the work directory $work_base has white space in its path: set TMPDIR to a path without it" ;;
 esac
 
+image_id=$("$engine" image inspect --format '{{.Id}}' "$product" 2>/dev/null) || die "no product image $product: run make sbc-image first"
+case "$image_id" in
+    sha256:*) ;;
+    *) image_id="sha256:$image_id" ;;
+esac
+echo "product image: $product = $image_id"
+
+# A disk with the name of a release is made of a release: that build was refused if it carried a key of development (packaging/release-keys.sh).
+labels=$("$engine" image inspect --format '{{index .Config.Labels "com.tftsr.osbc.release"}}|{{index .Config.Labels "com.tftsr.osbc.test"}}' "$image_id") || die "the labels of $product cannot be read"
+case "$labels/$name" in
+    "1|/"* | *-test) ;;
+    *) name="$name-test" ;;
+esac
+
 # Root writes the outputs: none of them may be a symbolic link, and the directory must be the one it names (no link in its path).
 case "$name" in
     */* | "" | .*) die "IMAGE_NAME must be a plain file name, not $name" ;;
@@ -74,13 +88,6 @@ logi=$(cd "$out" && pwd)
 for f in "$name.qcow2" "$name.qcow2.sha256" "$name.packages.txt" "$name.kernel" "$name.kernel-module"; do
     [ ! -L "$out/$f" ] || die "$out/$f is a symbolic link: refusing to write through it"
 done
-
-image_id=$("$engine" image inspect --format '{{.Id}}' "$product" 2>/dev/null) || die "no product image $product: run make sbc-image first"
-case "$image_id" in
-    sha256:*) ;;
-    *) image_id="sha256:$image_id" ;;
-esac
-echo "product image: $product = $image_id"
 
 work=$(mktemp -d "$work_base/osbc-appliance.XXXXXX")
 work=$(cd -P "$work" && pwd -P)

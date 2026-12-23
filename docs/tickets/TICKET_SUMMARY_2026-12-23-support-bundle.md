@@ -13,7 +13,7 @@ A customer who needs help had to collect the version, alarms, configuration, cal
 - A part that fails is named in the bundle and stops nothing.
 - Calls are not disturbed.
 - Who made and who downloaded a bundle is in the audit log, with its SHA-256.
-- A release cannot be built with the test key.
+- A build with a version or for the release key is refused while it carries the test key of support or the development license key. Only a test medium, with `-test` in its name, may carry them.
 
 ## Work Implemented
 
@@ -21,6 +21,7 @@ A customer who needs help had to collect the version, alarms, configuration, cal
 - `cmd/osbc-support` (root helper) with `osbc-support.path`, `.service` and the clean timer.
 - `cmd/osbc-support-open` (for support, not in the product).
 - `/v1/support/bundle` with the permission `support.manage` (admin only); the page **Support bundle**; `support list, show, make, download, delete` in `osbc-cli`.
+- `packaging/release-keys.sh`: refuses the keys of development, asked by the Makefile, the build of the ISO and the stage that compiles every program.
 - `docs/SUPPORT-BUNDLE.md`, and the API, CLI, GUI, operations and roadmap documents.
 
 ## Testing Needed
@@ -29,18 +30,19 @@ Done: unit tests of all packages, with secrets planted in every part, the journa
 
 - **On a real SBC:** the units and their sandbox, SELinux, the output of `rpm`, `nft`, `ss`, `journalctl` and `chronyc`, the time and size of a real bundle.
 - **Under load:** that calls are not disturbed. It is argued from the limits and was not measured.
+- **The builds:** the refusal of the keys was tested without a build; the images, the test ISO and the labels were not built. `osbc-upgrade-sign`, used by hand with the release key, does not check them.
 - **With Vault:** the opening tool was tested against a stand-in only.
 - **On a pair:** a bundle from each node.
 
 ## For the owner: the key (nothing was created)
 
-A release cannot be built before this is done. The mount is taken to be `transit`; change it if yours has another name.
+A release cannot be built before this is done. The key lives in the mount `osbc-transit`, with a policy of its own that allows to decrypt with this key only.
 
 1. Create the key. It cannot be exported or backed up in plain text:
 
    ```sh
-   vault write transit/keys/osbc-support type=rsa-4096 exportable=false allow_plaintext_backup=false
-   vault read transit/keys/osbc-support
+   vault write osbc-transit/keys/osbc-support type=rsa-4096 exportable=false allow_plaintext_backup=false
+   vault read osbc-transit/keys/osbc-support
    ```
 
    The second command must show `type rsa-4096`, `exportable false`, `allow_plaintext_backup false` and `deletion_allowed false`.
@@ -48,7 +50,7 @@ A release cannot be built before this is done. The mount is taken to be `transit
 2. Allow support to use it and nothing else. Put this in `osbc-support-open.hcl`:
 
    ```hcl
-   path "transit/decrypt/osbc-support" {
+   path "osbc-transit/decrypt/osbc-support" {
      capabilities = ["update"]
    }
    ```
@@ -69,12 +71,12 @@ A release cannot be built before this is done. The mount is taken to be `transit
 4. Take the public key (it is not a secret):
 
    ```sh
-   vault read -format=json transit/keys/osbc-support | jq -r '.data.keys["1"].public_key'
+   vault read -format=json osbc-transit/keys/osbc-support | jq -r '.data.keys["1"].public_key'
    ```
 
    Replace the content of `internal/support/support.pub` with the line `Key-Id: osbc-support-v1` and this key below it. Then run `make release-check`.
 
-5. Rotation: `vault write -f transit/keys/osbc-support/rotate`, then step 4 with `"2"` and `osbc-support-v2`. Leave `min_decryption_version` as it is while SBCs with the old key are in use.
+5. Rotation: `vault write -f osbc-transit/keys/osbc-support/rotate`, then step 4 with `"2"` and `osbc-support-v2`. Leave `min_decryption_version` as it is while SBCs with the old key are in use.
 
 If the key is lost, no bundle can be opened again, by anybody.
 

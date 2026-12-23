@@ -32,7 +32,7 @@ If a step fails, the installer says which one and removes the partition table, s
 
 ## How it is built
 
-`make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE` with `SIGN_VAULT_KEY=MOUNT/KEY` (the release key, [UPGRADE.md](UPGRADE.md)) or `SIGN_KEY=FILE` (a test key) writes `packaging/iso/out/osbc-X.Y.Z.iso` and its SHA-256. With a key in a file the name ends in `-test.iso`: a node installed from it trusts that key for its upgrades. The first screen of the installer shows the id of the key. The build runs the checks of the appliance (`check-appliance.sh`) on the system that goes on the ISO.
+`make iso OSBC_VERSION=X.Y.Z OSBC_RELEASE_DATE=YYYY-MM-DD OSBC_MIN_FROM=X.Y.Z RELEASE_PUB=FILE` with `SIGN_VAULT_KEY=MOUNT/KEY` (the release key, [UPGRADE.md](UPGRADE.md)) or `SIGN_KEY=FILE` (a test key) writes `packaging/iso/out/osbc-X.Y.Z.iso` and its SHA-256. With a key in a file the name ends in `-test.iso`, and the medium may carry the keys of development; every other build with a version is refused while it would ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)). To make a test image or package without a medium, give `OSBC_TEST_RELEASE=1`. A node installed from it trusts that key for its upgrades. The first screen of the installer shows the id of the key. The build runs the checks of the appliance (`check-appliance.sh`) on the system that goes on the ISO.
 
 | On the ISO | What it is |
 |---|---|

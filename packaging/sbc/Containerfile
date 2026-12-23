@@ -50,6 +50,10 @@ ARG OSBC_SOURCE_URL=
 ARG OSBC_VERSION=
 ARG OSBC_RELEASE_DATE=
 ARG OSBC_RELEASE=
+# 1 for a test medium: it may carry the keys of development, and says so in its name. Every program of every image, package and medium is compiled from here on.
+ARG OSBC_TEST_RELEASE=
+COPY packaging/release-keys.sh ./packaging/
+RUN if [ "$OSBC_RELEASE" = 1 ]; then sh packaging/release-keys.sh; fi
 RUN set -eu; flags="-s -w"; \
     if [ -n "$OSBC_RELEASE" ] && [ "$OSBC_RELEASE" != 1 ]; then echo "OSBC_RELEASE is 1 for a release build, or not set" >&2; exit 1; fi; \
     if [ -n "$OSBC_VERSION" ] && [ "$OSBC_RELEASE" = 1 ] && ! printf '%s' "$OSBC_VERSION" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; then echo "OSBC_VERSION of a release is three numbers (X.Y.Z): the nodes of a pair check each other's release" >&2; exit 1; fi; \
@@ -160,6 +164,11 @@ RUN set -eu; \
     cmp /usr/share/osbc/chrony.conf /etc/chrony.conf; \
     for u in $(grep -v '^#' /usr/share/osbc/units-enabled); do systemctl is-enabled --quiet "$u" || { echo "$u is not enabled" >&2; exit 1; }; done; \
     ! systemctl is-enabled --quiet osbc-api.service
+
+# What build this is, for what is made of the image: a disk or a medium with the name of a release is made of a release alone.
+ARG OSBC_RELEASE=
+ARG OSBC_TEST_RELEASE=
+LABEL com.tftsr.osbc.release="${OSBC_RELEASE}" com.tftsr.osbc.test="${OSBC_TEST_RELEASE}"
 
 # The machine id identifies one installation (the license is bound to it): an image must not carry one, or every SBC made from it would
 # be the same host. Empty, systemd makes a new one at the first boot.

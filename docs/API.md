@@ -220,7 +220,7 @@ gives each role exactly the permissions it names, and the document and the table
 | `GET /v1/support/bundle` | `support.manage` (admin) | the support bundle of this node: its state, what a bundle holds, what is never in it, which node this is; see [SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md); 404 `not_available` |
 | `POST /v1/support/bundle` | `support.manage` | make one: `{"from", "to", "call_id", "what", "when", "expected"}`, all optional (the last 2 hours; at most 7 days); 409 `busy`, 422 `invalid`; audited, and its end too (`support.made`, with the SHA-256) |
 | `DELETE /v1/support/bundle` | `support.manage` | delete it; audited |
-| `GET /v1/support/bundle/download` | `support.manage` | the file (`application/octet-stream`), at most 10 MB a second; 404 `not_found`; audited with the SHA-256, and refused when the audit record cannot be written |
+| `GET /v1/support/bundle/download` | `support.manage` | the file (`application/octet-stream`), at most 10 MB a second; 404 `not_found`; 409 `busy` while another download runs; 429 `rate_limited`, counted like changes; audited with the SHA-256, and refused when the audit record cannot be written |
 | `GET /v1/alarms` | `status.read` | the active alarms (the most severe first) and the newest cleared ones (`?history=N`, 0 to 500, default 20); the status carries a count by severity (`alarms`); see [ALARMS.md](ALARMS.md) |
 | `POST /v1/alarms/{seq}/ack` | `alarms.ack` (operator, admin) | says that the caller has seen an active alarm (204; 404 for one that is not active); audited |
 | `GET /v1/audit?limit=`, `GET /v1/audit/verify` | `audit.read` | verify reads the whole log and is limited to one run every 5 s |
