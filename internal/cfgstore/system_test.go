@@ -528,10 +528,39 @@ func TestAChangeOfTheTLSProfileAloneIsALoadAndNotARestart(t *testing.T) {
 		t.Errorf("%v %d restarts %d reloads", err, st.restarts-restarts, reloads)
 	}
 	restarts++
-	// a change of anything else is a restart, whoever asks
+	// whatever else would be rendered differently waits for a commit: nobody asked for a restart
+	routes := installedRoutes(t, root)
+	kept, reloads = true, 0
 	c.Trunks[0].Port = 5099
-	if err := a.Reapply(c); err != nil || st.restarts != restarts+1 {
-		t.Errorf("%v %d", err, st.restarts-restarts)
+	a.RestartMedia = func(context.Context) error { t.Error("the relay was restarted"); return nil }
+	a.MediaDown = func(context.Context) bool { return true }
+	if err := a.Reapply(c); err != nil || st.restarts != restarts || reloads != 1 || installedRoutes(t, root) != routes {
+		t.Errorf("%v %d restarts %d loads", err, st.restarts-restarts, reloads)
+	}
+	// a profile that the check refuses never reaches the service, and the one before is back
+	b, _ = os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")) //nolint:gosec // test path
+	kept = false
+	a.Check = func(context.Context) error { return errors.New("bad profile") }
+	if err := a.Reapply(c); err == nil || reloads != 1 {
+		t.Errorf("%v %d loads", err, reloads)
+	}
+	if after, _ = os.ReadFile(filepath.Join(root, "etc/kamailio/tls.cfg")); string(after) != string(b) { //nolint:gosec // test path
+		t.Error("the refused profile stayed")
+	}
+}
+
+func TestWithNoProfileOrNoWayToLoadItNothingIsRestartedInstead(t *testing.T) {
+	a, st, _ := newApplier(t)
+	c := cfg(5060)
+	if err := a.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reapply(c); err == nil {
+		t.Error("an applier that cannot load the profile said it did")
+	}
+	a.Reload = func(context.Context) error { t.Error("a load without a profile"); return nil }
+	if err := a.Reapply(c); err == nil || st.restarts != 1 {
+		t.Errorf("%v, %d restarts", err, st.restarts)
 	}
 }
 

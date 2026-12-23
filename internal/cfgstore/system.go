@@ -227,15 +227,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 // Apply makes c the configuration the SBC runs, or leaves it running what it ran. The host's network comes first; whatever fails after it puts it back.
-func (a *SystemApplier) Apply(c config.Config) error { return a.applyOnce(c, false) }
-
-// Reapply makes the configuration live again as it is, because what it renders to changed (the revocation lists): a change of the TLS profile alone is then a
-// reload of the signalling service and not a restart.
-func (a *SystemApplier) Reapply(c config.Config) error { return a.applyOnce(c, true) }
-
-func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
+func (a *SystemApplier) Apply(c config.Config) error {
 	netPending := false
-	err := a.apply(c, &netPending, reloadOK)
+	err := a.apply(c, &netPending)
 	if err != nil && netPending {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
@@ -244,6 +238,82 @@ func (a *SystemApplier) applyOnce(c config.Config, reloadOK bool) error {
 		}
 	}
 	return err
+}
+
+// tlsProfile is the generated file that names the revocation lists.
+const tlsProfile = "tls.cfg"
+
+// Reapply gives the signalling service the TLS profile that the running configuration renders to now, because the revocation lists that are good changed. Nobody
+// asked for it, so it never restarts anything (a restart ends every call) and takes nothing else with it: whatever else the host would render differently
+// today, such as a new license or a new capture password, waits for a commit.
+func (a *SystemApplier) Reapply(c config.Config) error {
+	if a.Reload == nil {
+		return errors.New("this host cannot load the TLS profile without a restart")
+	}
+	if c.HA != nil {
+		unlock, err := deploy.LockPair(a.Root, pairLockWait)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	var rt render.Runtime
+	if a.Runtime != nil {
+		rt = a.Runtime(c)
+	}
+	files, err := a.files(c, rt)
+	if err != nil {
+		return err
+	}
+	installed, err := deploy.Snapshot(a.Root)
+	if err != nil {
+		return err
+	}
+	now, wanted := files[tlsProfile]
+	was, there := installed[tlsProfile]
+	if !wanted || !there {
+		return errors.New("the running configuration has no TLS profile to load again: it takes a commit")
+	}
+	if now != was {
+		if err := a.loadProfile(now, was); err != nil {
+			return err
+		}
+	}
+	if a.AfterApply != nil {
+		a.AfterApply(c, rt)
+	}
+	return nil
+}
+
+// loadProfile puts a TLS profile in place, has it checked and loads it. When it is refused, the one before is put back, and loaded again if the service was asked
+// to read the new one.
+func (a *SystemApplier) loadProfile(now, was string) error {
+	step := func(limit time.Duration, f func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		return f(ctx)
+	}
+	if err := deploy.Replace(a.Root, tlsProfile, now); err != nil {
+		return err
+	}
+	if err := step(checkTimeout, a.Check); err != nil {
+		err = fmt.Errorf("the kamailio check refused the TLS profile: %w", err)
+		if rerr := deploy.Replace(a.Root, tlsProfile, was); rerr != nil {
+			return fmt.Errorf("%w; and the previous one could not be put back: %w", err, rerr)
+		}
+		return err
+	}
+	if err := step(restartTimeout, a.Reload); err != nil {
+		err = fmt.Errorf("the signalling service did not load the TLS profile: %w", err)
+		if rerr := deploy.Replace(a.Root, tlsProfile, was); rerr != nil {
+			return fmt.Errorf("%w; and the previous one could not be put back: %w", err, rerr)
+		}
+		if rerr := step(restartTimeout, a.Reload); rerr != nil {
+			return fmt.Errorf("%w; and it did not load the previous one either: %w", err, rerr)
+		}
+		return err
+	}
+	return nil
 }
 
 // pairLockWait is how long an apply of a pair waits for a quiesce command that is running.
@@ -260,7 +330,7 @@ func (a *SystemApplier) ConfirmNetwork(tag string) error {
 	return a.Network.Confirm(ctx, tag)
 }
 
-func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) error {
+func (a *SystemApplier) apply(c config.Config, netPending *bool) error {
 	if c.HA != nil {
 		// Until a quiesced standby is kept from taking over, a node of a pair is never quiesced (docs/MAINTENANCE.md). The lock keeps a
 		// quiesce from starting while this host becomes one.
@@ -277,7 +347,7 @@ func (a *SystemApplier) apply(c config.Config, netPending *bool, reloadOK bool) 
 	if a.Runtime != nil {
 		rt = a.Runtime(c)
 	}
-	err := a.applyWith(c, rt, netPending, reloadOK)
+	err := a.applyWith(c, rt, netPending)
 	if err == nil && a.AfterApply != nil {
 		a.AfterApply(c, rt) // what the host keeps beside the files (where the revocation lists come from, and which contexts the profile names a list for)
 	}
@@ -292,10 +362,10 @@ const journalFile = "journal-retention-days"
 
 // applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
 // nothing of the signalling, and journald is restarted only once everything else has succeeded.
-func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
+func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool) error {
 	var journal bool
 	a.journalFailed.Store(false)
-	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
+	err := a.applyFiles(c, rt, netPending, &journal)
 	if err == nil {
 		a.enableForBoot(c)
 	}
@@ -391,7 +461,7 @@ func (a *SystemApplier) InstallFiles(c config.Config) error {
 }
 
 // applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, journal *bool) error {
 	files, err := a.files(c, rt)
 	if err != nil {
 		return err
@@ -601,19 +671,9 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		}
 		return nil
 	}
-	// the TLS profile alone changed (and the rules, which the service does not read): a load of the profile, not a restart that drops every call
-	onlyTLS := reloadOK && a.Reload != nil && !media && slices.Contains(changed, "tls.cfg")
-	for _, f := range changed {
-		if f != "tls.cfg" && f != "osbc.nft" {
-			onlyTLS = false
-		}
-	}
 	restartKamailio := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
 		defer cancel()
-		if onlyTLS {
-			return a.Reload(ctx)
-		}
 		return a.Restart(ctx)
 	}
 	// Forward: the relay first, and Kamailio (which probes the relay as it starts) only if the relay came up.
