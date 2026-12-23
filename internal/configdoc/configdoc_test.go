@@ -88,6 +88,7 @@ func full() config.Config {
 	c.Trunks[0].MSRP, c.Trunks[0].MSRPTLSContext = true, "carrier-msrp"
 	c.SIPREC = &config.SIPREC{Servers: []string{"rec1.example.com:5060", "192.0.2.50:5060"}, Mode: "parallel", Parallel: 2, Transport: "tls", TLSContext: "recorders", TimeoutSeconds: 5}
 	c.Trunks[0].EmergencyRequestURI = config.EmergencyURIRewrite
+	c.Trunks[0].EmergencyByRules = true
 	c.I3Logging = &config.I3Logging{ElementID: "sbc1.example.com", AgencyID: "county.example.org", TLSContext: "main", InsecureHTTP: true, SingleServerOK: true, SpoolMaxMB: 4096, MaxAgeHours: 48,
 		Servers: []config.I3LogServer{{URL: "https://log1.example.com/i3", Name: "primary"}, {URL: "http://198.51.100.61/i3"}},
 		Signing: config.I3Signing{Mode: config.I3SignRequire, Key: "/etc/osbc/tls/i3.key", Cert: "/etc/osbc/tls/i3.pem"}}
@@ -104,7 +105,7 @@ func renderable(c config.Config) config.Config {
 	c.LoST, c.I3Logging = nil, nil
 	c.Trunks = append([]config.Trunk(nil), c.Trunks...)
 	for i := range c.Trunks {
-		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI = nil, ""
+		c.Trunks[i].LoSTURIs, c.Trunks[i].EmergencyRequestURI, c.Trunks[i].EmergencyByRules = nil, "", false
 	}
 	return c
 }

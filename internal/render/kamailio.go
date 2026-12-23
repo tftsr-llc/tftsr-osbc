@@ -985,6 +985,15 @@ route[LOST_CLASS] {
 	if ($var(lm) == 0) {
 		return;
 	}
+{{- if .ByRules}}
+	# a dialled number from a trunk with emergency_by_rules is left to the routing rules; a service URN has no number they could read
+	if (!($var(lu) =~ "^urn:")) {
+		route(BY_RULES);
+		if ($var(byrules) == 1) {
+			return;
+		}
+	}
+{{- end}}
 	route(EMERG_SRC);
 	if ($var(esrc) == 1) {
 		$var(lostcall) = 1;
@@ -3876,6 +3885,7 @@ type mainData struct {
 	RouteReplies                                                          string // the condition on the reply that moves such a call on
 	CapUnset                                                              string
 	LoSTWorkers, LoSTTimeoutMS, LoSTPlaceSeconds                          int
+	ByRules                                                               bool // a trunk has emergency_by_rules
 	LoSTURL                                                               string
 	MSRP                                                                  bool     // the MSRP relay is on (docs/MSRP.md)
 	MSRPURL                                                               string   // its call interface on the loopback
@@ -4008,6 +4018,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		d.MSRPS = c.MSRP.Secure()
 	}
 	if c.LoST != nil {
+		d.ByRules = byRules(c)
 		d.LoST, d.LoSTWorkers, d.LoSTTimeoutMS, d.LoSTURL = true, c.LoST.WorkerCount(), lostQueryTimeoutMS, lostQueryURL
 		d.LoSTPlaceSeconds = lostPlaceSeconds
 		d.LoSTOverflow, d.CapUnset = overflowOn(c), capUnset(c)
@@ -4247,6 +4258,7 @@ func routes(c config.Config) string {
 		if len(rs) > 0 {
 			b.WriteString("\t}\n")
 		}
+		b.WriteString(markedTests(plan))
 		if c.LoST != nil {
 			b.WriteString("\t}\n")
 		}
@@ -4364,6 +4376,7 @@ func routes(c config.Config) string {
 	}
 	b.WriteString("}\n")
 	b.WriteString(groupRoute(c, plan))
+	b.WriteString(byRulesRoute(c, plan))
 	b.WriteString(numberOutRoute(c))
 	b.WriteString(classPeerRoutes(plan))
 	if c.Emergency != nil {

@@ -53,6 +53,9 @@ func randomConfig(r *rand.Rand) Config {
 		c.Emergency = &Emergency{Numbers: [][]string{nil, {"911"}, {"911", "9110"}, {"112"}}[r.IntN(4)]}
 		if r.IntN(3) == 0 {
 			c.LoST = &LoST{Servers: []string{"http://ecrf.example.com/lost"}, InsecureHTTP: true, DefaultTrunk: names[r.IntN(len(names))]}
+			if r.IntN(2) == 0 {
+				c.Trunks[r.IntN(len(names))].EmergencyByRules = true
+			}
 		}
 	}
 	var allow []string
@@ -143,18 +146,83 @@ func (a aCall) names(r RoutingRule, from Trunk) bool {
 	return (a.src != "" && slices.Contains(r.FromTrunks, from.Name)) || (a.class != "" && slices.Contains(r.FromRules, a.class))
 }
 
-// goesBack works out, call by call and from the rules the renderer writes, whether a call to n from the trunk is offered to that trunk first.
-func goesBack(c Config, from Trunk, n string, anyLink bool) bool {
-	rules := c.WithEmergencyNet().Routing
-	return slices.ContainsFunc(callsFrom(c, from, anyLink), func(a aCall) bool {
-		if c.LoST != nil && a.src != "" && slices.Contains(c.Emergency.Numbers, n) {
-			return c.LoST.DefaultTrunk == from.Name
+// firstTrunk is the trunk a call to n from the trunk is offered first, worked out from docs/EMERGENCY.md and not from the rules WithEmergencyNet adds
+// (TestTheModelIsWhatTheNetDoes holds the two against each other, and internal/render has the same for the script).
+func firstTrunk(c Config, from Trunk, a aCall, n string) string {
+	if c.LoST != nil && a.src != "" && slices.Contains(c.Emergency.Numbers, n) && !from.EmergencyByRules {
+		return c.LoST.DefaultTrunk // the location query gave no answer
+	}
+	takes := func(r RoutingRule) bool {
+		return !r.Parallel() && r.NamesEmergency(c.emergencyNumbers()) && r.Numbers().Match(n)
+	}
+	for _, r := range c.Routing {
+		if takes(r) && (len(r.FromTrunks)+len(r.FromRules) == 0 || a.names(r, from)) {
+			return r.To[0]
 		}
-		i := slices.IndexFunc(rules, func(r RoutingRule) bool {
-			return !r.Parallel() && r.NamesEmergency(c.emergencyNumbers()) && r.Numbers().Match(n) && (len(r.FromTrunks)+len(r.FromRules) == 0 || a.names(r, from))
-		})
-		return i >= 0 && rules[i].To[0] == from.Name
+	}
+	routed, length := "", 0
+	for _, r := range c.Routes {
+		if strings.HasPrefix(n, r.Prefix) && len(r.Prefix) > length {
+			routed, length = r.Trunk, len(r.Prefix)
+		}
+	}
+	if routed != "" {
+		return routed
+	}
+	// nobody wrote where this call goes: the trunks the rules for other calls name, then all of them, those with the media of the first
+	var order []Trunk
+	for _, r := range c.Routing {
+		for _, name := range r.To {
+			if takes(r) && r.NamesEmergency([]string{n}) { // a rule for 911 takes 9110 too, and is not written for it
+				order = append(order, c.Trunks[slices.IndexFunc(c.Trunks, func(t Trunk) bool { return t.Name == name })])
+			}
+		}
+	}
+	order = append(order, c.Trunks...)
+	first := order[0]
+	if first.Name != from.Name || a.src == "" || c.selectableBySource(from) != nil {
+		return first.Name
+	}
+	others := slices.DeleteFunc(order, func(t Trunk) bool { return t.Name == from.Name })
+	for _, t := range others {
+		if ok, _ := c.canFollow(first, t); ok {
+			return t.Name
+		}
+	}
+	return others[0].Name
+}
+
+// goesBack says, call by call, whether a call to n from the trunk is offered to that trunk first.
+func goesBack(c Config, from Trunk, n string, anyLink bool) bool {
+	return slices.ContainsFunc(callsFrom(c, from, anyLink), func(a aCall) bool { return firstTrunk(c, from, a, n) == from.Name })
+}
+
+func TestTheModelIsWhatTheNetDoes(t *testing.T) {
+	moved := 0
+	randomConfigs(t, func(c Config) {
+		rules := c.WithEmergencyNet().Routing
+		for _, from := range c.Trunks {
+			for _, n := range c.emergencyNumbers() {
+				for _, a := range callsFrom(c, from, false) {
+					if c.LoST != nil && a.src != "" && slices.Contains(c.Emergency.Numbers, n) && !from.EmergencyByRules {
+						continue
+					}
+					i := slices.IndexFunc(rules, func(r RoutingRule) bool {
+						return !r.Parallel() && !r.Marked() && r.NamesEmergency(c.emergencyNumbers()) && r.Numbers().Match(n) && (len(r.FromTrunks)+len(r.FromRules) == 0 || a.names(r, from))
+					})
+					if i < 0 || rules[i].To[0] != firstTrunk(c, from, a, n) {
+						t.Fatalf("a call to %s from %s: rule %d of %+v, the model says %s\n%s", n, from.Name, i, rules, firstTrunk(c, from, a, n), text(c))
+					}
+					if strings.Contains(rules[i].Name, "-from-") {
+						moved++
+					}
+				}
+			}
+		}
 	})
+	if moved < 1000 {
+		t.Errorf("only %d calls had their source moved: the test shows little", moved)
+	}
 }
 
 // sentElsewhere says whether some rule written for the calls of the trunk sends them to another one.
@@ -169,7 +237,7 @@ func sentElsewhere(c Config, from Trunk) bool {
 func toldBack(c Config, ws []Warning, trunk, n string) (Warning, bool) {
 	for _, w := range ws {
 		if strings.Contains(w.Text, fmt.Sprintf("from trunk %q", trunk)) && strings.Contains(w.Text, "back") &&
-			((strings.Contains(w.Text, "lost.default_trunk") && c.byLocation(n)) || slices.Contains(regexp.MustCompile(`[0-9]+`).FindAllString(strings.SplitN(w.Text, "trunk", 2)[0], -1), n)) {
+			((strings.Contains(w.Text, "lost.default_trunk") && c.byLocation(n) && strings.HasPrefix(w.Text, "An emergency call")) || slices.Contains(regexp.MustCompile(`[0-9]+`).FindAllString(strings.SplitN(w.Text, "trunk", 2)[0], -1), n)) {
 			return w, true
 		}
 	}
@@ -284,5 +352,29 @@ func TestEverySuggestedRuleIsAcceptedAndCures(t *testing.T) {
 	})
 	if added < 500 || changed < 20 {
 		t.Errorf("%d rules added and %d changed: the test shows little", added, changed)
+	}
+}
+
+// Where a warning says a call of a trunk goes, it does.
+func TestAWarningNamesTheTrunkACallGoesTo(t *testing.T) {
+	offered := regexp.MustCompile(`comes in from trunk "([a-z]+)" is offered to "([a-z]+)" first|came in from trunk "([a-z]+)" itself is offered to "([a-z]+)" first`)
+	seen := map[string]int{}
+	randomConfigs(t, func(c Config) {
+		for _, w := range c.Warnings() {
+			m := offered.FindStringSubmatch(w.Text)
+			if m == nil {
+				continue
+			}
+			seen[w.Code]++
+			from := c.Trunks[slices.IndexFunc(c.Trunks, func(o Trunk) bool { return o.Name == m[1]+m[3] })]
+			for _, n := range regexp.MustCompile(`[0-9]+`).FindAllString(strings.SplitN(w.Text, "trunk", 2)[0], -1) {
+				if !slices.ContainsFunc(callsFrom(c, from, true), func(a aCall) bool { return firstTrunk(c, from, a, n) == m[2]+m[4] }) {
+					t.Fatalf("%s: %+v\n%s", n, w, text(c))
+				}
+			}
+		}
+	})
+	if seen[WarnEmergencyNoRoute] < 500 || seen[WarnEmergencyElsewhere] < 20 {
+		t.Errorf("the test shows little: %v", seen)
 	}
 }

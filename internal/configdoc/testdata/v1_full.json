@@ -449,7 +449,8 @@
         ],
         "msrp": true,
         "msrp_tls_context": "carrier-msrp",
-        "emergency_request_uri": "rewrite"
+        "emergency_request_uri": "rewrite",
+        "emergency_by_rules": true
       },
       {
         "name": "psap-1",

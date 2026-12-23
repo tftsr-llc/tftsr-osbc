@@ -182,8 +182,12 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"keep"`,
 		Choices: []string{"keep", "rewrite"},
 	},
+	"trunks[].emergency_by_rules": {
+		Help:    "When on, a call that comes in from this trunk and asks for a number of emergency.numbers follows the routing rules and routes, as if there were no location lookup (LoST). For a trunk whose emergency calls are to be sent out, such as the call handling system when a call taker dials 911: write a routing rule for the number with this trunk under from_trunks. Such a call is not routed by its location, and the network it is sent to may send it back. A call for a service URN (urn:service:sos) has no number and is still routed by location. Off by default. Needs the lost section, and the trunk needs addresses (an IP host or sources) that no other trunk sends from.",
+		Example: `true`,
+	},
 	"routes": {
-		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is always routed: the trunk a route names for it is tried first, then every other trunk. Write a route for 911 so that the choice is yours; the configuration warns when there is none.",
+		Help:    "The simple number routing table: calls whose number starts with a prefix go to a trunk, and the longest matching prefix wins. Up to 7000. Routing rules, when present, are read first. A call to an emergency number (911 or one of emergency.numbers) from a trusted source is always routed: the trunk a route names for it is tried first, then every other trunk, the one the call came from last. Write a route for 911 so that the choice is yours; the configuration warns when there is none.",
 		Example: `[{"name": "local-911", "prefix": "911", "trunk": "carrier-a"}]`,
 	},
 	"routes[].name": {
@@ -285,7 +289,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `"gateway1.example.net"`,
 	},
 	"routing": {
-		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call. A rule cannot make a call to an emergency number from a trusted source fail by leaving it out or limiting it to some trunks: such a call that no rule takes goes to every trunk, and one a rule takes moves on, after the rule's destinations, to the other trunks.",
+		Help:    "Ordered rules that choose the trunk (or trunks) for a call before the simple routes table is read. The first rule that takes the call decides; a rule may list several destinations to move on to when one cannot take the call. A rule cannot make a call to an emergency number from a trusted source fail by leaving it out or limiting it to some trunks: such a call that no rule takes goes to every trunk, to the one it came from last, and one a rule takes moves on, after the rule's destinations, to the other trunks. A call marked as an emergency that asks for an ordinary number goes by the routes first and by these rules when no route fits.",
 		Example: `[{"name": "emergency-out", "prefix": "911", "to": ["carrier-a", "carrier-b"]}]`,
 	},
 	"routing[].name": {
@@ -317,7 +321,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `[408, 503]`,
 	},
 	"routing[].mode": {
-		Help:    "serial (the default) tries the destinations one after the other; parallel rings them all at once and the first to answer takes the call. A parallel rule needs 2 to 4 destinations and never takes an emergency number.",
+		Help:    "serial (the default) tries the destinations one after the other; parallel rings them all at once and the first to answer takes the call. A parallel rule needs 2 to 4 destinations and never takes an emergency number; for a call marked as an emergency its destinations are tried one after the other.",
 		Example: `"serial"`,
 		Choices: []string{"serial", "parallel"},
 	},

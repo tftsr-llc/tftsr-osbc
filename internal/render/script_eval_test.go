@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package render
+
+import (
+	"fmt"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// scriptRun follows the routing part of a rendered script for one call: the few statements and conditions that route[DISPATCH] (up to the trunks), the source
+// routes and route[LOST_CLASS] are made of. Anything it does not know fails the test, so it cannot pass over a statement in silence.
+type scriptRun struct {
+	t      *testing.T
+	script string
+	src    string // $si
+	local  string // $Ri
+	uri    string // $ru
+	flags  map[string]bool
+	vars   map[string]string   // a variable that is not here is $null
+	tables map[string]string   // "table=>key"
+	reply  string              // the refusal that ended the call
+	bodies map[string][]string // the statements of the routes seen; may be shared by the calls of one script
+}
+
+type runEnd int
+
+const (
+	runsOn runEnd = iota
+	runReturn
+	runExit
+)
+
+var (
+	routeCall = regexp.MustCompile(`^route\(([A-Z0-9_]+)\);$`)
+	setLine   = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\) = (.+);$`)
+	replyCall = regexp.MustCompile(`^sl_send_reply\("([0-9]+)", "[^"]*"\);$`)
+	ifLine    = regexp.MustCompile(`^if \((.*)\) \{$`)
+)
+
+func (r *scriptRun) route(name string) runEnd {
+	lines, ok := r.bodies[name]
+	if !ok {
+		body := routeOf(r.script, name)
+		if body == "" {
+			r.t.Fatalf("no route[%s]", name)
+		}
+		body = body[strings.Index(body, "\n")+1:]
+		body, _, _ = strings.Cut(body, "\t# trunk ")
+		lines = strings.Split(body, "\n")
+		r.bodies[name] = lines
+	}
+	end := r.run(lines)
+	if end == runReturn {
+		return runsOn
+	}
+	return end
+}
+
+func (r *scriptRun) run(lines []string) runEnd {
+	for i := 0; i < len(lines); i++ {
+		s := strings.TrimSpace(lines[i])
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		if m := ifLine.FindStringSubmatch(s); m != nil {
+			depth, end := 1, i
+			for depth > 0 {
+				end++
+				l := strings.TrimSpace(lines[end])
+				if strings.HasPrefix(l, "}") {
+					depth--
+				}
+				if strings.HasSuffix(l, "{") {
+					depth++
+				}
+			}
+			if strings.TrimSpace(lines[end]) != "}" {
+				r.t.Fatalf("a block that ends with %q", lines[end])
+			}
+			if (&condition{run: r, text: m[1]}).value() {
+				if e := r.run(lines[i+1 : end]); e != runsOn {
+					return e
+				}
+			}
+			i = end
+			continue
+		}
+		if m := routeCall.FindStringSubmatch(s); m != nil {
+			if r.route(m[1]) == runExit {
+				return runExit
+			}
+			continue
+		}
+		if m := setLine.FindStringSubmatch(s); m != nil {
+			if v, ok := r.read(m[2]); ok {
+				r.vars[m[1]] = v
+			} else {
+				delete(r.vars, m[1])
+			}
+			continue
+		}
+		switch m := replyCall.FindStringSubmatch(s); {
+		case m != nil:
+			r.reply = m[1]
+		case s == "return;":
+			return runReturn
+		case s == "exit;":
+			return runExit
+		default:
+			r.t.Fatalf("unknown statement %q", s)
+		}
+	}
+	return runsOn
+}
+
+var (
+	plainVar  = regexp.MustCompile(`^\$var\(([a-z0-9_]+)\)$`)
+	substrVar = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.substr,([0-9]+),([0-9]+)\}\)$`)
+	lenVar    = regexp.MustCompile(`^\$\(var\(([a-z0-9_]+)\)\{s\.len\}\)$`)
+	tableVar  = regexp.MustCompile(`^\$sht\(([a-z]+)=>(.+)\)$`)
+)
+
+// read is the value of an expression, and false for $null.
+func (r *scriptRun) read(e string) (string, bool) {
+	number := func(s string) int { n, _ := strconv.Atoi(s); return n }
+	switch {
+	case e == "$null":
+		return "", false
+	case e == "$si":
+		return r.src, true
+	case e == "$Ri":
+		return r.local, true
+	case e == "$ru":
+		return r.uri, true
+	case e == "$(ru{s.tolower})":
+		return strings.ToLower(r.uri), true
+	case e == "$rU":
+		user, _, ok := strings.Cut(strings.TrimPrefix(r.uri, "sip:"), "@")
+		return user, ok
+	case e == `$si + "@" + $Ri`:
+		return r.src + "@" + r.local, true
+	case strings.HasPrefix(e, `"`):
+		return strings.Trim(e, `"`), true
+	case strings.Trim(e, "0123456789") == "":
+		return e, true
+	}
+	if m := plainVar.FindStringSubmatch(e); m != nil {
+		v, ok := r.vars[m[1]]
+		return v, ok
+	}
+	if m := substrVar.FindStringSubmatch(e); m != nil {
+		v, from, n := r.vars[m[1]], number(m[2]), number(m[3])
+		if n == 0 {
+			n = len(v) - from
+		}
+		return v[from : from+n], true
+	}
+	if m := lenVar.FindStringSubmatch(e); m != nil {
+		return strconv.Itoa(len(r.vars[m[1]])), true
+	}
+	if m := tableVar.FindStringSubmatch(e); m != nil {
+		k, _ := r.read(m[2])
+		v, ok := r.tables[m[1]+"=>"+k]
+		return v, ok
+	}
+	r.t.Fatalf("unknown expression %q", e)
+	return "", false
+}
+
+// condition reads the condition of an if: || of && of tests, each perhaps negated, a call, a comparison or a bracket.
+type condition struct {
+	run  *scriptRun
+	text string
+}
+
+func (c *condition) value() bool {
+	v := c.or()
+	if c.text != "" {
+		c.run.t.Fatalf("the condition goes on with %q", c.text)
+	}
+	return v
+}
+
+func (c *condition) skip(p string) bool {
+	c.text = strings.TrimLeft(c.text, " ")
+	rest, ok := strings.CutPrefix(c.text, p)
+	if ok {
+		c.text = strings.TrimLeft(rest, " ")
+	}
+	return ok
+}
+
+func (c *condition) or() bool {
+	v := c.and()
+	for c.skip("||") {
+		w := c.and()
+		v = v || w
+	}
+	return v
+}
+
+func (c *condition) and() bool {
+	v := c.test()
+	for c.skip("&&") {
+		w := c.test()
+		v = v && w
+	}
+	return v
+}
+
+var (
+	flagTest   = regexp.MustCompile(`^isflagset\(([0-9]+)\)`)
+	subnetTest = regexp.MustCompile(`^is_in_subnet\(\$si, "([^"]+)"\)`)
+	comparison = regexp.MustCompile(`^(\$[A-Za-z]+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?|\$\([^()]*(?:\([^()]*\))?[^()]*\)) (==|!=|=~|>=) ("[^"]*"|[0-9]+|\$null)`)
+)
+
+var patterns = map[string]*regexp.Regexp{} // compiled once
+
+func (c *condition) test() bool {
+	if c.skip("!") {
+		return !c.test()
+	}
+	if c.skip("uri == myself") {
+		return strings.HasPrefix(c.run.uri, "sip:")
+	}
+	if c.skip("(") {
+		v := c.or()
+		if !c.skip(")") {
+			c.run.t.Fatalf("a bracket is not closed before %q", c.text)
+		}
+		return v
+	}
+	if m := flagTest.FindStringSubmatch(c.text); m != nil {
+		c.skip(m[0])
+		return c.run.flags[m[1]]
+	}
+	if m := subnetTest.FindStringSubmatch(c.text); m != nil {
+		c.skip(m[0])
+		_, n, err := net.ParseCIDR(m[1])
+		if err != nil {
+			c.run.t.Fatal(err)
+		}
+		return n.Contains(net.ParseIP(c.run.src))
+	}
+	m := comparison.FindStringSubmatch(c.text)
+	if m == nil {
+		c.run.t.Fatalf("unknown condition %q", c.text)
+	}
+	c.skip(m[0])
+	left, there := c.run.read(m[1])
+	right, isValue := c.run.read(m[3])
+	switch m[2] {
+	case "==":
+		return there == isValue && left == right
+	case "!=":
+		return there != isValue || left != right
+	case "=~":
+		if patterns[right] == nil {
+			patterns[right] = regexp.MustCompile(right)
+		}
+		return patterns[right].MatchString(left)
+	default:
+		a, _ := strconv.Atoi(left)
+		b, _ := strconv.Atoi(right)
+		return a >= b
+	}
+}
+
+// destinations is where the script sends the call: the trunks in the order they are tried, or a word for a call that goes another way.
+func (r *scriptRun) destinations() string {
+	if r.vars["fork"] == "1" {
+		return fmt.Sprint("all at once: ", r.list())
+	}
+	return fmt.Sprint(r.list())
+}
+
+func (r *scriptRun) list() []string {
+	var out []string
+	for _, v := range []string{"rt", "rn1", "rn2", "rn3", "rn4", "rn5", "rn6", "rn7"} {
+		if n := r.vars[v]; n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}

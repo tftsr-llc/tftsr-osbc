@@ -39,17 +39,10 @@ func (c Config) canFollow(first, t Trunk) (bool, string) {
 // netOrder is the trunks a call to the emergency number n is offered, best first: those routes[] names for it (the longest prefix first), those a
 // routing rule written for the number names (in the order of the rules), then every other trunk in the order written.
 func (c Config) netOrder(n string) []string {
-	var out []string
+	out := c.routedTo(n)
 	add := func(name string) {
 		if !slices.Contains(out, name) {
 			out = append(out, name)
-		}
-	}
-	routes := slices.Clone(c.Routes)
-	slices.SortStableFunc(routes, func(a, b Route) int { return len(b.Prefix) - len(a.Prefix) })
-	for _, r := range routes {
-		if strings.HasPrefix(n, r.Prefix) {
-			add(r.Trunk)
 		}
 	}
 	for _, r := range c.Routing {
@@ -65,9 +58,25 @@ func (c Config) netOrder(n string) []string {
 	return out
 }
 
+// routedTo is the trunks routes[] names for the number, the longest prefix first.
+func (c Config) routedTo(n string) []string {
+	var out []string
+	routes := slices.Clone(c.Routes)
+	slices.SortStableFunc(routes, func(a, b Route) int { return len(b.Prefix) - len(a.Prefix) })
+	for _, r := range routes {
+		if strings.HasPrefix(n, r.Prefix) && !slices.Contains(out, r.Trunk) {
+			out = append(out, r.Trunk)
+		}
+	}
+	return out
+}
+
 // chain is the destinations of a call to n that starts with first: first, then the trunks of netOrder that are not in it and can share its media, at most
 // MaxEmergencyChain.
-func (c Config) chain(first []string, n string) []string {
+func (c Config) chain(first []string, n string) []string { return c.chainWithout(first, n, "") }
+
+// chainWithout is chain without the trunk except.
+func (c Config) chainWithout(first []string, n, except string) []string {
 	out := slices.Clone(first)
 	head := -1
 	if len(out) > 0 {
@@ -77,7 +86,7 @@ func (c Config) chain(first []string, n string) []string {
 		if len(out) >= MaxEmergencyChain {
 			break
 		}
-		if slices.Contains(out, name) {
+		if name == except || slices.Contains(out, name) {
 			continue
 		}
 		i := slices.IndexFunc(c.Trunks, func(t Trunk) bool { return t.Name == name })
@@ -94,10 +103,27 @@ func (c Config) chain(first []string, n string) []string {
 	return out
 }
 
+// sourceLast is the destinations of a call to n that came in from the trunk source and that no rule takes: chain (what such a call from anywhere gets) with
+// the source at its end, or nil when there is nothing to change. Every other trunk of the chain stays: trunks that can follow the same first one can follow
+// each other. When none can share the source's media the chain is the source alone, and the others are tried instead; the source, which cannot follow them,
+// is then not the last resort. A trunk that routes[] names for n (routed) keeps the place it is written at.
+func (c Config) sourceLast(chain, routed []string, source, n string) []string {
+	at := slices.Index(chain, source)
+	if at < 0 || (at == len(chain)-1 && at > 0) || slices.Contains(routed, source) {
+		return nil
+	}
+	if len(chain) == 1 {
+		return c.chainWithout(nil, n, source)
+	}
+	return append(slices.Delete(slices.Clone(chain), at, at+1), source)
+}
+
 // WithEmergencyNet is the configuration with the rules that make a call to an emergency number always routed, for the renderer (Validate does not see
 // them, and they are not written back). For each emergency number: a rule that names it keeps its own limits (from_trunks, from_rules) and gets an exact
 // copy before it whose list goes on, after its own destinations, over the other trunks; and a last rule, with no limit, sends the number to every trunk, those
-// named for it first. A rule for other numbers is not touched. Applied twice it adds nothing the second time. The receiver is not changed.
+// named for it first. Before that one, a call from a trunk that is in its list gets a rule of its own where that trunk comes last (sourceLast), when the trunk
+// can be told by its address. A rule for other numbers is not touched; with the emergency section it gets a copy (marked) for calls marked as emergencies
+// that ask for a number no route has. Applied twice it adds nothing the second time. The receiver is not changed.
 func (c Config) WithEmergencyNet() Config {
 	if len(c.Trunks) == 0 || slices.ContainsFunc(c.Routing, func(r RoutingRule) bool { return strings.HasPrefix(r.Name, netPrefix) }) {
 		return c
@@ -124,11 +150,41 @@ func (c Config) WithEmergencyNet() Config {
 		}
 		rules = append(rules, r.clone())
 	}
+	if c.Emergency != nil {
+		rules = append(rules, c.markedRules(numbers)...)
+	}
 	for _, n := range numbers {
-		rules = append(rules, RoutingRule{Name: netPrefix + n, Pattern: n, To: c.chain(nil, n), FailoverOn: slices.Clone(EmergencyFailoverReplies)})
+		all, routed := c.chain(nil, n), c.routedTo(n)
+		for _, source := range all {
+			i := slices.IndexFunc(c.Trunks, func(t Trunk) bool { return t.Name == source })
+			to := c.sourceLast(all, routed, source, n)
+			if len(to) == 0 || c.selectableBySource(c.Trunks[i]) != nil {
+				continue
+			}
+			rules = append(rules, RoutingRule{Name: netPrefix + n + "-from-" + source, FromTrunks: []string{source}, Pattern: n, To: to, FailoverOn: slices.Clone(EmergencyFailoverReplies)})
+		}
+		rules = append(rules, RoutingRule{Name: netPrefix + n, Pattern: n, To: all, FailoverOn: slices.Clone(EmergencyFailoverReplies)})
 	}
 	c.Routing = rules
 	return c
+}
+
+// markedRules are the rules that are not written for an emergency number, as a call that is marked as an emergency follows them. Such a call is never forked:
+// a parallel rule's trunks are tried in the order written.
+func (c Config) markedRules(numbers []string) []RoutingRule {
+	var out []RoutingRule
+	for _, r := range c.Routing {
+		if r.NamesEmergency(numbers) {
+			continue
+		}
+		cp := r.clone()
+		cp.Name, cp.marked = netPrefix+"marked-"+r.Name, true
+		if r.Parallel() {
+			cp.Mode, cp.FailoverOn = "", slices.Clone(EmergencyFailoverReplies)
+		}
+		out = append(out, cp)
+	}
+	return out
 }
 
 // validateEmergencyNet refuses a configuration that admits calls (an allowed source, or a classification rule) and has no trunk to send a call to an

@@ -181,6 +181,9 @@ func (c Config) validateLoST() error {
 			if len(t.LoSTURIs) != 0 || t.EmergencyRequestURI != "" {
 				return bad("trunk %q: lost_uris and emergency_request_uri need LoST routing (a lost section)", t.Name)
 			}
+			if t.EmergencyByRules {
+				return bad("trunk %q: emergency_by_rules needs LoST routing (a lost section): without it every emergency call follows the rules", t.Name)
+			}
 		}
 		return nil
 	}
@@ -266,6 +269,11 @@ func (c Config) validateLoSTTrunks() error {
 		case "", EmergencyURIKeep, EmergencyURIRewrite:
 		default:
 			return bad("trunk %q: emergency_request_uri must be %q or %q", t.Name, EmergencyURIKeep, EmergencyURIRewrite)
+		}
+		if t.EmergencyByRules {
+			if err := c.selectableBySource(t); err != nil {
+				return bad("trunk %q: emergency_by_rules: %v", t.Name, err)
+			}
 		}
 		if len(t.LoSTURIs) > MaxLoSTURIs {
 			return bad("trunk %q has more than %d lost_uris", t.Name, MaxLoSTURIs)

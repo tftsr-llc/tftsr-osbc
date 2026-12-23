@@ -355,6 +355,9 @@ type Trunk struct {
 	// EmergencyRequestURI is what a call routed by LoST carries to this trunk: "keep" (the default) leaves the service URN and adds a Route to the
 	// trunk, "rewrite" sends sip:911@trunk.
 	EmergencyRequestURI string `json:"emergency_request_uri,omitempty"`
+	// EmergencyByRules has the calls from this trunk to a number of emergency.numbers follow the routing rules and routes[] instead of a location lookup (the
+	// lost section must be present). A call for a service URN has no number and is still routed by location.
+	EmergencyByRules bool `json:"emergency_by_rules,omitempty"`
 }
 
 // Redirect policies.

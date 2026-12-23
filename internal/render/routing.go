@@ -13,7 +13,7 @@ import (
 // The routing rules are tests in route[DISPATCH], in the order written, before the route table: the first whose conditions hold names the trunk. A
 // rule that names a source needs to know it, which route[SRC_GROUP] works out: the classification rule that admitted the call (route[SRC_RULE],
 // read as route[SRC_TRUSTED] reads it) and, whatever that is, the trunk whose address the call comes from. An emergency call is left to the route
-// table unless a rule's prefix names an emergency number. Every value written into the script is validated (names, digits, canonical addresses).
+// table unless a rule's prefix names an emergency number; one that is only marked and that the table has nothing for reads the rules after it (markedTests). Every value written into the script is validated (names, digits, canonical addresses).
 
 // selectsOnSource says whether any routing rule or inbound number rule names where a call comes from.
 func selectsOnSource(plan config.Plan) bool {
@@ -36,10 +36,31 @@ func ruleTests(plan config.Plan, marked, grouped bool) string {
 		sos = "isflagset(2) || " + sos
 	}
 	fmt.Fprintf(&b, "\t# an emergency call goes where a rule that names its number sends it, else by the route table\n\t$var(sos) = 0;\n\tif (%s) {\n\t\t$var(sos) = 1;\n\t}\n", sos)
+	b.WriteString(ruleStatements(plan, marked, false))
+	return b.String()
+}
+
+// markedTests are the statements that follow the route table, or nothing when the configuration has no such rule: a call that is marked as an emergency, asks
+// for an ordinary number and has no route follows the rules of an ordinary call. An emergency number never comes here, whatever $var(found) says.
+func markedTests(plan config.Plan) string {
+	rules := ruleStatements(plan, true, true)
+	if rules == "" {
+		return ""
+	}
+	return fmt.Sprintf("\t# a call marked as an emergency that no route fits follows the rules for its number; it stays an emergency call\n"+
+		"\tif ($var(found) == 0 && isflagset(2) && !($var(num) =~ \"^(%s)$\")) {\n%s\t}\n", strings.Join(plan.EmergencyNumbers, "|"), rules)
+}
+
+// ruleStatements are the tests of the rules, one after another: those read before the route table, or (second) those a marked call reads after it.
+func ruleStatements(plan config.Plan, marked, second bool) string {
+	var b strings.Builder
 	lists := failoverReplyLists(plan.Rules)
 	for _, r := range plan.Rules {
+		if r.Marked() != second {
+			continue
+		}
 		conds := []string{"$var(found) == 0"}
-		if !r.NamesEmergency(plan.EmergencyNumbers) {
+		if !second && !r.NamesEmergency(plan.EmergencyNumbers) {
 			conds = append(conds, "$var(sos) == 0")
 		}
 		if r.Parallel() && marked {
@@ -111,18 +132,44 @@ func groupRoute(c config.Config, plan config.Plan) string {
 		if r.Rule != "" || !selected[r.Group] {
 			continue
 		}
-		var sources []string
-		for _, a := range r.Addresses {
-			sources = append(sources, fmt.Sprintf("$si == \"%s\"", a))
+		fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(grpt) = \"%s\";\n\t\treturn;\n\t}\n", fromTrunk(r), r.Group)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// fromTrunk is the condition that a call comes from the trunk whose own classification rule r is.
+func fromTrunk(r config.ClassRule) string {
+	var sources []string
+	for _, a := range r.Addresses {
+		sources = append(sources, fmt.Sprintf("$si == \"%s\"", a))
+	}
+	cond := strings.Join(sources, " || ")
+	if r.Local != "" {
+		if len(sources) > 1 {
+			cond = "(" + cond + ")"
 		}
-		cond := strings.Join(sources, " || ")
-		if r.Local != "" {
-			if len(sources) > 1 {
-				cond = "(" + cond + ")"
-			}
-			cond = fmt.Sprintf("$Ri == \"%s\" && %s", r.Local, cond)
+		cond = fmt.Sprintf("$Ri == \"%s\" && %s", r.Local, cond)
+	}
+	return cond
+}
+
+// byRules says whether some trunk's calls to an emergency number follow the rules instead of a location lookup.
+func byRules(c config.Config) bool {
+	return c.LoST != nil && slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool { return t.EmergencyByRules })
+}
+
+// byRulesRoute is route[BY_RULES], or nothing when no trunk has the setting.
+func byRulesRoute(c config.Config, plan config.Plan) string {
+	if !byRules(c) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# $var(byrules) = 1 when the call comes from a trunk with emergency_by_rules.\nroute[BY_RULES] {\n\t$var(byrules) = 0;\n")
+	for _, r := range plan.Classification {
+		if r.Rule == "" && slices.ContainsFunc(c.Trunks, func(t config.Trunk) bool { return t.Name == r.Group && t.EmergencyByRules }) {
+			fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(byrules) = 1;\n\t\treturn;\n\t}\n", fromTrunk(r))
 		}
-		fmt.Fprintf(&b, "\tif (%s) {\n\t\t$var(grpt) = \"%s\";\n\t\treturn;\n\t}\n", cond, r.Group)
 	}
 	b.WriteString("}\n")
 	return b.String()

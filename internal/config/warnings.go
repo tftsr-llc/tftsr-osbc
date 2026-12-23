@@ -24,10 +24,10 @@ const (
 	WarnEmergencyNoRoute = "emergency_no_route"
 	// WarnEmergencyBack: an emergency call that comes in from a trunk is offered to that same trunk first.
 	WarnEmergencyBack = "emergency_back_to_source"
+	// WarnEmergencyElsewhere: a rule shows where the calls of a trunk should go, and its emergency calls go to another trunk first.
+	WarnEmergencyElsewhere = "emergency_not_by_rule"
 	// WarnEmergencyNoFallback: an emergency call that fails on its first trunk does not move on to some other trunk.
 	WarnEmergencyNoFallback = "emergency_no_fallback"
-	// WarnEmergencyMarked: a call that is marked as an emergency and asks for an ordinary number is refused, because only routes[] could carry it.
-	WarnEmergencyMarked = "emergency_marked_no_route"
 )
 
 // Warning is something that is legal in the configuration but worth a person's eye. Everyone who may see the state of the SBC sees it, so it is made of the names
@@ -46,6 +46,7 @@ func (w Warning) String() string { return w.Text + " " + w.Do }
 type emergencyFault struct {
 	code, trunk string
 	to          string // the trunk the calls of trunk should be sent to; empty when the configuration does not show which
+	goes        string // the trunk the calls of trunk are offered first, when they do not go back to it
 	by          string // the rule that sends the call back; empty when no rule takes it
 	change      bool   // by is to be changed: a rule before it would leave a rule that is never reached, which is refused
 	failover    bool   // by has failover_on, which one destination may not have
@@ -202,7 +203,6 @@ func (c Config) Warnings() []Warning {
 		out = append(out, f.warning(numbers[f]))
 	}
 	out = append(out, v.defaultTrunkWarning()...)
-	out = append(out, v.markedWarnings()...)
 	return append(out, c.fallbackNotes(chains)...)
 }
 
@@ -212,6 +212,12 @@ func (v emergencyView) faults(n string, chain []string, byLocation bool) []emerg
 		return nil
 	}
 	first := chain[0]
+	i := slices.IndexFunc(v.Trunks, func(t Trunk) bool { return t.Name == first })
+	// a call that no rule takes goes back to the first trunk only where a route names it or its calls cannot be told apart
+	goes := ""
+	if to := v.sourceLast(chain, v.routedTo(n), first, n); len(to) > 0 && v.selectableBySource(v.Trunks[i]) == nil {
+		goes = to[0]
+	}
 	takes, open := make([]bool, len(v.Routing)), -1 // open is the first rule that takes a call to n from anywhere
 	explicit := slices.ContainsFunc(v.Routes, func(r Route) bool { return strings.HasPrefix(n, r.Prefix) })
 	for i, r := range v.Routing {
@@ -222,14 +228,13 @@ func (v emergencyView) faults(n string, chain []string, byLocation bool) []emerg
 		}
 	}
 	if !explicit {
-		i := slices.IndexFunc(v.Trunks, func(t Trunk) bool { return t.Name == first })
 		f := v.faultOf(WarnEmergencyNoRoute, i, n, takes)
-		f.noReturn = (byLocation && v.eligible(i)) || len(v.origins[i]) == 0
+		f.noReturn, f.goes = (byLocation && v.located(i)) || len(v.origins[i]) == 0, goes
 		return []emergencyFault{f}
 	}
 	var out []emergencyFault
 	for k, t := range v.Trunks {
-		if byLocation && v.eligible(k) {
+		if byLocation && v.located(k) {
 			continue
 		}
 		by, back := v.sendsBack(k, takes, open, first)
@@ -245,6 +250,12 @@ func (v emergencyView) faults(n string, chain []string, byLocation bool) []emerg
 			continue
 		}
 		f := v.faultOf(WarnEmergencyBack, k, n, takes)
+		if by < 0 && goes != "" {
+			if f.misses == "" || f.to == goes {
+				continue // it goes to another trunk, and nothing shows that it is the wrong one
+			}
+			f.code, f.goes = WarnEmergencyElsewhere, goes
+		}
 		f.unsure = !written && (!elsewhere || v.Emergency == nil)
 		if by >= 0 {
 			f.by, f.change = v.Routing[by].Name, !v.fitsBefore(by, t.Name, n)
@@ -337,10 +348,13 @@ func (c Config) byLocation(n string) bool {
 	return c.LoST != nil && c.Emergency != nil && slices.Contains(c.Emergency.Numbers, n)
 }
 
+// located says whether the calls of trunk k to a number that byLocation holds for are routed by location: the trunk may also have them follow the rules.
+func (v emergencyView) located(k int) bool { return v.eligible(k) && !v.Trunks[k].EmergencyByRules }
+
 // eligible says whether trunk k may mark its calls as emergencies: only an address written in the configuration may.
 func (v emergencyView) eligible(k int) bool { return len(v.Trunks[k].StaticAddresses()) > 0 }
 
-// allLocated says whether everyone who may send a call is eligible: also the allowed sources and those a classification rule admits.
+// allLocated says whether the calls of everyone who may send one are routed by location: also the allowed sources and those a classification rule admits.
 func (v emergencyView) allLocated() bool {
 	if v.LoST == nil || v.Emergency == nil {
 		return false
@@ -348,7 +362,7 @@ func (v emergencyView) allLocated() bool {
 	known := map[string]bool{}
 	for _, t := range v.Trunks {
 		addresses := t.StaticAddresses()
-		if len(addresses) == 0 {
+		if len(addresses) == 0 || t.EmergencyByRules {
 			return false
 		}
 		for _, a := range addresses {
@@ -376,80 +390,20 @@ func (v emergencyView) defaultTrunkWarning() []Warning {
 	if k < 0 || !v.eligible(k) || len(v.origins[k]) == 0 {
 		return nil
 	}
-	name := v.Trunks[k].Name
+	name, call, rules := v.Trunks[k].Name, "An emergency call", " A routing rule does not take these calls."
+	switch {
+	case v.Trunks[k].EmergencyByRules:
+		call = "A call for a service URN (urn:service:sos)"
+	case len(v.Emergency.Numbers) > 0 && v.selectableBySource(v.Trunks[k]) == nil:
+		rules = fmt.Sprintf(" A routing rule does not take these calls, unless emergency_by_rules is on for %q: then it takes those to a number.", name)
+	}
 	w := Warning{Code: WarnEmergencyBack, Level: LevelNote,
-		Text: fmt.Sprintf("An emergency call that comes in from trunk %q is routed by location, and goes back to %q when the location query gives no answer: lost.default_trunk names it.", name, name),
-		Do:   fmt.Sprintf("Nothing, if %q never sends you such calls. Otherwise name another trunk in lost.default_trunk; a routing rule does not take these calls.", name)}
+		Text: fmt.Sprintf("%s that comes in from trunk %q is routed by location, and goes back to %q when the location query gives no answer: lost.default_trunk names it.", call, name, name),
+		Do:   fmt.Sprintf("Nothing, if %q never sends you such calls. Otherwise name another trunk in lost.default_trunk.", name) + rules}
 	if slices.ContainsFunc(v.naming[k], func(i int) bool { return v.Routing[i].To[0] != name }) {
-		w.Level, w.Do = LevelWarning, "Name another trunk in lost.default_trunk, the one that should answer these calls; a routing rule does not take them."
+		w.Level, w.Do = LevelWarning, "Name another trunk in lost.default_trunk, the one that should answer these calls."+rules
 	}
 	return []Warning{w}
-}
-
-// markedWarnings tell of calls that are marked as emergencies and ask for an ordinary number: a rule that is not written for an emergency number leaves them to
-// routes[], and with nothing there they are refused.
-func (v emergencyView) markedWarnings() []Warning {
-	if v.Emergency == nil || routesCoverAll(v.Routes) {
-		return nil
-	}
-	var named []string
-	to := map[string]bool{}
-	for k, t := range v.Trunks {
-		if !v.eligible(k) {
-			continue
-		}
-		for _, i := range v.naming[k] {
-			if r := v.Routing[i]; r.Prefix == "" && r.Pattern == "" {
-				named = append(named, fmt.Sprintf("%q (rule %q)", t.Name, r.Name))
-				to[r.To[0]] = true
-				break
-			}
-		}
-	}
-	if len(named) == 0 {
-		return nil
-	}
-	dest := "the trunk that should take them"
-	if len(to) == 1 {
-		for n := range to {
-			dest = strconv.Quote(n)
-		}
-	}
-	w := Warning{Code: WarnEmergencyMarked, Level: LevelWarning}
-	gap := "the list routes is empty, so it is refused with 404"
-	if len(v.Routes) > 0 {
-		w.Level, gap = LevelNote, "the list routes does not have a prefix for every number, so one it has nothing for is refused with 404"
-	}
-	w.Text = fmt.Sprintf("A call that is marked as an emergency (Resource-Priority or Priority) and asks for an ordinary number is not taken by a routing rule without a prefix, and %s. This is about calls from %s.", gap, cutShort(named))
-	w.Do = fmt.Sprintf("Add routes with the prefixes these numbers begin with, to %s (one for each of the digits 0 to 9 takes them all). Another routing rule does not help.", dest)
-	return []Warning{w}
-}
-
-// routesCoverAll says whether every number begins with the prefix of some route.
-func routesCoverAll(routes []Route) bool {
-	written, begun := map[string]bool{}, map[string]bool{}
-	for _, r := range routes {
-		written[r.Prefix] = true
-		for i := range len(r.Prefix) {
-			begun[r.Prefix[:i]] = true
-		}
-	}
-	var covered func(start string) bool
-	covered = func(start string) bool {
-		if written[start] {
-			return true
-		}
-		if !begun[start] {
-			return false
-		}
-		for d := '0'; d <= '9'; d++ {
-			if !covered(start + string(d)) {
-				return false
-			}
-		}
-		return true
-	}
-	return covered("")
 }
 
 // warning puts the fault in words, for the numbers that have it.
@@ -459,7 +413,11 @@ func (f emergencyFault) warning(numbers []string) Warning {
 	var text, do strings.Builder
 	if f.code == WarnEmergencyNoRoute {
 		fmt.Fprintf(&text, "No route and no routing rule is written for %s. The safety net offers such a call to the trunks in the order they are written, first to %q.", all, f.trunk)
-		if !f.noReturn {
+		switch {
+		case f.noReturn:
+		case f.goes != "":
+			fmt.Fprintf(&text, " A call that came in from trunk %q itself is offered to %q first.", f.trunk, f.goes)
+		default:
 			fmt.Fprintf(&text, " A call that came in from trunk %q is offered back to it first.", f.trunk)
 		}
 		fmt.Fprintf(&do, "Add a route to the trunk that should take these calls (prefix %s).", quoted(numbers))
@@ -467,7 +425,11 @@ func (f emergencyFault) warning(numbers []string) Warning {
 			fmt.Fprintf(&do, " If %q itself sends you such calls (an ESInet or a selective router does), add a routing rule for them: %s", f.trunk, f.rule(numbers))
 		}
 	} else {
-		fmt.Fprintf(&text, "A call to %s that comes in from trunk %q is offered back to %q first", all, f.trunk, f.trunk)
+		if f.goes != "" {
+			fmt.Fprintf(&text, "A call to %s that comes in from trunk %q is offered to %q first", all, f.trunk, f.goes)
+		} else {
+			fmt.Fprintf(&text, "A call to %s that comes in from trunk %q is offered back to %q first", all, f.trunk, f.trunk)
+		}
 		if f.by != "" {
 			fmt.Fprintf(&text, ": routing rule %q sends it there.", f.by)
 		} else {

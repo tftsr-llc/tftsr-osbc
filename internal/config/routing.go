@@ -13,7 +13,7 @@ import (
 // routes[], where the longest prefix wins. A rule matches where the call comes from, as the SBC's own trust check knows it, and the number asked for.
 
 // An emergency call is left to routes[] unless a rule names its number: a rule whose prefix does not start with an emergency number never takes a
-// call for one, or a call marked as an emergency.
+// call for one. A call marked as an emergency that asks for an ordinary number is left to routes[] too, and follows the rules only when that has nothing.
 
 // Bounds: each rule is a test on every call.
 const (
@@ -45,6 +45,8 @@ type RoutingRule struct {
 	// Record has the calls this rule routes recorded at the recording servers (the siprec section), from the moment they are answered. An administrator may
 	// still end a recording through the API.
 	Record bool `json:"record,omitempty"`
+	// marked is for the renderer only (WithEmergencyNet): the rule takes a call marked as an emergency to an ordinary number, after routes[] had nothing for it.
+	marked bool
 }
 
 // The modes of a rule.
@@ -52,6 +54,9 @@ const (
 	RoutingSerial   = "serial"
 	RoutingParallel = "parallel"
 )
+
+// Marked says whether the rule is one WithEmergencyNet adds for calls marked as emergencies that ask for an ordinary number.
+func (r RoutingRule) Marked() bool { return r.marked }
 
 // Parallel says whether the rule rings all its destinations at once.
 func (r RoutingRule) Parallel() bool { return r.Mode == RoutingParallel }
