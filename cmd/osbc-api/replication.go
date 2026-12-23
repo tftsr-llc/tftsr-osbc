@@ -97,7 +97,7 @@ func pathsReady(ctx context.Context, may func() (bool, error), now func() time.T
 }
 
 // roleMemory is how long a node that said it is the standby is taken for one when its role is not known: its HA service starts again (to take new settings, after a
-// hand-over), and a change of the shared configuration made in those seconds would be lost to the active node's.
+// hand-over) or fences its peer (45 seconds at most, of which its status is believed for 20), and a change of the shared configuration made in those seconds would be lost to the active node's.
 const roleMemory = 30 * time.Second
 
 // rememberStandby gives the role as read says it, and the gate of the standby that also remembers it for roleMemory. The gate knows what either was last told.
@@ -109,7 +109,7 @@ func rememberStandby(read func() (string, error), now func() time.Time) (role fu
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case err == nil && r == "standby":
+		case err == nil && (r == "standby" || r == "promoting"): // a node that fences its peer has not taken the role: the peer may still be the active node
 			at = now()
 		case err == nil && r != "unknown" && r != "":
 			at = time.Time{}

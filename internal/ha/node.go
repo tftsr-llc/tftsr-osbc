@@ -56,9 +56,10 @@ type Node struct {
 	Policy      FencePolicy
 	Gateway     func(ctx context.Context) bool
 	Now         func() time.Time
-	Dead        time.Duration                    // the dead time of the paths: a process that has listened that long is settled
-	HoldDownFor time.Duration                    // after a change of role, no hand-over and no take-over by the lower-id rule for this long
-	Logf        func(format string, args ...any) // optional: the cause of a fence that failed is logged here (one line, once for each loss of the peer)
+	Dead        time.Duration                              // the dead time of the paths: a process that has listened that long is settled
+	HoldDownFor time.Duration                              // after a change of role, no hand-over and no take-over by the lower-id rule for this long
+	Listen      func(ctx context.Context, d time.Duration) // optional: waits while the heartbeats come in (a timer)
+	Logf        func(format string, args ...any)           // optional: the cause of a fence that failed is logged here (one line, and another when a later try fails for another cause)
 
 	// only the goroutine of Step uses these
 	started      bool
@@ -73,6 +74,10 @@ type Node struct {
 	episodes     uint64
 	fence        FenceState
 	fenceFor     uint64
+	fenceFails   int       // the fences that failed for this loss of the peer, with none that worked since
+	fenceAgain   time.Time // a fence that failed is tried again after this ("hold" only)
+	fenceHeard   bool      // the last fence was ended because the peer was heard: the next one listens first
+	fenceCause   string    // the last cause logged: the same one is not logged at every try
 	gw           bool
 	gwLostAt     time.Time // when the gateway was last lost
 	silentAt     time.Time // when the peer last went silent
@@ -253,6 +258,10 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		if n.fence == FenceDone && n.Fence != nil {
 			n.fence = FenceNotTried // "powered off" is no longer true once the peer has been heard
 		}
+		if n.fence == FenceFailed && n.Policy != HoldOnFenceFailure {
+			// a fence that failed lets "promote" take the role: not over a peer that was heard after it. The next silence is fenced again
+			n.fence, n.fenceHeard, n.fenceFails, n.fenceCause = FenceNotTried, true, 0, ""
+		}
 		n.peerHeard, n.silent = true, false
 		n.maxTerm = max(n.maxTerm, p.Term)
 		if n.handedOver && p.Role == Active && p.Term > n.handoverTerm {
@@ -267,6 +276,7 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 			n.episodes++
 			n.episode = n.episodes
 			n.fence, n.fenceFor = FenceNotTried, n.episode
+			n.fenceFails, n.fenceCause, n.fenceHeard = 0, "", false
 			if n.Fence == nil {
 				n.fence = FenceNone
 			}
@@ -299,6 +309,84 @@ func (n *Node) take(ctx context.Context) error {
 		n.pendRelease = true // a take that failed may have left part of the set: it is released again
 	}
 	return err
+}
+
+// A fence that failed is tried again after fenceRetryAfter (owner, 2026-12-22: the pair must recover by itself when the controller of the peer answers again).
+// The higher id waits fenceRetryMore longer, so that two standbys that do not hear each other do not go on trying in the same second.
+const (
+	fenceRetryAfter = 30 * time.Second
+	fenceRetryMore  = 10 * time.Second
+)
+
+func (n *Node) fenceRetry() time.Duration {
+	if n.ID > n.PeerID {
+		return fenceRetryAfter + fenceRetryMore
+	}
+	return fenceRetryAfter
+}
+
+// fenceDue says whether a fence that failed is to be tried again: the site chose to hold, and the peer has been silent for the whole wait (one that was heard for a
+// moment is coming up). Whether this node may fence at all is still for Decide.
+func (n *Node) fenceDue(now time.Time) bool {
+	if !n.gw || (!n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead) {
+		// a node that was cut off itself has not had the time to hear its peer. No longer than that: the try listens too, and a gateway that misses a
+		// probe now and then must not put it off for ever
+		return false
+	}
+	return n.Policy == HoldOnFenceFailure && n.Fence != nil && n.fence == FenceFailed && n.fenceFor == n.episode && n.silent && n.role == Standby &&
+		!now.Before(n.fenceAgain) && now.Sub(n.silentAt) >= n.fenceRetry()
+}
+
+// errPeerHeard ends a fence before the power off.
+var errPeerHeard = errors.New("ha: the peer is heard again: it is not powered off")
+
+// The most a try listens for the peer, on the lower and the higher id: the fence as a whole has fenceTotalTime.
+const (
+	maxListen     = 15 * time.Second
+	maxListenMore = 5 * time.Second
+	listenStep    = 200 * time.Millisecond
+)
+
+// listenFirst says whether a try listens for the peer before the power off: one failed or was ended by the peer before, or the network of this node came back a moment
+// ago (after the peer went silent), so that the silence may be this node's own.
+func (n *Node) listenFirst() bool {
+	return n.fenceFails > 0 || n.fenceHeard || (n.gwBackAt.After(n.silentAt) && n.Now().Sub(n.gwBackAt) < n.fenceRetry())
+}
+
+// powerOffCheck is asked by the fence once it has the controller and before it gives the order: a peer that is heard by then is not powered off. When
+// listenFirst says so it also listens for the dead time first: the controller may answer again because the network of this node is back, and then the peer is heard in a moment. The
+// higher id listens longer, so that of two standbys that find each other again neither is powered off by the other. It runs in the step, as the fence does.
+func (n *Node) powerOffCheck(again bool) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var left time.Duration
+		if again {
+			left = min(n.Dead, maxListen)
+			if n.ID > n.PeerID {
+				left = min(2*n.Dead, maxListen+maxListenMore)
+			}
+		}
+		for {
+			if p := n.Peers.Peer(n.Now()); p.OnLink || p.OnSecond {
+				return errPeerHeard
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if left <= 0 {
+				return nil
+			}
+			d := min(left, listenStep)
+			left -= d
+			if n.Listen != nil {
+				n.Listen(ctx, d)
+				continue
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(d):
+			}
+		}
+	}
 }
 
 // probeGateway asks the gateway and keeps the answer, and when it was lost or came back.
@@ -347,8 +435,14 @@ func (n *Node) Step(ctx context.Context) error {
 	if n.gw && !n.gwBackAt.IsZero() && now.Sub(n.gwBackAt) < n.Dead {
 		n.holdAfterGateway(now) // after look: the silence may be seen in this very step
 	}
+	if n.fenceDue(now) {
+		n.fence = FenceNotTried
+	}
 	in := n.input(now, p)
 	act := Decide(in)
+	if act != FenceThenPromote && n.fence == FenceNotTried && n.fenceFails > 0 {
+		n.fence = FenceFailed // not now (no gateway, quiesced): it stays a fence that failed
+	}
 	if act == FenceThenPromote {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -356,17 +450,28 @@ func (n *Node) Step(ctx context.Context) error {
 		n.fence, n.fenceFor = FenceRunning, n.episode
 		n.publish(Promoting, false) // the peer treats a node that is fencing as active
 		// the status file says so too before the fence starts (a fence takes most of a minute): the helper that quiesces a standby believes that file
-		if err := n.sync(now, p, seen, in.Settled, false); err != nil && n.Logf != nil {
+		if err := n.sync(now, p, seen, in.Settled, n.fenceFails > 0); err != nil && n.Logf != nil {
 			n.Logf("osbc-ha: the status could not be written before the fence: %s", oneLine(err.Error()))
 		}
 		// the fence has its own limits and does not stop with the step
-		if err := n.Fence(context.WithoutCancel(ctx)); err != nil {
-			n.fence = FenceFailed
+		if err := n.Fence(withPowerOffCheck(context.WithoutCancel(ctx), n.powerOffCheck(n.listenFirst()))); errors.Is(err, errPeerHeard) && n.Policy != HoldOnFenceFailure {
+			// nothing failed: with "promote" a failed fence is followed by taking the role, which a peer that was just heard must not see
+			n.fence, n.fenceHeard = FenceNotTried, true
 			if n.Logf != nil {
-				n.Logf("osbc-ha: the fence of node %d failed: %s", n.PeerID, oneLine(err.Error()))
+				n.Logf("osbc-ha: node %d is heard again: it is not powered off", n.PeerID)
+			}
+		} else if err != nil {
+			n.fence = FenceFailed
+			n.fenceFails++
+			n.fenceAgain = n.Now().Add(n.fenceRetry())
+			if cause := oneLine(err.Error()); cause != n.fenceCause {
+				n.fenceCause = cause
+				if n.Logf != nil {
+					n.Logf("osbc-ha: the fence of node %d failed: %s", n.PeerID, cause)
+				}
 			}
 		} else {
-			n.fence = FenceDone
+			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceDone, 0, "", false
 		}
 		if err := ctx.Err(); err != nil {
 			n.publish(n.role, false) // stopped during the fence: nothing is taken, and the node says what it is
@@ -552,7 +657,7 @@ func (n *Node) sync(now time.Time, p Peer, seen, settled, holding bool) error {
 	if !n.splitAt.IsZero() && now.Sub(n.splitAt) < noticeFor {
 		add("ha.split.brain", fmt.Sprintf("both nodes said they were active; the higher term (then the lower id) stays active; this is node %d", n.ID))
 	}
-	if n.fence == FenceFailed && n.silent && n.role != Active {
+	if n.fenceFails > 0 && n.silent && n.role != Active {
 		add("ha.fence.failed", fmt.Sprintf("node %d could not confirm that node %d is powered off", n.ID, n.PeerID))
 	}
 	if holding && !seen {

@@ -234,6 +234,9 @@ func (f *ProxmoxFencer) Fence(ctx context.Context) error {
 			}
 		}
 	}
+	if err := beforePowerOff(ctx); err != nil {
+		return err
+	}
 	// the stop may fail or time out and the VM may be stopped all the same (it was before, or the answer was lost): the status is what decides
 	last := func() error {
 		b, err := do(http.MethodPost, at("status/stop"))
