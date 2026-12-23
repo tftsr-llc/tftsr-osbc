@@ -82,7 +82,7 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 | `config import paste [host-settings]` | put a configuration into force; host-settings takes the addresses of the document too | admin | yes |
 | `config import usb FILE [host-settings]` | put a configuration into force from a USB medium | admin | yes |
 | `config rollback VERSION` | go back to an earlier configuration, its network too | admin | yes |
-| `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after ten minutes | admin |  |
+| `config confirm` | keep a change of the network that was made over SSH: log in again after the change, and confirm it from the new login; without it the change is taken back after nine minutes | admin |  |
 | `backup create [save]` | write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase; save keeps it on the SBC for a day instead, to download it in the web interface (page Maintenance) | admin |  |
 | `backup restore FILE [host-settings] [other-node]` | put a backup back on the machine it was made on, after it was installed again; host-settings takes the addresses of the backup too; other-node takes the backup of another machine, without its license and its password for the power-off of the peer | admin | yes |
 | `network revert` | take back at once a change of the network that waits for its confirmation | admin | yes |
@@ -133,11 +133,11 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 
 A change that takes effect whole or not at all: a configuration, a backup, a certificate and a change of the network are checked first. When the web interface does not answer afterwards, the console puts the old state back, files included, and says so.
 
-- **A change of the network over SSH waits for you.** After `network set-address`, `config rollback`, `config import` or `backup restore` that changes the links, log in again (at the new address) and type `config confirm`. Only a login made after the change can confirm, because it proves that the way in still works. Without it the change is taken back after ten minutes, and at once when the SBC restarts meanwhile; `network revert` takes it back at once. With a `backup restore` the certificates and keys go back too, before the configuration does. On the screen of the machine nothing waits.
+- **A change of the network over SSH waits for you.** After `network set-address`, `config rollback`, `config import` or `backup restore` that changes the links, log in again (at the new address) and type `config confirm`. Only a login made after the change can confirm, because it proves that the way in still works. Without it the change is taken back after nine minutes (the console says at what time), and at once when the SBC restarts meanwhile; `network revert` takes it back at once. With a `backup restore` the certificates and keys go back too, before the configuration does. On the screen of the machine nothing waits.
 - `network web-allow` refuses a list that leaves out the address you come from. Add `without-me` when that is what you want.
 - `network web-address` takes an address of the management link only, and changes the port in the configuration with it.
 - On a pair, the same questions are asked as in the web interface: a standby takes no change of the configuration, an upgrade that is under way freezes it, and the only heartbeat path that is up cannot be changed. When the pair service of the node runs and does not say whether it would still hear its peer, the change is refused. Only when that service does not run is an address of a path changed without the question, after ten seconds; the audit record says `ha_paths=unchecked` then.
-- **A change that is cut off is undone.** Before the console changes a file or the configuration, it writes down how both were. When the power goes in the middle, the files go back at the next start, before the services read them, and the configuration within some minutes after it.
+- **A change that is cut off is undone.** Before the console changes a file or the configuration, it writes down how both were. When the power goes in the middle, the files go back at the next start, before the services read them, and the configuration within some minutes after it. When a change cannot be taken back in five tries, the alarm `config.takeback.failed` and `show status` (`NOT TAKEN BACK`) say what is as before, what is not, and what to do.
 - An edit of the configuration that somebody has open in the web interface stays open, and the console warns about it.
 
 ## When something is wrong
@@ -145,7 +145,7 @@ A change that takes effect whole or not at all: a configuration, a backup, a cer
 | What happened | What to do |
 |---|---|
 | The web interface cannot be opened | `show status`, `show services`, `show logs api`; `service restart api`; `show addresses`, `network web-address`, `network web-allow`; `certificate check` |
-| A change of the network cut the connection | over SSH: wait ten minutes, the change takes itself back when nobody confirms it (`config confirm`). On the screen of the machine: `network revert` while the change waits, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
+| A change of the network cut the connection | over SSH: a change that nobody confirms (`config confirm`) is taken back after nine minutes, so try the earlier address again after ten. On the screen of the machine: `network revert` while the change waits, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
 | Nobody knows the password of an administrator | `user list`, `user reset NAME` |
 | New calls are refused | `maintenance status`, `maintenance resume` |
 | A trunk does not answer | `net ping`, `net sip-check trunk NAME`, `net port-check HOST PORT`, `net capture LINK host ADDRESS` |

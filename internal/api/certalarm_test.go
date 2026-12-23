@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +204,27 @@ func TestTheAlarmOfAClosedSystemThatCouldNotBeChecked(t *testing.T) {
 				found = strings.Contains(a.Detail, "EFI partition") && strings.Contains(a.Detail, "allowgroups") && !strings.Contains(a.Detail, "\x1b")
 			}
 		}
+		if found != want {
+			t.Errorf("%v, want %v: %+v", found, want, e.Active())
+		}
+		why = nil
+	}
+}
+
+func TestTheAlarmOfAChangeThatCouldNotBeTakenBack(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := []string{"Its files are the earlier ones again.", "Use network revert.\x1b[2J"}
+	h := newHarnessWith(t, func(d *Deps) { d.Alarms, d.NotTakenBack = e, func() []string { return why } })
+	for _, want := range []bool{true, false} {
+		if err := h.srv.SyncAlarms(); err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(e.Active(), func(a alarm.Alarm) bool {
+			return a.ID == "config.takeback.failed" && a.Severity == alarm.Major && strings.Contains(a.Detail, "again. Use network revert.") && !strings.Contains(a.Detail, "\x1b")
+		})
 		if found != want {
 			t.Errorf("%v, want %v: %+v", found, want, e.Active())
 		}

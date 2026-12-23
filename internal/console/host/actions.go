@@ -236,7 +236,10 @@ func showStatus(ctx context.Context, j *job) error {
 			j.say("SSH KEY       one key is with osbcadmin and with the user %s: it opens as osbcadmin, with every right. See console key list", k.User)
 		}
 	}
-	if w, ok := j.journal(); ok && w.Made != 0 {
+	if l := spool.ReadTrouble(j.path(spool.StuckFile)); len(l) != 0 {
+		j.say("NOT TAKEN BACK  %s", console.CleanLine(strings.Join(l, " "), 500))
+	}
+	if w, ok := j.journal(); ok && w.Made != 0 && !w.GaveUp {
 		j.say("CHANGE WAITS  a change of the network waits for config confirm from a new login, and is taken back without it")
 	}
 	if out, err := j.output(ctx, "osbc-api", "version"); err == nil {

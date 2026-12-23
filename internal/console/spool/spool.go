@@ -168,6 +168,8 @@ func readRecord(r *os.Root, name string, owner int) (audit.Event, error) {
 const (
 	BootOpenFile = "/var/lib/osbc-console/boot-open"
 	TroubleFile  = "/var/lib/osbc-console/not-checked"
+	// StuckFile is there while a change of the console could not be taken back: what is as before, what is not, and what to do.
+	StuckFile = "/var/lib/osbc-console/not-taken-back"
 )
 
 // ReadTrouble reads the reasons. A file that is there and says nothing is one too.

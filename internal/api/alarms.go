@@ -191,6 +191,12 @@ func (s *Server) SyncAlarms() error {
 		}
 		managed = append(managed, "system.close.unchecked")
 	}
+	if s.deps.NotTakenBack != nil {
+		if l := s.deps.NotTakenBack(); len(l) > 0 {
+			conds = append(conds, alarm.Condition{ID: "config.takeback.failed", Detail: console.CleanLine(strings.Join(l, " "), 500)})
+		}
+		managed = append(managed, "config.takeback.failed")
+	}
 	if s.deps.CertLacks != nil {
 		if a := s.deps.CertLacks(); a != "" {
 			conds = append(conds, alarm.Condition{ID: "tls.cert.name", Detail: "the certificate of the web interface and the API does not name the management address " + a +

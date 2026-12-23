@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -544,5 +545,58 @@ func TestAStandbyRefusingASharedChangeIsAnAnswerNotAnInternalError(t *testing.T)
 	got, ok := configError(fmt.Errorf("%w; change the shared part on the active node", cfgstore.ErrStandby))
 	if !ok || got.Status != 409 || got.Code != "standby" || !strings.Contains(got.Message, "active node") {
 		t.Errorf("%+v %v", got, ok)
+	}
+}
+
+// Nobody could be asked whether the pair would still hear itself: the record of the commit and of the rollback says so, and the one of another change does not.
+func TestAnUncheckedPathIsInTheAuditLog(t *testing.T) {
+	h, cs, _ := newConfigHarness(t)
+	cs.SetHAPathCheck(func(config.Config) error { return cfgstore.ErrPathsUnchecked })
+	admin := h.login("alice")
+	pair := func(peer string, port int) config.Config {
+		c := testCfg(port)
+		c.Listen.Address, c.RTPEngine.MediaAddresses = "192.0.2.20", []string{"192.0.2.20"}
+		c.Interfaces = []config.Interface{
+			{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
+			{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24", "192.0.2.11/24"}, Gateway: "192.0.2.1", DefaultRoute: true},
+			{Name: "eno3", Kind: "ethernet", Role: "ha", Addresses: []string{"172.16.0.1/29"}},
+		}
+		c.HA = &config.HA{NodeID: 1, Link: config.HAPath{Local: "172.16.0.1", Peer: peer}, Second: config.HAPath{Local: "10.0.0.5", Peer: "10.0.0.6"}, VIPs: []string{"192.0.2.20/24"}, Gateway: "192.0.2.1", OnFenceFailure: "hold"}
+		return c
+	}
+	last := func(action string) map[string]string {
+		t.Helper()
+		var d map[string]string
+		for _, r := range h.records(100) { // the newest is the first
+			if r.Action == action {
+				d = r.Detail
+				break
+			}
+		}
+		if d["version"] == "" {
+			t.Fatalf("no record of %s: %v", action, d)
+		}
+		return d
+	}
+	for i, s := range []struct {
+		peer string
+		port int
+		want string
+	}{{"172.16.0.2", 5060, ""}, {"172.16.0.3", 5060, "unchecked"}, {"172.16.0.3", 5061, ""}} {
+		if r := h.do("PUT", "/v1/config/candidate", admin, CandidateRequest{Revision: cs.CandidateRevision(), Config: pair(s.peer, s.port)}); r.status != 200 {
+			t.Fatal(r.status, string(r.body))
+		}
+		if r := h.do("POST", "/v1/config/commit", admin, CommitRequest{Revision: cs.CandidateRevision()}); r.status != 200 {
+			t.Fatal(r.status, string(r.body))
+		}
+		if d := last("config.commit"); d["ha_paths"] != s.want || d["version"] != strconv.Itoa(i+1) {
+			t.Errorf("commit %d: %v", i+1, d)
+		}
+	}
+	if r := h.do("POST", "/v1/config/rollback", admin, RollbackRequest{Version: 1}); r.status != 200 {
+		t.Fatal(r.status, string(r.body))
+	}
+	if d := last("config.rollback"); d["ha_paths"] != "unchecked" {
+		t.Error("rollback:", d)
 	}
 }

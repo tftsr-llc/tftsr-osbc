@@ -96,7 +96,18 @@ Commands of branches that merge later have their place in the table: `ha takeove
   - A restore beside the same configuration loads the certificates without a restart (`osbc-api config load-tls`); files that do not match are refused, and everything goes back.
   - A change of a heartbeat path is refused when the pair service runs and gives no answer; with no service it is made after one wait, with `ha_paths=unchecked` in the audit record of the console and of the web interface.
   - While `system.close.unchecked` is up, the closing runs again at each start (`osbc-console-lockdown-again.service`). A capture says what its filter leaves out, and shows ICMP with a port.
-- Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
+  - The timer that cannot take a change back raises `config.takeback.failed` after five tries. The journal stays until the change is back or another configuration is committed.
+- **New alarms of this branch**, for the MIB of the SNMP module (none has a key beside its id):
+
+  | Id | Severity | Raised while |
+  |---|---|---|
+  | `system.boot.open` | major | the boot menu is not the one of the SBC and can be edited |
+  | `system.close.unchecked` | major | not all of a closed system could be checked or closed again |
+  | `config.takeback.failed` | major | a change of the console could not be taken back as a whole |
+
+- **Merge notes**:
+  - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
+  - With `fix/ha-first-fence` (contact of the pair is proven again after a change of its addresses): `peer.paths[].unproven` belongs into the HA status of the console, in the words that the dashboard has for it.
 
 ## Testing Needed
 
@@ -175,4 +186,4 @@ From the second look at the network and the configuration (on a real system):
 8. The alarm `system.close.unchecked` up, its cause removed, a restart: the alarm is gone. With the cause still there the start is as quick and complete as ever.
 9. `backup restore` of other certificates beside the same configuration during a call: the call goes on, a new TLS connection has the new certificate; with a key that does not match, everything is as before.
 
-Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after ten minutes, and at once when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.
+Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after nine minutes, and at once when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.

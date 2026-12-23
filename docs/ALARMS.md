@@ -104,6 +104,7 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.pair` | critical | A TLS certificate the signalling service uses and its private key do not match, or one of the files is missing or empty: the service runs on the pair it has loaded and will not start again |
 | `system.boot.open` | major | The boot menu of the SBC can be edited: whoever sits at the machine, or at its console in the hypervisor, can become root |
 | `system.close.unchecked` | major | The SBC is closed, but not all of it could be checked or closed again: show status in the console says what |
+| `config.takeback.failed` | major | A change made in the console could not be taken back as a whole: the detail says what is as before, what is not, and what to do |
 | `tls.cert.name` | minor | The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there |
 | `tls.cert.web.expiring` | major | The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended |
 | `tls.cert.web.expired` | critical | The certificate the web interface and the API serve has ended: clients that verify it refuse the connection |
@@ -200,6 +201,10 @@ installation or upgrade that finds the menu it knows; a system whose menu was ch
 `system.close.unchecked` is raised on an SBC that was closed before, when an upgrade (or its way back) could not check or close a part of the system again: an EFI partition that does not open, a setting of the SSH service in another file, an
 account that cannot be read. The upgrade goes on, because the node would otherwise be left on neither release, and what was closed stays closed. It is raised too on a machine that was started by the BIOS and whose start file for UEFI could not be
 closed: keep such a machine on the BIOS. The detail has the reasons, and `show status` has them as `NOT CHECKED`. The system is checked again at each start and at each upgrade while the alarm is up, and the alarm ends when nothing is found; a failure of that check stops no start. A cause that stays is a system to install again from the ISO.
+
+`config.takeback.failed` is raised when a change that was made in the console (a backup, a configuration, a change of the network) has to go back, because nobody confirmed it or because it was cut off, and five tries did not do it. The detail says
+whether its files are the earlier ones again, and whether its configuration is still in force; `show status` has the same as `NOT TAKEN BACK`. Use `network revert` in the console, which tries again at once and says why when it does not succeed, or
+`config rollback` with the version the detail names. The alarm ends when the change is taken back, or when somebody commits another configuration in the web interface. Files, and the settings of the web interface, are tried again each hour. The configuration is not: each try stops the web interface for a moment. While a repair over SSH waits for `config confirm`, the alarm is down; when that repair is taken back, it is raised again.
 
 `tls.cert.name` is about another certificate: the one of the web interface and the API (`-cert` of `osbc-api`). It is raised within half a minute while the running configuration has `ha.management_vip` and the certificate
 **in use** on this node does not have that address as an IP address in its subject alternative names. Both nodes of a pair raise it, each for its own certificate: the standby too, since it answers on the address after a failover.

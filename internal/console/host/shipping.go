@@ -45,7 +45,7 @@ func (j *job) withoutCollector() (s string, old []byte, err error) {
 }
 
 func collectorSet(ctx context.Context, j *job) error {
-	if err := j.unfinished(ctx); err != nil {
+	if err := j.finished(ctx); err != nil {
 		return err
 	}
 	s, old, err := j.withoutCollector()
@@ -133,7 +133,7 @@ func checkCollectorFiles(ca, crt, key []byte, now time.Time) error {
 }
 
 func collectorOff(ctx context.Context, j *job) error {
-	if err := j.unfinished(ctx); err != nil {
+	if err := j.finished(ctx); err != nil {
 		return err
 	}
 	s, old, err := j.withoutCollector()

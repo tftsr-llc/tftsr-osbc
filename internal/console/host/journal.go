@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
 // The journal of a change that is not finished: of files, of the configuration and of the settings of the web interface. It is on the disk before anything is changed, and goes
@@ -28,7 +30,8 @@ const (
 	tlsDir    = "/etc/osbc/tls"
 	// early is how long before its deadline the console takes a change back. The management service would do it at the deadline, with the files of the change still in place.
 	early = time.Minute
-	// maxTries is how often the timer tries to take a change back when only the configuration is left to go back.
+	// maxTries is how often the timer tries to take a change back before it raises the alarm config.takeback.failed. Then it goes on, once an hour, only for files: a try stops
+	// the web interface.
 	maxTries = 5
 )
 
@@ -43,6 +46,9 @@ type journal struct {
 	Loaded   bool      `json:"loaded,omitempty"` // the signalling service was told to read the certificates of the change
 	Tries    int       `json:"tries,omitempty"`
 	Again    time.Time `json:"again,omitzero"`
+	GaveUp   bool      `json:"gave_up,omitempty"` // the alarm is up
+	Back     bool      `json:"back,omitempty"`    // files went back before that, and are not in Files any more: what is there now is of somebody else
+	Prior    *journal  `json:"prior,omitempty"`   // an earlier change that was given up, and that this one is there to repair: when this one is taken back, it is told again
 }
 
 // wasFile is a file of the change. The earlier one waits beside it under the name of was, unless there was none.
@@ -98,6 +104,9 @@ func (e *Env) begin(ctx context.Context, w *journal, paths []string, out io.Writ
 
 // forget ends the journal: the change stays.
 func (e *Env) forget(w journal) error {
+	if err := os.Remove(e.path(spool.StuckFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Remove(e.path(waitFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -271,6 +280,9 @@ func (j *job) takeBack(ctx context.Context, w journal) (conf string, was fate, e
 	if err == nil {
 		err = j.forget(w)
 	}
+	if err == nil && w.Prior != nil {
+		j.leftAgain(ctx, *w.Prior)
+	}
 	return conf, was, err
 }
 
@@ -305,7 +317,7 @@ func (j *job) end(ctx context.Context, w journal) error {
 			return err
 		}
 	}
-	if f := w.fate(st); w.Made != 0 && (f == stays || f == another) {
+	if f := w.fate(st); w.Made != 0 && (f == stays && !w.GaveUp || f == another) {
 		b, err := j.readFile(apiConf, 64<<10)
 		if err != nil {
 			return err
@@ -335,30 +347,109 @@ func (j *job) end(ctx context.Context, w journal) error {
 }
 
 // unfinished ends what an earlier change left, before a new one begins. A change that still waits for its confirmation is not touched, and nothing else is changed meanwhile.
-func (j *job) unfinished(ctx context.Context) error {
+// left is one whose files are back and whose configuration does not go back: the new change may be there to repair that.
+func (j *job) unfinished(ctx context.Context) (left *journal, err error) {
 	w, ok := j.journal()
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	if w.Made != 0 && w.Boot == j.bootID() {
+	if w.Made != 0 && !w.GaveUp && w.Boot == j.bootID() {
 		st, err := j.confState(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if w.fate(st) == waiting {
-			return errors.New("a change still waits: use config confirm from a new login, or network revert, first")
+			return nil, errors.New("a change still waits: use config confirm from a new login, or network revert, first")
 		}
 	}
 	j.say("An earlier change has not come to its end: that is done first.")
-	err := j.end(ctx, w)
-	if _, left := j.journal(); err == nil || !left {
-		return nil
+	err = j.end(ctx, w)
+	if _, there := j.journal(); err == nil || !there {
+		return nil, nil
 	}
-	if errors.Is(err, errFiles) {
-		return errors.Join(errors.New("an earlier change could not be taken back: nothing was changed"), err)
+	if len(j.filesLeft(w)) != 0 {
+		return nil, errors.Join(errors.New("an earlier change could not be taken back: nothing was changed"), err)
 	}
-	j.say("%v", err) // its files are back; what is left is the configuration, which the new change may be there to repair
-	return j.forget(w)
+	j.say("%v", err)
+	return &w, nil
+}
+
+// finished is unfinished for a command that repairs no configuration.
+func (j *job) finished(ctx context.Context) error {
+	left, err := j.unfinished(ctx)
+	if left != nil {
+		return errors.New("an earlier change could not be taken back: nothing was changed. See show status")
+	}
+	return err
+}
+
+// leftAgain puts the journal of an earlier change back when the new one repaired nothing.
+func (j *job) leftAgain(ctx context.Context, w journal) {
+	if _, ok := j.journal(); ok {
+		return
+	}
+	if st, err := j.confState(ctx); err == nil && w.fate(st) != waiting && w.fate(st) != stays {
+		w.Made = st.Version // the new change was made and taken back, so what is in force is still the earlier one
+	}
+	if err := errors.Join(j.keepJournal(w), j.giveUp(ctx, &w)); err != nil {
+		j.say("%v", err)
+	}
+}
+
+// filesLeft are the files that are still the ones of the change.
+func (e *Env) filesLeft(w journal) (l []string) {
+	for _, f := range w.Files {
+		p := e.path(f.Path)
+		if !f.New {
+			p = e.was(f.Path)
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			l = append(l, f.Path)
+		}
+	}
+	return l
+}
+
+// giveUp raises the alarm: nobody reads the journal of the system, so the text has all an operator needs.
+func (e *Env) giveUp(ctx context.Context, w *journal) error {
+	l := []string{"A change made in the console could not be taken back as a whole."}
+	files := e.filesLeft(*w)
+	w.GaveUp = true
+	w.Back = w.Back || len(files) < len(w.Files)
+	w.Loaded = w.Loaded || slices.ContainsFunc(w.Files, func(f wasFile) bool { return filepath.Dir(f.Path) == tlsDir })
+	w.Files = slices.DeleteFunc(slices.Clone(w.Files), func(f wasFile) bool { return !slices.Contains(files, f.Path) })
+	switch {
+	case len(files) != 0:
+		names := files[:min(3, len(files))]
+		more := ""
+		if n := len(files) - len(names); n > 0 {
+			more = fmt.Sprintf(" and %d more", n)
+		}
+		l = append(l, "NOT BACK: the files "+strings.Join(names, ", ")+more+"; the console tries again each hour.")
+	case w.Back:
+		l = append(l, "Its files are the earlier ones again.")
+	}
+	advice, conf := "Use network revert.", false
+	if w.Version != 0 {
+		st, err := e.confState(ctx)
+		f := w.fate(st)
+		switch {
+		case err != nil:
+			l, conf = append(l, "Which configuration is in force cannot be read."), true
+		case f == waiting || f == stays:
+			l, conf = append(l, fmt.Sprintf("NOT BACK: the configuration of the change, version %d, is still in force.", st.Version)), true
+			advice = fmt.Sprintf("Use network revert, or config rollback %d.", w.Version)
+		case f == another:
+			l = append(l, "Another configuration came after it, and stays.")
+		default:
+			l = append(l, "The configuration is the earlier one.")
+		}
+	}
+	if len(files) == 0 && !conf {
+		l = append(l, "NOT BACK: the settings of the web interface; the console tries again each hour.")
+	}
+	l = append(l, advice+" It says why, when it does not succeed.")
+	return errors.Join(e.writeFile(spool.StuckFile, []byte(strings.Join(l, "\n")+"\n"), 0o644, ""), e.keepJournal(*w))
 }
 
 // Waits is what the timer runs while there is a journal: when the change was confirmed, or was taken back in time, the web interface goes where the configuration says; and a
@@ -375,6 +466,18 @@ func (e *Env) Waits(ctx context.Context, out io.Writer) error {
 	w, ok := e.journal()
 	if !ok {
 		return stop()
+	}
+	if w.GaveUp && len(e.filesLeft(w)) == 0 { // only the operator can end it, here or in the web interface
+		st, err := e.confState(ctx)
+		if err != nil {
+			return err
+		}
+		switch w.fate(st) {
+		case waiting, stays:
+			return nil
+		case another: // nothing is stopped for this one
+			w.Again = time.Time{}
+		}
 	}
 	if e.Now().Before(w.Again) && w.Again.Sub(e.Now()) < 2*time.Hour { // a clock that was put back does not hold it up
 		return nil
@@ -394,10 +497,10 @@ func (e *Env) Waits(ctx context.Context, out io.Writer) error {
 			return errors.Join(err, stop())
 		}
 		w.Tries++
-		if w.Tries >= maxTries && !errors.Is(err, errFiles) {
-			return errors.Join(err, e.forget(w), stop())
-		}
 		w.Again = e.Now().Add(min(time.Hour, time.Minute<<min(w.Tries, 6)))
+		if w.Tries >= maxTries {
+			return errors.Join(err, e.giveUp(ctx, &w))
+		}
 		return errors.Join(err, e.keepJournal(w))
 	}
 	return stop()
@@ -459,6 +562,9 @@ func (j *job) waitForNewLogin(w *journal, st confState) error {
 		return err
 	}
 	*w = n
+	if err := os.Remove(j.path(spool.StuckFile)); err != nil && !errors.Is(err, os.ErrNotExist) { // of the change that this one repairs
+		j.say("The alarm of the earlier change cannot be ended: %v", err)
+	}
 	j.say("THIS CHANGE WAITS. Log in again now, from where you will work, and use config confirm there. Without it the change is taken back at %s, and at once when the SBC restarts.", w.Deadline.UTC().Format("15:04 UTC"))
 	return nil
 }
@@ -472,6 +578,9 @@ func configConfirm(ctx context.Context, j *job) error {
 	st, err := j.confState(ctx)
 	if err != nil {
 		return err
+	}
+	if w.GaveUp {
+		return errors.New("this change could not be taken back, so it cannot be confirmed any more: show status says what to do")
 	}
 	if w.fate(st) != waiting {
 		return errors.Join(none, j.end(ctx, w))
@@ -496,7 +605,8 @@ func networkRevert(ctx context.Context, j *job) error {
 		return j.run(ctx, "osbc-apply", "hostnet-revert")
 	}
 	if w, ok := j.journal(); ok {
-		mine := w.Made == 0 || w.fate(st) == waiting
+		f := w.fate(st)
+		mine := w.Made == 0 || f == waiting || w.GaveUp && f == stays
 		if err := j.end(ctx, w); err != nil || mine {
 			return err
 		}

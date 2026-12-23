@@ -22,6 +22,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/console"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/spool"
 )
 
 func (m *machine) restoreOverSSH(t *testing.T, name string) (string, int) {
@@ -585,7 +586,203 @@ func TestTheTimerDoesNotStopTheWebInterfaceForEver(t *testing.T) {
 			n++
 		}
 	}
-	if n != maxTries || m.exists(waitFile) {
+	if n != maxTries || !m.exists(waitFile) {
 		t.Error("tried", n, "times")
+	}
+}
+
+func (m *machine) stuck(t *testing.T) string {
+	t.Helper()
+	return strings.Join(spool.ReadTrouble(m.path(spool.StuckFile)), " ")
+}
+
+// givenUp is a machine whose timer gave up on a restore that nobody confirmed. back says whether the configuration can go back now.
+func givenUp(t *testing.T) (m *machine, back *bool) {
+	t.Helper()
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	say := m.say
+	back = new(bool)
+	m.say = func(p Proc) (string, error) {
+		if (slices.Contains(p.Args, "back") || slices.Contains(p.Args, "rollback")) && !*back {
+			return "the pair does not allow it", errExit
+		}
+		return say(p)
+	}
+	m.later(9 * time.Minute)
+	for i := range maxTries {
+		if m.stuck(t) != "" {
+			t.Fatal("the alarm is up after", i, "tries")
+		}
+		_ = m.Waits(t.Context(), io.Discard)
+		m.later(time.Hour)
+	}
+	return m, back
+}
+
+func TestWhatCannotBeTakenBackIsTold(t *testing.T) {
+	m, back := givenUp(t)
+	s := m.stuck(t)
+	for _, w := range []string{"files are the earlier ones", "version 8, is still in force", "network revert", "config rollback 7"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("no %q in %q", w, s)
+		}
+	}
+	if len(s) > 500 {
+		t.Error("too long for the alarm:", len(s))
+	}
+	if fi, err := os.Stat(m.path(spool.StuckFile)); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Error("the management service cannot read it:", err)
+	}
+	if out, _ := m.screen(t, "show status"); !strings.Contains(out, "NOT TAKEN BACK") || strings.Contains(out, "CHANGE WAITS") {
+		t.Error(out)
+	}
+	m.Session = "99"
+	if out, code := m.line(t, "config confirm"); code != exitFailed || !m.exists(waitFile) {
+		t.Error(out)
+	}
+	// the management service gives up as well: that is no confirmation
+	m.state.Pending = false
+	if err := m.Waits(t.Context(), io.Discard); err != nil || m.stuck(t) == "" {
+		t.Error("the alarm ended, and the change is in force:", err)
+	}
+	// a change that fails leaves it, and so does one that is refused
+	for _, l := range []string{"network web-address 192.0.2.99", "config rollback 7"} {
+		if out, code := m.screen(t, l); code != exitFailed || m.stuck(t) == "" || !m.exists(waitFile) {
+			t.Errorf("%s: %s", l, out)
+		}
+	}
+	*back = true
+	if out, code := m.screen(t, "network revert"); code != 0 || slices.ContainsFunc(m.ran("osbc-apply"), func(p Proc) bool { return slices.Contains(p.Args, "hostnet-revert") }) || m.stuck(t) != "" || m.exists(waitFile) || !slices.Equal(m.state.Allow, []string{"10.0.0.0/24"}) || m.state.Version != 9 {
+		t.Errorf("%s %+v", out, m.state)
+	}
+	m.asBefore(t)
+
+	// the other command of the text
+	m, back = givenUp(t)
+	*back, m.state.Pending = true, false
+	if out, code := m.screen(t, "config rollback 7"); code != 0 || m.stuck(t) != "" || m.exists(waitFile) {
+		t.Error(out)
+	}
+	// and somebody puts it right in the web interface
+	m, _ = givenUp(t)
+	m.state.Version, m.state.By, m.state.Pending = 9, "vera", false
+	if err := m.Waits(t.Context(), io.Discard); err != nil || m.stuck(t) != "" || m.exists(waitFile) {
+		t.Error(err)
+	}
+}
+
+func TestAFileThatDoesNotGoBackIsTold(t *testing.T) {
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	key := m.path("/etc/osbc/tls/new.key") // there was none, and it cannot be removed: a folder with something in it
+	if err := errors.Join(os.Remove(key), os.MkdirAll(key+"/x", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	m.later(9 * time.Minute)
+	for range maxTries {
+		_ = m.Waits(t.Context(), io.Discard)
+		m.later(time.Hour)
+	}
+	if s := m.stuck(t); !strings.Contains(s, "new.key") || strings.Contains(s, "sip.key") || !strings.Contains(s, "configuration is the earlier one") || !strings.Contains(s, "each hour") {
+		t.Error(s)
+	}
+	if err := os.RemoveAll(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Waits(t.Context(), io.Discard); err != nil || m.stuck(t) != "" {
+		t.Error("it is not tried any more:", err)
+	}
+	m.asBefore(t)
+}
+
+// The journal of a change that was given up stays for days: what somebody puts in place meanwhile is theirs.
+func TestAFileThatWentBackIsNotTouchedAgain(t *testing.T) {
+	m, back := givenUp(t)
+	m.put(t, "/etc/osbc/tls/new.key", "OF THE WEB INTERFACE")
+	m.put(t, "/etc/osbc/tls/sip.key", "ALSO NEW")
+	m.later(2 * time.Hour)
+	_ = m.Waits(t.Context(), io.Discard)
+	m.boots(t, "another")
+	if err := m.WaitsBoot(t.Context()); err != nil {
+		t.Error(err)
+	}
+	*back = true
+	if out, code := m.screen(t, "network revert"); code != 0 {
+		t.Error(out)
+	}
+	if a, b := m.get(t, "/etc/osbc/tls/new.key"), m.get(t, "/etc/osbc/tls/sip.key"); a != "OF THE WEB INTERFACE" || b != "ALSO NEW" {
+		t.Error(a, b)
+	}
+}
+
+// A repair over SSH that nobody confirms goes back to what is still wrong, so it is told again. While it waits, the text would be wrong.
+func TestARepairThatNobodyConfirmsLeavesTheAlarm(t *testing.T) {
+	m, back := givenUp(t)
+	m.state.Pending = false
+	end := m.say
+	m.say = func(p Proc) (string, error) { // the rollback of the journal is refused once, the one of the operator is not
+		if slices.Contains(p.Args, "rollback") && !*back {
+			*back = true
+			return "", errExit
+		}
+		return end(p)
+	}
+	if out, code := m.line(t, "config rollback 7"); code != 0 || !m.state.Pending || m.stuck(t) != "" {
+		t.Fatal(out, code, m.stuck(t))
+	}
+	if out, _ := m.screen(t, "show status"); !strings.Contains(out, "CHANGE WAITS") || strings.Contains(out, "NOT TAKEN BACK") {
+		t.Error(out)
+	}
+	m.later(9 * time.Minute)
+	if err := m.Waits(t.Context(), io.Discard); err != nil {
+		t.Error(err)
+	}
+	if s := m.stuck(t); !strings.Contains(s, "config rollback 7") || !m.exists(waitFile) {
+		t.Error("nobody is told any more:", s)
+	}
+}
+
+// With its files and its configuration back, a try that fails still stops the web interface: once an hour, not each half minute.
+func TestWhatIsLeftOfTheWebInterfaceIsTriedEachHour(t *testing.T) {
+	m, name := backedUp(t, nil)
+	if out, code := m.restoreOverSSH(t, name); code != 0 {
+		t.Fatal(out)
+	}
+	conf := m.path(apiConf)
+	if err := errors.Join(os.Remove(conf), os.MkdirAll(conf+"/x", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	m.later(9 * time.Minute)
+	for range maxTries {
+		_ = m.Waits(t.Context(), io.Discard)
+		m.later(time.Hour)
+	}
+	if s := m.stuck(t); !strings.Contains(s, "NOT BACK: the settings of the web interface") || !strings.Contains(s, "each hour") {
+		t.Error(s)
+	}
+	stops := func() (n int) {
+		for _, p := range m.ran("systemctl") {
+			if p.Args[0] == "stop" && strings.HasPrefix(p.Args[len(p.Args)-1], "osbc-api") {
+				n++
+			}
+		}
+		return n
+	}
+	_ = m.Waits(t.Context(), io.Discard)
+	n := stops()
+	if n == 0 {
+		t.Fatal("nothing was tried")
+	}
+	for range 5 {
+		m.later(30 * time.Second)
+		_ = m.Waits(t.Context(), io.Discard)
+	}
+	if stops() != n {
+		t.Error("the web interface was stopped", stops()-n, "times in three minutes")
 	}
 }

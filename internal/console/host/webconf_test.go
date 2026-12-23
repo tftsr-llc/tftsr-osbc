@@ -254,7 +254,7 @@ func backedUp(t *testing.T, refuse func(p Proc) bool) (m *machine, name string) 
 	m.plug(stick)
 	lsblk := m.say
 	m.say = func(p Proc) (string, error) {
-		if p.Prog == "osbc-api" && p.Args[1] == "export" {
+		if p.Prog == "osbc-api" && len(p.Args) > 1 && p.Args[1] == "export" {
 			return `{"the":"configuration"}`, nil
 		}
 		return lsblk(p)

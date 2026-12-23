@@ -198,8 +198,17 @@ type change struct {
 // configChange makes a change in the place of the web interface, moves the web interface with it, and starts it again. When anything goes wrong on the way, or the web interface
 // answers no more, everything goes back: the files, the configuration and its settings.
 func (j *job) configChange(ctx context.Context, c change) error {
-	if err := j.unfinished(ctx); err != nil {
+	left, err := j.unfinished(ctx)
+	if err != nil {
 		return err
+	}
+	made := false
+	if left != nil {
+		defer func() {
+			if !made {
+				j.leftAgain(ctx, *left)
+			}
+		}()
 	}
 	b, err := j.readFile(apiConf, 64<<10)
 	if err != nil {
@@ -212,7 +221,7 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	if old.Pending {
 		return errors.New("a change of the web interface waits for its confirmation: confirm it there, or take it back with network revert, first")
 	}
-	conf, w := string(b), journal{Conf: string(b), Version: old.Version}
+	conf, w := string(b), journal{Conf: string(b), Version: old.Version, Prior: left}
 	worked := j.answers(ctx, conf) == nil
 	if err := j.stopAPI(ctx, j.out); err != nil {
 		return err
@@ -236,7 +245,7 @@ func (j *job) configChange(ctx context.Context, c change) error {
 	if failed == nil {
 		use := j.toUse(w, st.Version == old.Version)
 		err := j.startAPI(ctx, "start", conf, j.out)
-		if err == nil || !worked { // with a web interface that did not run before it is a repair that is not done yet: taking it back would help nobody
+		if made = err == nil || !worked; made { // with a web interface that did not run before it is a repair that is not done yet: taking it back would help nobody
 			if !st.Pending {
 				if ferr := j.forget(w); ferr != nil {
 					j.say("The journal of this change cannot be removed (%v): look at the disk, or the change is taken back.", ferr)
