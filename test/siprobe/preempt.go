@@ -89,7 +89,8 @@ func (e *env) reasonLeaks(m string) bool {
 
 // preempt: a trunk capped at 3 calls with preemption. Two regular calls are answered (A, B), a third rings (C), a regular call over the cap is refused
 // (D, plain 503). Then emergency calls: E preempts C (the one that rings: CANCEL, 487 to its caller), F preempts B (the newest answered one: BYE to both
-// legs), G preempts A, and H finds only emergency calls and is refused with 503 "Emergency Call Failed" and Retry-After 1. Each emergency call reaches the trunk at once.
+// legs), G preempts A. H, known by its marker, finds only emergency calls and is refused with 503 "Emergency Call Failed" and Retry-After 1; I dials 911 and goes on over
+// the cap. E, F, G and I reach the trunk at once.
 func (e *env) preempt() string {
 	var out []string
 	add := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
@@ -103,7 +104,7 @@ func (e *env) preempt() string {
 	_, c := e.invite("pvC")
 	e.caller.send(sbcPort, c)
 	e.pump(500*time.Millisecond, ring, held)
-	st, seen := e.cacCall("pvD", false)
+	st, seen := e.cacCall("pvD", "")
 	add("D=%s,trunk=%v", st, seen)
 
 	e.caller.send(sbcPort, e.emergencyInvite("pvE", "number"))
@@ -125,10 +126,15 @@ func (e *env) preempt() string {
 	add("G:byeTrunk=%v,byeCaller=%v,gAtTrunk=%v,noEndForEmergency=%v", p.trunkFirst("BYE ", "pvA") != "", p.callerFirst("BYE ", "pvA") != "", p.trunkFirst("INVITE ", "pvG") != "",
 		p.trunkFirst("BYE ", "pvE") == "" && p.trunkFirst("BYE ", "pvF") == "" && p.trunkFirst("CANCEL ", "pvG") == "" && p.trunkFirst("CANCEL ", "pvF") == "")
 
-	e.caller.send(sbcPort, e.emergencyInvite("pvH", "number"))
+	e.caller.send(sbcPort, e.emergencyInvite("pvH", "rph"))
 	p = e.pump(2500*time.Millisecond, nil, held)
 	h := p.callerFirst("SIP/2.0 503", "pvH")
 	add("H:first=%q,retryAfter=%v,hAtTrunk=%v", firstLine(h), strings.Join(headers(h, "Retry-After"), ","), p.trunkFirst("INVITE ", "pvH") != "")
+
+	e.caller.send(sbcPort, e.emergencyInvite("pvI", "number"))
+	p = e.pump(2500*time.Millisecond, nil, held)
+	cancels, byes := p.ended()
+	add("I:iAtTrunk=%v,i200=%v,noEnd=%v", p.trunkFirst("INVITE ", "pvI") != "", p.callerFirst("SIP/2.0 200", "pvI") != "", cancels+byes == 0)
 	return strings.Join(out, " ")
 }
 
@@ -307,8 +313,8 @@ func (e *env) preemptLate(kind string) string {
 }
 
 // preemptProtect: a call with a strong marker from a source that is not eligible (the attacker address, an allowed source) is a regular call to the SBC, but is
-// never a victim: with the trunk full (pvA answered, pvB rings, that call rings and is the newest), an emergency call ends pvB, not that one.
-func (e *env) preemptProtect() string {
+// never a victim, nor is one that dials 911 (marker number): with the trunk full (pvA answered, pvB rings, that call rings and is the newest), an emergency call ends pvB, not that one.
+func (e *env) preemptProtect(marker string) string {
 	if _, _, ok := e.establish("pvA"); !ok {
 		return "FAIL setup"
 	}
@@ -316,7 +322,7 @@ func (e *env) preemptProtect() string {
 	_, b := e.invite("pvB")
 	e.caller.send(sbcPort, b)
 	e.pump(500*time.Millisecond, ring, held)
-	e.attack.send(sbcPort, e.emergencyInvite("pvS", "number"))
+	e.attack.send(sbcPort, e.emergencyInvite("pvS", marker))
 	e.pump(500*time.Millisecond, ring, held)
 	e.caller.send(sbcPort, e.emergencyInvite("pvE", "number"))
 	p := e.pump(3500*time.Millisecond, ring, held)
@@ -341,10 +347,10 @@ func (e *env) preemptSeqStale() string {
 // (pvS1), two ringing (pvS2, pvS3). Two emergency calls from the eligible source end the newest ringing one, then the next (last resort); nothing else is ended.
 func (e *env) preemptLastResort() string {
 	held, ring := map[string]string{}, map[string]bool{"pvS1": false, "pvS2": true, "pvS3": true}
-	e.attack.send(sbcPort, e.emergencyInvite("pvS1", "number"))
+	e.attack.send(sbcPort, e.emergencyInvite("pvS1", "rph"))
 	e.pump(600*time.Millisecond, ring, held)
 	for _, id := range []string{"pvS2", "pvS3"} {
-		e.attack.send(sbcPort, e.emergencyInvite(id, "number"))
+		e.attack.send(sbcPort, e.emergencyInvite(id, "rph"))
 		e.pump(500*time.Millisecond, ring, held)
 	}
 	e.caller.send(sbcPort, e.emergencyInvite("pvE1", "number"))
@@ -364,7 +370,7 @@ func (e *env) preemptTiers() string {
 		}
 	}
 	held, ring := map[string]string{}, map[string]bool{"pvS": true}
-	e.attack.send(sbcPort, e.emergencyInvite("pvS", "number"))
+	e.attack.send(sbcPort, e.emergencyInvite("pvS", "rph"))
 	e.pump(500*time.Millisecond, ring, held)
 	e.caller.send(sbcPort, e.emergencyInvite("pvE", "number"))
 	p := e.pump(3500*time.Millisecond, ring, held)
