@@ -27,6 +27,8 @@ const maxFile = 1 << 20
 var (
 	// ErrMismatch says that a key is not the certificate's.
 	ErrMismatch = errors.New("the private key does not belong to the certificate")
+	// ErrNoBlock says that a file was read and that nothing in it begins as a certificate or a key does (it is empty, or cut): nothing can load it.
+	ErrNoBlock = errors.New("holds no certificate or key")
 	// ErrNotJudged says that a certificate or a key could not be read here, so nothing is known of the pair.
 	ErrNotJudged = errors.New("whether they are a pair cannot be said")
 )
@@ -63,18 +65,18 @@ func InUse(profile string) []Pair {
 }
 
 // Check compares the key with the first certificate of a file, which is the SBC's own (the others are its chain). ErrMismatch is said only when both were read and
-// differ. Whatever cannot be read here is ErrNotJudged, because the signalling service reads forms that this library does not, and a pair that works must not be
+// differ, and ErrNoBlock when a file is empty or cut. Whatever else cannot be read here is ErrNotJudged, because the signalling service reads forms that this library does not, and a pair that works must not be
 // refused.
 func Check(cert, key []byte) error {
 	cb, err := block(cert, func(t string) bool {
 		return t == "CERTIFICATE" || t == "TRUSTED CERTIFICATE" || t == "X509 CERTIFICATE"
 	})
+	kb, kerr := block(key, func(t string) bool { return strings.HasSuffix(t, "PRIVATE KEY") })
+	if kerr != nil && (err == nil || errors.Is(kerr, ErrNoBlock)) { // what is certain is said before what is not
+		return fmt.Errorf("the key file %w", kerr)
+	}
 	if err != nil {
 		return fmt.Errorf("the certificate file %w", err)
-	}
-	kb, err := block(key, func(t string) bool { return strings.HasSuffix(t, "PRIVATE KEY") })
-	if err != nil {
-		return fmt.Errorf("the key file %w", err)
 	}
 	c, err := x509.ParseCertificate(cb.Bytes)
 	if err != nil { // its reason is not passed on
@@ -96,6 +98,9 @@ func Check(cert, key []byte) error {
 func block(b []byte, want func(string) bool) (*pem.Block, error) {
 	b = bytes.TrimPrefix(b, []byte("\ufeff"))
 	begins, n := bytes.Count(b, []byte("-----BEGIN")), 0
+	if begins == 0 {
+		return nil, ErrNoBlock
+	}
 	var found *pem.Block
 	for {
 		var x *pem.Block
@@ -129,7 +134,7 @@ func parseKey(der []byte) crypto.Signer {
 	return nil
 }
 
-// CheckProfile checks the files of every pair of a profile, found under root. The error is for a pair that does not match or a file that is missing; note gets each pair
+// CheckProfile checks the files of every pair of a profile, found under root. The error is for a pair that does not match and a file that is missing or empty; note gets each pair
 // that is not judged. Both name the paths and nothing of what is in the files.
 func CheckProfile(root, profile string, note func(error)) error {
 	for _, p := range InUse(profile) {
@@ -151,7 +156,7 @@ func CheckProfile(root, profile string, note func(error)) error {
 			continue
 		}
 		err = fmt.Errorf("the TLS certificate %s and the private key %s: %w", p.Cert, p.Key, err)
-		if errors.Is(err, ErrMismatch) {
+		if errors.Is(err, ErrMismatch) || errors.Is(err, ErrNoBlock) {
 			return err
 		}
 		note(err)

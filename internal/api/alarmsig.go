@@ -320,7 +320,7 @@ func (t *sigTracker) conditions(now time.Time, st sigstatus.Status, err error, t
 			}
 			left := end.Sub(now)
 			switch {
-			case c.Error == sigstatus.PairMismatch, c.Error == sigstatus.PairNoKey:
+			case c.Error == sigstatus.PairMismatch, c.Error == sigstatus.PairNoKey, c.Error == sigstatus.PairNoBlock:
 				conds = append(conds, alarm.Condition{ID: "tls.cert.pair", Key: fk, Detail: fmt.Sprintf("%s: %s", c.File, c.Error)})
 			case c.Error != "":
 				conds = append(conds, alarm.Condition{ID: "tls.cert.unreadable", Key: fk, Detail: fmt.Sprintf("%s: %s", c.File, c.Error)})

@@ -105,21 +105,37 @@ func TestAByteOrderMarkIsNoPartOfTheFile(t *testing.T) {
 // Only a certificate and a key that were both read and differ are a mismatch. The library of the signalling service reads forms that this one does not: a pair that
 // works must not be refused because it cannot be judged here.
 func TestWhatCannotBeReadIsNotJudged(t *testing.T) {
-	cert, key := pairOf(t, ecKey(t))
+	cert, _ := pairOf(t, ecKey(t))
 	_, otherKey := pairOf(t, ecKey(t))
 	odd := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("odd")})
 	cut := append(slices.Clone(cert[:len(cert)/2]), '\n') // a block that begins and does not end
 	for name, c := range map[string][2][]byte{
 		"a key of an unknown form":        {cert, odd},
-		"no certificate":                  {nil, key},
 		"no key":                          {cert, cert},
-		"a key file that is empty":        {cert, {}},
 		"a damaged first certificate":     {append(slices.Clone(cut), cert...), otherKey},
 		"a damaged block after the first": {append(slices.Clone(cert), cut...), otherKey},
 		"a damaged block beside the key":  {cert, append(slices.Clone(otherKey), cut...)},
 		"a mark that is not at the start": {append([]byte("\n\ufeff"), cert...), otherKey},
 	} {
 		if err := Check(c[0], c[1]); !errors.Is(err, ErrNotJudged) || errors.Is(err, ErrMismatch) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A file that was read and in which no block begins cannot be loaded by anything.
+func TestAFileInWhichNoBlockBeginsIsRefused(t *testing.T) {
+	cert, key := pairOf(t, ecKey(t))
+	odd := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("odd")})
+	for name, c := range map[string][2][]byte{
+		"an empty certificate file":           {{}, key},
+		"an empty key file":                   {cert, {}},
+		"a mark and nothing else":             {cert, []byte("\ufeff")},
+		"a file without its start":            {cert, key[len(key)/2:]},
+		"an empty key file, odd certificate":  {odd, {}},
+		"an empty certificate file, odd key ": {{}, odd},
+	} {
+		if err := Check(c[0], c[1]); !errors.Is(err, ErrNoBlock) || errors.Is(err, ErrNotJudged) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -189,10 +205,14 @@ func TestTheFilesOfAProfileAreChecked(t *testing.T) {
 		t.Errorf("a key that cannot be judged: %v %v", err, notes)
 	}
 	// one that is not judged does not hide another that does not match
-	put("a.key", []byte("odd"))
+	put("a.key", []byte("-----BEGIN ODD-----\n"))
 	put("b.key", ak)
 	if err := CheckProfile(root, profile, note); !errors.Is(err, ErrMismatch) || len(notes) != 2 {
 		t.Errorf("%v %v", err, notes)
+	}
+	put("a.key", nil)
+	if err := CheckProfile(root, profile, note); !errors.Is(err, ErrNoBlock) || !strings.Contains(err.Error(), "/etc/osbc/tls/a.key") || len(notes) != 2 {
+		t.Errorf("an empty key file: %v %v", err, notes)
 	}
 	put("a.key", ak)
 	if err := os.Remove(filepath.Join(dir, "b.key")); err != nil {

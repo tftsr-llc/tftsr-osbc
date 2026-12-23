@@ -396,7 +396,7 @@ Put the files in `/etc/osbc/tls` (the image creates it, mode 0750, owner root, g
 
 - An apply compares every pair of the new profile before it restarts or reloads the service. A pair that does not match, or a missing file, refuses the change; the previous files are put back and the service keeps running. `osbc-upgrade` compares the pairs in the same way before it quiesces the node, because an upgrade and its way back both restart the service.
 - An upload through the web interface or the API that would leave a pair in use not matching is kept aside until the other file has come too ([GUI.md](GUI.md#built-files-and-the-fence-form)).
-- Only a certificate and a key that were both read and differ are refused. A file that the SBC cannot read (a damaged block, a form of key it does not know) is **not judged**: the change goes on and the journal of `osbc-apply` has a warning (for an upgrade, the line `tls-pair-not-judged`). No alarm is raised for it.
+- A file in which no certificate or key begins (it is empty, or cut) is refused like a missing one. Otherwise only a certificate and a key that were both read and differ are refused. A file that the SBC cannot read (a damaged block, a form of key it does not know) is **not judged**: the change goes on and the journal of `osbc-apply` has a warning (for an upgrade, the line `tls-pair-not-judged`). No alarm is raised for it.
 - Files copied onto the host by hand are not held back. The alarm `tls.cert.pair` (critical) says within a minute or so that a pair in use does not match: put it right before anything restarts the service.
 
 Known limits:

@@ -114,10 +114,18 @@ func TestAPairThatCannotBeJudgedDoesNotStopAnApply(t *testing.T) {
 	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
 	c.TLSContexts = []config.TLSContext{{Name: "server", CertificateFile: "/etc/osbc/tls/a.crt", PrivateKeyFile: "/etc/osbc/tls/a.key"}}
 	writeTLSPair(t, root, "a.crt", "")
-	if err := os.WriteFile(filepath.Join(root, "etc/osbc/tls/a.key"), []byte("a form of its own"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "etc/osbc/tls/a.key"), []byte("-----BEGIN A FORM OF ITS OWN-----\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Apply(c); err != nil || st.restarts != 1 {
 		t.Errorf("%v, %d restarts", err, st.restarts)
+	}
+	// an empty one can be loaded by nothing
+	if err := os.WriteFile(filepath.Join(root, "etc/osbc/tls/a.key"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.Listen.UDPPort = 5099
+	if err := a.Apply(c); !errors.Is(err, tlspair.ErrNoBlock) || st.restarts != 1 {
+		t.Errorf("an empty key file: %v, %d restarts", err, st.restarts)
 	}
 }

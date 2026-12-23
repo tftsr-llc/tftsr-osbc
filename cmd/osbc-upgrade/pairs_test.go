@@ -46,7 +46,8 @@ func TestAnUpgradeDoesNotQuiesceANodeWhosePairDoesNotMatch(t *testing.T) {
 		"a pair":              {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert, "s.key": key}, "", ""},
 		"the key of another":  {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert, "s.key": other}, "does not belong", ""},
 		"a key that is gone":  {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert}, "s.key is missing", ""},
-		"a key not judged":    {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert, "s.key": []byte("odd")}, "", "tls-pair-not-judged"},
+		"a key not judged":    {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert, "s.key": []byte("-----BEGIN ODD-----\n")}, "", "tls-pair-not-judged"},
+		"an empty key":        {map[string][]byte{"tls.cfg": []byte(profile), "s.crt": cert, "s.key": {}}, "holds no certificate or key", ""},
 		"a profile not there": {map[string][]byte{"s.crt": cert, "s.key": other}, "", ""},
 	} {
 		r := newEnvRig(t)
