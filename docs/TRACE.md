@@ -21,7 +21,7 @@ Why a queue and the control socket, and not a copy over loopback as the capture 
 | Filter | Fits |
 |---|---|
 | `call_id` | Messages with exactly this Call-ID. |
-| `number` | An INVITE whose From, To or Request-URI user ends with these digits (3 to 15), and from then on every message with its Call-ID. |
+| `number` | An INVITE whose From, To or Request-URI user ends with these digits (3 to 15; parameters of the user, as in `911;phone-context=+1`, do not count), and from then on every message with its Call-ID. |
 | `trunk` | An INVITE that comes from an address of the trunk, or is sent to it, and from then on every message with its Call-ID. Of a call that goes out to the trunk, the INVITE the SBC received (and its 100) is not seen: the trunk was not chosen yet. A trunk is known by the addresses the configuration gives it; the changing address of one given by name is not known. |
 
 One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default).
