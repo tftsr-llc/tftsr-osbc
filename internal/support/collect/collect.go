@@ -371,14 +371,18 @@ type lines struct {
 	w    io.Writer
 	left int64 // of this file
 	n    int   // lines
+	err  error // why it took no more: the program that wrote says only that its pipe broke
 }
 
 func (l *lines) Write(p []byte) (int, error) {
-	if l.r.stopped() {
-		return 0, errors.New(l.r.over)
+	if l.err == nil && l.r.stopped() {
+		l.err = errors.New(l.r.over)
 	}
-	if n := int64(len(p)); n > l.left || n > l.r.left {
-		return 0, errFull
+	if n := int64(len(p)); l.err == nil && (n > l.left || n > l.r.left) {
+		l.err = errFull
+	}
+	if l.err != nil {
+		return 0, l.err
 	}
 	n, err := l.w.Write(p)
 	l.left, l.r.left, l.r.cur.Bytes = l.left-int64(n), l.r.left-int64(n), l.r.cur.Bytes+int64(n)
@@ -400,8 +404,8 @@ func (r *run) file(name string, max int64, fill func(w io.Writer) error) (n int)
 		err = cerr
 	}
 	if err != nil {
-		if l.r.over != "" {
-			err = errors.New(l.r.over)
+		if l.err != nil {
+			err = l.err
 		}
 		r.note("%s: not whole: %v", name, err)
 	}

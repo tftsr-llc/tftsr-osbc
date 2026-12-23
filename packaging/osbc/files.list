@@ -24,6 +24,7 @@
 0755 bin/osbc-dialog /usr/sbin/osbc-dialog
 0755 bin/osbc-cdr /usr/sbin/osbc-cdr
 0755 bin/osbc-trace /usr/sbin/osbc-trace
+0755 bin/osbc-support /usr/sbin/osbc-support
 
 # the scripts the setup units run, and the one the package itself runs at the end of every installation, upgrade and downgrade
 0755 packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup
@@ -79,6 +80,10 @@
 0644 packaging/sbc/osbc-dialog.service /usr/lib/systemd/system/osbc-dialog.service
 0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
 0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
+0644 packaging/sbc/osbc-support.service /usr/lib/systemd/system/osbc-support.service
+0644 packaging/sbc/osbc-support.path /usr/lib/systemd/system/osbc-support.path
+0644 packaging/sbc/osbc-support-clean.service /usr/lib/systemd/system/osbc-support-clean.service
+0644 packaging/sbc/osbc-support-clean.timer /usr/lib/systemd/system/osbc-support-clean.timer
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
 
 # the drop-ins of the units of other packages: what confines them, and their boot order

@@ -1,0 +1,11 @@
+# Installed as /usr/lib/systemd/system/osbc-support-clean.timer: looks every 15 minutes, and after a start, whether a support bundle is to be deleted.
+[Unit]
+Description=OSBC support bundle: delete it when its time is over
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Unit=osbc-support-clean.service
+
+[Install]
+WantedBy=timers.target

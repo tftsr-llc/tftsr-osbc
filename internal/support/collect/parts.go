@@ -78,8 +78,8 @@ func (r *run) system() {
 		r.text(name, p)
 	}
 	r.command("processes.txt", noLimit, "ps", "-eo", "pid,ppid,user,ni,stat,pcpu,pmem,rss,etimes,comm") // (no arguments: one can be a password)
-	r.command("time.txt", noLimit, "chronyc", "-n", "tracking")
-	r.command("time-sources.txt", noLimit, "chronyc", "-n", "sources")
+	r.command("time.txt", noLimit, "chronyc", "-h", "127.0.0.1", "-n", "tracking")
+	r.command("time-sources.txt", noLimit, "chronyc", "-h", "127.0.0.1", "-n", "sources")
 }
 
 // text adds a small file as it is.
