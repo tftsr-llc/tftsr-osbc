@@ -174,3 +174,61 @@ func TestTheUnnamedManagementAddressIsTheOneTheCertificateInUseLacks(t *testing.
 		}
 	}
 }
+
+// With -name only, the management address of the pair was never looked at: that is not a check that passed.
+func TestTheCheckFailsWhenTheConfigurationCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	d := t.TempDir()
+	key, crt := filepath.Join(d, "api.key"), filepath.Join(d, "api.crt")
+	code, out, errs := e.run("", "cert", "self-signed", "-key", key, "-config-dir", d, "-name", "10.0.0.20")
+	if code != 0 {
+		t.Fatal(errs)
+	}
+	if err := os.WriteFile(crt, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := e.run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", d, "-name", "10.0.0.20"); code != 1 || out != "" || !strings.Contains(errs, "management address") {
+		t.Errorf("%d %s %s", code, out, errs)
+	}
+}
+
+func TestAnInstalledCertificateMustBeReadableByTheService(t *testing.T) {
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt := filepath.Join(d, "api.crt")
+	if err := os.WriteFile(crt, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	me := account{uid: os.Geteuid(), gids: []int{os.Getegid()}}
+	if err := me.canReadIn(d, crt); err != nil {
+		t.Errorf("its own file: %v", err)
+	}
+	if err := os.Chmod(crt, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if err := me.canReadIn(d, crt); err == nil {
+		t.Error("a file that is closed to the service passed")
+	}
+	if err := me.canReadIn(filepath.Join(d, "elsewhere"), crt); err != nil {
+		t.Errorf("a file that is not installed yet is not judged: %v", err)
+	}
+	for _, c := range []struct {
+		name     string
+		mode     os.FileMode
+		uid, gid int
+		want     bool
+	}{
+		{"root's, closed", 0o600, 0, 0, false},
+		{"root's, open to all", 0o644, 0, 0, true},
+		{"root's, open to its own group", 0o640, 0, 0, false},
+		{"root's, open to the service's group", 0o640, 0, 250, true},
+		{"the service's", 0o400, 250, 0, true},
+		{"the service's, closed to itself", 0o044, 250, 0, false},
+	} {
+		if got := (account{uid: 250, gids: []int{250}}).may(4, c.mode, c.uid, c.gid); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

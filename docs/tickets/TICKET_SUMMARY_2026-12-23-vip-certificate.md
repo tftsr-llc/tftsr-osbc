@@ -19,6 +19,7 @@ A pair can have a management address (`ha.management_vip`) on which the active n
 - The alarm `tls.cert.name` (minor), from the certificate the service has loaded and the running configuration.
 - The alarms `tls.cert.web.expiring` (major) and `tls.cert.web.expired` (critical), from the certificate and chain the service has loaded (`internal/api/certalarm.go`).
 - `docs/OPERATIONS.md`, `ALARMS.md`, `CONFIG.md`, `HA-REPLICATION.md`, `ROADMAP.md`.
+- After the security review: `cert check` reads the files as the service does, refuses a damaged chain, a certificate that is not for a server and an installed file the service cannot read, and fails when the configuration was not read; a new key appears under its name only when it is whole.
 
 ## Testing Needed
 

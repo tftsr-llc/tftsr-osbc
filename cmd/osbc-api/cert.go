@@ -4,15 +4,17 @@ package main
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
@@ -55,19 +57,29 @@ func certCommand(args []string, stdout, stderr io.Writer, usage func() int) int 
 		return 1
 	}
 	uid := os.Geteuid()
-	if uid == 0 { // root works for the service, which refuses a key that is not its own
-		var err error
-		if uid, err = uidOf(serviceUser); err != nil {
+	var service *account // who has to read what root installs
+	if uid == 0 {        // root works for the service, which refuses a key that is not its own
+		a, err := accountOf(serviceUser)
+		if err != nil {
 			return fail(err)
 		}
+		uid, service = a.uid, &a
 	}
-	names, err := certNames(*cfgDir, *extra, func(note string) { out(stderr, "osbc-api:", note) })
+	names, unread, err := certNames(*cfgDir, *extra, func(note string) { out(stderr, "osbc-api:", note) })
 	if err != nil {
 		return fail(err)
 	}
 	if sub == "check" {
 		if err := checkCert(certFile, *keyFile, uid, names, time.Now()); err != nil {
 			return fail(err)
+		}
+		if service != nil {
+			if err := service.canReadIn(filepath.Dir(defaultCertFile), certFile); err != nil {
+				return fail(err)
+			}
+		}
+		if unread != nil {
+			return fail(fmt.Errorf("the certificate is right for the names given, but whether it names the management address of the pair was not checked: %w", unread))
 		}
 		out(stdout, "the certificate and the key are a pair, and the certificate is valid for", names.String())
 		return 0
@@ -100,38 +112,39 @@ func certCommand(args []string, stdout, stderr io.Writer, usage func() int) int 
 	return 0
 }
 
-// certNames are the addresses of the management link in the running configuration (the management address of the pair among them) and the extra names.
-func certNames(cfgDir, extra string, note func(string)) (mgmtcert.Names, error) {
-	var n mgmtcert.Names
+// certNames are the addresses of the management link in the running configuration (the management address of the pair among them) and the extra names. With extra
+// names a configuration that cannot be read is no failure: unread is why, and the operator is told.
+func certNames(cfgDir, extra string, note func(string)) (n mgmtcert.Names, unread, err error) {
 	for _, s := range strings.Split(extra, ",") {
 		if s = strings.TrimSpace(s); s == "" {
 			continue
 		}
 		if err := n.Add(s); err != nil {
-			return n, fmt.Errorf("-name: %w", err)
+			return n, nil, fmt.Errorf("-name: %w", err)
 		}
 	}
-	c, err := runningConfig(cfgDir)
-	switch {
-	case err != nil && len(n.DNS)+len(n.IPs) == 0:
-		return n, fmt.Errorf("%w: give the names and addresses with -name", err)
-	case err != nil:
-		note(err.Error() + ": only the names given with -name are used")
-		return n, nil //nolint:nilerr // the names that were given are enough, and the operator is told
+	given := len(n.DNS)+len(n.IPs) > 0
+	c, unread := runningConfig(cfgDir)
+	if unread != nil {
+		if !given {
+			return n, unread, fmt.Errorf("%w: give the names and addresses with -name", unread)
+		}
+		note(unread.Error() + ": only the names given with -name are used")
+		return n, unread, nil
 	}
 	addrs := c.ManagementAddresses()
 	if len(addrs) == 0 {
-		if len(n.DNS)+len(n.IPs) == 0 {
-			return n, errors.New("the running configuration has no management link: give the names and addresses with -name")
+		if !given {
+			return n, nil, errors.New("the running configuration has no management link: give the names and addresses with -name")
 		}
 		note("the running configuration has no management link: give the address of -listen with -name")
 	}
 	for _, a := range addrs {
 		if err := n.Add(a); err != nil {
-			return n, err
+			return n, nil, err
 		}
 	}
-	return n, nil
+	return n, nil, nil
 }
 
 // runningConfig reads the running configuration without opening the store, which the service holds.
@@ -149,33 +162,92 @@ func runningConfig(dir string) (config.Config, error) {
 
 // checkCert says why the service, or a client that uses one of the names, would refuse the certificate.
 func checkCert(certFile, keyFile string, uid int, names mgmtcert.Names, now time.Time) error {
-	key, err := mgmtcert.ReadKey(keyFile, uid)
-	if err != nil {
-		return err
-	}
 	b, err := os.ReadFile(certFile) //nolint:gosec // the operator's path
 	if err != nil {
 		return fmt.Errorf("certificate: %w", err)
 	}
-	blk, _ := pem.Decode(b)
-	if blk == nil || blk.Type != "CERTIFICATE" {
-		return fmt.Errorf("%s does not start with a PEM certificate", certFile)
-	}
-	c, err := x509.ParseCertificate(blk.Bytes)
+	chain, err := mgmtcert.Pair(b, keyFile, uid)
 	if err != nil {
-		return fmt.Errorf("%s cannot be read as a certificate", certFile)
+		return err
 	}
-	pub, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool })
-	switch {
-	case !ok || !pub.Equal(c.PublicKey):
-		return errors.New("the certificate and the key do not make a pair (the certificate of the node comes first in the file)")
-	case now.Before(c.NotBefore):
-		return fmt.Errorf("the certificate is not valid before %s", c.NotBefore.UTC().Format(time.RFC3339))
-	case now.After(c.NotAfter):
-		return fmt.Errorf("the certificate ended %s", c.NotAfter.UTC().Format(time.RFC3339))
+	for i, c := range chain {
+		switch {
+		case now.Before(c.NotBefore):
+			return fmt.Errorf("certificate %d of the file is not valid before %s", i+1, c.NotBefore.UTC().Format(time.RFC3339))
+		case now.After(c.NotAfter):
+			return fmt.Errorf("certificate %d of the file ended %s", i+1, c.NotAfter.UTC().Format(time.RFC3339))
+		}
 	}
-	if m := mgmtcert.Missing(c, names); len(m) > 0 {
+	if m := mgmtcert.Missing(chain[0], names); len(m) > 0 {
 		return fmt.Errorf("the certificate does not name %s", strings.Join(m, ", "))
 	}
 	return nil
+}
+
+// account is a user of the host with its groups.
+type account struct {
+	uid  int
+	gids []int
+}
+
+func accountOf(name string) (account, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return account{}, err
+	}
+	a := account{}
+	if a.uid, err = strconv.Atoi(u.Uid); err != nil {
+		return account{}, err
+	}
+	ids, err := u.GroupIds()
+	if err != nil {
+		return account{}, err
+	}
+	for _, s := range ids {
+		if g, err := strconv.Atoi(s); err == nil {
+			a.gids = append(a.gids, g)
+		}
+	}
+	return a, nil
+}
+
+// may says whether the mode lets the account do what the bit asks (4 read, 1 search a folder) with a file of that owner and group.
+func (a account) may(bit, mode os.FileMode, uid, gid int) bool {
+	switch {
+	case uid == a.uid:
+		return mode&(bit<<6) != 0
+	case slices.Contains(a.gids, gid):
+		return mode&(bit<<3) != 0
+	}
+	return mode&bit != 0
+}
+
+// canReadIn says why the account cannot read the file, when it is in the folder: root can read what a redirect left closed to everyone else, and the service then
+// does not start. A file elsewhere is not installed yet, and is not judged.
+func (a account) canReadIn(dir, file string) error {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(abs, dir+"/") {
+		return nil
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	bit := os.FileMode(4)
+	for p := real; ; p, bit = filepath.Dir(p), 1 { // the file, then every folder above it
+		fi, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || !a.may(bit, fi.Mode().Perm(), int(st.Uid), int(st.Gid)) {
+			return fmt.Errorf("the user of the service cannot read %s (%s, mode %04o): install it with mode 0644", file, p, fi.Mode().Perm())
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }

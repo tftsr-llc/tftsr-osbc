@@ -11,6 +11,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -22,6 +23,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -145,7 +147,10 @@ func newKey() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(),
 // Key reads the private key in the file, or makes one there when there is no file (made is true then). The file must be a plain file (not a link) of the user
 // uid, closed to everyone else, which is what the service asks of it; a new one is made that way. An existing file is never changed.
 func Key(path string, uid int) (key crypto.Signer, made bool, err error) {
-	key, err = ReadKey(path, uid)
+	b, err := readKey(path, uid)
+	if err == nil {
+		key, err = parseKey(b, path)
+	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return key, false, err
 	}
@@ -153,8 +158,49 @@ func Key(path string, uid int) (key crypto.Signer, made bool, err error) {
 	return key, err == nil, err
 }
 
-// ReadKey reads the private key in the file, under the rules of Key.
-func ReadKey(path string, uid int) (crypto.Signer, error) {
+// Pair reads a certificate file's content as the service does with the key in keyFile, and gives the certificates: the node's own first, then its chain. Unlike
+// the service, which only looks at the first one, it refuses a file in which any certificate is damaged or cut short. No error holds any of the key.
+func Pair(certPEM []byte, keyFile string, uid int) ([]*x509.Certificate, error) {
+	kb, err := readKey(keyFile, uid)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := parseKey(kb, keyFile); err != nil {
+		return nil, err
+	}
+	var chain []*x509.Certificate
+	for rest := certPEM; ; {
+		var blk *pem.Block
+		if blk, rest = pem.Decode(rest); blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("the certificate file holds a %.40q: it must hold certificates only", blk.Type)
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("certificate %d of the file cannot be read", len(chain)+1)
+		}
+		chain = append(chain, c)
+	}
+	if len(chain) == 0 {
+		return nil, errors.New("the certificate file holds no PEM certificate")
+	}
+	// the decoder passes over a block it cannot read, so the lines are counted; text between the blocks (openssl writes some) does no harm
+	if n := len(chain); bytes.Count(certPEM, []byte("BEGIN CERTIFICATE-")) != n || bytes.Count(certPEM, []byte("END CERTIFICATE-")) != n {
+		return nil, errors.New("a certificate in the file is damaged or cut short")
+	}
+	if _, err := tls.X509KeyPair(certPEM, kb); err != nil { // its reason is not passed on: this reads the key
+		return nil, errors.New("the certificate and the key do not make a pair (the certificate of the node comes first in the file)")
+	}
+	leaf := chain[0]
+	if len(leaf.ExtKeyUsage)+len(leaf.UnknownExtKeyUsage) > 0 && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		return nil, errors.New("the certificate is not for a server (its extended key usage has no serverAuth)")
+	}
+	return chain, nil
+}
+
+func readKey(path string, uid int) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the operator's path
 	if err != nil {
 		return nil, fmt.Errorf("private key: %w (a link is refused)", err)
@@ -177,7 +223,7 @@ func ReadKey(path string, uid int) (crypto.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("private key: %w", err)
 	}
-	return parseKey(b, path)
+	return b, nil
 }
 
 // parseKey reads the first private key of the PEM text, in the forms openssl writes. An error never holds any of the text.
@@ -196,8 +242,11 @@ func parseKey(b []byte, path string) (crypto.Signer, error) {
 			k, err = x509.ParsePKCS1PrivateKey(blk.Bytes)
 		case "EC PRIVATE KEY":
 			k, err = x509.ParseECPrivateKey(blk.Bytes)
-		default: // openssl puts the parameters of the curve first
-			continue
+		default:
+			if strings.HasSuffix(blk.Type, "PRIVATE KEY") { // an encrypted one: the service takes the first key of the file, whatever comes after it
+				return nil, fmt.Errorf("private key %s starts with a key that cannot be used without a password", path)
+			}
+			continue // openssl puts the parameters of the curve first
 		}
 		s, ok := k.(crypto.Signer)
 		if err != nil || !ok {
@@ -216,18 +265,21 @@ func makeKey(path string, uid int) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	// O_EXCL follows no link and takes no file that somebody else made
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the operator's path
+	// The key is written under a temporary name and gets its own name when it is whole and has its owner, so that a power loss never leaves half a key there.
+	// The name starts as those that the file helper sweeps from this folder. A link does not take the place of a file, unlike a rename.
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-key-*") // mode 0600
 	if err != nil {
 		return nil, fmt.Errorf("private key: %w", err)
 	}
+	defer func() { _ = os.Remove(f.Name()) }()
 	err = func() error {
 		if uid != os.Geteuid() {
 			if err := f.Chown(uid, -1); err != nil {
 				return err
 			}
 		}
-		if _, err := io.Copy(f, bytes.NewReader(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))); err != nil {
+		if err := pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
 			return err
 		}
 		return f.Sync()
@@ -235,9 +287,26 @@ func makeKey(path string, uid int) (crypto.Signer, error) {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = os.Link(f.Name(), path)
+	}
 	if err != nil {
-		_ = os.Remove(path)
+		return nil, fmt.Errorf("private key: %w", err)
+	}
+	if err := syncDir(dir); err != nil {
 		return nil, fmt.Errorf("private key: %w", err)
 	}
 	return k, nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // the folder of the operator's path
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

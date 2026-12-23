@@ -3,12 +3,14 @@
 package mgmtcert
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,7 +150,12 @@ func TestAKeyFileThatIsNotSafeIsRefusedAndLeftAlone(t *testing.T) {
 	if err := os.WriteFile(junk, []byte("SECRETWORDS"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{link, dangling, open, junk, d} {
+	// an encrypted key first and the plain one after it: the service takes the first, and does not start
+	enc := filepath.Join(d, "enc.key")
+	if err := os.WriteFile(enc, append(pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte("x")}), b...), 0o600); err != nil { //nolint:gosec // the test's own folder
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, dangling, open, junk, enc, d} {
 		_, _, err := Key(p, os.Geteuid())
 		if err == nil {
 			t.Errorf("%s was used", p)
@@ -192,6 +199,81 @@ func TestTheKeysThatOpenSSLWritesAreRead(t *testing.T) {
 		}
 		if _, err := Request(names(t, "10.0.0.20"), k); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A key that cannot be finished leaves nothing behind, and a name that is taken meanwhile is not written over.
+func TestAKeyIsPutInPlaceWholeOrNotAtAll(t *testing.T) {
+	d := t.TempDir()
+	files := func() (out []string) {
+		es, _ := os.ReadDir(d)
+		for _, e := range es {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	if _, _, err := Key(filepath.Join(d, "api.key"), os.Geteuid()); err != nil || strings.Join(files(), " ") != "api.key" {
+		t.Fatalf("%v %v", files(), err)
+	}
+	if os.Geteuid() != 0 { // the file cannot be given to another user: nothing is left under the name
+		if _, _, err := Key(filepath.Join(d, "other.key"), os.Geteuid()+1); err == nil || strings.Join(files(), " ") != "api.key" {
+			t.Errorf("%v %v", files(), err)
+		}
+	}
+	before, _ := os.ReadFile(filepath.Join(d, "api.key")) //nolint:gosec // the test's own file
+	if _, err := makeKey(filepath.Join(d, "api.key"), os.Geteuid()); err == nil {
+		t.Error("a key that was there was written over")
+	}
+	after, _ := os.ReadFile(filepath.Join(d, "api.key")) //nolint:gosec // the test's own file
+	if string(before) != string(after) || strings.Join(files(), " ") != "api.key" {
+		t.Errorf("the key changed, or a temporary file is left: %v", files())
+	}
+}
+
+func TestAPairIsWhatTheServiceStartsWith(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "api.key")
+	key, _, err := Key(p, os.Geteuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := newKey()
+	crt, err := SelfSigned(names(t, "10.0.0.20"), key, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, _ := SelfSigned(names(t, "ca"), other, time.Now())
+	usage := func(eku ...x509.ExtKeyUsage) []byte {
+		c := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: eku}
+		der, err := x509.CreateCertificate(rand.Reader, c, c, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	join := func(bs ...[]byte) []byte { return bytes.Join(bs, nil) }
+	for _, c := range []struct {
+		name string
+		pem  []byte
+		n    int // how many certificates, 0: refused
+	}{
+		{"one", crt, 1},
+		{"with a chain", join(crt, inter), 2},
+		{"with the text openssl puts before a certificate", join([]byte("subject=CN = x\n"), crt), 1},
+		{"no extended usage", usage(), 1},
+		{"any usage", usage(x509.ExtKeyUsageAny), 1},
+		{"for clients only", usage(x509.ExtKeyUsageClientAuth), 0},
+		{"the chain first", join(inter, crt), 0},
+		{"an intermediate cut short", join(crt, inter[:len(inter)/2]), 0},
+		{"an intermediate with no first line", join(crt, inter[bytes.IndexByte(inter, 10)+1:]), 0},
+		{"an intermediate that is not one", join(crt, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("junk")})), 0},
+		{"a key in the file", join(crt, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("SECRETWORDS")})), 0},
+		{"nothing", nil, 0},
+	} {
+		chain, err := Pair(c.pem, p, os.Geteuid())
+		if len(chain) != c.n || (err == nil) != (c.n > 0) {
+			t.Errorf("%s: %d certificates, %v", c.name, len(chain), err)
 		}
 	}
 }
