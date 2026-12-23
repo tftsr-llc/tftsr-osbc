@@ -698,6 +698,11 @@ func TestOnlyRequestsOfTheServiceAreTaken(t *testing.T) {
 	}
 	h.env.Owner = os.Getuid() + 1
 	h.ask(nil)
+	if os.Getuid() == 0 { // root's own requests are taken: this one is of a third user
+		if err := os.Chown(filepath.Join(h.spool, support.RequestFile), 4242, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := Handle(context.Background(), h.spool, h.state, h.env); err == nil {
 		t.Error("of another user: taken")
 	}
