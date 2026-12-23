@@ -4,17 +4,23 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -175,8 +181,9 @@ func TestTheUnnamedManagementAddressIsTheOneTheCertificateInUseLacks(t *testing.
 	}
 }
 
-// With -name only, the management address of the pair was never looked at: that is not a check that passed.
-func TestTheCheckFailsWhenTheConfigurationCannotBeRead(t *testing.T) {
+// The documented first installation makes the certificate before anything is committed: that there is nothing to compare with is said, and is no failure. With -name
+// only and a configuration that cannot be read, the management address of the pair was never looked at: that is not a check that passed.
+func TestTheCheckPassesBeforeTheFirstCommitAndFailsWhenTheConfigurationCannotBeRead(t *testing.T) {
 	e := newEnv(t)
 	d := t.TempDir()
 	key, crt := filepath.Join(d, "api.key"), filepath.Join(d, "api.crt")
@@ -187,8 +194,68 @@ func TestTheCheckFailsWhenTheConfigurationCannotBeRead(t *testing.T) {
 	if err := os.WriteFile(crt, []byte(out), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errs := e.run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", d, "-name", "10.0.0.20"); code != 1 || out != "" || !strings.Contains(errs, "management address") {
+	fresh, damaged := t.TempDir(), t.TempDir()
+	for p, b := range map[string]string{filepath.Join(fresh, "state.json"): `{"format":1,"next":1,"candidate_revision":0,"versions":null}`, filepath.Join(damaged, "state.json"): `{"format":1,`} {
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, store := range []string{filepath.Join(d, "none"), t.TempDir(), fresh} {
+		if code, out, errs := e.run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", store, "-name", "10.0.0.20"); code != 0 || !strings.Contains(out, "no running configuration") {
+			t.Errorf("nothing committed yet: %d %s %s", code, out, errs)
+		}
+		if code, out, errs := e.run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", store); code != 1 || out != "" || !strings.Contains(errs, "-name") {
+			t.Errorf("without a name: %d %s %s", code, out, errs)
+		}
+	}
+	if code, out, errs := e.run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", damaged, "-name", "10.0.0.20"); code != 1 || out != "" || !strings.Contains(errs, "management address") {
 		t.Errorf("%d %s %s", code, out, errs)
+	}
+}
+
+// Servers often send more than the clients need: an old root, or a copy of an intermediate that another authority signed.
+func TestAnEndedCertificateAfterTheFirstIsAWarningOfTheCheck(t *testing.T) {
+	d := t.TempDir()
+	now := time.Now()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := func(cn, issuer string, end time.Time) []byte {
+		c := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, NotBefore: end.AddDate(-1, 0, 0), NotAfter: end, DNSNames: []string{"sbc.example.com"}}
+		der, err := x509.CreateCertificate(rand.Reader, c, &x509.Certificate{Subject: pkix.Name{CommonName: issuer}}, &k.PublicKey, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	kb, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, crt := filepath.Join(d, "api.key"), filepath.Join(d, "api.crt")
+	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	good, ended := now.AddDate(0, 6, 0), now.AddDate(0, 0, -1)
+	leaf := made("sbc", "ca", good)
+	for _, c := range []struct {
+		name  string
+		chain [][]byte
+		code  int
+		warns string
+	}{
+		{"an ended cross-signed copy", [][]byte{leaf, made("ca", "root", good), made("ca", "old root", ended)}, 0, "certificate 3"},
+		{"an ended root", [][]byte{leaf, made("ca", "root", good), made("root", "root", ended)}, 0, ""},
+		{"the node's own has ended", [][]byte{made("sbc", "ca", ended), made("ca", "root", good)}, 1, "certificate 1"},
+	} {
+		if err := os.WriteFile(crt, bytes.Join(c.chain, nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errs := newEnv(t).run("", "cert", "check", "-cert", crt, "-key", key, "-config-dir", d, "-name", "sbc.example.com")
+		if code != c.code || c.warns != "" && !strings.Contains(errs, c.warns) || c.warns == "" && strings.Contains(errs, "certificate") {
+			t.Errorf("%s: %d %s", c.name, code, errs)
+		}
 	}
 }
 

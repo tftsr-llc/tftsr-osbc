@@ -200,6 +200,9 @@ func Pair(certPEM []byte, keyFile string, uid int) ([]*x509.Certificate, error) 
 	return chain, nil
 }
 
+// IsRoot says whether a certificate is signed by itself. One that is sent after the certificate of the node does nothing: the clients trust their own copy or none.
+func IsRoot(c *x509.Certificate) bool { return bytes.Equal(c.RawSubject, c.RawIssuer) }
+
 func readKey(path string, uid int) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the operator's path
 	if err != nil {

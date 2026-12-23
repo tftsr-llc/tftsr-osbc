@@ -70,18 +70,27 @@ func certCommand(args []string, stdout, stderr io.Writer, usage func() int) int 
 		return fail(err)
 	}
 	if sub == "check" {
-		if err := checkCert(certFile, *keyFile, uid, names, time.Now()); err != nil {
+		warnings, err := checkCert(certFile, *keyFile, uid, names, time.Now())
+		if err != nil {
 			return fail(err)
+		}
+		for _, w := range warnings {
+			out(stderr, "osbc-api: warning:", w)
 		}
 		if service != nil {
 			if err := service.canReadIn(filepath.Dir(defaultCertFile), certFile); err != nil {
 				return fail(err)
 			}
 		}
+		const good = "the certificate and the key are a pair, and the certificate is valid for"
+		if errors.Is(unread, cfgstore.ErrNoRunning) { // the first installation: nothing is committed yet
+			out(stdout, good, names.String()+"; there is no running configuration yet to compare it with, so only the names given with -name were checked")
+			return 0
+		}
 		if unread != nil {
 			return fail(fmt.Errorf("the certificate is right for the names given, but whether it names the management address of the pair was not checked: %w", unread))
 		}
-		out(stdout, "the certificate and the key are a pair, and the certificate is valid for", names.String())
+		out(stdout, good, names.String())
 		return 0
 	}
 	if host, err := os.Hostname(); err == nil && !strings.HasPrefix(host, "localhost") {
@@ -160,28 +169,37 @@ func runningConfig(dir string) (config.Config, error) {
 	return c, nil
 }
 
-// checkCert says why the service, or a client that uses one of the names, would refuse the certificate.
-func checkCert(certFile, keyFile string, uid int, names mgmtcert.Names, now time.Time) error {
+// checkCert says why the service, or a client that uses one of the names, would refuse the certificate. The dates of the certificates after the first are warnings: a
+// client that finds another way to an authority it trusts does not mind them.
+func checkCert(certFile, keyFile string, uid int, names mgmtcert.Names, now time.Time) (warnings []string, err error) {
 	b, err := os.ReadFile(certFile) //nolint:gosec // the operator's path
 	if err != nil {
-		return fmt.Errorf("certificate: %w", err)
+		return nil, fmt.Errorf("certificate: %w", err)
 	}
 	chain, err := mgmtcert.Pair(b, keyFile, uid)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i, c := range chain {
+		why := ""
 		switch {
+		case i > 0 && mgmtcert.IsRoot(c):
 		case now.Before(c.NotBefore):
-			return fmt.Errorf("certificate %d of the file is not valid before %s", i+1, c.NotBefore.UTC().Format(time.RFC3339))
+			why = fmt.Sprintf("certificate %d of the file is not valid before %s", i+1, c.NotBefore.UTC().Format(time.RFC3339))
 		case now.After(c.NotAfter):
-			return fmt.Errorf("certificate %d of the file ended %s", i+1, c.NotAfter.UTC().Format(time.RFC3339))
+			why = fmt.Sprintf("certificate %d of the file ended %s", i+1, c.NotAfter.UTC().Format(time.RFC3339))
+		}
+		switch {
+		case why != "" && i == 0:
+			return nil, errors.New(why)
+		case why != "":
+			warnings = append(warnings, why+": clients may refuse the connection; leave it out of the file when they do not need it")
 		}
 	}
 	if m := mgmtcert.Missing(chain[0], names); len(m) > 0 {
-		return fmt.Errorf("the certificate does not name %s", strings.Join(m, ", "))
+		return nil, fmt.Errorf("the certificate does not name %s", strings.Join(m, ", "))
 	}
-	return nil
+	return warnings, nil
 }
 
 // account is a user of the host with its groups.

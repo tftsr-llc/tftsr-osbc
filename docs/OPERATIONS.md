@@ -53,8 +53,9 @@ host, and what `-name` adds (a DNS name for the node or for the management addre
 1. Make a signing request, and have your authority sign it. The authority has to keep the alternative names of the request.
    `osbc-api cert request -name sbc.example.com > /root/api.csr`
 2. Put the signed certificate (the node's first, then the intermediates) in `/root/api.crt` on the node, and check it. The check fails when the service would not start with the
-   files, a certificate of the chain is damaged, a management address is missing, the certificate is not for a server, or a date is wrong; add `-name` for the DNS names you need. It also fails when the running
-   configuration cannot be read, because it could not look for the management address.
+   files, a certificate of the chain is damaged, a management address is missing, the certificate is not for a server, or its date is wrong; add `-name` for the DNS names you need. A date of the chain that is
+   wrong is a warning. The check also fails when the running configuration cannot be read, because it could not look for the management address. On a new node, where nothing was committed yet, there is none to
+   compare with: give the names with `-name` (`request` and `self-signed` need it too), and the check says that only those were checked.
    `osbc-api cert check -cert /root/api.crt`
 3. Install it and restart the service. Do not do this while a configuration is being applied or waits to be confirmed: the stop waits for a change that is being applied, and a confirmation whose time runs out while
    the service is away is reverted when it starts. On a pair do the standby first, and the active node when the standby is right. Calls are not affected; the web interface is away for some seconds.
@@ -64,7 +65,7 @@ host, and what `-name` adds (a DNS name for the node or for the management addre
    `osbc-api cert check`
    `systemctl restart osbc-api`
    `systemctl status osbc-api`
-   The check now looks at the installed files, and also that the service can read them: restart only when it passes. If the service is not running after the restart, put the two old files back with `cp -p` and restart it.
+   Repeat the `-name` of step 2 in this check when the node has no configuration yet. The check now looks at the installed files, and also that the service can read them: restart only when it passes. If the service is not running after the restart, put the two old files back with `cp -p` and restart it.
    Remove `/root/api.key.old` when all is well: it is a private key.
 
 Without an authority, `osbc-api cert self-signed > /root/api.crt` in the place of step 1 makes a certificate for the same names that lasts two years; the clients have to be told to trust it, for each node. For a new

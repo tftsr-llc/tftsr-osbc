@@ -52,7 +52,7 @@ func TestACertificateThatDoesNotNameTheManagementAddressIsAnAlarmUntilItDoes(t *
 	}
 }
 
-// servedCert is a certificate as the service serves it: one for each end date, the node's own first.
+// servedCert is a certificate as the service serves it: one for each end date, the node's own first, each signed by the next in name.
 func servedCert(t *testing.T, ends ...time.Time) tls.Certificate {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -62,7 +62,7 @@ func servedCert(t *testing.T, ends ...time.Time) tls.Certificate {
 	out := tls.Certificate{PrivateKey: k}
 	for i, end := range ends {
 		c := &x509.Certificate{SerialNumber: big.NewInt(int64(i + 1)), Subject: pkix.Name{CommonName: "cert-" + string(rune('a'+i))}, NotBefore: end.AddDate(-1, 0, 0), NotAfter: end}
-		der, err := x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k)
+		der, err := x509.CreateCertificate(rand.Reader, c, &x509.Certificate{Subject: pkix.Name{CommonName: "cert-" + string(rune('b'+i))}}, &k.PublicKey, k)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,9 @@ func TestTheEndOfTheWebCertificateIsAnAlarmThirtyDaysBeforeAndACriticalOneAfter(
 		{"the end", []time.Duration{0}, "tls.cert.web.expired", "ended 2026-12-23"},
 		{"over", []time.Duration{-3 * day}, "tls.cert.web.expired", "ended 2026-12-20"},
 		{"an intermediate ends first", []time.Duration{300 * day, 5 * day}, "tls.cert.web.expiring", "cert-b"},
-		{"both, the worst is said", []time.Duration{5 * day, -day}, "tls.cert.web.expired", "cert-b"},
+		{"an intermediate has ended", []time.Duration{300 * day, -day}, "tls.cert.web.expiring", "clients may refuse"},
+		{"both end, the first is said", []time.Duration{5 * day, -day}, "tls.cert.web.expiring", "cert-b"},
+		{"the node's own has ended", []time.Duration{-day, -5 * day}, "tls.cert.web.expired", "cert-a"},
 		{"no certificate", nil, "", ""},
 	} {
 		var ends []time.Time
@@ -102,6 +104,22 @@ func TestTheEndOfTheWebCertificateIsAnAlarmThirtyDaysBeforeAndACriticalOneAfter(
 		if c.want != "" && (!strings.Contains(got[0].Detail, c.text) || !strings.Contains(got[0].Detail, "restart osbc-api")) {
 			t.Errorf("%s: %s", c.name, got[0].Detail)
 		}
+	}
+}
+
+// A root that the service sends along is not looked at: the clients have their own.
+func TestAnEndedRootInTheChainIsNoAlarm(t *testing.T) {
+	now := time.Now()
+	c := servedCert(t, now.AddDate(1, 0, 0))
+	k := c.PrivateKey.(*ecdsa.PrivateKey)
+	root := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: "old root"}, NotBefore: now.AddDate(-2, 0, 0), NotAfter: now.AddDate(0, 0, -1)}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Certificate = append(c.Certificate, der)
+	if got := webCertConditions(c, now); len(got) != 0 {
+		t.Errorf("%+v", got)
 	}
 }
 

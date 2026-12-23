@@ -103,8 +103,8 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `tls.cert.unreadable` | major | A TLS certificate or CA file cannot be read, or holds no certificate |
 | `tls.cert.pair` | critical | A TLS certificate the signalling service uses and its private key do not match, or the key is missing: the service runs on the pair it has loaded and will not start again |
 | `tls.cert.name` | minor | The certificate of the web interface and the API on this node does not name the management address of the pair: clients that verify it refuse the connection there |
-| `tls.cert.web.expiring` | major | The certificate the web interface and the API serve (or one of its chain) ends within 30 days |
-| `tls.cert.web.expired` | critical | The certificate the web interface and the API serve (or one of its chain) has ended: clients that verify it refuse the connection |
+| `tls.cert.web.expiring` | major | The certificate the web interface and the API serve ends within 30 days, or another one they send with it does or has ended |
+| `tls.cert.web.expired` | critical | The certificate the web interface and the API serve has ended: clients that verify it refuse the connection |
 | `tls.crl.missing` | major | A TLS context has addresses for revocation lists and no list is kept for it: its peers' certificates are not checked for revocation |
 | `tls.crl.stale` | major | The revocation list of a TLS context is running out (a quarter of its life is left) and the refresh has not brought a new one |
 | `tls.crl.expired` | critical | The revocation list of a TLS context has ended: while the profile still names it its peers are refused, and once it is dropped they are not checked for revocation |
@@ -198,7 +198,8 @@ It ends when the service has started with a certificate that names the address (
 use a DNS name for the management address and verify that name are not affected, but the alarm stays: put the address in the certificate too.
 
 `tls.cert.web.expiring` (30 days or less before the end, major) and `tls.cert.web.expired` (critical) are about the end of that same certificate, on every node, in a pair or not. They follow the certificate **the running
-service serves**, not the file: after the file is replaced the alarm stays until `osbc-api` is restarted, because until then clients still get the old one. The intermediates the service sends count too; there is one alarm, about
+service serves**, not the file: after the file is replaced the alarm stays until `osbc-api` is restarted, because until then clients still get the old one. An intermediate that the service sends and that ends,
+or has ended, is `tls.cert.web.expiring` at most, because clients that know another way to an authority they trust still connect; a root in the file is not looked at. There is one alarm, about
 the one that ends first, and its name and date are in the text. They have names of their own because `tls.cert.expiring` and `tls.cert.expired` follow the status of the signalling service.
 
 ## Revocation lists

@@ -51,12 +51,7 @@ func guardStart(env Env, area, dir, name string) error {
 	for _, s := range startFiles {
 		paths = append(paths, filepath.Join(api, s))
 	}
-	// systemd splits the value on white space; quotes and the = of -flag=value are cut too, and what is no path matches nothing
-	for _, w := range strings.FieldsFunc(args, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'=\\", r) }) {
-		if filepath.IsAbs(w) {
-			paths = append(paths, filepath.Clean(w))
-		}
-	}
+	paths = append(paths, argPaths(args)...)
 	for _, p := range paths {
 		if strings.EqualFold(p, target) {
 			return ErrStartFile
@@ -70,10 +65,37 @@ func guardStart(env Env, area, dir, name string) error {
 	return nil
 }
 
+// argPaths is every path the arguments file could name, as systemd reads it: a line goes on after a backslash, quotes and backslashes are taken out, and the value is
+// split on white space. The words of the file as it is written are looked at too. A relative one starts in /, where the service starts; what is no path matches no
+// file.
+func argPaths(args string) []string {
+	joined := strings.ReplaceAll(args, "\\\n", "")
+	bare := strings.NewReplacer("\\", "", `"`, "", "'", "").Replace(joined)
+	words := strings.Fields(bare)
+	words = append(words, strings.FieldsFunc(args, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'\\", r) })...)
+	var out []string
+	for _, w := range words {
+		for { // the word, and what follows each = of it (NAME=value, -flag=value)
+			if w != "" {
+				out = append(out, filepath.Join("/", w))
+			}
+			_, rest, ok := strings.Cut(w, "=")
+			if !ok {
+				break
+			}
+			w = rest
+		}
+	}
+	return out
+}
+
 // readArgs reads the arguments file; a host that has none yet has no arguments.
 func readArgs(path string) (string, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // a fixed name in a folder that only root writes
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(path); !errors.Is(lerr, fs.ErrNotExist) { // a link to nowhere, or a folder that cannot be looked at
+			return "", errors.New("the name is there and what it stands for is not")
+		}
 		return "", nil
 	}
 	if err != nil {

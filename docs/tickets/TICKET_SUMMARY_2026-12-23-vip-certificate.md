@@ -30,9 +30,13 @@ A pair can have a management address (`ha.management_vip`) on which the active n
   - The file helper keeps an uploaded file aside when it would leave a pair in use not matching, and puts the whole pair in place when the rest has come. The API and the page say that a file waits.
   - The alarm `tls.cert.pair` (critical) covers files that are copied onto the host by hand.
 - `POST /v1/channels/restart` first loads the channels as the service does at its start (the files they name, the SNMP engine states, the name of the audit collector's channel) and answers 422, with nothing changed, when that fails.
+- After the second review: `cert check` passes on a node where nothing was committed yet and says that it had nothing to compare with (a configuration that is there and cannot be read is still a failure); an ended intermediate is a warning of the check and at most `tls.cert.web.expiring`, and a root in the file is not looked at; the file helper reads the arguments of the service as systemd does, and changes nothing when their file is a link to nowhere.
 
 ## Testing Needed
 
 - Done: unit tests of the names, the key file (a link, another owner, an open mode, not a key), the request, the certificate, the three commands and the alarms (the limits to the second, an intermediate that ends first, beside the signalling alarms, over a restart, and in the running service).
 - Done: tests of the file helper (other letter case, links, files named by the arguments, arguments that cannot be read), the API and the page.
+- Done: the pairs of the signalling service (kinds of key, chains, a missing file), the apply step (no restart and no reload with a pair that does not match, the previous files back), the helper (both orders, a key that two certificates share, a file kept aside), the status and the alarm, the API and the page; the restart with channels that do not load; a store with nothing committed.
+- Open: on a node: a renewal of the signalling certificate through the page under the same names and under new ones, with a call over TLS after it; a mismatched pair copied by hand (the alarm comes within a minute and a commit is refused).
+- Open: `osbc-upgrade` does not compare the pairs before it starts; it restarts the signalling service, and so does its way back. Look for the alarm `tls.cert.pair` first.
 - Open: the commands as root on a node (the new key is given to the user `osbc`), and on a pair: the alarm on both nodes, a new certificate on each, the alarm gone, and a client that verifies the management address before and after a switchover.
