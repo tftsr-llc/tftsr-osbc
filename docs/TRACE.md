@@ -1,10 +1,10 @@
 # SIP trace (on demand)
 
-**Status: design, 2026-12-22; nothing of it is built yet.** Owner decisions of that day: a trace is started by a person, with a filter and a time limit, and is held in memory only; it shows the headers and the SDP without the encryption keys, and leaves the caller's location and every other body out; it is for the operator and admin roles, and each trace is audited.
+**Status: built, 2026-12-22.** Owner decisions of that day: a trace is started by a person, with a filter and a time limit, and is held in memory only; it shows the headers and the SDP without the encryption keys, and leaves the caller's location and every other body out; it is for the operator and admin roles, and each trace is audited.
 
 ## What it does
 
-An operator starts a trace for one number, one trunk or one Call-ID, for up to a time limit, and reproduces the problem. The page shows the calls that were caught, and for each the ladder of its messages (time, from, to, method or status) and the text of each message. **Clear** ends the trace and forgets it. A restart of the service, and a switchover (the other node has its own service), end it too: nothing is written to disk and nothing is copied to the other node.
+On the page **SIP trace** an operator starts a trace for one number, one trunk or one Call-ID, for up to a time limit, and reproduces the problem. The page shows the calls that were caught, and for each the ladder of its messages (time, from, to, method or status) and the text of each message. **End and clear** ends the trace and forgets it. A restart of the service, and a switchover (the other node has its own service), end it too: nothing is written to disk and nothing is copied to the other node.
 
 It does not show a call that happened before the trace was started. For that there is the call history ([CDR.md](CDR.md)), and a capture feed to a collector ([CAPTURE.md](CAPTURE.md)) for a site that wants every message kept.
 
@@ -14,7 +14,7 @@ It does not show a call that happened before the trace was started. For that the
 2. **`osbc-trace`**, a small service of its own (own user, no network, no disk), starts and ends the trace and takes the copies from the queue, both over the control socket of the signalling service, as `osbc-cdr` does. It cuts out what must not be shown **before** it keeps a message, so that its memory never holds it for longer than that takes.
 3. **`osbc-api`** asks `osbc-trace` over a unix socket and serves the page. It checks the role and writes the audit record.
 
-Why a queue and the control socket, and not a copy over loopback as the capture feeds and i3 logging make: there is no port that another program on the host could take over, and a message is in one place only. Checked on Kamailio 6.1.5: `htable.seti` arms a trace at run time, and `mqueue.fetch` gives a message back whole.
+Why a queue and the control socket, and not a copy over loopback as the capture feeds and i3 logging make: there is no port that another program on the host could take over, and a message is in one place only. Checked on Kamailio 6.1.5: `htable.seti` starts a trace at run time, and `mqueue.fetch` gives a message back whole.
 
 ## Filters
 
@@ -22,7 +22,7 @@ Why a queue and the control socket, and not a copy over loopback as the capture 
 |---|---|
 | `call_id` | Messages with exactly this Call-ID. |
 | `number` | An INVITE whose From, To or Request-URI user ends with these digits (3 to 15), and from then on every message with its Call-ID. |
-| `trunk` | An INVITE that comes from an address of the trunk, or is sent to it, and from then on every message with its Call-ID. What was received before the trunk was chosen is not seen for a call that goes out to the trunk: the page says so. |
+| `trunk` | An INVITE that comes from an address of the trunk, or is sent to it, and from then on every message with its Call-ID. Of a call that goes out to the trunk, the INVITE the SBC received (and its 100) is not seen: the trunk was not chosen yet. A trunk is known by the addresses the configuration gives it; the changing address of one given by name is not known. |
 
 One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default).
 
@@ -43,16 +43,20 @@ One trace at a time on a node. The time limit is 1 to 60 minutes (10 by default)
 - **Headers:** the `response`, `nonce` and `cnonce` of `Authorization` and `Proxy-Authorization` (a password can be guessed from them); the address in `Geolocation` but for its scheme and host (a location can be fetched with it, and a `geo:` address is one).
 - What is left still names people: numbers, names and addresses of the caller. That is why a trace is for two roles, ends by itself and is audited.
 
+- A message whose lines or parts cannot be read for sure is shown without them.
+
+The filter of the signalling service, and the copies in its queue, hold what is not yet cut: they are in its memory for a fifth of a second, are emptied when a trace ends, and can be read by whoever can read that memory already.
+
 ## API
 
 | Route | Role | |
 |---|---|---|
-| `POST /v1/trace` | operator, admin | starts a trace: `{"filter": "number", "value": "5551234", "minutes": 10}`; 409 while one runs |
-| `GET /v1/trace` | operator, admin | the state, the counters and the calls |
-| `GET /v1/trace/calls/{id}` | operator, admin | the messages of one call |
-| `DELETE /v1/trace` | operator, admin | ends the trace and forgets it |
+| `POST /v1/trace` | operator, admin (`trace.manage`) | starts a trace: `{"filter": "number", "value": "5551234", "minutes": 10}`; 409 while one runs |
+| `GET /v1/trace` | the same | the state, the counters and the calls |
+| `GET /v1/trace/calls/{id}` | the same | the messages of one call |
+| `DELETE /v1/trace` | the same | ends the trace and forgets it |
 
-Audited: the start (who, the filter, the minutes), the end, and each call that was opened (its Call-ID), because it can be a 911 call.
+Audited: the start (who, the filter, the minutes; of a number the last four digits only, since the audit log is read by people who may not trace), the end, and each call that was opened (its Call-ID), because it can be a 911 call. A trace is not started, and a call not shown, when the audit log cannot take the record.
 
 ## Not in it
 

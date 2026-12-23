@@ -98,7 +98,7 @@ func (s *Service) Run(ctx context.Context, path string) error {
 		close(end)
 	}()
 	err = srv.Serve(l)
-	if ctx.Err() != nil {
+	if errors.Is(err, http.ErrServerClosed) { // the loop ended it, with ctx
 		<-end
 		return nil
 	}

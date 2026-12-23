@@ -5,6 +5,7 @@ package trace
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -89,7 +90,7 @@ func redactBody(contentType, body string, outer bool) string {
 		for range maxParts {
 			p, err := r.NextRawPart()
 			if err != nil {
-				if err != io.EOF {
+				if !errors.Is(err, io.EOF) {
 					out.WriteString("[the rest of the body cannot be read, not shown]\n")
 				}
 				return out.String()
