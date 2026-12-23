@@ -157,6 +157,13 @@ func TestARecordedOldMessageDoesNotUseUpTheReports(t *testing.T) {
 	if ag.Handle(goodAsk(t, ag, testNow, nil), testFrom, testNow) == nil {
 		t.Error("the manager is not answered")
 	}
+	// recorded messages of long ago take no place of those that could be sent again now
+	for i := range 5 {
+		ag.Handle(goodAsk(t, ag, testNow, func(p *msgParams) { p.boots, p.salt = 1, uint64(100+i) }), testFrom, testNow) //nolint:gosec // small
+	}
+	if n := len(ag.users["nms"].seen.of); n != 1 {
+		t.Errorf("%d messages in the window are remembered, want the one that was answered", n)
+	}
 }
 
 // The checks of digests cost time, which is limited in all: over it nothing is checked, whoever sends.

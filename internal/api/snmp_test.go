@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cdr"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
 	"github.com/tftsr-llc/tftsr-osbc/internal/i3log/service"
 	"github.com/tftsr-llc/tftsr-osbc/internal/msrp"
@@ -495,6 +496,13 @@ func TestTheServicesOfTheNode(t *testing.T) {
 	}{{nil, nil, "absent"}, {&sigstatus.LostInfo{}, nil, "absent"}, {&sigstatus.LostInfo{Up: true}, nil, "absent"}, {&sigstatus.LostInfo{Configured: true, Up: true}, nil, "up"}, {&sigstatus.LostInfo{Configured: true}, nil, "down"}, {&sigstatus.LostInfo{Configured: true, Up: true}, errors.New("old"), "absent"}} {
 		if lost(c.l, c.err); state(snmpagent.ServiceLocation, OverviewResponse{}) != c.want {
 			t.Errorf("%+v %v: want %s", c.l, c.err, c.want)
+		}
+	}
+	h.srv.deps.CDRStatus = func() (cdr.Status, error) { return cdr.Status{}, nil }
+	for want, stores := range map[string][]*cdr.Store{"absent": nil, "up": {nil}} {
+		h.srv.deps.CDR = func() []*cdr.Store { return stores }
+		if got := state(snmpagent.ServiceCallRecords, OverviewResponse{}); got != want {
+			t.Errorf("%d stores of call records: %s, want %s", len(stores), got, want)
 		}
 	}
 	var o OverviewResponse

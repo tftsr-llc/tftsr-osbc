@@ -100,6 +100,12 @@ func TestTheTrunksAreAskedForAtASlowPace(t *testing.T) {
 			t.Errorf("%q: %+v", bad, e)
 		}
 	}
+	// a start that is not known twice says nothing of the trunks being the same
+	cmds[askStart] = ""
+	unknown := look(c, 120*time.Second)
+	if e := look(unknown, 130*time.Second); !slices.Equal(e.CappedCalls, []int{asked}) || slices.Equal(e.CappedCalls, unknown.CappedCalls) {
+		t.Errorf("%+v after %+v", e, unknown)
+	}
 	before := asked
 	st := Status{Time: at}
 	if CollectTrunks(fakeRun(nil, nil), rpc, &st, a); asked != before || st.CappedCalls != nil {

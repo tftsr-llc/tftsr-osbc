@@ -61,6 +61,14 @@ func TestTheEngineIsBoundToItsMachine(t *testing.T) {
 	if same, n, _, err := startEngine(path, machineOf(root)); err != nil || n != 3 || string(same) != string(other) {
 		t.Errorf("%d %v", n, err)
 	}
+	// the machine that was noted is not lost by a start that could not read its ID: a copy is still seen
+	if _, _, _, err := startEngine(path, ""); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "etc/machine-id", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n")
+	if third, n, _, err := startEngine(path, machineOf(root)); err != nil || n != 1 || string(third) == string(other) {
+		t.Errorf("a copy goes on with the engine: %d %v", n, err)
+	}
 	for _, bad := range []string{"", "uninitialized\n"} {
 		put(t, root, "etc/machine-id", bad)
 		if m := machineOf(root); m != "" {
@@ -153,6 +161,9 @@ func TestTheCountOfUnicastPacketsDoesNotGoBack(t *testing.T) {
 	other := steady(last, []Link{{Index: 3, Name: "eth0", InPkts: 5}, {Index: 4, Name: "eth1", InPkts: 1}}) // a new link with the old name counts from zero
 	if other[0].InUcast != 5 || other[1].InUcast != 1 {
 		t.Errorf("%+v", other)
+	}
+	if other = steady(last, []Link{{Index: 3, Name: "eth0", InPkts: 40, InMulticast: 39}}); other[0].InUcast != 1 {
+		t.Errorf("a new link goes on with the count of the old one: %+v", other)
 	}
 	got := built(t, Host{LinksOK: true, Links: last}, nil, nil)
 	if got["ifHCInUcastPkts.2"] != snmpv3.Counter64(28) || got["ifInUcastPkts.2"] != snmpv3.Counter32(28) {
