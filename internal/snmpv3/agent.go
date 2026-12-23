@@ -364,7 +364,7 @@ func (a *Agent) report(m message, from netip.AddrPort, now time.Time, oid string
 		}
 	}
 	out, err := encodeMessage(msgParams{msgID: m.id, engineID: a.cfg.EngineID, boots: a.cfg.Boots, etime: a.Time(now), user: string(m.user), ctxEngine: a.cfg.EngineID,
-		pdu: pdu(pduReport, id, 0, 0, counterBind(oid, c)), maxSize: maxRequest})
+		pdu: pdu(pduReport, id, 0, 0, counterBind(oid, c)), maxSize: MaxRequest})
 	if err != nil {
 		return nil
 	}
@@ -394,7 +394,7 @@ func (a *Agent) signedReport(m message, from netip.AddrPort, now time.Time, u ag
 // answer builds a signed message to the user, encrypted when private.
 func (a *Agent) answer(m message, now time.Time, u agentUser, private bool, tag byte, id, status, index int32, binds []byte) []byte {
 	p := msgParams{msgID: m.id, engineID: a.cfg.EngineID, boots: a.cfg.Boots, etime: a.Time(now), user: string(m.user), auth: u.auth, authKey: u.authKey,
-		ctxEngine: a.cfg.EngineID, pdu: pdu(tag, id, status, index, binds), maxSize: maxRequest}
+		ctxEngine: a.cfg.EngineID, pdu: pdu(tag, id, status, index, binds), maxSize: MaxRequest}
 	if private {
 		a.mu.Lock()
 		a.salt++

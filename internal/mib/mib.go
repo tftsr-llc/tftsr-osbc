@@ -20,7 +20,8 @@ var files embed.FS
 
 // The modules, by the name each has in its text.
 const (
-	Alarm = "OSBC-ALARM-MIB"
+	Alarm  = "OSBC-ALARM-MIB"
+	Status = "OSBC-STATUS-MIB"
 )
 
 // mark is where a module has the enterprise number.
@@ -37,6 +38,7 @@ func (m Module) File() string { return m.Name + ".txt" }
 
 var modules = []Module{
 	{Name: Alarm, Title: "The notifications (traps and informs) the SBC sends for its alarms"},
+	{Name: Status, Title: "The state of the SBC, which the SNMP service answers with"},
 }
 
 // Modules lists the modules.

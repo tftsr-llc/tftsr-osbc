@@ -82,7 +82,7 @@ COPY packaging/rpms/install.sh /tmp/osbc-rpms/install.sh
 RUN --mount=type=bind,from=rpms,target=/snap RPMS_STRICT="${RPMS_STRICT}" sh /tmp/osbc-rpms/install.sh osbc-build && rm -rf /tmp/osbc-rpms
 COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /build/tree/
 COPY packaging/licenses /build/tree/packaging/licenses
-COPY docs/OSBC-ALARM-MIB.txt /build/tree/docs/
+COPY docs/OSBC-ALARM-MIB.txt docs/OSBC-STATUS-MIB.txt /build/tree/docs/
 COPY packaging/sbc /build/tree/packaging/sbc
 COPY packaging/osbc /build/tree/packaging/osbc
 COPY --from=tools /out /build/tree/bin

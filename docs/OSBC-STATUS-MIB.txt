@@ -1,0 +1,678 @@
+OSBC-STATUS-MIB DEFINITIONS ::= BEGIN
+
+-- SPDX-License-Identifier: AGPL-3.0-only
+--
+-- The state of an OSBC session border controller, for reading over SNMPv3. Nothing in this module can be set. An object whose value is not known is not there: an SBC
+-- never makes one up.
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, Counter64, Gauge32, Integer32, TimeTicks, Unsigned32, enterprises
+        FROM SNMPv2-SMI
+    MODULE-COMPLIANCE, OBJECT-GROUP
+        FROM SNMPv2-CONF
+    DateAndTime, TruthValue
+        FROM SNMPv2-TC
+    SnmpAdminString
+        FROM SNMP-FRAMEWORK-MIB;
+
+osbcStatusMib MODULE-IDENTITY
+    LAST-UPDATED "202612230000Z"
+    ORGANIZATION "TFTSR"
+    CONTACT-INFO "TFTSR support"
+    DESCRIPTION  "The state of the OSBC session border controller: health, place in a pair, calls, license, trunks, alarms, host, services and
+                  certificates. The network interfaces are in the IF-MIB."
+    REVISION     "202612230000Z"
+    DESCRIPTION  "First version."
+    ::= { enterprises 32473 20 }
+
+osbcStatusObjects     OBJECT IDENTIFIER ::= { osbcStatusMib 1 }
+osbcStatusConformance OBJECT IDENTIFIER ::= { osbcStatusMib 2 }
+osbcStatusCompliances OBJECT IDENTIFIER ::= { osbcStatusConformance 1 }
+osbcStatusGroups      OBJECT IDENTIFIER ::= { osbcStatusConformance 2 }
+
+osbcNode OBJECT IDENTIFIER ::= { osbcStatusObjects 1 }
+
+osbcVersion OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The version of the product."
+    ::= { osbcNode 1 }
+
+osbcHostUptime OBJECT-TYPE
+    SYNTAX      TimeTicks
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The time since the host started. (sysUpTime is the time since the SNMP service started.)"
+    ::= { osbcNode 2 }
+
+osbcHealth OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), good(2), warning(3), critical(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The state of the SBC in one value: critical while a critical alarm is active, warning while a major or minor
+                 alarm is, else good. unknown when the management service has not said for a while: then ask why, it is not a
+                 good sign."
+    ::= { osbcNode 3 }
+
+osbcStatusAge OBJECT-TYPE
+    SYNTAX      Unsigned32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The age of what the management service last said. The objects of this module that come from it are left out
+                 when it is older than a minute; those of the host and the interfaces do not depend on it."
+    ::= { osbcNode 4 }
+
+osbcTimeSynchronized OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether the clock is synchronized with a time source."
+    ::= { osbcNode 5 }
+
+osbcPair OBJECT IDENTIFIER ::= { osbcStatusObjects 2 }
+
+osbcPairConfigured OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether this node is one of a pair."
+    ::= { osbcPair 1 }
+
+osbcPairRole OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), active(2), standby(3), other(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The place of this node in its pair. Two nodes that both say active, or none that does, are a fault."
+    ::= { osbcPair 2 }
+
+osbcPeerRole OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), active(2), standby(3), other(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The place the other node says it has."
+    ::= { osbcPair 3 }
+
+osbcPeerState OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), online(2), degraded(3), offline(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether the other node is heard: on all paths, on some (degraded) or on none."
+    ::= { osbcPair 4 }
+
+osbcCalls OBJECT IDENTIFIER ::= { osbcStatusObjects 3 }
+
+osbcTakingCalls OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), yes(2), no(3) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether this node takes new calls. A standby and a node in maintenance do not."
+    ::= { osbcCalls 1 }
+
+osbcCallsUp OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "calls"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The calls this node holds, those that are being set up too."
+    ::= { osbcCalls 2 }
+
+osbcCallsSettingUp OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "calls"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The calls of osbcCallsUp that are being set up and have no answer yet."
+    ::= { osbcCalls 3 }
+
+osbcCallAttempts OBJECT-TYPE
+    SYNTAX      Counter64
+    UNITS       "calls"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "New calls that came in, the refused ones too. It starts again at zero with the signalling service."
+    ::= { osbcCalls 4 }
+
+osbcCallMemoryPercent OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "How much of the memory for calls of the signalling service is in use. At 100 calls fail."
+    ::= { osbcCalls 5 }
+
+osbcMediaPortsPercent OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "How much of the port range for media is in use."
+    ::= { osbcCalls 6 }
+
+osbcLicense OBJECT IDENTIFIER ::= { osbcStatusObjects 4 }
+
+osbcLicenseState OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), free(2), active(3), grace(4), expired(5), supportEnded(6), buildGrace(7), buildNotCovered(8), clockLocked(9) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The state of the license."
+    ::= { osbcLicense 1 }
+
+osbcLicenseMaxCalls OBJECT-TYPE
+    SYNTAX      Unsigned32
+    UNITS       "calls"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The calls the license allows at once; 0 is no limit."
+    ::= { osbcLicense 2 }
+
+osbcLicenseExpires OBJECT-TYPE
+    SYNTAX      DateAndTime
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "When the license ends. Not there for one that does not end."
+    ::= { osbcLicense 3 }
+
+osbcTrunks OBJECT IDENTIFIER ::= { osbcStatusObjects 5 }
+
+osbcTrunkTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF OsbcTrunkEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The trunks of the configuration. Their addresses are not shown."
+    ::= { osbcTrunks 1 }
+
+osbcTrunkEntry OBJECT-TYPE
+    SYNTAX      OsbcTrunkEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One row."
+    INDEX       { IMPLIED osbcTrunkIndex }
+    ::= { osbcTrunkTable 1 }
+
+OsbcTrunkEntry ::= SEQUENCE {
+    osbcTrunkIndex       SnmpAdminString,
+    osbcTrunkName        SnmpAdminString,
+    osbcTrunkState       INTEGER,
+    osbcTrunkCalls       Gauge32,
+    osbcTrunkLastAnswer  DateAndTime
+}
+
+osbcTrunkIndex OBJECT-TYPE
+    SYNTAX      SnmpAdminString (SIZE (1..64))
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The name of the trunk."
+    ::= { osbcTrunkEntry 1 }
+
+osbcTrunkName OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The name of the trunk."
+    ::= { osbcTrunkEntry 2 }
+
+osbcTrunkState OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), up(2), partly(3), down(4), notChecked(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What the checks of the addresses of the trunk say: all answer, some do (partly: calls go to those), none
+                 does. notChecked is a trunk that the SBC does not check: one with a single address and without TLS."
+    ::= { osbcTrunkEntry 3 }
+
+osbcTrunkCalls OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "calls"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The calls held at the trunk. Only there for a trunk that has a limit of calls: the others are not counted
+                 one by one."
+    ::= { osbcTrunkEntry 4 }
+
+osbcTrunkLastAnswer OBJECT-TYPE
+    SYNTAX      DateAndTime
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "When the SBC last found an address of the trunk up. Not there for one that was not since the management
+                 service started."
+    ::= { osbcTrunkEntry 5 }
+
+osbcAlarms OBJECT IDENTIFIER ::= { osbcStatusObjects 6 }
+
+osbcAlarmsCritical OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The critical alarms that are active."
+    ::= { osbcAlarms 1 }
+
+osbcAlarmsMajor OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The major alarms that are active."
+    ::= { osbcAlarms 2 }
+
+osbcAlarmsMinor OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The minor alarms that are active."
+    ::= { osbcAlarms 3 }
+
+osbcAlarmsWarning OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The warnings that are active."
+    ::= { osbcAlarms 4 }
+
+osbcAlarmsInfo OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The alarms of the severity info that are active."
+    ::= { osbcAlarms 5 }
+
+osbcAlarmsUnacknowledged OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "alarms"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The active alarms that nobody has acknowledged."
+    ::= { osbcAlarms 6 }
+
+osbcActiveAlarmTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF OsbcActiveAlarmEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The active alarms, the 100 newest at most. The details are in the web interface and in the notifications of
+                 the OSBC-ALARM-MIB."
+    ::= { osbcAlarms 7 }
+
+osbcActiveAlarmEntry OBJECT-TYPE
+    SYNTAX      OsbcActiveAlarmEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One row."
+    INDEX       { osbcActiveAlarmIndex }
+    ::= { osbcActiveAlarmTable 1 }
+
+OsbcActiveAlarmEntry ::= SEQUENCE {
+    osbcActiveAlarmIndex         Unsigned32,
+    osbcActiveAlarmId            SnmpAdminString,
+    osbcActiveAlarmKey           SnmpAdminString,
+    osbcActiveAlarmSeverity      INTEGER,
+    osbcActiveAlarmTitle         SnmpAdminString,
+    osbcActiveAlarmRaised        DateAndTime,
+    osbcActiveAlarmAcknowledged  TruthValue
+}
+
+osbcActiveAlarmIndex OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..4294967295)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The number of the alarm, the same as osbcAlarmSeq in its notifications."
+    ::= { osbcActiveAlarmEntry 1 }
+
+osbcActiveAlarmId OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What the alarm is, for example trunk.tls."
+    ::= { osbcActiveAlarmEntry 2 }
+
+osbcActiveAlarmKey OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What it is about, for example the name of a trunk. May be empty."
+    ::= { osbcActiveAlarmEntry 3 }
+
+osbcActiveAlarmSeverity OBJECT-TYPE
+    SYNTAX      INTEGER { critical(1), major(2), minor(3), warning(4), info(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The severity."
+    ::= { osbcActiveAlarmEntry 4 }
+
+osbcActiveAlarmTitle OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What the alarm means."
+    ::= { osbcActiveAlarmEntry 5 }
+
+osbcActiveAlarmRaised OBJECT-TYPE
+    SYNTAX      DateAndTime
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "When it was raised."
+    ::= { osbcActiveAlarmEntry 6 }
+
+osbcActiveAlarmAcknowledged OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether somebody has acknowledged it."
+    ::= { osbcActiveAlarmEntry 7 }
+
+osbcHost OBJECT IDENTIFIER ::= { osbcStatusObjects 7 }
+
+osbcCpuPercent OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "How busy the processors were over the last seconds, all together."
+    ::= { osbcHost 1 }
+
+osbcMemoryTotal OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kilobytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The memory of the host."
+    ::= { osbcHost 2 }
+
+osbcMemoryUsed OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kilobytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The memory in use: what is not available to a program that asks for it."
+    ::= { osbcHost 3 }
+
+osbcMemoryPercent OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The memory in use, of the memory of the host."
+    ::= { osbcHost 4 }
+
+osbcDiskTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF OsbcDiskEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The file systems the SBC writes to."
+    ::= { osbcHost 5 }
+
+osbcDiskEntry OBJECT-TYPE
+    SYNTAX      OsbcDiskEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One row."
+    INDEX       { osbcDiskIndex }
+    ::= { osbcDiskTable 1 }
+
+OsbcDiskEntry ::= SEQUENCE {
+    osbcDiskIndex    Unsigned32,
+    osbcDiskName     SnmpAdminString,
+    osbcDiskSize     Gauge32,
+    osbcDiskUsed     Gauge32,
+    osbcDiskPercent  Gauge32
+}
+
+osbcDiskIndex OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..16)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A number for each: 1 the system, 2 the state of the SBC, 3 the logs. Two may be on one file system and then
+                 say the same."
+    ::= { osbcDiskEntry 1 }
+
+osbcDiskName OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "system, state or log."
+    ::= { osbcDiskEntry 2 }
+
+osbcDiskSize OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "megabytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The size."
+    ::= { osbcDiskEntry 3 }
+
+osbcDiskUsed OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "megabytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What is in use."
+    ::= { osbcDiskEntry 4 }
+
+osbcDiskPercent OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "What is in use, of what the SBC can use. The alarms disk.high and disk.critical come at 85 and 95."
+    ::= { osbcDiskEntry 5 }
+
+osbcServices OBJECT IDENTIFIER ::= { osbcStatusObjects 8 }
+
+osbcServiceTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF OsbcServiceEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The services of the SBC. One that the configuration does not use is not there."
+    ::= { osbcServices 1 }
+
+osbcServiceEntry OBJECT-TYPE
+    SYNTAX      OsbcServiceEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One row."
+    INDEX       { osbcServiceIndex }
+    ::= { osbcServiceTable 1 }
+
+OsbcServiceEntry ::= SEQUENCE {
+    osbcServiceIndex  Unsigned32,
+    osbcServiceName   SnmpAdminString,
+    osbcServiceState  INTEGER
+}
+
+osbcServiceIndex OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..64)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A number that stays the same for a service: 1 signalling, 2 media, 3 management, 4 pair, 5 call records, 6
+                 location routing, 7 i3 logging, 8 text (MSRP), 9 recording."
+    ::= { osbcServiceEntry 1 }
+
+osbcServiceName OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The name of the service."
+    ::= { osbcServiceEntry 2 }
+
+osbcServiceState OBJECT-TYPE
+    SYNTAX      INTEGER { unknown(1), up(2), down(3) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether it runs. unknown is a service that has not said anything for a while."
+    ::= { osbcServiceEntry 3 }
+
+osbcCertificates OBJECT IDENTIFIER ::= { osbcStatusObjects 9 }
+
+osbcCertificateTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF OsbcCertificateEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "The certificates the SBC uses. The numbers follow the order of the names and change when a certificate is
+                 added or removed."
+    ::= { osbcCertificates 1 }
+
+osbcCertificateEntry OBJECT-TYPE
+    SYNTAX      OsbcCertificateEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "One row."
+    INDEX       { osbcCertificateIndex }
+    ::= { osbcCertificateTable 1 }
+
+OsbcCertificateEntry ::= SEQUENCE {
+    osbcCertificateIndex     Unsigned32,
+    osbcCertificateName      SnmpAdminString,
+    osbcCertificateUse       INTEGER,
+    osbcCertificateNotAfter  DateAndTime,
+    osbcCertificateDaysLeft  Integer32
+}
+
+osbcCertificateIndex OBJECT-TYPE
+    SYNTAX      Unsigned32 (1..4096)
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A number from 1."
+    ::= { osbcCertificateEntry 1 }
+
+osbcCertificateName OBJECT-TYPE
+    SYNTAX      SnmpAdminString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The name of the file, and which certificate in it."
+    ::= { osbcCertificateEntry 2 }
+
+osbcCertificateUse OBJECT-TYPE
+    SYNTAX      INTEGER { signalling(1), authority(2), management(3) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "signalling: the SBC shows it to its peers. authority: the SBC trusts what it signed. management: the web
+                 interface and the API show it."
+    ::= { osbcCertificateEntry 3 }
+
+osbcCertificateNotAfter OBJECT-TYPE
+    SYNTAX      DateAndTime
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "When it ends."
+    ::= { osbcCertificateEntry 4 }
+
+osbcCertificateDaysLeft OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "days"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The whole days until it ends; negative when it has ended."
+    ::= { osbcCertificateEntry 5 }
+
+osbcStatusCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "What an SBC that answers SNMP does."
+    MODULE
+        MANDATORY-GROUPS { osbcNodeGroup,
+                           osbcPairGroup,
+                           osbcCallsGroup,
+                           osbcLicenseGroup,
+                           osbcTrunksGroup,
+                           osbcAlarmsGroup,
+                           osbcHostGroup,
+                           osbcServicesGroup,
+                           osbcCertificatesGroup }
+    ::= { osbcStatusCompliances 1 }
+
+osbcNodeGroup OBJECT-GROUP
+    OBJECTS     { osbcVersion,
+                  osbcHostUptime,
+                  osbcHealth,
+                  osbcStatusAge,
+                  osbcTimeSynchronized }
+    STATUS      current
+    DESCRIPTION "The objects under osbcNode."
+    ::= { osbcStatusGroups 1 }
+
+osbcPairGroup OBJECT-GROUP
+    OBJECTS     { osbcPairConfigured,
+                  osbcPairRole,
+                  osbcPeerRole,
+                  osbcPeerState }
+    STATUS      current
+    DESCRIPTION "The objects under osbcPair."
+    ::= { osbcStatusGroups 2 }
+
+osbcCallsGroup OBJECT-GROUP
+    OBJECTS     { osbcTakingCalls,
+                  osbcCallsUp,
+                  osbcCallsSettingUp,
+                  osbcCallAttempts,
+                  osbcCallMemoryPercent,
+                  osbcMediaPortsPercent }
+    STATUS      current
+    DESCRIPTION "The objects under osbcCalls."
+    ::= { osbcStatusGroups 3 }
+
+osbcLicenseGroup OBJECT-GROUP
+    OBJECTS     { osbcLicenseState,
+                  osbcLicenseMaxCalls,
+                  osbcLicenseExpires }
+    STATUS      current
+    DESCRIPTION "The objects under osbcLicense."
+    ::= { osbcStatusGroups 4 }
+
+osbcTrunksGroup OBJECT-GROUP
+    OBJECTS     { osbcTrunkName,
+                  osbcTrunkState,
+                  osbcTrunkCalls,
+                  osbcTrunkLastAnswer }
+    STATUS      current
+    DESCRIPTION "The objects under osbcTrunks."
+    ::= { osbcStatusGroups 5 }
+
+osbcAlarmsGroup OBJECT-GROUP
+    OBJECTS     { osbcAlarmsCritical,
+                  osbcAlarmsMajor,
+                  osbcAlarmsMinor,
+                  osbcAlarmsWarning,
+                  osbcAlarmsInfo,
+                  osbcAlarmsUnacknowledged,
+                  osbcActiveAlarmId,
+                  osbcActiveAlarmKey,
+                  osbcActiveAlarmSeverity,
+                  osbcActiveAlarmTitle,
+                  osbcActiveAlarmRaised,
+                  osbcActiveAlarmAcknowledged }
+    STATUS      current
+    DESCRIPTION "The objects under osbcAlarms."
+    ::= { osbcStatusGroups 6 }
+
+osbcHostGroup OBJECT-GROUP
+    OBJECTS     { osbcCpuPercent,
+                  osbcMemoryTotal,
+                  osbcMemoryUsed,
+                  osbcMemoryPercent,
+                  osbcDiskName,
+                  osbcDiskSize,
+                  osbcDiskUsed,
+                  osbcDiskPercent }
+    STATUS      current
+    DESCRIPTION "The objects under osbcHost."
+    ::= { osbcStatusGroups 7 }
+
+osbcServicesGroup OBJECT-GROUP
+    OBJECTS     { osbcServiceName,
+                  osbcServiceState }
+    STATUS      current
+    DESCRIPTION "The objects under osbcServices."
+    ::= { osbcStatusGroups 8 }
+
+osbcCertificatesGroup OBJECT-GROUP
+    OBJECTS     { osbcCertificateName,
+                  osbcCertificateUse,
+                  osbcCertificateNotAfter,
+                  osbcCertificateDaysLeft }
+    STATUS      current
+    DESCRIPTION "The objects under osbcCertificates."
+    ::= { osbcStatusGroups 9 }
+
+END

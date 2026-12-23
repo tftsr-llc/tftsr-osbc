@@ -106,6 +106,7 @@
 
 # the MIB modules, for the monitoring system of the customer (a test keeps them the same as what the SBC sends)
 0644 docs/OSBC-ALARM-MIB.txt /usr/share/osbc/mibs/OSBC-ALARM-MIB.txt
+0644 docs/OSBC-STATUS-MIB.txt /usr/share/osbc/mibs/OSBC-STATUS-MIB.txt
 
 # the license texts of what the SBC ships (the package kamailio installs none, and the Duktape engine in its JavaScript module needs its notice to accompany copies)
 0644 packaging/licenses/README.md /usr/share/licenses/osbc/README.md

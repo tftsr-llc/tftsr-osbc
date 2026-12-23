@@ -396,7 +396,7 @@ func FuzzTheScopedPDU(f *testing.F) {
 		if q.tag == pduResponse || q.tag == pduReport {
 			return
 		}
-		if out := ag.serve(message{maxSize: 65507, user: []byte("nms")}, q, ag.users["nms"], testNow); len(out) > maxRequest+200 && q.tag == pduSet || len(out) > answerSize {
+		if out := ag.serve(message{maxSize: 65507, user: []byte("nms")}, q, ag.users["nms"], testNow); len(out) > MaxRequest+200 && q.tag == pduSet || len(out) > answerSize {
 			t.Fatalf("%d octets", len(out))
 		}
 	})

@@ -11,12 +11,13 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/mib"
 	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
+	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
 )
 
 func TestTheModulesAreWritten(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "mibs")
 	var out, errs bytes.Buffer
-	if code := run([]string{"mibs", "-dir", dir}, &out, &errs); code != 0 {
+	if code := run(t.Context(), []string{"mibs", "-dir", dir}, &out, &errs); code != 0 {
 		t.Fatalf("%d %s", code, errs.String())
 	}
 	for _, m := range mib.Modules() {
@@ -44,9 +45,24 @@ func TestAReleaseIsRefusedWithTheDocumentationNumber(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	var out, errs bytes.Buffer
-	for _, a := range [][]string{nil, {"x"}, {"mibs"}, {"mibs", "-dir", "x", "y"}} {
-		if code := run(a, &out, &errs); code != 2 {
+	for _, a := range [][]string{nil, {"x"}, {"mibs"}, {"mibs", "-dir", "x", "y"}, {"check", "x"}, {"check", "-config", "/nonexistent"}} {
+		if code := run(t.Context(), a, &out, &errs); code != 2 {
 			t.Errorf("%v: %d", a, code)
 		}
+	}
+}
+
+func TestTheConfigurationIsChecked(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "osbc.json")
+	text, err := snmpagent.Config{Listen: []string{"192.0.2.1"}, Port: 161, Sources: []string{"192.0.2.0/24"}, Users: []snmpagent.User{{Name: "nms", Auth: "sha256", AuthPassword: "auth password", PrivPassword: "priv password"}}}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if code := run(t.Context(), []string{"check", "-config", file}, &out, &errs); code != 0 {
+		t.Errorf("%d %s", code, errs.String())
 	}
 }

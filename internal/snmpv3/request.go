@@ -8,8 +8,8 @@ import "errors"
 // must have, nothing is left over, every count has a limit, and nothing is allocated by a size the message claims.
 
 const (
-	// maxRequest is the largest message the agent reads: RFC 3412 asks for 484 octets at least, and a request holds names and no values.
-	maxRequest = 4096
+	// MaxRequest is the largest message the agent reads: RFC 3412 asks for 484 octets at least, and a request holds names and no values.
+	MaxRequest = 4096
 	minMaxSize = 484 // msgMaxSize (RFC 3412)
 	maxBinds   = 128
 	maxSubIDs  = 128 // RFC 3416
@@ -153,7 +153,7 @@ const (
 
 func readMessage(b []byte) (message, error) {
 	var m message
-	if len(b) > maxRequest {
+	if len(b) > MaxRequest {
 		return m, errMalformed
 	}
 	all := reader{b: b, end: len(b)}
