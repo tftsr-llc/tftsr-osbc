@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package host
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/configdoc"
+	"github.com/tftsr-llc/tftsr-osbc/internal/console/nettool"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
+)
+
+// ToolUser runs the network tools: it owns nothing, and its one right is to use raw packets.
+const ToolUser = "osbc-console"
+
+const (
+	captureDir  = "/var/lib/osbc-console/captures"
+	captureLife = 24 * time.Hour
+	maxCaptures = 10
+)
+
+func (j *job) request(tool string) nettool.Request {
+	a := j.args
+	num := func(s string) int { n, _ := strconv.Atoi(s); return n } // checked by the table; 0 is the default of the tool
+	return nettool.Request{Tool: tool, Host: a["host"] + a["name"] + a["target"], Link: a["link"], Count: num(a["count"]), Port: num(a["port"]), Ports: a["ports"],
+		UDP: a["udp"] != "", TLS: a["tls"] != "", SIP: a["sip"] != "", Record: a["type"], Server: a["server"], Transport: a["transport"], Protocol: a["protocol"], Seconds: num(a["seconds"])}
+}
+
+// running is the configuration in force. Without one the tools still work: they only know no trunk.
+func (j *job) running(ctx context.Context) (config.Config, error) {
+	var b bytes.Buffer
+	if err := j.Run(ctx, Proc{Prog: "osbc-api", Args: []string{"config", "export"}, Out: &capped{w: &b, left: 2 * configdoc.MaxBytes}, User: "osbc", Limit: time.Minute}); err != nil {
+		return config.Config{}, errors.New("the configuration of this SBC cannot be read")
+	}
+	p, err := configdoc.Decode(b.Bytes())
+	if err != nil {
+		return config.Config{}, err
+	}
+	r, err := p.Merge(config.Config{}, configdoc.ImportOptions{IncludeHostBound: true})
+	if err != nil {
+		return config.Config{}, err
+	}
+	return r.Config, nil
+}
+
+// know tells the tool who the peers are, so that no datagram goes to a port that has the audio of a call, and on which ports SIP is spoken.
+func know(q *nettool.Request, c config.Config) {
+	add := func(port int) {
+		if port != 0 && !slices.Contains(q.SIPPorts, port) {
+			q.SIPPorts = append(q.SIPPorts, port)
+		}
+	}
+	add(c.Listen.UDPPort)
+	add(c.Listen.TCPPort)
+	add(c.Listen.TLSPort)
+	q.Peers = append(q.Peers, c.Listen.All()...)
+	q.Peers = append(q.Peers, c.RTPEngine.MediaAddresses...)
+	for _, t := range c.Trunks {
+		add(t.Port)
+		q.Peers = append(q.Peers, t.Host)
+		for _, a := range t.Alternates {
+			add(a.Port)
+			q.Peers = append(q.Peers, a.Host)
+		}
+		for _, s := range t.Sources {
+			if !strings.Contains(s, "/") {
+				q.Peers = append(q.Peers, s)
+			}
+		}
+	}
+}
+
+func (j *job) tool(ctx context.Context, q nettool.Request, limit time.Duration, file *os.File) error {
+	b, err := json.Marshal(q)
+	if err != nil {
+		return err
+	}
+	return j.Run(ctx, Proc{Prog: "helper", Args: []string{"net"}, Stdin: string(b), Out: j.out, User: ToolUser, NetRaw: true, File: file, Limit: limit})
+}
+
+func netTool(name string) func(context.Context, *job) error {
+	return func(ctx context.Context, j *job) error {
+		q := j.request(name)
+		if q.UDP || name == "sip-check" {
+			c, err := j.running(ctx)
+			switch {
+			case err == nil:
+				know(&q, c)
+			case q.UDP && j.exists(apiConf):
+				return errors.New("which hosts are peers cannot be read now, and udp to a peer could reach a call: nothing was sent")
+			}
+		}
+		return j.tool(ctx, q, 45*time.Minute, nil)
+	}
+}
+
+// sipCheckTrunk asks every address of a trunk, from the service address that the SBC uses for it, and shows what the signalling service's own probes know.
+func sipCheckTrunk(ctx context.Context, j *job) error {
+	c, err := j.running(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(c.Trunks, func(t config.Trunk) bool { return t.Name == j.args["trunk"] })
+	if i < 0 {
+		return errors.New("the configuration has no trunk of this name")
+	}
+	t := c.Trunks[i]
+	ca := ""
+	if t.Transport == "tls" {
+		if k := slices.IndexFunc(c.TLSContexts, func(x config.TLSContext) bool { return x.Name == t.TLSContext }); k >= 0 {
+			if b, err := j.readFile(c.TLSContexts[k].CAFile, 1<<20); err == nil {
+				ca = string(b)
+			}
+		}
+		if ca == "" {
+			return errors.New("the CA file of the trunk cannot be read")
+		}
+	}
+	type at struct {
+		host string
+		port int
+	}
+	list := []at{{t.Host, t.Port}}
+	for _, a := range t.Alternates {
+		list = append(list, at{a.Host, a.Port})
+	}
+	st, serr := sigstatus.Read(j.path(sigstatus.DefaultFile), j.Now())
+	for _, a := range list {
+		if t.Transport == "tls" && serr == nil && st.TLSKnown {
+			known := "has no good answer to its last probes: no call goes there now"
+			for _, name := range st.TLSOK {
+				if name == t.Name && len(list) == 1 || strings.HasPrefix(name, t.Name+"|") && strings.HasSuffix(name, ":"+strconv.Itoa(a.port)) && strings.Contains(name, a.host) {
+					known = "is good, with the right certificate"
+				}
+			}
+			j.say("The signalling service: %s %s", t.Name, known)
+		}
+		q := nettool.Request{Tool: "sip-check", Host: a.host, Port: a.port, Transport: t.Transport, From: t.Local(c.Listen), CA: ca, Name: t.TLSServerName}
+		if q.Name == "" {
+			q.Name = t.Host
+		}
+		know(&q, c)
+		if err := j.tool(ctx, q, time.Minute, nil); err != nil && !errors.Is(err, errExit) {
+			return err
+		}
+	}
+	if t.Transport != "tls" && len(t.Alternates) == 0 {
+		j.say("The signalling service does not probe this trunk itself: only trunks with TLS or with more than one address are probed.")
+	}
+	return nil
+}
+
+// ---- captures ------------------------------------------------------------------------------------
+
+func (e *Env) captures() ([]os.FileInfo, error) {
+	d, err := os.ReadDir(e.path(captureDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []os.FileInfo
+	for _, f := range d {
+		fi, err := f.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if e.Now().Sub(fi.ModTime()) > captureLife {
+			_ = os.Remove(filepath.Join(e.path(captureDir), f.Name()))
+			continue
+		}
+		out = append(out, fi)
+	}
+	return out, nil
+}
+
+func capture(ctx context.Context, j *job) error {
+	q := j.request("capture")
+	if c, err := j.running(ctx); err == nil {
+		know(&q, c)
+	}
+	q.Peers = nil
+	if j.args["save"] == "" {
+		return j.tool(ctx, q, 15*time.Minute, nil)
+	}
+	l, err := j.captures()
+	if err != nil {
+		return err
+	}
+	if len(l) >= maxCaptures {
+		return errors.New("there are ten captures already: delete one with net capture-delete")
+	}
+	if err := os.MkdirAll(j.path(captureDir), 0o700); err != nil {
+		return err
+	}
+	name := j.fileName("capture", ".pcap")
+	path := filepath.Join(j.path(captureDir), name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name made here, in a folder of root's
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	q.Save = true
+	err = j.tool(ctx, q, 15*time.Minute, f)
+	if err != nil && ctx.Err() == nil {
+		_ = os.Remove(path)
+		return err
+	}
+	j.say("Saved as %s for a day: copy it with net capture-export %s", name, name)
+	return err
+}
+
+func captureList(_ context.Context, j *job) error {
+	l, err := j.captures()
+	if err != nil {
+		return err
+	}
+	if len(l) == 0 {
+		j.say("There is no saved capture.")
+	}
+	for _, f := range l {
+		j.say("%-60s %6d KB", f.Name(), (f.Size()+1023)/1024)
+	}
+	return nil
+}
+
+func captureExport(ctx context.Context, j *job) error {
+	name := j.args["file"]
+	b, err := j.readFile(filepath.Join(captureDir, filepath.Base(name)), 64<<20)
+	if err != nil {
+		return err
+	}
+	return j.toUSB(ctx, name, func(w io.Writer) error { _, err := w.Write(b); return err })
+}
+
+func captureDelete(_ context.Context, j *job) error {
+	if err := os.Remove(j.path(filepath.Join(captureDir, filepath.Base(j.args["file"])))); err != nil {
+		return errors.New("there is no capture of this name")
+	}
+	j.say("The capture is deleted.")
+	return nil
+}
+
+// supportBundle is the place of the encrypted support bundle, which is made by a program of its own. An open one is not offered: it would have the data of callers.
+func supportBundle(context.Context, *job) error {
+	return errors.New("this release has no support bundle yet")
+}

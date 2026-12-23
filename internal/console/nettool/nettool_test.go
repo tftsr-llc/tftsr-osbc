@@ -359,15 +359,15 @@ func frame(v6 bool, proto byte, l4 []byte) []byte {
 }
 
 func udpSeg(sport, dport int, data string) []byte {
-	b := binary.BigEndian.AppendUint16(nil, uint16(sport))
-	b = binary.BigEndian.AppendUint16(b, uint16(dport))
-	b = binary.BigEndian.AppendUint16(b, uint16(8+len(data)))
+	b := binary.BigEndian.AppendUint16(nil, uint16(sport))    //nolint:gosec // short
+	b = binary.BigEndian.AppendUint16(b, uint16(dport))       //nolint:gosec // short
+	b = binary.BigEndian.AppendUint16(b, uint16(8+len(data))) //nolint:gosec // short
 	return append(append(b, 0xab, 0xcd), data...)
 }
 
 func tcpSeg(sport, dport int, data string) []byte {
-	b := binary.BigEndian.AppendUint16(nil, uint16(sport))
-	b = binary.BigEndian.AppendUint16(b, uint16(dport))
+	b := binary.BigEndian.AppendUint16(nil, uint16(sport)) //nolint:gosec // short
+	b = binary.BigEndian.AppendUint16(b, uint16(dport))    //nolint:gosec // short
 	b = append(b, make([]byte, 8)...)
 	b = append(b, 0x50, 0x18, 0, 0, 0, 0, 0, 0)
 	return append(b, data...)

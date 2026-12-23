@@ -226,10 +226,10 @@ func Install(ctx context.Context, e Env, a Answers, say func(string)) (err error
 			if err := inside("", "systemd-tmpfiles", "--create", "--prefix=/etc", "--prefix=/var"); err != nil {
 				return err
 			}
-			if err := inside("", "useradd", "--create-home", "--groups", "wheel", "--comment", "OSBC administrator", adminUser); err != nil {
+			if err := e.files(a, conf); err != nil {
 				return err
 			}
-			if err := e.files(a, conf); err != nil {
+			if err := inside("", "/usr/libexec/osbc-console-helper", "sync-keys"); err != nil {
 				return err
 			}
 			if e.KeepRelease == nil {
@@ -369,7 +369,6 @@ func (e Env) files(a Answers, conf config.Config) error {
 	fs := []file{
 		{"/etc/hostname", a.Hostname + "\n", 0o644, ""},
 		{"/etc/NetworkManager/conf.d/90-osbc-dns.conf", "# written by the installer: the links of the SBC take no name server from the network\n[global-dns-domain-*]\nservers=" + strings.Join(a.DNS, ",") + "\n", 0o644, ""},
-		{"/etc/sudoers.d/90-" + adminUser, adminUser + " ALL=(ALL) NOPASSWD:ALL\n", 0o440, ""},
 		// cloud-init is for the virtual machine image: here it would look for a drive and set the name and the network again
 		{"/etc/cloud/cloud-init.disabled", "", 0o644, ""},
 		{"/etc/osbc-api/api.crt", crt, 0o644, "osbc:osbc"},
@@ -382,7 +381,8 @@ func (e Env) files(a Answers, conf config.Config) error {
 		return err
 	}
 	if a.SSHKey != "" {
-		fs = append(fs, file{"/home/" + adminUser + "/.ssh/authorized_keys", a.SSHKey + "\n", 0o600, adminUser + ":" + adminUser})
+		// the keys of the account of the console: sshd reads the file that is made of them, in which each opens the console and nothing else (docs/CONSOLE.md)
+		fs = append(fs, file{"/etc/osbc-console/osbcadmin.keys", a.SSHKey + "\n", 0o600, ""})
 	}
 	for _, f := range fs {
 		t := filepath.Join(e.Target, f.path)
@@ -393,15 +393,6 @@ func (e Env) files(a Answers, conf config.Config) error {
 			if err := e.Chown(t, f.owner); err != nil {
 				return err
 			}
-		}
-	}
-	if a.SSHKey != "" {
-		d := filepath.Join(e.Target, "home", adminUser, ".ssh")
-		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // a folder
-			return err
-		}
-		if err := e.Chown(d, adminUser+":"+adminUser); err != nil {
-			return err
 		}
 	}
 	// the service user takes the first configuration away when it is live

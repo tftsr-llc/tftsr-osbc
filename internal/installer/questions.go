@@ -3,8 +3,6 @@
 package installer
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sshkey"
 )
 
 // MinDisk is the smallest disk an SBC is installed on (docs/SYSTEM-REQUIREMENTS.md: the journal and the kept release need the room).
@@ -126,24 +125,10 @@ func questions(c *Console, h Host) (a Answers, err error) {
 	}); err != nil {
 		return a, err
 	}
-	c.Say("\nDisks of this machine:")
-	for i, d := range h.Disks {
-		c.Say("  %d  %s", i+1, describe(d))
-	}
-	if a.Disk, err = ask(c, "Disk to install on (it is erased)", func(s string) (Disk, error) {
-		i, err := number(s, len(h.Disks))
-		if err != nil {
-			return Disk{}, err
+	if h.Disks != nil {
+		if a.Disk, err = whichDisk(c, h.Disks); err != nil {
+			return a, err
 		}
-		if r := h.Disks[i].Refused; r != "" {
-			return Disk{}, fmt.Errorf("the disk cannot be used: %s", r)
-		}
-		if h.Disks[i].Size < MinDisk {
-			return Disk{}, fmt.Errorf("the disk must have at least %d GB", MinDisk>>30)
-		}
-		return h.Disks[i], nil
-	}); err != nil {
-		return a, err
 	}
 
 	n := &network{c: c, nics: h.NICs}
@@ -213,6 +198,26 @@ func questions(c *Console, h Host) (a Answers, err error) {
 	return a, err
 }
 
+func whichDisk(c *Console, disks []Disk) (Disk, error) {
+	c.Say("\nDisks of this machine:")
+	for i, d := range disks {
+		c.Say("  %d  %s", i+1, describe(d))
+	}
+	return ask(c, "Disk to install on (it is erased)", func(s string) (Disk, error) {
+		i, err := number(s, len(disks))
+		if err != nil {
+			return Disk{}, err
+		}
+		if r := disks[i].Refused; r != "" {
+			return Disk{}, fmt.Errorf("the disk cannot be used: %s", r)
+		}
+		if disks[i].Size < MinDisk {
+			return Disk{}, fmt.Errorf("the disk must have at least %d GB", MinDisk>>30)
+		}
+		return disks[i], nil
+	})
+}
+
 func describe(d Disk) string {
 	s := fmt.Sprintf("%s  %d GB  %s", clean(d.Path), d.Size>>30, clean(d.Model))
 	if d.Tran != "" {
@@ -234,7 +239,7 @@ func describe(d Disk) string {
 	return s
 }
 
-func confirm(c *Console, a Answers) (again bool, err error) {
+func summary(c *Console, a Answers) {
 	c.Say("\n---- Summary ----")
 	c.Say("Host name      %s", a.Hostname)
 	for _, l := range a.Links {
@@ -257,6 +262,10 @@ func confirm(c *Console, a Answers) (again bool, err error) {
 	} else {
 		c.Say("SSH            user osbcadmin, with the key given")
 	}
+}
+
+func confirm(c *Console, a Answers) (again bool, err error) {
+	summary(c, a)
 	c.Say("Disk           %s", describe(a.Disk))
 	c.Say("\nEVERYTHING ON %s WILL BE ERASED.", clean(a.Disk.Path))
 	if a.Disk.Array {
@@ -309,28 +318,16 @@ func nameServers(s string) ([]string, error) {
 	return out, nil
 }
 
-var keyTypes = []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"}
-
 // publicKey checks one public key in the form of authorized_keys, without options: an option could run a command, and a private key is no public key.
 func publicKey(s string) (string, error) {
 	if s == "" {
 		return "", nil
 	}
-	bad := errors.New("that is not a public key: one line that starts with, for example, ssh-ed25519")
-	f := strings.Fields(s)
-	if len(f) < 2 || !slices.Contains(keyTypes, f[0]) || clean(s) != s {
-		return "", bad
+	k, err := sshkey.Parse(s)
+	if err != nil {
+		return "", err
 	}
-	b, err := base64.StdEncoding.DecodeString(f[1])
-	if err != nil || len(b) < 4 {
-		return "", bad
-	}
-	// the key says its own type
-	n := uint64(binary.BigEndian.Uint32(b))
-	if n != uint64(len(f[0])) || uint64(len(b)) <= 4+n || string(b[4:4+n]) != f[0] {
-		return "", bad
-	}
-	return strings.Join(f, " "), nil
+	return strings.TrimSpace(k.Line() + " " + sshkey.CleanComment(k.Comment)), nil
 }
 
 func vlanTag(s string) (int, error) {

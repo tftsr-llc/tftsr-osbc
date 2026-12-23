@@ -189,8 +189,20 @@ func TestTheFilesOfTheHost(t *testing.T) {
 	if s := r.file(t, "etc/NetworkManager/conf.d/90-osbc-dns.conf", 0o644); !strings.Contains(s, "servers=10.0.0.2,10.0.0.3\n") {
 		t.Error(s)
 	}
-	if s := r.file(t, "home/osbcadmin/.ssh/authorized_keys", 0o600); s != goodKey+"\n" {
+	if s := r.file(t, "etc/osbc-console/osbcadmin.keys", 0o600); s != goodKey+"\n" {
 		t.Errorf("%q", s)
+	}
+	if !slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasSuffix(c, " /usr/libexec/osbc-console-helper sync-keys") }) {
+		t.Error("the file that sshd reads is not made")
+	}
+	// the account of the console has no way to root and no shell: the package makes it, and nothing here gives it more
+	for _, f := range []string{"etc/sudoers.d", "home/osbcadmin"} {
+		if _, err := os.Stat(filepath.Join(r.Target, f)); err == nil {
+			t.Errorf("%s was made", f)
+		}
+	}
+	if c := strings.Join(r.calls, "\n"); strings.Contains(c, "useradd") || strings.Contains(c, "wheel") || strings.Contains(c, "bash") {
+		t.Error(c)
 	}
 	if s := r.file(t, "etc/osbc-api/osbc-api.conf", 0o640); s != "OSBC_API_ARGS=-listen 10.0.0.5:8443 -cert /etc/osbc-api/api.crt -key /etc/osbc-api/api.key -allow 10.0.0.0/24\n" {
 		t.Errorf("%q", s)
@@ -216,7 +228,7 @@ func TestWithoutAnSSHKeyThereIsNoKeyFile(t *testing.T) {
 	if err := Install(context.Background(), r.Env, a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(r.Target, "home/osbcadmin/.ssh/authorized_keys")); err == nil {
+	if _, err := os.Stat(filepath.Join(r.Target, "etc/osbc-console/osbcadmin.keys")); err == nil {
 		t.Error("a key file was made")
 	}
 }

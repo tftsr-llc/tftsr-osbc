@@ -73,7 +73,7 @@ func ps(list ...Param) []Param  { return list }
 var Table = []*Command{
 	{Name: "help", Help: "the commands; help GROUP or help COMMAND shows more", Perm: anyone, Local: true},
 	{Name: "exit", Help: "end the login", Perm: anyone, Local: true},
-	{Name: "setup", Help: "set up an SBC that was started from the virtual machine image and has no configuration yet", Perm: adminOnly},
+	{Name: "setup", Help: "set up an SBC that was started from the virtual machine image and has no configuration yet", Perm: adminOnly, Paste: true},
 
 	{Name: "show status", Help: "the state of the SBC: release, role, services, calls, disk, clock", Perm: auth.PermStatusRead},
 	{Name: "show services", Help: "every service and its state", Perm: auth.PermStatusRead},
@@ -132,8 +132,8 @@ var Table = []*Command{
 	{Name: "config import usb", Params: ps(p("file", "file"), flag("host-settings")), Help: "put a configuration into force from a USB medium", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now."},
 	{Name: "config rollback", Params: ps(p("version", "version")), Help: "go back to an earlier configuration, its network too", Perm: auth.PermConfigCommit, Warning: "The configuration of the SBC is replaced now. If its network differs, this login may end."},
 
-	{Name: "backup create", Help: "write a backup to a USB medium: configuration, certificates, keys, passwords of the SBC, encrypted with a passphrase", Perm: adminOnly, Asks: AskNewPhrase},
-	{Name: "backup restore", Params: ps(p("file", "file")), Help: "put a backup back on a system that was installed again", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
+	{Name: "backup create", Help: "write a backup to a USB medium: configuration, certificates, keys and passwords it uses, encrypted with a passphrase", Perm: adminOnly, Asks: AskNewPhrase},
+	{Name: "backup restore", Params: ps(p("file", "file"), flag("host-settings")), Help: "put a backup back on a system that was installed again; host-settings takes the addresses of the backup too", Perm: adminOnly, Asks: AskPhrase, Warning: "The configuration, certificates and keys of this SBC are replaced by those of the backup, and its services restart."},
 
 	{Name: "network revert", Help: "take back a change of the network that waits for its confirmation", Perm: adminOnly, Warning: "The network goes back to what it was before the last change."},
 	{Name: "network set-address", Params: ps(p("link", "link"), p("address", "prefix"), o("gateway", "address")), Help: "change the address of the management link", Perm: adminOnly, Warning: "The web interface and SSH move to the new address now, and an SSH login ends.", Check: func(a map[string]string) error { return checkGateway(a) }},
