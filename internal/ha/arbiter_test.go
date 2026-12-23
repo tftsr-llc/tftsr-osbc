@@ -134,7 +134,7 @@ func TestTheDecisionTable(t *testing.T) {
 			return i
 		}(), Stay},
 		{"both standby, the peer has no gateway: promotes even in the hold-down", func() Input {
-			i := sb(Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true}, FenceNotTried, HoldOnFenceFailure)
+			i := sb(Peer{OnLink: true, OnSecond: true, Role: Standby, GatewayKnown: true, Fresh: true}, FenceNotTried, HoldOnFenceFailure)
 			i.HoldDown = true
 			return i
 		}(), Promote},
@@ -194,8 +194,23 @@ func TestTheDecisionTable(t *testing.T) {
 		}(), Stay},
 		{"both standby, lower id, no gateway: does not promote", noGW(sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)), Stay},
 		{"both standby, the lower id has no gateway: the higher id promotes", func() Input {
+			i := sb(Peer{OnLink: true, OnSecond: true, Role: Standby, Gateway: false, GatewayKnown: true, Fresh: true}, FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID = 2, 1
+			return i
+		}(), Promote},
+		{"both standby, the peer said that it has no gateway before it knew of this node's: waits for its next word", func() Input {
 			i := sb(Peer{OnLink: true, OnSecond: true, Role: Standby, Gateway: false, GatewayKnown: true}, FenceNotTried, HoldOnFenceFailure)
 			i.ID, i.PeerID = 2, 1
+			return i
+		}(), Stay},
+		{"both standby, lower id, the peer said so before it knew of this node's gateway: waits for its next word", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.Peer.Fresh = false
+			return i
+		}(), Stay},
+		{"both standby, the peer handed over: taken at once, also on an old word", func() Input {
+			i := sb(seen(Standby, 0), FenceNotTried, HoldOnFenceFailure)
+			i.ID, i.PeerID, i.Peer.HandedOver, i.Peer.Fresh = 2, 1, true, false
 			return i
 		}(), Promote},
 		{"both standby, a peer seen with no role: left alone", sb(Peer{OnLink: true, OnSecond: true, Gateway: true}, FenceNotTried, HoldOnFenceFailure), Stay},

@@ -134,7 +134,7 @@ func readNode(path string, now time.Time, owner int, maxAge time.Duration) (Node
 		Pair       *PairStatus        `json:"pair"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	// a field that is not known inside the pair or a condition is of a newer service: it is not shown, so it does no harm. The keys of the document are checked above.
 	if err := dec.Decode(&st); err != nil {
 		return NodeStatus{}, nil, fmt.Errorf("ha: the status file is damaged: %s", shorten(err.Error())) // the text of the file is in it
 	}

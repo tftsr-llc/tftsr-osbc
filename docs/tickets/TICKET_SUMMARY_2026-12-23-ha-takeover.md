@@ -15,6 +15,11 @@ Decided after the second review, the same day:
 
 - "Heard once" was kept for the key and the machine behind the fence, not for the addresses. After a wrong address of the peer was typed, a node still counted its pair as formed, heard nobody, and powered the healthy peer off. Now contact is proven again after a change of the addresses.
 
+Decided after the third review, the same day:
+
+- A node that crashed while one path had new addresses pending came back on them without a word. Its peer could later power it off, also as the active node. Now it says so after its start.
+- When neither node was active, both paths went and both gateways came back within about 3 s, both nodes could become active. Now a node takes the role over a standby only on a word that is newer than its own gateway.
+
 The rules and their reasons are in `docs/HA-REPLICATION.md` ("Forming a pair, and taking over by hand"); the steps are in `docs/OPERATIONS.md`.
 
 ## Acceptance Criteria
@@ -65,9 +70,12 @@ On the lab pair, with no calls that matter:
 15. **The power-off in both directions**, as docs/OPERATIONS.md, "Form a pair", step 7 says. Then put the node's own UUID into `ha.fence.system_uuid`: the commit must be refused. On two cloned VMs with one UUID that run with a fence from before: change a trunk, and let a commit with a time to confirm run out. Expect both to work.
 16. **Remove the fence, start again.** On a pair that has formed, remove `ha.fence` on the standby: no `ha.pair.unformed`.
 17. **Node 1 alone, `promote`, no fence, never paired.** Expect `ha.pair.unformed` and no takeover, then a takeover by hand, then node 2 joins as the standby.
-18. **A new address, the right way.** docs/OPERATIONS.md, "Change the addresses the pair talks over", for the link and then for the second path. Expect `ha.pair.unformed` on both nodes in between, gone about a second after the second node took the address, and no power off. Then cut the power of the active node: the other takes over by itself.
+18. **A new address, the right way.** docs/OPERATIONS.md, "Change the addresses the pair talks over", for the link and then for the second path. Expect `ha.pair.unformed` on both nodes in between, gone a few seconds after the second node took the address, and no power off. Then cut the power of the active node: the other takes over by itself.
 19. **A wrong address.** Give the standby a wrong `ha.link.peer`, and pull the cable of the second path. Expect no power off on either node, also after `systemctl restart osbc-ha` on each, and the path named on the dashboard. Put both right: the alarm goes.
 20. **It dies in between.** As 18, and cut the power of the active node before it has the new address. Expect `ha.pair.unformed` and no takeover, then a takeover by hand (the controller is asked and says "off").
 21. **One path is down for long.** With a pair that has formed, pull the second path, start `osbc-ha` of the standby again, and cut the power of the active node. Expect the fence and a takeover by itself.
+22. **A crash on a new address.** Commit a new `ha.link` address on the active node, and `kill -9` its `osbc-ha` before it hands over. Wait a minute, then pull the second path. Expect `ha.pair.unformed` on the other node, and no power off.
+23. **Neither active, paths and gateways.** With no fence and `hold`: take the gateway away from both nodes, start both, pull both paths, and give the gateway back to both within 2 seconds. Expect never two active nodes. If there is none: `ha.fence.hold` on both, and a takeover by hand works.
+24. **A full disk.** Fill the file system of `/var/lib/osbc-ha`, and restart the peer on a new address. Expect the file `peer-heard` gone or written new, and no power off after a restart of `osbc-ha` on this node.
 
 Also: the integration tests (`TestRealRedfishServiceIsFenced` now also asks without an order), and a security review of the change.

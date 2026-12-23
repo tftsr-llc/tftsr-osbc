@@ -295,7 +295,7 @@ func TestWhatTheRecordNoLongerMayClaimIsTakenOutAlsoWhenThePeerIsSilent(t *testi
 	r.n.Memory = OpenPairRecord(p, key, onAddresses("172.16.0.1", "172.16.0.9", "10.0.0.5", "10.0.0.6"))
 	must(t, os.Chmod(dir, 0o777)) //nolint:gosec // what is refused
 	r.run(5 * time.Second)
-	if d := r.detail("ha.pair.unformed"); !strings.Contains(d, "HA link") || !strings.Contains(d, "cannot be written down") {
+	if d := r.detail("ha.pair.unformed"); !strings.Contains(d, "HA link") || !strings.Contains(d, "cannot write down") {
 		t.Errorf("%q", d)
 	}
 	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
@@ -303,8 +303,106 @@ func TestWhatTheRecordNoLongerMayClaimIsTakenOutAlsoWhenThePeerIsSilent(t *testi
 	if OpenPairRecord(p, key, ownAddresses()).Formed() {
 		t.Error("the addresses of before still count")
 	}
-	if d := r.detail("ha.pair.unformed"); strings.Contains(d, "cannot be written down") {
+	if d := r.detail("ha.pair.unformed"); strings.Contains(d, "cannot write down") {
 		t.Errorf("%q", d)
+	}
+}
+
+// A record that cannot be replaced is deleted, so that a start does not find what is not so any more.
+func TestARecordThatCannotBeReplacedIsDeleted(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "peer-heard")
+	must(t, OpenPairRecord(p, key, ownAddresses()).Keep(bothPaths))
+	r := OpenPairRecord(p, key, ownAddresses())
+	r.replace = func(*os.Root, string, string) error { return errors.New("no space left") }
+	if err := r.Keep(bothPaths); err != nil {
+		t.Fatal("something was written although nothing changed")
+	}
+	r.Forget()
+	if err := r.Keep([2]bool{}); err == nil || r.Stale() || r.Formed() {
+		t.Errorf("%v, stale %v, formed %v", err, r.Stale(), r.Formed())
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old record is still there: %v", err)
+	}
+	// a new proof that cannot be written does not cost the good record of the other path
+	r = OpenPairRecord(p, key, ownAddresses())
+	must(t, r.Keep([2]bool{true, false}))
+	r.replace = func(*os.Root, string, string) error { return errors.New("no space left") }
+	if r.Keep(bothPaths) == nil || OpenPairRecord(p, key, ownAddresses()).Proved() != [2]bool{true, false} {
+		t.Error("the record of the link is lost")
+	}
+}
+
+// When the old record can neither be replaced nor deleted, a start would believe it: every role says so.
+func TestAnOldRecordThatStaysIsAnAlarmInEveryRole(t *testing.T) {
+	for _, role := range []Role{Active, Standby} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "peer-heard")
+		must(t, OpenPairRecord(p, key, ownAddresses()).Keep(bothPaths))
+		r := handNode(t, 1, true, nil)
+		r.n.Memory = OpenPairRecord(p, key, ownAddresses())
+		if r.life.p = seenStandby(); role == Standby {
+			r.life.p.Role, r.life.p.Term = Active, 3
+		}
+		r.run(10 * time.Second)
+		must(t, os.Chmod(dir, 0o500)) //nolint:gosec // a folder nobody can write to
+		r.life.p.Moves = true
+		r.run(2 * time.Second)
+		for _, seen := range []bool{true, false} {
+			if d := r.detail("ha.pair.unformed"); r.n.State().Role != role || !strings.Contains(d, "do not restart osbc-ha while node 2 may run") {
+				t.Errorf("role %v, heard %v: %q", r.n.State().Role, seen, d)
+			}
+			r.life.p = Peer{}
+			r.run(5 * time.Second)
+		}
+		must(t, os.Chmod(dir, 0o700)) //nolint:gosec // a folder
+		r.run(15 * time.Second)
+		if d := r.detail("ha.pair.unformed"); strings.Contains(d, "do not restart") || OpenPairRecord(p, key, ownAddresses()).Formed() {
+			t.Errorf("role %v: %q", role, d)
+		}
+	}
+}
+
+// A peer that goes on saying that it starts again, and does not: the alarm says that, and not that a path is missing.
+func TestAPeerThatSaysForEverThatItMovesHasASentenceOfItsOwn(t *testing.T) {
+	r := handNode(t, 1, true, &bmc{on: true})
+	r.life.p = seenStandby()
+	r.life.p.Role, r.life.p.Term, r.life.p.Moves = Active, 3, true
+	r.run(time.Minute)
+	d := r.detail("ha.pair.unformed")
+	for _, want := range []string{"node 2 says that it starts again on other addresses", "restart osbc-ha on node 2", "by hand"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("does not say %q: %q", want, d)
+		}
+	}
+	if strings.Contains(d, "one path only") {
+		t.Errorf("%q", d)
+	}
+}
+
+// The word of the peer counts also when this node was busy with a fence while it was said.
+func TestTheWordOfThePeerIsNotMissedInALongStep(t *testing.T) {
+	a, b := newPair(t)
+	st := state(Standby, 5)
+	handshake(t, a, state(Standby, 0), b, st, now0)
+	if a.Goodbyes() != 0 {
+		t.Fatal("counted before it was said")
+	}
+	st.Moves = true
+	must(t, a.Receive(PathLink, b.Build(st, now0), now0))
+	st.Moves = false
+	must(t, a.Receive(PathLink, b.Build(st, now0), now0))
+	if a.Peer(now0).Moves || a.Goodbyes() != 1 {
+		t.Fatalf("%v %d", a.Peer(now0).Moves, a.Goodbyes())
+	}
+	r := handNode(t, 1, true, nil)
+	r.life.p = seenStandby()
+	r.life.p.Role, r.life.p.Term = Active, 3
+	r.run(5 * time.Second)
+	r.life.p.OnLink, r.life.byes = false, 1
+	r.run(5 * time.Second)
+	if r.n.formed || r.mem.Proved() != [2]bool{false, true} {
+		t.Errorf("formed %v, proved %v", r.n.formed, r.mem.Proved())
 	}
 }
 
@@ -377,6 +475,115 @@ func TestAWrongAddressPowersNobodyOff(t *testing.T) {
 		w.run(10 * time.Second)
 		if !w.nodes[1].vip.held {
 			w.fail("not taken over by hand")
+		}
+	}
+}
+
+// The service dies without a goodbye while one path has new addresses pending, and is back within the dead time: its peer hears it on the other path and never saw it
+// silent. It says at its start that it runs on other addresses, whatever its role is, so the loss of the good path is not taken for its death.
+func TestANodeThatComesBackOnOtherAddressesAfterACrashSaysSo(t *testing.T) {
+	for _, who := range []int{0, 1} {
+		for _, addr := range [][2]int{{1, 0}, {0, 1}} {
+			for _, restart := range []bool{false, true} {
+				w := aPair(t, 1)
+				w.nodes[who].moves(addr, false)
+				w.run(time.Minute)
+				good := PathSecond
+				if addr[1] == 1 {
+					good = PathLink
+				}
+				if w.nodes[1-who].n.formed {
+					t.Errorf("node %d was not told", 2-who)
+				}
+				w.nodes[0].knows, w.nodes[1].knows = bothPaths, bothPaths // it is judged here
+				w.cut[good] = [2]bool{true, true}
+				if restart {
+					w.nodes[1-who].boot()
+				}
+				w.run(2 * time.Minute)
+				if w.orders != 0 || !w.nodes[0].on || !w.nodes[1].on {
+					w.fail("node %d on %v: %d healthy nodes powered off", who+1, addr, w.orders)
+				}
+			}
+		}
+	}
+	// it starts once more before the peer has heard it: the record then has nothing old in it, only a path that is not proven
+	w := aPair(t, 1)
+	w.cut = [2][2]bool{{true, true}, {true, true}}
+	w.nodes[1].powerOff() // the peer is off meanwhile, and has its own record
+	w.nodes[0].moves([2]int{1, 0}, false)
+	w.run(10 * time.Second)
+	w.cut = [2][2]bool{}
+	w.nodes[0].boot()
+	w.nodes[1].on = true
+	w.nodes[1].boot()
+	w.run(10 * time.Second)
+	if w.nodes[1].n.formed {
+		w.fail("node 2 was not told after a second start")
+	}
+	// the active one says it too, and only for as long as it takes
+	r := newRig(t, 1)
+	r.n.moved = true
+	r.makeActive(t)
+	r.n.moved = true
+	r.peers.p = Peer{}
+	r.settle()
+	if !r.n.State().Moves {
+		t.Error("not said by an active node")
+	}
+	r.peers.p = seenStandby()
+	for range 4 {
+		_ = r.step(time.Second)
+	}
+	if r.n.State().Moves {
+		t.Error("said for ever")
+	}
+}
+
+// When neither node is active, both paths go and both gateways come back at about the same time, a node does not take the role on the word of a peer that did not know
+// yet that this node has its gateway: the peer may be doing the same.
+func TestTwoNodesDoNotBothTakeTheRoleWhenThePathsGo(t *testing.T) {
+	n := int64(200)
+	if testing.Short() {
+		n = 60
+	}
+	for _, fence := range []bool{true, false} {
+		one, none := 0, 0
+		for s := range n {
+			w := newWorld(t, s, HoldOnFenceFailure, fence)
+			w.nodes[0].gw, w.nodes[1].gw = false, false
+			for _, x := range w.nodes {
+				x.boot()
+			}
+			w.run(20 * time.Second)
+			at := [2]int{w.rng.Intn(25), w.rng.Intn(25)} // up to 3 s before the cut, and after it
+			for i := range 26 {
+				if i == 12 {
+					w.cut = [2][2]bool{{true, true}, {true, true}}
+				}
+				for k := range at {
+					if at[k] == i {
+						w.nodes[k].gw = true
+					}
+				}
+				w.run(worldTick)
+			}
+			w.run(time.Minute) // the world fails when two are active
+			switch a, b := w.nodes[0], w.nodes[1]; {
+			case a.vip.held || b.vip.held:
+				one++
+			default:
+				none++
+				for _, x := range w.nodes { // and a person sees it
+					if d := x.al.detail("ha.fence.hold"); !strings.Contains(d, "take over by hand") || x.n.Pair().Takeover == nil {
+						w.fail("node %d says nothing: %+v", x.id, x.al.conds)
+					}
+				}
+			}
+		}
+		t.Logf("fence %v: one active node %d times, none %d times", fence, one, none)
+		if fence && none != 0 {
+			t.Errorf("%d pairs with a fence have no active node", none)
 		}
 	}
 }
@@ -509,5 +716,56 @@ func TestTheServiceSaysAtItsEndThatItLeavesItsAddresses(t *testing.T) {
 		if got := !p.svc[0].Node.Memory.Formed(); got != moves {
 			t.Errorf("addresses changed %v: node 1 forgot %v", moves, got)
 		}
+	}
+}
+
+// Each of the two paths counts.
+func TestOtherAddressesOnEitherPathAreSeenInTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	must(t, os.Chmod(filepath.Dir(path), 0o700)) //nolint:gosec // a folder
+	s := &Settings{Path: path, Loaded: settingsRuntime()}
+	for name, c := range map[string]struct {
+		change func(*Runtime)
+		other  bool
+	}{
+		"nothing":     {func(*Runtime) {}, false},
+		"the policy":  {func(rt *Runtime) { rt.PolicyName = "promote" }, false},
+		"link.peer":   {func(rt *Runtime) { rt.Link.Peer = netip.MustParseAddr("172.16.0.9") }, true},
+		"second.peer": {func(rt *Runtime) { rt.Second.Peer = netip.MustParseAddr("10.0.0.9") }, true},
+	} {
+		rt := settingsRuntime()
+		c.change(&rt)
+		writeSettings(t, path, rt)
+		if s.otherPaths() != c.other {
+			t.Errorf("%s: %v", name, !c.other)
+		}
+	}
+}
+
+// lateWord is a tracker whose peer says after the last step of this node that it moves.
+type lateWord struct {
+	*Tracker
+	vip *liveVIP
+}
+
+func (l lateWord) Peer(now time.Time) Peer {
+	p := l.Tracker.Peer(now)
+	p.Moves = l.vip.released.Load() > 1 // the first release is the start, the second the stop
+	return p
+}
+
+func TestTheServiceHearsTheLastWordOfItsPeerAtItsEnd(t *testing.T) {
+	p := newLoopPair(t, true)
+	p.svc[1].Node.Peers = lateWord{p.svc[1].Runner.Tracker, p.vip[1]}
+	p.start(t, 0)
+	p.start(t, 1)
+	within(t, "a pair", func() bool {
+		return p.role(0) == Active && p.role(1) == Standby && p.svc[1].Node.Peers.Peer(time.Now()).Term == 1
+	})
+	p.cancel[1]()
+	for range p.done[1] {
+	}
+	if p.svc[1].Node.Memory.Formed() {
+		t.Error("not heard")
 	}
 }

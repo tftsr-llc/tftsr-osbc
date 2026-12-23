@@ -67,6 +67,7 @@ type PairRecord struct {
 	why    string // why the file counts for nothing
 	// foreign: the file is of another pair. It is taken out too: with the key of before it would count again, whatever the peer did meanwhile
 	foreign bool
+	replace func(d *os.Root, name, content string) error
 	left    bool // the peer said that it goes to other addresses
 }
 
@@ -83,7 +84,7 @@ func OpenPairRecord(path string, key []byte, rt Runtime) *PairRecord {
 	}
 	// the port is a constant of the program: a release with another one would not hear one with this one
 	ends := func(p RuntimePath) string { return fmt.Sprintf("%s|%s|%d", p.Local, p.Peer, HeartbeatPort) }
-	r := &PairRecord{path: path, pair: code("pair", ""), fence: rt.Fence != nil, has: pairClaims{notProven, [2]string{notProven, notProven}},
+	r := &PairRecord{path: path, replace: replaceFile, pair: code("pair", ""), fence: rt.Fence != nil, has: pairClaims{notProven, [2]string{notProven, notProven}},
 		now:   pairClaims{code("machine", machine), [2]string{code("link", ends(rt.Link)), code("second", ends(rt.Second))}},
 		names: [2]string{fmt.Sprintf("the HA link (%s to %s)", rt.Link.Local, rt.Link.Peer), fmt.Sprintf("the second path (%s to %s)", rt.Second.Local, rt.Second.Peer)}}
 	got, err := readPairRecord(path)
@@ -174,7 +175,8 @@ func (r *PairRecord) Why() string {
 // Forget is for a peer that goes to other addresses.
 func (r *PairRecord) Forget() { r.has.paths, r.left = [2]string{notProven, notProven}, true }
 
-// Keep writes the record, durably, when there is something new: on which paths the peer is heard now. It changes nothing when it cannot write.
+// Keep writes the record, durably, when there is something new: on which paths the peer is heard now. When it cannot write, nothing new counts, and a record that is
+// stale is deleted: a start must not find it.
 func (r *PairRecord) Keep(heard [2]bool) error {
 	c := r.has
 	any := heard[0] || heard[1]
@@ -195,7 +197,14 @@ func (r *PairRecord) Keep(heard [2]bool) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	if err := replaceFile(d, filepath.Base(r.path), line); err != nil {
+	name := filepath.Base(r.path)
+	if err := r.replace(d, name, line); err != nil {
+		if r.Stale() && d.Remove(name) == nil {
+			r.inFile, r.foreign = "", false
+			if serr := syncRoot(d); serr != nil {
+				err = errors.Join(err, serr)
+			}
+		}
 		return err
 	}
 	r.has, r.inFile, r.foreign = c, line, false

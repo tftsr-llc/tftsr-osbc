@@ -24,7 +24,7 @@ type fakePeers struct {
 func (f *fakePeers) Paths(time.Time) [2]PathView { return f.paths }
 
 func (f *fakePeers) Peer(time.Time) Peer { return f.p }
-func (f *fakePeers) GatewayLost()        { f.gatewayLost++ }
+func (f *fakePeers) GatewayChanged()     { f.gatewayLost++ }
 
 type fakeVIP struct {
 	log        *[]string
@@ -921,7 +921,7 @@ func (f *tailPeers) Peer(now time.Time) Peer {
 	}
 	return f.p
 }
-func (f *tailPeers) GatewayLost() {}
+func (f *tailPeers) GatewayChanged() {}
 
 func TestAFlappingPeerWithTheTrackersTailIsNotFencedOnEveryFlap(t *testing.T) {
 	calls := 0

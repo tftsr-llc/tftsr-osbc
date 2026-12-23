@@ -17,7 +17,10 @@ import (
 type lifePeers struct {
 	*fakePeers
 	sign time.Time
+	byes uint64
 }
+
+func (l *lifePeers) Goodbyes() uint64 { return l.byes }
 
 func (l *lifePeers) LastSign() time.Time { return l.sign }
 
@@ -607,6 +610,7 @@ func TestServicesOfANewPairNeverPowerEachOtherOff(t *testing.T) {
 	if alone.fenced[0].Load()+alone.fenced[1].Load() != 0 {
 		t.Error("a node was fenced while the pair formed")
 	}
+	within(t, "the alarm ends", func() bool { return !alone.alarms[0].has("ha.pair.unformed") }) // each says at first that its paths are not proven
 	if !alone.svc[0].Node.Memory.Formed() {
 		t.Error("not remembered")
 	}

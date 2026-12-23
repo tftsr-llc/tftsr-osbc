@@ -122,10 +122,17 @@ const keepAgain = 10 * time.Second
 func (n *Node) remember(now time.Time, p Peer) {
 	seen := p.OnLink || p.OnSecond
 	was := n.formed
-	switch {
-	case seen && p.Moves:
+	moves := seen && p.Moves
+	n.peerMoves = moves
+	if g, ok := n.Peers.(interface{ Goodbyes() uint64 }); ok {
+		if c := g.Goodbyes(); c != n.byes {
+			n.byes, moves = c, true
+		}
+	}
+	if moves {
 		if n.formed || n.heardOn != [2]bool{} || n.proven() != [2]bool{} {
-			n.logf("osbc-ha: node %d starts again on other addresses of the heartbeat paths: it is not powered off before the two nodes have heard each other again on both paths", n.PeerID)
+			n.logf("osbc-ha: node %d runs on other addresses of the heartbeat paths than before, or is about to: it is not powered off before the two nodes have heard each other again on both paths", n.PeerID)
+			n.keepAt = time.Time{} // the file must not go on saying what was: it is written now
 		}
 		n.formed, n.heardOn = false, [2]bool{}
 		if n.Memory != nil {
@@ -134,7 +141,8 @@ func (n *Node) remember(now time.Time, p Peer) {
 		if n.Fence != nil {
 			n.fence, n.fenceFails, n.fenceCause, n.fenceHeard = FenceNotTried, 0, "", false // what the controller said was about the time before
 		}
-	case seen:
+	}
+	if seen && !p.Moves {
 		n.heardOn[PathLink] = n.heardOn[PathLink] || p.OnLink
 		n.heardOn[PathSecond] = n.heardOn[PathSecond] || p.OnSecond
 		n.formed = n.formed || n.proven() == [2]bool{true, true}
@@ -200,8 +208,14 @@ func (n *Node) unformedAlarm(seen, settled bool) string {
 		}
 		return fmt.Sprintf("node %d and node %d have heard each other, but that cannot be written down (%s): if this service starts again while node %d is dead, it waits for a person instead of taking over", n.ID, n.PeerID, n.keepErr, n.PeerID)
 	}
+	if n.keepErr != "" && n.Memory.Stale() { // whatever the role is
+		return fmt.Sprintf("node %d cannot write down that the two nodes have to hear each other again on both paths (%s), and the old record can not be deleted either. %s. So do not restart osbc-ha while node %d may run, or this node could believe the old record and power the healthy node off. Repair the disk first (is it full, or read-only?). %s", n.ID, n.keepErr, n.Memory.Why(), n.PeerID, n.byHand())
+	}
 	if !settled || (!seen && n.role == Active) {
 		return ""
+	}
+	if n.peerMoves {
+		return fmt.Sprintf("node %d says that it starts again on other addresses, or has just done so: until it has, and the two nodes hear each other on both paths, no node powers the other off or takes over by itself. That takes some seconds. If it lasts, look at the journal of osbc-ha on node %d, and restart osbc-ha on node %d. %s", n.PeerID, n.PeerID, n.PeerID, n.byHand())
 	}
 	why := "they have not heard each other on both paths since this service started"
 	if n.Memory != nil {

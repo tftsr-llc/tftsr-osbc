@@ -54,7 +54,7 @@ const (
 	// older version (which sets neither) is "not known" and not "not quiesced". Both are under the MAC.
 	flagQuiesced     = 32
 	flagQuiesceKnown = 64
-	// flagMoves says that the node ends and starts again on other addresses of the paths (an older version neither says nor knows it).
+	// flagMoves says that the node ends and starts again on other addresses of the paths, or has just started on others (an older version neither says nor knows it).
 	flagMoves = 128
 )
 
@@ -114,13 +114,14 @@ type Tracker struct {
 	epoch     uint64
 	dead      time.Duration
 	seq       uint64 // the last sent
-	lostSeq   uint64 // the first sequence number sent after the loss of the gateway (0: none)
+	lostSeq   uint64 // the first sequence number sent after the last change of the gateway (0: none)
 	peerEpoch uint64
 	proven    bool // peerEpoch was proved by a heartbeat that echoed this process
 	ring      []sent
 	paths     [2]lastHeard
 	news      newest
 	conflicts int
+	byes      uint64
 	provedAt  time.Time // when a heartbeat of the epoch held last proved a round trip (arrival)
 	clock     time.Time // the latest time given: a clock that goes back is not believed
 	sign      sign
@@ -144,6 +145,14 @@ func (t *Tracker) LastSign() time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.sign.at
+}
+
+// Goodbyes counts the heartbeats in which the peer said that it runs, or will run, on other addresses. A step can take most of a minute (a fence), and the peer may have
+// said it and gone on meanwhile.
+func (t *Tracker) Goodbyes() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.byes
 }
 
 // clamp keeps the times the tracker uses from going back: a heartbeat proved at a time is not made alive again by a clock that stepped back. The caller gives
@@ -239,8 +248,9 @@ func (t *Tracker) BuildFor(p Path, s State, now time.Time) []byte {
 	return append(b, t.mac(b)...)
 }
 
-// GatewayLost tells the tracker that this node has just lost the gateway: a report of the peer is fresh only once the peer has heard a heartbeat sent after it.
-func (t *Tracker) GatewayLost() {
+// GatewayChanged tells the tracker that this node has just lost the gateway, or has it back: a report of the peer is fresh only once the peer has heard a heartbeat
+// sent after that. What the peer said before, it said without knowing it, and may act on it itself.
+func (t *Tracker) GatewayChanged() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.lostSeq = t.seq + 1
@@ -317,6 +327,9 @@ func (t *Tracker) Receive(p Path, b []byte, now time.Time) error {
 		// delayed on the way does not live longer than the dead time after it was made
 		sp.at, sp.live = sentAt, true
 		t.provedAt = now // a lower epoch is refused for a dead time after the last proved heartbeat ARRIVED: a recording cannot be dated before it
+	}
+	if flags&flagMoves != 0 && t.proven {
+		t.byes++
 	}
 	if !t.news.have || seq > t.news.seq {
 		t.news = newest{have: true, epoch: epoch, seq: seq, echoEpoch: echoEpoch, echoSeq: echoSeq,

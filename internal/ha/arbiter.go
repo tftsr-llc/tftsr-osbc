@@ -63,7 +63,7 @@ type Peer struct {
 	Quiesced         bool // it says an operator has quiesced it ...
 	QuiescedKnown    bool // ... and whether the heartbeat said so at all (an older version does not: that is not "not quiesced")
 	Moves            bool // it says that it ends and starts again on other addresses of the paths: it will be silent here and may be healthy
-	Fresh            bool // the heartbeat was sent after this node last lost the gateway (the caller echoes a probe sequence number)
+	Fresh            bool // the heartbeat was sent after the peer heard of the last change of this node's gateway (the caller echoes a probe sequence number)
 }
 
 // Input is everything the decision depends on.
@@ -177,8 +177,10 @@ func Decide(in Input) Action {
 	}
 	if seen {
 		// Nobody is active (both started): the node that reaches the gateway takes over, and if both do, the lower id. An active or taking-over peer, or one whose
-		// role is not understood, is left alone: a node that comes back never takes the address from an active peer.
-		if in.Peer.Role == Standby && ((in.ID < in.PeerID && !in.HoldDown) || in.Peer.HandedOver || in.Peer.GatewayKnown && !in.Peer.Gateway) {
+		// role is not understood, is left alone: a node that comes back never takes the address from an active peer. But for a hand-over, the peer must have said so
+		// after it heard that this node has its gateway (Fresh): when both paths go in the moment in which both gateways come back, each would otherwise take the
+		// role over a peer that it last heard as a standby without a gateway.
+		if in.Peer.Role == Standby && (in.Peer.HandedOver || in.Peer.Fresh && (in.ID < in.PeerID && !in.HoldDown || in.Peer.GatewayKnown && !in.Peer.Gateway)) {
 			return Promote
 		}
 		return Stay

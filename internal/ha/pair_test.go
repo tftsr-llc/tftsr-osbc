@@ -205,7 +205,6 @@ func TestAPairStatusThatIsNotRightIsRefused(t *testing.T) {
 		t.Fatalf("the good one: %v", err)
 	}
 	for name, pair := range map[string]string{
-		"an unknown field":                    `{"quiesced":false,` + okPeer + `,` + idle + `,"x":1}`,
 		"a role of nothing":                   `{"quiesced":false,"peer":{"role":"king","quiesced":"no","paths":[]},` + idle + `}`,
 		"quiesced maybe":                      `{"quiesced":false,"peer":{"role":"standby","quiesced":"maybe","paths":[]},` + idle + `}`,
 		"three paths":                         `{"quiesced":false,"peer":{"role":"standby","quiesced":"no","paths":[{"name":"link","up":true},{"name":"second","up":true},{"name":"link","up":true}]},` + idle + `}`,

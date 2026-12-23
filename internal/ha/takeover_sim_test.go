@@ -30,7 +30,6 @@ type world struct {
 	log    []string
 	wrong  bool // a person said that a node that runs is powered off, and the pair has not healed since
 	chose  bool // a node took over because its site chose to when the fence fails ("promote"), and the pair has not healed since
-	raced  bool // a node took the role from a peer that it last heard as a standby, in the dead time after the last path went, and the pair has not healed since
 	calm   time.Duration
 	healed int // how often a pair that this happened to was one again
 	both   time.Duration
@@ -65,6 +64,7 @@ type worldNode struct {
 	addr   [2]int        // the addresses of the two paths in its settings: the nodes hear each other on a path when they have the same
 	runs   [2]int        // the ones its service runs on
 	knows  [2]bool       // on which paths it has heard the other since the addresses were changed, here or there: the truth, kept by the test
+	with   time.Duration // for how long it has heard the other one since that one last started: it knows by then what that one runs on
 	leaves time.Time     // when a service that is ending is gone, and starts again
 }
 
@@ -175,7 +175,7 @@ func (x *worldNode) boot() {
 	for p := range x.addr {
 		x.knows[p] = x.knows[p] && x.addr[p] == x.runs[p]
 	}
-	x.runs = x.addr
+	x.runs, x.other().with = x.addr, 0
 	w.epoch++
 	tr, err := NewTracker(x.id, worldKey(x.key), w.epoch, 3*time.Second)
 	must(w.t, err)
@@ -229,6 +229,9 @@ func (x *worldNode) powerOffOther(ctx context.Context) error {
 	}
 	if err := beforePowerOff(ctx); err != nil {
 		return err
+	}
+	if o.on && o.runs != x.runs && x.with >= 4*time.Second {
+		x.w.fail("node %d powers off a healthy peer that runs on other addresses, and had the time to learn that", x.id)
 	}
 	if s.dead {
 		return errors.New("this process has ended")
@@ -296,6 +299,9 @@ func (w *world) beat() {
 			} else {
 				x.knows = [2]bool{x.knows[0] || p.OnLink, x.knows[1] || p.OnSecond}
 			}
+			if o := x.other(); o.on && (w.arrives(PathLink, x) && w.arrives(PathLink, o) || w.arrives(PathSecond, x) && w.arrives(PathSecond, o)) {
+				x.with += worldBeat
+			}
 		}
 	}
 }
@@ -329,10 +335,6 @@ func (w *world) tick() {
 						w.fail("node %d takes over on the word of a person although the controller says that node %d is on", x.id, x.other().id)
 					}
 				}
-				// A known limit of the rules, older than the record: within the dead time what a peer said last still counts, and both can act on it.
-				if is == Active && strings.Contains(x.n.failoverText, "takes the role") && x.other().on && !w.arrives(PathLink, x.other()) && !w.arrives(PathSecond, x.other()) {
-					w.raced = true
-				}
 				if is == Active && strings.Contains(x.n.failoverText, "the site chose") {
 					if w.chose = true; x.policy != PromoteOnFenceFailure {
 						w.fail("node %d takes over without a confirmation, and nobody chose that", x.id)
@@ -349,7 +351,7 @@ func (w *world) tick() {
 	} else {
 		w.both = 0
 	}
-	if w.both > 1500*time.Millisecond && !w.wrong && !w.chose && !w.raced {
+	if w.both > 1500*time.Millisecond && !w.wrong && !w.chose {
 		w.fail("two active nodes, and nobody said anything wrong")
 	}
 }
@@ -362,8 +364,8 @@ func (w *world) heals() {
 		w.calm = 0
 		return
 	}
-	if w.calm += worldTick; w.calm >= 2*time.Second && (w.wrong || w.chose || w.raced) {
-		w.wrong, w.chose, w.raced = false, false, false
+	if w.calm += worldTick; w.calm >= 2*time.Second && (w.wrong || w.chose) {
+		w.wrong, w.chose = false, false
 		w.healed++
 	}
 }

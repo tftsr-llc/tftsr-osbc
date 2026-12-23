@@ -15,7 +15,7 @@ import (
 // Peers is what the node knows of its peer (the heartbeat tracker): what it says and whether it is heard, and a way to tell the tracker that the gateway was lost.
 type Peers interface {
 	Peer(now time.Time) Peer
-	GatewayLost()
+	GatewayChanged()
 }
 
 // Addresses is the holder of the virtual addresses.
@@ -77,6 +77,9 @@ type Node struct {
 	formed       bool          // the two nodes have heard each other on both paths as they are now, in this process or an earlier one (Memory)
 	heardOn      [2]bool       // on which paths, in this process
 	leaving      bool          // the service ends, and starts again on other addresses (set by Service, before Stop)
+	moved        bool          // it started on addresses that are not proven, and says so until the peer has heard it: a crash leaves no time for a goodbye
+	byes         uint64        // how often the peer had said that it goes to other addresses, when that was last looked at
+	peerMoves    bool          // it says so now
 	wasActive    bool          // Recent, as it was at the start
 	fenceTakes   time.Duration // the most the fence of the other node takes (fenceTotalTime)
 	noteAt       time.Time     // the note that this node is active is written again after this ...
@@ -169,6 +172,7 @@ func (n *Node) Start(ctx context.Context) error {
 	n.start, n.role, n.gw, n.started = n.Now(), Standby, true, true
 	n.lastHeld = n.start
 	n.formed = n.Memory != nil && n.Memory.Formed()
+	n.moved = n.Memory != nil && n.Memory.Proved() != [2]bool{true, true}
 	n.sayUnproven()
 	n.wasActive, n.fenceTakes = n.Recent != nil && n.Recent.WasActive(), fenceTotalTime
 	if why := n.waitText(n.start); why != "" {
@@ -192,7 +196,7 @@ func (n *Node) publish(role Role, ready bool) {
 	}
 	// a quiesced standby says it will not take the role (the peer then takes it: a restarted peer with the higher id would otherwise wait for it for ever)
 	n.pub = State{Role: role, Term: n.term, Gateway: n.gw, Ready: ready, HandedOver: n.handedOver || (role == Standby && n.q), Quiesced: n.q,
-		Moves: n.leaving && role != Active} // one that still has its addresses does not say so: its peer has to power it off
+		Moves: n.moved || n.leaving && role != Active} // one that ends and still has its virtual addresses does not say so: its peer has to power it off
 	n.mu.Unlock()
 }
 
@@ -318,6 +322,9 @@ func (n *Node) look(now time.Time) (Peer, bool) {
 		}
 	}
 	n.remember(now, p)
+	if n.moved && seen && now.Sub(n.seenSince) >= max(time.Second, n.Dead/2) { // the peer hears this node, and has looked at least twice: a dead time has five heartbeats
+		n.moved = false
+	}
 	n.checkTakeover(now, seen)
 	return p, seen
 }
@@ -434,9 +441,7 @@ func (n *Node) probeGateway(ctx context.Context) error {
 	}
 	n.countGateway(n.Now(), gw)
 	if gw != n.gw { // the probe may take a while: the time is read after it
-		if !gw {
-			n.Peers.GatewayLost()
-		}
+		n.Peers.GatewayChanged()
 		n.gw = gw
 		if !gw {
 			n.gwLostAt = n.Now()
