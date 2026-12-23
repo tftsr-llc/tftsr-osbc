@@ -120,6 +120,7 @@ var Catalogue = []Def{
 	{"snmp.status.unknown", Minor, "The status of the SNMPv3 agent is missing or not current: it may not be running, and a monitoring system gets no answer"},
 	{"snmp.address.unavailable", Minor, "The SNMPv3 agent cannot listen on a management address of this node"},
 	{"snmp.users.missing", Minor, "A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it"},
+	{"snmp.setup.failed", Minor, "The SNMPv3 agent could not be set up with the configuration and the passwords of this SBC: a change is not in effect for it"},
 	{"snmp.auth.failed", Warning, "The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption"},
 	{"cdr.write.failing", Major, "The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes"},
 	{"cdr.records.lost", Major, "Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record"},

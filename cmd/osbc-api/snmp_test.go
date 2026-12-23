@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
@@ -68,5 +70,60 @@ func TestTheStateIsWrittenOnlyWhileTheAgentIsConfigured(t *testing.T) {
 	<-done
 	if said.Load() != 1 {
 		t.Errorf("the failure is said %d times", said.Load())
+	}
+}
+
+// Whether there is an agent comes from what runs, not from a file that an agent of an earlier configuration left; and a file that is old or missing is an error.
+func TestTheStatusOfTheAgentIsThatOfTheRunningConfiguration(t *testing.T) {
+	cs, err := cfgstore.Open(filepath.Join(t.TempDir(), "config"), nopApplier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	path := filepath.Join(t.TempDir(), "status.json")
+	write := func(at time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, fmt.Appendf(nil, `{"version":1,"time":%q,"listening":[],"engine_id":"","boots":1,"answered":7,"refused":0,"bad_auth":0,"limited":0,"dropped":0}`, at.Format(time.RFC3339Nano)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(snmp *config.SNMP) {
+		t.Helper()
+		c := config.Config{Listen: config.Listen{Address: "192.0.2.10", UDPPort: 5060}, RTPEngine: config.RTPEngine{Socket: "udp:127.0.0.1:22222", MediaAddresses: []string{"192.0.2.10"}},
+			Interfaces: []config.Interface{{Name: "eno1", Kind: "ethernet", Role: "management", Addresses: []string{"10.0.0.5/24"}, AllowedSources: []string{"10.0.0.0/24"}},
+				{Name: "eno2", Kind: "ethernet", Role: "service", Addresses: []string{"192.0.2.10/24"}, Gateway: "192.0.2.1", DefaultRoute: true}},
+			Trunks: []config.Trunk{{Name: "a", Host: "203.0.113.5", Port: 5060, Transport: "udp"}}, Routes: []config.Route{{Name: "r", Prefix: "1", Trunk: "a"}}, SNMP: snmp}
+		rev, err := cs.SetCandidate("alice", cs.CandidateRevision(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.Commit("alice", rev, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get, revision := snmpStatus(cs, path), snmpRevision(cs)
+	write(time.Now())
+	if _, on, err := get(); on || err != nil || revision() != "" {
+		t.Errorf("nothing runs: %v %v %q", on, err, revision())
+	}
+	commit(nil)
+	first := revision()
+	if _, on, err := get(); on || err != nil || first == "" {
+		t.Errorf("no section: %v %v %q", on, err, first)
+	}
+	commit(&config.SNMP{AllowedSources: []string{"10.0.0.9"}, Users: []config.SNMPUser{{Name: "nms", AuthPasswordFile: config.SNMPKeyDir + "a.secret", PrivPasswordFile: config.SNMPKeyDir + "p.secret"}}})
+	if revision() == first {
+		t.Error("another configuration has the same revision")
+	}
+	if st, on, err := get(); !on || err != nil || st.Answered != 7 {
+		t.Errorf("%+v %v %v", st, on, err)
+	}
+	write(time.Now().Add(-time.Hour))
+	if _, on, err := get(); !on || err == nil {
+		t.Errorf("an old status: %v %v", on, err)
+	}
+	_ = os.Remove(path)
+	if _, on, err := get(); !on || err == nil {
+		t.Errorf("no status: %v %v", on, err)
 	}
 }

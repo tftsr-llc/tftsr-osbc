@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"time"
 
@@ -21,6 +22,16 @@ func snmpStatus(cs *cfgstore.Store, path string) func() (snmpagent.Status, bool,
 		}
 		st, err := snmpagent.ReadStatus(path, time.Now())
 		return st, true, err
+	}
+}
+
+// snmpRevision tells one running configuration from another: the newest version of the history is the one that runs.
+func snmpRevision(cs *cfgstore.Store) func() string {
+	return func() string {
+		if v := cs.Versions(); len(v) > 0 {
+			return fmt.Sprintf("%d %s", v[0].N, v[0].Digest)
+		}
+		return ""
 	}
 }
 

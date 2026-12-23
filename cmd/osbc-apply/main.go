@@ -49,6 +49,7 @@ func main() {
 		ap.Network = hostnet.NewManager(root, hostnet.DefaultStateDir)
 		ap.Entitlements = entitlements(licenseFile, vendor, license.HostID, time.Now, log, (&license.ClockGuard{Dir: license.DefaultClockDir, Synced: license.DefaultSynced}).Check)
 		ap.Runtime = runtimeFor(root, log)
+		ap.SNMPPasswords = func(c config.Config) map[string]string { return snmpPasswords(root, c, log) }
 		ap.AfterApply = func(c config.Config, rt render.Runtime) {
 			srcs := crlSources(c)
 			rendered := renderedLists(srcs, rt.CRLKept)
@@ -135,6 +136,14 @@ func (l *limiter) Apply(c config.Config) error {
 		_ = os.WriteFile(l.file, []byte(l.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	}
 	return err
+}
+
+// ApplySNMP is not limited: it restarts the agent and no service of the calls.
+func (l *limiter) ApplySNMP(c config.Config) error {
+	if a, ok := l.inner.(applyspool.SNMPApplier); ok {
+		return a.ApplySNMP(c)
+	}
+	return errors.New("this host cannot set up the SNMPv3 agent alone")
 }
 
 // TakeJournalRestartFailed passes on what the applier says of journald.

@@ -5,11 +5,15 @@ package cfgstore
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
 
@@ -60,4 +64,199 @@ func TestTheSNMPAgentIsSetUpAloneAndNeverUndoesAConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRan(t, ran, "firewall", "snmp gone")
+}
+
+// snmpHost is a host with the agent and a capture receiver, whose passwords the test changes.
+type snmpHost struct {
+	*SystemApplier
+	ran   *[]string
+	snmp  map[string]string // the passwords of the agent's user
+	other map[string]string // the password of the capture receiver
+	fail  error             // of the set-up
+}
+
+const captureKey = "/etc/osbc-capture/homer.secret"
+
+func newSNMPHost(t *testing.T) (*snmpHost, config.Config) {
+	t.Helper()
+	h := &snmpHost{ran: &[]string{}, snmp: map[string]string{config.SNMPKeyDir + "a.secret": "auth password", config.SNMPKeyDir + "p.secret": "priv password"}, other: map[string]string{captureKey: "capture-password"}}
+	say := func(what string) func(context.Context) error {
+		return func(context.Context) error { *h.ran = append(*h.ran, what); return nil }
+	}
+	h.SystemApplier = &SystemApplier{Root: t.TempDir(),
+		Runtime:       func(config.Config) render.Runtime { return render.Runtime{SNMPPasswords: h.snmp, CaptureKeys: h.other} },
+		SNMPPasswords: func(config.Config) map[string]string { return h.snmp },
+		Check:         say("check"), Restart: say("kamailio"), Reload: say("reload"), RestartMedia: say("media"), FirewallLoad: say("firewall"), FirewallUnload: say("no firewall"),
+		SNMPSetup: func(context.Context) error { *h.ran = append(*h.ran, "snmp"); return h.fail }}
+	c := snmpCfg()
+	c.Capture = &config.Capture{Feeds: []config.CaptureFeed{{Name: "ops", Type: config.CaptureTypeHEP, Address: "192.0.2.9:9060", Transport: config.CaptureTLS, TLSContext: "cap", SIP: true, Interface: "eno2", AuthKeyFile: captureKey}}}
+	writeTLSPair(t, h.Root, "s.crt", "s.key")
+	c.Listen.TLSPort, c.Listen.TLSContext = 5061, "server"
+	c.TLSContexts = []config.TLSContext{{Name: "cap", CAFile: "/etc/osbc/tls/s.crt"}, {Name: "server", CertificateFile: "/etc/osbc/tls/s.crt", PrivateKeyFile: "/etc/osbc/tls/s.key"}}
+	if err := h.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	*h.ran = nil
+	return h, c
+}
+
+func (h *snmpHost) files(t *testing.T) render.Files {
+	t.Helper()
+	got := render.Files{}
+	err := filepath.WalkDir(h.Root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p) //nolint:gosec // below the test's own root
+		got[strings.TrimPrefix(p, h.Root)] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A password of the agent that is uploaded is taken without a commit. Nothing else that would be rendered differently by now goes live with it (a new password of a
+// capture receiver, a license): that would restart the signalling service and end the calls that are up.
+func TestAPasswordOfTheAgentMakesNothingElseLive(t *testing.T) {
+	h, c := newSNMPHost(t)
+	before := h.files(t)
+	h.other[captureKey] = "new-capture-password"
+	h.snmp[config.SNMPKeyDir+"a.secret"] = "new auth password"
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "snmp")
+	after := h.files(t)
+	const agent = "/etc/osbc-snmp/osbc.json"
+	if !strings.Contains(after[agent], "new auth password") {
+		t.Error("the agent does not get the password")
+	}
+	for _, f := range []string{agent, "/" + snmpMarker} {
+		delete(before, f)
+		delete(after, f)
+	}
+	if !maps.Equal(before, after) {
+		t.Error("another file than the agent's changed")
+	}
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran) // nothing new: the agent is not restarted either
+}
+
+// On a node of a pair that is quiesced nothing is applied, but the agent takes its password: no call depends on it.
+func TestAPasswordOfTheAgentIsTakenOnAQuiescedNode(t *testing.T) {
+	h, c := newSNMPHost(t)
+	if err := deploy.SetMaintenance(h.Root, 503); err != nil {
+		t.Fatal(err)
+	}
+	c.HA = &config.HA{}
+	h.snmp[config.SNMPKeyDir+"a.secret"] = "new auth password"
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "snmp")
+}
+
+// A set-up that failed is made again by whatever comes next, until it succeeds, also when the file is the same by then.
+func TestAFailedSetUpOfTheAgentIsMadeAgain(t *testing.T) {
+	h, c := newSNMPHost(t)
+	h.fail = errors.New("timeout")
+	c.SNMP.Location = "Rack 4"
+	if err := h.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	*h.ran = nil
+	if err := h.ApplySNMP(c); err == nil {
+		t.Error("the failure is not said")
+	}
+	wantRan(t, h.ran, "snmp")
+	if err := h.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "firewall", "snmp")
+	h.fail = nil
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "snmp")
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran)
+	// an upgrade writes the files alone: the set-up is owed
+	c.SNMP.Location = "Rack 5"
+	if err := h.InstallFiles(c); err != nil {
+		t.Fatal(err)
+	}
+	*h.ran = nil
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "snmp")
+	// and the end of the section, which the agent did not take
+	h.fail, c.SNMP = errors.New("timeout"), nil
+	if err := h.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	h.fail, *h.ran = nil, nil
+	if err := h.ApplySNMP(c); err != nil {
+		t.Fatal(err)
+	}
+	wantRan(t, h.ran, "snmp")
+}
+
+// Without a way to read the passwords no file is written: it would be one without users, and the monitoring system would be locked out.
+func TestTheAgentAloneNeedsThePasswords(t *testing.T) {
+	h, c := newSNMPHost(t)
+	before := h.files(t)
+	h.SNMPPasswords = nil
+	if err := h.ApplySNMP(c); err == nil || !maps.Equal(before, h.files(t)) {
+		t.Errorf("%v", err)
+	}
+	wantRan(t, h.ran)
+}
+
+type snmpApplier struct {
+	fakeApplier
+	snmp int
+	err  error
+}
+
+func (a *snmpApplier) ApplySNMP(config.Config) error { a.snmp++; return a.err }
+
+// The store passes the running configuration on when nothing is unfinished, and says whether it did: a commit that waits for its confirmation is no failure.
+func TestTheStoreAppliesTheAgentAlone(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	a := &snmpApplier{}
+	s.applier = a
+	if ok, err := s.ApplySNMP(); ok || err != nil || a.snmp != 0 {
+		t.Errorf("nothing runs: %v %v", ok, err)
+	}
+	mustCommit(t, s, 5060)
+	n := a.count()
+	if ok, err := s.ApplySNMP(); !ok || err != nil || a.snmp != 1 || a.count() != n {
+		t.Errorf("%v %v: %d for the agent, %d applies", ok, err, a.snmp, a.count()-n)
+	}
+	a.err = errors.New("no")
+	if ok, err := s.ApplySNMP(); ok || err == nil {
+		t.Errorf("a failure is not said: %v", err)
+	}
+	a.err = nil
+	rev := mustCandidate(t, s, 5061)
+	if _, err := s.Commit("test", rev, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ApplySNMP(); ok || err != nil || a.snmp != 2 {
+		t.Errorf("while a commit waits: %v %v", ok, err)
+	}
+	s.applier = &fakeApplier{}
+	if err := s.Confirm("test"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ApplySNMP(); ok || err == nil {
+		t.Error("an applier that cannot do it says nothing")
+	}
 }

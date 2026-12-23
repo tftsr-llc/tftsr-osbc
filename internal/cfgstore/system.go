@@ -168,6 +168,8 @@ type SystemApplier struct {
 	// SNMPSetup does the same for the SNMPv3 agent (osbc-snmp-setup.service). No call depends on it, so an agent that cannot be set up does not undo the
 	// configuration: it is logged, and the alarm snmp.status.unknown says it.
 	SNMPSetup func(context.Context) error
+	// SNMPPasswords reads the passwords of the agent's users, for ApplySNMP (nil: it is refused).
+	SNMPPasswords func(config.Config) map[string]string
 
 	journalFailed atomic.Bool
 }
@@ -304,17 +306,13 @@ const journalFile = "journal-retention-days"
 // applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
 // nothing of the signalling, and journald is restarted only once everything else has succeeded.
 func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
-	var journal, snmp bool
+	var journal bool
 	a.journalFailed.Store(false)
-	err := a.applyFiles(c, rt, netPending, reloadOK, &journal, &snmp)
+	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
 	if err == nil {
 		a.enableForBoot(c)
-		if snmp && a.SNMPSetup != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), snmpSetupTimeout)
-			if serr := a.SNMPSetup(ctx); serr != nil {
-				log.Printf("cfgstore: the SNMPv3 agent was not set up (osbc-snmp-setup.service): %v", serr)
-			}
-			cancel()
+		if serr := a.setUpSNMP(); serr != nil {
+			log.Printf("cfgstore: %v", serr) // the management service asks for it again (ApplySNMP)
 		}
 	}
 	if err != nil || a.RestartJournal == nil {
@@ -408,8 +406,8 @@ func (a *SystemApplier) InstallFiles(c config.Config) error {
 	return nil
 }
 
-// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed, snmp when the file of the SNMPv3 agent was.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal, snmp *bool) error {
+// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
 	files, err := a.files(c, rt)
 	if err != nil {
 		return err
@@ -454,9 +452,8 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 		*journal = true
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
-	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded
+	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded (setUpSNMP)
 	if i := slices.Index(changed, render.SNMPConfigFile); i >= 0 {
-		*snmp = true
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.

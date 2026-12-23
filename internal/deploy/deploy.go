@@ -404,6 +404,35 @@ func Install(root string, files render.Files) ([]string, error) {
 	return changed, nil
 }
 
+// InstallOne writes one generated file where Install would, and leaves every other alone. It says whether the file changed. Only a file that a file set may lack can be
+// installed like this: the others belong together.
+func InstallOne(root, name, content string) (bool, error) {
+	t, ok := targets[name]
+	if !ok || !t.optional || t.keep || t.once {
+		return false, fmt.Errorf("deploy: %q is not a file that is installed alone", name)
+	}
+	if root == "" {
+		return false, errors.New("deploy: no root directory")
+	}
+	if _, err := ensureDirs(root, filepath.ToSlash(filepath.Dir(t.path))); err != nil {
+		return false, err
+	}
+	dest := filepath.Join(root, t.path)
+	if same(root, dest, name, content) {
+		return false, nil
+	}
+	tmp, err := writeTemp(root, filepath.Dir(dest), name, content)
+	if err != nil {
+		return false, err
+	}
+	if err := rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return false, fmt.Errorf("deploy: %w", err)
+	}
+	syncDir(filepath.Dir(dest))
+	return true, nil
+}
+
 // keptBackup refuses to go on when a backup of dest from an earlier run is still there and is not simply a
 // second name for the installed file: an earlier rollback that could not restore it left it as the only copy
 // of the older file, and this run would delete it.

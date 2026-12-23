@@ -230,6 +230,10 @@ type Deps struct {
 	OCSPCerts   func() []string
 	OCSPInstall func() (ocsp.InstallStatusDoc, error)
 	Reapply     func(reason string) (bool, error)
+	// SNMPApply sets up the SNMPv3 agent alone from the running configuration and the password files (false with no error: not now, a change is unfinished), and
+	// SNMPRevision tells one running configuration from another.
+	SNMPApply    func() (bool, error)
+	SNMPRevision func() string
 	// Alarms, when set, is the alarm engine: the alarms routes list and acknowledge its alarms.
 	Alarms *alarm.Engine
 	// CertLacks, when set, gives the management address of the pair when the certificate in use does not name it, and "" otherwise: the alarm tls.cert.name.
@@ -368,21 +372,21 @@ type Server struct {
 
 	inflight sync.WaitGroup
 
-	mu        sync.Mutex
-	pre       budget // refusals before authentication
-	logins    budget // failed logins
-	authed    budget // refusals and failures of authenticated callers
-	reads     budget // audited reads that succeeded
-	exports   budget // audited exports of the configuration that succeeded
-	lastCall  map[string]time.Time
-	writes    map[string]*bucket // the changes each authenticated caller may still make
-	started   time.Time          // when this server was made: the start of the counters of the OTLP metrics
-	sig       sigTracker
-	i3        i3Run
-	msrpAl    msrpRun
-	siprecAl  siprecRun
-	snmpAl    snmpRun
-	snmpFiles snmpFiles
+	mu       sync.Mutex
+	pre      budget // refusals before authentication
+	logins   budget // failed logins
+	authed   budget // refusals and failures of authenticated callers
+	reads    budget // audited reads that succeeded
+	exports  budget // audited exports of the configuration that succeeded
+	lastCall map[string]time.Time
+	writes   map[string]*bucket // the changes each authenticated caller may still make
+	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
+	sig      sigTracker
+	i3       i3Run
+	msrpAl   msrpRun
+	siprecAl siprecRun
+	snmpAl   snmpRun
+	snmpTake snmpTake
 	// snmpLast is when each trunk was last found up, for the state of the SNMPv3 agent (used by its publisher alone).
 	snmpLast map[string]time.Time
 	cdrAl    cdrRun

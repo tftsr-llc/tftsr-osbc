@@ -4163,7 +4163,7 @@ func KamailioWith(c config.Config, ent license.Entitlements, rt Runtime) (Files,
 		files[I3ConfigFile] = sc
 	}
 	if c.SNMP != nil {
-		sc, err := snmpAgentConfig(c, rt)
+		sc, err := SNMPAgent(c, rt.SNMPPasswords)
 		if err != nil {
 			return nil, err
 		}

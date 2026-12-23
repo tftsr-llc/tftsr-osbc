@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
@@ -37,3 +39,36 @@ func TestSNMPPasswordsAreReadAndLeftOutWhenTheyCannotBe(t *testing.T) {
 		t.Error("no section, no passwords")
 	}
 }
+
+type snmpOnly struct {
+	applies, snmp int
+	err           error
+}
+
+func (a *snmpOnly) Apply(config.Config) error     { a.applies++; return a.err }
+func (a *snmpOnly) ApplySNMP(config.Config) error { a.snmp++; return a.err }
+
+// The agent alone restarts no service of the calls: it neither waits for the interval between two applies nor starts it.
+func TestTheAgentAloneIsNotLimited(t *testing.T) {
+	in := &snmpOnly{}
+	now := time.Unix(1000, 0)
+	l := &limiter{inner: in, file: filepath.Join(t.TempDir(), "last"), min: time.Minute, now: func() time.Time { return now }}
+	if err := errors.Join(l.ApplySNMP(config.Config{}), l.Apply(config.Config{}), l.ApplySNMP(config.Config{})); err != nil {
+		t.Fatal(err)
+	}
+	if in.applies != 1 || in.snmp != 2 {
+		t.Errorf("%+v", in)
+	}
+	in.err = errors.New("no")
+	if l.ApplySNMP(config.Config{}) == nil {
+		t.Error("a failure is not said")
+	}
+	l.inner = failApplier{}
+	if l.ApplySNMP(config.Config{}) == nil {
+		t.Error("an applier that cannot do it says nothing")
+	}
+}
+
+type failApplier struct{}
+
+func (failApplier) Apply(config.Config) error { return nil }

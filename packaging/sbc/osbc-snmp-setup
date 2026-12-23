@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes the SNMPv3 agent what its installed configuration says (docs/MONITORING.md), run by osbc-snmp-setup.service after the apply helper has written
-# /etc/osbc-snmp. With a configuration: it is checked by the agent itself, which is then restarted and must stay up. Without one: the agent is stopped.
+# /etc/osbc-snmp. With a configuration: it is checked by the agent itself, which is then restarted and must stay up; one that is refused
+# stops the agent. Without one: the agent is stopped.
 set -eu
 bin=${OSBC_SNMP_BIN:-/usr/sbin/osbc-snmp}
 conf=${OSBC_SNMP_CONFIG:-/etc/osbc-snmp/osbc.json}
@@ -10,7 +11,11 @@ if [ ! -f "$conf" ]; then
     systemctl stop osbc-snmp.service
     exit 0
 fi
-"$bin" check -config "$conf"
+if ! "$bin" check -config "$conf"; then
+    # one that runs would go on with the old users and passwords, and look well
+    systemctl stop osbc-snmp.service
+    exit 1
+fi
 systemctl restart osbc-snmp.service
 # Type=simple: the restart returns when the process has started, not when it serves. One that cannot exits at once
 sleep "$settle"

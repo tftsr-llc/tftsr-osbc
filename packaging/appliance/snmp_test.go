@@ -124,7 +124,8 @@ func TestTheSNMPSetupScript(t *testing.T) {
 	if got, err := run(); err != nil || got != check+"systemctl restart osbc-snmp.service\nsystemctl is-active --quiet osbc-snmp.service\n" {
 		t.Errorf("%q %v", got, err)
 	}
-	if got, err := run("FAIL=1"); err == nil || got != check {
+	// an agent that goes on with the old users and passwords, and a status that is current, would hide that the new ones are not in effect
+	if got, err := run("FAIL=1"); err == nil || got != check+"systemctl stop osbc-snmp.service\n" {
 		t.Errorf("a configuration the agent refuses: %q %v", got, err)
 	}
 	if _, err := run("DOWN=1"); err == nil {

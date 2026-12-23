@@ -183,7 +183,7 @@ func (s *Server) filesPut(c *Call) (any, error) {
 		c.Note("size", itoa(len(raw)))
 	}
 	if area == filesweb.AreaSNMP && s.deps.FileInUse != nil && s.deps.FileInUse(fileAreaDirs[area]+"/"+name) {
-		s.snmpFiles.uploaded(s.deps.Now())
+		s.snmpTake.uploaded(s.deps.Now())
 	}
 	if res.Held {
 		c.Note("waits_for", strings.Join(res.WaitsFor, ","))

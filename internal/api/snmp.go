@@ -5,6 +5,7 @@ package api
 import (
 	"cmp"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -50,60 +51,111 @@ func snmpPlain(s string) string {
 	return "the reason the agent gives cannot be shown"
 }
 
-// The agent gets the passwords when the configuration is made live. A password file that is uploaded later is taken without a commit: the running configuration is made
-// live again as it is, which restarts the agent alone. Both files of a user are usually uploaded one after the other, so it waits a little.
+// The agent gets the passwords when the configuration is made live. A password file that is uploaded later is taken without a commit: the agent alone is set up again.
+// Both files of a user are usually uploaded one after the other, so it waits a little. The same makes up for a set-up that failed or was missed: it is asked for when
+// this service starts and when another configuration runs, and does nothing when nothing is owed. It never gives up.
 const (
 	snmpFilesWait  = 15 * time.Second
-	snmpFilesTries = 10
+	snmpRetryEvery = 30 * time.Second // after a failure; twice as long after each other one
+	snmpRetryMax   = 30 * time.Minute
+	snmpSetupMany  = 3 // failures in a row that are an alarm
 )
 
-type snmpFiles struct {
-	mu     sync.Mutex
-	at     time.Time // the last upload that is not taken yet; zero when there is none
-	tries  int
-	flying bool
+type snmpTake struct {
+	mu       sync.Mutex
+	seen     bool // the agent was configured at the last look
+	revision string
+	want     bool
+	asked    int // how often it was asked for: one that comes while an attempt runs is not done by it
+	next     time.Time
+	flying   bool
+	fails    int
+	reason   string
 }
 
-func (f *snmpFiles) uploaded(now time.Time) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.at, f.tries = now, 0
+func (f *snmpTake) ask(at time.Time) {
+	f.want, f.next = true, at
+	f.asked++
 }
 
-// due says whether an attempt is to be made now, and marks it as running.
-func (f *snmpFiles) due(now time.Time) (time.Time, bool) {
+func (f *snmpTake) uploaded(now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.at.IsZero() || f.flying || now.Sub(f.at) < snmpFilesWait || f.tries >= snmpFilesTries {
-		return time.Time{}, false
+	f.ask(now.Add(snmpFilesWait))
+}
+
+// due notes what runs now, and says whether an attempt is to be made; it is then marked as running. asked goes to tried.
+func (f *snmpTake) due(now time.Time, configured bool, revision string) (asked int, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if (configured || f.seen) && (configured != f.seen || revision != f.revision) {
+		f.ask(now)
+	}
+	f.seen, f.revision = configured, revision
+	if !f.want || f.flying || now.Before(f.next) {
+		return 0, false
 	}
 	f.flying = true
-	f.tries++
-	return f.at, true
+	return f.asked, true
 }
 
-// tried notes an attempt for the uploads until at: one that did nothing (a commit was in the way) or failed is made again at the next look.
-func (f *snmpFiles) tried(at time.Time, done bool) {
+// tried notes an attempt. One that did nothing, because a change is unfinished or waits for its confirmation, is no failure: it is made again at the next look.
+func (f *snmpTake) tried(now time.Time, asked int, done bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.flying = false
-	if done && f.at.Equal(at) {
-		f.at = time.Time{}
+	switch {
+	case err != nil:
+		f.fails++
+		f.reason = err.Error()
+		if f.asked == asked {
+			wait := snmpRetryMax
+			if n := f.fails - 1; n < 10 {
+				wait = min(snmpRetryEvery<<n, snmpRetryMax)
+			}
+			f.next = now.Add(wait)
+		}
+	case done:
+		f.fails = 0
+		f.want = f.asked != asked
 	}
 }
 
-func (s *Server) takeSNMPFiles() {
-	if s.deps.Reapply == nil {
+// takeSNMP sets up the agent when that is owed, in the background: it takes seconds, and the alarms must not wait for it.
+func (s *Server) takeSNMP(configured bool) {
+	if s.deps.SNMPApply == nil || s.deps.SNMPRevision == nil {
 		return
 	}
-	at, ok := s.snmpFiles.due(s.deps.Now())
+	asked, ok := s.snmpTake.due(s.deps.Now(), configured, s.deps.SNMPRevision())
 	if !ok {
 		return
 	}
+	s.bg.Add(1)
 	go func() {
-		done, err := s.deps.Reapply("a password file of the SNMPv3 agent was uploaded")
-		s.snmpFiles.tried(at, done && err == nil)
+		defer s.bg.Done()
+		done, err := false, error(nil)
+		defer func() {
+			if r := recover(); r != nil { // an applier that breaks must not take the service down with it, or leave the attempt marked as running
+				err = errors.New("the set-up broke")
+			}
+			if err != nil {
+				s.deps.Logf("api: the SNMPv3 agent was not set up: %v", err)
+			}
+			s.snmpTake.tried(s.deps.Now(), asked, done, err)
+		}()
+		done, err = s.deps.SNMPApply()
 	}()
+}
+
+// conditions is the alarm of a set-up that goes on failing. It does not need the agent to be configured: one that cannot be stopped is one too.
+func (f *snmpTake) conditions() ([]alarm.Condition, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	managed := []string{"snmp.setup.failed"}
+	if f.fails < snmpSetupMany {
+		return nil, managed
+	}
+	return []alarm.Condition{{ID: "snmp.setup.failed", Detail: "the SNMPv3 agent is not set up with what this SBC runs: " + snmpPlain(f.reason)}}, managed
 }
 
 func (r *snmpRun) conditions(now time.Time, st snmpagent.Status, err error) ([]alarm.Condition, []string) {
@@ -133,12 +185,14 @@ func (r *snmpRun) conditions(now time.Time, st snmpagent.Status, err error) ([]a
 
 func (s *Server) snmpConditions() ([]alarm.Condition, []string) {
 	st, configured, err := s.deps.SNMP()
+	s.takeSNMP(configured)
+	conds, managed := s.snmpTake.conditions()
 	if !configured {
 		s.snmpAl = snmpRun{}
-		return nil, snmpIDs
+		return conds, append(managed, snmpIDs...)
 	}
-	s.takeSNMPFiles()
-	return s.snmpAl.conditions(s.deps.Now(), st, err)
+	c, m := s.snmpAl.conditions(s.deps.Now(), st, err)
+	return append(conds, c...), append(managed, m...)
 }
 
 // snmpMetrics adds the metrics of the agent, only on a host configured for it.
