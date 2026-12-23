@@ -2034,3 +2034,8 @@ export function freezeNote(st) {
   if (!st.lifted_until) return null;
   return { frozen: false, text: `${plain(st.lifted_by, 64) || 'An administrator'} lifted the freeze until ${formatTime(st.lifted_until)}: ${why}. A change made now can be lost if the upgrade is undone.` };
 }
+
+// ---- What the answer of a commit or a rollback says beside the version: the configuration is live, and something is left to do.
+export function commitWarning(body) {
+  return body && typeof body === 'object' && typeof body.warning === 'string' && body.warning ? `Version ${Number(body.version && body.version.n) || ''} is live. ${plain(body.warning, 1000)}` : '';
+}

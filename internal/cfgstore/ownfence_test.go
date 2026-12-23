@@ -98,6 +98,8 @@ func TestACommitOfAFenceOfTheNodeItselfIsRefused(t *testing.T) {
 func TestTheUUIDIsAskedForAChangeOfTheFenceOnlyAndWithTheStoreOpen(t *testing.T) {
 	s, _, _ := ownFenceStore(t)
 	asked := 0
+	ownUUIDWait = 50 * time.Millisecond
+	t.Cleanup(func() { ownUUIDWait = 3 * time.Second })
 	s.SetOwnUUID(func() (string, error) {
 		asked++
 		if !s.mu.TryLock() {
@@ -111,6 +113,85 @@ func TestTheUUIDIsAskedForAChangeOfTheFenceOnlyAndWithTheStoreOpen(t *testing.T)
 		if _, err := commitCfg(t, s, c, 0); err != nil || asked != 1 {
 			t.Fatalf("%d: %v, asked %d", i, err, asked)
 		}
+	}
+}
+
+// Two cloned machines with one UUID whose fence works by the number of the VM: what is behind the same machine can be changed, another machine or type cannot.
+func TestAFenceOfTheSameMachineCanBeChanged(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(f *config.HAFence)
+		refuse bool
+	}{
+		"the address of the controller": {func(f *config.HAFence) { f.Address, f.Port = "10.0.0.10", 8007 }, false},
+		"the user and the file":         {func(f *config.HAFence) { f.User, f.CredentialsFile = "x@pve!y", "/etc/osbc-ha/other.cred" }, false},
+		"another VM":                    {func(f *config.HAFence) { f.VMID = 103 }, true},
+		"another type":                  {func(f *config.HAFence) { *f = *ipmiFence(ownUUID) }, true},
+	} {
+		s, _, _ := ownFenceStore(t)
+		if _, err := commitCfg(t, s, withFence(pveFence(ownUUID), 5060), 0); err != nil {
+			t.Fatal(err)
+		}
+		s.SetOwnUUID(says(ownUUID))
+		f := pveFence(ownUUID)
+		c.change(f)
+		if _, err := commitCfg(t, s, withFence(f, 5060), 0); errors.Is(err, ErrInvalid) != c.refuse || !c.refuse && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A person hears that the check could not be made, in the answer of the commit and of the rollback, and only when there was something to check.
+func TestAFenceThatCouldNotBeCheckedIsTold(t *testing.T) {
+	ownUUIDWait = 50 * time.Millisecond
+	t.Cleanup(func() { ownUUIDWait = 3 * time.Second })
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	for name, own := range map[string]func() (string, error){
+		"nobody to ask": nil, "an error": func() (string, error) { return "", errors.New("no") }, "rubbish": says("x"),
+		"a helper that hangs": func() (string, error) { <-hang; return ownUUID, nil },
+	} {
+		s, _, _ := ownFenceStore(t)
+		s.SetOwnUUID(own)
+		start := time.Now()
+		v, err := commitCfg(t, s, withFence(pveFence(ownUUID), 5060), 0)
+		if err != nil || !v.FenceUnchecked {
+			t.Errorf("%s: %v, told %v", name, err, v.FenceUnchecked)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		if v, err := commitCfg(t, s, withFence(pveFence(ownUUID), 5061), 0); err != nil || v.FenceUnchecked {
+			t.Errorf("%s: a change of something else: %v, told %v", name, err, v.FenceUnchecked)
+		}
+		if v, err := commitCfg(t, s, withFence(nil, 5061), 0); err != nil || v.FenceUnchecked {
+			t.Errorf("%s: no fence: %v, told %v", name, err, v.FenceUnchecked)
+		}
+		if v, err := s.Rollback("a", 1); err != nil || !v.FenceUnchecked {
+			t.Errorf("%s: rollback: %v, told %v", name, err, v.FenceUnchecked)
+		}
+	}
+	s, _, _ := ownFenceStore(t)
+	s.SetOwnUUID(says(ownUUID))
+	if v, err := commitCfg(t, s, withFence(pveFence(peerUUID), 5060), 0); err != nil || v.FenceUnchecked {
+		t.Errorf("checked: %v, told %v", err, v.FenceUnchecked)
+	}
+}
+
+// While a commit waits for its confirmation nothing is asked: the question would keep the confirmation out, and the commit would go back.
+func TestACommitDoesNotAskWhileAnotherWaitsForItsConfirmation(t *testing.T) {
+	s, _, _ := ownFenceStore(t)
+	if _, err := commitCfg(t, s, withFence(nil, 5060), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitCfg(t, s, withFence(nil, 5061), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	s.SetOwnUUID(func() (string, error) { t.Error("asked"); return ownUUID, nil })
+	if _, err := commitCfg(t, s, withFence(pveFence(peerUUID), 5061), 0); !errors.Is(err, ErrPending) {
+		t.Fatal(err)
+	}
+	if err := s.Confirm("a"); err != nil {
+		t.Fatal(err)
 	}
 }
 

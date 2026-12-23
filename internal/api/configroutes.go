@@ -64,6 +64,19 @@ type CommitRequest struct {
 type CommitResponse struct {
 	Version   cfgstore.Version `json:"version"`
 	ConfirmBy *time.Time       `json:"confirm_by,omitempty"`
+	// Warning is what the person who committed has to do now: the configuration is live.
+	Warning string `json:"warning,omitempty"`
+}
+
+// fenceUncheckedText is for a commit or a rollback that brought another fence while this machine did not say what it is (docs/OPERATIONS.md, "Form a pair", step 7).
+const fenceUncheckedText = "It could not be checked that ha.fence does not name this node itself, because this node did not say its system UUID. A fence that names its own node powers that node off when it has to take over. Compare the value with the one the OTHER node shows, and test the power-off in both directions with the heartbeat cables pulled (Operations, Form a pair, step 7)."
+
+func commitWarning(c *Call, v cfgstore.Version) string {
+	if !v.FenceUnchecked {
+		return ""
+	}
+	c.Note("fence", "not_checked")
+	return fenceUncheckedText
 }
 
 // RollbackRequest names the version to go back to.
@@ -367,7 +380,7 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		}
 		return nil, err
 	}
-	resp := CommitResponse{Version: v}
+	resp := CommitResponse{Version: v, Warning: commitWarning(c, v)}
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -398,7 +411,7 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		}
 		return nil, err
 	}
-	return CommitResponse{Version: v}, nil
+	return CommitResponse{Version: v, Warning: commitWarning(c, v)}, nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {

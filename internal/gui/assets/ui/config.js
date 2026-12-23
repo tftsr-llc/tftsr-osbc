@@ -3,12 +3,12 @@
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
 import { PREFILL_EXAMPLES } from './preview.js';
-import { blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
+import { commitWarning, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
 
 const TABS = [['edit', 'Edit'], ['review', 'Review and commit'], ['history', 'History'], ['transfer', 'Export and import']];
 
 // The state of the page lives here between redraws; a visit to another page ends it.
-const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false, open: new Set(), files: null, hostLinks: null, fileMsg: new Map(), redraw: () => {} };
+const page = { tab: 'edit', draft: null, schema: null, revision: 0, present: false, fresh: false, dirty: false, invalid: new Set(), uid: 0, raw: false, open: new Set(), files: null, hostLinks: null, fileMsg: new Map(), warning: '', redraw: () => {} };
 
 const can = (state, p) => listOf(state.me.permissions).includes(p);
 
@@ -494,7 +494,7 @@ async function reviewTab(ctx, box, banner) {
         msg.replaceChildren(notice('notice', 'Committing: the configuration is checked and the services restarted. This can take a minute.'));
         const r = await ctx.api('POST', '/v1/config/commit', {}, body);
         doIt.disabled = false;
-        if (r.status === 200 && r.body) { page.draft = null; page.tab = 'history'; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
+        if (r.status === 200 && r.body) { page.draft = null; page.warning = commitWarning(r.body); page.tab = 'history'; ctx.redraw(); } else msg.replaceChildren(notice('error', errorText(r.status, r.body)));
       },
     },
   }, 'Commit now');
@@ -505,6 +505,7 @@ async function reviewTab(ctx, box, banner) {
 
 async function historyTab(ctx, box, banner, versions) {
   box.append(banner);
+  if (page.warning) box.append(notice('notice warn', page.warning)); // of the last commit: it stays until the next one, or until the page is left
   const list = listOf(versions.versions);
   const canRoll = can(ctx.state, 'config.commit');
   const msg = h('div');
@@ -523,7 +524,7 @@ function rollButton(ctx, n, msg) {
             click: async () => {
               go.disabled = true;
               const r = await ctx.api('POST', '/v1/config/rollback', {}, { version: n });
-              if (r.status === 200) { page.draft = null; ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
+              if (r.status === 200) { page.draft = null; page.warning = commitWarning(r.body); ctx.redraw(); } else { go.disabled = false; msg.replaceChildren(notice('error', errorText(r.status, r.body))); }
             },
           },
         }, `Roll back to version ${n} now`);
@@ -658,4 +659,5 @@ export function leaveConfig() {
   page.open = new Set();
   page.tab = 'edit';
   page.raw = false;
+  page.warning = '';
 }

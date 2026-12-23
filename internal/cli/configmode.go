@@ -221,6 +221,7 @@ func (s *Shell) cfgCommit(ctx context.Context, args []string, _ string) error {
 	if res.ConfirmBy != nil {
 		s.outf("NOTICE: it reverts by itself at %s unless you run `confirm`\n", ts(*res.ConfirmBy))
 	}
+	s.commitWarning(res)
 	return nil
 }
 
@@ -251,7 +252,14 @@ func (s *Shell) cfgRollback(ctx context.Context, args []string, _ string) error 
 		return err
 	}
 	s.outf("version %d is running again, as version %d\n", n, res.Version.N)
+	s.commitWarning(res)
 	return nil
+}
+
+func (s *Shell) commitWarning(res api.CommitResponse) {
+	if res.Warning != "" {
+		s.outf("WARNING: %s\n", safe(res.Warning))
+	}
 }
 
 func (s *Shell) cfgExit(_ context.Context, args []string, _ string) error {
