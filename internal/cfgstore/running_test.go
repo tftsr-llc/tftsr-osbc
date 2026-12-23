@@ -3,6 +3,7 @@
 package cfgstore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,5 +101,36 @@ func TestTheRunningDocumentIsNotReadThroughAPipeALinkOrAHugeFile(t *testing.T) {
 	}
 	if _, err := ReadRunningDocument(d); err == nil {
 		t.Error("a huge document was read")
+	}
+}
+
+// "Nothing was ever committed" is not "it cannot be read": who asks may go on without a configuration in the first case only.
+func TestAStoreWithNothingCommittedIsToldFromOneThatCannotBeRead(t *testing.T) {
+	doc := cfgPrefix + strings.Repeat("ab", 32) + ".json"
+	for name, c := range map[string]struct {
+		files map[string]string
+		none  bool
+	}{
+		"an empty folder":              {nil, true},
+		"a state with no version":      {map[string]string{stateFile: `{"format":1,"next":1,"versions":null}`}, true},
+		"a candidate and no version":   {map[string]string{stateFile: `{"format":1,"next":1,"candidate":"x"}`, doc: "{}"}, true},
+		"versions and nothing running": {map[string]string{stateFile: `{"format":1,"next":2,"versions":[{"number":1}]}`}, false},
+		"documents and no state":       {map[string]string{doc: "{}"}, false},
+		"a damaged state":              {map[string]string{stateFile: `{"format":1`}, false},
+		"a state that is not ours":     {map[string]string{stateFile: `{}`}, false},
+		"a digest that is none":        {map[string]string{stateFile: `{"format":1,"running":"x"}`}, false},
+	} {
+		d := t.TempDir()
+		for n, b := range c.files {
+			if err := os.WriteFile(filepath.Join(d, n), []byte(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := ReadRunningDocument(d); err == nil || errors.Is(err, ErrNoRunning) != c.none {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ReadRunningDocument(filepath.Join(t.TempDir(), "none")); !errors.Is(err, ErrNoRunning) {
+		t.Errorf("no store: %v", err)
 	}
 }
