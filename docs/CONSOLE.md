@@ -15,14 +15,14 @@ osbc> net sip-check trunk carrier-a
 ssh osbcadmin@192.0.2.10 config export screen > sbc.json
 ```
 
-A command that ends calls or cuts a connection says what it does and asks first. In a line for `ssh`, write the word `confirm` at its end instead. Passwords and passphrases are asked for and never part of a line. A login at whose prompt nobody types for 15 minutes ends. Commands that show or measure something end with Ctrl-C and with the login; one that changes something goes on to its end, also when the connection breaks.
+A command that ends calls or cuts a connection says what it does and asks first. In a line for `ssh`, write the word `confirm` at its end instead. Passwords and passphrases are asked for and never part of a line. A login in which nobody types for 15 minutes ends, at the prompt and at every question. After a pasted text the console waits until nothing more comes: when something follows the line with the dot, the whole command is refused and nothing of it counts as an answer or a command. Commands that show or measure something end with Ctrl-C and with the login; one that changes something goes on to its end, also when the connection breaks. One command that changes the SBC runs at a time, one network tool and one capture. A user can have 4 commands open at once, all users together 16; places are kept free for `osbcadmin`, and for the screen.
 
 ## Who may log in
 
-- **`osbcadmin`**: on the screen and the serial line with its password, over SSH with a key only. It has the rights of an administrator. The installer sets its password and its first key; `console password` and `console key add` change them.
+- **`osbcadmin`**: on the screen and the serial line with its password, over SSH with a key only. It has the rights of an administrator. The installer sets its password and its first key; `console password` and `console key add` change them. An administrator sees its keys on the page Users and tokens (comment, fingerprint, who added it and when) and can remove one there; a key is added in the console only. The last key cannot be removed there while `osbcadmin` has no password. On a pair each node has its own keys of `osbcadmin`.
 - **The users of the web interface**: each can have up to five SSH keys. An administrator adds them on the page Users and tokens (or with `osbc-cli user key add NAME FILE`); everybody can change their own on the page Account, after typing their password again. With such a key the person logs in as `osbcadmin@SBC` **and is themselves**: they have the permissions of their role, and the audit log has their name. Give every person their own key, and use the one of `osbcadmin` for repair only.
 
-Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (`sk-`). Options, certificates and private keys are refused. A key belongs to one user. A user has to have changed their first password before their key works. When a user is deleted, their key removed or their role lowered, new logins see it within seconds, a login that is open loses the right at its next command, and a command that runs is ended. A password that an administrator reset takes the keys of that user with it. Users of single sign-on cannot have a key, because their account ends elsewhere and the SBC would not know. The keys work when the web interface is down. On a pair they are copied from the active node to the standby with the users; a standby of an earlier release does not know them and goes on without them.
+Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (`sk-`). Options, certificates and private keys are refused. A key belongs to one login: a key of `osbcadmin` is refused for a user and the other way round. When one is with both all the same (from a backup, or from the other node of a pair), it opens the console as the user, and `show status` and `console key list` say so. A user has to have changed their first password before their key works. When a user is deleted, their key removed or their role lowered, new logins see it within seconds, a login that is open loses the right at its next command, and a command that runs is ended. A password that an administrator reset takes the keys of that user with it. Users of single sign-on cannot have a key, because their account ends elsewhere and the SBC would not know. The keys work when the web interface is down. On a pair they are copied from the active node to the standby with the users; a standby of an earlier release does not know them and goes on without them.
 
 ## The commands
 
@@ -129,37 +129,52 @@ Keys are ed25519, ECDSA, RSA from 3072 bits, or one of these on a security key (
 
 `support bundle` has its place, but this release has no bundle yet.
 
+## A change that cannot lock you out
+
+A change that takes effect whole or not at all: a configuration, a backup, a certificate and a change of the network are checked first. When the web interface does not answer afterwards, the console puts the old state back, files included, and says so.
+
+- **A change of the network over SSH waits for you.** After `network set-address`, `config rollback`, `config import` or `backup restore` that changes the links, log in again (at the new address) and type `config confirm`. Only a new login can confirm, because it proves that the way in still works. Without it the change is taken back after ten minutes; `network revert` takes it back at once. On the screen of the machine nothing waits.
+- `network web-allow` refuses a list that leaves out the address you come from. Add `without-me` when that is what you want.
+- `network web-address` takes an address of the management link only, and changes the port in the configuration with it.
+- On a pair, the same questions are asked as in the web interface: a standby takes no change of the configuration, an upgrade that is under way freezes it, and the only heartbeat path that is up cannot be changed.
+- An edit of the configuration that somebody has open in the web interface stays open, and the console warns about it.
+
 ## When something is wrong
 
 | What happened | What to do |
 |---|---|
 | The web interface cannot be opened | `show status`, `show services`, `show logs api`; `service restart api`; `show addresses`, `network web-address`, `network web-allow`; `certificate check` |
-| A change of the network cut the connection | on the screen of the machine: `network revert`, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
+| A change of the network cut the connection | over SSH: wait ten minutes, the change takes itself back when nobody confirms it (`config confirm`). On the screen of the machine: `network revert` while the change waits, or `config versions` and `config rollback N`, or `network set-address LINK ADDRESS/LENGTH gateway ADDRESS` |
 | Nobody knows the password of an administrator | `user list`, `user reset NAME` |
 | New calls are refused | `maintenance status`, `maintenance resume` |
 | A trunk does not answer | `net ping`, `net sip-check trunk NAME`, `net port-check HOST PORT`, `net capture LINK host ADDRESS` |
 | An upgrade was interrupted | `upgrade status`, `upgrade recover` |
+| An alarm is active | `show alarms`; [ALARMS.md](ALARMS.md) says what each one means |
+| `show status` says RESTART | the system was closed by an upgrade: restart it when no call is up, because a program that was started before still has its old rights |
+| `show status` says BOOT MENU | the boot menu is not the one of the SBC and can be edited: install the SBC again from the ISO, then `backup restore FILE` |
 | The system is damaged | install it again from the ISO, then `backup restore FILE` |
 
 ## Media
 
 A USB medium has a FAT file system, and its files are in the top folder. The console finds it, mounts it without the right to run anything on it, follows no link, and unmounts it after the command. With two media in the machine it asks you to take one out. An upgrade can also come from a DVD or from the virtual drive of the machine.
 
-**A backup** has the running configuration, the certificates and keys of the trunks, the passwords the SBC uses (BMC, directory, collectors), the key of the pair and the license, encrypted with your passphrase (AES-256-GCM, key by PBKDF2). Without the passphrase nobody can open it, and neither can we. It does not have the users of the web interface, the certificate of the web interface, the collector of the audit log, the call history and the audit log.
+**A backup** has the running configuration, the certificates and keys of the trunks, the passwords the SBC uses (BMC, directory, collectors), the key of the pair and the license, encrypted with your passphrase (AES-256-GCM, key by PBKDF2). Without the passphrase nobody can open it, and neither can we. `backup create save` keeps the encrypted file on the SBC for a day instead of writing it to a medium: an administrator downloads it on the page Maintenance of the web interface, which is the way for a virtual machine. It does not have the users of the web interface, the certificate of the web interface, the collector of the audit log, the call history and the audit log.
+
+**A backup belongs to the machine it was made on.** `backup restore` checks everything first and changes nothing when a part is refused. A valid license that the SBC has now stays; the one of the backup is used only when there is none, after the usual check. The backup of another machine is refused, unless you add `other-node`: then its license and its password for the power-off of the peer stay out. A virtual machine that was made anew is another machine. To bring a backup to a virtual machine, attach it as a disc (an ISO image with the file in its top folder).
 
 ## Network tools
 
-They do one thing each, are part of this product and start no other program. All leave by the link you name (`link NAME`), end with Ctrl-C, run one at a time and at a low priority, and are written into the audit log with their target.
+They do one thing each, are part of this product and start no other program. All leave by the link you name (`link NAME`), end with Ctrl-C, run one at a time and at a low priority, and are written into the audit log with their target. One tool and one capture run at a time.
 
 - **A scan can alarm the security systems of the network it goes to, and of networks between.** Ask before you scan a network that is not yours.
 - `net scan` connects by TCP and nothing more: at most 256 addresses, 1024 ports and 4096 connections in a run, 32 at a time and 100 in a second.
-- UDP (`udp`) sends one real request where the port has a known protocol (SIP, DNS, NTP) and a tiny datagram elsewhere, and once more when nothing came. **answers**: a reply came. **closed**: the host said so. **no answer: open, filtered or lost**: nobody can tell which. SNMP and syslog do not answer strangers. Hosts limit how often they say "closed", so a UDP scan sends about one datagram a second, to at most 32 ports in 256 requests; it says beforehand how long it can take. A UDP datagram to a port that could have the audio of a call with one of the SBC's own peers is refused.
-- `net sip-check` sends one SIP OPTIONS and shows the answer, its time, and for TLS the check of the certificate. For a trunk it uses the service address that the SBC uses, and shows what the SBC's own probes know of it. It leaves from a port of its own, not from the SIP port of the SBC: a far end that filters by port can answer differently.
-- `net capture` shows headers and SIP (with SDP, without the keys in it). **Audio and other media are cut off and cannot be captured**, and neither can the keys of TLS or SRTP. At most 10 minutes and 32 MB. With `save` a file is kept for a day; `net capture-export` copies it to a USB medium. It has the numbers and addresses of callers: treat it like a call record.
+- UDP (`udp`) sends one real request where the port has a known protocol (SIP, DNS, NTP) and a tiny datagram elsewhere, and once more when nothing came. **answers**: a reply came. **closed**: the host said so. **no answer: open, filtered or lost**: nobody can tell which. SNMP and syslog do not answer strangers. Hosts limit how often they say "closed", so a UDP scan sends about one datagram a second, to at most 32 ports in 256 requests; it says beforehand how long it can take. A UDP datagram to a port that could have the audio of a call with one of the SBC's own peers is refused, by `net sip-check` too; when the SBC cannot tell which hosts are peers, nothing is sent to such a port.
+- `net sip-check` sends one SIP OPTIONS and shows the answer, its time, and for TLS the check of the certificate. For a trunk it uses the service address that the SBC uses, and shows what the SBC's own probes know of it. It leaves from a port of its own, not from the SIP port of the SBC: a far end that filters by port can answer differently. `net sip-check trunk` works on the active node of a pair only: the standby does not have the address that the trunk knows. A provisional answer (100 Trying) is not the result; the last answer is.
+- `net capture` shows headers and SIP (with SDP, without the keys in it). **Audio and other media are cut off and cannot be captured**, and neither can the keys of TLS or SRTP. At most 10 minutes and 32 MB. With `save` a file is kept for a day (at most ten, and only while the disk has room); an administrator downloads it on the page Maintenance of the web interface, and `net capture-export` copies it to a USB medium. It has the numbers and addresses of callers: treat it like a call record.
 
 ## The audit log
 
-Every command is in the audit log of the SBC (page Audit log, `audit verify`) with the person, the address they came from or the word console, the time and the result; a refused command and a line that is no command too, without what was typed. Passwords, passphrases, keys and pasted texts are never in it. When a record cannot be written (a full disk, say), a command that asks for a confirmation, a password or a pasted text is not carried out, except the ones that repair an SBC: `service restart`, `maintenance resume`, `upgrade recover`, `ha switchover`, `ha takeover`, `config rollback`, the `network` commands, the time, `restart` and `poweroff`.
+Every command is in the audit log of the SBC (page Audit log, `audit verify`) with the person, the address they came from or the word console, the time and the result; a refused command and a line that is no command too, without what was typed. Passwords, passphrases, keys and pasted texts are never in it. When a record cannot be written (a full disk, say), a command that changes the SBC, or that hands out a secret or data of callers, is not carried out, except the ones that repair an SBC: `service restart`, `maintenance resume`, `upgrade recover`, `ha switchover`, `ha takeover`, `ha join`, `config confirm`, `config rollback`, the `network` commands, the time, `restart` and `poweroff`.
 
 ## A virtual machine from the disk image
 
@@ -170,8 +185,10 @@ The image has no address and no configuration. At its first start it takes the h
 - The login shell of `osbcadmin` is the console itself. It starts no program. Each command goes over a local socket to a helper that runs as root, knows a fixed table, checks every argument again and starts programs by fixed paths with arguments of its own; nothing is ever put together as text for a shell.
 - SSH takes the user `osbcadmin` only, by key only. Each key is tied to the console. Copying files, forwarding of ports, agent, X11 and tunnels, variables and personal settings are off.
 - `sudo` and cloud-init are not in the image, and no program is left that gives the rights of another user. Root and every service account are locked and have no shell.
-- A start that fails shows a text and starts again after a minute; there is no rescue or emergency shell. The boot menu starts the SBC and cannot be edited. Ctrl-Alt-Del and the magic keys of the kernel do nothing.
+- A start that fails shows a text and starts again after a minute; there is no rescue or emergency shell. The boot menu starts the SBC and cannot be edited. Ctrl-Alt-Del and the magic keys of the kernel do nothing. On a machine with UEFI the start file on the EFI partition is closed too; when that is not possible the installation or the upgrade fails. A boot menu that is not the one of the SBC stays as it is, and the alarm `system.boot.open` says so.
 - The guest agent of the hypervisor can shut the machine down and ask for its state, and cannot run commands or read files.
+- The settings of SSH are read back as the service sees them. Another file that lets somebody else in, a `Match` block or a file taken in from elsewhere stops the closing with its name.
+- Every account of the system is locked, whatever its name; one that cannot be read stops the closing. A closing that was cut off is done again from the start by the next one.
 - An SBC that is upgraded from a release with a shell is closed at the end of the upgrade ([UPGRADE.md](UPGRADE.md#built-from-the-console)). What somebody did as root before then stays (a program, a service of their own): install the SBC again when you need to be certain.
 
 ### What this cannot stop

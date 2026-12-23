@@ -79,6 +79,15 @@ Commands of branches that merge later have their place in the table: `ha takeove
 - **First start of the image** (`internal/console/seed`): host name, address, name servers and SSH keys from the drive of the hypervisor, by a strict reader.
 - **Test images**: `OSBC_TEST_ACCESS=1`, `-test` in the name, a text at login and in `show status`; `check-appliance.sh` and the ISO build refuse one as a release.
 - **Texts**: alarms, errors, pages, OPERATIONS, INSTALL, UPGRADE, README of the appliance and the other documents name the commands of the console; new: [CONSOLE.md](../CONSOLE.md). For the User's Manual the inventory above is the table old to new; chapter 3 also needs the new sentence of the installer about the SSH key.
+- **After the first two reviews** (the ids of the commits are in the history of the branch):
+  - A pasted text ends only when nothing more comes; what follows it is never a command or an answer. Adding a key asks, with its fingerprint. Every read has the limit of 15 minutes.
+  - On UEFI the start file on the EFI partition is closed too, or the closing fails. A closing that was cut off is completed, a removed key stays removed after a way back, every account is closed or named, the settings of sshd are compared as a whole, an unknown boot menu is an alarm (`system.boot.open`) and a line in `show status`.
+  - A role that is lowered ends a running command. A reader who stands still is dropped after 30 seconds and holds up no change; places at once for each key, for all users, and kept free for osbcadmin and the screen.
+  - Commits from the console have every gate of the service, and the store refuses when a gate is not set. A configuration, a backup, a certificate and the files of the collector are checked first and put back when the web interface does not answer. The listen address and the networks allowed follow the configuration. A change of the network over SSH waits for `config confirm` from a new login. An open edit of the web interface stays.
+  - A backup names its machine; the present valid license stays; another machine's needs `other-node`.
+  - No UDP to a port of a peer that can have audio, by any tool, and nothing when the peers are not known. `sip-check trunk` refuses on a standby. Captures have a filter in the kernel, a check of the free space and a timer that deletes them.
+  - A key is one login's, in the API, the console, `setup` and the drive of the hypervisor. The page Users and tokens lists the keys of osbcadmin and removes one.
+  - Captures and encrypted backups can be downloaded on the page Maintenance (one at a time, 10 MB a second, audited). `show alarms`.
 - Left for branches that merge later: `support bundle` (its action says that this release has none), the action behind `ha takeover`.
 
 ## Testing Needed
@@ -94,3 +103,39 @@ Done here: unit tests of every part, among them attempts to break out (metachara
 7. Network tools while calls run: load, ping, scan and capture at their limits, no lost packet of a call.
 8. SSH keys of users: each role, deleted user, removed key, lowered role during a session; the pair, with a standby of the older release; the dialog in a browser (keyboard and screen reader too).
 9. Backup on a USB stick, reinstallation, restore.
+
+From the first review (console, closing of the system):
+
+1. Paste a license or a certificate with further lines behind the dot, in one piece and with pauses of 400 ms, on the screen, the serial line and over SSH: nothing of it runs.
+2. UEFI, installed by the ISO of the release before: after the upgrade press Esc and `c` and `e` in the menu; look at EFI/rocky/grub.cfg on the EFI partition.
+3. The same on a machine with a second disk that has a partition OSBC-EFI, and with an EFI partition that cannot be mounted: the upgrade is undone.
+4. Way back to the release before on UEFI and BIOS: shell, sudo and the old start file are there again.
+5. Upgrade, way back, remove a key in the home, upgrade: the key is not back.
+6. Cut the power during the closing, at several moments: it is completed at the next upgrade, and the old home is not in use.
+7. Lower a role, delete a user and remove a key during `show logs follow` and `net capture`: the command ends within seconds.
+8. A terminal stopped with Ctrl-S, and four and more logins of one key: `maintenance resume` works on the screen and over SSH as osbcadmin.
+9. A key that is with osbcadmin and a user (from the other node of a pair): it opens the console as the user, and `show status` says so.
+10. Accounts with names such as john.doe and Support before the upgrade: locked after it.
+11. A file with `Match`, `AllowUsers` or `PermitRootLogin yes` in sshd_config.d before the upgrade: the upgrade is undone and names the file.
+12. A changed boot menu before the upgrade: the line in `show status` and the alarm.
+13. A full disk: what changes the SBC is refused, the repairs work, osbc-api stopped for a day of commands does not fill the spool.
+14. `config export screen` over SSH: the document can be imported again.
+15. A stick that is pulled out during a command, then another one: the second one is read. Each record is in the journal once.
+
+From the second review (network tools, commits, backup):
+
+1. A change of the only heartbeat path that is up, by `config import`, `config rollback` and `backup restore` with host-settings: refused, and no node is fenced.
+2. `backup restore` on a standby: refused, and all files are as before.
+3. Reinstallation, a new license, then `backup restore`: the new license stays.
+4. `network web-address` with a wrong address (refused) and with port 9443 (the web interface and the configuration agree).
+5. `network set-address` B, then `config rollback` to A: the web interface listens on A again.
+6. A text file as the CA of the audit collector: refused, the old files stay.
+7. `network web-allow` without the own network over SSH: refused; with `without-me` it is taken.
+8. `net sip-check host` on a media port of a call that is up: refused.
+9. `net sip-check trunk` on the active node and on the standby.
+10. A capture of 10 minutes and a scan of 4096 connections under full call load: no lost packet of a call.
+11. A capture of DTMF, SRTP, MSRP, INFO, VLAN tags and an INVITE larger than the MTU: headers and SIP only, no digits and no keys.
+12. A role that is lowered during `show logs follow`.
+13. `/proc/PID/status` of a network tool: its user, no right but raw packets, no new privileges.
+
+Also new: a change of the address over SSH, confirmed from a new login and not confirmed (back after ten minutes, also when the SBC restarts in between); removal of a key of osbcadmin on the page, the last one too; download of a capture and a backup in a browser during calls; restore of a backup from an attached ISO on a virtual machine.
