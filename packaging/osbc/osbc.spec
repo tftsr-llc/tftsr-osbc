@@ -61,6 +61,8 @@ getent group osbc-cdr >/dev/null || groupadd --system --gid 261 osbc-cdr
 getent passwd osbc-cdr >/dev/null || useradd --system --uid 261 --gid 261 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-cdr
 getent group osbc-trace >/dev/null || groupadd --system --gid 262 osbc-trace
 getent passwd osbc-trace >/dev/null || useradd --system --uid 262 --gid 262 --groups kamailio --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-trace
+getent group osbc-snmp >/dev/null || groupadd --system --gid 263 osbc-snmp
+getent passwd osbc-snmp >/dev/null || useradd --system --uid 263 --gid 263 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin osbc-snmp
 
 # The last copy goes: nothing of it runs on, and no link to a unit that is gone stays.
 %preun

@@ -74,6 +74,12 @@ var msrpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-msrp-setu
 // siprecSetupCommand does the same for the recording service (packaging/sbc/osbc-siprec-setup).
 var siprecSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-siprec-setup.service"}
 
+// snmpSetupTimeout is short: the agent is the last of an apply, and the time of the helper's unit has room for this much more.
+const snmpSetupTimeout = 35 * time.Second
+
+// snmpSetupCommand does the same for the SNMPv3 agent (packaging/sbc/osbc-snmp-setup).
+var snmpSetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-snmp-setup.service"}
+
 // i3SetupCommand does the same for the logging service (packaging/sbc/osbc-i3log-setup).
 var i3SetupCommand = []string{"/usr/bin/systemctl", "restart", "osbc-i3log-setup.service"}
 
@@ -159,6 +165,9 @@ type SystemApplier struct {
 	// SIPRECSetup does the same for the recording service (osbc-siprec-setup.service). Nothing in the signalling service's script calls it: it is set up on its
 	// own and a change of it drops no call.
 	SIPRECSetup func(context.Context) error
+	// SNMPSetup does the same for the SNMPv3 agent (osbc-snmp-setup.service). No call depends on it, so an agent that cannot be set up does not undo the
+	// configuration: it is logged, and the alarm snmp.status.unknown says it.
+	SNMPSetup func(context.Context) error
 
 	journalFailed atomic.Bool
 }
@@ -188,6 +197,7 @@ func NewSystemApplier(root string) *SystemApplier {
 		MSRPSetup:         func(ctx context.Context) error { return run(ctx, msrpSetupCommand) },
 		I3Setup:           func(ctx context.Context) error { return run(ctx, i3SetupCommand) },
 		SIPRECSetup:       func(ctx context.Context) error { return run(ctx, siprecSetupCommand) },
+		SNMPSetup:         func(ctx context.Context) error { return run(ctx, snmpSetupCommand) },
 	}
 }
 
@@ -294,11 +304,18 @@ const journalFile = "journal-retention-days"
 // applyWith makes the files live (applyFiles). The drop-in of journald is not read by a service the applier restarts, so a change of it alone restarts
 // nothing of the signalling, and journald is restarted only once everything else has succeeded.
 func (a *SystemApplier) applyWith(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool) error {
-	var journal bool
+	var journal, snmp bool
 	a.journalFailed.Store(false)
-	err := a.applyFiles(c, rt, netPending, reloadOK, &journal)
+	err := a.applyFiles(c, rt, netPending, reloadOK, &journal, &snmp)
 	if err == nil {
 		a.enableForBoot(c)
+		if snmp && a.SNMPSetup != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), snmpSetupTimeout)
+			if serr := a.SNMPSetup(ctx); serr != nil {
+				log.Printf("cfgstore: the SNMPv3 agent was not set up (osbc-snmp-setup.service): %v", serr)
+			}
+			cancel()
+		}
 	}
 	if err != nil || a.RestartJournal == nil {
 		return err
@@ -391,8 +408,8 @@ func (a *SystemApplier) InstallFiles(c config.Config) error {
 	return nil
 }
 
-// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed.
-func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal *bool) error {
+// applyFiles is the rest of applyWith; journal is set when the drop-in of journald was installed, changed or removed, snmp when the file of the SNMPv3 agent was.
+func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPending *bool, reloadOK bool, journal, snmp *bool) error {
 	files, err := a.files(c, rt)
 	if err != nil {
 		return err
@@ -435,6 +452,11 @@ func (a *SystemApplier) applyFiles(c config.Config, rt render.Runtime, netPendin
 	// with the others (journald is told only when everything succeeded, so it never saw the new value)
 	if i := slices.Index(changed, journalFile); i >= 0 {
 		*journal = true
+		changed = slices.Delete(slices.Clone(changed), i, i+1)
+	}
+	// neither is the file of the SNMPv3 agent: no call depends on it, and its service is set up when everything else succeeded
+	if i := slices.Index(changed, render.SNMPConfigFile); i >= 0 {
+		*snmp = true
 		changed = slices.Delete(slices.Clone(changed), i, i+1)
 	}
 	// The sidecars' files are not the signalling service's or the relay's: a change of them alone drops no call.

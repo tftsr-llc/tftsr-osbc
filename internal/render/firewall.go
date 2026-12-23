@@ -148,7 +148,52 @@ func managementGuards(c config.Config, l config.Interface) []string {
 			out = append(out, fmt.Sprintf("iifname %q %s daddr %s tcp dport %s %s saddr != %s drop", l.Name, f.fam, set(f.own), ports, f.fam, set(f.src)))
 		}
 	}
-	return out
+	return append(out, snmpGuards(c, l)...)
+}
+
+// snmpRules are what the management link lets in for the SNMPv3 agent and, as guards, what is dropped before the connection's state is looked at: the port of the agent
+// on its own addresses, for the listed sources alone.
+func snmpRules(c config.Config) (accept, guard []string) {
+	own, shared := c.SNMPAddresses()
+	if shared != "" {
+		own = append(own, shared)
+	}
+	if len(own) == 0 {
+		return nil, nil
+	}
+	port := c.SNMP.PortOrDefault()
+	link := c.Management().Name
+	for _, v6 := range []bool{false, true} {
+		fam := "ip"
+		if v6 {
+			fam = "ip6"
+		}
+		var to, from []string
+		for _, s := range own {
+			if a, err := netip.ParseAddr(s); err == nil && a.Is6() == v6 {
+				to = append(to, a.String())
+			}
+		}
+		for _, p := range c.SNMP.Sources() {
+			if p.Addr().Is6() == v6 {
+				from = append(from, p.String())
+			}
+		}
+		if len(to) == 0 || len(from) == 0 {
+			continue
+		}
+		accept = append(accept, fmt.Sprintf("%s saddr %s %s daddr %s udp dport %d accept", fam, set(from), fam, set(to), port))
+		guard = append(guard, fmt.Sprintf("iifname %q %s daddr %s udp dport %d %s saddr != %s drop", link, fam, set(to), port, fam, set(from)))
+	}
+	return accept, guard
+}
+
+func snmpGuards(c config.Config, l config.Interface) []string {
+	if c.SNMP == nil || l.Role != config.RoleManagement {
+		return nil
+	}
+	_, guard := snmpRules(c)
+	return guard
 }
 
 // linkRules are the rules of one link's chain: ping and neighbour discovery on every link, then what the role allows. A packet that matches none
@@ -200,6 +245,10 @@ func linkRules(c config.Config, l config.Interface) []string {
 		}
 		if len(s6) > 0 && len(own6) > 0 {
 			rules = append(rules, fmt.Sprintf("ip6 saddr %s ip6 daddr %s tcp dport %s accept", set(s6), set(addrStrings(own6)), ports))
+		}
+		if c.SNMP != nil {
+			accept, _ := snmpRules(c)
+			rules = append(rules, accept...)
 		}
 	case config.RoleService:
 		if len(l.Carries) == 0 || carries(l, config.CarriesSignaling) {

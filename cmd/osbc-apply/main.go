@@ -97,6 +97,7 @@ func runtimeFor(root string, log io.Writer) func(config.Config) render.Runtime {
 			rt.SessionPassword = sessionPassword(log)
 		}
 		rt.CaptureKeys = captureKeys(root, c, log)
+		rt.SNMPPasswords = snmpPasswords(root, c, log)
 		return rt
 	}
 }

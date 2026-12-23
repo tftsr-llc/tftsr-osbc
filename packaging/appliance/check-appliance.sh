@@ -114,7 +114,7 @@ selinux_enforcing() {
 
 # The product: its binaries, its units, drop-ins and settings, byte for byte as the repository has them.
 product_binaries() {
-    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-snmp; do
+    for b in osbc-render osbc-audit osbc-api osbc-apply osbc-license osbc-cli osbc-sigstatus osbc-reaper osbc-crl osbc-ha osbc-maint osbc-upgrade osbc-upgrade-web osbc-files osbc-logfwd osbc-lost osbc-lost-setup osbc-i3log osbc-i3log-setup osbc-msrp osbc-msrp-setup osbc-siprec osbc-siprec-setup osbc-dialog osbc-cdr osbc-trace osbc-snmp osbc-snmp-setup; do
         [ -x "$root/usr/sbin/$b" ] || return 1
     done
     [ -x "$root/usr/sbin/kamailio" ] || [ -x "$root/usr/bin/kamailio" ] || return 1
@@ -158,7 +158,7 @@ enabled_at_boot() { find "$root/etc/systemd/system" -name "$1" -type l 2>/dev/nu
 product_enabled() {
     for u in osbc-license-publish.service osbc-license-publish.path osbc-license-publish.timer osbc-license-clock-ack.path \
         osbc-sigstatus.timer osbc-firewall.service osbc-hostnet-boot.service osbc-reaper.timer osbc-crl-fetch.timer \
-        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-upgrade-recover.service osbc-upgrade-web.path osbc-files.path osbc-files-net.path osbc-cdr.service osbc-trace.service osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-dialog.service osbc-i3log.service osbc-i3log.socket osbc-maint.path osbc-logfwd.service chronyd.service; do
+        osbc-crl-fetch.path osbc-crl-install.timer osbc-crl-install.path osbc-upgrade-recover.service osbc-upgrade-web.path osbc-files.path osbc-files-net.path osbc-cdr.service osbc-trace.service osbc-snmp.service osbc-lost.service osbc-lost.socket osbc-msrp.service osbc-msrp.socket osbc-siprec.service osbc-dialog.service osbc-i3log.service osbc-i3log.socket osbc-maint.path osbc-logfwd.service chronyd.service; do
         enabled_at_boot "$u" || return 1
     done
 }

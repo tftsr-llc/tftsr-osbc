@@ -31,6 +31,7 @@
 0755 packaging/sbc/osbc-i3log-setup /usr/sbin/osbc-i3log-setup
 0755 packaging/sbc/osbc-msrp-setup /usr/sbin/osbc-msrp-setup
 0755 packaging/sbc/osbc-siprec-setup /usr/sbin/osbc-siprec-setup
+0755 packaging/sbc/osbc-snmp-setup /usr/sbin/osbc-snmp-setup
 0755 packaging/osbc/osbc-settle /usr/libexec/osbc-settle
 0644 packaging/osbc/units-enabled /usr/share/osbc/units-enabled
 
@@ -81,6 +82,8 @@
 0644 packaging/sbc/osbc-cdr.service /usr/lib/systemd/system/osbc-cdr.service
 0644 packaging/sbc/osbc-trace.service /usr/lib/systemd/system/osbc-trace.service
 0644 packaging/sbc/osbc-siprec-setup.service /usr/lib/systemd/system/osbc-siprec-setup.service
+0644 packaging/sbc/osbc-snmp.service /usr/lib/systemd/system/osbc-snmp.service
+0644 packaging/sbc/osbc-snmp-setup.service /usr/lib/systemd/system/osbc-snmp-setup.service
 
 # the drop-ins of the units of other packages: what confines them, and their boot order
 0644 packaging/sbc/osbc-hardening.conf /usr/lib/systemd/system/kamailio.service.d/osbc-hardening.conf

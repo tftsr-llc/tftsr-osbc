@@ -321,7 +321,7 @@ func (v *view) tables(s *Snapshot, now time.Time) {
 		rows := map[uint64]bool{}
 		for _, x := range a.Active {
 			sev := slices.Index(severityWords, x.Severity) + 1
-			if x.Seq == 0 || x.Seq > math.MaxUint32 || sev == 0 || rows[x.Seq] || len(rows) == maxAlarmRows {
+			if x.Seq == 0 || x.Seq > math.MaxUint32 || sev == 0 || rows[x.Seq] || len(rows) == MaxAlarmRows {
 				continue
 			}
 			rows[x.Seq] = true

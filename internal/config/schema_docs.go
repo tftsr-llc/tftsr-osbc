@@ -881,6 +881,51 @@ var fieldDocs = map[string]fieldDoc{
 		Help:    "How long the host keeps its journal. Absent means the default of 30 days.",
 		Example: `{"retention_days": 30}`,
 	},
+	"snmp": {
+		Help:    "Lets a monitoring system read the state of the SBC over SNMPv3: its presence switches the agent on. It is read-only, answers on the management link only, needs authentication and encryption, and has no community strings. The module files (MIBs) for the monitoring system can be downloaded on this page. In a pair, each node answers for itself on its own management address: enter both nodes in the monitoring system. Absent means off.",
+		Example: `{"allowed_sources": ["198.51.100.20"], "users": [{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]}`,
+	},
+	"snmp.port": {
+		Help:    "The UDP port of the agent on the management link: 161 (the default), or 1024 to 65535. The firewall opens it for the allowed sources only.",
+		Example: `161`,
+	},
+	"snmp.allowed_sources": {
+		Help:    "The monitoring systems that may ask: addresses or networks (CIDR), 1 to 64. Required. Anybody else is dropped by the firewall and gets no answer. A network wider than /8 (IPv4) or /32 (IPv6) is refused.",
+		Example: `["198.51.100.20", "10.0.0.0/24"]`,
+	},
+	"snmp.users": {
+		Help:    "The SNMPv3 users of the agent, 1 to 8. Each may read all values and change none.",
+		Example: `[{"name": "nms", "auth_password_file": "/etc/osbc-snmp-keys/nms-auth.secret", "priv_password_file": "/etc/osbc-snmp-keys/nms-priv.secret"}]`,
+	},
+	"snmp.users[].name": {
+		Help:    "The user name (security name) as it is entered in the monitoring system: letters, digits and . _ @ -, at most 32 characters.",
+		Example: `"nms"`,
+	},
+	"snmp.users[].auth": {
+		Help:    "The authentication protocol: sha256 (the default), sha384 or sha512. The encryption is always AES-128. MD5, SHA-1 and DES are not offered.",
+		Example: `"sha256"`,
+		Choices: []string{"sha256", "sha384", "sha512"},
+	},
+	"snmp.users[].auth_password_file": {
+		Help:    "The file with the authentication password (8 characters or more): upload it with the button, on each node of a pair. The configuration holds only its path.",
+		Example: `"/etc/osbc-snmp-keys/nms-auth.secret"`,
+	},
+	"snmp.users[].priv_password_file": {
+		Help:    "The file with the encryption (privacy) password (8 characters or more, not the authentication password): upload it with the button, on each node of a pair.",
+		Example: `"/etc/osbc-snmp-keys/nms-priv.secret"`,
+	},
+	"snmp.shared_address": {
+		Help:    "When on, the active node of a pair answers on the shared management address (ha.management_vip) too. It answers with its own engine ID, so after a takeover the monitoring system meets another engine there and may report an error until it finds the new engine. Off (the default) is right for monitoring both nodes by their own addresses.",
+		Example: `false`,
+	},
+	"snmp.contact": {
+		Help:    "Who looks after this SBC, shown to the monitoring system as sysContact. Plain text, at most 128 characters.",
+		Example: `"NOC, +1 555 0100"`,
+	},
+	"snmp.location": {
+		Help:    "Where this SBC is, shown to the monitoring system as sysLocation. Plain text, at most 128 characters. Both nodes of a pair show the same text.",
+		Example: `"Data center 1, rack 4"`,
+	},
 	"monitoring": {
 		Help:    "Where the operator's monitoring is, for the management interface only: it changes nothing about calls. Absent means none.",
 		Example: `{"grafana_url": "https://grafana.example.com:3000", "demo_history": false}`,

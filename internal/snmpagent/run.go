@@ -127,7 +127,7 @@ func (s *service) refresh() error {
 	}
 	s.cpu = h.CPU
 	s.tree.Store(t)
-	st := Status{Version: fileVersion, Time: now, Listening: []string{}, EngineID: hex.EncodeToString(s.id), Boots: s.boots, Answered: c.Answered, Refused: c.Refused + s.refused.Load(),
+	st := Status{Version: fileVersion, Time: now, Listening: []string{}, MissingUsers: s.o.Config.Missing, EngineID: hex.EncodeToString(s.id), Boots: s.boots, Answered: c.Answered, Refused: c.Refused + s.refused.Load(),
 		BadAuth: c.UnknownUserNames + c.WrongDigests + c.UnsupportedSecLevels + c.Decryption, Limited: c.Limited, Dropped: c.Malformed + c.BadVersions + c.Replayed}
 	s.mu.Lock()
 	for a, e := range s.bound {

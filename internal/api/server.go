@@ -31,6 +31,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -251,6 +252,10 @@ type Deps struct {
 	PeerMaintenance func(ctx context.Context, action string, code int) error
 	// SIPREC, when set, gives the status of the recording client and whether the running configuration has a siprec section: the siprec.* alarms.
 	SIPREC func() (st siprec.ServiceStatus, configured bool, err error)
+	// SNMP, when set, gives the status of the SNMPv3 agent and whether the running configuration has an snmp section: the snmp.* alarms and metrics. SNMPTrunks gives the
+	// trunks of the running configuration for the state the agent answers with (snmp.go).
+	SNMP       func() (st snmpagent.Status, configured bool, err error)
+	SNMPTrunks func() []SNMPTrunk
 	// SSO, when set, is single sign-on (internal/sso): the sign-in routes and the settings routes use it; nil serves a login page with no provider.
 	SSO SSO
 	// Recorder, when set, gives the recording client (docs/SIPREC.md) that the recordings routes ask, or nil when the running configuration has no siprec
@@ -363,19 +368,23 @@ type Server struct {
 
 	inflight sync.WaitGroup
 
-	mu       sync.Mutex
-	pre      budget // refusals before authentication
-	logins   budget // failed logins
-	authed   budget // refusals and failures of authenticated callers
-	reads    budget // audited reads that succeeded
-	exports  budget // audited exports of the configuration that succeeded
-	lastCall map[string]time.Time
-	writes   map[string]*bucket // the changes each authenticated caller may still make
-	started  time.Time          // when this server was made: the start of the counters of the OTLP metrics
-	sig      sigTracker
-	i3       i3Run
-	msrpAl   msrpRun
-	siprecAl siprecRun
+	mu        sync.Mutex
+	pre       budget // refusals before authentication
+	logins    budget // failed logins
+	authed    budget // refusals and failures of authenticated callers
+	reads     budget // audited reads that succeeded
+	exports   budget // audited exports of the configuration that succeeded
+	lastCall  map[string]time.Time
+	writes    map[string]*bucket // the changes each authenticated caller may still make
+	started   time.Time          // when this server was made: the start of the counters of the OTLP metrics
+	sig       sigTracker
+	i3        i3Run
+	msrpAl    msrpRun
+	siprecAl  siprecRun
+	snmpAl    snmpRun
+	snmpFiles snmpFiles
+	// snmpLast is when each trunk was last found up, for the state of the SNMPv3 agent (used by its publisher alone).
+	snmpLast map[string]time.Time
 	cdrAl    cdrRun
 	crlAl    crlTracker
 	bg       sync.WaitGroup // work started by the alarm sync (the configuration applied again for the lists)

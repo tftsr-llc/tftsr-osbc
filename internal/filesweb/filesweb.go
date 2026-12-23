@@ -43,6 +43,8 @@ const (
 	AreaCapture = "capture"
 	// AreaSSO is /etc/osbc-api/sso: the client secret, the service account password and the CA certificates the single sign-on settings name (root:osbc, mode 0640).
 	AreaSSO = "sso"
+	// AreaSNMP is /etc/osbc-snmp-keys: the passwords of the users of the SNMPv3 agent (the .secret files the snmp section names), root's, read by the apply program.
+	AreaSNMP = "snmp"
 )
 
 // The operations of a request.
@@ -476,7 +478,7 @@ func nameOK(area, name string) bool {
 		return tlsName.MatchString(name)
 	case AreaHA:
 		return haName.MatchString(name)
-	case AreaCapture:
+	case AreaCapture, AreaSNMP:
 		return capName.MatchString(name)
 	case AreaSSO:
 		return chName.MatchString(name) && !strings.HasPrefix(name, ".tmp-")
@@ -490,7 +492,7 @@ func kindOf(area, name string) string {
 	switch {
 	case area == AreaHA && strings.HasSuffix(name, ".pem"):
 		return KindCertificate
-	case area == AreaHA, area == AreaCapture:
+	case area == AreaHA, area == AreaCapture, area == AreaSNMP:
 		return KindSecret
 	case area == AreaChannels, area == AreaSSO:
 		switch {
@@ -756,7 +758,7 @@ func remove(env Env, req Request) error {
 
 func list(env Env) ([]FileInfo, error) {
 	var out []FileInfo
-	for _, area := range []string{AreaTLS, AreaHA, AreaChannels, AreaCapture, AreaSSO} {
+	for _, area := range []string{AreaTLS, AreaHA, AreaChannels, AreaCapture, AreaSSO, AreaSNMP} {
 		dir, _, _, err := areaDir(env, area)
 		if err != nil {
 			continue // an area that this host does not have is empty

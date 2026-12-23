@@ -29,7 +29,7 @@ const (
 	statusMaxAge   = time.Minute
 	fileVersion    = 1
 	maxFile        = 4 << 20
-	maxAlarmRows   = 100
+	MaxAlarmRows   = 100
 	maxRows        = 4096
 )
 
@@ -143,13 +143,15 @@ type Status struct {
 	Time      time.Time `json:"time"`
 	Listening []string  `json:"listening"`
 	Failed    []string  `json:"failed,omitempty"` // the addresses it should listen on and cannot
-	EngineID  string    `json:"engine_id"`
-	Boots     uint32    `json:"boots"`
-	Answered  uint64    `json:"answered"`
-	Refused   uint64    `json:"refused"`  // sets, and requests of a source that is not allowed
-	BadAuth   uint64    `json:"bad_auth"` // unknown users, wrong passwords, a security level that is too low
-	Limited   uint64    `json:"limited"`  // over a limit
-	Dropped   uint64    `json:"dropped"`  // damaged, of another version, or seen before
+	// MissingUsers are the users of the configuration whose passwords this node does not have.
+	MissingUsers []string `json:"missing_users,omitempty"`
+	EngineID     string   `json:"engine_id"`
+	Boots        uint32   `json:"boots"`
+	Answered     uint64   `json:"answered"`
+	Refused      uint64   `json:"refused"`  // sets, and requests of a source that is not allowed
+	BadAuth      uint64   `json:"bad_auth"` // unknown users, wrong passwords, a security level that is too low
+	Limited      uint64   `json:"limited"`  // over a limit
+	Dropped      uint64   `json:"dropped"`  // damaged, of another version, or seen before
 }
 
 // ErrStale says that the status of the agent is too old: it does not run.

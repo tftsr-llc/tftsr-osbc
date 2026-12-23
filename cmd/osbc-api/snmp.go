@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"context"
+	"os"
+	"time"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/api"
+	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
+)
+
+// snmpStatus gives the status of the SNMPv3 agent, and whether the running configuration has one.
+func snmpStatus(cs *cfgstore.Store, path string) func() (snmpagent.Status, bool, error) {
+	return func() (snmpagent.Status, bool, error) {
+		if c, ok := cs.Running(); !ok || c.SNMP == nil {
+			return snmpagent.Status{}, false, nil
+		}
+		st, err := snmpagent.ReadStatus(path, time.Now())
+		return st, true, err
+	}
+}
+
+// snmpTrunksOf gives the trunks of the running configuration, with the addresses the signalling service checks.
+func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
+	return func() []api.SNMPTrunk {
+		c, ok := running()
+		if !ok {
+			return nil
+		}
+		out := make([]api.SNMPTrunk, 0, len(c.Trunks))
+		for _, t := range c.Trunks {
+			out = append(out, api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0, Addresses: t.CheckedAddresses()})
+		}
+		return out
+	}
+}
+
+// publishSNMP writes the state for the SNMPv3 agent at a fixed pace while the configuration has the agent, and takes the file away when it has none. A failure that
+// goes on is said once: the agent says that the state is not known, and the alarms go on without it.
+func publishSNMP(ctx context.Context, path string, every time.Duration, running func() (config.Config, bool), publish func(string) error, fail func(error)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	said := false
+	for {
+		if c, ok := running(); ok && c.SNMP != nil {
+			err := publish(path)
+			if err != nil && !said {
+				fail(err)
+			}
+			said = err != nil
+		} else {
+			_ = os.Remove(path)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}

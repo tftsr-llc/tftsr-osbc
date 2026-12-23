@@ -2,6 +2,7 @@
 // The configuration pages: edit the candidate with a form made from the schema the service gives, review the diff, commit (with a confirmation window), the
 // history with roll back, export and import. The service checks every candidate; the page only helps to write one.
 import { h, table, download } from './dom.js';
+import { mibButtons } from './mibs.js';
 import { PREFILL_EXAMPLES } from './preview.js';
 import { addsAPair, blankFor, getAt, setAt, removeAt, prune, parseScalar, diffClass, secondsLeft, titleOf, listOf, errorText, formatTime, startValue, newItem, placeholderOf, isOpen, toggleOpen, plain, bytesToBase64, schemaKey, fileField, uploadTarget, uploadedText, certStatus, hiddenField, fieldVisible, listedPath, pruneFence, hostIdentity, parentChoices, nicChoices, referenceField, referenceNames, referenceOptions, bmcNetworkRead, freezeNote, LIFT_PHRASE } from './lib.js';
 
@@ -344,7 +345,8 @@ function fieldRow(ctx, f, path, value, editable, redraw, parent) {
         },
       },
     }), label(`${title} (off when not ticked)`, id));
-    return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, on), on: { toggle: keepOpen } }, h('summary', null, title), helpLine(f), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw, f) : null);
+    return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, on), on: { toggle: keepOpen } }, h('summary', null, title), helpLine(f), toggle, on ? editNode(ctx, f.schema, path, value, editable, redraw, f) : null,
+      skey === 'snmp' ? mibButtons(ctx, ['OSBC-STATUS-MIB', 'OSBC-ALARM-MIB'], 'The modules (MIBs) for the monitoring system: OSBC-STATUS-MIB for the values it reads, OSBC-ALARM-MIB for the alarms the SBC sends (Alerts and metrics).') : null);
   }
   if (complex) {
     return h('details', { class: 'section', 'data-key': skey, open: isOpen(page.open, key, false), on: { toggle: keepOpen } }, h('summary', null, title, f.optional ? ' (optional)' : ''), helpLine(f), editNode(ctx, f.schema, path, value, editable, redraw, f));

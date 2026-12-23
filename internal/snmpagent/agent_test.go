@@ -234,7 +234,7 @@ func TestStrangeValuesDoNotSpoilTheTree(t *testing.T) {
 			n++
 		}
 	}
-	if n != maxAlarmRows || got["osbcCallsUp.0"] != nil || got["osbcCallAttempts.0"] != nil || got["osbcTrunkState.195.188"] != snmpv3.Integer(1) || got["osbcServiceName.99"] != nil {
+	if n != MaxAlarmRows || got["osbcCallsUp.0"] != nil || got["osbcCallAttempts.0"] != nil || got["osbcTrunkState.195.188"] != snmpv3.Integer(1) || got["osbcServiceName.99"] != nil {
 		t.Errorf("%d alarms", n)
 	}
 }

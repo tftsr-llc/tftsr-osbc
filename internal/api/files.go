@@ -78,7 +78,7 @@ type HostInterfacesResponse struct {
 }
 
 // fileAreaDirs is the folder of each area on the host, for the check that a file is named by the configuration.
-var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha", filesweb.AreaChannels: "/etc/osbc-api", filesweb.AreaCapture: "/etc/osbc-capture", filesweb.AreaSSO: "/etc/osbc-api/sso"}
+var fileAreaDirs = map[string]string{filesweb.AreaTLS: "/etc/osbc/tls", filesweb.AreaHA: "/etc/osbc-ha", filesweb.AreaChannels: "/etc/osbc-api", filesweb.AreaCapture: "/etc/osbc-capture", filesweb.AreaSSO: "/etc/osbc-api/sso", filesweb.AreaSNMP: "/etc/osbc-snmp-keys"}
 
 func (s *Server) filesRoutes() []Route {
 	perm := auth.PermFiles
@@ -140,7 +140,7 @@ func (s *Server) askHelperOf(h FileHelper, req filesweb.Request) (filesweb.Resul
 }
 
 func validArea(a string) bool {
-	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels || a == filesweb.AreaCapture || a == filesweb.AreaSSO
+	return a == filesweb.AreaTLS || a == filesweb.AreaHA || a == filesweb.AreaChannels || a == filesweb.AreaCapture || a == filesweb.AreaSSO || a == filesweb.AreaSNMP
 }
 
 func (s *Server) filesList(*Call) (any, error) {
@@ -157,7 +157,7 @@ func (s *Server) filesList(*Call) (any, error) {
 func (s *Server) filesPut(c *Call) (any, error) {
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
-		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
+		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture, sso or snmp")
 	}
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
@@ -182,6 +182,9 @@ func (s *Server) filesPut(c *Call) (any, error) {
 		c.Note("sha256", hex.EncodeToString(sum[:]))
 		c.Note("size", itoa(len(raw)))
 	}
+	if area == filesweb.AreaSNMP && s.deps.FileInUse != nil && s.deps.FileInUse(fileAreaDirs[area]+"/"+name) {
+		s.snmpFiles.uploaded(s.deps.Now())
+	}
 	if res.Held {
 		c.Note("waits_for", strings.Join(res.WaitsFor, ","))
 	}
@@ -191,7 +194,7 @@ func (s *Server) filesPut(c *Call) (any, error) {
 func (s *Server) filesDelete(c *Call) (any, error) {
 	area, name := c.R.PathValue("area"), c.R.PathValue("name")
 	if !validArea(area) {
-		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture or sso")
+		return nil, errf(http.StatusBadRequest, "invalid", "the area is tls, ha, channels, capture, sso or snmp")
 	}
 	if !filesweb.NameOK(area, name) {
 		return nil, errf(http.StatusBadRequest, "invalid", "that is not a file name this folder takes")
@@ -442,7 +445,7 @@ func clipError(err error) string {
 }
 
 func isCertificateName(area, name string) bool {
-	if strings.HasSuffix(name, ".key") || area == filesweb.AreaCapture || (area == filesweb.AreaHA && !strings.HasSuffix(name, ".pem")) {
+	if strings.HasSuffix(name, ".key") || area == filesweb.AreaCapture || area == filesweb.AreaSNMP || (area == filesweb.AreaHA && !strings.HasSuffix(name, ".pem")) {
 		return false
 	}
 	return area == filesweb.AreaTLS || area == filesweb.AreaHA || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".crt")

@@ -330,7 +330,7 @@ func TestAnAgentIsMadeStrictly(t *testing.T) {
 	view := func() *Tree { return nil }
 	u := func() []AgentUser { return []AgentUser{{"a", SHA256, []byte("12345678"), []byte("87654321")}} }
 	for what, c := range map[string]AgentConfig{
-		"no engine": {Boots: 1, Users: u(), View: view}, "no boots": {EngineID: testEngine, Users: u(), View: view}, "no users": {EngineID: testEngine, Boots: 1, View: view},
+		"no engine": {Boots: 1, Users: u(), View: view}, "no boots": {EngineID: testEngine, Users: u(), View: view},
 		"twice": {EngineID: testEngine, Boots: 1, Users: append(u(), u()...), View: view}, "no view": {EngineID: testEngine, Boots: 1, Users: u()},
 		"no privacy": {EngineID: testEngine, Boots: 1, Users: []AgentUser{{"a", SHA256, []byte("12345678"), nil}}, View: view},
 		"md5":        {EngineID: testEngine, Boots: 1, Users: []AgentUser{{"a", "md5", []byte("12345678"), []byte("87654321")}}, View: view},

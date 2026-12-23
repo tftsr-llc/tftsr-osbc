@@ -100,8 +100,8 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 	if cfg.Boots == 0 || cfg.Boots > maxInt31 {
 		return nil, errors.New("snmpv3: the engine boots count is 1 to 2147483647")
 	}
-	if len(cfg.Users) == 0 || cfg.View == nil {
-		return nil, errors.New("snmpv3: an agent needs a user and a view")
+	if cfg.View == nil {
+		return nil, errors.New("snmpv3: an agent needs a view")
 	}
 	a := &Agent{cfg: cfg, users: map[string]agentUser{}, messages: map[netip.Addr]*bucket{}, reports: map[netip.Addr]*bucket{}, seen: map[[32]byte]*seen{}}
 	for _, u := range cfg.Users {

@@ -140,6 +140,10 @@ unknown or damaged file stops the service from starting instead of being ignored
 | `siprec.status.unknown` | major | The status of the recording client is missing or not current: it may not be running, and calls may not be recorded |
 | `siprec.unrecorded` | critical | An emergency call went on with no recording because no recording server answered (fail open) |
 | `siprec.no_server` | major | A recording was asked for and no recording server answered, or the limit of recordings was reached: the call is not recorded |
+| `snmp.status.unknown` | minor | The status of the SNMPv3 agent is missing or not current: it may not be running, and a monitoring system gets no answer |
+| `snmp.address.unavailable` | minor | The SNMPv3 agent cannot listen on a management address of this node |
+| `snmp.users.missing` | minor | A user of the SNMPv3 agent has no usable password files on this node, and cannot ask it |
+| `snmp.auth.failed` | warning | The SNMPv3 agent refused messages of an allowed source: a user or a password that it does not know, or no encryption |
 | `cdr.write.failing` | major | The call detail record store cannot be written, or its queue cannot be read: finished calls are lost after two minutes |
 | `cdr.records.lost` | major | Call detail records were dropped (a flood of refused calls over the limit, or queue entries that were not records): some calls have no record |
 | `cdr.status.unknown` | major | The status of the call detail record service is missing or not current: it may not be running, and finished calls may not be recorded |

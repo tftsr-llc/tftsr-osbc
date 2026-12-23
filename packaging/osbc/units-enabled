@@ -29,4 +29,5 @@ osbc-siprec.service
 osbc-dialog.service
 osbc-cdr.service
 osbc-trace.service
+osbc-snmp.service
 chronyd.service

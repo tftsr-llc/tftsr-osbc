@@ -11,14 +11,14 @@ Type=oneshot
 # osbc: the spool; osbc-ha: the derived password of the session database of a pair, which osbc-ha-password.service leaves in a file of that group (the key itself is
 # readable by that user alone); ngcp-rtpengine: the relay's configuration, which holds that password and is given to that group (a file may be given to a group its
 # owner is a member of; the unit has no capability to give it to any other)
-SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr
+SupplementaryGroups=osbc osbc-ha ngcp-rtpengine osbc-lost osbc-i3log osbc-msrp osbc-siprec osbc-cdr osbc-snmp
 # the time of the last apply (the limit on how often the signalling service is restarted) is kept here
 StateDirectory=osbc-apply
 StateDirectoryMode=0700
 ExecStart=/usr/sbin/osbc-apply run -spool /var/spool/osbc-apply -owner osbc
 # the longest apply: the network (90 s), the check (30 s), the firewall rules (30 s), the question whether the relay runs (10 s), the set-up of the two
 # sidecars (90 s each at most) and the restarts of the media relay and Kamailio (90 s each); and back again on the previous files: the rules, the two
-# sidecars and the two restarts. 790 s, with margin
+# sidecars and the two restarts, and the SNMPv3 agent (35 s). 825 s, with margin
 TimeoutStartSec=900
 UMask=0022
 
@@ -41,7 +41,7 @@ RestrictNamespaces=yes
 RemoveIPC=yes
 PrivateIPC=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig -/etc/osbc-firewall -/etc/NetworkManager/system-connections -/var/lib/osbc-hostnet /var/spool/osbc-apply -/var/lib/osbc-crl -/var/lib/osbc-crl-sources -/var/lib/osbc-ocsp-sources -/etc/osbc-ha-runtime -/etc/valkey -/etc/osbc-journal -/etc/osbc-lost -/etc/osbc-i3log -/etc/osbc-msrp -/etc/osbc-siprec -/etc/osbc-cdr
+ReadWritePaths=/etc/kamailio -/etc/rtpengine /etc/sysconfig -/etc/osbc-firewall -/etc/NetworkManager/system-connections -/var/lib/osbc-hostnet /var/spool/osbc-apply -/var/lib/osbc-crl -/var/lib/osbc-crl-sources -/var/lib/osbc-ocsp-sources -/etc/osbc-ha-runtime -/etc/valkey -/etc/osbc-journal -/etc/osbc-lost -/etc/osbc-i3log -/etc/osbc-msrp -/etc/osbc-siprec -/etc/osbc-cdr -/etc/osbc-snmp
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

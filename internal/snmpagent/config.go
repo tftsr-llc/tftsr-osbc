@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/pen"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpv3"
@@ -21,10 +22,12 @@ import (
 type Config struct {
 	Listen []string `json:"listen"` // the addresses of this node on the management link
 	// Shared is the management address of the pair, which only the active node has; "" when the agent is not to answer on it.
-	Shared   string   `json:"shared,omitempty"`
-	Port     int      `json:"port"`
-	Sources  []string `json:"allowed_sources"`
-	Users    []User   `json:"users"`
+	Shared  string   `json:"shared,omitempty"`
+	Port    int      `json:"port"`
+	Sources []string `json:"allowed_sources"`
+	Users   []User   `json:"users"`
+	// Missing are the users of the configuration whose passwords this host does not have: they cannot ask, and the status names them.
+	Missing  []string `json:"missing_users,omitempty"`
 	Contact  string   `json:"contact,omitempty"`
 	Location string   `json:"location,omitempty"`
 }
@@ -73,7 +76,7 @@ func ReadConfig(path string) (Config, error) {
 var Auths = []string{string(snmpv3.SHA256), string(snmpv3.SHA384), string(snmpv3.SHA512)}
 
 func (c Config) check() error {
-	if len(c.Listen) == 0 || len(c.Sources) == 0 || len(c.Users) == 0 || c.Port < 1 || c.Port > 65535 {
+	if len(c.Listen) == 0 || len(c.Sources) == 0 || len(c.Users)+len(c.Missing) == 0 || c.Port < 1 || c.Port > 65535 {
 		return errors.New("snmp: the configuration needs addresses, allowed sources, users and a port")
 	}
 	all := slices.Clone(c.Listen)
@@ -91,9 +94,22 @@ func (c Config) check() error {
 		}
 	}
 	for _, u := range c.Users {
-		if u.Name == "" || !slices.Contains(Auths, u.Auth) || len(u.AuthPassword) < snmpv3.MinPasswordLen || len(u.PrivPassword) < snmpv3.MinPasswordLen || u.AuthPassword == u.PrivPassword {
-			return fmt.Errorf("snmp: the user %q needs sha256, sha384 or sha512 and two different passwords of at least %d characters", u.Name, snmpv3.MinPasswordLen)
+		if err := u.Check(); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// Check says whether the agent can use the user. The passwords are in no error.
+func (u User) Check() error {
+	switch plain := func(p string) bool {
+		return len(p) >= snmpv3.MinPasswordLen && len(p) <= 256 && !strings.ContainsFunc(p, func(r rune) bool { return r < ' ' || r == 0x7f })
+	}; {
+	case u.Name == "" || !slices.Contains(Auths, u.Auth):
+		return fmt.Errorf("snmp: the user %q needs a name and sha256, sha384 or sha512", u.Name)
+	case !plain(u.AuthPassword) || !plain(u.PrivPassword) || u.AuthPassword == u.PrivPassword:
+		return fmt.Errorf("snmp: the user %q needs two different passwords of %d to 256 characters on one line", u.Name, snmpv3.MinPasswordLen)
 	}
 	return nil
 }
