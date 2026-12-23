@@ -28,6 +28,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/alarm"
@@ -76,11 +77,13 @@ const (
 	// MaxContent is the most a file may hold: a long certificate chain is a few tens of kilobytes.
 	MaxContent = 64 << 10
 	// maxRequest is the request document: the content in base64, and the words around it.
-	maxRequest = MaxContent*4/3 + 4096
-	maxResult  = 1 << 20
-	maxList    = 500
-	maxCerts   = 20
-	maxCred    = 4096
+	maxRequest      = MaxContent*4/3 + 4096
+	maxResult       = 1 << 20
+	maxList         = 500
+	maxCerts        = 20
+	maxCred         = 4096
+	minSNMPPassword = 12
+	maxSNMPPassword = 256
 	// MaxFilesPerArea is how many files a folder may hold through this helper: a new name over it is refused.
 	MaxFilesPerArea = 200
 	staleTemp       = 5 * time.Minute
@@ -530,6 +533,23 @@ func check(kind string, content []byte) error {
 	return nil
 }
 
+// checkSNMPPassword says whether content is a password the SNMPv3 agent takes. What it refuses cannot be seen in most editors, and would only show as a monitoring system
+// that gets no answer. The agent itself takes 8 characters, for the files that are there already.
+func checkSNMPPassword(content []byte) error {
+	p := strings.TrimSuffix(strings.TrimSuffix(string(content), "\n"), "\r")
+	switch {
+	case utf8.RuneCountInString(p) < minSNMPPassword || len(p) > maxSNMPPassword:
+		return fmt.Errorf("a password for SNMPv3 has %d to %d characters", minSNMPPassword, maxSNMPPassword)
+	case strings.HasPrefix(p, "\ufeff"):
+		return errors.New("the file begins with a byte order mark, which would be a part of the password: save it as UTF-8 without one")
+	case strings.ContainsFunc(p, unicode.IsControl):
+		return errors.New("a password for SNMPv3 is one line without tabs, and nothing after it")
+	case strings.TrimSpace(p) != p:
+		return errors.New("the password has a space at the start or the end")
+	}
+	return nil
+}
+
 // pemOnly walks the PEM blocks of a file and refuses anything between them that is not white space: the parser skips text before a block, and a certificate
 // file or a key file is exactly its blocks.
 func pemOnly(content []byte) ([]*pem.Block, error) {
@@ -608,7 +628,11 @@ func put(env Env, req Request) (waits []string, err error) {
 		return nil, errors.New("the file name is not one this area takes")
 	}
 	kind := kindOf(req.Area, req.Name)
-	if err := check(kind, req.Content); err != nil {
+	err = check(kind, req.Content)
+	if err == nil && req.Area == AreaSNMP {
+		err = checkSNMPPassword(req.Content)
+	}
+	if err != nil {
 		return nil, err
 	}
 	dir, uid, gid, err := areaDir(env, req.Area)

@@ -132,3 +132,62 @@ func TestTheSNMPSetupScript(t *testing.T) {
 		t.Error("an agent that does not stay up is no error")
 	}
 }
+
+// Going back to a release without the agent, or removing the package, leaves no file with its passwords, and no agent that goes on with them.
+func TestAReleaseWithoutTheAgentLeavesNoPasswords(t *testing.T) {
+	spec := readFile(t, "../osbc/osbc.spec")
+	_, body, ok := strings.Cut(spec, "\n%postun\n")
+	body, _, ok2 := strings.Cut(body, "\n%")
+	if !ok || !ok2 {
+		t.Fatal("osbc.spec has no scriptlet after a removal")
+	}
+	dir := t.TempDir()
+	bin, calls := filepath.Join(dir, "usr/sbin/osbc-snmp"), filepath.Join(dir, "calls")
+	files := []string{"etc/osbc-snmp/osbc.json", "var/lib/osbc-apply/osbc-snmp.json.sha256"}
+	kept := "etc/osbc-snmp-keys/a.secret" // what the operator uploaded is theirs, and is needed when they go forward again
+	write := func(name string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\necho \"$@\" >>"+calls+"\nexit 5\n"), 0o755); err != nil { //nolint:gosec // a test stub
+		t.Fatal(err)
+	}
+	run := func(there bool) (left int, asked string) {
+		t.Helper()
+		for _, f := range append([]string{kept, "usr/sbin/osbc-snmp"}, files...) {
+			write(f)
+		}
+		if !there {
+			_ = os.Remove(bin)
+		}
+		_ = os.Remove(calls)
+		script := regexp.MustCompile(`/(usr/sbin/osbc-snmp|etc/osbc-snmp|var/lib/osbc-apply)\b`).ReplaceAllString(body, dir+"/$1")
+		cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", script, "sh", "1") //nolint:gosec // the script of this repository
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		for _, f := range files {
+			if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+				left++
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Error("the uploaded files are gone")
+		}
+		b, _ := os.ReadFile(calls) //nolint:gosec // a test file
+		return left, string(b)
+	}
+	if left, asked := run(true); left != len(files) || asked != "" {
+		t.Errorf("a release with the agent: %d files are left, %q", left, asked)
+	}
+	if left, asked := run(false); left != 0 || !strings.Contains(asked, "stop osbc-snmp.service") {
+		t.Errorf("a release without the agent: %d files are left, %q", left, asked)
+	}
+}

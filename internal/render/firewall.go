@@ -5,6 +5,7 @@ package render
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,10 +109,31 @@ func Firewall(c config.Config) string {
 	return b.String()
 }
 
+// sourceSets gives the members of the sets for sources, by family. A source inside another one is left out, and one that is there twice is there once: nft refuses a
+// set in which two members overlap.
+func sourceSets(sources []netip.Prefix) (v4, v6 []string) {
+	sources = slices.Clone(sources)
+	for i, p := range sources {
+		sources[i] = p.Masked()
+	}
+	for i, p := range sources {
+		if slices.ContainsFunc(sources[:i], func(o netip.Prefix) bool { return o == p }) ||
+			slices.ContainsFunc(sources, func(o netip.Prefix) bool { return o.Bits() < p.Bits() && o.Contains(p.Addr()) }) {
+			continue
+		}
+		if p.Addr().Is4() {
+			v4 = append(v4, p.String())
+		} else {
+			v6 = append(v6, p.String())
+		}
+	}
+	return v4, v6
+}
+
 // managementGuards drop, without looking at the connection's state, what reaches the management ports of the link from a source that is not allowed.
 func managementGuards(c config.Config, l config.Interface) []string {
 	ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
-	var own4, own6, s4, s6 []string
+	var own4, own6 []string
 	for _, a := range l.Addresses {
 		if p, err := netip.ParsePrefix(a); err == nil {
 			if p.Addr().Is4() {
@@ -128,13 +150,7 @@ func managementGuards(c config.Config, l config.Interface) []string {
 			own6 = append(own6, s)
 		}
 	}
-	for _, p := range l.ManagementSources() {
-		if p.Addr().Is4() {
-			s4 = append(s4, p.String())
-		} else {
-			s6 = append(s6, p.String())
-		}
-	}
+	s4, s6 := sourceSets(l.ManagementSources())
 	var out []string
 	for _, f := range []struct {
 		fam      string
@@ -163,20 +179,16 @@ func snmpRules(c config.Config) (accept, guard []string) {
 	}
 	port := c.SNMP.PortOrDefault()
 	link := c.Management().Name
+	from4, from6 := sourceSets(c.SNMP.Sources())
 	for _, v6 := range []bool{false, true} {
-		fam := "ip"
+		fam, from := "ip", from4
 		if v6 {
-			fam = "ip6"
+			fam, from = "ip6", from6
 		}
-		var to, from []string
+		var to []string
 		for _, s := range own {
 			if a, err := netip.ParseAddr(s); err == nil && a.Is6() == v6 {
 				to = append(to, a.String())
-			}
-		}
-		for _, p := range c.SNMP.Sources() {
-			if p.Addr().Is6() == v6 {
-				from = append(from, p.String())
 			}
 		}
 		if len(to) == 0 || len(from) == 0 {
@@ -232,14 +244,7 @@ func linkRules(c config.Config, l config.Interface) []string {
 	switch l.Role {
 	case config.RoleManagement:
 		ports := ports(l.HTTPSPortOrDefault(), l.SSHPortOrDefault())
-		var s4, s6 []string
-		for _, p := range l.ManagementSources() {
-			if p.Addr().Is4() {
-				s4 = append(s4, p.String())
-			} else {
-				s6 = append(s6, p.String())
-			}
-		}
+		s4, s6 := sourceSets(l.ManagementSources())
 		if len(s4) > 0 && len(own4) > 0 {
 			rules = append(rules, fmt.Sprintf("ip saddr %s ip daddr %s tcp dport %s accept", set(s4), set(addrStrings(own4)), ports))
 		}

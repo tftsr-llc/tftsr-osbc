@@ -70,6 +70,14 @@ if [ "$1" -eq 0 ]; then
 	systemctl --quiet disable --now osbc-api.service osbc-ha.service osbc-apply.path $(grep -v '^#' /usr/share/osbc/units-enabled | grep '^osbc-') || :
 fi
 
+%postun
+# a release that has no SNMPv3 agent (back from this one), or none at all: the file with the passwords of its users is of no use to anybody. The hash beside it says what
+# the agent was set up with, and must not outlive it
+if [ ! -e /usr/sbin/osbc-snmp ]; then
+	systemctl --quiet stop osbc-snmp.service 2>/dev/null || :
+	rm -f /etc/osbc-snmp/osbc.json /var/lib/osbc-apply/osbc-snmp.json.sha256 || :
+fi
+
 %posttrans
 /usr/libexec/osbc-settle
 
