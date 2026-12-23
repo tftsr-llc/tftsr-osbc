@@ -11,6 +11,7 @@ const PAGES = [
   { id: 'calls', title: 'Call history', needs: 'cdr.read' },
   { id: 'trace', title: 'SIP trace', needs: 'trace.manage' },
   { id: 'upgrade', title: 'Upgrade', needs: 'maintenance.read' },
+  { id: 'support', title: 'Support bundle', needs: 'support.manage' },
   { id: 'channels', title: 'Alerts and metrics', needs: 'files.manage' },
   { id: 'users', title: 'Users and tokens', needs: 'users.manage' },
   { id: 'sso', title: 'Single sign-on', needs: 'sso.manage' },
@@ -1678,6 +1679,8 @@ const SECTIONS = [
   { page: 'calls', title: 'Call history filters', help: 'Filter the calls by time range, number, direction, end cause, trunk, emergency, result or Call-ID.', heading: 'Filters' },
   { page: 'calls', title: 'Export calls as CSV', help: 'Download the calls that match the filters as a CSV file.', heading: 'Filters', act: true, needs: 'cdr.export' },
   { page: 'trace', title: 'Trace a call', help: 'Catch the SIP messages of the calls of a number, a trunk or a Call-ID, and see them as a ladder.', heading: 'Start a trace', act: true, needs: 'trace.manage' },
+  { page: 'support', title: 'Make a support bundle', help: 'One encrypted file with the state, the logs, the configuration and the call records of this node, for the support of the maker.', heading: 'Make a bundle', act: true, needs: 'support.manage' },
+  { page: 'support', title: 'What a support bundle holds', help: 'The list of its parts, and what is never in it.', heading: 'What it holds', needs: 'support.manage' },
   { page: 'upgrade', title: 'How an upgrade is made', help: 'The steps of an upgrade of this node, and what stands in its way.', heading: 'How an upgrade is made' },
   { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
   { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
@@ -1703,7 +1706,7 @@ const METRICS_TAB_ENTRIES = [
 const PAGE_HELP = {
   dashboard: 'The state of this node: version, license, alarms and the pair.', alarms: 'Raised and cleared alarms, to acknowledge.', metrics: 'The counters and gauges of the services, and the dashboards as charts (Grafana is optional).', calls: 'Call history (CDR): every call that reached this SBC, with its result, filters and a CSV export.',
   config: 'The configuration of the SBC: edit, review and commit, history, export and import.', maintenance: 'Quiesce, switchover and the system clock.', recordings: 'The calls that are being recorded.',
-  upgrade: 'Upgrade this node from a release image.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
+  upgrade: 'Upgrade this node from a release image.', support: 'An encrypted file for the support of the maker: state, logs, configuration, call records.', channels: 'Where alerts and metrics are sent: webhooks, mail, syslog and others.', users: 'Accounts, roles and API tokens.',
   sso: 'Sign in through OpenID Connect or LDAP.', audit: 'Who changed what, and when.', account: 'Your account and your password.',
 };
 
@@ -2042,4 +2045,59 @@ export function freezeNote(st) {
   if (st.frozen === true) return { frozen: true, text: `The configuration is frozen: ${why}. Changes are refused until both nodes run the same release.` };
   if (!st.lifted_until) return null;
   return { frozen: false, text: `${plain(st.lifted_by, 64) || 'An administrator'} lifted the freeze until ${formatTime(st.lifted_until)}: ${why}. A change made now can be lost if the upgrade is undone.` };
+}
+
+// ---- The support bundle (docs/SUPPORT-BUNDLE.md).
+
+export const SUPPORT_HOURS = [[1, 'The last hour'], [2, 'The last 2 hours'], [6, 'The last 6 hours'], [24, 'The last day'], [72, 'The last 3 days'], [168, 'The last 7 days']];
+
+// supportRequest is the body for a bundle, or what is wrong with the form. until is the local time of the browser (empty: now).
+export function supportRequest(form, now) {
+  const hours = Number(form.hours);
+  if (!SUPPORT_HOURS.some(x => x[0] === hours)) return { error: 'Choose how much time the bundle covers.' };
+  const to = form.until ? Date.parse(form.until) : now;
+  if (!Number.isFinite(to)) return { error: 'The time "until" is not a date and a time.' };
+  if (to > now + 60000) return { error: 'The time "until" is in the future.' };
+  const body = { from: new Date(to - hours * 3600000).toISOString(), to: new Date(to).toISOString() };
+  const id = String(form.call_id || '').trim();
+  if (/\s/.test(id) || id.length > 255) return { error: 'A Call-ID has no spaces and at most 255 characters.' };
+  if (id) body.call_id = id;
+  for (const k of ['what', 'when', 'expected']) {
+    const v = String(form[k] || '').trim();
+    if (Array.from(v).length > 4000) return { error: 'Each text has at most 4000 characters.' };
+    if (v) body[k] = v;
+  }
+  return { body };
+}
+
+// supportBusy says that a bundle is being made.
+export function supportBusy(st) { return Boolean(st) && (st.state === 'waiting' || st.state === 'running'); }
+
+// supportStatus is the state of the bundle in words. contents gives the titles of the parts.
+export function supportStatus(st, contents) {
+  if (!st || typeof st !== 'object') return '';
+  const part = listOf(contents).find(p => p && p.id === st.part);
+  switch (st.state) {
+    case 'waiting': return st.detail ? `The bundle was asked for, but ${plain(st.detail, 200)}` : 'The bundle was asked for.';
+    case 'running': return `The bundle is being made${part ? `: ${plain(part.title, 80)}` : ''}. Calls are not disturbed.`;
+    case 'done': return `The bundle is ready: ${formatBytes(st.size)}, of ${formatTime(st.from)} to ${formatTime(st.to)}. It is deleted at ${formatTime(st.expires)}.`;
+    case 'failed': return `The bundle was not made: ${plain(st.detail, 300) || 'no reason was given'}.`;
+    default: return 'There is no bundle on this node.';
+  }
+}
+
+// supportNode says of which node the bundle is.
+export function supportNode(x) {
+  const host = plain(x && x.host, 253) || 'this node';
+  if (!x || !(Number(x.node_id) > 0)) return `The bundle is of this SBC (${host}).`;
+  const peer = plain(x.peer, 64);
+  return `The bundle is of this node only: ${host}, node ${Number(x.node_id)} of the pair. Make one on the other node too${peer ? ` (${peer})` : ''}, on its own address.`;
+}
+
+// supportNotes are the lines about what a bundle does not hold as expected.
+export function supportNotes(st, contents) {
+  const title = id => { const p = listOf(contents).find(c => c && c.id === id); return plain(p ? p.title : id, 80); };
+  return listOf(st && st.parts).filter(p => p && typeof p === 'object').flatMap(p => [
+    ...(Number(p.removed) > 0 ? [`${title(p.id)}: ${Number(p.removed)} places were cut, because they held a secret or looked like one`] : []),
+    ...listOf(p.notes).map(n => `${title(p.id)}: ${plain(n, 400)}`)]);
 }

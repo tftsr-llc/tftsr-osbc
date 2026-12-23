@@ -31,6 +31,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/ocsp"
 	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/siprec"
+	"github.com/tftsr-llc/tftsr-osbc/internal/support"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgradeweb"
 )
 
@@ -118,7 +119,7 @@ type Call struct {
 
 // mustRecord says whether a call of the route is refused when it cannot be recorded: every change, and the reads that name the people of the calls.
 func mustRecord(rt Route) bool {
-	return rt.Method != http.MethodGet || rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call"
+	return rt.Method != http.MethodGet || rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "support.download"
 }
 
 // Note adds a detail to the audit record of the call. Never put a secret in one (the audit log masks by name, but do not rely on it).
@@ -264,6 +265,8 @@ type Deps struct {
 	// Trace, when set, is the trace service (docs/TRACE.md), and IsTrunk says whether the running configuration has a trunk of the name.
 	Trace   Tracer
 	IsTrunk func(name string) bool
+	// Support, when set, asks the root helper for the encrypted support bundle and hands it out (docs/SUPPORT-BUNDLE.md).
+	Support *support.Client
 	// Freeze, when set, says whether the configuration is frozen by an upgrade, and lifts that for a while (internal/freeze).
 	Freeze Freezer
 }
@@ -468,7 +471,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), append(s.filesRoutes(), s.supportRoutes()...)...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -914,6 +917,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			}
 		}
 		res, err := rt.Handler(c)
+		if st, ok := res.(Stream); ok {
+			defer func() { _ = st.Body.Close() }()
+		}
 		if err != nil {
 			e := s.statusOf(err)
 			result := audit.ResultError
@@ -946,6 +952,10 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 			}
 			w.Header().Set("Location", rd.Location)
 			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if st, ok := res.(Stream); ok {
+			st.send(w)
 			return
 		}
 		if t, ok := res.(Text); ok {
@@ -982,7 +992,7 @@ func (s *Server) record(c *Call, rt Route, result, why string) error {
 		if !s.admit(&s.authed, nonEmpty(c.actor, c.Source)) {
 			return nil
 		}
-	case rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call":
+	case rt.OperationID == "cdrs.export" || rt.OperationID == "trace.call" || rt.OperationID == "support.download":
 		// never left out for a budget: an export has a limit of its own, the calls of a trace are opened at the pace of changes (takeWrite), and neither is shown when it cannot be recorded
 	case rt.Method == http.MethodGet && rt.OperationID == "config.export":
 		if !s.admit(&s.exports, nonEmpty(c.actor, c.Source)) {
