@@ -865,7 +865,7 @@ var fieldDocs = map[string]fieldDoc{
 		Example: `101`,
 	},
 	"ha.on_fence_failure": {
-		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it waits and raises an alarm, so it never takes over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself). promote: it takes over anyway, with the risk of two nodes active at once after a one-way partition. There is no default; it is a decision for each site.",
+		Help:    "What a standby does when it cannot fence the peer, and what it does when there is no fence at all. hold: it raises an alarm and does not take over while the peer might still be running (safe from two active nodes; with no fence the pair then never fails over by itself). With a fence it tries the fence again about every 30 seconds while the peer stays silent, and takes over once the peer is confirmed off: quiesce the standby before you work on the other node, or that node may be powered off when it is on and silent. promote: it takes over anyway, with the risk of two nodes active at once after a one-way partition. There is no default; it is a decision for each site.",
 		Example: `"hold"`,
 		Choices: []string{"hold", "promote"},
 	},

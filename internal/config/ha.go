@@ -79,7 +79,7 @@ type HA struct {
 	Gateway string `json:"gateway"`
 	// Fence is how a node powers the peer off. Nil: no way to fence, and OnFenceFailure says what a standby does then.
 	Fence *HAFence `json:"fence,omitempty"`
-	// OnFenceFailure is hold (the standby waits and alarms) or promote (it takes over anyway, with the risk of two active nodes). There is no default.
+	// OnFenceFailure is hold (the standby alarms, and tries a fence that failed again while the peer is silent) or promote (it takes over anyway, with the risk of two active nodes). There is no default.
 	OnFenceFailure string `json:"on_fence_failure"`
 	// HeartbeatMS and DeadMS are the interval of the heartbeats (500 by default) and how long a peer may be silent on a path before the path is lost (six
 	// intervals by default; at least five and 100 ms: a path survives two lost heartbeats).
