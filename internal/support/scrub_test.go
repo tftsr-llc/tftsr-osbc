@@ -79,6 +79,39 @@ func TestAJSONDocumentStaysOne(t *testing.T) {
 	}
 }
 
+func TestSecretsInListsOfAJSONDocumentAreCut(t *testing.T) {
+	in := `{"b":[1,"x",{}, []],"tokens":["abcd",{"n":5,"key_file":"/p","deep":["efgh"]}],"password_set":true,"has_password":false,"secret":null,"a":"<&>"}`
+	got, n, err := IndentJSON([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c bytes.Buffer
+	if err := json.Compact(&c, got); err != nil {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	want := `{"b":[1,"x",{},[]],"tokens":["[removed]",{"n":"[removed]","key_file":"/p","deep":["[removed]"]}],"password_set":true,"has_password":false,"secret":null,"a":"<&>"}`
+	if c.String() != want || n != 3 {
+		t.Errorf("%d\n%s\n%s", n, c.String(), want)
+	}
+	if again := scrubbedText(t, string(got)); again != string(got) {
+		t.Errorf("%s", again)
+	}
+	for _, bad := range []string{"", "x", "{", "[1", "1 2", `{"a"}`} {
+		if _, _, err := IndentJSON([]byte(bad)); err == nil {
+			t.Errorf("%q: taken", bad)
+		}
+	}
+	if got := scrubbedText(t, `"secrets": 7,`); got != `"secrets": "[removed]",` {
+		t.Error(got)
+	}
+}
+
+func scrubbedText(t *testing.T, in string) string {
+	t.Helper()
+	got, _ := scrubbed(t, nil, in)
+	return got
+}
+
 func TestAPrivateKeyIsCutWhateverStandsAroundIt(t *testing.T) {
 	b, err := os.ReadFile("testdata/support-test.key")
 	if err != nil {

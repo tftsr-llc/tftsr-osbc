@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/url"
 	"regexp"
@@ -173,7 +174,8 @@ var (
 	keyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
 	keyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
 
-	named = regexp.MustCompile(`(?i)([\w.-]*(?:` + secretWords + `)[\w.-]*)(\\?["']?\s*(?:=>|[:=])\s*\[?\s*|["']\s*,\s*)` + valueForm)
+	secretName = regexp.MustCompile(`(?i)(?:` + secretWords + `)`)
+	named      = regexp.MustCompile(`(?i)([\w.-]*(?:` + secretWords + `)[\w.-]*)(\\?["']?\s*(?:=>|[:=])\s*\[?\s*|["']\s*,\s*)` + valueForm)
 	// what programs write without a sign between the name and the value
 	directive = regexp.MustCompile(`(?i)(\b(?:requirepass|masterauth)\s+|--?(?:password|passwd|token|secret|api-key)[= ]+|\bpassword\s+(?:is|was)\s+|\bredis(?:-[a-z]+)?\s*=\s*)([^\s@]+)`)
 
@@ -389,6 +391,8 @@ func (s *Scrubber) byName(l []byte) []byte {
 			out = append(out, `"`+Removed+`"`...)
 		case bytes.HasPrefix(v, []byte(`\"`)):
 			out = append(out, `\"`+Removed+`\"`...)
+		case l[m[3]] == '"': // a number in a JSON document
+			out = append(out, `"`+Removed+`"`...)
 		default:
 			out = append(out, Removed...)
 		}
@@ -396,4 +400,109 @@ func (s *Scrubber) byName(l []byte) []byte {
 		s.Cut++
 	}
 	return append(out, l[from:]...)
+}
+
+// IndentJSON gives a JSON document again, a value to a line, so that no line is too long for a Scrubber, and cuts every text and number below a name that is one of a
+// secret, also in lists and deeper. What is no JSON document is an error.
+func IndentJSON(b []byte) ([]byte, int, error) {
+	type level struct {
+		object, secret bool
+		n              int
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var out bytes.Buffer
+	var stack []level
+	cut := 0
+	key, secret := false, false // the next token is the value of a name, and that of a secret
+	line := func(n int) {
+		out.WriteByte('\n')
+		for range n {
+			out.WriteString("  ")
+		}
+	}
+	text := func(v any) error {
+		e := json.NewEncoder(&out)
+		e.SetEscapeHTML(false)
+		if err := e.Encode(v); err != nil {
+			return err
+		}
+		out.Truncate(out.Len() - 1) // the newline of Encode
+		return nil
+	}
+	for {
+		t, err := d.Token()
+		if errors.Is(err, io.EOF) && len(stack) == 0 && out.Len() > 0 {
+			out.WriteByte('\n')
+			return out.Bytes(), cut, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(stack) == 0 && out.Len() > 0 {
+			return nil, 0, errors.New("support: more than one document")
+		}
+		if t == json.Delim('}') || t == json.Delim(']') {
+			empty := stack[len(stack)-1].n == 0
+			stack = stack[:len(stack)-1]
+			if !empty {
+				line(len(stack))
+			}
+			out.WriteString(t.(json.Delim).String())
+			continue
+		}
+		in := false // in something secret
+		if len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			in = top.secret
+			if !key {
+				if top.n > 0 {
+					out.WriteByte(',')
+				}
+				top.n++
+				line(len(stack))
+				if top.object {
+					name := t.(string)
+					if err := text(name); err != nil {
+						return nil, 0, err
+					}
+					out.WriteString(": ")
+					key, secret = true, !notSecretName([]byte(name)) && (in || secretName.MatchString(name))
+					continue
+				}
+				secret = in
+			}
+		}
+		if t, ok := t.(json.Delim); ok {
+			stack = append(stack, level{object: t == '{', secret: secret})
+			out.WriteString(t.String())
+			key, secret = false, false
+			continue
+		}
+		if secret {
+			switch v := t.(type) {
+			case string:
+				if v != "" {
+					t = Removed
+					cut++
+				}
+			case json.Number:
+				t = Removed
+				cut++
+			}
+		}
+		key, secret = false, false
+		if err := text(t); err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+// Scrub is the last check for a short text.
+func Scrub(known *Secrets, text string) string {
+	var b bytes.Buffer
+	s := NewScrubber(&b, known)
+	_, _ = s.Write([]byte(text))
+	_ = s.Close()
+	return b.String()
 }
