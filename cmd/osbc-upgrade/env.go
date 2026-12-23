@@ -92,6 +92,11 @@ func newEnv(o options) upgrade.Env {
 		_, _ = fmt.Fprintln(o.Out, auditLine(event, kv))
 	}
 	env.Drain = func() error {
+		// the standby carries no call: those it lists are the active node's, and go on there. It is quiesced by now, so it does not take over.
+		if helper.Standby() {
+			env.Audit("calls-of-the-peer", "wait=none")
+			return nil
+		}
 		// this can take hours, and nothing is installed yet: whoever stops it here gets the node back as it was
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)

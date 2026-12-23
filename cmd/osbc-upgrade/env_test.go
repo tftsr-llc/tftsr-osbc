@@ -16,6 +16,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/deploy"
 	"github.com/tftsr-llc/tftsr-osbc/internal/freeze"
+	"github.com/tftsr-llc/tftsr-osbc/internal/maint"
 	"github.com/tftsr-llc/tftsr-osbc/internal/upgrade"
 )
 
@@ -71,8 +72,10 @@ func newEnvRig(t *testing.T) *rig {
 	return r
 }
 
-func (r *rig) env(dropCalls bool) upgrade.Env {
-	return newEnv(options{
+func (r *rig) env(dropCalls bool) upgrade.Env { return newEnv(r.options(dropCalls)) }
+
+func (r *rig) options(dropCalls bool) options {
+	return options{
 		Root: r.root, StageRoot: r.stage, ConfigDir: r.cfg, DrainWait: time.Minute, DropCalls: dropCalls,
 		RunInput: func(name string, input []byte, args ...string) ([]byte, error) {
 			r.stdin = input
@@ -91,7 +94,7 @@ func (r *rig) env(dropCalls bool) upgrade.Env {
 		Now:   func() time.Time { return r.now },
 		Sleep: func(d time.Duration) { r.now = r.now.Add(d) },
 		Out:   &r.out,
-	})
+	}
 }
 
 func (r *rig) run(name string, args ...string) ([]byte, error) {
@@ -469,5 +472,37 @@ func TestAUnitThatOnlyTheOtherReleaseHasIsStoppedAndNotRestarted(t *testing.T) {
 	}
 	if !strings.Contains(r.out.String(), "units-not-stopped") {
 		t.Error("a unit that did not stop is not said")
+	}
+}
+
+// The standby lists the calls of the active node, which last as long as people call: waiting for them would refuse every upgrade of a pair that is in use.
+func TestTheStandbyDoesNotWaitForTheCallsOfItsPeer(t *testing.T) {
+	for role, waits := range map[string]bool{"standby": false, "active": true, "": true} {
+		r := newEnvRig(t)
+		r.calls = 53
+		pair, status := filepath.Join(r.root, maint.PairFile), filepath.Join(r.root, "run/osbc-ha/status.json")
+		for _, d := range []string{filepath.Dir(pair), filepath.Dir(status)} {
+			if err := os.MkdirAll(d, 0o755); err != nil { //nolint:gosec // a test tree
+				t.Fatal(err)
+			}
+		}
+		if role != "" {
+			doc := `{"time":"` + r.now.UTC().Format(time.RFC3339Nano) + `","conditions":[],"role":"` + role + `","term":3}`
+			for p, b := range map[string]string{pair: "{}", status: doc} {
+				if err := os.WriteFile(p, []byte(b), 0o644); err != nil { //nolint:gosec // like the service's
+					t.Fatal(err)
+				}
+			}
+		}
+		o := r.options(false)
+		o.HAOwner = func() (int, error) { return os.Geteuid(), nil }
+		start := r.now
+		err := newEnv(o).Drain()
+		if waited := r.now.After(start); waited != waits || (err != nil) != waits {
+			t.Errorf("%q: waited %v, %v", role, waited, err)
+		}
+		if said := strings.Contains(r.out.String(), "calls-of-the-peer"); said == waits {
+			t.Errorf("%q: %s", role, r.out.String())
+		}
 	}
 }

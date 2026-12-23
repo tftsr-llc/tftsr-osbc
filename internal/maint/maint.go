@@ -43,8 +43,8 @@ const (
 	lockWait = 10 * time.Second
 )
 
-// pairFile is there on a node of a pair (cfgstore writes it).
-const pairFile = "etc/osbc-ha-runtime/runtime.json"
+// PairFile is there on a node of a pair (cfgstore writes it).
+const PairFile = "etc/osbc-ha-runtime/runtime.json"
 
 // Record is what was asked for: the refusal (0: take calls) and since when.
 type Record struct {
@@ -100,7 +100,7 @@ func (h *Helper) Quiesce(code int) error {
 	}
 	defer unlock()
 	haNode := false
-	_, err = os.Lstat(filepath.Join(h.Root, pairFile))
+	_, err = os.Lstat(filepath.Join(h.Root, PairFile))
 	switch {
 	case err == nil:
 		haNode = true
@@ -173,6 +173,14 @@ func (h *Helper) standbyOnly() error {
 		return refusal{"this SBC is a node of a pair and is not a standby (it is " + st.Role + "): it is not quiesced"}
 	}
 	return nil
+}
+
+// Standby says whether this node is, for sure, the standby of a healthy pair: the calls its signalling service lists are then copies of those of the active node.
+func (h *Helper) Standby() bool {
+	if _, err := os.Lstat(filepath.Join(h.Root, PairFile)); err != nil {
+		return false
+	}
+	return h.standbyOnly() == nil
 }
 
 // Resume takes calls again. It is never refused for what the host is, and the running service is told whatever else fails: an SBC
