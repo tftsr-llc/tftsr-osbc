@@ -11,6 +11,7 @@ import { callsView } from './cdr.js';
 import { traceView } from './trace.js';
 import { channelsView, leaveChannels } from './channels.js';
 import { usersView, auditView, leaveAdmin, forgetAdmin } from './admin.js';
+import { sshKeysPanel } from './keys.js';
 import { ssoView } from './sso.js';
 import { searchBox, searchHadFocus, restoreSearchFocus, forgetSearch } from './search.js';
 import { listOf, endsSession, pagesFor, severityRank, formatTime, errorText, sessionLive, authHeader, alarmCounts, safePath, cutAtLine, parseSsoHash, ssoReasonText, loginProviders } from './lib.js';
@@ -315,7 +316,7 @@ function accountView() {
     h('h1', null, 'Account'),
     forced ? h('p', { class: 'notice warn', role: 'status' }, 'You must change your password before you can use anything else.') : null,
     h('dl', { class: 'kv' }, h('dt', null, 'User'), h('dd', null, state.me.name), h('dt', null, 'Role'), h('dd', null, state.me.role), h('dt', null, 'Session ends'), h('dd', null, formatTime(state.expires))),
-    state.me.realm ? h('p', { class: 'notice' }, 'This account signs in through a provider: its password and its role are managed there.') : [h('h2', null, 'Password'), form],
+    state.me.realm ? h('p', { class: 'notice' }, 'This account signs in through a provider: its password and its role are managed there.') : [h('h2', null, 'Password'), form, forced ? null : [h('h2', null, 'SSH keys'), sshKeysPanel(ctx, state.me.name, () => {})]].flat(),
   ]);
 }
 

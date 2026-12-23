@@ -38,3 +38,12 @@ func consoleRecords(ctx context.Context, dir string, owner int, every time.Durat
 		}
 	}
 }
+
+// sshKeyUse is when each SSH key was last used to open the console of this node.
+func sshKeyUse() map[string]time.Time {
+	out := map[string]time.Time{}
+	for fp, u := range spool.ReadLastUse(spool.LastUseFile) {
+		out[fp] = u.At
+	}
+	return out
+}

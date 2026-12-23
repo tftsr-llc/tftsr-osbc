@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The SSH keys with which a user opens the console of the SBC. The service checks them; the page asks, and never sends on what looks like a private key.
+import { h, table } from './dom.js';
+import { plain, listOf, errorText, formatTime, sshKeyProblem } from './lib.js';
+
+const notice = (kind, text) => h('p', { class: kind, role: kind === 'error' ? 'alert' : 'status' }, text);
+
+const BASE = '/v1/users/{name}/ssh-keys';
+
+// sshKeysPanel lists the keys of a user, with the form to add one. Whoever changes their own types their password again. changed is called after each change.
+export function sshKeysPanel(ctx, name, changed) {
+  const own = name === ctx.state.me.name && !ctx.state.me.realm;
+  const box = h('div');
+  const msg = h('div');
+  const my = ctx.state.epoch;
+  const password = id => {
+    const pw = h('input', { type: 'password', id, autocomplete: 'current-password', required: true });
+    return own ? { pw, row: [h('label', { for: id }, 'Your password'), pw] } : { pw: null, row: [] };
+  };
+  const text = h('textarea', { id: 'sk-key', rows: 4, spellcheck: 'false', autocomplete: 'off', placeholder: 'ssh-ed25519 AAAA… name@computer' });
+  const label = h('input', { type: 'text', id: 'sk-name', autocomplete: 'off', placeholder: 'for example: laptop' });
+  const file = h('input', {
+    type: 'file', id: 'sk-file', accept: '.pub,text/plain', on: {
+      change: async () => {
+        const f = file.files[0];
+        file.value = '';
+        if (!f) return;
+        if (f.size > 16384) { msg.replaceChildren(notice('error', 'That file is too big for a public key.')); return; }
+        let t = '';
+        try { t = await f.text(); } catch { msg.replaceChildren(notice('error', 'That file could not be read.')); return; }
+        const p = sshKeyProblem(t);
+        if (p) { msg.replaceChildren(notice('error', p)); return; }
+        text.value = t.trim();
+        msg.replaceChildren();
+      },
+    },
+  });
+  const ask = password('sk-pw');
+  const go = h('button', { type: 'submit' }, 'Add the key');
+  const form = h('form', {
+    class: 'panel', on: {
+      submit: async ev => {
+        ev.preventDefault();
+        const p = sshKeyProblem(text.value);
+        if (p) { text.value = ''; msg.replaceChildren(notice('error', p)); return; }
+        go.disabled = true;
+        const r = await ctx.api('POST', BASE, { name }, { key: text.value.trim(), ...(label.value.trim() ? { name: label.value.trim() } : {}), ...(own ? { password: ask.pw.value } : {}) });
+        if (ask.pw) ask.pw.value = '';
+        go.disabled = false;
+        if (my !== ctx.state.epoch) return;
+        if (r.status !== 201) { msg.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+        text.value = label.value = '';
+        msg.replaceChildren(notice('good', 'The key was added. A login with it is possible in a few seconds.'));
+        changed();
+        await load();
+      },
+    },
+  }, h('label', { for: 'sk-key' }, 'Public key (the one line of the file that ends in .pub)'), text, h('label', { for: 'sk-file' }, 'or take it from a file'), file,
+    h('label', { for: 'sk-name' }, 'Name (empty: the comment of the key)'), label, ask.row, go);
+
+  const remove = k => {
+    const again = password('sk-rm');
+    const yes = h('button', {
+      type: 'button', on: {
+        click: async () => {
+          yes.disabled = true;
+          const r = await ctx.api('POST', `${BASE}/remove`, { name }, { fingerprint: k.fingerprint, ...(own ? { password: again.pw.value } : {}) });
+          if (again.pw) again.pw.value = '';
+          yes.disabled = false;
+          if (my !== ctx.state.epoch) return;
+          if (r.status !== 204 && r.status !== 200) { out.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+          msg.replaceChildren(notice('good', 'The key was removed. A login that was made with it ends within a few seconds.'));
+          changed();
+          await load();
+        },
+      },
+    }, 'Remove the key');
+    const out = h('div');
+    msg.replaceChildren(h('div', { class: 'notice warn' }, h('p', null, `Remove the key ${plain(k.name)}? A login that was made with it ends.`), again.row, yes, ' ',
+      h('button', { type: 'button', class: 'secondary', on: { click: () => msg.replaceChildren() } }, 'Cancel'), out));
+  };
+
+  const load = async () => {
+    const r = await ctx.api('GET', BASE, { name });
+    if (my !== ctx.state.epoch) return;
+    if (r.status !== 200 || !r.body) { box.replaceChildren(notice('error', errorText(r.status, r.body))); return; }
+    const keys = listOf(r.body.keys);
+    form.hidden = keys.length >= r.body.max;
+    box.replaceChildren(table(['Name', 'Fingerprint', 'Added', 'Added by', 'Last login on this node', 'Actions'], keys.map(k => h('tr', null, h('td', null, plain(k.name)), h('td', { class: 'wrap' }, plain(k.fingerprint)),
+      h('td', null, formatTime(k.added)), h('td', null, plain(k.added_by)), h('td', null, k.last_use ? formatTime(k.last_use) : 'never'),
+      h('td', null, h('button', { type: 'button', class: 'secondary', 'aria-label': `Remove the key ${plain(k.name)}`, on: { click: () => remove(k) } }, 'Remove…')))), 'No SSH keys.'),
+    form.hidden ? h('p', { class: 'help' }, `A user has at most ${r.body.max} keys.`) : '');
+  };
+  load();
+  return h('div', null, h('p', { class: 'help' }, `With such a key ${own ? 'you open' : `${name} opens`} the console of this SBC: ssh osbcadmin@ADDRESS. The key names the person, and the console allows what their role allows.`), msg, box, form);
+}
+
+// openKeys shows the panel over the page. Esc and the close button end it.
+export function openKeys(ctx, root, name, back) {
+  let dirty = false;
+  const close = () => { panel.remove(); if (dirty) ctx.redraw(); else if (back && back.isConnected) back.focus(); };
+  const btn = h('button', { type: 'button', class: 'secondary', on: { click: close } }, 'Close');
+  const panel = h('div', { class: 'cdr-overlay', on: { keydown: ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } } } },
+    h('div', { class: 'cdr-detail trace-detail', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sk-title' }, h('h2', { id: 'sk-title' }, `SSH keys of ${name}`), sshKeysPanel(ctx, name, () => { dirty = true; }), btn));
+  root.append(panel);
+  btn.focus();
+}

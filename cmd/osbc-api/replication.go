@@ -187,6 +187,20 @@ func adoptAuthState(st *auth.Store, record func(audit.Event) error, logf func(st
 	}
 }
 
+// adoptSSHKeys is what the standby does with the SSH keys of the users that the active node tells it.
+func adoptSSHKeys(st *auth.Store, record func(audit.Event) error, logf func(string, ...any)) func(doc []byte) error {
+	return func(doc []byte) error {
+		changed, err := st.AdoptSSHKeys(doc)
+		if err != nil || !changed || record == nil {
+			return err
+		}
+		if err := record(audit.Event{Actor: "replication", Action: "auth.sync", Target: "ssh-keys", Result: audit.ResultOK}); err != nil {
+			logf("osbc-api: replication: the audit record of the SSH keys taken could not be written: %v", err)
+		}
+		return nil
+	}
+}
+
 // adoptMaintCommand is what the standby does with a quiesce or a resume the active node asks for: its own maintenance helper does it, with every rule the helper
 // has (a node that is not a fresh standby, or a pair that is not healthy, is refused there), and the audit log says that it came from the other node. The record of it
 // failing is logged and never turns the outcome round.
@@ -419,6 +433,8 @@ func startReplication(ctx context.Context, cs *cfgstore.Store, o replicationOpts
 		snd.Auth = authSource(o.auth)
 		o.auth.SetStandby(standby)
 		cs.SetAuthAdopter(adoptAuthState(o.auth, o.record, o.logf))
+		snd.SSHKeys = o.auth.ExportSSHKeys
+		cs.SetSSHKeysAdopter(adoptSSHKeys(o.auth, o.record, o.logf))
 	}
 	if o.maint != nil {
 		cs.SetMaintAdopter(adoptMaintCommand(o.maint, o.record, o.logf))

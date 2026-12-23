@@ -26,6 +26,7 @@ func TestTheShellAndItsFilesAreServedWithTheirTypes(t *testing.T) {
 		"/ui/app.js":                    "text/javascript; charset=utf-8",
 		"/ui/lib.js":                    "text/javascript; charset=utf-8",
 		"/ui/dom.js":                    "text/javascript; charset=utf-8",
+		"/ui/keys.js":                   "text/javascript; charset=utf-8",
 		"/ui/admin.js":                  "text/javascript; charset=utf-8",
 		"/ui/ops.js":                    "text/javascript; charset=utf-8",
 		"/ui/overview.js":               "text/javascript; charset=utf-8",

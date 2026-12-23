@@ -239,6 +239,8 @@ type Deps struct {
 	DiskPaths []DiskPath
 	// diskStatfs replaces the reading of a filesystem (tests only).
 	diskStatfs func(path string) (diskUse, error)
+	// SSHKeyUse, when set, gives the last login on this node with each SSH key, by its fingerprint.
+	SSHKeyUse func() map[string]time.Time
 	// AckClock, when set, asks the helper that keeps the license clock guard to acknowledge a clock rollback for the user by (the helper is another
 	// process: the request is carried out within a minute or so).
 	AckClock func(by string) error
@@ -468,7 +470,7 @@ func New(d Deps) (*Server, error) {
 	if d.diskStatfs != nil {
 		s.disk.statfs = d.diskStatfs
 	}
-	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
+	s.routes = append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(s.baseRoutes(), s.sshKeyRoutes()...), s.alarmRoutes()...), s.metricsRoutes()...), s.historyRoutes()...), s.dashboardRoutes()...), s.maintenanceRoutes()...), s.peerMaintenanceRoutes()...), s.cdrRoutes()...), s.traceRoutes()...), s.freezeRoutes()...), s.recordingRoutes()...), s.haRoutes()...), s.overviewRoutes()...), s.upgradeRoutes()...), s.filesRoutes()...), s.ssoRoutes()...), d.Extra...)
 	seen := map[string]bool{}
 	for _, rt := range s.routes {
 		if err := checkRoute(rt); err != nil {
@@ -967,9 +969,9 @@ func (s *Server) wrap(rt Route) http.HandlerFunc {
 func (s *Server) record(c *Call, rt Route, result, why string) error {
 	// before anything is throttled: a lock and a change of users are alarms, whether or not the audit line is written
 	switch {
-	case (isLoginOp(rt.OperationID) || rt.OperationID == "password.change") && result != audit.ResultOK && why == "locked":
+	case (isLoginOp(rt.OperationID) || rt.OperationID == "password.change" || rt.OperationID == "users.sshkeys.add" || rt.OperationID == "users.sshkeys.remove") && result != audit.ResultOK && why == "locked":
 		s.authAl.noteLocked(s.deps.Now())
-	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "tokens.create"):
+	case result == audit.ResultOK && (rt.OperationID == "users.create" || rt.OperationID == "users.update" || rt.OperationID == "users.delete" || rt.OperationID == "users.reset" || rt.OperationID == "users.sshkeys.add" || rt.OperationID == "users.sshkeys.remove" || rt.OperationID == "tokens.create"):
 		// (an API token is a way in that outlives a session: its owner and role are in the alarm; its label and id are in the audit log)
 		s.authAl.noteChange(s.deps.Now(), rt.OperationID, c.actor, c.target, c.detail["role"])
 	}

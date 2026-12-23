@@ -77,6 +77,8 @@ type UsersResponse struct {
 	Users []auth.UserInfo `json:"users"`
 	// External are the users of single sign-on seen since the service started (they are not in the user store: their role comes from the provider).
 	External []auth.ExternalInfo `json:"external"`
+	// SSHKeys is how many SSH keys for the console a user has; a user with none is not in it.
+	SSHKeys map[string]int `json:"ssh_keys"`
 }
 
 // TokenCreateRequest is the body of POST /v1/tokens. Owner defaults to the caller.
@@ -438,7 +440,11 @@ func (s *Server) usersList(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return UsersResponse{Users: us, External: ext}, nil
+	keys, err := s.deps.Auth.SSHKeyCounts(c.P)
+	if err != nil {
+		return nil, err
+	}
+	return UsersResponse{Users: us, External: ext, SSHKeys: keys}, nil
 }
 
 func (s *Server) userCreate(c *Call) (any, error) {

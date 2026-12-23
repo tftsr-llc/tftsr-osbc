@@ -59,6 +59,15 @@ export function listOf(v) {
   return Array.isArray(v) ? v : [];
 }
 
+// sshKeyProblem says why a text cannot be a public key, before it leaves the browser: a private key above all. Empty: the service judges it.
+export function sshKeyProblem(text) {
+  const t = String(text === undefined || text === null ? '' : text).trim();
+  if (/PRIVATE KEY|PuTTY-User-Key-File/i.test(t)) return 'This is a private key: never paste that here. It was not sent. Give the public key, the file that ends in .pub.';
+  if (t === '') return 'Paste a public key, or choose its file.';
+  if (/[\r\n]/.test(t)) return 'A public key is one line. Add one key at a time.';
+  return '';
+}
+
 // A 401 ends the session, except the answer to a wrong current password on the password change (the session is fine, the user made a typo).
 export function endsSession(status, template, heldToken) {
   return status === 401 && heldToken === true && template !== '/v1/password';
@@ -1682,6 +1691,7 @@ const SECTIONS = [
   { page: 'upgrade', title: 'Install from this page', help: 'Stage a release image, check it against the installed keys and apply it to this node.', heading: 'Install from this page', act: true, needs: 'upgrade.manage' },
   { page: 'users', title: 'Users', help: 'The accounts of this SBC and their roles.', heading: 'Users' },
   { page: 'users', title: 'Add a user', help: 'Create an account with a role and a first password.', heading: 'Add a user', act: true },
+  { page: 'users', title: 'SSH keys', help: 'The public keys with which a user opens the console of the SBC.', heading: 'Users' },
   { page: 'users', title: 'API tokens', help: 'Tokens for programs that call the API.', heading: 'API tokens' },
   { page: 'users', title: 'Issue a token', help: 'Create an API token for a role. It is shown once.', heading: 'Issue a token', act: true },
   { page: 'sso', title: 'OpenID Connect', help: 'Sign in through Keycloak or another OpenID Connect provider: issuer, client, secret file and role mapping.', heading: 'OpenID Connect (Keycloak and other providers)' },

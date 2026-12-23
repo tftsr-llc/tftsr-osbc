@@ -149,11 +149,11 @@ func (s *Store) liveKeys() []SSHKey {
 // sshTarget is the user whose keys actor may see and change: an administrator those of the users below them, everybody their own. An API token changes no key: whoever finds
 // one would get a login that outlives it.
 func (s *Store) sshTarget(actor Principal, name string, change bool) (*user, error) {
-	if actor.MustChange || actor.Realm != "" || (change && actor.Kind != "session" && actor.Kind != "system") {
+	if actor.MustChange || (change && actor.Kind != "session" && actor.Kind != "system") {
 		return nil, ErrForbidden
 	}
 	u := s.users[name]
-	if actor.Name == name && actor.Kind == "session" && u != nil {
+	if actor.Name == name && actor.Realm == "" && actor.Kind == "session" && u != nil {
 		return u, nil
 	}
 	return s.manageTarget(actor, name)
@@ -310,4 +310,31 @@ func (s *Store) dropSSHKeys(name string) {
 	if left := slices.DeleteFunc(slices.Clone(keys), func(k SSHKey) bool { return k.User == name }); len(left) != len(keys) {
 		_ = s.saveSSHKeys(left, s.sshRev+1)
 	}
+}
+
+// ExportSSHKeys is what the active node of a pair tells the standby: the keys of the users there are. They go in a message of their own, so that a node of an earlier release
+// refuses this one alone, and takes the users as before.
+func (s *Store) ExportSSHKeys() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return json.Marshal(sshKeyFile{Version: sshKeysVersion, Rev: s.sshRev, Keys: s.liveKeys()})
+}
+
+// AdoptSSHKeys takes the keys the active node tells. A key of a user this node does not have (yet) opens nothing.
+func (s *Store) AdoptSSHKeys(doc []byte) (changed bool, err error) {
+	f, err := parseSSHKeys(doc)
+	if err != nil || len(doc) > maxSSHKeyFile {
+		return false, errors.New("auth: the SSH keys are not in the form they should be")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.standbyNowLocked() && s.standby != nil {
+		return false, ErrNotStandby // a node that was promoted since the request was let in keeps its own
+	}
+	if slices.EqualFunc(f.Keys, s.sshKeys, func(a, b SSHKey) bool {
+		return a.User == b.User && a.Fingerprint == b.Fingerprint && a.Name == b.Name && a.UserCreated.Equal(b.UserCreated)
+	}) {
+		return false, nil
+	}
+	return true, s.saveSSHKeys(f.Keys, f.Rev)
 }

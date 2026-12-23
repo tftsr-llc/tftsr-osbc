@@ -57,20 +57,20 @@ func TestSSHKeysWhoMay(t *testing.T) {
 	token.Kind, token.TokenID = "api", "x"
 	forced := jane
 	forced.MustChange = true
-	sso := boss
-	sso.Realm = "oidc"
+	ssoJane := jane
+	ssoJane.Realm = "oidc"
 	for what, c := range map[string]struct {
 		who  Principal
 		user string
 		want error
 	}{
-		"an operator for somebody else":  {jane, "vic", ErrForbidden},
-		"an API token":                   {token, "jane", ErrForbidden},
-		"an API token for its owner":     {Principal{Name: "jane", Role: RoleOperator, Kind: "api"}, "jane", ErrForbidden},
-		"before the password is changed": {forced, "jane", ErrForbidden},
-		"a user of single sign-on":       {sso, "jane", ErrForbidden},
-		"for nobody":                     {boss, "nobody", ErrNotFound},
-		"by nobody":                      {asUser("ghost", RoleViewer), "ghost", ErrForbidden},
+		"an operator for somebody else":               {jane, "vic", ErrForbidden},
+		"an API token":                                {token, "jane", ErrForbidden},
+		"an API token for its owner":                  {Principal{Name: "jane", Role: RoleOperator, Kind: "api"}, "jane", ErrForbidden},
+		"before the password is changed":              {forced, "jane", ErrForbidden},
+		"a single sign-on user, named as a local one": {ssoJane, "jane", ErrForbidden},
+		"for nobody":                                  {boss, "nobody", ErrNotFound},
+		"by nobody":                                   {asUser("ghost", RoleViewer), "ghost", ErrForbidden},
 	} {
 		if _, err := s.AddSSHKey(c.who, c.user, "k", testKey(t)); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", what, err)
