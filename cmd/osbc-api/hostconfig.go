@@ -33,7 +33,7 @@ var hostUIDOf = uidOf
 
 // configCommand is the configuration for the console of the SBC (docs/CONSOLE.md). export and versions read beside the service. The others own the store and the audit log for
 // as long as they run, so the service is stopped meanwhile; they go through the checks and the root helper of a commit in the web interface.
-func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usage func() int) int {
+func configCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, usage func() int) int {
 	if len(args) == 0 {
 		return usage()
 	}
@@ -67,25 +67,25 @@ func configCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, usa
 	case "versions":
 		err = h.versions()
 	case "import":
-		err = h.importDoc(*hostToo, *check)
+		err = h.importDoc(ctx, *hostToo, *check)
 	case "state":
 		err = h.printState()
 	case "confirm":
-		err = h.settle("confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
+		err = h.settle(ctx, "confirm", func(cs *cfgstore.Store, actor string) error { return cs.Confirm(actor) })
 	case "back":
-		err = h.settle("back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
+		err = h.settle(ctx, "back", func(cs *cfgstore.Store, _ string) error { return cs.RevertNow() })
 	case "rollback":
-		err = h.commit("rollback", strconv.Itoa(*version), func(cs *cfgstore.Store, _ config.Config) (config.Config, error) { return cs.VersionConfig(*version) })
+		err = h.commit(ctx, "rollback", strconv.Itoa(*version), func(cs *cfgstore.Store, _ config.Config) (config.Config, error) { return cs.VersionConfig(*version) })
 	case "set-address":
-		err = h.commit("set-address", *link+" "+*address, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
+		err = h.commit(ctx, "set-address", *link+" "+*address, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
 			return withAddress(c, *link, *address, *gateway)
 		})
 	case "set-web":
-		err = h.commit("set-web", net.JoinHostPort(*address, strconv.Itoa(*port)), func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
+		err = h.commit(ctx, "set-web", net.JoinHostPort(*address, strconv.Itoa(*port)), func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
 			return withWeb(c, *address, *port)
 		})
 	case "web-allow":
-		err = h.commit("web-allow", *sources, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
+		err = h.commit(ctx, "web-allow", *sources, func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
 			return withSources(c, strings.Split(*sources, ","))
 		})
 	default:
@@ -141,7 +141,7 @@ func (h hostConfig) versions() error {
 	return nil
 }
 
-func (h hostConfig) importDoc(hostToo, check bool) error {
+func (h hostConfig) importDoc(ctx context.Context, hostToo, check bool) error {
 	h.dry = check
 	raw, err := io.ReadAll(io.LimitReader(h.stdin, configdoc.MaxBytes+1))
 	if err != nil || len(raw) > configdoc.MaxBytes {
@@ -151,7 +151,7 @@ func (h hostConfig) importDoc(hostToo, check bool) error {
 	if err != nil {
 		return err
 	}
-	return h.commit("import", "", func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
+	return h.commit(ctx, "import", "", func(_ *cfgstore.Store, c config.Config) (config.Config, error) {
 		r, err := p.Merge(c, configdoc.ImportOptions{IncludeHostBound: hostToo})
 		return r.Config, err
 	})
@@ -234,8 +234,8 @@ func record(st *stores, ev audit.Event, detail map[string]string, err error) err
 }
 
 // settle confirms the change that waits, or takes it back.
-func (h hostConfig) settle(what string, do func(cs *cfgstore.Store, actor string) error) error {
-	st, cs, ev, err := h.open(context.Background(), what, "")
+func (h hostConfig) settle(ctx context.Context, what string, do func(cs *cfgstore.Store, actor string) error) error {
+	st, cs, ev, err := h.open(ctx, what, "")
 	if err != nil {
 		return err
 	}
@@ -249,8 +249,8 @@ func (h hostConfig) settle(what string, do func(cs *cfgstore.Store, actor string
 }
 
 // commit makes a new configuration of the running one and puts it into force.
-func (h hostConfig) commit(what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) error {
-	st, cs, ev, err := h.open(context.Background(), what, target)
+func (h hostConfig) commit(ctx context.Context, what, target string, change func(cs *cfgstore.Store, running config.Config) (config.Config, error)) error {
+	st, cs, ev, err := h.open(ctx, what, target)
 	if err != nil {
 		return err
 	}

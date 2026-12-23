@@ -131,7 +131,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "cert":
 		return certCommand(args[1:], stdout, stderr, usage)
 	case "config":
-		return configCommand(args[1:], stdin, stdout, stderr, usage)
+		return configCommand(ctx, args[1:], stdin, stdout, stderr, usage)
 	}
 	return usage()
 }

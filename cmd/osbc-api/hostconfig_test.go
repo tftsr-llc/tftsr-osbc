@@ -40,7 +40,7 @@ func hostConfigDir(t *testing.T) (run func(stdin string, args ...string) (int, s
 	firstApplier = func(string) (cfgstore.Applier, error) { return ap, nil }
 	return func(stdin string, args ...string) (int, string) {
 		var out strings.Builder
-		n := configCommand(append(args, "-state-dir", d, "-audit-key-file", key, "-config-dir", filepath.Join(d, "config"), "-ha-status", filepath.Join(d, "none")), strings.NewReader(stdin), &out, &out, func() int { return 2 })
+		n := configCommand(t.Context(), append(args, "-state-dir", d, "-audit-key-file", key, "-config-dir", filepath.Join(d, "config"), "-ha-status", filepath.Join(d, "none")), strings.NewReader(stdin), &out, &out, func() int { return 2 })
 		return n, out.String()
 	}, d, ap
 }
@@ -211,7 +211,7 @@ func TestTheConsolePassesTheGatesOfTheService(t *testing.T) {
 	status := statusFile(t, "standby", 0)
 	for _, c := range [][]string{{"import"}, {"import", "-check"}} {
 		var out strings.Builder
-		n := configCommand(append(c, "-state-dir", d, "-audit-key-file", filepath.Join(d, "audit.key"), "-config-dir", filepath.Join(d, "config"), "-ha-status", status), strings.NewReader(other), &out, &out, func() int { return 2 })
+		n := configCommand(t.Context(), append(c, "-state-dir", d, "-audit-key-file", filepath.Join(d, "audit.key"), "-config-dir", filepath.Join(d, "config"), "-ha-status", status), strings.NewReader(other), &out, &out, func() int { return 2 })
 		if n != 1 || ap.n != before {
 			t.Errorf("%v: the standby took a change of what the active node gives: %s", c, out.String())
 		}
