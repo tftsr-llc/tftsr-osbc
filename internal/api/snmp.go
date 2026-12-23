@@ -23,7 +23,7 @@ import (
 type SNMPTrunk struct {
 	Name string
 	TLS  bool // its addresses show a certificate
-	// Addresses are those the signalling service checks, as it writes them; empty for a trunk that it does not check.
+	// Addresses are those the signalling service checks (sigstatus.AddressKey); empty for a trunk that it does not check.
 	Addresses []string
 	Capped    bool // it has a limit of calls, so its calls are counted
 }
@@ -248,7 +248,7 @@ func (s *Server) snmpSnapshot() snmpagent.Snapshot {
 				out.CallsEarly = d.Early
 			}
 			if n, ok := st.Counters[callAttempts]; ok && st.CountersOK {
-				out.Attempts = &n
+				out.Attempts, out.AttemptsSince = &n, st.KamailioSince
 			}
 		}
 	}
@@ -356,7 +356,11 @@ func snmpAlarms(active []alarm.Alarm) *snmpagent.Alarms {
 			out.Unacknowledged++
 		}
 		if len(out.Active) < snmpagent.MaxAlarmRows {
-			out.Active = append(out.Active, snmpagent.Alarm{Seq: a.Seq, ID: a.ID, Key: a.Key, Severity: string(a.Severity), Title: a.Title, Raised: a.Raised, Acked: a.Acked})
+			key := a.Key
+			if strings.HasPrefix(a.ID, "auth.") { // it names an administrator
+				key = ""
+			}
+			out.Active = append(out.Active, snmpagent.Alarm{Seq: a.Seq, ID: a.ID, Key: key, Severity: string(a.Severity), Title: a.Title, Raised: a.Raised, Acked: a.Acked})
 		}
 	}
 	return out

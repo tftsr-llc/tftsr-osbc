@@ -33,6 +33,15 @@ func failoverTrunks(c config.Config) []config.Trunk {
 	return out
 }
 
+// FailoverSets gives the dispatcher sets of the trunks with alternates, by their names.
+func FailoverSets(c config.Config) map[string]int {
+	out := map[string]int{}
+	for i, t := range failoverTrunks(c) {
+		out[t.Name] = i + 1
+	}
+	return out
+}
+
 // failoverSet is the dispatcher set of the trunk, or 0 when it has none.
 func failoverSet(c config.Config, name string) int {
 	for i, t := range failoverTrunks(c) {

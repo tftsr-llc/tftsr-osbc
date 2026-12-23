@@ -11,6 +11,8 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/cfgstore"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/render"
+	"github.com/tftsr-llc/tftsr-osbc/internal/sigstatus"
 	"github.com/tftsr-llc/tftsr-osbc/internal/snmpagent"
 )
 
@@ -43,8 +45,13 @@ func snmpTrunksOf(running func() (config.Config, bool)) func() []api.SNMPTrunk {
 			return nil
 		}
 		out := make([]api.SNMPTrunk, 0, len(c.Trunks))
+		sets := render.FailoverSets(c)
 		for _, t := range c.Trunks {
-			out = append(out, api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0, Addresses: t.CheckedAddresses()})
+			x := api.SNMPTrunk{Name: t.Name, TLS: t.Transport == "tls", Capped: t.MaxCalls > 0}
+			for _, a := range t.CheckedAddresses() {
+				x.Addresses = append(x.Addresses, sigstatus.AddressKey(sets[t.Name], a))
+			}
+			out = append(out, x)
 		}
 		return out
 	}

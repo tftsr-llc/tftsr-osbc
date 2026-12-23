@@ -71,10 +71,15 @@ type Status struct {
 	Ports *PortUsage `json:"ports,omitempty"`
 	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
 	Lost *LostInfo `json:"lost,omitempty"`
-	// Addresses are the addresses of the trunks that have more than one, as the signalling service checks them: the SIP address, and whether calls are sent to it.
+	// What follows is only there on a host with the SNMPv3 agent (CollectTrunks).
+	// KamailioSince is when the signalling service was started, which is when its counters began.
+	KamailioSince time.Time `json:"kamailio_since,omitzero"`
+	// Addresses are the addresses of the trunks that have more than one, as the signalling service checks them (AddressKey), and whether calls are sent to each.
 	Addresses map[string]bool `json:"addresses,omitempty"`
 	// CappedCalls are the calls held at each trunk that has a limit of calls, in the order of the names of those trunks.
 	CappedCalls []int `json:"capped_calls,omitempty"`
+	// CappedTime is when they were counted, which is not at every publish.
+	CappedTime time.Time `json:"capped_time,omitzero"`
 }
 
 // DialogsInfo is what the status says of the listing of the dialogs.
@@ -128,6 +133,8 @@ type Dialogs struct {
 	// Up is how many of them are calls that are up (active and early dialogs, the service's own count). The list also holds the dialogs that were
 	// ended and are not yet removed, which keep their relay sessions a moment and are no calls. Nil in a file of an older version.
 	Up *int `json:"up,omitempty"`
+	// Early are those of Up that are being set up. It is for the status, and not in this file.
+	Early int `json:"-"`
 }
 
 // Run runs a command and returns its standard output.
@@ -237,9 +244,6 @@ func Collect(run Run, now time.Time) Status {
 	st.Shmem = shmem(run)
 	if code, err := RunningMaintenance(run); err == nil {
 		st.Maintenance = &code
-	}
-	if b, err := run("kamcmd", "-s", kamailioCtl, "dispatcher.list"); err == nil { // refused when no trunk has a second address
-		st.Addresses = ParseDispatcher(b)
 	}
 	if tls, err := table(run, "tlsok"); err == nil {
 		st.TLSKnown = true
@@ -406,10 +410,11 @@ func CollectDialogs(rpc binrpc.RPC, now time.Time) (Dialogs, error) {
 	if err != nil {
 		return Dialogs{}, err
 	}
-	after, err := DialogCount(rpc)
+	active, early, err := DialogCounts(rpc)
 	if err != nil {
 		return Dialogs{}, err
 	}
+	after := active + early
 	if floor := min(before, after); len(listed) < floor {
 		return Dialogs{}, fmt.Errorf("sigstatus: the listing has %d dialogs and the service says it has at least %d", len(listed), floor)
 	}
@@ -421,7 +426,7 @@ func CollectDialogs(rpc binrpc.RPC, now time.Time) (Dialogs, error) {
 		ids[i] = d.CallID
 	}
 	up := after
-	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids, Up: &up}, nil
+	return Dialogs{Version: 1, Time: now.UTC(), CallIDs: ids, Up: &up, Early: early}, nil
 }
 
 // RunningMaintenance asks the signalling service whether it is quiesced: the refusal it gives, or 0 (docs/MAINTENANCE.md).

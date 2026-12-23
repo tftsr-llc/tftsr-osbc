@@ -59,7 +59,7 @@ func TestTheAlarmsOfTheSNMPAgent(t *testing.T) {
 func snmpDeps(at time.Time) func(*Deps) {
 	early := 1
 	sig := sigstatus.Status{Time: at, Kamailio: sigstatus.Service{Present: true, Active: true}, Maintenance: new(int), Dialogs: &sigstatus.DialogsInfo{Time: at, Count: 7, Early: &early}, CountersOK: true,
-		Counters: map[string]int64{callAttempts: 99}, TLSKnown: true, TLSOK: []string{"t-tls|192.0.2.1:5061"}, CappedCalls: []int{3, 4},
+		Counters: map[string]int64{callAttempts: 99}, KamailioSince: at.Add(-time.Hour), TLSKnown: true, TLSOK: []string{"t-tls|192.0.2.1:5061"}, CappedCalls: []int{3, 4},
 		Addresses:  map[string]bool{"sip:a": true, "sip:b": false, "sip:c": false, "sip:d": false, "sip:e": true, "sip:f": true},
 		CertsKnown: true, Certs: []sigstatus.CertInfo{{File: "/etc/osbc/tls/ca.pem", Role: "ca", NotAfter: at}, {File: "/etc/osbc/tls/ca.pem", Role: "ca", NotAfter: at.Add(time.Hour)}, {File: "/etc/osbc/tls/sbc.pem", Role: "certificate"}}}
 	return func(d *Deps) {
@@ -85,7 +85,7 @@ func snmpDeps(at time.Time) func(*Deps) {
 func TestTheStateForTheAgent(t *testing.T) {
 	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d) })
 	s := h.srv.snmpSnapshot()
-	if s.Product != "test" || !s.Paired || s.Role != "standby" || s.PeerRole != "active" || s.PeerState != "degraded" || s.TakingCalls != "yes" || *s.Calls != 7 || *s.CallsEarly != 1 || *s.Attempts != 99 || s.License.MaxCalls != 0 {
+	if s.Product != "test" || !s.Paired || s.Role != "standby" || s.PeerRole != "active" || s.PeerState != "degraded" || s.TakingCalls != "yes" || *s.Calls != 7 || *s.CallsEarly != 1 || *s.Attempts != 99 || !s.AttemptsSince.Equal(h.clk.now().Add(-time.Hour)) || s.License.MaxCalls != 0 {
 		t.Errorf("%+v", s)
 	}
 	var trunks []string
@@ -145,6 +145,14 @@ func TestTheAlarmsForTheAgentHaveNoDetails(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprintf("%+v", a), "192.0.2.99") {
 		t.Error("the details are there")
+	}
+	if a.Active[1].Key != "k" {
+		t.Errorf("%+v", a.Active[1])
+	}
+	// the key of an alarm about the users names an administrator, which is half of what somebody needs to log in
+	a = snmpAlarms([]alarm.Alarm{{Seq: 2, ID: "auth.users.changed", Key: "alice", Severity: alarm.Info}, {Seq: 1, ID: "authority", Key: "k", Severity: alarm.Info}})
+	if a.Active[0].ID != "auth.users.changed" || a.Active[0].Key != "" || a.Active[1].Key != "k" {
+		t.Errorf("%+v", a.Active)
 	}
 }
 
