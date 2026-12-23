@@ -52,7 +52,7 @@ A `pattern` matches the whole number: `0`-`9` that digit, `x` any digit, `[...]`
 
 A rule needs a `prefix`, a `pattern`, `from_trunks` or `from_rules`. With both lists, a call from any entry of either matches. A rule that can never be reached, because earlier rules take every call it could, is refused.
 
-**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number.
+**Emergency calls.** A rule takes an emergency call only if its `prefix` or `pattern` is written for an emergency number, digit for digit: it starts with 911, or with one of `emergency.numbers` (`911` and `911*` do, `91x` and `[2-9]11` do not). A call for one of those numbers, or one marked as an emergency by an eligible source (`emergency`), is otherwise routed by `routes[]`, so a rule for everything from a PBX does not take its 911 calls. To send them elsewhere, write a rule with that prefix. Whatever the rules say, a call to 911 (or one of `emergency.numbers`) from a trusted source is always routed: a rule limited to some trunks, or no rule at all, cannot make it fail (it goes on to every trunk; see [EMERGENCY.md](EMERGENCY.md), "A call to 911 is always routed"). The configuration warns when no route or rule is written for the number, and when a call to it that comes in from a trunk would be offered back to that trunk first (see [Warnings](#warnings)).
 
 The source of a call is known by its address (not its transport), so:
 
@@ -226,6 +226,10 @@ An `allow` rule does **not** make a source eligible to mark emergency calls: the
 addresses and, with `trusted_from`, the allowed list. A peer known only by its certificate is admitted as a regular caller. A `tls_peer_name` rule does not bind a trunk to its
 certificate either: the trunk's addresses are still trusted on any transport; add a `reject` rule with `transport` to narrow that. Requests inside an established call are matched to
 the call's peers and are not classified again.
+
+## Warnings
+
+Some configurations are legal and still not what anybody wants. The SBC says so, in plain words with what to change, and never refuses a commit for it. Where: `warnings` in the answers of the API about a configuration (also of a save and a commit), the CLI at `save`, `diff`, `commit`, `rollback`, `config import` and `show config`, the web interface at **Review and commit** before the button, and `osbc-render`. A `warning` of the running configuration also stays on the overview page and in `show status` until it is put right; a `note` does not. All of them are about emergency calls today: the list is in [EMERGENCY.md](EMERGENCY.md#the-warnings-of-a-configuration). A warning holds the names of trunks and rules and the emergency numbers, never an address, a path or the text of a file.
 
 ## Installing the generated files (`osbc-render`)
 

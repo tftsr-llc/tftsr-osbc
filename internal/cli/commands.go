@@ -15,6 +15,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/api"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -255,6 +256,7 @@ func (s *Shell) showStatus(ctx context.Context, args []string, _ string) error {
 	if st.AuditRotationFailing {
 		s.outln("NOTICE: the audit log cannot rotate: free disk space")
 	}
+	s.outWarnings("", st.ConfigWarnings)
 	return nil
 }
 
@@ -280,6 +282,8 @@ func (s *Shell) showRunning(ctx context.Context, args []string, _ string) error 
 		Version int            `json:"version"`
 		Digest  string         `json:"digest"`
 		Config  map[string]any `json:"config"`
+
+		Warnings []config.Warning `json:"warnings"`
 	}
 	raw, err := s.get(ctx, "/v1/config", nil)
 	if err != nil {
@@ -294,6 +298,9 @@ func (s *Shell) showRunning(ctx context.Context, args []string, _ string) error 
 		return nil
 	}
 	s.outf("# version %d, digest %s\n", res.Version, safe(short(res.Digest)))
+	if len(args) == 0 {
+		s.outWarnings("# ", res.Warnings)
+	}
 	return s.part(doc, args)
 }
 
@@ -320,8 +327,9 @@ func short(d string) string {
 
 func (s *Shell) showCandidate(ctx context.Context, args []string, _ string) error {
 	var res struct {
-		Revision int  `json:"revision"`
-		Present  bool `json:"present"`
+		Revision int              `json:"revision"`
+		Present  bool             `json:"present"`
+		Warnings []config.Warning `json:"warnings"`
 	}
 	raw, err := s.get(ctx, "/v1/config/candidate", nil)
 	if err != nil {
@@ -340,6 +348,9 @@ func (s *Shell) showCandidate(ctx context.Context, args []string, _ string) erro
 		return nil
 	}
 	s.outf("# candidate, revision %d\n", res.Revision)
+	if len(args) == 0 {
+		s.outWarnings("# ", res.Warnings)
+	}
 	return s.part(doc, args)
 }
 
@@ -348,8 +359,9 @@ func (s *Shell) showDiff(ctx context.Context, args []string, _ string) error {
 		return err
 	}
 	var d struct {
-		Changed bool   `json:"changed"`
-		Diff    string `json:"diff"`
+		Changed  bool             `json:"changed"`
+		Diff     string           `json:"diff"`
+		Warnings []config.Warning `json:"warnings"`
 	}
 	raw, err := s.get(ctx, "/v1/config/diff", &d)
 	if err != nil {
@@ -361,9 +373,10 @@ func (s *Shell) showDiff(ctx context.Context, args []string, _ string) error {
 	}
 	if !d.Changed {
 		s.outln("no changes: the candidate is the running configuration")
-		return nil
+	} else {
+		s.outln(safeLines(d.Diff))
 	}
-	s.outln(safeLines(d.Diff))
+	s.outWarnings("", d.Warnings)
 	return nil
 }
 

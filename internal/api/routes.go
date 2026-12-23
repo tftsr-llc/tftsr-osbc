@@ -13,6 +13,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/audit"
 	"github.com/tftsr-llc/tftsr-osbc/internal/auth"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
+	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -124,6 +125,8 @@ type StatusResponse struct {
 	License *LicenseResponse `json:"license,omitempty"`
 	// Alarms counts the active alarms by severity; present when the service keeps alarms.
 	Alarms *AlarmSummary `json:"alarms,omitempty"`
+	// ConfigWarnings are the warnings of the running configuration that ask for a change; absent when there is none.
+	ConfigWarnings []config.Warning `json:"config_warnings,omitempty"`
 	// Source is where the corresponding source of this build is offered (AGPL-3.0-only, section 13).
 	Source SourceResponse `json:"source"`
 }
@@ -335,6 +338,7 @@ func (s *Server) status(*Call) (any, error) {
 	if s.deps.Alarms != nil {
 		out.Alarms = summarize(s.deps.Alarms.Active())
 	}
+	out.ConfigWarnings = s.configWarnings()
 	return out, nil
 }
 

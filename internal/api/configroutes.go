@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,8 @@ type ConfigResponse struct {
 	Version int           `json:"version"`
 	Digest  string        `json:"digest"`
 	Config  config.Config `json:"config"`
+	// Warnings are what is legal in the configuration but worth a person's eye (docs/CONFIG.md, "Warnings"); they never refuse anything. Always a list.
+	Warnings []config.Warning `json:"warnings"`
 }
 
 // CandidateResponse is the candidate (Present false when there is none) and the revision an edit must be based on.
@@ -33,6 +36,8 @@ type CandidateResponse struct {
 	Revision int            `json:"revision"`
 	Present  bool           `json:"present"`
 	Config   *config.Config `json:"config,omitempty"`
+	// Warnings are those of the candidate, an empty list when there is none.
+	Warnings []config.Warning `json:"warnings"`
 }
 
 // CandidateRequest replaces the candidate; Revision is the one read last (0 for the first edit).
@@ -41,9 +46,10 @@ type CandidateRequest struct {
 	Config   config.Config `json:"config"`
 }
 
-// RevisionResponse is the new revision of the candidate.
+// RevisionResponse is the new revision of the candidate, and what is worth a look in it.
 type RevisionResponse struct {
-	Revision int `json:"revision"`
+	Revision int              `json:"revision"`
+	Warnings []config.Warning `json:"warnings"`
 }
 
 // DiffResponse is the candidate against the running configuration, as a unified diff.
@@ -52,6 +58,8 @@ type DiffResponse struct {
 	Diff    string `json:"diff"`
 	// Revision is the revision of the candidate the diff is of: a commit of this revision commits what the diff showed.
 	Revision int `json:"revision"`
+	// Warnings are those of that revision, so that they are seen before the commit.
+	Warnings []config.Warning `json:"warnings"`
 }
 
 // CommitRequest makes the candidate live. ConfirmSeconds (10 to 3600, or 0 for none) goes back by itself unless confirmed in time.
@@ -60,10 +68,11 @@ type CommitRequest struct {
 	ConfirmSeconds int `json:"confirm_seconds,omitempty"`
 }
 
-// CommitResponse is the version a commit (or a rollback) made.
+// CommitResponse is the version a commit (or a rollback) made, with the warnings of the configuration that runs now.
 type CommitResponse struct {
 	Version   cfgstore.Version `json:"version"`
 	ConfirmBy *time.Time       `json:"confirm_by,omitempty"`
+	Warnings  []config.Warning `json:"warnings"`
 }
 
 // RollbackRequest names the version to go back to.
@@ -100,6 +109,34 @@ type ImportResponse struct {
 	Diff     string   `json:"diff"`
 	Stored   bool     `json:"stored"`
 	Revision int      `json:"revision,omitempty"`
+	// Warnings are those of the configuration the import results in, stored or not.
+	Warnings []config.Warning `json:"warnings"`
+}
+
+// warningsOf is the warnings of a configuration as an answer gives them: a list, also when it is empty.
+func warningsOf(c config.Config) []config.Warning {
+	return append([]config.Warning{}, c.Warnings()...)
+}
+
+// RunningWarnings gives the warnings of the running configuration for the status and the overview. The pages that stay open ask for the overview every
+// 2 seconds, so they are worked out once for each version.
+func RunningWarnings(cs *cfgstore.Store) func() []config.Warning {
+	var mu sync.Mutex
+	var of int
+	var last []config.Warning
+	return func() []config.Warning {
+		vs := cs.Versions() // before the configuration: one that changes in between is worked out again at the next question
+		c, ok := cs.Running()
+		if !ok || len(vs) == 0 {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if of != vs[0].N {
+			of, last = vs[0].N, c.Warnings()
+		}
+		return last
+	}
 }
 
 // importEnvelope is the room an import request has for its own fields around the document.
@@ -170,15 +207,15 @@ func (h *configHandlers) running(*Call) (any, error) {
 		return nil, errf(http.StatusNotFound, "no_running_config", "no configuration has been committed yet")
 	}
 	vs := h.cs.Versions()
-	return ConfigResponse{Version: vs[0].N, Digest: cfgstore.Digest(c), Config: c}, nil
+	return ConfigResponse{Version: vs[0].N, Digest: cfgstore.Digest(c), Config: c, Warnings: warningsOf(c)}, nil
 }
 
 func (h *configHandlers) candidate(*Call) (any, error) {
 	c, rev, ok := h.cs.Candidate()
 	if !ok {
-		return CandidateResponse{Revision: rev}, nil
+		return CandidateResponse{Revision: rev, Warnings: []config.Warning{}}, nil
 	}
-	return CandidateResponse{Revision: rev, Present: true, Config: &c}, nil
+	return CandidateResponse{Revision: rev, Present: true, Config: &c, Warnings: warningsOf(c)}, nil
 }
 
 func (h *configHandlers) setCandidate(c *Call) (any, error) {
@@ -190,7 +227,7 @@ func (h *configHandlers) setCandidate(c *Call) (any, error) {
 		return nil, err
 	}
 	c.Note("revision", strconv.Itoa(rev))
-	return RevisionResponse{Revision: rev}, nil
+	return RevisionResponse{Revision: rev, Warnings: warningsOf(req.Config)}, nil
 }
 
 // export gives the running configuration, or the candidate, as a document.
@@ -269,7 +306,7 @@ func (h *configHandlers) importDoc(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp := ImportResponse{Applied: nonNil(res.Applied), Skipped: nonNil(res.Skipped), Cleared: nonNil(res.Cleared), Changed: out.Diff != "", Diff: out.Diff}
+	resp := ImportResponse{Applied: nonNil(res.Applied), Skipped: nonNil(res.Skipped), Cleared: nonNil(res.Cleared), Changed: out.Diff != "", Diff: out.Diff, Warnings: warningsOf(out.Config)}
 	c.Note("doc", short(cfgstore.Digest(out.Config)))
 	c.Note("applied", strings.Join(resp.Applied, ","))
 	if len(resp.Skipped) > 0 {
@@ -303,11 +340,11 @@ func (h *configHandlers) discard(c *Call) (any, error) {
 }
 
 func (h *configHandlers) diff(*Call) (any, error) {
-	d, rev, err := h.cs.DiffRevision()
+	d, rev, cand, err := h.cs.DiffRevision()
 	if err != nil {
 		return nil, err
 	}
-	return DiffResponse{Changed: d != "", Diff: d, Revision: rev}, nil
+	return DiffResponse{Changed: d != "", Diff: d, Revision: rev, Warnings: warningsOf(cand)}, nil
 }
 
 // changedLines counts the lines a diff adds or removes.
@@ -367,7 +404,8 @@ func (h *configHandlers) commit(c *Call) (any, error) {
 		}
 		return nil, err
 	}
-	resp := CommitResponse{Version: v}
+	run, _ := h.cs.Running()
+	resp := CommitResponse{Version: v, Warnings: warningsOf(run)}
 	if p, ok := h.cs.Pending(); ok {
 		resp.ConfirmBy = &p.Deadline
 	}
@@ -398,7 +436,8 @@ func (h *configHandlers) rollback(c *Call) (any, error) {
 		}
 		return nil, err
 	}
-	return CommitResponse{Version: v}, nil
+	run, _ := h.cs.Running()
+	return CommitResponse{Version: v, Warnings: warningsOf(run)}, nil
 }
 
 func (h *configHandlers) versions(*Call) (any, error) {

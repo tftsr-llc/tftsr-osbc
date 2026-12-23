@@ -59,6 +59,15 @@ export function listOf(v) {
   return Array.isArray(v) ? v : [];
 }
 
+// The warnings the server gives of a configuration, as they are shown: those that ask for a change first, then the notes. A level that is not known is a warning.
+export function configWarnings(v) {
+  const all = listOf(v).filter(isObj).map(w => {
+    const note = w.level === 'note';
+    return { kind: note ? 'note' : 'warning', title: note ? 'Note' : 'Warning', text: plain(w.text, 4000), todo: plain(w.do, 4000) };
+  }).filter(w => w.text !== '');
+  return [...all.filter(w => w.kind === 'warning'), ...all.filter(w => w.kind === 'note')];
+}
+
 // A 401 ends the session, except the answer to a wrong current password on the password change (the session is fine, the user made a typo).
 export function endsSession(status, template, heldToken) {
   return status === 401 && heldToken === true && template !== '/v1/password';
