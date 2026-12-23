@@ -215,8 +215,8 @@ func TestARecordedMessageIsNotAnsweredToSomebodyElse(t *testing.T) {
 	for i := range replayKept + 10 { // what is remembered has a limit
 		ag.Handle(ask(t, SHA256, pduGet, 0, 0, nil, func(p *msgParams) { p.salt = uint64(i) }), testFrom, testNow.Add(time.Duration(i)*10*time.Millisecond)) //nolint:gosec // small
 	}
-	if len(ag.seen) > replayKept || len(ag.order) > replayKept {
-		t.Errorf("%d messages are kept", len(ag.seen))
+	if r := &ag.users["nms"].seen; len(r.of) > replayKept || len(r.order) > replayKept {
+		t.Errorf("%d messages are kept", len(r.of))
 	}
 }
 
@@ -235,23 +235,23 @@ func TestTheReportsAreLimited(t *testing.T) {
 	if got := count(300, func(int) netip.AddrPort { return testFrom }, testNow); got != 20 {
 		t.Errorf("one source got %d reports at once", got)
 	}
+	if got := count(20, func(int) netip.AddrPort { return testFrom }, testNow.Add(time.Second)); got != 10 {
+		t.Errorf("a second later: %d", got)
+	}
 	many := func(i int) netip.AddrPort {
 		return netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, byte(i >> 8 & 0xff), byte(i & 0xff)}), 9)
 	} //nolint:gosec // small
-	if got := count(5000, many, testNow); got > 100 {
+	if got := count(5000, many, testNow.Add(time.Second)); got > 100 {
 		t.Errorf("many sources got %d reports at once", got)
 	}
-	if len(ag.messages) > maxSources || len(ag.reports) > maxSources {
+	if ag.failed.len() > maxSources || ag.reports.len() > maxSources {
 		t.Error("the sources remembered have no limit")
-	}
-	if got := count(20, func(int) netip.AddrPort { return testFrom }, testNow.Add(time.Second)); got != 10 {
-		t.Errorf("a second later: %d", got)
 	}
 	// and the user is still answered
 	if ag.Handle(ask(t, SHA256, pduGet, 0, 0, nil, nil), testFrom, testNow.Add(2*time.Second)) == nil {
 		t.Error("the manager is not answered after a flood of others")
 	}
-	// a recorded message out of its window is answered with a signed report: limited the same
+	// a recorded message out of its window is answered with a signed report, a few times
 	old := ask(t, SHA256, pduGet, 0, 0, nil, func(p *msgParams) { p.boots = 1 })
 	n := 0
 	for range 200 {
@@ -355,9 +355,8 @@ func FuzzTheAgent(f *testing.F) {
 	f.Add([]byte{0x30, 0x84, 0, 0, 0, 1, 2})
 	ag := testAgent(f, SHA256, 3, tr)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		clear(ag.messages) // the limits would drop all but the first
-		clear(ag.reports)
-		ag.all = bucket{}
+		ag.failed, ag.reports, ag.all, ag.digests = sources{}, sources{}, bucket{}, bucket{} // the limits would drop all but the first
+		ag.users["nms"].messages, ag.users["nms"].signed = bucket{}, bucket{}
 		out := ag.Handle(b, testFrom, testNow)
 		if out == nil {
 			return
@@ -396,7 +395,7 @@ func FuzzTheScopedPDU(f *testing.F) {
 		if q.tag == pduResponse || q.tag == pduReport {
 			return
 		}
-		if out := ag.serve(message{maxSize: 65507, user: []byte("nms")}, q, ag.users["nms"], testNow); len(out) > MaxRequest+200 && q.tag == pduSet || len(out) > answerSize {
+		if out := ag.serve(message{maxSize: 65507, user: []byte("nms")}, q, ag.users["nms"].agentUser, testNow); len(out) > MaxRequest+200 && q.tag == pduSet || len(out) > answerSize {
 			t.Fatalf("%d octets", len(out))
 		}
 	})

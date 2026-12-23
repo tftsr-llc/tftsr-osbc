@@ -4,6 +4,7 @@ package snmpv3
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
@@ -55,15 +56,25 @@ const (
 	timeWindow  = 150  // seconds (RFC 3414)
 	bulkSize    = 1400 // a GetBulk is answered with one datagram that is not fragmented
 	answerSize  = 8192
-	replayKept  = 4096
-	replayTimes = 3 // a manager that got no answer may send the same message again
+	replayKept  = 4096 // messages of a user in the time window that are remembered
+	staleKept   = 256  // and outside it
+	replayTimes = 3    // a manager that got no answer may send the same message again
 )
 
-// The limits: per source for every message, and for the answers to messages nobody authenticated (discovery and errors) per source and in all.
+// The limits. Whoever can send with the address of a manager must not be able to lock it out, so what is not authenticated and what is have different ones:
+//
+//   - failed: messages of a source that are damaged, or fail to authenticate. Over it they get no report. A digest is still checked, so the manager at the same
+//     address is still heard.
+//   - reports: the answers to messages nobody authenticated (discovery and errors), per source and in all.
+//   - digests: the digests that are checked, in all, whoever sends: it bounds the time of the processor that a flood can take.
+//   - messages and signed reports: per user, only after the digest was right.
 var (
-	limitMessages   = rate{perSecond: 500, burst: 1000}
+	limitFailed     = rate{perSecond: 500, burst: 1000}
 	limitReports    = rate{perSecond: 10, burst: 20}
 	limitReportsAll = rate{perSecond: 50, burst: 100}
+	limitDigests    = rate{perSecond: 20000, burst: 20000}
+	limitUser       = rate{perSecond: 500, burst: 1000}
+	limitSigned     = rate{perSecond: 10, burst: 20}
 )
 
 type agentUser struct {
@@ -71,25 +82,25 @@ type agentUser struct {
 	authKey, privKey []byte
 }
 
-type seen struct {
-	from  netip.AddrPort
-	times int
+// userState is a user with what the agent remembers of them.
+type userState struct {
+	agentUser
+	messages, signed bucket
+	seen, stale      replays
 }
 
 // Agent is the engine. It is safe for concurrent use.
 type Agent struct {
 	cfg   AgentConfig
-	users map[string]agentUser
+	users map[string]*userState
 
-	mu       sync.Mutex
-	n        AgentCounters
-	salt     uint64
-	messages map[netip.Addr]*bucket
-	reports  map[netip.Addr]*bucket
-	all      bucket
-	seen     map[[32]byte]*seen
-	order    [][32]byte // the ring of what is in seen
-	oldest   int
+	mu      sync.Mutex // guards what follows, and what is in users besides the keys
+	n       AgentCounters
+	salt    uint64
+	failed  sources
+	reports sources
+	all     bucket
+	digests bucket
 }
 
 // NewAgent checks the configuration and localizes the keys; the passwords are cleared.
@@ -103,7 +114,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 	if cfg.View == nil {
 		return nil, errors.New("snmpv3: an agent needs a view")
 	}
-	a := &Agent{cfg: cfg, users: map[string]agentUser{}, messages: map[netip.Addr]*bucket{}, reports: map[netip.Addr]*bucket{}, seen: map[[32]byte]*seen{}}
+	a := &Agent{cfg: cfg, users: map[string]*userState{}}
 	for _, u := range cfg.Users {
 		if u.Name == "" || len(u.Name) > 32 || u.Auth.hash() == nil || len(u.AuthPass) < MinPasswordLen || len(u.PrivPass) < MinPasswordLen {
 			return nil, fmt.Errorf("snmpv3: the user %q needs a name, an authentication protocol and two passwords of at least %d characters", u.Name, MinPasswordLen)
@@ -111,7 +122,8 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 		if _, ok := a.users[u.Name]; ok {
 			return nil, fmt.Errorf("snmpv3: the user %q is there twice", u.Name)
 		}
-		a.users[u.Name] = agentUser{auth: u.Auth, authKey: localize(u.Auth, u.AuthPass, cfg.EngineID), privKey: localize(u.Auth, u.PrivPass, cfg.EngineID)[:16]}
+		a.users[u.Name] = &userState{agentUser: agentUser{auth: u.Auth, authKey: localize(u.Auth, u.AuthPass, cfg.EngineID), privKey: localize(u.Auth, u.PrivPass, cfg.EngineID)[:16]},
+			seen: replays{keep: replayKept}, stale: replays{keep: staleKept}}
 		clear(u.AuthPass)
 		clear(u.PrivPass)
 	}
@@ -148,52 +160,49 @@ func (a *Agent) count(c func(*AgentCounters)) {
 
 // Handle takes one datagram and gives the answer, nil for none.
 func (a *Agent) Handle(b []byte, from netip.AddrPort, now time.Time) []byte {
-	a.mu.Lock()
-	a.n.Received++
-	ok := take(a.messages, from.Addr(), limitMessages, now)
-	if !ok {
-		a.n.Limited++
-	}
-	a.mu.Unlock()
-	if !ok {
-		return nil
-	}
+	a.count(func(n *AgentCounters) { n.Received++ })
 	m, err := readMessage(b)
 	if err != nil {
-		a.count(func(n *AgentCounters) {
+		a.fail(from, now, func(n *AgentCounters) *uint64 {
 			if m.badVersion {
-				n.BadVersions++
-			} else {
-				n.Malformed++
+				return &n.BadVersions
 			}
+			return &n.Malformed
 		})
 		return nil
 	}
 	if !bytes.Equal(m.engineID, a.cfg.EngineID) { // the discovery (RFC 3414, section 4), or a manager that knows another engine at this address
 		return a.report(m, from, now, oidUnknownEngineID, func(n *AgentCounters) *uint64 { return &n.UnknownEngineIDs })
 	}
-	u, ok := a.users[string(m.user)]
+	us, ok := a.users[string(m.user)]
 	if !ok {
 		return a.report(m, from, now, oidUnknownUserName, func(n *AgentCounters) *uint64 { return &n.UnknownUserNames })
 	}
 	if m.flags&(flagAuth|flagPriv) != flagAuth|flagPriv {
 		return a.report(m, from, now, oidUnsupportedSecLevel, func(n *AgentCounters) *uint64 { return &n.UnsupportedSecLevels })
 	}
+	if !a.limited(func() bool { return a.digests.take(limitDigests, now) }) {
+		return nil
+	}
+	u := us.agentUser
 	if !a.genuine(b, m, u) {
 		return a.report(m, from, now, oidWrongDigest, func(n *AgentCounters) *uint64 { return &n.WrongDigests })
 	}
-	// from here on the message is one of the user
+	// from here on the message is one of the user, though anybody who recorded it can have sent it
 	etime := a.Time(now)
 	if a.cfg.Boots == maxInt31 || int64(m.boots) != int64(a.cfg.Boots) || absDiff32(uint32(m.time), etime) > timeWindow { //nolint:gosec // not negative
+		if !a.fresh(&us.stale, b, from) {
+			return nil
+		}
 		c := a.next(func(n *AgentCounters) *uint64 { return &n.NotInTimeWindows })
-		return a.signedReport(m, from, now, u, false, 0, counterBind(oidNotInTimeWindow, c))
+		return a.signedReport(m, now, us, false, 0, counterBind(oidNotInTimeWindow, c))
 	}
-	if !a.fresh(b, from) {
+	if !a.fresh(&us.seen, b, from) || !a.limited(func() bool { return us.messages.take(limitUser, now) }) {
 		return nil
 	}
 	enc, err := m.data.next(0x04)
 	if err != nil || !m.data.done() || len(m.priv) != 8 {
-		return a.signedReport(m, from, now, u, false, 0, counterBind(oidDecryptionError, a.next(func(n *AgentCounters) *uint64 { return &n.Decryption })))
+		return a.signedReport(m, now, us, false, 0, counterBind(oidDecryptionError, a.next(func(n *AgentCounters) *uint64 { return &n.Decryption })))
 	}
 	iv := make([]byte, 16)
 	putBE32(iv, uint32(m.boots))    //nolint:gosec // not negative
@@ -207,7 +216,7 @@ func (a *Agent) Handle(b []byte, from netip.AddrPort, now time.Time) []byte {
 	q, err := readScoped(&r)
 	if err != nil {
 		// with a wrong privacy password a message is signed well and holds noise: the manager is told so
-		return a.signedReport(m, from, now, u, false, 0, counterBind(oidDecryptionError, a.next(func(n *AgentCounters) *uint64 { return &n.Decryption })))
+		return a.signedReport(m, now, us, false, 0, counterBind(oidDecryptionError, a.next(func(n *AgentCounters) *uint64 { return &n.Decryption })))
 	}
 	switch q.tag {
 	case pduGet, pduGetNext, pduGetBulk, pduSet:
@@ -216,10 +225,10 @@ func (a *Agent) Handle(b []byte, from netip.AddrPort, now time.Time) []byte {
 		return nil
 	}
 	if !bytes.Equal(q.engine, a.cfg.EngineID) {
-		return a.signedReport(m, from, now, u, true, q.id, counterBind(oidUnknownPDUHandlers, 1))
+		return a.signedReport(m, now, us, true, q.id, counterBind(oidUnknownPDUHandlers, 1))
 	}
 	if len(q.context) != 0 {
-		return a.signedReport(m, from, now, u, true, q.id, counterBind(oidUnknownContexts, 1))
+		return a.signedReport(m, now, us, true, q.id, counterBind(oidUnknownContexts, 1))
 	}
 	a.count(func(n *AgentCounters) {
 		if q.tag == pduSet {
@@ -309,28 +318,65 @@ func (a *Agent) genuine(b []byte, m message, u agentUser) bool {
 	return hmac.Equal(h.Sum(nil)[:len(mac)], mac)
 }
 
+// replays remembers the last messages, up to keep of them.
+type replays struct {
+	keep   int
+	of     map[[32]byte]*seen
+	order  [][32]byte // the ring of what is in of
+	oldest int
+}
+
+type seen struct {
+	from  netip.AddrPort
+	times int
+}
+
 // fresh refuses a message that was seen before: from another address or port always, from the same one after a few times (a manager that got no answer sends it
-// again). What is kept is limited: the time window ends what is older.
-func (a *Agent) fresh(b []byte, from netip.AddrPort) bool {
+// again). The last messages of each user are remembered, not all of the time window: at the limit of a user they are those of 8 seconds, for a manager that asks 25
+// times a second those of the whole window. Somebody who records messages and sends one again after that makes the agent answer it once more, encrypted, with what is
+// true then: they learn nothing and change nothing, and the limits of the user hold.
+func (a *Agent) fresh(r *replays, b []byte, from netip.AddrPort) bool {
 	k := sha256.Sum256(b)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if s, ok := a.seen[k]; ok {
+	if s, ok := r.of[k]; ok {
 		if s.times++; s.from != from || s.times > replayTimes {
 			a.n.Replayed++
 			return false
 		}
 		return true
 	}
-	if len(a.order) < replayKept {
-		a.order = append(a.order, k)
-	} else {
-		delete(a.seen, a.order[a.oldest])
-		a.order[a.oldest] = k
-		a.oldest = (a.oldest + 1) % replayKept
+	if r.of == nil {
+		r.of = map[[32]byte]*seen{}
 	}
-	a.seen[k] = &seen{from: from, times: 1}
+	if len(r.order) < r.keep {
+		r.order = append(r.order, k)
+	} else {
+		delete(r.of, r.order[r.oldest])
+		r.order[r.oldest] = k
+		r.oldest = (r.oldest + 1) % r.keep
+	}
+	r.of[k] = &seen{from: from, times: 1}
 	return true
+}
+
+// limited runs take, which takes from a bucket, and counts a message that is over its limit. It is false for one.
+func (a *Agent) limited(take func() bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if take() {
+		return true
+	}
+	a.n.Limited++
+	return false
+}
+
+// fail charges a message that nobody authenticated to its source, and counts it with f. It is false over the limit: then it is counted as that alone.
+func (a *Agent) fail(from netip.AddrPort, now time.Time, f func(*AgentCounters) *uint64) (uint32, bool) {
+	if !a.limited(func() bool { return a.failed.take(from.Addr(), limitFailed, now) }) {
+		return 0, false
+	}
+	return a.next(f), true
 }
 
 // next counts one up and gives the count, as a Counter32.
@@ -350,11 +396,8 @@ func counterBind(oid string, v uint32) []byte {
 // report answers a message that nobody authenticated: small, neither signed nor encrypted, only when the sender asks for it, and limited, so that the agent cannot be
 // used to send much to somebody else, or to try names quickly.
 func (a *Agent) report(m message, from netip.AddrPort, now time.Time, oid string, f func(*AgentCounters) *uint64) []byte {
-	c := a.next(f)
-	if m.flags&flagReportable == 0 {
-		return nil
-	}
-	if !a.mayReport(from, now) {
+	c, ok := a.fail(from, now, f)
+	if !ok || m.flags&flagReportable == 0 || !a.mayReport(from, now) {
 		return nil
 	}
 	id := int32(0)
@@ -372,23 +415,21 @@ func (a *Agent) report(m message, from netip.AddrPort, now time.Time, oid string
 }
 
 func (a *Agent) mayReport(from netip.AddrPort, now time.Time) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if take(a.reports, from.Addr(), limitReports, now) && a.all.take(limitReportsAll, now) {
-		a.n.Reports++
-		return true
+	ok := a.limited(func() bool { return a.reports.take(from.Addr(), limitReports, now) && a.all.take(limitReportsAll, now) })
+	if ok {
+		a.count(func(n *AgentCounters) { n.Reports++ })
 	}
-	a.n.Limited++
-	return false
+	return ok
 }
 
-// signedReport is a report to a user whose digest was right. It has the same limit: a message recorded earlier can be sent again by anybody, and is answered with
-// one of these.
-func (a *Agent) signedReport(m message, from netip.AddrPort, now time.Time, u agentUser, private bool, id int32, binds []byte) []byte {
-	if m.flags&flagReportable == 0 || !a.mayReport(from, now) {
+// signedReport is a report to a user whose digest was right. The limit is the user's own, so that nobody else can use it up; a recorded message that is sent again gets
+// only a few (fresh).
+func (a *Agent) signedReport(m message, now time.Time, us *userState, private bool, id int32, binds []byte) []byte {
+	if m.flags&flagReportable == 0 || !a.limited(func() bool { return us.signed.take(limitSigned, now) }) {
 		return nil
 	}
-	return a.answer(m, now, u, private, pduReport, id, 0, 0, binds)
+	a.count(func(n *AgentCounters) { n.Reports++ })
+	return a.answer(m, now, us.agentUser, private, pduReport, id, 0, 0, binds)
 }
 
 // answer builds a signed message to the user, encrypted when private.
@@ -438,21 +479,36 @@ func (b *bucket) take(r rate, now time.Time) bool {
 // maxSources bounds how many addresses are remembered: more than the sources a configuration can list are only there with prefixes.
 const maxSources = 1024
 
-func take(m map[netip.Addr]*bucket, a netip.Addr, r rate, now time.Time) bool {
-	b, ok := m[a]
-	if !ok {
-		if len(m) >= maxSources {
-			for k, v := range m { // those that are full again say nothing
-				if now.Sub(v.at).Seconds()*r.perSecond >= r.burst {
-					delete(m, k)
-				}
-			}
-			if len(m) >= maxSources {
-				return false
+// sources has a bucket for each address that was heard of late. When it is full the one that was not heard for longest is forgotten, and starts anew when it is heard
+// again: a source that is refused because of the others would be a way to lock it out.
+type sources struct {
+	of    map[netip.Addr]*list.Element
+	order list.List // of *source, the newest first
+}
+
+type source struct {
+	addr netip.Addr
+	b    bucket
+}
+
+func (s *sources) len() int { return len(s.of) }
+
+func (s *sources) take(a netip.Addr, r rate, now time.Time) bool {
+	e, ok := s.of[a]
+	if ok {
+		s.order.MoveToFront(e)
+	} else {
+		if s.of == nil {
+			s.of = map[netip.Addr]*list.Element{}
+		}
+		if len(s.of) >= maxSources {
+			if old, ok := s.order.Remove(s.order.Back()).(*source); ok {
+				delete(s.of, old.addr)
 			}
 		}
-		b = &bucket{}
-		m[a] = b
+		e = s.order.PushFront(&source{addr: a})
+		s.of[a] = e
 	}
-	return b.take(r, now)
+	src, ok := e.Value.(*source)
+	return ok && src.b.take(r, now)
 }
