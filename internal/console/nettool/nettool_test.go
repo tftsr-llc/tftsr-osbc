@@ -18,9 +18,12 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/trace"
 )
 
 // hostile is what a far end could send to take over a terminal.
@@ -211,8 +214,8 @@ func sipAnswer(m string) []byte {
 }
 
 func TestSIPCheck(t *testing.T) {
-	var asked string
-	udp := listenUDP(t, func(b []byte) []byte { asked = string(b); return sipAnswer(string(b)) })
+	got := make(chan string, 4)
+	udp := listenUDP(t, func(b []byte) []byte { got <- string(b); return sipAnswer(string(b)) })
 	tl, out := newTool(Request{Host: "127.0.0.1", Port: udp})
 	if err := tl.sipCheck(t.Context()); err != nil {
 		t.Fatal(err)
@@ -221,7 +224,7 @@ func TestSIPCheck(t *testing.T) {
 	if !strings.Contains(out.String(), "SIP answer 200 OK") || !strings.Contains(out.String(), "not from the SIP port of the SBC") || strings.Contains(out.String(), "does not belong") {
 		t.Fatal(out)
 	}
-	if !strings.HasPrefix(asked, "OPTIONS sip:127.0.0.1:") || !strings.Contains(asked, "\r\nMax-Forwards: 1\r\n") || strings.Contains(asked, "INVITE") {
+	if asked := <-got; !strings.HasPrefix(asked, "OPTIONS sip:127.0.0.1:") || !strings.Contains(asked, "\r\nMax-Forwards: 1\r\n") || strings.Contains(asked, "INVITE") {
 		t.Fatalf("%q", asked)
 	}
 	tcp := listen(t, func(c net.Conn) {
@@ -237,6 +240,129 @@ func TestSIPCheck(t *testing.T) {
 	tl, out = newTool(Request{Host: "127.0.0.1", Port: silent})
 	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpSilent) {
 		t.Fatal(err, out)
+	}
+}
+
+func TestNoSIPCheckOnAMediaPortOfAPeer(t *testing.T) {
+	var got atomic.Int32
+	port := listenUDP(t, func([]byte) []byte { got.Add(1); return nil })
+	for name, q := range map[string]Request{
+		"a peer":                         {Peers: []string{"192.0.2.1", "127.0.0.1"}},
+		"a network of a peer":            {Peers: []string{"127.0.0.0/8"}},
+		"a peer whose name is not found": {Peers: []string{"peer.invalid"}},
+		"nobody knows the peers":         {NoPeers: true},
+	} {
+		q.Host, q.Port = "127.0.0.1", port
+		tl, _ := newTool(q)
+		if err := tl.sipCheck(t.Context()); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+			t.Errorf("%s: %v", name, err)
+		}
+		q.UDP = true
+		tl, _ = newTool(q)
+		if err := tl.portCheck(t.Context()); err == nil {
+			t.Errorf("%s: port-check", name)
+		}
+	}
+	if got.Load() != 0 {
+		t.Fatal("a datagram arrived")
+	}
+	tl, _ := newTool(Request{Host: "127.0.0.1", Port: port, SIPPorts: []int{port}, Peers: []string{"127.0.0.1", "peer.invalid"}, NoPeers: true})
+	if err := tl.sipCheck(t.Context()); err != nil {
+		t.Error("its SIP port:", err)
+	}
+}
+
+func TestOnlyTheAnswerCounts(t *testing.T) {
+	line := func(first, ask string) string {
+		return strings.Replace(string(sipAnswer(ask)), "SIP/2.0 200 OK\x1b[31m", first, 1)
+	}
+	// 100 Trying first, and an answer to somebody else
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	go func() {
+		b := make([]byte, 4096)
+		n, a, err := c.ReadFromUDP(b)
+		if err != nil {
+			return
+		}
+		ask := string(b[:n])
+		_, _ = c.WriteToUDP([]byte("SIP/2.0 403 No\r\nCall-ID: another\r\n\r\n"), a)
+		_, _ = c.WriteToUDP([]byte(line("SIP/2.0 100 Trying", ask)), a)
+		time.Sleep(50 * time.Millisecond)
+		_, _ = c.WriteToUDP([]byte(line("SIP/2.0 404 Nobody", ask)), a)
+	}()
+	port := c.LocalAddr().(*net.UDPAddr).Port
+	tl, out := newTool(Request{Host: "127.0.0.1", Port: port})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 404 Nobody") || strings.Contains(out.String(), "403") {
+		t.Fatal(err, out)
+	}
+	// only 100, or only another's
+	for first, want := range map[string]string{"SIP/2.0 100 Trying": "no answer after it", "SIP/2.0 200 OK": "does not belong"} {
+		port = listenUDP(t, func(b []byte) []byte {
+			m := line(first, string(b))
+			if first == "SIP/2.0 200 OK" {
+				m = strings.Replace(m, "Call-ID: ", "Call-ID: x", 1)
+			}
+			return []byte(m)
+		})
+		tl, out = newTool(Request{Host: "127.0.0.1", Port: port})
+		if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), udpSilent) || !strings.Contains(out.String(), want) {
+			t.Fatal(err, out)
+		}
+	}
+	// the time is the one of the datagram that was answered
+	n := 0
+	port = listenUDP(t, func(b []byte) []byte {
+		if n++; n == 1 {
+			return nil
+		}
+		return sipAnswer(string(b))
+	})
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: port})
+	to := netip.MustParseAddr("127.0.0.1")
+	tl.SIP = true
+	if what, _, took, err := tl.udp(t.Context(), to, port); err != nil || what != udpAnswers || took >= tl.wait {
+		t.Error(what, took, err, out)
+	}
+	tcp := listen(t, func(c net.Conn) {
+		b := make([]byte, 4096)
+		n, _ := c.Read(b)
+		_, _ = c.Write([]byte(line("SIP/2.0 100 Trying", string(b[:n]))))
+		_, _ = c.Write([]byte(line("SIP/2.0 486 Busy", string(b[:n]))))
+	})
+	tl, out = newTool(Request{Host: "127.0.0.1", Port: tcp, Transport: "tcp"})
+	if err := tl.sipCheck(t.Context()); err != nil || !strings.Contains(out.String(), "SIP answer 486 Busy") {
+		t.Fatal(err, out)
+	}
+}
+
+func TestWhatIsSentLeavesWhereItWasAsked(t *testing.T) {
+	for _, n := range []string{"tcp", "udp"} {
+		tl, _ := newTool(Request{From: "127.0.0.9"})
+		if a := tl.dialer(n).LocalAddr; a == nil || !strings.HasPrefix(a.String(), "127.0.0.9:") {
+			t.Error(n, a)
+		}
+	}
+	tl, _ := newTool(Request{Link: "no-such-link"})
+	port := listen(t, func(net.Conn) {})
+	if c, err := tl.dialer("tcp").DialContext(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+		_ = c.Close()
+		t.Error("the link is ignored")
+	}
+	if c, err := tl.resolver().Dial(t.Context(), "udp", "127.0.0.1:53"); err == nil {
+		_ = c.Close()
+		t.Error("lookup ignores the link when no server is named")
+	}
+	tl, _ = newTool(Request{From: "2001:db8::1"})
+	if _, err := tl.resolve(t.Context(), "localhost"); err == nil {
+		tl, _ = newTool(Request{From: "192.0.2.1"})
+		as, err := tl.resolve(t.Context(), "localhost")
+		if err != nil || len(as) != 1 || !as[0].Is4() {
+			t.Error("an address of the other kind was taken:", as, err)
+		}
 	}
 }
 
@@ -466,6 +592,180 @@ func TestCaptureLimits(t *testing.T) {
 	v.take(at, frame(false, udpProto, udpSeg(7, 1, "")), 42)
 	if !v.full || file.Len() > 60 {
 		t.Fatal("the file has no limit", file.Len())
+	}
+}
+
+// kernel runs the filter as the kernel does, and gives how much of the packet it lets through.
+func kernel(t *testing.T, prog []instr, b []byte) int {
+	t.Helper()
+	var a, x uint32
+	load := func(at uint32, n int) (uint32, bool) {
+		if int(at)+n > len(b) {
+			return 0, false
+		}
+		v := uint32(0)
+		for _, c := range b[at : int(at)+n] {
+			v = v<<8 | uint32(c)
+		}
+		return v, true
+	}
+	for i := 0; i < len(prog); i++ {
+		p, ok := prog[i], true
+		switch p.code {
+		case ldW:
+			a, ok = load(p.k, 4)
+		case ldH:
+			a, ok = load(p.k, 2)
+		case ldB:
+			a, ok = load(p.k, 1)
+		case ldHX:
+			a, ok = load(x+p.k, 2)
+		case ldxIHL:
+			x, ok = load(p.k, 1)
+			x = (x & 15) * 4
+		case jumpTo:
+			i += int(p.k)
+		case jumpEq, jumpSet:
+			if p.code == jumpEq && a == p.k || p.code == jumpSet && a&p.k != 0 {
+				i += int(p.jt)
+			} else {
+				i += int(p.jf)
+			}
+		case give:
+			return min(int(p.k), len(b))
+		default:
+			t.Fatalf("no such instruction: %+v", p)
+		}
+		if !ok {
+			return 0
+		}
+	}
+	t.Fatal("the filter has no end")
+	return 0
+}
+
+var captures = []Request{
+	{}, {Host: "192.0.2.1"}, {Host: "192.0.2.2"}, {Host: "192.0.2.3"}, {Host: "2001:db8::1"}, {Host: "2001:db8::2"}, {Host: "2001:db8::3"}, {Port: 5060}, {Port: 4000}, {Port: 443}, {Protocol: "udp"}, {Protocol: "tcp"},
+	{Protocol: "icmp"}, {Host: "192.0.2.1", Port: 4000, Protocol: "udp"}, {Host: "2001:db8::2", Port: 5060, Protocol: "tcp"}, {SIPPorts: []int{5070, 4000, 6000, 7000}},
+}
+
+// agree says whether the kernel and this program want the same of a packet.
+func agree(t *testing.T, b []byte) {
+	t.Helper()
+	for _, q := range captures {
+		tl, _ := newTool(q)
+		p, ok := parse(b)
+		n := kernel(t, tl.filter(), b)
+		want := ok && tl.wanted(p)
+		if want && n == 0 {
+			t.Fatalf("%+v: the filter keeps out % x", q, b)
+		}
+		if !want {
+			continue
+		}
+		cut, ok := parse(b[:n])
+		if !ok || cut.src != p.src || cut.sport != p.sport || cut.size != p.size || tl.line(time.Unix(0, 0), b[:n], cut) != tl.line(time.Unix(0, 0), b, p) || !bytes.Equal(tl.keep(b[:n], cut), tl.keep(b, p)) {
+			t.Fatalf("%+v: too little is left of % x", q, b)
+		}
+	}
+}
+
+func TestTheKernelKeepsOutWhatIsNotAskedFor(t *testing.T) {
+	audio := strings.Repeat("AUDIO", 200)
+	tagged := func(b []byte) []byte { return append(append(append([]byte{}, b[:12]...), 0x81, 0, 0, 7), b[12:]...) }
+	later := func(b []byte) []byte { b[14+7] = 5; return b }
+	frames := [][]byte{
+		frame(false, udpProto, udpSeg(4000, 20000, audio)), frame(true, udpProto, udpSeg(4000, 20000, audio)), frame(false, udpProto, udpSeg(5060, 5060, invite)), frame(true, udpProto, udpSeg(9, 5060, invite)),
+		frame(false, tcpProto, tcpSeg(40000, 5060, invite)), frame(true, tcpProto, tcpSeg(443, 40000, audio)), frame(false, icmpProto, make([]byte, 900)), frame(true, icmp6, make([]byte, 900)), frame(false, 47, []byte(audio)),
+		tagged(frame(false, udpProto, udpSeg(4000, 5060, invite))), tagged(tagged(frame(true, udpProto, udpSeg(4000, 5060, invite)))), later(frame(false, udpProto, udpSeg(5060, 5060, audio))),
+		frame(true, 44, append([]byte{udpProto, 0, 0, 1, 0, 0, 0, 9}, udpSeg(5060, 5060, invite)...)), frame(true, 44, append([]byte{udpProto, 0, 5, 0, 0, 0, 0, 9}, audio...)),
+	}
+	for _, b := range frames {
+		agree(t, b)
+	}
+	for _, c := range []struct {
+		q     Request
+		frame int
+		want  int
+	}{
+		{Request{}, 0, headers}, {Request{}, 1, headers}, {Request{}, 2, len(frames[2])}, {Request{Host: "192.0.2.3"}, 0, 0}, {Request{Host: "192.0.2.1"}, 1, 0}, {Request{Host: "2001:db8::1"}, 0, 0}, {Request{Host: "2001:db8::3"}, 1, 0},
+		{Request{Port: 443}, 0, 0}, {Request{Port: 443}, 1, 0}, {Request{Port: 443}, 11, 0}, {Request{Protocol: "tcp"}, 0, 0}, {Request{Protocol: "tcp"}, 1, 0}, {Request{Protocol: "icmp"}, 4, 0}, {Request{SIPPorts: []int{4000}}, 0, len(frames[0])},
+	} {
+		tl, _ := newTool(c.q)
+		if n := kernel(t, tl.filter(), frames[c.frame]); n != c.want {
+			t.Errorf("%+v, frame %d: %d bytes, want %d", c.q, c.frame, n, c.want)
+		}
+	}
+	if n := kernel(t, (&tool{}).filter(), append(make([]byte, 12), 8, 6, 0, 1)); n != 0 {
+		t.Error("ARP comes through")
+	}
+	many := Request{Host: "2001:db8::1"}
+	for i := range 1000 {
+		many.SIPPorts = append(many.SIPPorts, 10000+i)
+		tl, _ := newTool(many)
+		if n := len(tl.filter()); n > 4096 { // what the kernel takes
+			t.Fatal("a configuration with many ports makes a filter the kernel refuses:", i, n)
+		}
+	}
+	tl, _ := newTool(many)
+	if b := frame(true, udpProto, udpSeg(1, 10999, invite)); kernel(t, tl.filter(), b) != len(b) {
+		t.Error("the signalling of a port is cut")
+	}
+	// the numbers on the screen and in the file are those of the wire
+	tl, out := newTool(Request{})
+	var file bytes.Buffer
+	v := &view{t: tl, file: &file, flows: map[string]int{}}
+	v.take(time.Unix(0, 0), frames[0][:headers], headers)
+	if !strings.Contains(out.String(), " 1000 bytes") || binary.LittleEndian.Uint32(file.Bytes()[12:]) != uint32(len(frames[0])) {
+		t.Error("the size is the one of the piece:", out)
+	}
+}
+
+func FuzzFilter(f *testing.F) {
+	f.Add(frame(false, udpProto, udpSeg(5060, 5060, invite)))
+	f.Add(frame(true, tcpProto, tcpSeg(5060, 1, "x")))
+	f.Fuzz(func(t *testing.T, b []byte) { agree(t, b[:min(len(b), 1<<16)]) })
+}
+
+func TestWhatAPacketIs(t *testing.T) {
+	for n := 1; n <= 2; n++ { // tags of a virtual network
+		b := frame(false, udpProto, udpSeg(5060, 5060, invite))
+		for range n {
+			b = append(append(append([]byte{}, b[:12]...), 0x81, 0, 0, 7), b[12:]...)
+		}
+		p, ok := parse(b)
+		tl, _ := newTool(Request{})
+		if !ok || p.sport != 5060 || !strings.Contains(tl.line(time.Now(), b, p), "INVITE") || strings.Contains(string(tl.keep(b, p)), "SECRET") {
+			t.Error("a packet with", n, "tags:", p)
+		}
+	}
+	// a later fragment of IPv6 has no ports, and what it carries is the middle of a message
+	b := frame(true, 44, append([]byte{udpProto, 0, 5, 0, 0, 0, 0, 9}, udpSeg(5060, 5060, invite)...))
+	p, ok := parse(b)
+	tl, _ := newTool(Request{})
+	if !ok || !p.part || p.sport != 0 || strings.Contains(string(tl.keep(b, p))+tl.line(time.Now(), b, p), "INVITE") {
+		t.Error("a later fragment is taken for a message:", p)
+	}
+	// what is behind the end of the IP packet is not part of it
+	b = append(frame(false, udpProto, udpSeg(5060, 5060, "OPTIONS sip:x SIP/2.0\r\n\r\n")), "TRAILER"...)
+	if p, _ = parse(b); strings.Contains(string(tl.keep(b, p)), "TRAILER") {
+		t.Error("the padding is kept")
+	}
+	// the first line can hold a secret too
+	b = frame(false, udpProto, udpSeg(5060, 5060, "INVITE sip:x@y;token=SECRET9?Authorization=SECRET9 SIP/2.0\r\nCall-ID: a\r\n\r\n"))
+	p, _ = parse(b)
+	if want := trace.Redact("INVITE sip:x@y;token=SECRET9?Authorization=SECRET9 SIP/2.0"); !strings.Contains(tl.line(time.Now(), b, p), safe(want)) {
+		t.Error("the first line is not the one of the trace:", tl.line(time.Now(), b, p))
+	}
+}
+
+func TestACaptureEnds(t *testing.T) {
+	for in, want := range map[int]int{0: 60, -1: 60, 30: 30, 100000: 60} {
+		tl, out := newTool(Request{Link: "no-such-link", Seconds: in})
+		_ = tl.capture(t.Context(), nil)
+		if tl.Seconds != want || !strings.Contains(out.String(), "for "+strconv.Itoa(want)+" seconds") {
+			t.Errorf("%d: %d", in, tl.Seconds)
+		}
 	}
 }
 

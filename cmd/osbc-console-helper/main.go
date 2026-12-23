@@ -37,6 +37,8 @@ func run(args []string) error {
 		return serve(ctx)
 	case len(args) == 1 && args[0] == "sync-keys" && root:
 		return host.NewEnv().SyncKeys()
+	case len(args) == 1 && args[0] == "clean" && root: // by its timer
+		return host.NewEnv().Clean()
 	case len(args) == 1 && args[0] == "waits" && root: // by its timer
 		return host.NewEnv().Waits(ctx, os.Stdout)
 	case len(args) == 1 && args[0] == "lockdown" && root: // by osbc-settle

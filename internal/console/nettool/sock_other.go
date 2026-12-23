@@ -16,4 +16,4 @@ func bindLink(uintptr, string) error { return errHere }
 
 func setHops(*net.IPConn, bool, int) error { return errHere }
 
-func packets(context.Context, string, func([]byte, int)) (int, error) { return 0, errHere }
+func packets(context.Context, string, []instr, func([]byte, int)) (int, error) { return 0, errHere }

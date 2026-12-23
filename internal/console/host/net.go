@@ -8,11 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
@@ -28,7 +29,27 @@ const (
 	captureDir  = "/var/lib/osbc-console/captures"
 	captureLife = 24 * time.Hour
 	maxCaptures = 10
+	// captureRoom is what has to be free on the disk before a capture is saved: the logs and the calls come first.
+	captureRoom = 1 << 30
 )
+
+// free is the room on the disk of a folder.
+func (e *Env) free(dir string) (uint64, error) {
+	if e.Free != nil {
+		return e.Free(dir)
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil //nolint:gosec,unconvert // a size of blocks; its type is another one on other systems
+}
+
+// Clean deletes what is over its time, also when nobody looks at the captures. Its timer runs it.
+func (e *Env) Clean() error {
+	_, err := e.captures()
+	return err
+}
 
 func (j *job) request(tool string) nettool.Request {
 	a := j.args
@@ -73,11 +94,7 @@ func know(q *nettool.Request, c config.Config) {
 			add(a.Port)
 			q.Peers = append(q.Peers, a.Host)
 		}
-		for _, s := range t.Sources {
-			if !strings.Contains(s, "/") {
-				q.Peers = append(q.Peers, s)
-			}
-		}
+		q.Peers = append(q.Peers, t.Sources...)
 	}
 }
 
@@ -99,6 +116,8 @@ func netTool(name string) func(context.Context, *job) error {
 				know(&q, c)
 			case q.UDP && j.exists(apiConf):
 				return errors.New("which hosts are peers cannot be read now, and udp to a peer could reach a call: nothing was sent")
+			case j.exists(apiConf):
+				q.NoPeers = true
 			}
 		}
 		return j.tool(ctx, q, 45*time.Minute, nil)
@@ -116,6 +135,13 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 		return errors.New("the configuration has no trunk of this name")
 	}
 	t := c.Trunks[i]
+	if st, pair, err := j.haNode(); pair && (err != nil || st.Role != "active") {
+		other := ""
+		if c.HA != nil {
+			other = " (" + c.HA.Second.Peer + ")"
+		}
+		return errors.New("only the active node has the address that the trunk knows, and this node is not the active one: every trunk would seem dead. Ask on the other node" + other)
+	}
 	ca := ""
 	if t.Transport == "tls" {
 		if k := slices.IndexFunc(c.TLSContexts, func(x config.TLSContext) bool { return x.Name == t.TLSContext }); k >= 0 {
@@ -139,10 +165,8 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 	for _, a := range list {
 		if t.Transport == "tls" && serr == nil && st.TLSKnown {
 			known := "has no good answer to its last probes: no call goes there now"
-			for _, name := range st.TLSOK {
-				if name == t.Name && len(list) == 1 || strings.HasPrefix(name, t.Name+"|") && strings.HasSuffix(name, ":"+strconv.Itoa(a.port)) && strings.Contains(name, a.host) {
-					known = "is good, with the right certificate"
-				}
+			if slices.Contains(st.TLSOK, tlsKey(t.Name, a.host, a.port, len(list) == 1)) {
+				known = "is good, with the right certificate"
 			}
 			j.say("The signalling service: %s %s", t.Name, known)
 		}
@@ -159,6 +183,14 @@ func sipCheckTrunk(ctx context.Context, j *job) error {
 		j.say("The signalling service does not probe this trunk itself: only trunks with TLS or with more than one address are probed.")
 	}
 	return nil
+}
+
+// tlsKey is the name under which the signalling service keeps that an address of a TLS trunk is good.
+func tlsKey(trunk, host string, port int, alone bool) string {
+	if alone {
+		return trunk
+	}
+	return trunk + "|" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // ---- captures ------------------------------------------------------------------------------------
@@ -201,6 +233,9 @@ func capture(ctx context.Context, j *job) error {
 	}
 	if err := os.MkdirAll(j.path(captureDir), 0o700); err != nil {
 		return err
+	}
+	if n, err := j.free(j.path(captureDir)); err != nil || n < captureRoom {
+		return errors.New("there is too little room on the disk to save a capture: see show disk")
 	}
 	name := j.fileName("capture", ".pcap")
 	path := filepath.Join(j.path(captureDir), name)

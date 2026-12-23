@@ -18,7 +18,7 @@ func swap16(n uint16) uint16 { return n<<8 | n>>8 }
 
 // packets gives every packet of a link to f until ctx ends, and says how many the kernel threw away. The room for waiting packets is small: when this program is too slow
 // the packets are lost to it, and never to the calls.
-func packets(ctx context.Context, link string, f func(b []byte, wire int)) (lost int, err error) {
+func packets(ctx context.Context, link string, filter []instr, f func(b []byte, wire int)) (lost int, err error) {
 	i, err := net.InterfaceByName(link)
 	if err != nil {
 		return 0, fmt.Errorf("there is no link %s: see show links", link)
@@ -32,6 +32,14 @@ func packets(ctx context.Context, link string, f func(b []byte, wire int)) (lost
 	tv := syscall.NsecToTimeval(int64(200 * time.Millisecond))
 	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
 		return 0, err
+	}
+	// before the bind, so that no packet comes that the filter has not seen
+	prog := make([]syscall.SockFilter, len(filter))
+	for i, x := range filter {
+		prog[i] = syscall.SockFilter{Code: x.code, Jt: x.jt, Jf: x.jf, K: x.k}
+	}
+	if err := syscall.AttachLsf(fd, prog); err != nil {
+		return 0, fmt.Errorf("the filter of the capture was not taken: %w", err)
 	}
 	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: swap16(syscall.ETH_P_ALL), Ifindex: i.Index}); err != nil {
 		return 0, fmt.Errorf("the link cannot be read: %w", err)

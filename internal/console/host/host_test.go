@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -790,10 +791,51 @@ func TestTheNetworkToolsRunWithoutRights(t *testing.T) {
 			}
 		}
 	}
-	m.say = func(p Proc) (string, error) { return "", errExit }
+	// on the standby every trunk seems dead
+	for role, ok := range map[string]bool{"active": true, "standby": false, "promoting": false, "": false} {
+		m.pair(t, role)
+		m.procs = nil
+		out, code := m.line(t, "net sip-check trunk esinet")
+		if (code == 0) != ok || (len(m.ran("helper")) != 0) != ok || !ok && !strings.Contains(out, "other node") {
+			t.Errorf("%q: %d %s", role, code, out)
+		}
+	}
+	m.say = func(p Proc) (string, error) {
+		if p.Prog == "osbc-api" {
+			return "", errExit
+		}
+		return "", nil
+	}
 	m.procs = nil
 	if _, code := m.line(t, "net port-check 192.0.2.1 5060 udp"); code != exitFailed || len(m.ran("helper")) != 0 {
 		t.Error("udp went out without knowing who the peers are")
+	}
+	if _, code := m.line(t, "net sip-check host 192.0.2.1 port 20000"); code != 0 || len(m.ran("helper")) != 1 || !strings.Contains(m.ran("helper")[0].Stdin, `"no_peers":true`) {
+		t.Error("the tool does not know that nobody knows the peers")
+	}
+}
+
+// pair makes the machine a node of a pair with this role ("": its service says nothing).
+func (m *machine) pair(t *testing.T, role string) {
+	t.Helper()
+	m.put(t, "/etc/osbc-ha-runtime/runtime.json", "{}")
+	const status = "/run/osbc-ha/status.json"
+	_ = os.Remove(m.path(status))
+	if role != "" {
+		m.put(t, status, `{"time":"`+m.Now().Format(time.RFC3339Nano)+`","conditions":[],"role":"`+role+`","term":1}`)
+		if err := os.Chmod(filepath.Dir(m.path(status)), 0o755); err != nil { //nolint:gosec // as on the SBC
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheKeyOfAnAddressOfATLSTrunk(t *testing.T) {
+	for want, got := range map[string]string{
+		"pbx": tlsKey("pbx", "203.0.113.5", 5061, true), "pbx|203.0.113.5:5061": tlsKey("pbx", "203.0.113.5", 5061, false), "pbx|[2001:db8::5]:5061": tlsKey("pbx", "2001:db8::5", 5061, false),
+	} {
+		if got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
 	}
 }
 
@@ -805,6 +847,11 @@ func TestCapturesAreKeptForADay(t *testing.T) {
 		}
 		return nil
 	}
+	m.Free = func(string) (uint64, error) { return captureRoom - 1, nil }
+	if out, code := m.line(t, "net capture eth0 save"); code != exitFailed || !strings.Contains(out, "too little room") {
+		t.Fatal(out)
+	}
+	m.Free = func(string) (uint64, error) { return captureRoom, nil }
 	if out, code := m.line(t, "net capture eth0 save"); code != 0 || !strings.Contains(out, "Saved as") {
 		t.Fatal(out)
 	}
@@ -816,6 +863,18 @@ func TestCapturesAreKeptForADay(t *testing.T) {
 	m.Now = time.Now
 	if err := os.Chtimes(filepath.Join(m.path(captureDir), l[0].Name()), old, old); err != nil {
 		t.Fatal(err)
+	}
+	if err := m.Clean(); err != nil || m.exists(filepath.Join(captureDir, l[0].Name())) {
+		t.Fatal("the timer leaves it:", err)
+	}
+	for i := range maxCaptures {
+		m.put(t, filepath.Join(captureDir, strconv.Itoa(i)+".pcap"), "pcap")
+	}
+	if out, code := m.line(t, "net capture eth0 save"); code != exitFailed || !strings.Contains(out, "ten captures") {
+		t.Fatal(out)
+	}
+	for i := range maxCaptures {
+		_ = os.Remove(m.path(filepath.Join(captureDir, strconv.Itoa(i)+".pcap")))
 	}
 	if out, _ := m.line(t, "net capture-list"); !strings.Contains(out, "no saved capture") || m.exists(filepath.Join(captureDir, l[0].Name())) {
 		t.Fatal(out)

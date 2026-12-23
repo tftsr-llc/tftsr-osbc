@@ -35,7 +35,8 @@ type packet struct {
 	sport, dport int
 	flags        byte   // of TCP
 	l3, l4, data int    // where they start
-	end          int    // of the IP packet
+	end          int    // of the IP packet, as far as it was read
+	size         int    // where the IP packet ends on the wire: the kernel gives only the start of what is no signalling
 	part         bool   // a later fragment: it has no ports
 	frag         bool   // any fragment
 	info         string // icmp
@@ -65,10 +66,11 @@ func parse(b []byte) (packet, bool) {
 		p.src, p.dst, p.proto = netip.AddrFrom4([4]byte(ip[12:16])), netip.AddrFrom4([4]byte(ip[16:20])), ip[9]
 		f := binary.BigEndian.Uint16(ip[6:])
 		p.frag, p.part = f&0x3fff != 0, f&0x1fff != 0
-		p.l4, p.end = i+h, min(len(b), i+total)
+		p.l4, p.size, p.end = i+h, i+total, min(len(b), i+total)
 	case typ == 0x86dd && len(ip) >= 40 && ip[0]>>4 == 6:
 		p.src, p.dst, p.proto = netip.AddrFrom16([16]byte(ip[8:24])), netip.AddrFrom16([16]byte(ip[24:40])), ip[6]
-		p.l4, p.end = i+40, min(len(b), i+40+int(binary.BigEndian.Uint16(ip[4:])))
+		p.l4, p.size = i+40, i+40+int(binary.BigEndian.Uint16(ip[4:]))
+		p.end = min(len(b), p.size)
 		if p.proto == 44 { // a fragment
 			p.frag = true
 			if p.end < p.l4+8 {
@@ -192,7 +194,7 @@ func (t *tool) line(at time.Time, b []byte, p packet) string {
 		s += " fragment"
 	}
 	data := b[min(p.data, len(b)):max(min(p.data, len(b)), min(p.end, len(b)))]
-	s += fmt.Sprintf(" %d bytes", len(data))
+	s += fmt.Sprintf(" %d bytes", max(0, p.size-p.data))
 	if (p.proto == udpProto || p.proto == tcpProto) && t.signalling(p, data) {
 		first, _, _ := strings.Cut(string(data), "\r\n")
 		first, _, _ = strings.Cut(trace.Redact(first), "\n")
@@ -260,7 +262,7 @@ func (v *view) take(at time.Time, b []byte, wire int) {
 	if v.file == nil {
 		return
 	}
-	r := record(at, v.t.keep(b, p), wire)
+	r := record(at, v.t.keep(b, p), max(wire, p.size))
 	if v.size+len(r) > console.MaxCaptureBytes {
 		v.full = true
 		return
@@ -289,7 +291,7 @@ func (t *tool) capture(ctx context.Context, file io.Writer) error {
 		}
 	}
 	t.say("The packets of %s for %d seconds. Ctrl-C ends it. What the packets carry is not shown.", t.Link, t.Seconds)
-	lost, err := packets(end, t.Link, func(b []byte, wire int) {
+	lost, err := packets(end, t.Link, t.filter(), func(b []byte, wire int) {
 		v.take(time.Now(), b, wire)
 		if v.full || v.err != nil {
 			cancel()

@@ -45,16 +45,50 @@ func options(transport, local string, to netip.Addr, port int) (msg []byte, id s
 var statusRe = regexp.MustCompile(`^SIP/2\.0 ([1-6][0-9][0-9]) ?([^\r\n]*)`)
 
 // status reads what came back.
-func status(m, id string) string {
+func status(m string) string {
 	f := statusRe.FindStringSubmatch(m)
 	if f == nil {
 		return "something came back that is not SIP: " + safe(m)
 	}
-	s := fmt.Sprintf("SIP answer %s %s", f[1], safe(f[2]))
-	if !strings.Contains(m, id) {
-		s += " (it does not belong to this request)"
+	return fmt.Sprintf("SIP answer %s %s", f[1], safe(f[2]))
+}
+
+// provisional says that the far end only says that it is at work (100 Trying): the answer is still to come.
+func provisional(m string) bool { return strings.HasPrefix(m, "SIP/2.0 1") }
+
+var callIDRe = regexp.MustCompile(`(?im)^(?:call-id|i)[ \t]*:[ \t]*(\S+)\r?$`)
+
+func callID(m string) string {
+	head, _, _ := strings.Cut(m, "\r\n\r\n")
+	if f := callIDRe.FindStringSubmatch(head); f != nil {
+		return f[1]
 	}
-	return s
+	return ""
+}
+
+var lengthRe = regexp.MustCompile(`(?im)^(?:content-length|l)[ \t]*:[ \t]*([0-9]{1,5})[ \t]*\r?$`)
+
+// message reads the headers of one message of a connection, and leaves its body behind.
+func message(r *bufio.Reader) (string, error) {
+	var b strings.Builder
+	for {
+		l, err := r.ReadString('\n')
+		b.WriteString(l)
+		if err != nil {
+			if b.Len() == 0 {
+				return "", err
+			}
+			return b.String(), nil
+		}
+		if strings.TrimSpace(l) == "" {
+			break
+		}
+	}
+	if f := lengthRe.FindStringSubmatch(b.String()); f != nil {
+		n, _ := strconv.Atoi(f[1])
+		_, _ = r.Discard(n)
+	}
+	return b.String(), nil
 }
 
 // options over a connection.
@@ -66,24 +100,29 @@ func (t *tool) options(c net.Conn, transport string, to netip.Addr, port int) {
 		t.say("  SIP: %s", why(err))
 		return
 	}
-	// the answer ends with an empty line
-	r := bufio.NewReader(io.LimitReader(c, 16<<10))
-	var b strings.Builder
+	r := bufio.NewReader(io.LimitReader(c, 256<<10))
+	before := ""
 	for {
-		l, err := r.ReadString('\n')
-		b.WriteString(l)
-		if err != nil && b.Len() == 0 {
+		m, err := message(r)
+		switch {
+		case err != nil && before != "":
+			t.say("  %s, and no answer after it: %s", before, why(err))
+			return
+		case err != nil:
 			t.say("  SIP: %s", why(err))
 			if remote(err) {
 				t.say(noClientCert)
 			}
 			return
-		}
-		if err != nil || strings.TrimSpace(l) == "" {
-			break
+		case statusRe.MatchString(m) && callID(m) != id:
+			before = status(m) + " (it does not belong to this request)"
+		case provisional(m):
+			before = status(m)
+		default:
+			t.say("  %s, after %s", status(m), ms(time.Since(start)))
+			return
 		}
 	}
-	t.say("  %s, after %s", status(b.String(), id), ms(time.Since(start)))
 }
 
 func (t *tool) sipCheck(ctx context.Context) error {
@@ -108,15 +147,20 @@ func (t *tool) sipCheck(ctx context.Context) error {
 	}
 	t.say("One OPTIONS to %s by %s%s. It leaves from a port of its own and not from the SIP port of the SBC, which the signalling service has: a far end that filters by port can answer differently.", at, t.Transport, from)
 	if t.Transport == "udp" {
-		start := time.Now()
-		what, reply, err := t.udp(ctx, to, t.Port)
+		if err := t.spare(ctx, to, []int{t.Port}); err != nil {
+			return err
+		}
+		what, reply, took, err := t.udp(ctx, to, t.Port)
 		if err != nil {
 			return err
 		}
 		if what == udpAnswers {
-			t.say("  %s, after %s", reply, ms(time.Since(start)))
-		} else {
-			t.say("  %s", what)
+			t.say("  %s, after %s", reply, ms(took))
+			return nil
+		}
+		t.say("  %s", what)
+		if reply != "" {
+			t.say("  %s", reply)
 		}
 		return nil
 	}

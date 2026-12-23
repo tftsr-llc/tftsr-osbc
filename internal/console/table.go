@@ -112,7 +112,7 @@ var Table = []*Command{
 	{Name: "ha key create", Help: "make a new key of the pair on this node", Perm: adminOnly, Warning: "The other node needs the same key: until it has it the nodes do not hear each other."},
 	{Name: "ha key show", Help: "show the key of the pair once, to enter it on the other node", Perm: adminOnly, Warning: "The key is shown on this screen. Whoever has it can act as a node of the pair."},
 	{Name: "ha key enter", Help: "enter the key that the other node shows", Perm: adminOnly, Asks: AskKey},
-	{Name: "ha leave", Help: "stop the pair service of this node, so that it stays off", Perm: adminOnly, Warning: "This node leaves the pair and stays out of it, also after a restart, until ha join."},
+	{Name: "ha leave", Help: "stop the pair service of this node, so that it stays off", Perm: adminOnly, Warning: "This node leaves the pair and stays out of it, also after a restart, until ha join. IF IT IS THE ACTIVE NODE AND NO HEALTHY STANDBY TAKES THEM, THE CALLS THAT ARE UP END and new ones are not taken."},
 	{Name: "ha join", Help: "start the pair service of this node again", Perm: adminOnly},
 
 	{Name: "certificate show", Help: "the certificate of the web interface, as text to import in a browser or in osbc-cli", Perm: anyone},

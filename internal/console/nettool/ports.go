@@ -33,7 +33,7 @@ func (t *tool) portCheck(ctx context.Context) error {
 		if t.Port >= 10000 {
 			t.say("Mind that a high UDP port can be a media port: one small datagram goes to it.")
 		}
-		what, reply, err := t.udp(ctx, to, t.Port)
+		what, reply, _, err := t.udp(ctx, to, t.Port)
 		if err != nil {
 			return err
 		}
@@ -146,22 +146,28 @@ const (
 	udpSilent  = "no answer: open, filtered or lost"
 )
 
-// spare keeps UDP away from the ports on which a peer, or this SBC, may have the audio of a call that is up.
+// spare keeps UDP away from the ports on which a peer, or this SBC, may have the audio of a call that is up. What cannot be told is not risked.
 func (t *tool) spare(ctx context.Context, to netip.Addr, ports []int) error {
-	peer := false
-	for _, p := range t.Peers {
-		as, err := (&tool{}).resolve(ctx, p)
-		if err == nil && slices.Contains(as, to) {
-			peer = true
-			break
-		}
-	}
-	if !peer {
+	i := slices.IndexFunc(ports, func(p int) bool { return p >= 1024 && p != 5060 && !slices.Contains(t.SIPPorts, p) })
+	if i < 0 {
 		return nil
 	}
-	for _, p := range ports {
-		if p >= 1024 && p != 5060 && !slices.Contains(t.SIPPorts, p) {
-			return fmt.Errorf("%s is a peer of this SBC or the SBC itself, and udp port %d can carry the audio of a call: nothing was sent", to, p)
+	if t.NoPeers {
+		return fmt.Errorf("which hosts are peers cannot be read now, and udp port %d can carry the audio of a call: nothing was sent", ports[i])
+	}
+	for _, p := range t.Peers {
+		peer := false
+		if n, err := netip.ParsePrefix(p); err == nil {
+			peer = n.Contains(to)
+		} else {
+			as, err := (&tool{}).resolve(ctx, p)
+			if err != nil {
+				return fmt.Errorf("%w. It is a peer of this SBC, so whether udp port %d can carry the audio of a call is not known: nothing was sent", err, ports[i])
+			}
+			peer = slices.Contains(as, to)
+		}
+		if peer {
+			return fmt.Errorf("%s is a peer of this SBC or the SBC itself, and udp port %d can carry the audio of a call: nothing was sent", to, ports[i])
 		}
 	}
 	return nil
@@ -171,56 +177,71 @@ func (t *tool) sipPort(p int) bool {
 	return t.SIP || p == 5060 || slices.Contains(t.SIPPorts, p)
 }
 
-// udp asks one port, twice at most.
-func (t *tool) udp(ctx context.Context, to netip.Addr, port int) (what, reply string, err error) {
-	at := net.JoinHostPort(to.String(), strconv.Itoa(port))
+// asked is one datagram that went out.
+type asked struct {
+	id string // of a SIP request
+	at time.Time
+}
+
+// udp asks one port, twice at most. took is the time from the datagram that was answered.
+func (t *tool) udp(ctx context.Context, to netip.Addr, port int) (what, reply string, took time.Duration, err error) {
+	c, err := t.dialer("udp").DialContext(ctx, "udp", net.JoinHostPort(to.String(), strconv.Itoa(port)))
+	if err != nil {
+		return "", "", 0, errors.New(why(err))
+	}
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	var out []asked
+	strange := ""
+	b := make([]byte, 1<<16)
 	for range 2 {
-		if ctx.Err() != nil {
-			return "", "", ctx.Err()
-		}
-		c, err := t.dialer("udp").DialContext(ctx, "udp", at)
-		if err != nil {
-			return "", "", errors.New(why(err))
-		}
-		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 		var ask []byte
-		var id string
+		q := asked{at: time.Now()}
 		switch {
 		case t.sipPort(port):
-			ask, id = options("udp", localOf(c), to, port)
+			ask, q.id = options("udp", localOf(c), to, port)
 		case port == 53:
 			ask, _ = query(0x4f53, ".", 2) // the name servers of the root
 		case port == 123:
 			ask = make([]byte, 48)
 			ask[0] = 0x23 // version 4, a client
 		}
-		b := make([]byte, 4096)
-		_ = c.SetDeadline(time.Now().Add(t.wait))
-		_, err = c.Write(ask)
-		n := 0
-		if err == nil {
-			n, err = c.Read(b)
+		out = append(out, q)
+		_ = c.SetDeadline(q.at.Add(t.wait))
+		_, err := c.Write(ask)
+		for err == nil {
+			var n int
+			if n, err = c.Read(b); err != nil {
+				break
+			}
+			if q.id == "" {
+				return udpAnswers, fmt.Sprintf("%d bytes came back", n), time.Since(q.at), nil
+			}
+			m := string(b[:n])
+			i := slices.IndexFunc(out, func(o asked) bool { return callID(m) == o.id })
+			switch {
+			case i < 0:
+				strange = status(m) + " (it does not belong to this request)"
+			case !provisional(m):
+				return udpAnswers, status(m), time.Since(out[i].at), nil
+			default:
+				strange = status(m) + ", and no answer after it"
+			}
 		}
-		stop()
-		_ = c.Close()
 		if ctx.Err() != nil {
-			return "", "", ctx.Err()
+			return "", "", 0, ctx.Err()
 		}
 		var ne net.Error
 		switch {
-		case err == nil:
-			if id != "" {
-				return udpAnswers, status(string(b[:n]), id), nil
-			}
-			return udpAnswers, fmt.Sprintf("%d bytes came back", n), nil
 		case errors.Is(err, syscall.ECONNREFUSED):
-			return udpClosed, "", nil
+			return udpClosed, "", 0, nil
 		case errors.As(err, &ne) && ne.Timeout():
 		default:
-			return why(err), "", nil
+			return why(err), "", 0, nil
 		}
 	}
-	return udpSilent, "", nil
+	return udpSilent, strange, 0, nil
 }
 
 // note says of a port that nobody can test without an account that silence says nothing.
@@ -347,7 +368,7 @@ func (t *tool) scanUDP(ctx context.Context, hosts []netip.Addr, ports []int) err
 	t.say("UDP: %d requests, one after the other, because hosts limit how often they say that a port is closed. This can take %s. Ctrl-C ends it.", n, (time.Duration(n) * (t.pace + 2*t.wait)).Round(time.Second))
 	for _, h := range hosts {
 		for _, p := range ports {
-			what, reply, err := t.udp(ctx, h, p)
+			what, reply, _, err := t.udp(ctx, h, p)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

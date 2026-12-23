@@ -75,6 +75,8 @@ type Env struct {
 	// Answers says whether the web interface answers at an address (nil: it is asked), and APIWait how long it has for it (0: two minutes).
 	Answers func(ctx context.Context, address string) error
 	APIWait time.Duration
+	// Free is the room on the disk of a folder (nil: it is asked).
+	Free func(dir string) (uint64, error)
 	// WatchEvery is how often the right to a command that runs is looked at, and ReplyWait how long a reader may take nothing (0: 5 and 30 seconds).
 	WatchEvery, ReplyWait time.Duration
 }

@@ -39,12 +39,14 @@ type Request struct {
 	// CA is the bundle a certificate is checked against, and Name the name it must have (sip-check of a trunk).
 	CA   string `json:"ca,omitempty"`
 	Name string `json:"name,omitempty"`
-	// Peers are the hosts whose media ports may carry calls: the trunks and this SBC. SIPPorts are the ports they speak SIP on.
-	Peers    []string `json:"peers,omitempty"`
-	SIPPorts []int    `json:"sip_ports,omitempty"`
-	Protocol string   `json:"protocol,omitempty"`
-	Seconds  int      `json:"seconds,omitempty"`
-	Save     bool     `json:"save,omitempty"` // the file is descriptor 3
+	// Peers are the hosts and networks whose media ports may carry calls: the trunks and this SBC. SIPPorts are the ports they speak SIP on.
+	Peers []string `json:"peers,omitempty"`
+	// NoPeers says that the peers could not be read: no UDP goes to a port that can be one for media.
+	NoPeers  bool   `json:"no_peers,omitempty"`
+	SIPPorts []int  `json:"sip_ports,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Seconds  int    `json:"seconds,omitempty"`
+	Save     bool   `json:"save,omitempty"` // the file is descriptor 3
 }
 
 // Read reads the request, strictly.
@@ -126,10 +128,7 @@ func (t *tool) resolver() *net.Resolver {
 		if t.Server != "" {
 			address = net.JoinHostPort(t.Server, "53")
 		}
-		d := &net.Dialer{Timeout: 5 * time.Second}
-		if t.Server != "" {
-			d.Control = t.control
-		}
+		d := &net.Dialer{Timeout: 5 * time.Second, Control: t.control}
 		return d.DialContext(ctx, network, address)
 	}}
 }
