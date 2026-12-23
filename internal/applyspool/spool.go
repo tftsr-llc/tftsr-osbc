@@ -445,6 +445,8 @@ func Handle(dir string, ap Applier, owner int) (Result, error) {
 		if r, ok := ap.(Reapplier); ok {
 			apply = r.Reapply
 		}
+	} else if req.Op != "" && req.Op != OpReapply && req.Op != OpConfirmNetwork {
+		return handleUnknown(root, req)
 	} else if req.Op != "" || req.Tag != "" {
 		return handleConfirm(root, ap, req)
 	}
@@ -540,6 +542,21 @@ func handleSNMP(root *os.Root, ap Applier, req Request) (Result, error) {
 	}
 	if perr != nil {
 		return res, fmt.Errorf("applyspool: the configuration in the request is not valid: %w", perr)
+	}
+	return res, nil
+}
+
+var opRE = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// handleUnknown answers a request of a service that is newer than this helper. Nothing is done, and the service learns it at once: without an answer it would wait
+// until its patience is at an end, and not know whether something was done.
+func handleUnknown(root *os.Root, req Request) (Result, error) {
+	if !opRE.MatchString(req.Op) {
+		return Result{}, errors.New("applyspool: the request has no valid operation")
+	}
+	res := Result{ID: req.ID, Error: "this helper does not know the operation " + req.Op}
+	if err := writeResult(root, res); err != nil {
+		return res, err
 	}
 	return res, nil
 }

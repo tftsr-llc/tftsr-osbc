@@ -56,7 +56,7 @@ func TestTheFirewallOpensTheAgentForItsSourcesOnly(t *testing.T) {
 	c, _ := snmpNIC()
 	c.SNMP.Port = 1161
 	rules := firewall(t, c)
-	accept := "ip saddr { 10.0.0.0/25, 198.51.100.9/32 } ip daddr { 10.0.0.5 } udp dport 1161 accept"
+	accept := "ip saddr { 10.0.0.0/25, 198.51.100.9/32 } ip daddr { 10.0.0.5 } udp dport 1161 limit rate 1000/second burst 2000 packets accept"
 	guard := `iifname "bond0" ip daddr { 10.0.0.5 } udp dport 1161 ip saddr != { 10.0.0.0/25, 198.51.100.9/32 } drop`
 	if !strings.Contains(chainOf(t, rules, "bond0"), accept) || strings.Count(rules, "dport 1161") != 2 {
 		t.Errorf("the management link:\n%s", rules)

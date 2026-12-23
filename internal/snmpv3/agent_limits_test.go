@@ -166,6 +166,36 @@ func TestARecordedOldMessageDoesNotUseUpTheReports(t *testing.T) {
 	}
 }
 
+// As many messages from outside the time window are remembered as from inside it: somebody who has a few hundred of them must not get a report for each by sending
+// them round and round.
+func TestOldMessagesAreRememberedAsLongAsNewOnes(t *testing.T) {
+	ag := testAgent(t, SHA256, 3, testTree(t, 1))
+	var old [][]byte
+	for i := range 1000 {
+		old = append(old, goodAsk(t, ag, testNow, func(p *msgParams) { p.boots, p.salt = 1, uint64(i) })) //nolint:gosec // small
+	}
+	send := func(at time.Time) (n int) {
+		for i, m := range old {
+			if ag.Handle(m, netip.MustParseAddrPort("192.0.2.66:1"), at.Add(time.Duration(i)*time.Second)) != nil {
+				n++
+			}
+		}
+		return n
+	}
+	if n := send(testNow); n != len(old) {
+		t.Fatalf("%d reports to %d messages", n, len(old))
+	}
+	other := 0
+	for i, m := range old {
+		if ag.Handle(m, netip.MustParseAddrPort("192.0.2.67:1"), testNow.Add(time.Duration(2000+i)*time.Second)) != nil {
+			other++
+		}
+	}
+	if other != 0 {
+		t.Errorf("%d of the recorded messages got a report again for somebody else", other)
+	}
+}
+
 // The checks of digests cost time, which is limited in all: over it nothing is checked, whoever sends.
 func TestTheWorkOnDigestsHasALimit(t *testing.T) {
 	saved := limitDigests

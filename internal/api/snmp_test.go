@@ -228,6 +228,16 @@ func (r *takeRig) put(t *testing.T, name string) {
 	}
 }
 
+// begun waits for an attempt that must have begun; one that did not is a failure and not a test that hangs.
+func begun(t *testing.T, in <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-in:
+	case <-time.After(time.Minute):
+		t.Fatal("no attempt was made")
+	}
+}
+
 // A password file that comes after the commit is taken by itself, once, a little after the last upload; and whatever was missed while this service was not running.
 func TestAnUploadedPasswordFileIsTaken(t *testing.T) {
 	r := newTakeRig(t)
@@ -252,9 +262,28 @@ func TestAnUploadedPasswordFileIsTaken(t *testing.T) {
 func TestWithoutAnAgentNothingIsSetUp(t *testing.T) {
 	r := newTakeRig(t)
 	r.on = false
-	r.want(t, "no agent", 0, 0)
+	r.look(0) // the first look asks once, whatever runs
+	r.want(t, "no agent", time.Hour, 0)
+	r.revision = "2"
+	r.want(t, "another configuration without one", time.Hour, 0)
 	r.h.srv.deps.SNMPApply, r.on = nil, true
 	r.want(t, "no way to do it", time.Minute, 0)
+}
+
+// An agent that did not stop when its section was removed must still be stopped by a service that started since and never saw the section: it asks once at its first
+// look, and again until that worked.
+func TestAnOwedStopIsNotForgottenByARestartOfTheService(t *testing.T) {
+	r := newTakeRig(t)
+	r.on = false
+	r.answer = func() (bool, error) { return false, errors.New("it does not stop") }
+	r.want(t, "the first look", 0, 1)
+	r.want(t, "again", time.Hour, 1)
+	if _, said := r.look(time.Hour); said == "" {
+		t.Error("no alarm")
+	}
+	r.answer = func() (bool, error) { return true, nil }
+	r.want(t, "it stops", time.Hour, 1)
+	r.want(t, "it is done", time.Hour, 0)
 }
 
 // While a commit waits for its confirmation, or the store is busy, nothing can be done: that is no attempt, and it may take hours.
@@ -327,7 +356,7 @@ func TestAnUploadDuringAnAttemptIsTakenByTheNextOne(t *testing.T) {
 	in, out := make(chan struct{}), make(chan struct{})
 	r.answer = func() (bool, error) { close(in); <-out; return true, nil }
 	r.h.srv.snmpConditions()
-	<-in
+	begun(t, in)
 	r.h.clk.advance(time.Minute)
 	r.h.srv.snmpConditions() // one attempt at a time
 	r.put(t, "used.secret")
@@ -352,7 +381,7 @@ func TestAnUploadDuringAnAttemptThatFailsDoesNotWaitForThePause(t *testing.T) {
 	r.answer = func() (bool, error) { close(in); <-out; return false, errors.New("no") }
 	r.h.clk.advance(time.Hour)
 	r.h.srv.snmpConditions()
-	<-in
+	begun(t, in)
 	r.put(t, "used.secret")
 	close(out)
 	r.h.srv.bg.Wait()
@@ -551,6 +580,10 @@ func TestTheCertificatesInUse(t *testing.T) {
 	if got := h.srv.snmpCertificates(nil); len(got) != 0 {
 		t.Errorf("%+v", got)
 	}
+	h.srv.deps.ServedCert = servedCert(t, tc0.Add(time.Hour), tc0.Add(2*time.Hour)) // its own, and the one that signed it, which is not told
+	if got := h.srv.snmpCertificates(nil); len(got) != 1 || got[0].Use != "management" || got[0].Name != "web interface and API" || !got[0].NotAfter.Equal(tc0.Add(time.Hour)) {
+		t.Errorf("the certificate of the web interface: %+v", got)
+	}
 }
 
 func TestTheAlarmsAreCountedByTheirSeverity(t *testing.T) {
@@ -565,9 +598,28 @@ func TestTheAlarmsAreCountedByTheirSeverity(t *testing.T) {
 	if x := a.Active[0]; x.Seq != 11 || x.Severity != "info" || x.Title != "T" || !x.Raised.Equal(tc0) || !x.Acked || a.Active[1].Acked {
 		t.Errorf("%+v", x)
 	}
-	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d) })
-	if h.srv.deps.Alarms != nil {
-		t.Fatal("the harness has alarms: look at them here")
+}
+
+func TestAnAlarmThatIsRaisedIsInTheStateForTheAgent(t *testing.T) {
+	e, err := alarm.New(filepath.Join(t.TempDir(), "alarms.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessWith(t, func(d *Deps) { snmpDeps(d.Now())(d); d.Alarms = e })
+	if a := h.srv.snmpSnapshot().Alarms; len(a.Active) != 0 || a.Minor != 0 {
+		t.Fatalf("%+v", a)
+	}
+	if err := e.Raise("snmp.setup.failed", "", "a detail"); err != nil {
+		t.Fatal(err)
+	}
+	if a := h.srv.snmpSnapshot().Alarms; a.Minor != 1 || a.Unacknowledged != 1 || len(a.Active) != 1 || a.Active[0].ID != "snmp.setup.failed" || a.Active[0].Raised.IsZero() {
+		t.Errorf("%+v", a)
+	}
+	if err := e.Clear("snmp.setup.failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if a := h.srv.snmpSnapshot().Alarms; len(a.Active) != 0 || a.Minor != 0 {
+		t.Errorf("%+v", a)
 	}
 }
 

@@ -63,6 +63,7 @@ const (
 
 type snmpTake struct {
 	mu       sync.Mutex
+	looked   bool // there was a look before: the first one asks whatever runs, as an agent may be owed its stop or a password from before this service started
 	seen     bool // the agent was configured at the last look
 	revision string
 	want     bool
@@ -88,10 +89,10 @@ func (f *snmpTake) uploaded(now time.Time) {
 func (f *snmpTake) due(now time.Time, configured bool, revision string) (asked int, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if (configured || f.seen) && revision != f.revision {
+	if !f.looked || (configured || f.seen) && revision != f.revision {
 		f.ask(now)
 	}
-	f.seen, f.revision = configured, revision
+	f.looked, f.seen, f.revision = true, configured, revision
 	if !f.want || f.flying || now.Before(f.next) {
 		return 0, false
 	}

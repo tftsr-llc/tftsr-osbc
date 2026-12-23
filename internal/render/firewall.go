@@ -169,6 +169,9 @@ func managementGuards(c config.Config, l config.Interface) []string {
 
 // snmpRules are what the management link lets in for the SNMPv3 agent and, as guards, what is dropped before the connection's state is looked at: the port of the agent
 // on its own addresses, for the listed sources alone.
+// The accept rule has a limit, because it is what makes new entries in the connection table that the calls share: packets with the address of a manager and another port
+// each could fill it. A flow that got an answer is let in before this rule while its entry
+// lasts, so a manager needs one of the 1000 a second for each port it asks from. In a flood it shares them with whoever sends with its address.
 func snmpRules(c config.Config) (accept, guard []string) {
 	own, shared := c.SNMPAddresses()
 	if shared != "" {
@@ -194,7 +197,7 @@ func snmpRules(c config.Config) (accept, guard []string) {
 		if len(to) == 0 || len(from) == 0 {
 			continue
 		}
-		accept = append(accept, fmt.Sprintf("%s saddr %s %s daddr %s udp dport %d accept", fam, set(from), fam, set(to), port))
+		accept = append(accept, fmt.Sprintf("%s saddr %s %s daddr %s udp dport %d limit rate 1000/second burst 2000 packets accept", fam, set(from), fam, set(to), port))
 		guard = append(guard, fmt.Sprintf("iifname %q %s daddr %s udp dport %d %s saddr != %s drop", link, fam, set(to), port, fam, set(from)))
 	}
 	return accept, guard

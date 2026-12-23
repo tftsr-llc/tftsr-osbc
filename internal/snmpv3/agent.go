@@ -57,7 +57,7 @@ const (
 	bulkSize    = 1400 // a GetBulk is answered with one datagram that is not fragmented
 	answerSize  = 8192
 	replayKept  = 4096 // messages of a user in the time window that are remembered
-	staleKept   = 256  // and outside it
+	staleKept   = 4096 // and outside it: with few, a few more of them that are sent round and round would each get a report again
 	replayTimes = 3    // a manager that got no answer may send the same message again
 )
 

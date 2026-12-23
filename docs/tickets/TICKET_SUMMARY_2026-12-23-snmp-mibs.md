@@ -39,7 +39,8 @@ The SBC sent its alarms over SNMPv3, but its MIB was only in the source code, an
 - Trunk states with a real trunk of two addresses, one of them down; calls being set up and the calls of a trunk with `max_calls` during real calls.
 - Load both modules into the monitoring system in use.
 - On an appliance: upload a password file after a new password for a capture receiver was uploaded, and see that `kamailio` is not restarted. `systemctl show kamailio --timestamp=unix -p ActiveEnterTimestamp` gives `@` and a number there (without it `osbcCallAttemptsSince` is missing, and nothing else).
-- A takeover: `osbc_snmp_addresses` goes down by one on the node that gave the shared address away. A clone of a machine has another engine ID.
+- A takeover: `osbc_snmp_addresses` goes down by one on the node that gave the shared address away. A machine that was copied and has a new `/etc/machine-id` has another engine ID.
+- Send UDP packets with the address of the NMS and changing ports to the port of the agent: the connection table grows by 1000 a second at most, and calls go on.
 - Go back to a release without the agent: `/etc/osbc-snmp/osbc.json` is gone and no `osbc-snmp` runs.
 - When the number is there: change `internal/pen/pen.go` and the two copies in `docs/`, update `LAST-UPDATED`, and build a release (it is refused until then).
 
