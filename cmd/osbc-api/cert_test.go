@@ -25,6 +25,11 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 )
 
+// The tests run as root in CI, on a machine without the user of the service: there it is the one that runs them.
+func init() {
+	accountOfService = func() (account, error) { return account{uid: os.Geteuid(), gids: []int{os.Getegid()}}, nil }
+}
+
 // certStore is a store whose running configuration is the full example: a pair whose management link has 10.0.0.11 and whose management address is 10.0.0.20.
 func certStore(t *testing.T) string {
 	t.Helper()
