@@ -71,6 +71,10 @@ type Status struct {
 	Ports *PortUsage `json:"ports,omitempty"`
 	// Lost is the state of the LoST sidecar (docs/LOST.md); nil on a host that has none.
 	Lost *LostInfo `json:"lost,omitempty"`
+	// Addresses are the addresses of the trunks that have more than one, as the signalling service checks them: the SIP address, and whether calls are sent to it.
+	Addresses map[string]bool `json:"addresses,omitempty"`
+	// CappedCalls are the calls held at each trunk that has a limit of calls, in the order of the names of those trunks.
+	CappedCalls []int `json:"capped_calls,omitempty"`
 }
 
 // DialogsInfo is what the status says of the listing of the dialogs.
@@ -80,6 +84,8 @@ type DialogsInfo struct {
 	// Listed is how many dialogs the service lists: the calls up, those being set up that are in no count, and those ended and not yet removed.
 	// A drain waits for it; the dashboard shows Count.
 	Listed int `json:"listed,omitempty"`
+	// Early are those of Count that are being set up (no answer yet); absent when that was not read.
+	Early *int `json:"early,omitempty"`
 }
 
 // MemUsage is the use of the signalling service's shared memory, in bytes.
@@ -232,6 +238,9 @@ func Collect(run Run, now time.Time) Status {
 	if code, err := RunningMaintenance(run); err == nil {
 		st.Maintenance = &code
 	}
+	if b, err := run("kamcmd", "-s", kamailioCtl, "dispatcher.list"); err == nil { // refused when no trunk has a second address
+		st.Addresses = ParseDispatcher(b)
+	}
 	if tls, err := table(run, "tlsok"); err == nil {
 		st.TLSKnown = true
 		for k := range tls {
@@ -340,11 +349,17 @@ func safeCallID(id string) bool {
 
 // DialogCount is how many dialogs the signalling service says it holds (active and early): `stats.get_statistics dialog:`.
 func DialogCount(rpc binrpc.RPC) (int, error) {
+	active, early, err := DialogCounts(rpc)
+	return active + early, err
+}
+
+// DialogCounts is the same count in its two parts: the calls that were answered, and those being set up.
+func DialogCounts(rpc binrpc.RPC) (active, early int, err error) {
 	values, err := rpc("stats.get_statistics", "dialog:")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	n, found := 0, 0
+	found := 0
 	for _, v := range values {
 		line, _ := v.(string)
 		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
@@ -353,14 +368,19 @@ func DialogCount(rpc binrpc.RPC) (int, error) {
 		}
 		c, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil || c < 0 || c > maxDialogs {
-			return 0, errors.New("sigstatus: the count of dialogs is not a number")
+			return 0, 0, errors.New("sigstatus: the count of dialogs is not a number")
 		}
-		n, found = n+c, found+1
+		if k == "dialog:active_dialogs" {
+			active = c
+		} else {
+			early = c
+		}
+		found++
 	}
 	if found != 2 {
-		return 0, errors.New("sigstatus: the count of dialogs is not in the statistics")
+		return 0, 0, errors.New("sigstatus: the count of dialogs is not in the statistics")
 	}
-	return n, nil
+	return active, early, nil
 }
 
 // CallsLeft is how many calls a wait for the last one still has to wait for: the service's own count, or, when that is none, the dialogs it lists. A call that was

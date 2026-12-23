@@ -66,6 +66,10 @@ func run(args []string, stdout, stderr io.Writer, runner sigstatus.Run, rpc binr
 				n = *d.Up
 			}
 			st.Dialogs = &sigstatus.DialogsInfo{Time: d.Time, Count: n, Listed: len(d.CallIDs)}
+			if _, early, err := sigstatus.DialogCounts(rpc); err == nil {
+				st.Dialogs.Early = &early
+			}
+			st.CappedCalls = sigstatus.CappedCalls(rpc)
 		}
 	}
 	if err := sigstatus.Publish(*outFile, st); err != nil {
