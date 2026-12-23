@@ -1298,17 +1298,18 @@ func TestWithOnlyAddressesNoResolverIsLoaded(t *testing.T) {
 }
 
 func TestNoEmptyEventRoute(t *testing.T) {
-	// Kamailio refuses an empty event_route block: with no single trusted address there must be none
+	// Kamailio refuses an empty event_route block: with no single trusted address the start value of the call attempts is still in it
+	const only = "event_route[htable:mod-init] {\n\t$sht(stats=>call_attempts) = 0;\n}\n"
 	c := base()
 	c.Trunks = []config.Trunk{{Name: "pbx", Host: "pbx.example.com", Port: 5070, Transport: "tcp"}}
 	c.Routes = []config.Route{{Name: "us", Prefix: "1", Trunk: "pbx"}}
 	c.Security.AllowedSources = []string{"0.0.0.0/0"}
-	if routes := mustRender(t, c)["routes.cfg"]; strings.Contains(routes, "event_route[htable:mod-init]") {
-		t.Errorf("no single addresses, so no event route:\n%s", routes)
+	if routes := mustRender(t, c)["routes.cfg"]; !strings.Contains(routes, only) {
+		t.Errorf("no single addresses, so the start value alone:\n%s", routes)
 	}
 	c.Trunks, c.Routes, c.Security.AllowedSources = nil, nil, nil
-	if routes := mustRender(t, c)["routes.cfg"]; strings.Contains(routes, "event_route[htable:mod-init]") {
-		t.Error("nothing configured, so no event route")
+	if routes := mustRender(t, c)["routes.cfg"]; !strings.Contains(routes, only) {
+		t.Error("nothing configured, so the start value alone")
 	}
 }
 

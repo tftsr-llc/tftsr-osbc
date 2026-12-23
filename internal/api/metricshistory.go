@@ -52,7 +52,7 @@ func (s *Server) sampleHistory() {
 			continue
 		}
 		for _, sm := range f.samples {
-			o := metricshist.Obs{Name: f.seriesName(sm), Counter: f.typ == "counter", Value: float64(sm.value)}
+			o := metricshist.Obs{Name: f.seriesName(sm), Counter: f.typ == "counter", Value: float64(sm.value), At: f.readAt}
 			if sm.isFloat {
 				o.Value = sm.fvalue
 			}

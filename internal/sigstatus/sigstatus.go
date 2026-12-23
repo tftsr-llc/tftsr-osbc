@@ -363,6 +363,17 @@ func DialogCount(rpc binrpc.RPC) (int, error) {
 	return n, nil
 }
 
+// CallsLeft is how many calls a wait for the last one still has to wait for: the service's own count, or, when that is none, the dialogs it lists. A call that was
+// sent on and has no answer yet is in no count, and is listed; so is one that has just ended, for some seconds.
+func CallsLeft(rpc binrpc.RPC) (int, error) {
+	n, err := DialogCount(rpc)
+	if err != nil || n > 0 {
+		return n, err
+	}
+	listed, err := ListDialogs(rpc)
+	return len(listed), err
+}
+
 // CollectDialogs lists the Call-IDs of the dialogs. It fails, and gives no list, when it cannot, when a Call-ID is not one to trust (the
 // listing decides which relay sessions are released), and when the list has fewer dialogs than the service says it
 // had both before and after the listing was made (an incomplete listing is not the dialogs there are: an empty one says no call is up).

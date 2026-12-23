@@ -178,11 +178,17 @@ func TestCallsAreWaitedForUpToALimit(t *testing.T) {
 	clock := func() time.Time { return now }
 	n := 3
 	count := func() (int, error) {
-		n--
+		n = max(0, n-1)
 		return n, nil
 	}
 	if err := DrainCalls(count, clock, sleep, 10*time.Minute); err != nil || n != 0 {
 		t.Fatalf("%v %d", err, n)
+	}
+	// a call let in just before the quiesce has no dialog for a moment: one look that finds none is not enough
+	looks := []int{0, 1, 0, 0}
+	seen := 0
+	if err := DrainCalls(func() (int, error) { seen++; return looks[seen-1], nil }, clock, sleep, 10*time.Minute); err != nil || seen != len(looks) {
+		t.Errorf("a call that came into the count at the second look was missed: %d looks, %v", seen, err)
 	}
 	if err := DrainCalls(func() (int, error) { return 2, nil }, clock, sleep, time.Minute); err == nil {
 		t.Error("calls that never end were waited for for ever")
