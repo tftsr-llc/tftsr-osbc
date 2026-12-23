@@ -33,6 +33,9 @@ type rig struct {
 	out    strings.Builder
 	rpcErr error
 	calls  int
+	// what systemd counts: the automatic restarts so far, and how often a service that cannot stay up is started again
+	restarts map[string]int
+	looping  map[string]time.Duration
 }
 
 func newEnvRig(t *testing.T) *rig {
@@ -109,6 +112,17 @@ func (r *rig) run(name string, args ...string) ([]byte, error) {
 		if strings.HasPrefix(c, k) {
 			return []byte(o), nil
 		}
+	}
+	if strings.HasPrefix(c, "systemctl show -p Id -p NRestarts ") {
+		var sb strings.Builder
+		for _, u := range args[5:] {
+			n := r.restarts[u]
+			if by := r.looping[u]; by > 0 { // the count goes up with the time
+				n += int(r.now.Sub(time.Unix(1_800_000_000, 0)) / by)
+			}
+			sb.WriteString("NRestarts=" + strconv.Itoa(n) + "\nId=" + u + "\n\n")
+		}
+		return []byte(sb.String()), nil
 	}
 	return nil, nil
 }
@@ -501,5 +515,64 @@ func TestTheStandbyDoesNotWaitForTheCallsOfItsPeer(t *testing.T) {
 		if said := strings.Contains(r.out.String(), "calls-of-the-peer"); said == waits {
 			t.Errorf("%q: %s", role, r.out.String())
 		}
+	}
+}
+
+// A service that ends as soon as it is started is "active" for a moment at every new try: one look can find it so.
+func TestAServiceThatKeepsRestartingIsNotHealthy(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.looping = map[string]time.Duration{"osbc-api.service": 6 * time.Second}
+	e := r.env(false)
+	if err := e.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Health(); err == nil || !strings.Contains(err.Error(), "again and again") {
+		t.Errorf("a service that keeps restarting was healthy: %v", err)
+	}
+	// up, but only for a look: health has to hold for a time
+	r = newEnvRig(t)
+	start := r.now
+	if err := r.env(false).Health(); err != nil || r.now.Sub(start) < healthHolds {
+		t.Errorf("healthy after %s: %v", r.now.Sub(start), err)
+	}
+	r = newEnvRig(t)
+	r.errs["systemctl show -p Id -p NRestarts"] = errors.New("no systemd")
+	if err := r.env(false).Health(); err == nil {
+		t.Error("a count that cannot be read was taken for none")
+	}
+}
+
+// One that could not stay up before the restart decides nothing (it would keep the upgrade from every release, and then the way back from the calls); the services
+// that carry and manage the calls always decide.
+func TestAHelperThatRestartedByItselfBeforeDecidesNothingAndIsSaid(t *testing.T) {
+	r := newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.restarts = map[string]int{"osbc-msrp-setup.service": 40}
+	r.looping = map[string]time.Duration{"osbc-msrp-setup.service": 6 * time.Second}
+	r.errs["systemctl restart osbc-msrp-setup.service"] = errors.New("it is broken")
+	e := r.env(false)
+	if err := e.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if r.idx("systemctl restart osbc-api.service osbc-ha.service rtpengine.service") < 0 || r.idx("systemctl restart osbc-msrp-setup.service") < 0 {
+		t.Errorf("it is not restarted alone: %v", r.log)
+	}
+	if err := e.Health(); err != nil {
+		t.Errorf("a helper that was broken before decided: %v", err)
+	}
+	if !strings.Contains(r.out.String(), `units-failed units="osbc-msrp-setup.service"`) {
+		t.Errorf("not said: %s", r.out.String())
+	}
+	r = newEnvRig(t)
+	r.outs["systemctl list-units"] = listing
+	r.restarts = map[string]int{"osbc-api.service": 40}
+	r.looping = map[string]time.Duration{"osbc-api.service": 6 * time.Second}
+	e = r.env(false)
+	if err := e.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Health(); err == nil {
+		t.Error("the management service cannot stay up and the release was kept")
 	}
 }

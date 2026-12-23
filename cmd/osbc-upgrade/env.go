@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,12 +31,16 @@ import (
 const (
 	healthWait  = 90 * time.Second
 	healthPause = 3 * time.Second
-	quiesceCode = 503 // new calls are refused with a 503 while the node is upgraded
+	healthHolds = 20 * time.Second // longer than any of our services waits before it is started again
+	quiesceCode = 503              // new calls are refused with a 503 while the node is upgraded
 	savedConfig = "config-saved"
 	unitPattern = `^osbc-[a-z0-9-]+\.service$`
 )
 
 var unitRE = regexp.MustCompile(unitPattern)
+
+// core are the services that carry and manage the calls: a release on which one of them does not stay up is not kept, whatever it did before.
+var core = map[string]bool{"osbc-api.service": true, "osbc-ha.service": true}
 
 // notRestarted are units of the SBC that a restart must not touch: the helpers that run as one-shots from path units, and this tool's own recovery.
 var notRestarted = map[string]bool{"osbc-apply.service": true, "osbc-maint.service": true, "osbc-upgrade-recover.service": true, "osbc-upgrade-web.service": true}
@@ -172,23 +177,40 @@ func newEnv(o options) upgrade.Env {
 			return err
 		}
 		units = slices.DeleteFunc(units, func(u string) bool { return slices.Contains(gone, u) })
+		shaky, err := restartCounts(o, units) // before the restart, which sets the counts to 0
+		if err != nil {
+			return err
+		}
+		restarted, helpers = nil, nil
+		for _, u := range units {
+			if shaky[u] > 0 && !core[u] {
+				helpers = append(helpers, u)
+			} else {
+				restarted = append(restarted, u)
+			}
+		}
 		// systemd orders the jobs of one command by the units' own dependencies, not by the order of the names: two commands make the signalling service the
 		// last to come up
-		first := append(append([]string{"restart"}, units...), "rtpengine.service")
+		first := append(append([]string{"restart"}, restarted...), "rtpengine.service")
 		if _, err := o.Run("systemctl", first...); err != nil {
 			return errors.New("the services did not restart")
 		}
 		if _, err := o.Run("systemctl", "restart", "kamailio.service"); err != nil {
 			return errors.New("the signalling service did not restart")
 		}
-		restarted = append(append([]string{}, units...), "rtpengine.service", "kamailio.service")
+		restarted = append(restarted, "rtpengine.service", "kamailio.service")
 		// what helps the calls and does not carry them never decides whether a release stays, nor whether the way back succeeds: one may have been broken for long
 		again, start, err := enabledUnits(o)
 		if err != nil {
 			env.Audit("units-not-started", "error="+upgrade.CleanLine(err.Error(), 200))
 			return nil
 		}
-		helpers = start
+		again = append(again, helpers...)
+		for _, u := range start {
+			if !slices.Contains(restarted, u) && !slices.Contains(helpers, u) {
+				helpers = append(helpers, u)
+			}
+		}
 		for verb, list := range map[string][]string{"restart": again, "start": start} {
 			for _, u := range list { // one at a time: one that fails keeps no other from starting
 				if _, err := o.Run("systemctl", verb, u); err != nil {
@@ -199,17 +221,28 @@ func newEnv(o options) upgrade.Env {
 		return nil
 	}
 	env.Health = func() error {
+		units := restarted
+		if len(units) == 0 { // without a restart in this run it is the signalling and the media service
+			units = []string{"kamailio.service", "rtpengine.service"}
+		}
+		helped, _ := restartCounts(o, helpers)
 		var last error
+		var since time.Time // all is well since then
+		var was map[string]int
 		for end := o.Now().Add(healthWait); ; {
-			if last = healthy(o, restarted); last == nil {
-				for _, u := range helpers { // is-failed succeeds for one that failed
-					if _, err := o.Run("systemctl", "is-failed", "--quiet", u); err == nil {
-						env.Audit("units-failed", "units="+u)
-					}
-				}
+			now, err := healthy(o, units)
+			switch {
+			case err != nil:
+				last, since = err, time.Time{}
+			case since.IsZero():
+				since, was = o.Now(), now
+			case !maps.Equal(was, now):
+				last, since = errors.New("a service that was restarted ends and is started again and again"), time.Time{}
+			case o.Now().Sub(since) >= healthHolds:
+				reportHelpers(o, env.Audit, helpers, helped)
 				return nil
 			}
-			if !o.Now().Before(end) {
+			if since.IsZero() && !o.Now().Before(end) {
 				return last
 			}
 			o.Sleep(healthPause)
@@ -304,23 +337,58 @@ func listUnits(o options, state string) ([]string, error) {
 	return units, nil
 }
 
-// healthy: the services this run restarted are up (a unit that was failed before is not in the list, and does not count), and the control socket answers about
-// the dialogs. Without a restart in this run it is the signalling and the media service.
-func healthy(o options, restarted []string) error {
-	units := restarted
-	if len(units) == 0 {
-		units = []string{"kamailio.service", "rtpengine.service"}
-	}
+// healthy: the services are up, and the control socket answers about the dialogs. It gives how often systemd had to start each of them again by itself: a service
+// that ends at once is up for a moment at every new try, and only the count tells.
+func healthy(o options, units []string) (map[string]int, error) {
 	if _, err := o.Run("systemctl", append([]string{"is-active", "--quiet"}, units...)...); err != nil {
-		return errors.New("a service that was restarted is not running")
+		return nil, errors.New("a service that was restarted is not running")
 	}
 	if _, err := o.RPC("core.uptime"); err != nil {
-		return errors.New("the signalling service does not answer on its control socket")
+		return nil, errors.New("the signalling service does not answer on its control socket")
 	}
 	if _, err := sigstatus.DialogCount(o.RPC); err != nil {
-		return errors.New("the signalling service does not count its dialogs")
+		return nil, errors.New("the signalling service does not count its dialogs")
 	}
-	return nil
+	return restartCounts(o, units)
+}
+
+// restartCounts is how often systemd started each unit again by itself since it was last started or restarted on request. A socket has no such count: it is 0.
+func restartCounts(o options, units []string) (map[string]int, error) {
+	counts := map[string]int{}
+	if len(units) == 0 {
+		return counts, nil
+	}
+	out, err := o.Run("systemctl", append([]string{"show", "-p", "Id", "-p", "NRestarts"}, units...)...)
+	if err != nil {
+		return nil, errors.New("systemd does not say how often the services were started")
+	}
+	for _, block := range strings.Split(string(out), "\n\n") {
+		id, n := "", 0
+		for _, l := range strings.Split(block, "\n") {
+			if v, ok := strings.CutPrefix(l, "Id="); ok {
+				id = v
+			} else if v, ok := strings.CutPrefix(l, "NRestarts="); ok {
+				if n, err = strconv.Atoi(v); err != nil {
+					return nil, errors.New("systemd does not say how often the services were started")
+				}
+			}
+		}
+		if id != "" {
+			counts[id] = n
+		}
+	}
+	return counts, nil
+}
+
+// reportHelpers says which helpers failed, or were started again and again while the health was looked at. They decide nothing.
+func reportHelpers(o options, audit func(string, ...string), helpers []string, before map[string]int) {
+	after, _ := restartCounts(o, helpers)
+	for _, u := range helpers {
+		_, err := o.Run("systemctl", "is-failed", "--quiet", u) // it succeeds for one that failed
+		if err == nil || after[u] > before[u] {
+			audit("units-failed", "units="+u)
+		}
+	}
 }
 
 // auditLine is one line of the journal: the event and key="value" pairs with every value quoted, so that a value with spaces or a new line cannot make
