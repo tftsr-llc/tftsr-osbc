@@ -167,7 +167,7 @@ func (r *snmpRun) conditions(now time.Time, st snmpagent.Status, err error) ([]a
 		out = append(out, alarm.Condition{ID: "snmp.address.unavailable", Detail: snmpPlain(strings.Join(st.Failed, "; "))})
 	}
 	if len(st.MissingUsers) > 0 {
-		out = append(out, alarm.Condition{ID: "snmp.users.missing", Detail: snmpPlain("this node has no usable password files for " + strings.Join(st.MissingUsers, ", ") + ": upload both on this node, two different passwords of 8 characters or more")})
+		out = append(out, alarm.Condition{ID: "snmp.users.missing", Detail: snmpPlain("this node has no usable password files for " + strings.Join(st.MissingUsers, ", ") + ": upload both on this node, two different passwords of 12 characters or more")})
 	}
 	before := r.badAuth
 	if st.Boots != r.boots {

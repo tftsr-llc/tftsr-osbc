@@ -132,12 +132,12 @@ A monitoring system (NMS) can read the state of the SBC over SNMPv3. The agent o
 
 ### Setting it up
 
-1. **Upload two password files** for the user on the Configuration page, at the `snmp` section (or on the Files page, area `snmp`): one for the authentication, one for the encryption. Each is a text file whose name ends in `.secret` with one password of 8 characters or more; the two must differ. In a pair, upload them **on both nodes**: secrets are not copied from one node to the other.
+1. **Upload two password files** for the user on the Configuration page, at the `snmp` section (or on the Files page, area `snmp`): one for the authentication, one for the encryption. Each is a text file whose name ends in `.secret` with one password of 12 to 256 characters on one line; the two must differ. A file with a space at the start or the end of the password, or saved with a byte order mark, is refused at the upload. In a pair, upload them **on both nodes**: secrets are not copied from one node to the other.
 2. **Fill in the section**: the addresses of the monitoring systems (`allowed_sources`) and the user with the two files. Save and commit.
 3. **Download the modules** (below) and load them into the NMS.
 4. **Add the SBC to the NMS**: the management address, UDP port 161, SNMPv3, security level **authPriv**, the user name, SHA-256 (or what the user's `auth` says) with the first password, AES-128 with the second.
 
-To change a password, upload the file again under the same name, on each node: it is taken by itself within a minute, with no commit. The new password then has to go into the NMS.
+To change a password, upload the file again under the same name, on each node: it is taken by itself within a minute, with no commit, and nothing else is changed by that. While a commit waits for its confirmation the password waits too. The new password then has to go into the NMS.
 
 The agent has no version 1 or 2c, no community, no access without encryption, no MD5, SHA-1 or DES. It listens on the management link only.
 
@@ -158,7 +158,7 @@ The root of the table is the enterprise number, `1.3.6.1.4.1.N`; the status modu
 |---|---|
 | Node | `osbcVersion`, `osbcHostUptime`, `osbcHealth` (good, warning, critical, unknown), `osbcStatusAge`, `osbcTimeSynchronized` |
 | Pair | `osbcPairConfigured`, `osbcPairRole`, `osbcPeerRole`, `osbcPeerState` (online, degraded, offline) |
-| Calls | `osbcTakingCalls`, `osbcCallsUp`, `osbcCallsSettingUp`, `osbcCallAttempts` (Counter64), `osbcCallMemoryPercent`, `osbcMediaPortsPercent` |
+| Calls | `osbcTakingCalls`, `osbcCallsUp`, `osbcCallsSettingUp`, `osbcCallAttempts` (Counter64) and `osbcCallAttemptsSince` (when it began to count: the start of the signalling service, so a value that changed means that the counter began anew), `osbcCallMemoryPercent`, `osbcMediaPortsPercent` |
 | License | `osbcLicenseState`, `osbcLicenseMaxCalls` (0 is unlimited), `osbcLicenseExpires` |
 | `osbcTrunkTable` | name, state (up, partly, down, notChecked), calls (only for a trunk with `max_calls`), the last time it was found up |
 | Alarms | the active ones by severity, those nobody acknowledged, and `osbcActiveAlarmTable` (the newest 100: id, key, severity, title, time, acknowledged) |
@@ -167,9 +167,9 @@ The root of the table is the enterprise number, `1.3.6.1.4.1.N`; the status modu
 | `osbcCertificateTable` | name, use, end date, days left |
 | Standard | the `system` group (SNMPv2-MIB), `ifTable` and `ifXTable` (IF-MIB, 64 bit counters), `snmpEngine` and the `usmStats` counters |
 
-A value that is not known is left out (the NMS shows "no such instance") or is `unknown`, never a zero. The management service writes the values about every 5 seconds from what the overview page and the metrics have; those of the signalling service (calls, trunks, attempts) are read there every 30 seconds. A poll makes no work for the signalling service, however often it comes. **Poll once a minute; faster than every 30 seconds shows nothing new.** Values older than a minute are not answered, `osbcHealth` is then `unknown` and `osbcStatusAge` says how old they are.
+A value that is not known is left out (the NMS shows "no such instance") or is `unknown`, never a zero. The management service writes the values about every 5 seconds from what the overview page and the metrics have; those of the signalling service (calls, trunks, attempts) are read there every 30 seconds, the calls of the trunks with `max_calls` every minute; without the `snmp` section what only the agent shows is not read at all. A poll makes no work for the signalling service, however often it comes. **Poll once a minute; faster than every 30 seconds shows nothing new.** Values older than a minute are not answered, `osbcHealth` is then `unknown` and `osbcStatusAge` says how old they are.
 
-No caller data, no address of a trunk and no secret is in it. The details of an alarm are not in the table (they can hold an address): the NMS shows the title and the key, which can be a trunk's or a user's name.
+No caller data, no address of a trunk and no secret is in it. The details of an alarm are not in the table (they can hold an address): the NMS shows the title and the key, which can be the name of a trunk. The key of an alarm about users (`auth.*`) is left out, because it names an administrator.
 
 ### A pair
 
@@ -177,7 +177,7 @@ No caller data, no address of a trunk and no secret is in it. The details of an 
 
 Do not poll the shared management address (`ha.management_vip`) in place of the nodes: a dead standby would not be seen. The agent does not answer there unless `shared_address` is on. If it is, the **active** node answers with its own engine ID. An SNMPv3 manager remembers one engine ID, boots and time for an address, so after a takeover it meets another engine there. It must find the engine again: some do that by themselves, others report "unknown engine ID" or "not in time window" until the device is discovered again. Both nodes do not share one engine ID, because RFC 3411 wants it to be unique and because the count of boots and the time of two nodes cannot be the same: a manager would take one of them for a replay.
 
-The engine ID is made once for each node, when the agent starts for the first time, and stays over restarts and upgrades. A node that is installed anew gets another one, and the NMS has to discover it again.
+The engine ID is made once for each node, when the agent starts for the first time, and stays over restarts and upgrades. A node that is installed anew gets another one, and so does a copy of a machine: the NMS has to discover it again. **After a machine was set back to an earlier snapshot of itself**, the count of its starts is behind what the NMS remembers. It then reports "not in time window" until the device is discovered again.
 
 ### Thresholds that are worth an alert
 
@@ -205,11 +205,12 @@ The engine ID is made once for each node, when the agent starts for the first ti
 - **"Unknown user name", "wrong digest", "decryption error"**: the user, the protocol or a password differs. After several of them the alarm `snmp.auth.failed` is raised.
 - **"Unsupported security level"**: the NMS asks without encryption. It must be authPriv.
 - **"Not in time window"** that does not end: the NMS holds an old engine of this address. Discover the device again.
+- **It answered with the old password after a new one was uploaded**, or a change of the section has no effect: look for the alarm `snmp.setup.failed`. The SBC goes on trying by itself.
 - The alarm `snmp.users.missing` names the users whose password files this node does not have, or that cannot be used.
 
-**Limits.** One source gets answers to 500 messages in a second; discovery and error reports, which are small, are held to 10 a second for a source and 50 in all. More is dropped with no answer.
+**Limits.** Each user gets answers to 500 messages in a second, and 10 reports of the time in a second. What nobody authenticated (discovery, a wrong password) is held apart: 10 reports a second for a source and 50 in all. More is dropped with no answer. So somebody who sends with the address of the NMS does not use up what the NMS needs, up to 20000 messages a second in all, which is where the agent stops checking.
 
-**Upgrade and rollback.** The engine ID and the count of starts are kept, so the NMS goes on. An older release that does not know the section cannot run a configuration with it: a node that goes back to its earlier release also gets the configuration it had then, without the agent. While the two nodes of a pair have different releases the configuration is frozen, so add the section when both are upgraded.
+**Upgrade and rollback.** An SBC that goes back to a release without the agent removes the file with the passwords of its users; the files that were uploaded stay. The engine ID and the count of starts are kept, so the NMS goes on. An older release that does not know the section cannot run a configuration with it: a node that goes back to its earlier release also gets the configuration it had then, without the agent. While the two nodes of a pair have different releases the configuration is frozen, so add the section when both are upgraded.
 
 ## InfluxDB
 

@@ -306,10 +306,10 @@ removed. While the status is missing or older than two minutes only `siprec.stat
 
 ## SNMPv3 agent
 
-Raised while the configuration has an `snmp` section, from the status the agent publishes ([MONITORING.md](MONITORING.md#snmpv3-polling)); they end when the section is removed. None of them is about calls. While the status is missing or old only `snmp.status.unknown` is decided.
+Raised while the configuration has an `snmp` section, from the status the agent publishes ([MONITORING.md](MONITORING.md#snmpv3-polling)); they end when the section is removed, except `snmp.setup.failed`, which also says that the agent could not be stopped. None of them is about calls. While the status is missing or old only `snmp.status.unknown` is decided.
 
-- `snmp.status.unknown` (minor): the agent does not say anything; it may not be running. The monitoring system gets no answer.
-- `snmp.address.unavailable` (minor): the agent cannot listen on one of its addresses. It tries again, and the alarm ends when it can. The address of the pair that the other node holds is not one of them.
+- `snmp.status.unknown` (minor): the agent does not say anything; it may not be running, or it was stopped because it refused its new configuration (then `snmp.setup.failed` comes too). The monitoring system gets no answer.
+- `snmp.address.unavailable` (minor): the agent cannot listen on one of its addresses, or this node does not have the address. It tries again, and the alarm ends when it can. The address of the pair that the other node holds is not one of them.
 - `snmp.users.missing` (minor): the password files of a user are not on this node, or cannot be used (shorter than 8 characters, with a space at the start or the end, or both the same). The user cannot ask this node; the others can. Upload the two files on this node: they are taken by themselves.
 - `snmp.setup.failed` (minor): three attempts in a row to set up the agent failed, after a commit or an uploaded password file. The agent is stopped, or goes on as it was. The SBC goes on trying, at most half an hour apart, and the alarm ends when an attempt succeeds. A commit that waits for its confirmation is no failure: the set-up waits for it. Calls are not concerned. If it stays, give the detail of the alarm to the support.
 - `snmp.auth.failed` (warning): an allowed source sent five or more messages in half a minute with a user or a password that the agent does not know, or without encryption. Held for 30 minutes after the last. An old password in the monitoring system is the usual reason. The address is not in the alarm.

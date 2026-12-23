@@ -12,7 +12,9 @@ The SBC sent its alarms over SNMPv3, but its MIB was only in the source code, an
 - The agent speaks SNMPv3 with authentication (SHA-256 or stronger) and encryption (AES-128) only; GET, GETNEXT and GETBULK; a SET is always refused.
 - It is off without an `snmp` section, listens on the management link only, and answers the listed sources only.
 - A poll never makes work for the signalling service. No caller data, secret or trunk address is answered.
-- A failure of the agent raises an alarm and never undoes a configuration.
+- A failure of the agent raises an alarm and never undoes a configuration. A set-up that failed is made again until it works.
+- A password file that is uploaded makes nothing else live: no restart of the signalling service without a commit.
+- Somebody who can send with the address of the monitoring system cannot lock it out.
 - In a pair each node answers for itself.
 
 ## Work Implemented
@@ -22,7 +24,8 @@ The SBC sent its alarms over SNMPv3, but its MIB was only in the source code, an
 - `internal/snmpagent`, `cmd/osbc-snmp`: the service, OSBC-STATUS-MIB, the `system` group, IF-MIB, engine ID and start count kept.
 - `internal/sigstatus`: calls being set up, the state of each trunk address, calls of the trunks with a limit.
 - `internal/config` (section `snmp`), `internal/configdoc`, `internal/render` (the agent's file, the firewall rules), `internal/deploy`, `internal/cfgstore` (set up last, never undoes a commit), `cmd/osbc-apply` (reads the passwords), the file area `snmp`.
-- `internal/api`: the state for the agent every 5 seconds, the alarms `snmp.status.unknown`, `snmp.address.unavailable`, `snmp.users.missing`, `snmp.auth.failed`, the metrics `osbc_snmp_*`; a password file that is uploaded is taken without a commit.
+- `internal/api`: the state for the agent every 5 seconds, the alarms `snmp.status.unknown`, `snmp.address.unavailable`, `snmp.users.missing`, `snmp.auth.failed`, the metrics `osbc_snmp_*`; `snmp.setup.failed`; a password file that is uploaded is taken without a commit, by an operation of the apply helper that sets up the agent alone (`internal/applyspool`, `internal/cfgstore/snmp.go`).
+- Limits of the agent per user and, apart from them, per source for what nobody authenticated; the state of the engine is bound to the machine ID; passwords are checked at the upload; sources that overlap are merged in the firewall rules; `osbcCallAttemptsSince`.
 - `packaging`: `osbc-snmp.service` (own user, one capability for port 161), `osbc-snmp-setup.service`, folders, user 263.
 - Docs: MONITORING.md, ALARMS.md, CONFIG.md, API.md, CLI.md, GUI.md, NETWORK.md, HA-REPLICATION.md, INSTALL.md, ROADMAP.md.
 
@@ -35,6 +38,9 @@ The SBC sent its alarms over SNMPv3, but its MIB was only in the source code, an
 - On the lab pair: walk both nodes; upload the files on one node only (alarm on the other); a takeover with and without `shared_address`; an upgrade and a rollback with the section configured (the engine ID stays).
 - Trunk states with a real trunk of two addresses, one of them down; calls being set up and the calls of a trunk with `max_calls` during real calls.
 - Load both modules into the monitoring system in use.
+- On an appliance: upload a password file after a new password for a capture receiver was uploaded, and see that `kamailio` is not restarted. `systemctl show kamailio --timestamp=unix -p ActiveEnterTimestamp` gives `@` and a number there (without it `osbcCallAttemptsSince` is missing, and nothing else).
+- A takeover: `osbc_snmp_addresses` goes down by one on the node that gave the shared address away. A clone of a machine has another engine ID.
+- Go back to a release without the agent: `/etc/osbc-snmp/osbc.json` is gone and no `osbc-snmp` runs.
 - When the number is there: change `internal/pen/pen.go` and the two copies in `docs/`, update `LAST-UPDATED`, and build a release (it is refused until then).
 
 ## Text for the User's Manual (chapter 13)
@@ -43,7 +49,7 @@ The SBC sent its alarms over SNMPv3, but its MIB was only in the source code, an
 
 Your monitoring system can read the state of the SBC: whether it takes calls, how many are up, its trunks, alarms, certificates, disks and network interfaces. It can only read. Nothing on the SBC can be changed with SNMP.
 
-**What you need.** The address of your monitoring system, and two passwords of 8 characters or more that are not the same: one for the authentication and one for the encryption. Put each into a text file of its own, for example `nms-auth.secret` and `nms-priv.secret`.
+**What you need.** The address of your monitoring system, and two passwords of 12 characters or more that are not the same: one for the authentication and one for the encryption. Put each into a text file of its own, for example `nms-auth.secret` and `nms-priv.secret`: one line, with no space before or after the password.
 
 **Switch it on.**
 
@@ -75,7 +81,7 @@ osbc-cli show mib OSBC-STATUS-MIB
 
 **For a pair, monitor both nodes, not the shared address.** Behind the shared address your monitoring system cannot see whether the standby is well, and after a takeover it meets another SNMP engine there and can report errors until it discovers the device again.
 
-**Change a password.** Upload the new file under the same name, on each node. The SBC takes it within a minute. Then change it in your monitoring system.
+**Change a password.** Upload the new file under the same name, on each node. The SBC takes it within a minute, and no call notices. If you have a commit that waits for your confirmation, confirm it first. Then change it in your monitoring system.
 
 **If there is no answer:**
 

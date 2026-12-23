@@ -907,11 +907,11 @@ var fieldDocs = map[string]fieldDoc{
 		Choices: []string{"sha256", "sha384", "sha512"},
 	},
 	"snmp.users[].auth_password_file": {
-		Help:    "The file with the authentication password (8 characters or more): upload it with the button, on each node of a pair. The configuration holds only its path.",
+		Help:    "The file with the authentication password (12 characters or more): upload it with the button, on each node of a pair. The configuration holds only its path.",
 		Example: `"/etc/osbc-snmp-keys/nms-auth.secret"`,
 	},
 	"snmp.users[].priv_password_file": {
-		Help:    "The file with the encryption (privacy) password (8 characters or more, not the authentication password): upload it with the button, on each node of a pair.",
+		Help:    "The file with the encryption (privacy) password (12 characters or more, not the authentication password): upload it with the button, on each node of a pair.",
 		Example: `"/etc/osbc-snmp-keys/nms-priv.secret"`,
 	},
 	"snmp.shared_address": {
