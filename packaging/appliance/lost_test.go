@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // The LoST sidecar (cmd/osbc-lost, docs/LOST.md) is built into the product image and stays inert until a configuration is installed for it.
@@ -55,7 +57,7 @@ func TestTheLoSTSidecarIsInstalledInTheImage(t *testing.T) {
 		}
 		return string(b)
 	}
-	c := read("../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{
 		"./cmd/osbc-lost", "/out/osbc-lost", "packaging/sbc/osbc-lost.service", "/usr/sbin/osbc-lost", "/usr/lib/systemd/system/osbc-lost.service",
 	} {
@@ -104,7 +106,7 @@ func TestASocketUnitHoldsTheRoutingPort(t *testing.T) {
 			t.Errorf("osbc-lost.service lacks %s", want)
 		}
 	}
-	c := read("../sbc/Containerfile")
+	c := imageText(t)
 	if !strings.Contains(c, "packaging/sbc/osbc-lost.socket") || !strings.Contains(c, "/usr/lib/systemd/system/osbc-lost.socket") || !regexp.MustCompile(`systemctl enable [^\n]*osbc-lost\.socket`).MatchString(c) {
 		t.Error("the socket unit is not installed and enabled in the image")
 	}
@@ -133,7 +135,7 @@ func TestOnlyTheSignallingServiceMayConnectToTheRoutingPort(t *testing.T) {
 			t.Errorf("osbc-lost-guard.nft lacks %s (has %q)", want, lines)
 		}
 	}
-	c, err := os.ReadFile("../sbc/Containerfile")
+	c, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,7 @@ func TestTheLoSTSidecarIsSetUpByAUnitOfItsOwn(t *testing.T) {
 			t.Errorf("osbc-lost-setup.service lacks %s", want)
 		}
 	}
-	c := read("../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{"packaging/sbc/osbc-lost-setup.service", "COPY packaging/sbc/osbc-lost-setup /usr/sbin/osbc-lost-setup", "/etc/systemd/system/osbc-lost.service.d"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("packaging/sbc/Containerfile lacks %q", want)

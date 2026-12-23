@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/clacheck"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 const root = "../.."
@@ -511,8 +512,11 @@ func TestTheImageInstallsItsLicenseTexts(t *testing.T) {
 			}
 		}
 	}
-	cf := read(t, "packaging/sbc/Containerfile")
-	for _, must := range []string{"COPY packaging/licenses/ /usr/share/licenses/osbc/", "COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /usr/share/licenses/osbc/"} {
+	cf, err := imagesteps.Text(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, must := range []string{"COPY packaging/licenses/kamailio-COPYING /usr/share/licenses/osbc/", "COPY LICENSE /usr/share/licenses/osbc/", "COPY NOTICE /usr/share/licenses/osbc/", "COPY THIRD_PARTY_LICENSES.md /usr/share/licenses/osbc/"} {
 		if !strings.Contains(cf, must) {
 			t.Errorf("the Containerfile does not contain %q", must)
 		}

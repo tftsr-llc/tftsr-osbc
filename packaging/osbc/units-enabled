@@ -1,0 +1,32 @@
+# The units that start at boot on every SBC, one a line. osbc-settle enables them after every installation and upgrade, so that a unit a newer release brings is enabled too.
+# Not here: osbc-api.service (the operator enables it once the SBC is set up), and kamailio, rtpengine, osbc-ha and valkey (osbc-apply enables them when the configuration has them).
+# chrony-wait waits for the time without a limit, and an SBC without a route to the Internet must still boot.
+osbc-upgrade-recover.service
+osbc-license-publish.service
+osbc-license-publish.path
+osbc-license-publish.timer
+osbc-license-clock-ack.path
+osbc-sigstatus.timer
+osbc-firewall.service
+osbc-hostnet-boot.service
+osbc-reaper.timer
+osbc-crl-fetch.timer
+osbc-crl-fetch.path
+osbc-crl-install.timer
+osbc-crl-install.path
+osbc-maint.path
+osbc-upgrade-web.path
+osbc-files.path
+osbc-files-net.path
+osbc-logfwd.service
+osbc-lost.service
+osbc-lost.socket
+osbc-i3log.service
+osbc-i3log.socket
+osbc-msrp.service
+osbc-msrp.socket
+osbc-siprec.service
+osbc-dialog.service
+osbc-cdr.service
+osbc-trace.service
+chronyd.service

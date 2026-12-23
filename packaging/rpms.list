@@ -9,6 +9,10 @@ kamailio kamailio-6.1.5-0.el9.rocky
 kamailio kamailio-tls-6.1.5-0.el9.rocky
 kamailio kamailio-http_client-6.1.5-0.el9.rocky
 
+# packaging/osbc: the stage of packaging/sbc/Containerfile that makes the package osbc.
+osbc-build rpm-build
+osbc-build systemd-rpm-macros
+
 # packaging/rtpengine: the build stage that makes the RTPEngine RPM (CRB carries the -devel packages, EPEL hiredis, libjwt, libwebsockets, mosquitto, pandoc).
 rtpengine-build rpm-build
 rtpengine-build rpmdevtools

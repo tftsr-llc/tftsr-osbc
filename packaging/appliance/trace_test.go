@@ -26,7 +26,7 @@ func TestTheTraceServiceUnitIsHardenedAndHasNoNetwork(t *testing.T) {
 }
 
 func TestTheTraceServiceIsInstalledInTheImage(t *testing.T) {
-	c := readFile(t, "../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{"./cmd/osbc-trace", "/out/osbc-trace", "packaging/sbc/osbc-trace.service", "/usr/sbin/osbc-trace", "/usr/lib/systemd/system/osbc-trace.service"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("packaging/sbc/Containerfile lacks %q", want)

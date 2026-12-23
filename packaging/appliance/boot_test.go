@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // Boot behaviour of a node (found on the lab pair, 2026-12-21: after a guest reboot, and after a node that the fence power-cycled, the HA service, the signalling
@@ -40,7 +42,7 @@ func TestTheHAUnitCanBeEnabledAndOrdersAfterTheAddresses(t *testing.T) {
 // The image build enables its units by name. The HA service, the session database, the signalling service and the media relay are not in that list: an [Install]
 // section does not turn a unit on, the image's enable line and the presets do.
 func TestTheImageDoesNotEnableTheUnitsOfAPairOrOfAConfiguredNode(t *testing.T) {
-	cf := readFile(t, "../sbc/Containerfile")
+	cf := imageText(t)
 	enables := regexp.MustCompile(`systemctl enable ([^;&|\n]*)`).FindAllStringSubmatch(strings.ReplaceAll(cf, "\\\n", " "), -1)
 	if len(enables) == 0 {
 		t.Fatal("no enable line in the image: the test is looking in the wrong place")
@@ -102,7 +104,7 @@ func TestTheServicesOfAConfiguredNodeStartAfterTheNetworkAndTheFirewall(t *testi
 	if !regexp.MustCompile(`net\.ipv4\.ip_nonlocal_bind\s*=\s*1`).MatchString(readFile(t, "../sbc/sysctl-osbc.conf")) {
 		t.Error("ip_nonlocal_bind is off: a service that starts before osbc-ha holds the virtual addresses could not bind them")
 	}
-	cf := readFile(t, "../sbc/Containerfile")
+	cf := imageText(t)
 	for _, want := range []string{"osbc-boot-kamailio.conf /usr/lib/systemd/system/kamailio.service.d/", "osbc-boot-rtpengine.conf /usr/lib/systemd/system/rtpengine.service.d/"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the image does not install %s", want)
@@ -137,4 +139,14 @@ func TestTheServicesDoNotStartAtBootWhenTheFirewallFailed(t *testing.T) {
 			t.Errorf("%s does not hold the firewall guard", f)
 		}
 	}
+}
+
+// imageText is the image of the product as build steps, the package it installs included.
+func imageText(t *testing.T) string {
+	t.Helper()
+	s, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

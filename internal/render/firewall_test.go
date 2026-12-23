@@ -13,6 +13,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -259,7 +260,10 @@ func TestThePackagingLoadsTheRulesAtBootAndLetsTheHelperLoadThem(t *testing.T) {
 	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "\nd /etc/osbc-firewall 0700 root root -\n") {
 		t.Error("the directory of the rules is not made (the helper's namespace needs it to exist)")
 	}
-	cf := read("packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(read("packaging/rpms.list"), "\nsbc nftables\n") {
 		t.Error("nftables is not in the set sbc of packaging/rpms.list")
 	}

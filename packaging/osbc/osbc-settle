@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Installed as /usr/libexec/osbc-settle. The package osbc runs it when a transaction has ended (%posttrans), after every other package of it. The packages of the signalling
+# service, the session database and the time service bring their own ownership and settings back whenever they are upgraded; this puts the SBC's in place again.
+# It is safe to run at any time, and changes nothing that is right already.
+set -eu
+
+# The packages give /etc/kamailio and /etc/valkey to the service users, who could then rewrite their own configuration (and the egress checker that polices what the
+# signalling service sends). Both belong to root. Only what the service user owns is changed: osbc-apply writes files there that a service reads through its group.
+# -h: a link is changed itself, never what it points to.
+own() { # folder, user, mode of the folder, its group
+	[ -d "$1" ] && [ ! -L "$1" ] || { echo "osbc-settle: $1 is not a folder" >&2; return 1; }
+	chown -h "root:$4" "$1"
+	chmod "$3" "$1"
+	find "$1" -mindepth 1 -user "$2" -exec chown -h root:root {} +
+	find "$1" -mindepth 1 ! -type l -perm /022 -exec chmod go-w {} +
+}
+own /etc/kamailio kamailio 0755 root
+# the package's own files there: the database reads them through the mode, once they are root's
+find /etc/valkey -mindepth 1 -type f -user valkey -exec chmod 0644 {} +
+own /etc/valkey valkey 0750 valkey
+chown -h root:root /etc/sysconfig
+chmod 0755 /etc/sysconfig
+
+# The two time sources a subscription license requires, and no others.
+cmp -s /usr/share/osbc/chrony.conf /etc/chrony.conf || install -m 0644 -o root -g root /usr/share/osbc/chrony.conf /etc/chrony.conf
+
+# shellcheck disable=SC2046 # one word per unit
+systemctl --quiet enable $(grep -v '^#' /usr/share/osbc/units-enabled)
+
+# On a host that runs: the folders a newer release needs, before its services are started. An image makes them at its boot.
+if [ -d /run/systemd/system ]; then
+	systemd-tmpfiles --create /usr/lib/tmpfiles.d/osbc.conf /etc/tmpfiles.d/kamailio.conf /etc/tmpfiles.d/valkey.conf
+fi

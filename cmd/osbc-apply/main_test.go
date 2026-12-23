@@ -18,6 +18,7 @@ import (
 	"github.com/tftsr-llc/tftsr-osbc/internal/applyspool"
 	"github.com/tftsr-llc/tftsr-osbc/internal/buildinfo"
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 )
 
@@ -455,7 +456,10 @@ func TestThePackagingLetsTheHelperChangeTheHostNetworkAndRevertsAtBoot(t *testin
 	if !strings.Contains(read("packaging/sbc/osbc-tmpfiles.conf"), "\nd /var/lib/osbc-hostnet 0700 root root -\n") {
 		t.Error("the state directory of the host network is not made")
 	}
-	cf := read("packaging/sbc/Containerfile")
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(read("packaging/rpms.list"), "\nsbc NetworkManager\n") {
 		t.Error("NetworkManager is not in the set sbc of packaging/rpms.list")
 	}

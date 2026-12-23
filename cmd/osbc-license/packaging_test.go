@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 )
 
 // lines are the lines of a shipped file that are not comments.
@@ -107,8 +109,11 @@ func TestTheImagesChronyConfigurationHasTheTwoRequiredSourcesAndNoOthers(t *test
 	if servers != 2 {
 		t.Errorf("%d source lines, want 2", servers)
 	}
-	cf := strings.Join(lines(t, "packaging/sbc/Containerfile"), "\n")
-	for _, want := range []string{"install.sh sbc ", "COPY packaging/sbc/chrony.conf /etc/chrony.conf", "systemctl enable chronyd.service"} {
+	cf, err := imagesteps.Text("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"install.sh sbc ", "COPY packaging/sbc/chrony.conf /usr/share/osbc/chrony.conf\n", "install -m 0644 -o root -g root /usr/share/osbc/chrony.conf /etc/chrony.conf\n", " chronyd.service\n"} {
 		if !strings.Contains(cf, want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -116,7 +121,7 @@ func TestTheImagesChronyConfigurationHasTheTwoRequiredSourcesAndNoOthers(t *test
 	if !has(lines(t, "packaging/sbc/chronyd-not-in-a-container.conf"), "ConditionVirtualization=!container") || !strings.Contains(cf, "chronyd.service.d/10-osbc.conf") {
 		t.Error("chronyd must not start in a container: it would try to set the clock of the host")
 	}
-	for _, l := range lines(t, "packaging/sbc/Containerfile") {
+	for _, l := range strings.Split(cf, "\n") {
 		if strings.Contains(l, "enable") && strings.Contains(l, "chrony-wait") {
 			t.Errorf("chrony-wait waits without a limit: an SBC with no route to the Internet would not boot: %q", l)
 		}

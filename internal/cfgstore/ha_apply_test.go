@@ -14,6 +14,7 @@ import (
 
 	"github.com/tftsr-llc/tftsr-osbc/internal/config"
 	"github.com/tftsr-llc/tftsr-osbc/internal/ha"
+	"github.com/tftsr-llc/tftsr-osbc/internal/imagesteps"
 	"github.com/tftsr-llc/tftsr-osbc/internal/license"
 	"github.com/tftsr-llc/tftsr-osbc/internal/render"
 )
@@ -358,11 +359,11 @@ func TestTheApplierCanWriteTheDatabasesFolderAndTheImageMakesItTheInstallers(t *
 	if !strings.Contains(string(b), "-/etc/valkey") {
 		t.Error("osbc-apply.service cannot write /etc/valkey")
 	}
-	c, err := os.ReadFile("../../packaging/sbc/Containerfile") //nolint:gosec // fixed path of the repository
+	c, err := imagesteps.Text("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"chown root:valkey /etc/valkey", "chmod 0750 /etc/valkey", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
+	for _, want := range []string{"\nown /etc/valkey valkey 0750 valkey\n", "valkey-tmpfiles.conf /etc/tmpfiles.d/valkey.conf"} {
 		if !strings.Contains(string(c), want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}

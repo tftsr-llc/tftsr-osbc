@@ -44,7 +44,7 @@ func TestTheMSRPRelayUnitIsHardened(t *testing.T) {
 }
 
 func TestTheMSRPRelayIsInstalledInTheImage(t *testing.T) {
-	c := readFile(t, "../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{
 		"./cmd/osbc-msrp", "/out/osbc-msrp", "packaging/sbc/osbc-msrp.service", "packaging/sbc/osbc-msrp.socket", "packaging/sbc/osbc-msrp-setup.service",
 		"/usr/sbin/osbc-msrp", "/usr/lib/systemd/system/osbc-msrp.service", "/usr/lib/systemd/system/osbc-msrp.socket", "/usr/lib/systemd/system/osbc-msrp-setup.service",
@@ -122,7 +122,7 @@ func TestTheMSRPRelayIsSetUpByAUnitOfItsOwn(t *testing.T) {
 			t.Errorf("osbc-msrp-setup.service lacks %s", want)
 		}
 	}
-	if !strings.Contains(readFile(t, "../sbc/Containerfile"), "/etc/systemd/system/osbc-msrp.socket.d") {
+	if !strings.Contains(imageText(t), "/etc/systemd/system/osbc-msrp.socket.d") {
 		t.Error("the folder of the socket unit's drop-in is not made in the image")
 	}
 }

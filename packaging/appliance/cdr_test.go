@@ -36,7 +36,7 @@ func TestTheManagementServiceReadsTheRecordsThroughTheServicesGroup(t *testing.T
 }
 
 func TestTheCDRServiceIsInstalledInTheImage(t *testing.T) {
-	c := readFile(t, "../sbc/Containerfile")
+	c := imageText(t)
 	for _, want := range []string{"./cmd/osbc-cdr", "/out/osbc-cdr", "packaging/sbc/osbc-cdr.service", "/usr/sbin/osbc-cdr", "/usr/lib/systemd/system/osbc-cdr.service"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("packaging/sbc/Containerfile lacks %q", want)
