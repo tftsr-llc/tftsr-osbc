@@ -260,3 +260,15 @@ func TestTheStoreAppliesTheAgentAlone(t *testing.T) {
 		t.Error("an applier that cannot do it says nothing")
 	}
 }
+
+// Where there never was an agent there is nothing to set up, and nothing is noted.
+func TestAHostThatNeverHadAnAgentRunsNoSetUp(t *testing.T) {
+	ran := 0
+	a := &SystemApplier{Root: t.TempDir(), SNMPSetup: func(context.Context) error { ran++; return nil }}
+	if err := a.ApplySNMP(config.Config{}); err != nil || ran != 0 {
+		t.Errorf("%d set-ups, %v", ran, err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Root, snmpMarker)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a note was made: %v", err)
+	}
+}
